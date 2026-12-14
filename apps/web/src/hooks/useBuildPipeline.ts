@@ -1,15 +1,15 @@
 import { useCallback } from "react";
 import { toast } from "sonner";
 import type { BuildStepConfig, BuildStepConfigs } from "@orkestrator/protocol/build-pipeline";
-import type { LaunchBuildPipelineInput } from "@orkestrator/protocol/build-pipeline-defaults";
+import { createUuid } from "@/lib/uuid";
 import {
-  githubIssueBuildTicket,
-  kanbanTaskBuildTicket,
-  linearIssueBuildTicket,
+  githubIssueBuildTaskId,
+  githubBuildSource,
+  linearBuildSource,
   type BuildPipelineTicket,
   type GitHubIssueBuildInput,
 } from "@orkestrator/protocol/build-pipeline-tickets";
-import { useNodeScope } from "@/lib/node-scope/providers";
+import { useNodeScope, useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import {
   buildPipelineStore,
   useBuildPipelineStore,
@@ -19,15 +19,17 @@ import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { useUIStore } from "@/stores/uiStore";
 import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
+import { canonicalJson } from "@orkestrator/protocol/canonical-json";
+import type { TicketOperationSnapshot } from "@orkestrator/protocol/contract/domains/pipelines";
+import { isTerminalPublicOperationState } from "@orkestrator/protocol/public-api";
 import type { DefaultAgent, EnvironmentType, NetworkAccessMode } from "@/types";
 import type { KanbanTask } from "@/lib/backend";
 import type { PaneNode } from "@/types/paneLayout";
 import type { LinearIssueDetail } from "@/types/linear";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { createLaunchesApi, type LaunchesApi } from "@/lib/backend/launches";
 import { backendForScope } from "@/lib/backend/scope-backend";
-import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { createLaunchesApi } from "@/lib/backend/launches";
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import type { BuildLaunchMachineChoice } from "@/components/build/build-machines";
@@ -37,6 +39,9 @@ const log = createLogger("web.build-pipeline");
 export type { GitHubIssueBuildInput };
 
 type StartBuildOptions = {
+  revision?: string;
+  requestId?: string;
+  destination?: { installationId: string; namespace: string };
   existingEnvironmentId?: string | null;
   featurePlanId?: string;
   /** Per-step harness, model and reasoning chosen in the build launcher. */
@@ -70,6 +75,151 @@ type StartBuildOptions = {
   onFailure?: (message: string) => void;
 };
 
+type LaunchChoices = Omit<
+  Parameters<LaunchesApi["launchBuildPipeline"]>[0],
+  "requestId" | "installationId" | "namespace"
+>;
+
+/**
+ * A ticket build launch whose outcome this browser has not seen yet. Only ids,
+ * the ticket's revision stamp and a digest of the choices are kept: never
+ * ticket content, prompts or tokens.
+ */
+interface PendingLaunch {
+  /** The node, destination machine, project and ticket the launch is for. */
+  key: string;
+  requestId: string;
+  /** The owner's identity, once an answer has named it. */
+  installationId?: string;
+  namespace?: string;
+  revision: string;
+  /** A digest of everything else the launch sent. */
+  fingerprint: string;
+  savedAt: number;
+}
+
+const PENDING_LAUNCHES_KEY = "orkestrator.pending-build-launches.v1";
+/** Bound on remembered launches; the oldest is dropped first. */
+export const MAX_PENDING_LAUNCHES = 32;
+/** Used only when the browser refuses storage. */
+let unstoredPendingLaunches: PendingLaunch[] = [];
+
+function launchStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    // Accessing localStorage itself throws when storage is blocked.
+    return null;
+  }
+}
+
+function isPendingLaunch(value: unknown): value is PendingLaunch {
+  if (!value || typeof value !== "object") return false;
+  const entry = value as Record<string, unknown>;
+  return (
+    typeof entry.key === "string" &&
+    typeof entry.requestId === "string" &&
+    typeof entry.revision === "string" &&
+    typeof entry.fingerprint === "string" &&
+    typeof entry.savedAt === "number" &&
+    (entry.installationId === undefined || typeof entry.installationId === "string") &&
+    (entry.namespace === undefined || typeof entry.namespace === "string")
+  );
+}
+
+function readPendingLaunches(): PendingLaunch[] {
+  const storage = launchStorage();
+  if (!storage) return unstoredPendingLaunches;
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(PENDING_LAUNCHES_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter(isPendingLaunch) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingLaunches(entries: PendingLaunch[]) {
+  const bounded = entries.slice(-MAX_PENDING_LAUNCHES);
+  const storage = launchStorage();
+  if (!storage) {
+    unstoredPendingLaunches = bounded;
+    return;
+  }
+  try {
+    if (bounded.length) storage.setItem(PENDING_LAUNCHES_KEY, JSON.stringify(bounded));
+    else storage.removeItem(PENDING_LAUNCHES_KEY);
+  } catch {
+    // A full or blocked store only loses recovery after a reload.
+    unstoredPendingLaunches = bounded;
+  }
+}
+
+function readPendingLaunch(key: string): PendingLaunch | undefined {
+  return readPendingLaunches().find((entry) => entry.key === key);
+}
+
+function savePendingLaunch(entry: PendingLaunch) {
+  writePendingLaunches([
+    ...readPendingLaunches().filter((other) => other.key !== entry.key),
+    entry,
+  ]);
+}
+
+/** Forgets `requestId` once its outcome is known, never a newer launch's key. */
+function dropPendingLaunch(key: string, requestId: string) {
+  const entries = readPendingLaunches();
+  const kept = entries.filter((entry) => entry.key !== key || entry.requestId !== requestId);
+  if (kept.length !== entries.length) writePendingLaunches(kept);
+}
+
+function pendingLaunchKey(
+  nodeId: string,
+  machine: string | null | undefined,
+  projectId: string,
+  taskId: string,
+): string {
+  return JSON.stringify([nodeId, machine ?? null, projectId, taskId]);
+}
+
+/** FNV-1a over two lanes: an equality check for the choices, not a security primitive. */
+function launchFingerprint(choices: LaunchChoices): string {
+  const text = canonicalJson(JSON.parse(JSON.stringify({ ...choices, revision: undefined })));
+  let low = 0x811c9dc5;
+  let high = 0x01000193;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    low = Math.imul(low ^ code, 0x01000193);
+    high = Math.imul(high ^ code, 0x5bd1e995);
+  }
+  return (high >>> 0).toString(16).padStart(8, "0") + (low >>> 0).toString(16).padStart(8, "0");
+}
+
+type LaunchOutcome =
+  | { kind: "started"; pipelineId: string; environmentId?: string }
+  | { kind: "active" }
+  /** Known not to have started a build: failed, cancelled, or never admitted. */
+  | { kind: "ended" }
+  | { kind: "owner-changed" };
+
+/** What the owner's ledger says about a launch key. */
+function launchOutcome(
+  answer: TicketOperationSnapshot,
+  installationId: string | undefined,
+): LaunchOutcome {
+  if (installationId !== undefined && answer.installationId !== installationId)
+    return { kind: "owner-changed" };
+  const operation = answer.operation;
+  if (!operation) return { kind: "ended" };
+  if (!isTerminalPublicOperationState(operation.state)) return { kind: "active" };
+  if (operation.state === "succeeded" && operation.pipelineId)
+    return {
+      kind: "started",
+      pipelineId: operation.pipelineId,
+      ...(operation.environmentId ? { environmentId: operation.environmentId } : {}),
+    };
+  return { kind: "ended" };
+}
+
 function findBuildTabInTree(
   node: PaneNode,
   taskId: string,
@@ -98,17 +248,22 @@ export function useBuildPipeline() {
 
   const startBuildFromTicket = useCallback(
     async (
-      ticket: BuildPipelineTicket,
+      ticket: Pick<BuildPipelineTicket, "id" | "projectId" | "source" | "title">,
       environmentType: EnvironmentType,
       agentOverride?: DefaultAgent,
       options: StartBuildOptions = {},
     ) => {
       try {
-        // Only what this launch explicitly chose. The backend fills everything
+        // Only what this launch explicitly chose. The owner fills everything
         // else from the saved Build defaults, in one implementation every
-        // client shares on the destination after command-node admission.
+        // client shares (`launch_ticket_build`).
         const target = options.machine;
-        const request: LaunchBuildPipelineInput = {
+        const choices: LaunchChoices = {
+          includeComments: options.includeComments ?? true,
+          revision:
+            ticket.source.type === "kanban"
+              ? (options.revision ?? "")
+              : (ticket.source.updatedAt ?? ""),
           taskId: ticket.id,
           // The other machine's own project for the same repository.
           projectId: target?.projectId ?? ticket.projectId,
@@ -123,23 +278,117 @@ export function useBuildPipeline() {
           ...(environmentType === "containerized" && options.networkAccessMode
             ? { environmentOptions: { networkAccessMode: options.networkAccessMode } }
             : {}),
-          taskTitle: ticket.title,
-          taskSnapshot: ticket.taskSnapshot,
+
           // Tickets sync between machines under one id, so the other machine
           // links the build to its copy and its lifecycle reaches this board.
           source: ticket.source,
-          namingPrompt: ticket.namingPrompt,
+
           existingEnvironmentId: target ? undefined : (options.existingEnvironmentId ?? undefined),
           featurePlanId: target ? undefined : options.featurePlanId,
         };
-        const board = ticket.source.type !== "github";
-        const command = backendForScope(windowScope.commandScope());
+        // The machine that runs the build owns its launch record and status.
+        const owner = target
+          ? createLaunchesApi(machineBackendClient(scopeBackendClient(scope), target.machine))
+          : nodeBackend;
+        // A Kanban or Linear build on another machine, or from a leaf's
+        // workspace, is admitted by the window's command node, which runs it
+        // on that machine: one build per ticket attempt across the fleet.
+        // Any other launch goes to its owner, which admits it itself.
+        const routed = ticket.source.type !== "github" && (!!target || scope.role === "leaf");
+        const launch = (input: Parameters<LaunchesApi["launchBuildPipeline"]>[0]) =>
+          routed
+            ? backendForScope(windowScope.commandScope()).launchBuildPipeline({
+                ...input,
+                nodeId: target ? (target.machine ?? null) : scope.nodeId,
+              })
+            : owner.launchBuildPipeline(input);
+        const status = (requestId: string) =>
+          owner.getTicketOperation({
+            projectId: choices.projectId,
+            taskId: choices.taskId,
+            requestId,
+          });
+        const admittedBuild = async (
+          started: Extract<LaunchOutcome, { kind: "started" }>,
+          error: unknown,
+        ) => {
+          if (target) return { id: started.pipelineId, environmentId: started.environmentId };
+          const saved = await nodeBackend.getBuildPipeline<BuildPipeline>(started.pipelineId);
+          if (!saved) throw error;
+          return saved.snapshot;
+        };
+
+        // A caller that brings its own key (remote Create & Build) keeps it
+        // itself. Every other launch is remembered here until its outcome is
+        // known, so neither a retry nor a reload can send a second key.
+        const pendingKey = options.requestId
+          ? undefined
+          : pendingLaunchKey(scope.nodeId, target?.machine, choices.projectId, choices.taskId);
+        const fingerprint = launchFingerprint(choices);
+        let authoritative: { id: string; environmentId?: string | null } | undefined;
+        const previous = pendingKey ? readPendingLaunch(pendingKey) : undefined;
+        if (pendingKey && previous) {
+          const answer = await status(previous.requestId).catch(() => {
+            throw new Error("Could not confirm this ticket's previous build request. Try again.");
+          });
+          const outcome = launchOutcome(answer, previous.installationId);
+          if (outcome.kind === "active")
+            throw new Error("This ticket's previous build request is still starting.");
+          dropPendingLaunch(pendingKey, previous.requestId);
+          if (outcome.kind === "owner-changed")
+            throw new Error(
+              "The backend changed since this ticket's last build request. Check the board before starting again.",
+            );
+          // The same launch already started: open it instead of starting another.
+          if (
+            outcome.kind === "started" &&
+            previous.revision === choices.revision &&
+            previous.fingerprint === fingerprint
+          )
+            authoritative = await admittedBuild(
+              outcome,
+              new Error("The build started but could not be loaded. Check the board."),
+            );
+        }
+
+        if (!authoritative) {
+          const requestId = options.requestId ?? createUuid();
+          const pending: PendingLaunch | undefined = pendingKey
+            ? {
+                key: pendingKey,
+                requestId,
+                revision: choices.revision,
+                fingerprint,
+                savedAt: Date.now(),
+              }
+            : undefined;
+          if (pending) savePendingLaunch(pending);
+          authoritative = await launch({ requestId, ...options.destination, ...choices }).catch(
+            async (error) => {
+              // A lost launch response does not authorize a second start.
+              const answer = await status(requestId).catch(() => {
+                // Unknown outcome: the key stays for the next attempt.
+                throw error;
+              });
+              const outcome = launchOutcome(answer, options.destination?.installationId);
+              if (outcome.kind === "active") {
+                if (pending)
+                  savePendingLaunch({
+                    ...pending,
+                    installationId: answer.installationId,
+                    namespace: answer.namespace,
+                  });
+                throw error;
+              }
+              if (pending) dropPendingLaunch(pending.key, requestId);
+              if (outcome.kind !== "started") throw error;
+              return admittedBuild(outcome, error);
+            },
+          );
+          if (pending) dropPendingLaunch(pending.key, requestId);
+        }
         if (target) {
-          const remote = board
-            ? await command.launchBuildPipeline(request, target.machine ?? null)
-            : await createLaunchesApi(
-                machineBackendClient(scopeBackendClient(scope), target.machine),
-              ).launchBuildPipeline(request);
+          const remote = authoritative;
           // The pipeline is that machine's: it is not added to this tab's store.
           toast.success(`Build pipeline started on ${target.name}`, {
             action: target.nodeId
@@ -157,10 +406,7 @@ export function useBuildPipeline() {
           });
           return remote.id;
         }
-        const authoritative =
-          board && scope.role === "leaf"
-            ? await command.launchBuildPipeline(request, scope.nodeId)
-            : await nodeBackend.launchBuildPipeline(request);
+
         const pipeline = authoritative as BuildPipeline;
         replacePipeline(pipeline);
         // An idempotent admission can return a pipeline whose environment is
@@ -203,29 +449,14 @@ export function useBuildPipeline() {
       agentOverride?: DefaultAgent,
       options?: StartBuildOptions,
     ) => {
-      const images = await Promise.all(
-        (task.images ?? []).map(async (image) => {
-          try {
-            return {
-              filename: image.filename,
-              data: await nodeBackend.getKanbanImageData(image.id),
-            };
-          } catch {
-            return null;
-          }
-        }),
-      );
       return startBuildFromTicket(
-        kanbanTaskBuildTicket(
-          task,
-          images.filter((image): image is { filename: string; data: string } => image !== null),
-        ),
+        { ...task, source: { type: "kanban", taskId: task.id } },
         environmentType,
         agentOverride,
-        options,
+        { ...options, revision: options?.revision ?? task.updatedAt ?? task.createdAt },
       );
     },
-    [startBuildFromTicket, nodeBackend],
+    [startBuildFromTicket],
   );
 
   const navigateToPipeline = useCallback(
@@ -263,7 +494,7 @@ export function useBuildPipeline() {
       options: StartBuildOptions = {},
     ) =>
       startBuildFromTicket(
-        linearIssueBuildTicket(issue, projectId, options.includeComments ?? true),
+        { id: issue.id, projectId, title: issue.title, source: linearBuildSource(issue) },
         environmentType,
         undefined,
         options,
@@ -276,7 +507,12 @@ export function useBuildPipeline() {
       options?: StartBuildOptions,
     ) =>
       startBuildFromTicket(
-        githubIssueBuildTicket(issue, projectId),
+        {
+          id: githubIssueBuildTaskId(issue),
+          projectId,
+          title: issue.title,
+          source: githubBuildSource(issue),
+        },
         environmentType,
         agentOverride,
         options,

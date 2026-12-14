@@ -33,7 +33,6 @@ function admission(n: number, state: Admission["state"], createdAt = old): Admis
     stage: state,
     nodeId: "self",
     source: `source-${n}`,
-    lookup: "l",
     attempt: "a",
     pipelineId: null,
   };

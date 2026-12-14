@@ -108,11 +108,10 @@ describe("remote build network choice", () => {
       const commandNode = invoke as unknown as ReturnType<typeof mock>;
       const previous = commandNode.getMockImplementation();
       commandNode.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-        if (command !== "admit_ticket_build") return previous?.(command, args);
+        if (command !== "launch_ticket_build") return previous?.(command, args);
         expect(args).toMatchObject({ nodeId: "builder" });
-        const input = args!.input as Record<string, unknown>;
-        submitted.push(input);
-        saved = (input.environmentOptions as { networkAccessMode: NetworkAccessMode })
+        submitted.push(args);
+        saved = (args!.environmentOptions as { networkAccessMode: NetworkAccessMode })
           .networkAccessMode;
         return buildPipelineFixture({ id: "remote", projectId: "destination-project" });
       });

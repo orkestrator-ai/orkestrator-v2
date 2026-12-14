@@ -13,6 +13,7 @@ import {
   fleet,
   HINT,
   invoke,
+  ISSUE_REVISION,
   seed,
   setPhase,
   ticketInput,
@@ -22,7 +23,7 @@ import {
 afterEach(cleanupMachines);
 
 const admit = (home: Machine, args: Record<string, unknown>) =>
-  invoke<BuildPipeline>(home.h, "admit_ticket_build", args);
+  invoke<BuildPipeline>(home.h, "launch_ticket_build", args);
 const ledger = (home: Machine) =>
   home.h.storage.publicOperations.ticketOperations("ticket-admissions");
 const ran = () => Promise.resolve("ran");
@@ -83,7 +84,7 @@ test("a newer admission fences a failed copy against restart, and releases it if
   // the old copy is unfenced and the reservation is released.
   const third = await seed(a, ticketInput(a.project.id, "v"), "failed");
   b.refuse = new Error("Agent codex is not qualified");
-  await expect(admit(home, request(b, "v"))).rejects.toThrow("not qualified");
+  await expect(admit(home, request(b, "v"))).rejects.toThrow("Build could not start");
   expect(await guardReactivation(a.h.storage, third.id, ran)).toBe("ran");
   expect((await ledger(home)).at(-1)).toMatchObject({ state: "failed", stage: "rejected" });
   b.refuse = undefined;
@@ -137,25 +138,54 @@ test("a local start refused before saving releases the ticket for a corrected st
   expect(started).toMatchObject({ taskId: "issue" });
 });
 
-test("the latest-attempt lookup still finds an earlier attempt that is running", async () => {
-  const { home, leaves, request } = await fleet(2);
-  const [a, b] = leaves as [(typeof leaves)[0], (typeof leaves)[0]];
-  const running = await admit(home, request(a));
-  const explicit = request(b);
-  explicit.input.existingEnvironmentId = "checkout";
-  const finished = await admit(home, explicit);
-  await setPhase(b, finished, "complete");
-  const status = await invoke(home.h, "get_ticket_admission", {
-    nodeId: null,
-    projectId: home.project.id,
-    kind: "linear",
-    ticketId: "issue",
-  });
-  expect(status).toMatchObject({
-    state: "running",
-    pipelineId: running.id,
-    actions: ["open", "refresh"],
-  });
+test("the destination resolves an admitted launch at its revision and keeps the receipt under the caller's key", async () => {
+  const { home, leaves, request, calls } = await fleet(1);
+  const [a] = leaves as [(typeof leaves)[0]];
+
+  // The ticket changed since the user saw it: the owner refuses before
+  // starting anything, and the reservation is released.
+  const stale = { ...request(a), revision: "2026-11-01T00:00:00.000Z" };
+  await expect(admit(home, stale)).rejects.toThrow("Ticket changed");
+  expect(a.started).toBe(0);
+  expect((await ledger(home)).at(-1)).toMatchObject({ state: "failed", stage: "rejected" });
+
+  const launch = request(a);
+  const started = await admit(home, launch);
+  expect(a.started).toBe(1);
+  // The owner froze the content itself, at the revision the launch named.
+  const saved = (await a.h.storage.getBuildPipeline(started.id))!.snapshot as BuildPipeline;
+  expect(saved.taskSnapshot.sourceRevision).toBe(ISSUE_REVISION);
+  expect(saved.ticketOperationId).toBe((await ledger(home)).at(-1)!.operationId);
+  // The owner's receipt answers the caller's own key.
+  const receipt = await invoke<{ operation: { state: string; pipelineId: string } }>(
+    a.h,
+    "get_ticket_operation",
+    { projectId: a.project.id, taskId: "issue", requestId: launch.requestId },
+  );
+  expect(receipt.operation).toMatchObject({ state: "succeeded", pipelineId: started.id });
+
+  // A replay of the key returns the same build without dispatching again.
+  const dispatched = calls.filter((name) => name === "execute_ticket_build").length;
+  expect(await admit(home, launch)).toMatchObject({ id: started.id });
+  expect(calls.filter((name) => name === "execute_ticket_build")).toHaveLength(dispatched);
+  expect(a.started).toBe(1);
+});
+
+test("a leaf refuses a direct board launch, and only a revision-bound launch is dispatched", async () => {
+  const { home, leaves, request } = await fleet(1);
+  const [a] = leaves as [(typeof leaves)[0]];
+  await expect(invoke(a.h, "launch_ticket_build", { ...request(a), nodeId: null })).rejects.toThrow(
+    "through the command node",
+  );
+  const refused = await admitTicket(
+    home.h.context,
+    ticketInput(a.project.id),
+    a.nodeId,
+    "complete-input",
+  ).catch((error: unknown) => error);
+  expect(isNotStarted(refused)).toBe(true);
+  expect(a.started).toBe(0);
+  expect(await ledger(home)).toEqual([]);
 });
 
 test("coordinator launches recover by association, release definite failures and respect board reservations", async () => {
@@ -270,4 +300,66 @@ test("a coordinator launch to another machine reads its copies and needs outcome
   expect(isNotStarted(unsupported)).toBe(true);
   b.h.commands.set("get_ticket_build_outcome", old);
   expect(await launch("c-3")).toMatchObject({ coordinatorLaunchId: "c-3" });
+});
+
+test("Create & Build is admitted on a command node, and a leaf saves nothing when asked to build", async () => {
+  const { home, leaves } = await fleet(1);
+  const [a] = leaves as [(typeof leaves)[0]];
+  Object.assign(home.h.context, {
+    buildPipelines: {
+      start: (
+        input: Parameters<typeof seed>[1],
+        _coordinator: unknown,
+        ticketOperationId: string,
+        reservedId: string,
+      ) => seed(home, input, "creating-environment", { id: reservedId, ticketOperationId }),
+    },
+  });
+  type Snapshot = {
+    installationId: string;
+    namespace: string;
+    operation: { state: string; ticketId?: string; pipelineId?: string } | null;
+  };
+  const create = async (machine: Machine, requestId: string) => {
+    const owner = await invoke<Snapshot>(machine.h, "get_ticket_operation", {
+      projectId: machine.project.id,
+      requestId,
+    });
+    return invoke<Snapshot>(machine.h, "create_complete_ticket", {
+      projectId: machine.project.id,
+      requestId,
+      namespace: owner.namespace,
+      installationId: owner.installationId,
+      title: "Ticket",
+      description: "",
+      acceptanceCriteria: "",
+      images: [],
+      build: { environmentType: "local", agentType: "codex", includeComments: false },
+    });
+  };
+
+  await expect(create(a, "leaf")).rejects.toThrow("through the command node");
+  expect(await a.h.storage.kanban.findKanbanTaskByRequestId(a.project.id, "leaf")).toBeNull();
+  expect(a.started).toBe(0);
+
+  let snapshot = await create(home, "home");
+  for (let n = 0; n < 100 && snapshot.operation?.state !== "succeeded"; n++) {
+    await Bun.sleep(5);
+    snapshot = await invoke<Snapshot>(home.h, "get_ticket_operation", {
+      projectId: home.project.id,
+      requestId: "home",
+    });
+  }
+  expect(snapshot.operation).toMatchObject({ state: "succeeded" });
+  const [admission] = await ledger(home);
+  expect(admission).toMatchObject({
+    nodeId: home.nodeId,
+    pipelineId: snapshot.operation!.pipelineId,
+  });
+  const saved = (await home.h.storage.getBuildPipeline(snapshot.operation!.pipelineId!))!
+    .snapshot as BuildPipeline;
+  expect(saved).toMatchObject({
+    taskId: snapshot.operation!.ticketId,
+    ticketOperationId: admission!.operationId,
+  });
 });

@@ -38,6 +38,7 @@ export {
 export {
   LinearRateLimit,
   getLinearIssue,
+  listLinearIssueComments,
   listLinearIssues,
   postLinearIssueComment,
   sanitizeLinearError,

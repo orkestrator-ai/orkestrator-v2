@@ -183,6 +183,9 @@ describe("build launch", () => {
       "t1",
       "--project",
       "p1",
+      "--revision",
+      "2026-01-01T00:00:00.000Z",
+      "--omit-comments",
       "--environment",
       "env-1",
       "--step",
@@ -218,6 +221,8 @@ describe("build launch", () => {
     expect(sent[0]!.body.args.input).toEqual({
       projectId: "p1",
       ticketId: "t1",
+      expectedRevision: "2026-01-01T00:00:00.000Z",
+      includeComments: false,
       environmentId: "env-1",
       steps: {
         verify: {

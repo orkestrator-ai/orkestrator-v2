@@ -11,8 +11,8 @@ type StartEnvironment = (
 
 /**
  * Start accepted work without treating a renderer transport failure as an
- * authoritative admission refusal. Apart from the create dialog so the
- * sidebar can call it without loading the dialog (plan item 2003).
+ * authoritative admission refusal. Creation and fork now include startup
+ * in the owner request and need no separate call here.
  */
 export function startEnvironmentInBackground(
   startEnvironment: StartEnvironment,

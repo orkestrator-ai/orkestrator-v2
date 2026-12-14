@@ -347,17 +347,20 @@ describe("bulk actions", () => {
     fireEvent.click(screen.getByTitle("Stop selected"));
 
     await waitFor(() => {
-      expect(fake.callsTo("a", "stop_environment").map((call) => call.args)).toEqual([
-        { environmentId: "shared" },
+      expect(fake.callsTo("a", "run_environment_lifecycle").map((call) => call.args)).toEqual([
+        expect.objectContaining({ environmentIds: ["shared"] }),
       ]);
-      expect(fake.callsTo("b", "stop_environment").map((call) => call.args)).toEqual([
-        { environmentId: "shared" },
+      expect(fake.callsTo("b", "run_environment_lifecycle").map((call) => call.args)).toEqual([
+        expect.objectContaining({ environmentIds: ["shared"] }),
       ]);
     });
     expect(writesTo(fake, "down")).toEqual([]);
     // This window's own environment goes through this window's backend, not the router.
     expect(writesTo(fake, "self")).toEqual([]);
-    expect(fake.invoke.mock.calls).toContainEqual(["stop_environment", { environmentId: "b1" }]);
+    expect(fake.invoke.mock.calls).toContainEqual([
+      "run_environment_lifecycle",
+      expect.objectContaining({ kind: "stop", environmentIds: ["b1"] }),
+    ]);
     expect(mockToastWarning).toHaveBeenCalledWith(
       "Stop: skipped 1 environment on unavailable machines",
     );
@@ -373,8 +376,7 @@ describe("bulk actions", () => {
 
     await waitFor(() =>
       expect(writesTo(fake, "a").map((call) => call.command)).toEqual([
-        "stop_environment",
-        "start_environment_background",
+        "run_environment_lifecycle",
       ]),
     );
   });
@@ -439,11 +441,11 @@ describe("bulk actions", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete all" }));
 
     await waitFor(() => expect(selected()).toEqual([]));
-    expect(fake.callsTo("a", "delete_environment").map((call) => call.args)).toEqual([
-      { environmentId: "shared" },
+    expect(fake.callsTo("a", "run_environment_lifecycle").map((call) => call.args)).toEqual([
+      expect.objectContaining({ environmentIds: ["shared"] }),
     ]);
-    expect(fake.callsTo("b", "delete_environment").map((call) => call.args)).toEqual([
-      { environmentId: "shared" },
+    expect(fake.callsTo("b", "run_environment_lifecycle").map((call) => call.args)).toEqual([
+      expect.objectContaining({ environmentIds: ["shared"] }),
     ]);
     expect(writesTo(fake, "down")).toEqual([]);
   });
@@ -473,7 +475,9 @@ describe("bulk action admission", () => {
       });
       const { fake } = setup({
         respond: (call) =>
-          call.connectionId === "a" && call.command === "stop_environment" ? stopped : undefined,
+          call.connectionId === "a" && call.command === "run_environment_lifecycle"
+            ? stopped
+            : undefined,
       });
       await everyRowDrawn();
       fireEvent.click(await row("On A"), { metaKey: true });
@@ -484,7 +488,7 @@ describe("bulk action admission", () => {
         fireEvent.click(restart);
         fireEvent.click(screen.getByTitle(title));
       });
-      await waitFor(() => expect(fake.callsTo("a", "stop_environment")).toHaveLength(1));
+      await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
       expect((screen.getByTitle(title) as HTMLButtonElement).disabled).toBe(true);
       expect((screen.getByTitle("Delete selected") as HTMLButtonElement).disabled).toBe(true);
       expect((await row("On A")).getAttribute("aria-busy")).toBe("true");
@@ -495,8 +499,7 @@ describe("bulk action admission", () => {
       });
       await waitFor(() =>
         expect(writesTo(fake, "a").map((call) => call.command)).toEqual([
-          "stop_environment",
-          "start_environment_background",
+          "run_environment_lifecycle",
         ]),
       );
       await waitFor(() =>
@@ -513,7 +516,7 @@ describe("bulk action admission", () => {
     });
     const { fake } = setup({
       respond: async (call) => {
-        if (call.connectionId === "a" && call.command === "stop_environment") {
+        if (call.connectionId === "a" && call.command === "run_environment_lifecycle") {
           await pending;
           return new Error("Rejected by owner");
         }
@@ -524,10 +527,10 @@ describe("bulk action admission", () => {
     fireEvent.click(await row("On A"), { metaKey: true });
     fireEvent.click(await row("On B"), { metaKey: true });
     fireEvent.click(screen.getByTitle("Restart selected"));
-    await waitFor(() => expect(fake.callsTo("b", "start_environment_background")).toHaveLength(1));
+    await waitFor(() => expect(fake.callsTo("b", "run_environment_lifecycle")).toHaveLength(1));
     fireEvent.click(screen.getByTitle("Stop selected"));
-    await waitFor(() => expect(fake.callsTo("b", "stop_environment")).toHaveLength(2));
-    expect(fake.callsTo("a", "stop_environment")).toHaveLength(1);
+    await waitFor(() => expect(fake.callsTo("b", "run_environment_lifecycle")).toHaveLength(2));
+    expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
     await act(async () => {
       finish();
       await pending;
@@ -541,7 +544,7 @@ describe("bulk action admission", () => {
     expect(mockToastError).toHaveBeenCalledTimes(1);
     // A rejected claim is released, permitting an explicit new attempt.
     fireEvent.click(screen.getByTitle("Stop selected"));
-    await waitFor(() => expect(fake.callsTo("a", "stop_environment")).toHaveLength(2));
+    await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(2));
     await waitFor(() => expect(mockToastError).toHaveBeenCalledTimes(2));
   });
 
@@ -561,7 +564,7 @@ describe("bulk action admission", () => {
     fireEvent.keyDown(deleting, { key: "Enter", ctrlKey: true });
     expect(selected()).toEqual([keyOn("b", "shared")]);
     fireEvent.click(screen.getByTitle("Stop selected"));
-    await waitFor(() => expect(fake.callsTo("b", "stop_environment")).toHaveLength(1));
+    await waitFor(() => expect(fake.callsTo("b", "run_environment_lifecycle")).toHaveLength(1));
     expect(writesTo(fake, "a")).toEqual([]);
   });
 
@@ -585,8 +588,8 @@ describe("bulk action admission", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete all" }));
 
     await waitFor(() =>
-      expect(fake.callsTo("a", "delete_environment").map((call) => call.args)).toEqual([
-        { environmentId: "shared" },
+      expect(fake.callsTo("a", "run_environment_lifecycle").map((call) => call.args)).toEqual([
+        expect.objectContaining({ environmentIds: ["shared"] }),
       ]),
     );
   });
@@ -609,7 +612,11 @@ describe("bulk action admission", () => {
     await waitFor(() => expect(rowIdsOnScreen()).toEqual([keyOn("b", "shared")]));
     expect(selected()).toHaveLength(2);
     fireEvent.click(screen.getByTitle("Stop selected"));
-    await waitFor(() => expect(fake.callsTo("a", "stop_environment")).toHaveLength(2));
+    await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
+    expect(fake.callsTo("a", "run_environment_lifecycle")[0]!.args).toMatchObject({
+      kind: "stop",
+      environmentIds: expect.arrayContaining(["a2", "shared"]),
+    });
     expect(writesTo(fake, "b")).toEqual([]);
   });
 });

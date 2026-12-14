@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:8fa8a057deafc77e6ffb2026e4defe2c1af525ea5ee65cdad383263502d6bd8c",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "background": {
+          "type": "boolean"
+        },
+        "environmentIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": ["start", "restart", "stop", "delete"],
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "background",
+        "environmentIds",
+        "installationId",
+        "kind",
+        "namespace",
+        "requestId"
+      ],
+      "type": "object"
+    }
+  }
+}

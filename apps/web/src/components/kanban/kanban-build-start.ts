@@ -27,12 +27,28 @@ const log = createLogger("web.kanban");
 export function kanbanBuildStartOptions(selection: BuildLaunchSelection) {
   return {
     steps: selection.steps,
+    ...(selection.includeComments !== undefined
+      ? { includeComments: selection.includeComments }
+      : {}),
     reviewers: selection.reviewers,
     reviewPreparation: selection.reviewPreparation,
     deliveryPolicy: selection.deliveryPolicy,
     networkAccessMode: selection.networkAccessMode,
     machine: selection.machine,
   };
+}
+
+/**
+ * Whether Create & Build launches the build after the ticket is saved rather
+ * than with it: on another machine, or from a leaf, whose Kanban builds the
+ * command node admits (docs/architecture/backend-operations.md, "Ticket build
+ * admission"). A leaf refuses a build in `create_complete_ticket`.
+ */
+export function launchesAfterSave(
+  selection: BuildLaunchSelection | undefined,
+  role: NodeScope["role"],
+): boolean {
+  return !!selection && (!!selection.machine || role === "leaf");
 }
 
 /** The phases in which a pipeline is still creating, starting or setting up its environment. */
@@ -127,10 +143,16 @@ export function startKanbanBuildInBackground({
   const run = async () => {
     try {
       const clearing = kanban.getState().pendingBuildStatusClear(task.id);
-      if (clearing) await clearing;
+      let current = task;
+      if (clearing) {
+        await clearing;
+        // The clear unlinked the old build and moved the ticket's revision;
+        // a launch with the revision from before it is rejected as stale.
+        current = kanban.getState().tasks.find((candidate) => candidate.id === task.id) ?? task;
+      }
       if (!isCurrent()) return;
       const pipelineId = await startBuild(
-        task,
+        current,
         selection.environmentType,
         selection.steps.build.agent,
         {

@@ -461,7 +461,7 @@ export class NativeAgentPromptQueueDispatcher {
        * no dispatch ever claimed it. Only for conditions the drain itself can
        * never clear; a transient one must keep retrying instead.
        */
-      reserveHead?: boolean;
+      reserveHeadAtRevision?: number;
       /** Persisted for the user; `reason` is what reaches the log. */
       message?: string;
     },
@@ -478,8 +478,13 @@ export class NativeAgentPromptQueueDispatcher {
       // to the user. Reserving it here gives that path its identity.
       const parkedRequestId =
         requestId ??
-        (park?.reserveHead
-          ? (await this.storage.reservePromptQueueHeadForDispatch(queueKey))?.requestId
+        (park?.reserveHeadAtRevision !== undefined
+          ? (
+              await this.storage.reservePromptQueueHeadForDispatch(
+                queueKey,
+                park.reserveHeadAtRevision,
+              )
+            )?.requestId
           : undefined);
       if (parkedRequestId !== undefined) {
         this.queueAttempts.delete(queueKey);
@@ -620,7 +625,10 @@ export class NativeAgentPromptQueueDispatcher {
       });
     } catch (error) {
       if (!requiredSessionId || !(error instanceof PromptRejectedError)) throw error;
-      const reservation = await this.storage.reservePromptQueueHeadForDispatch(queueKey);
+      const reservation = await this.storage.reservePromptQueueHeadForDispatch(
+        queueKey,
+        queue.revision,
+      );
       if (reservation && queueString(reservation.message, "id") === queueString(head, "id")) {
         await this.storage.failPromptQueueDispatch(queueKey, reservation.requestId, error.message);
         this.clearQueueBackoff(queueKey);
@@ -668,7 +676,10 @@ export class NativeAgentPromptQueueDispatcher {
           : undefined;
       if (agent !== "codex" || !requestId || !nativeAsyncQuestionItemId(requestId)) return;
 
-      const reservation = await this.storage.reservePromptQueueHeadForDispatch(queueKey);
+      const reservation = await this.storage.reservePromptQueueHeadForDispatch(
+        queueKey,
+        queue.revision,
+      );
       if (!reservation || typeof reservation.message !== "object") return;
       const message = reservation.message as Record<string, unknown>;
       const latestSession = await this.storage.getNativeAgentSession(session.key);
@@ -752,7 +763,7 @@ export class NativeAgentPromptQueueDispatcher {
          * here would be worse than silence, because an at-capacity model
          * fails every queued prompt in turn and burns the whole queue.
          */
-        reserveHead: true,
+        reserveHeadAtRevision: queue.revision,
         message: statusDetail
           ? `The ${agent} session failed before this prompt was sent: ${statusDetail.slice(0, 500)}`
           : `The ${agent} session is ${status}; the queued prompt was not sent.`,
@@ -762,7 +773,10 @@ export class NativeAgentPromptQueueDispatcher {
     if (this.host.isStopped()) return;
     const latestDraft = await this.storage.getComposeDraft(draftKey);
     if (composeDraftHoldsQueue(latestDraft?.value)) return;
-    const reservation = await this.storage.reservePromptQueueHeadForDispatch(queueKey);
+    const reservation = await this.storage.reservePromptQueueHeadForDispatch(
+      queueKey,
+      queue.revision,
+    );
     if (!reservation || typeof reservation.message !== "object") return;
     const message = reservation.message as Record<string, unknown>;
     if (!nonBlank(message.text)) {

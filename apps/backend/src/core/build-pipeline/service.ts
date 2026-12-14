@@ -183,8 +183,15 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     input: StartBuildPipelineInput,
     coordinatorLaunchId?: string,
     ticketOperationId?: string,
+    reservedId?: string,
   ): Promise<BuildPipeline> {
-    return this.lifecycle.start(input, coordinatorLaunchId, undefined, ticketOperationId);
+    return this.lifecycle.start(
+      input,
+      coordinatorLaunchId,
+      undefined,
+      ticketOperationId,
+      reservedId,
+    );
   }
 
   /** Backend-only promotion entry point; ordinary launches always run Build. */

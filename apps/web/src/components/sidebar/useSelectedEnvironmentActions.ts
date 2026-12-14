@@ -1,22 +1,22 @@
+import type { BackendId } from "@orkestrator/protocol/federation";
 import { useEffect } from "react";
 import { toast } from "sonner";
-import type { EnvironmentRef } from "@orkestrator/protocol/federation";
+
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useFederationScope } from "@/components/federation/FederationProvider";
 import { reportFederatedActionError } from "@/components/federation/useFederatedEnvironmentActions";
 import type { MachineView } from "@/lib/federation/aggregate";
-import {
-  deleteFederatedEnvironment,
-  restartFederatedEnvironment,
-  stopFederatedEnvironment,
-} from "@/lib/federation/federated-actions";
+import { environmentsClient } from "@orkestrator/protocol/contract/domains/environments";
+import { domainApi } from "@/lib/node-scope/domains/domain-api";
+import { routedBackendClient } from "@/lib/portal/routed-backend-client";
+import { runOnOwner, checkLifecycle, type LifecycleKind } from "@/lib/portal/environment-work";
 import {
   isSelectedEnvironmentReachable,
   isSelectedEnvironmentRunning,
   resolveSelectedEnvironments,
   type SelectedEnvironment,
 } from "@/lib/federation/selected-environments";
-import type { PortalStore } from "@/lib/portal/portal-store";
+
 import {
   claimSidebarAction,
   releaseSidebarAction,
@@ -29,13 +29,11 @@ import type { Environment } from "@/types";
 
 const log = createLogger("web.sidebar");
 
-type RemoteAction = (portal: PortalStore, ref: EnvironmentRef) => Promise<unknown>;
-
 interface BulkAction {
   label: string;
   logEvent: "environment.stop-failed" | "environment.restart-failed" | "environment.delete-failed";
   local: (environmentId: string) => Promise<unknown>;
-  remote: RemoteAction;
+  kind: LifecycleKind;
 }
 
 /**
@@ -73,7 +71,8 @@ export function useSelectedEnvironmentActions({
 
   // An environment deleted elsewhere leaves the selection, whichever machine it was on.
   const resolvedCount = selected.length;
-  const ui = useNodeScope().store(uiStore);
+  const scope = useNodeScope();
+  const ui = scope.store(uiStore);
   useEffect(() => {
     if (resolvedCount === selectionIds.length) return;
     const { selectedEnvironmentIds, setMultiSelection } = ui.getState();
@@ -97,12 +96,33 @@ export function useSelectedEnvironmentActions({
         `${action.label}: skipped ${skipped} ${skipped === 1 ? "environment" : "environments"} on unavailable machines`,
       );
     }
+    // Group by captured owner. Local deletes keep their per-row UI cleanup and
+    // project-home drain, each submitting its own durable delete request.
+    const groups = new Map<BackendId | "", SelectedEnvironment[]>();
+    for (const target of reachable) {
+      const owner = target.remote?.ref.backendId ?? "";
+      const group = groups.get(owner) ?? [];
+      group.push(target);
+      groups.set(owner, group);
+    }
+    const batches = new Map<string, ReturnType<typeof runOnOwner>>();
+    for (const [owner, group] of groups) {
+      if (!owner && (action.kind === "delete" || group.length === 1)) continue;
+      const client = owner ? routedBackendClient(portal, owner) : scope.client;
+      for (let offset = 0; offset < group.length; offset += 128) {
+        const chunk = group.slice(offset, offset + 128);
+        const ids = chunk.map((row) => row.remote?.ref.environmentId ?? row.selectionId);
+        const batch = runOnOwner(domainApi(client, environmentsClient), action.kind, ids);
+        for (const row of chunk) batches.set(row.selectionId, batch);
+      }
+    }
     const results = await Promise.allSettled(
       reachable.map(async (target) => {
         try {
-          return await (target.remote
-            ? action.remote(portal, target.remote.ref)
-            : action.local(target.selectionId));
+          const batch = batches.get(target.selectionId);
+          if (!batch) return await action.local(target.selectionId);
+          const id = target.remote?.ref.environmentId ?? target.selectionId;
+          checkLifecycle((await batch).find((row) => row.environmentId === id)?.operation ?? null);
         } finally {
           releaseSidebarAction(target.selectionId);
         }
@@ -115,7 +135,8 @@ export function useSelectedEnvironmentActions({
         environmentId: target.remote?.ref.environmentId ?? target.selectionId,
         error: formatLogError(result.reason),
       });
-      // This window's own actions report their failures from `useEnvironments`.
+      if (!target.remote && batches.has(target.selectionId))
+        toast.error(`${action.label} failed for ${target.name}`);
       if (target.remote) {
         reportFederatedActionError(action.label, target.remote.machine, result.reason);
       }
@@ -138,7 +159,7 @@ export function useSelectedEnvironmentActions({
           label: "Stop",
           logEvent: "environment.stop-failed",
           local: stopEnvironment,
-          remote: stopFederatedEnvironment,
+          kind: "stop",
         },
         running,
       ),
@@ -148,7 +169,7 @@ export function useSelectedEnvironmentActions({
           label: "Restart",
           logEvent: "environment.restart-failed",
           local: restartEnvironment,
-          remote: restartFederatedEnvironment,
+          kind: "restart",
         },
         running,
       ),
@@ -158,7 +179,7 @@ export function useSelectedEnvironmentActions({
           label: "Delete",
           logEvent: "environment.delete-failed",
           local: deleteEnvironment,
-          remote: deleteFederatedEnvironment,
+          kind: "delete",
         },
         selected,
       ),

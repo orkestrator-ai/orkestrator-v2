@@ -85,7 +85,7 @@ interface Environment {
   projectId: string;
 }
 
-test("Create Environment switches to and submits on a backend one release behind", async ({
+test("Create Environment keeps the draft when the destination predates owner-managed launch", async ({
   browser,
   page,
 }, testInfo) => {
@@ -165,34 +165,35 @@ test("Create Environment switches to and submits on a backend one release behind
       maskColor: "#171717",
     });
     await dialog.getByRole("checkbox", { name: "Launch agent" }).uncheck();
-    const [reply] = await Promise.all([
-      page.waitForResponse(
-        (response) => {
-          const request = response.request();
-          return (
-            request.method() === "POST" &&
-            new URL(request.url()).pathname.endsWith("/__orkestrator/invoke") &&
-            request.postDataJSON()?.command === "create_environment"
-          );
-        },
-        { timeout: 15_000 },
-      ),
-      dialog.getByRole("button", { name: "Create environment", exact: true }).click(),
-    ]);
-    const replyBody = await reply.json();
-    expect(reply.ok(), String(replyBody?.error ?? "Create request failed")).toBe(true);
-    expect(replyBody.result).toMatchObject({ projectId: target.id, name: environmentName });
-    await expect(dialog).toBeHidden();
-    const read = (node: Gateway, projectId: string) =>
-      node.invoke<Environment[]>("get_environments", { projectId });
-    await expect
-      .poll(() => read(leaf, target.id))
-      .toContainEqual(expect.objectContaining({ name: environmentName, projectId: target.id }));
-    expect(await read(command, source.id)).not.toContainEqual(
-      expect.objectContaining({ name: environmentName }),
-    );
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "POST" ||
+        !new URL(request.url()).pathname.endsWith("/__orkestrator/invoke")
+      )
+        return;
+      const command = request.postDataJSON()?.command;
+      if (
+        ["create_environment", "launch_environment", "start_environment_background"].includes(
+          command,
+        )
+      )
+        writes.push(command);
+    });
+    await dialog.getByRole("button", { name: "Create environment", exact: true }).click();
+    await expect(dialog.getByText(/The environment was not created/)).toBeVisible();
+    await expect(dialog.getByLabel("Environment name (optional)")).toHaveValue(environmentName);
+    await expect(prompt).toHaveValue("Keep the handoff text");
+    expect(writes).toEqual([]);
     await page.reload();
-    await expect(page.getByText(environmentName, { exact: true }).first()).toBeVisible();
+    for (const [node, project] of [
+      [leaf, target],
+      [command, source],
+    ] as const) {
+      expect(
+        await node.invoke<Environment[]>("get_environments", { projectId: project.id }),
+      ).not.toContainEqual(expect.objectContaining({ name: environmentName }));
+    }
 
     // A cold machine can hydrate after its advertised checkout disappears.
     // Keep the real portal summary and replace only this tab's project read.

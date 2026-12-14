@@ -55,6 +55,8 @@ import {
   resetPromptQueueRevisions,
 } from "@/lib/prompt-queue-persistence";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
+import { createTmuxPromptTransferBackend } from "../../mocks/tmux-prompt-transfer";
+import { appCommandScope } from "@/lib/node-scope-slots";
 
 const realTmuxClientSnapshot = { ...realTmuxClient };
 
@@ -194,6 +196,14 @@ const promptQueueSnapshot = (
   revision: promptQueueRevision++,
 });
 
+// Editing a queued prompt and interrupting a turn run on the owning backend.
+const transfers = createTmuxPromptTransferBackend({
+  queue: (sessionKey) => appCommandStore(claudeTmuxStore).getState().getQueuedMessages(sessionKey),
+  snapshot: (queueKey, environmentId, messages) =>
+    promptQueueSnapshot(queueKey, environmentId, messages),
+  interrupt: (tabId, environmentId) => interruptSessionMock(tabId, environmentId),
+});
+
 const retryPromptQueueDispatchMock = mock(async (queueKey: string) => {
   const sessionKey = promptQueueSessionKey(queueKey);
   return promptQueueSnapshot(
@@ -217,6 +227,8 @@ function publishTmuxQueueSnapshot(
   const messages = store.getQueuedMessages(sessionKey);
   applyPromptQueueSnapshot<TmuxQueuedMessage>(
     {
+      // Queue revisions and dispatch errors are cached per node scope.
+      scope: appCommandScope(),
       agent: "claude-tmux",
       getQueues: () => appCommandStore(claudeTmuxStore).getState().messageQueue,
       setQueue: (key, nextMessages) => {
@@ -454,7 +466,12 @@ mock.module("@/lib/backend", () => ({
   openInBrowser: openInBrowserMock,
   patchGlobalConfig: patchGlobalConfigMock,
   getClaudeModelCatalog: getClaudeModelCatalogMock,
-  getComposeDraft: getComposeDraftMock,
+  getComposeDraft: async (draftKey: string) =>
+    (await transfers.getComposeDraft(draftKey)) ??
+    (getComposeDraftMock as (key: string) => Promise<unknown>)(draftKey),
+  getPromptTransfer: transfers.getPromptTransfer,
+  startPromptTransfer: transfers.startPromptTransfer,
+  getPromptQueue: transfers.getPromptQueue,
   saveComposeDraft: saveComposeDraftMock,
   deleteComposeDraft: deleteComposeDraftMock,
 }));
@@ -690,6 +707,7 @@ describe("ClaudeTmuxChatTab", () => {
     setMobileViewport(false);
     cleanup();
     resetPromptQueueRevisions();
+    transfers.reset();
     getFileTreeMock.mockReset();
     getFileTreeMock.mockResolvedValue([]);
     getLocalFileTreeMock.mockReset();
@@ -3406,7 +3424,9 @@ Running 1 Explore agent...
 
     fireEvent.click(screen.getByRole("button", { name: "Interrupt" }));
 
-    expect(interruptSessionMock).toHaveBeenCalledWith("tab-1", "env-1");
+    // The owning backend sends the interrupt once it has reviewed the queue.
+    await waitFor(() => expect(interruptSessionMock).toHaveBeenCalledWith("tab-1", "env-1"));
+    expect(interruptSessionMock).toHaveBeenCalledTimes(1);
     expect(stopSessionMock).not.toHaveBeenCalled();
   });
 
@@ -3537,9 +3557,13 @@ Running 1 Explore agent...
       await screen.findByText("Failed to move queued prompt: move storage unavailable"),
     ).toBeTruthy();
 
+    // The owning backend refuses to move the prompt into the draft.
+    transfers.refuseMoves(true);
     fireEvent.click(screen.getByText("first queued"));
     expect(
-      await screen.findByText("Failed to edit queued prompt: remove storage unavailable"),
+      await screen.findByText(
+        "Failed to edit queued prompt: The queue or draft changed, or this prompt cannot be moved. Check both before editing.",
+      ),
     ).toBeTruthy();
 
     fireEvent.click(screen.getAllByTitle("Remove queued prompt")[0]!);
@@ -3619,7 +3643,13 @@ Running 1 Explore agent...
 
     fireEvent.click(screen.getByTitle("Interrupt current response"));
 
-    expect(await screen.findByText("Error: interrupt failed")).toBeTruthy();
+    // The owning backend could not confirm the interrupt it sent.
+    expect(
+      await screen.findByText(
+        "PromptQueueActionError: Interrupt unconfirmed. Check the turn and saved draft before continuing.",
+      ),
+    ).toBeTruthy();
+    expect(interruptSessionMock).toHaveBeenCalledWith("tab-1", "env-1");
     expect(appCommandStore(claudeTmuxStore).getState().getTab(TMUX_STATE_KEY).busy).toBe(true);
   });
 

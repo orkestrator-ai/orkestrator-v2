@@ -65,6 +65,7 @@ function ticketSummary(task: JsonRecord): JsonRecord {
     status: task.status,
     order: task.order,
     createdAt: task.createdAt,
+    updatedAt: task.updatedAt ?? task.createdAt,
     commentCount: Array.isArray(task.comments) ? task.comments.length : 0,
     imageCount: Array.isArray(task.images) ? task.images.length : 0,
     environmentId: task.environmentId,

@@ -716,8 +716,12 @@ export class StorageService {
     );
   }
 
-  reorderEnvironments(projectId: string, environmentIds: string[]): Promise<Environment[]> {
-    return this.repos.projects.reorderEnvironments(projectId, environmentIds);
+  reorderEnvironments(
+    projectId: string,
+    environmentIds: string[],
+    move?: { activeId: string; overId: string; side: "before" | "after" },
+  ): Promise<Environment[]> {
+    return this.repos.projects.reorderEnvironments(projectId, environmentIds, move);
   }
 
   setAllEnvironmentStatusesForContainer(
@@ -1598,8 +1602,9 @@ export class StorageService {
 
   reservePromptQueueHeadForDispatch(
     queueKey: string,
+    expectedRevision?: number,
   ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
-    return this.repos.prompts.reservePromptQueueHeadForDispatch(queueKey);
+    return this.repos.prompts.reservePromptQueueHeadForDispatch(queueKey, expectedRevision);
   }
 
   acknowledgePromptQueueDispatch(

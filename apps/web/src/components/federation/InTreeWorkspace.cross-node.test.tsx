@@ -129,7 +129,21 @@ beforeEach(() => {
             list_build_pipelines: { ids: [], records: [] },
             list_multi_review_workflows: [],
             delete_sessions_by_environment: undefined,
-            delete_environment: undefined,
+            get_environment_work: { installationId: "leaf", namespace: "n", operation: null },
+            run_environment_lifecycle: (args: Readonly<Record<string, unknown>>) =>
+              (args.environmentIds as string[]).map((environmentId) => ({
+                environmentId,
+                operation: {
+                  operationId: "op",
+                  revision: 1,
+                  stage: "completed",
+                  state: "succeeded",
+                  kind: "delete",
+                  targetId: environmentId,
+                  environmentId,
+                  actions: [],
+                },
+              })),
           },
         });
         return windowScope.open({ role: "leaf", client });
@@ -165,16 +179,23 @@ test("the workspace toolbar names the leaf and sends the confirmed deletion ther
   const dialog = await screen.findByRole("alertdialog", { name: "Delete environment" });
   expect(dialog.textContent).toContain("Are you sure you want to delete feature on Machine A?");
   expect(dialog.textContent).toContain("This will delete the git worktree from Machine A.");
-  expect(client.calls("delete_environment")).toHaveLength(0);
+  const deletes = () =>
+    client
+      .calls("run_environment_lifecycle")
+      .map(({ args }) => args)
+      .filter((args) => args.kind === "delete");
+  expect(deletes()).toHaveLength(0);
 
   fireEvent.click(within(dialog).getByRole("button", { name: "Delete on Machine A" }));
 
+  // A durable delete on the leaf that owns it.
   await waitFor(() =>
-    expect(client.calls("delete_environment").map(({ args }) => args)).toEqual([
-      { environmentId: environment.id },
+    expect(deletes()).toEqual([
+      expect.objectContaining({ kind: "delete", environmentIds: [environment.id] }),
     ]),
   );
   const commandCalls = (invoke as unknown as ReturnType<typeof mock>).mock.calls;
+  expect(commandCalls.map(([command]) => command)).not.toContain("run_environment_lifecycle");
   expect(commandCalls.map(([command]) => command)).not.toContain("delete_environment");
 });
 

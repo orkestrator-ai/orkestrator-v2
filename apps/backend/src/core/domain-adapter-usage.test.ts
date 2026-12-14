@@ -66,7 +66,7 @@ describe("recordRendererDomainAdapterUsage", () => {
       recordRendererDomainAdapterUsage(
         [
           { domain: "native-sessions", version: 3, count: 1 },
-          { domain: "native-sessions", version: 6, count: 1 },
+          { domain: "native-sessions", version: 7, count: 1 },
           // Every domain has a client since 7006-7009: a version no adapter
           // list holds is the unlisted pair.
           { domain: "git", version: 7, count: 1 },

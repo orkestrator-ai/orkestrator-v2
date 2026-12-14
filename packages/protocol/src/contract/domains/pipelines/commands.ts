@@ -19,9 +19,9 @@
  *
  * Browser-safe.
  */
-import { OperationStatusSchema } from "../../operation-status.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
+import { OperationStatusSchema } from "../../operation-status.js";
 import { mutableArray } from "../../model-schema.js";
 import { KanbanTaskSchema } from "../kanban/schemas.js";
 import { ClientEnvironmentSchema } from "../environments/models.js";
@@ -212,44 +212,113 @@ export const createDebugBuildCommand = defineCommand({
   critical: ["requestId"],
 });
 
-const buildTarget = { nodeId: Schema.NullOr(Schema.String), projectId: Schema.String };
-export const admitTicketBuildCommand = defineCommand({
-  domain: pipelinesDomain,
-  name: "admit_ticket_build",
-  since: 2,
-  access: "workspace",
-  read: false,
-  args: Schema.Struct({
-    nodeId: buildTarget.nodeId,
-    requestId: Schema.String,
-    input: Schema.Struct(startFields),
-  }),
-  result: BuildPipelineSchema,
-  critical: ["nodeId", "requestId", "input"],
+const ticketChoices = {
+  environmentType: Schema.String,
+  agentType: checked,
+  steps: checked,
+  reviewers: checked,
+  reviewPreparation: checked,
+  environmentOptions: checked,
+  deliveryPolicy: checked,
+  includeComments: Schema.Boolean,
+};
+/**
+ * One revision-bound ticket launch as its owner runs it: the source, the
+ * revision it was shown at and only the choices the launcher made. The owner
+ * resolves the content and saved defaults itself.
+ */
+const ticketLaunch = {
+  ...ticketChoices,
+  projectId: Schema.String,
+  taskId: Schema.String,
+  requestId: Schema.String,
+  revision: Schema.String,
+  installationId: Schema.optionalKey(Schema.String),
+  namespace: Schema.optionalKey(Schema.String),
+  source: Schema.Unknown,
+  existingEnvironmentId: checked,
+  featurePlanId: checked,
+};
+const TicketLaunchSchema = Schema.Struct(ticketLaunch);
+export type TicketLaunch = typeof TicketLaunchSchema.Type;
+const ticketOperation = Schema.Struct({
+  installationId: Schema.String,
+  namespace: Schema.String,
+  operation: Schema.NullOr(
+    Schema.Struct({
+      ...OperationStatusSchema.fields,
+      ticketId: Schema.optionalKey(Schema.String),
+      ticketRevision: Schema.optionalKey(Schema.String),
+      pipelineId: Schema.optionalKey(Schema.String),
+      environmentId: Schema.optionalKey(Schema.String),
+      setup: Schema.Literals(["none", "starting", "approval", "failed", "admitted", "unavailable"]),
+      actions: Schema.Array(Schema.Literals(["refresh", "review", "open", "approve"])),
+    }),
+  ),
 });
-export const getTicketAdmissionCommand = defineCommand({
+export type TicketOperationSnapshot = typeof ticketOperation.Type;
+
+export const getTicketOperationCommand = defineCommand({
   domain: pipelinesDomain,
-  name: "get_ticket_admission",
-  since: 2,
+  name: "get_ticket_operation",
+  since: 3,
   access: "workspace",
   read: true,
   args: Schema.Struct({
-    ...buildTarget,
-    kind: Schema.Literals(["linear", "kanban"]),
-    ticketId: Schema.String,
+    projectId: Schema.String,
+    taskId: Schema.optionalKey(Schema.String),
     requestId: Schema.optionalKey(Schema.String),
   }),
-  result: Schema.NullOr(
-    Schema.Struct({
-      ...OperationStatusSchema.fields,
-      installationId: Schema.String,
-      nodeId: Schema.String,
-      projectId: Schema.String,
-      pipelineId: Schema.NullOr(Schema.String),
-      actions: Schema.Array(Schema.Literals(["refresh", "open", "start"])),
-    }),
-  ),
+  result: ticketOperation,
   critical: [],
+});
+export const createCompleteTicketCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "create_complete_ticket",
+  since: 3,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    requestId: Schema.String,
+    namespace: Schema.String,
+    installationId: Schema.String,
+    title: Schema.String,
+    description: Schema.String,
+    acceptanceCriteria: Schema.String,
+    images: Schema.Array(Schema.Struct({ filename: Schema.String, data: Schema.String })),
+    build: Schema.NullOr(Schema.Struct(ticketChoices)),
+  }),
+  result: ticketOperation,
+  critical: ["requestId", "namespace", "installationId", "images", "acceptanceCriteria", "build"],
+});
+/**
+ * The Build button. On a command node a Kanban or Linear launch is admitted
+ * there first (one build per ticket attempt across the fleet), then run by
+ * `nodeId`'s owner, or by the command node itself when it is null or absent.
+ */
+export const launchTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "launch_ticket_build",
+  since: 3,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...ticketLaunch,
+    nodeId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+  result: BuildPipelineSchema,
+  critical: [
+    "requestId",
+    "installationId",
+    "namespace",
+    "revision",
+    "source",
+    "includeComments",
+    "existingEnvironmentId",
+    "deliveryPolicy",
+    "nodeId",
+  ],
 });
 const destination = {
   controllerId: Schema.String,
@@ -257,20 +326,21 @@ const destination = {
   operationId: Schema.String,
   projectId: Schema.String,
 };
+/** A command node's admitted launch, run by its owner as `launch_ticket_build` would. */
 export const executeTicketBuildCommand = defineCommand({
   domain: pipelinesDomain,
   name: "execute_ticket_build",
-  since: 2,
+  since: 3,
   access: "internal",
   read: false,
-  args: Schema.Struct({ ...destination, source: Schema.String, input: Schema.Struct(startFields) }),
+  args: Schema.Struct({ ...destination, source: Schema.String, launch: TicketLaunchSchema }),
   result: Schema.NullOr(BuildPipelineSchema),
-  critical: ["controllerId", "ownerId", "operationId", "source", "input"],
+  critical: ["controllerId", "ownerId", "operationId", "source", "launch"],
 });
 export const findTicketBuildCommand = defineCommand({
   domain: pipelinesDomain,
   name: "get_ticket_build_outcome",
-  since: 2,
+  since: 3,
   access: "internal",
   read: true,
   args: Schema.Struct({ ...destination, pipelineId: Schema.NullOr(Schema.String) }),
@@ -285,7 +355,7 @@ export const findTicketBuildCommand = defineCommand({
 export const fenceTicketBuildCommand = defineCommand({
   domain: pipelinesDomain,
   name: "fence_ticket_build",
-  since: 2,
+  since: 3,
   access: "internal",
   read: false,
   args: Schema.Struct({
@@ -296,6 +366,7 @@ export const fenceTicketBuildCommand = defineCommand({
   result: Schema.Struct({ fenced: Schema.Boolean }),
   critical: ["controllerId", "ownerId", "operationId", "pipelineId", "release"],
 });
+
 export const launchBuildPipelineCommand = defineCommand({
   domain: pipelinesDomain,
   name: "launch_build_pipeline",
@@ -637,12 +708,13 @@ export const PIPELINES_COMMANDS = [
   startBuildPipelineCommand,
   createFeatureBuildCommand,
   createDebugBuildCommand,
-  admitTicketBuildCommand,
-  getTicketAdmissionCommand,
   executeTicketBuildCommand,
   findTicketBuildCommand,
   fenceTicketBuildCommand,
   launchBuildPipelineCommand,
+  launchTicketBuildCommand,
+  createCompleteTicketCommand,
+  getTicketOperationCommand,
   startFeaturePlanBuildCommand,
   pauseBuildPipelineCommand,
   resumeBuildPipelineCommand,

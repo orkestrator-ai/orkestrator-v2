@@ -35,9 +35,8 @@ export interface NativeQueuedPromptEditingInput extends PromptQueueEditApi {
 }
 
 /**
- * The composer edit (remove the prompt, load it into the draft), for items an
- * in-place edit cannot hold — slash commands, annotation requests — and for a
- * node too old to know in-place edits.
+ * The composer path transfers slash commands into a durable draft. It refuses
+ * annotations and nodes without a safe transfer command before removing anything.
  */
 export type EditInComposer = (message: QueuedMessage) => Promise<void>;
 
@@ -60,7 +59,7 @@ function isSlashCommand(message: QueuedMessage): boolean {
  * The native tab's in-place editing of queued prompts
  * (`@orkestrator/protocol/prompt-queue-edit`): which rows an edit holds, the
  * editor for the one this client is editing, and the choice between editing
- * in place and the older composer edit.
+ * in place and transferring to the composer.
  */
 export function useNativeQueuedPromptEditing(
   input: NativeQueuedPromptEditingInput,

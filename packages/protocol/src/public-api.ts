@@ -1473,10 +1473,13 @@ export interface PublicExecutionState {
   observedAt?: string;
 }
 
-/** Workspace operations share receipts without exposing a generic CLI or MCP mutation. */
-export type OperationName = PublicActionName | "design.launch";
+/**
+ * Workspace-only operations share receipts without exposing a generic CLI or MCP
+ * mutation: design launch and prompt transfer are not CLI actions.
+ */
+export type OperationName = PublicActionName | "design.launch" | "prompt.transfer";
 export function isOperationName(value: unknown): value is OperationName {
-  return value === "design.launch" || isPublicActionName(value);
+  return value === "design.launch" || value === "prompt.transfer" || isPublicActionName(value);
 }
 
 export interface PublicReceipt {

@@ -20,6 +20,7 @@ import {
   isEnvironmentSetupFailure,
   kanbanBuildStartOptions,
   kanbanEnvironmentError,
+  launchesAfterSave,
   MAX_WATCHED_SETUPS,
   pipelineSetupError,
   startKanbanBuildInBackground,
@@ -59,6 +60,24 @@ describe("kanbanBuildStartOptions", () => {
   test("carries the machine the launcher chose, and nothing for this machine", () => {
     expect(kanbanBuildStartOptions(selection({ machine: builder })).machine).toEqual(builder);
     expect(kanbanBuildStartOptions(selection()).machine).toBeUndefined();
+  });
+});
+
+describe("launchesAfterSave", () => {
+  test("launches a build on another machine after the ticket is saved", () => {
+    expect(launchesAfterSave(selection({ machine: builder }), "command")).toBe(true);
+  });
+
+  test("launches every build from a leaf after saving, so the command node admits it", () => {
+    expect(launchesAfterSave(selection(), "leaf")).toBe(true);
+  });
+
+  test("builds with the save on the command node's own machine", () => {
+    expect(launchesAfterSave(selection(), "command")).toBe(false);
+  });
+
+  test("launches nothing when no build was chosen", () => {
+    expect(launchesAfterSave(undefined, "leaf")).toBe(false);
   });
 });
 
@@ -218,6 +237,34 @@ describe("startKanbanBuildInBackground", () => {
       expect(startBuild).toHaveBeenCalledTimes(1);
     } finally {
       store.setState({ pendingBuildStatusClear: original });
+    }
+  });
+
+  test("a start that waited for a clear launches the cleared ticket's revision", async () => {
+    let clearFinished!: () => void;
+    const clear = new Promise<void>((resolve) => (clearFinished = resolve));
+    const store = appCommandStore(kanbanStore);
+    const original = store.getState().pendingBuildStatusClear;
+    const originalTasks = store.getState().tasks;
+    const linked = { ...task, updatedAt: "2026-11-29T01:00:00.000Z", buildPipelineId: "p-old" };
+    store.setState({ pendingBuildStatusClear: () => clear, tasks: [linked] });
+    const startBuild = mock(async (..._args: unknown[]) => "p-1");
+    try {
+      const started = startKanbanBuildInBackground({
+        scope: scope(),
+        task: linked,
+        selection: selection(),
+        startBuild: startBuild as never,
+      });
+      // The backend's answer to the clear: unlinked, with a newer revision.
+      const cleared = { ...task, updatedAt: "2026-11-29T02:00:00.000Z" };
+      store.setState({ tasks: [cleared] });
+      clearFinished();
+      await started;
+      expect(startBuild).toHaveBeenCalledTimes(1);
+      expect(startBuild.mock.calls[0]?.[0]).toEqual(cleared);
+    } finally {
+      store.setState({ pendingBuildStatusClear: original, tasks: originalTasks });
     }
   });
 

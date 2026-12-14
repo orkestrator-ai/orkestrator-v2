@@ -24,6 +24,10 @@ export const PUBLIC_API_LOG_AREAS = defineLogAreas({
         "A project removal's cleanup failed before the registration was deleted; the project is kept.",
       "project-remove.failed":
         "A project removal failed; its record keeps fixed text and this event carries the cause.",
+      "environment-work.failed":
+        "An owner-managed environment launch or lifecycle step failed; its receipt keeps a bounded message and this event carries the cause.",
+      "environment-work.settle-failed":
+        "A stop could not settle an earlier start's pending setup; the reconciler retries.",
     },
   },
 });

@@ -1065,6 +1065,33 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 
 `mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.
 
+### Recurrence 2026-12-13: queued-prompt transfer review fixes
+
+Branch `queued-prompt-recovery-6df3de2be639-r1`, base `7b7788268`.
+`mise run test:browser` with the default workers reached the 30-minute group
+deadline at 2,153 of 2,342 starts. Before it, three cases failed:
+
+- mobile `e2e/NativeTranscriptAnnotations.spec.ts:42` (Enter): the composer
+  kept "Please revise this header" after Enter;
+- mobile `e2e/TranscriptArrival.spec.ts:288`: `toBeGreaterThan(4)` received 3;
+- desktop `e2e/RichTranscriptPerf.spec.ts:4`: the perf stream row was not
+  found within 30 s.
+
+A three-owner rerun with the default workers failed mobile
+`TranscriptArrival.spec.ts:288` and desktop `NativeTranscriptAnnotations.spec.ts:42`
+(Escape) the same way (30 passed, 2 failed, 59.8 s). The three complete owners
+then passed with one worker (85.5 s):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 e2e/NativeTranscriptAnnotations.spec.ts e2e/TranscriptArrival.spec.ts e2e/RichTranscriptPerf.spec.ts
+```
+
+The owners the deadline cut short (desktop `StaticHtmlTranscript` onward, 30
+files) passed in a desktop-only run (187.5 s), and the public-site suite passed
+(45.5 s). The branch changes queued-prompt transfer and compose-draft
+persistence; the same annotation cases failed the same way on 2026-12-12 and
+earlier on 2026-12-13 on branches without it (see above). `mise run flaky:recurrence -- 0382 --base 7b7788268` reported the case
+open.
 ### Recurrence 2026-12-13: fleet update review fixes
 
 Observed on branch `fleet-update-orchestration-683b9f498377-r1` (base
@@ -1091,3 +1118,35 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 
 `mise run flaky:recurrence -- 0382 --base 161227e2a` reported the case open.
 The animation sampling case still needs a case of its own.
+
+### Environment lifecycle review fixes (2026-12-13)
+
+Review validation of `distributed-env-lifecycle-667c023795f0-r1` (base
+7b7788268) ran `mise run test:browser`: 2,168 passed, 3 flaky, 3 failed. The
+branch changes environment lifecycle commands, the sidebar and the create
+dialog, but no transcript, annotation or composer code.
+
+- Desktop CoordinatorActions `:319` ("with reduced motion the jump glow shows
+  without fading and is removed") threw `getBoundingClientRect` of null in
+  `measureJumpGlow`, then passed on the Playwright retry.
+- Desktop NativeTranscriptAnnotations `:42` (Enter and Escape) failed both
+  attempts: "Message Codex" stayed non-empty.
+- Desktop TranscriptArrival `:288` failed both attempts: 1 animating sample,
+  more than 4 expected.
+
+On 2026-12-14 the four owners were rerun together with one worker, at head
+b00526991 (71 passed, 3 failed, 6.7 min):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/GitHubCliSetup.spec.ts e2e/CoordinatorActions.spec.ts e2e/NativeTranscriptAnnotations.spec.ts e2e/TranscriptArrival.spec.ts --workers=1
+```
+
+CoordinatorActions passed in full. The desktop annotation and arrival cases
+passed, but the mobile NativeTranscriptAnnotations `:42` cases (Enter and
+Escape; the draft was not cleared) and mobile TranscriptArrival `:288`
+(3 animating samples) failed. These are not flakes by this register's rule,
+since they failed alone; with the 2026-12-13 annotation failure recorded
+above for another branch, they look like a failure shared with origin/main,
+but that was not checked here. They remain unresolved.
+`mise run flaky:recurrence -- 0382 --base 7b7788268 --registry-ref origin/main`
+reported the case open.

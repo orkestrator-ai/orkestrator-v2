@@ -845,6 +845,7 @@ export function CreateEnvironmentDialog({
   const [isDraggingAttachments, setIsDraggingAttachments] = useState(false);
   /** Why the last create failed, when the dialog reopened with its draft (FB-6). */
   const [restoredError, setRestoredError] = useState<string | null>(null);
+  const [restoredUncertain, setRestoredUncertain] = useState(false);
   const [pendingAttachmentOperations, setPendingAttachmentOperations] = useState(0);
   const [networkAccessMode, setNetworkAccessMode] = useState<NetworkAccessMode>("full");
   const aptNotice = aptPackagesNotice(
@@ -1616,6 +1617,7 @@ export function CreateEnvironmentDialog({
       setShowPortConfig(draft.portMappings.length > 0);
     }
     setRestoredError(failure.error);
+    setRestoredUncertain(failure.uncertain === true);
   });
   useEffect(() => {
     if (!open) {
@@ -2203,7 +2205,12 @@ export function CreateEnvironmentDialog({
               data-testid="create-environment-error"
               className="mx-4 mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-failure sm:mx-6"
             >
-              <span className="font-medium">The environment was not created.</span> {restoredError}
+              <span className="font-medium">
+                {restoredUncertain
+                  ? "The environment may already have been created."
+                  : "The environment was not created."}
+              </span>{" "}
+              {restoredError}
             </p>
           )}
           <Tabs

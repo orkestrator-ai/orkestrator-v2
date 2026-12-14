@@ -1,5 +1,6 @@
 import { attachedController } from "./registry-ticket-sync.js";
-import { registerTicketAdmission, admitTicket } from "../ticket-admission.js";
+import { registerTicketAdmission, admitTicket, isBoardLaunch } from "../ticket-admission.js";
+import { launchTicketOnOwner } from "../public-api/index.js";
 import type { CommandContext } from "./context.js";
 import type { AutoPipelineService } from "../auto-pipeline.js";
 import { createAutoPipelineService } from "../auto-pipeline-wiring.js";
@@ -99,7 +100,9 @@ export function registerBuildPipelineCommands(
     }
     return service;
   };
-  registerTicketAdmission(register, attachedController);
+  registerTicketAdmission(register, attachedController, (launch, ticketOperationId, context) =>
+    launchTicketOnOwner(context, dependencies, launch, ticketOperationId),
+  );
   register(autoPipelineSourcesCommand, ({ environmentId }, context) =>
     auto(context).sources(environmentId),
   );
@@ -158,7 +161,7 @@ export function registerBuildPipelineCommands(
     }),
   );
   /**
-   * The Build button: a ticket plus only the choices the user made; every
+   * Compatibility for earlier Build buttons: a ticket plus only the choices the user made; every
    * omitted step, reviewer and model comes from the saved Build defaults here,
    * the same way the coordinator and the public `build.launch` fill them.
    * `start_build_pipeline` stays for callers that send a complete request.
@@ -543,13 +546,5 @@ export function registerBuildPipelineCommands(
           sessionKeys,
         ),
       ),
-  );
-}
-function isBoardLaunch(source: unknown) {
-  return (
-    !!source &&
-    typeof source === "object" &&
-    "type" in source &&
-    (source.type === "kanban" || source.type === "linear")
   );
 }

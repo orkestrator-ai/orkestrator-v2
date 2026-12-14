@@ -3,7 +3,6 @@ import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { getProjectsCommand } from "@orkestrator/protocol/contract/domains/projects";
 import {
-  admitTicketBuildCommand,
   fenceTicketBuildCommand,
   listBuildPipelinesCommand,
 } from "@orkestrator/protocol/contract/domains/pipelines";
@@ -15,12 +14,24 @@ import type { CommandContext } from "./commands/index.js";
 
 /**
  * Other machines' copies of a ticket build, read before the command node
- * admits a new one (docs/architecture/tickets.md, "One build per ticket
- * attempt"). Pipelines from before the admission ledger, or restarted by their
+ * admits a new one (docs/architecture/backend-operations.md, "Ticket build
+ * admission"). Pipelines from before the admission ledger, or restarted by their
  * owner, still count.
  */
 
-export type Input = (typeof admitTicketBuildCommand.args.Type)["input"];
+/**
+ * What admission reads from a launch: the ticket, and what makes the launch a
+ * separate attempt. A complete start and a revision-bound launch both qualify.
+ */
+export interface Input {
+  readonly taskId?: unknown;
+  readonly projectId?: unknown;
+  readonly source?: unknown;
+  readonly existingEnvironmentId?: unknown;
+  readonly featurePlanId?: unknown;
+  readonly delegationBaseBranch?: unknown;
+  readonly delegationBaseCommit?: unknown;
+}
 export type RecoveryContext = Pick<CommandContext, "nodes" | "storage">;
 export const unavailable =
   "Build owner unavailable or outcome unknown. Refresh the ticket before starting another build.";

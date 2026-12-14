@@ -34,6 +34,7 @@ import {
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import {
   COORDINATOR_MAIL_ADDRESS,
+  COORDINATOR_REQUEST_ID_REUSED_ERROR,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
   coordinatorRuntimeId,
@@ -774,9 +775,35 @@ export function registerCoordinatorCommands(
         if (!input.delegationBaseBranch || !input.delegationBaseCommit) {
           throw new Error("Coordinator build pipelines require an explicit base branch and commit");
         }
+        const payloadHash = actionHash(requestedInput);
+        // A replay answers from its durable association before the ticket is read
+        // again: linking the pipeline advances the ticket's revision, so the
+        // original expectedRevision would refuse a retry of work already started.
+        const earlier = (
+          await context.storage.coordinators.listCoordinatorWorkflowAssociations(projectId)
+        ).find(
+          (item) => item.coordinatorId === coordinatorId && item.requestId === stableRequestId,
+        );
+        if (
+          earlier &&
+          (earlier.kind !== "build-pipeline" ||
+            earlier.nodeId !== undefined ||
+            earlier.payloadHash !== payloadHash)
+        )
+          throw new Error(COORDINATOR_REQUEST_ID_REUSED_ERROR);
+        if (earlier && !earlier.pending) {
+          const existing = await context.storage.getBuildPipeline(earlier.resourceId);
+          if (!existing) throw new Error("Associated build pipeline was not found");
+          return { ...(existing.snapshot as BuildPipeline), replayed: true };
+        }
         // Linked like a Build button launch, so the run reports back to its ticket.
         // The snapshot is the ticket's own text, so Verify judges the ticket's criteria.
-        const ticket = await coordinatorBuildTicket(context, projectId, input);
+        // A pending reservation already passed the revision guard when it was made.
+        const ticket = await coordinatorBuildTicket(
+          context,
+          projectId,
+          earlier ? { ...input, expectedRevision: undefined } : input,
+        );
         if (input.existingEnvironmentId) {
           const environment = await context.storage.getEnvironment(input.existingEnvironmentId);
           if (
@@ -796,7 +823,6 @@ export function registerCoordinatorCommands(
             input.delegationBaseCommit,
           );
         }
-        const payloadHash = actionHash(requestedInput);
 
         const receipt = await context.storage.coordinators.reserveCoordinatorWorkflowAssociation({
           id: randomUUID(),

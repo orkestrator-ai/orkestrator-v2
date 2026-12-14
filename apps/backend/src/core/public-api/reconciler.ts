@@ -3,6 +3,7 @@ import type { OperationName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
 import type { PublicOperationRecord } from "./operation-ledger.js";
+import { abandonedPromptTransfer, isPromptTransferExecuting } from "./prompt-transfer-executors.js";
 import { PROJECT_REMOVE_EFFECTS, publicEnvironmentSummary } from "./summaries.js";
 import type { OperationPatch, PublicActionContext } from "./types.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -82,6 +83,11 @@ const reconcileStart: ReconcileFunction = async (record, context) => {
           message: environment.lifecycleError ?? "Environment setup failed",
         },
       };
+    }
+    // An explicit stop ended this setup; it cannot finish in this or any later
+    // generation, and leaving it active would refuse every later start as busy.
+    if (environment.status === "stopped") {
+      return interrupted("The environment was stopped before setup finished; start it again");
     }
     if (fromPreviousGeneration(record, context) && environment.status !== "running") {
       return interrupted("The backend restarted during setup; start the environment again");
@@ -193,6 +199,14 @@ registerReconciler("environment.recreate", reconcileStart);
 registerReconciler("environment.stop", reconcileStop);
 registerReconciler("environment.delete", reconcileDelete);
 registerReconciler("environment.create", reconcileCreate);
+// A transfer from an earlier process, or one of this process whose executor
+// returned without settling it (a stage write failed after admission), is
+// settled for review. Neither repeats an interrupt.
+registerReconciler("prompt.transfer", async (record, context) =>
+  fromPreviousGeneration(record, context) || !isPromptTransferExecuting(record.requestKey)
+    ? abandonedPromptTransfer(record.stage)
+    : null,
+);
 registerReconciler("project.remove", reconcileProjectRemove);
 for (const action of [
   "environment.fork",
@@ -234,6 +248,71 @@ for (const action of [
   registerReconciler(action, reconcileGenericInFlight);
 }
 
+// Never infer that a previous owner's in-flight start or prompt is safe to repeat.
+const reconcileWorkspaceLifecycle: ReconcileFunction = async (record, context) => {
+  const previous = fromPreviousGeneration(record, context);
+  const kind = record.resolved?.workspaceLifecycle;
+  if (record.stage === "setup" || record.stage === "opening-agent") {
+    const env = await environmentOf(record, context);
+    if (env?.setupApprovalRequired && env.status === "running") return null;
+    // A failed opening attempt that keeps `pendingAgentLaunch` is being
+    // retried by the backend (launch-activity-reconciler); only an error with
+    // no launch left pending is the final outcome.
+    if (
+      !env ||
+      env.status === "stopped" ||
+      env.status === "error" ||
+      env.setupPhase === "failed" ||
+      (record.resolved?.agent &&
+        env.startupAgentSession?.status === "error" &&
+        !env.pendingAgentLaunch)
+    ) {
+      const cause = !env
+        ? "The environment no longer exists."
+        : env.status === "stopped"
+          ? "The environment was stopped before startup finished."
+          : record.resolved?.agent && env.startupAgentSession?.status === "error"
+            ? (env.startupAgentSession.error ?? "The opening agent did not start.")
+            : (env.lifecycleError ?? "Setup did not finish.");
+      return {
+        state: "failed",
+        error: {
+          code: "operation-failed",
+          message: `${cause} Review startup and setup before continuing.`,
+        },
+      };
+    }
+    if (isSetupReady(env)) {
+      if (
+        record.resolved?.agent &&
+        (env.pendingAgentLaunch || env.startupAgentSession?.status === "starting")
+      ) {
+        if (previous)
+          return interrupted("Review the opening session before sending another prompt.");
+        return record.stage === "opening-agent" ? null : { stage: "opening-agent" };
+      }
+      return { state: "succeeded", stage: "completed", result: { environmentId: env.id } };
+    }
+    return previous ? interrupted("Review setup before continuing.") : null;
+  }
+  if (!previous) return null;
+  if (kind === "delete" && record.stage === "deleting") return reconcileDelete(record, context);
+  if ((kind === "create" || kind === "fork") && record.resources.projectId) {
+    const env = await environmentOf(record, context);
+    if (env?.launchRequest?.operationId === record.operationId) {
+      const resources = { environmentId: env.id };
+      if (!record.resolved?.start)
+        return { state: "succeeded", stage: "completed", resources, result: resources };
+      return {
+        ...interrupted("Review the stopped environment before starting it."),
+        stage: "starting",
+        resources,
+      };
+    }
+  }
+  return interrupted("Review the environment before requesting another lifecycle change.");
+};
+
 /** Reconcile one active record; returns the updated record when it changed. */
 export async function reconcileOperation(
   record: PublicOperationRecord,
@@ -245,12 +324,18 @@ export async function reconcileOperation(
     context.command.fleetUpdate?.wake();
     return record;
   }
-  // Owner-bound records (a removal or design launch, or any record that names
-  // the process which admitted it) are kept while that process lives and
-  // handled by their reconciler or closed out once it is gone.
-  const ownerBound = record.action === "project.remove" || record.action === "design.launch";
+  const workspace = record.resolved?.workspaceLifecycle;
+  // Owner-bound records (a removal, design launch or prompt transfer, any
+  // record that names the process which admitted it, or a workspace lifecycle
+  // operation) are kept while that process lives and handled by their
+  // reconciler or closed out once it is gone. The named actions also skip the
+  // stale-admission close-out below.
+  const ownerBound =
+    record.action === "project.remove" ||
+    record.action === "design.launch" ||
+    record.action === "prompt.transfer";
   const ownedByProcess = typeof record.resolved?.ownerPid === "number" && !record.dispatch;
-  if ((ownerBound || ownedByProcess) && fromPreviousGeneration(record, context)) {
+  if ((workspace || ownerBound || ownedByProcess) && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -258,7 +343,7 @@ export async function reconcileOperation(
     )
       return record;
   }
-  if (record.state === "admitted" && !ownerBound) {
+  if (!workspace && record.state === "admitted" && !ownerBound) {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever. One whose recorded owner process is
@@ -289,7 +374,7 @@ export async function reconcileOperation(
     }
     return record;
   }
-  const reconcile = reconcilers.get(record.action);
+  const reconcile = workspace ? reconcileWorkspaceLifecycle : reconcilers.get(record.action);
   if (!reconcile) return record;
   let patch: OperationPatch | null;
   try {
@@ -305,6 +390,7 @@ export async function reconcileOperation(
   const updated = await context.command.storage.publicOperations.updatePublicOperation(
     record.operationId,
     (current) => {
+      if (workspace && current.revision !== record.revision) return null;
       if (!["admitted", "running", "unknown"].includes(current.state)) return null;
       return {
         ...current,

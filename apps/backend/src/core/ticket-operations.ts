@@ -24,7 +24,6 @@ export interface FencedCopy {
 export interface Admission extends TicketOperation {
   nodeId: string;
   source: string;
-  lookup: string;
   attempt: string;
   pipelineId: string | null;
   /** When work was last handed to the destination (epoch ms). */

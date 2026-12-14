@@ -212,6 +212,12 @@ test("reveals a snapshot project while the connection list is pending and fences
       </StartupBlockedScopeContext.Provider>
     );
   }
+  const selectionStarts = () =>
+    fake.invoke.mock.calls.filter(
+      ([command, args]) =>
+        command === "run_environment_lifecycle" &&
+        (args as { kind?: string } | undefined)?.kind === "start",
+    ).length;
   const view = renderInAppCommandScope(<Sidebar blocked />);
   const project = await screen.findByRole("button", { name: /Open acme\/local-app on/ });
   fireEvent.click(project);
@@ -219,16 +225,15 @@ test("reveals a snapshot project while the connection list is pending and fences
   const row = () => screen.getByRole("button", { name: /^local-feature, on / });
   fireEvent.click(row());
   expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(worktree.id);
-  expect(fake.invoke).not.toHaveBeenCalledWith("start_environment", expect.anything());
+  expect(selectionStarts()).toBe(0);
 
   await act(async () => pending.resolve(list));
   fireEvent.click(row());
-  expect(fake.invoke).not.toHaveBeenCalledWith("start_environment", expect.anything());
+  expect(selectionStarts()).toBe(0);
   view.rerender(<Sidebar blocked={false} />);
   fireEvent.click(row());
-  await waitFor(() =>
-    expect(fake.invoke).toHaveBeenCalledWith("start_environment", expect.anything()),
-  );
+  // Selection starts a legacy worktree through the owner's durable lifecycle command.
+  await waitFor(() => expect(selectionStarts()).toBe(1));
 });
 
 test("bound project icons replace machine homes on repository headings", async () => {

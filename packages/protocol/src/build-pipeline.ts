@@ -177,6 +177,8 @@ export interface TaskSnapshotCriterion {
 }
 
 export type TaskSnapshot = {
+  /** Source timestamp when the owning backend froze the content. */
+  sourceRevision?: string;
   title: string;
   description: string;
   acceptanceCriteria: string;
@@ -1703,7 +1705,7 @@ export interface StartBuildPipelineInput {
   maxIterations?: number;
   featurePlanId?: string;
   /**
-   * The launch dialog's "When verified" choice. `launch_build_pipeline` writes
+   * The launch dialog's "When verified" choice. `launch_ticket_build` writes
    * it to a Kanban ticket; a Linear or GitHub build keeps it on the pipeline.
    * The coordinator's tools do not offer it: they use the ticket's policy.
    */
@@ -2284,6 +2286,7 @@ function isTaskSnapshot(value: unknown): value is TaskSnapshot {
     typeof value.title === "string" &&
     typeof value.description === "string" &&
     typeof value.acceptanceCriteria === "string" &&
+    isOptionalString(value.sourceRevision) &&
     isOptionalString(value.coordinatorBrief) &&
     Array.isArray(value.comments) &&
     value.comments.every((comment) => isRecord(comment) && typeof comment.text === "string") &&
@@ -2666,7 +2669,7 @@ export function isBuildPipeline(value: unknown): value is BuildPipeline {
   );
 }
 
-function isPipelineSource(value: unknown): value is BuildPipelineSource {
+export function isPipelineSource(value: unknown): value is BuildPipelineSource {
   if (!isRecord(value) || typeof value.type !== "string") return false;
   if (value.type === "kanban") {
     return typeof value.taskId === "string" && value.taskId.length > 0;

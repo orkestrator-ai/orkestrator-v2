@@ -60,6 +60,50 @@ export function ticketInput(
   } as StartBuildPipelineInput;
 }
 
+/** The revision every fixture Linear issue reports. */
+export const ISSUE_REVISION = "2026-12-01T00:00:00.000Z";
+
+/**
+ * Answers `get_linear_issue` on `h` with a fixture issue at
+ * {@link ISSUE_REVISION}, so a revision-bound launch resolves there.
+ */
+export function serveLinearIssues(h: PublicApiHarness) {
+  h.commands.set("get_linear_issue", async (args: Record<string, unknown>) => ({
+    id: args.issueId,
+    identifier: "X-1",
+    title: "Test",
+    description: "",
+    updatedAt: ISSUE_REVISION,
+    comments: [],
+  }));
+}
+
+/** A Build button launch of Linear issue `ticketId` on `dest`'s project. */
+export function launchRequest(dest: Machine, ticketId = "issue") {
+  return {
+    requestId: randomUUID(),
+    nodeId: dest.nodeId as string | null,
+    projectId: dest.project.id,
+    taskId: ticketId,
+    source: { type: "linear", issueId: ticketId, issueIdentifier: "X-1" },
+    revision: ISSUE_REVISION,
+    includeComments: false,
+    environmentType: "local",
+    agentType: "codex",
+  } as {
+    requestId: string;
+    nodeId: string | null;
+    projectId: string;
+    taskId: string;
+    source: { type: string; issueId: string; issueIdentifier: string };
+    revision: string;
+    includeComments: boolean;
+    environmentType: string;
+    agentType: string;
+    existingEnvironmentId?: string;
+  };
+}
+
 /** Saves a pipeline as its owner would, with or without an admission. */
 export async function seed(
   owner: Machine,
@@ -148,10 +192,14 @@ export async function fleet(count: number) {
       })),
     }),
   };
-  const attach = (h: PublicApiHarness) => Object.assign(h.context, { nodes, nodePortal });
+  const attach = (h: PublicApiHarness) => {
+    Object.assign(h.context, { nodes, nodePortal });
+    serveLinearIssues(h);
+  };
   attach(home.h);
   for (const leaf of leaves) {
     leaf.controllers = [home.nodeId];
+    serveLinearIssues(leaf.h);
     Object.assign(leaf.h.context, {
       nodes: {
         mode: () => "leaf",
@@ -162,10 +210,12 @@ export async function fleet(count: number) {
           input: StartBuildPipelineInput,
           coordinatorLaunchId?: string,
           ticketOperationId?: string,
+          reservedId?: string,
         ) {
           if (leaf.refuse) throw leaf.refuse;
           leaf.started++;
           return seed(leaf, input, "creating-environment", {
+            ...(reservedId ? { id: reservedId } : {}),
             ...(ticketOperationId ? { ticketOperationId } : {}),
             ...(coordinatorLaunchId ? { coordinatorLaunchId } : {}),
           });
@@ -183,13 +233,7 @@ export async function fleet(count: number) {
       attach(home.h);
       return home.h;
     },
-    request(dest: Machine, ticketId = "issue", kind: "linear" | "kanban" = "linear") {
-      return {
-        requestId: randomUUID(),
-        nodeId: dest.nodeId,
-        input: ticketInput(dest.project.id, ticketId, kind),
-      };
-    },
+    request: launchRequest,
   };
 }
 

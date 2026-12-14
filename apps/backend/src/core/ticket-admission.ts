@@ -3,13 +3,12 @@ import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { isBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { getProjectCommand } from "@orkestrator/protocol/contract/domains/projects";
 import {
-  admitTicketBuildCommand,
   executeTicketBuildCommand,
   fenceTicketBuildCommand,
   findTicketBuildCommand,
-  getTicketAdmissionCommand,
+  type TicketLaunch,
 } from "@orkestrator/protocol/contract/domains/pipelines";
-import { intentFingerprint, operationStatus, requestKey } from "./public-api/operation-ledger.js";
+import { intentFingerprint, requestKey } from "./public-api/operation-ledger.js";
 import { type Admission, newTicketOperation } from "./ticket-operations.js";
 import { isRecordedProcessAlive } from "./process-identity.js";
 import { launchBuildPipeline } from "./build-pipeline/launch.js";
@@ -39,7 +38,6 @@ const store = "ticket-admissions";
 export const DISPATCH_SETTLE_MS = 10 * 60 * 1000;
 /** Requests this process is handing to a destination now. */
 const dispatching = new Set<string>();
-const MAX_LOOKUP_RECONCILES = 20;
 
 async function identity(context: RecoveryContext) {
   return (await context.storage.previewServices.getPreviewBackendIdentity()).instanceId;
@@ -243,7 +241,6 @@ async function reserve(
   const candidate: Admission = {
     ...newTicketOperation(self, projectId, requestId, key, fingerprint),
     source,
-    lookup: intentFingerprint("build.launch", [ticket(input).kind, String(input.taskId).trim()]),
     attempt,
     nodeId,
     pipelineId: null,
@@ -380,17 +377,36 @@ export async function reconcileTicketAdmissions(
   }
 }
 
+/** Kanban and Linear builds: one per ticket attempt across the fleet. GitHub builds stay local. */
+export function isBoardLaunch(source: unknown) {
+  return (
+    !!source &&
+    typeof source === "object" &&
+    "type" in source &&
+    (source.type === "kanban" || source.type === "linear")
+  );
+}
+
+/**
+ * Admits one ticket build on the command node and runs it on its owner.
+ * `localExecute` runs it here (the default fills saved defaults and starts).
+ * Another machine runs only a revision-bound `launch`, which it resolves
+ * against its own copy of the ticket (`execute_ticket_build`).
+ */
 export async function admitTicket(
   context: CommandContext,
   input: Input,
   destination: string | null,
   requestId: string = randomUUID(),
   localExecute?: (operationId: string) => Promise<BuildPipeline>,
+  launch?: TicketLaunch,
 ) {
   if (context.nodes?.mode() === "leaf")
     throw new Error("Start ticket builds through the command node");
   const self = await identity(context);
   const nodeId = destination ?? self;
+  if (nodeId !== self && !launch)
+    throw notStarted(new Error("Only a revision-bound ticket launch can run on another machine"));
   const { kind, id, projectId } = ticket(input);
   const key = requestKey("operator", "build.launch", self, requestId);
   const fingerprint = intentFingerprint("build.launch", { nodeId, input });
@@ -445,7 +461,7 @@ export async function admitTicket(
           operationId: row.operationId,
           projectId,
           source,
-          input,
+          launch: launch!,
         })
       : (localExecute?.(row.operationId) ?? launchBuildPipeline(input, context, row.operationId)),
   );
@@ -492,13 +508,18 @@ export async function admitTicket(
 const MULTIPLE_CONTROLLERS =
   "This machine is attached to more than one command node, so no single command node can guarantee one build per ticket. Detach the other command node, or start the build from a machine attached to only one.";
 
+/** Runs an admitted launch on this machine, as `launch_ticket_build` would, stamped with the admission. */
+export type OwnerTicketLaunch = (
+  launch: TicketLaunch,
+  ticketOperationId: string,
+  context: CommandContext,
+) => Promise<BuildPipeline>;
+
 export function registerTicketAdmission(
   register: CommandRegistrar,
   attachedController: (args: { controllerId: string }, context: CommandContext) => string,
+  runOwnerLaunch: OwnerTicketLaunch,
 ) {
-  register(admitTicketBuildCommand, ({ input, nodeId, requestId }, context) =>
-    admitTicket(context, input, nodeId, requestId),
-  );
   register(
     findTicketBuildCommand,
     async ({ controllerId, ownerId, operationId, projectId, pipelineId }, context) => {
@@ -522,21 +543,21 @@ export function registerTicketAdmission(
   );
   register(
     executeTicketBuildCommand,
-    async ({ controllerId, ownerId, operationId, projectId, source, input }, context) => {
+    async ({ controllerId, ownerId, operationId, projectId, source, launch }, context) => {
       attachedController({ controllerId }, context);
-      if (ownerId !== (await identity(context)) || ticket(input).projectId !== projectId)
+      if (ownerId !== (await identity(context)) || ticket(launch).projectId !== projectId)
         throw new Error(unavailable);
       try {
         // Two command nodes sharing this machine each see only their own
         // reservations, so neither could prove the ticket is free.
         if ((context.nodes?.listControllers().length ?? 0) > 1)
           throw new Error(MULTIPLE_CONTROLLERS);
-        const target = ticket(input);
+        const target = ticket(launch);
         if (
           source !== (await sourceKey(context, ownerId, ownerId, projectId, target.kind, target.id))
         )
           throw new Error("This machine's project is not the ticket's repository");
-        return await launchBuildPipeline(input, context, operationId);
+        return await runOwnerLaunch(launch, operationId, context);
       } catch (error) {
         const local = await findLocal(context, projectId, operationId, null);
         if (local) return local;
@@ -545,54 +566,4 @@ export function registerTicketAdmission(
       }
     },
   );
-  register(getTicketAdmissionCommand, async (args, context) => {
-    const self = await identity(context);
-    const all = await context.storage.publicOperations.ticketOperations(store);
-    const nodeId = args.nodeId ?? self;
-    let source: string;
-    try {
-      source = await sourceKey(context, self, nodeId, args.projectId, args.kind, args.ticketId);
-    } catch (error) {
-      // The destination may be offline. Its last reservation still identifies the owner.
-      const lookup = intentFingerprint("build.launch", [args.kind, args.ticketId]);
-      const direct = all.findLast(
-        (row) =>
-          row.installationId === self &&
-          row.projectId === args.projectId &&
-          row.nodeId === nodeId &&
-          row.lookup === lookup,
-      );
-      if (!direct) throw error;
-      source = direct.source;
-    }
-    const rows = all.filter(
-      (row) =>
-        row.installationId === self &&
-        row.source === source &&
-        (!args.requestId || row.requestId === args.requestId),
-    );
-    // Several attempts may be held. Reconcile them before choosing, so a
-    // finished attempt cannot hide another that is still running.
-    const current = [];
-    for (const [index, row] of rows.entries())
-      current.push(
-        held(row) && index >= rows.length - MAX_LOOKUP_RECONCILES
-          ? (await reconcile(context, row)).row
-          : row,
-      );
-    const row = current.findLast(held) ?? current.at(-1);
-    if (!row) return null;
-    return {
-      ...operationStatus(row),
-      installationId: self,
-      nodeId: row.nodeId,
-      projectId: row.projectId,
-      pipelineId: row.pipelineId,
-      actions: held(row)
-        ? row.state === "running" && row.pipelineId
-          ? (["open", "refresh"] as const)
-          : (["refresh"] as const)
-        : (["start"] as const),
-    };
-  });
 }

@@ -7,6 +7,7 @@ import { createPublicApiHarness, type PublicApiHarness } from "../public-api/tes
 import { reconcileTicketAdmissions } from "../ticket-admission.js";
 import { createProject } from "../storage/service.js";
 import { linearBoardLinkKey } from "../storage/linear.js";
+import { launchRequest, serveLinearIssues } from "./ticket-operations-test-support.js";
 
 const nodes: PublicApiHarness[] = [];
 const original = globalThis.fetch;
@@ -63,6 +64,7 @@ test("two clients race across isolated destinations, lose a reply and rediscover
   };
   Object.assign(home.h.context, { nodes: fleet });
   for (const dest of [a, b]) {
+    serveLinearIssues(dest.h);
     Object.assign(dest.h.context, {
       nodes: { listControllers: () => [{ controllerId: home.nodeId }] },
       buildPipelines: {
@@ -70,10 +72,11 @@ test("two clients race across isolated destinations, lose a reply and rediscover
           input: StartBuildPipelineInput,
           _coordinator: unknown,
           ticketOperationId: string,
+          reservedId: string,
         ) {
           const pipeline: BuildPipeline = {
             ...input,
-            id: randomUUID(),
+            id: reservedId,
             ticketOperationId,
             environmentId: "",
             phase: "creating-environment",
@@ -91,25 +94,9 @@ test("two clients race across isolated destinations, lose a reply and rediscover
       },
     });
   }
-  const request = (dest: typeof a) => ({
-    requestId: randomUUID(),
-    nodeId: dest.nodeId,
-    input: {
-      projectId: dest.project.id,
-      taskId: "issue",
-      taskTitle: "Test",
-      environmentType: "local",
-      agentType: "codex",
-      source: { type: "linear", issueId: "issue", issueIdentifier: "X-1" },
-      taskSnapshot: {
-        title: "Test",
-        description: "",
-        acceptanceCriteria: "",
-        comments: [],
-        images: [],
-      },
-    },
-  });
+  const request = (dest: typeof a) => launchRequest(dest);
+  const admissions = (h: PublicApiHarness) =>
+    h.storage.publicOperations.ticketOperations("ticket-admissions");
   await expect(
     invoke(a.h, "get_ticket_build_outcome", {
       controllerId: b.nodeId,
@@ -121,66 +108,56 @@ test("two clients race across isolated destinations, lose a reply and rediscover
   ).rejects.toThrow("not attached");
   const starts = [request(a), request(b)];
   const results = await Promise.allSettled(
-    starts.map((args) => invoke(home.h, "admit_ticket_build", args)),
+    starts.map((args) => invoke(home.h, "launch_ticket_build", args)),
   );
   expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
   expect(dispatched).toBe(1);
   const next = await restart(home.h);
   Object.assign(next.context, { nodes: fleet });
-  const lookup = { nodeId: null, projectId: home.project.id, kind: "linear", ticketId: "issue" };
-  expect(await invoke(next, "get_ticket_admission", lookup)).toMatchObject({ state: "unknown" });
+  expect((await admissions(next))[0]).toMatchObject({ state: "unknown" });
   await expect(
-    invoke(next, "admit_ticket_build", {
+    invoke(next, "launch_ticket_build", {
       ...request(a),
       nodeId: null,
-      input: { ...request(a).input, projectId: home.project.id },
+      projectId: home.project.id,
     }),
   ).rejects.toThrow("unknown");
   online = true;
   await reconcileTicketAdmissions(next.context);
-  expect(
-    (await next.storage.publicOperations.ticketOperations("ticket-admissions"))[0],
-  ).toMatchObject({ state: "running" });
-  const status = await invoke<{ nodeId: string; pipelineId: string }>(
-    next,
-    "get_ticket_admission",
-    lookup,
-  );
+  const status = (await admissions(next))[0]!;
   expect(status).toMatchObject({ state: "running", stage: "creating-environment" });
   const winner = starts.find((s) => s.nodeId === status.nodeId)!;
+  const owner = [a, b].find((d) => d.nodeId === winner.nodeId)!;
+  // The destination ran the launch under the caller's key, though its reply was lost.
+  const receipt = await invoke<{ operation: { state: string; pipelineId: string } }>(
+    owner.h,
+    "get_ticket_operation",
+    { projectId: winner.projectId, taskId: "issue", requestId: winner.requestId },
+  );
+  expect(receipt.operation).toMatchObject({ state: "succeeded", pipelineId: status.pipelineId });
   online = false;
-  expect(
-    await invoke(next, "get_ticket_admission", {
-      ...lookup,
-      nodeId: winner.nodeId,
-      projectId: winner.input.projectId,
-    }),
-  ).toMatchObject({ state: "unknown", pipelineId: status.pipelineId, actions: ["refresh"] });
+  await reconcileTicketAdmissions(next.context);
+  expect((await admissions(next))[0]).toMatchObject({
+    state: "unknown",
+    pipelineId: status.pipelineId,
+  });
   online = true;
-  expect(await invoke(next, "admit_ticket_build", winner)).toMatchObject({ id: status.pipelineId });
+  expect(await invoke(next, "launch_ticket_build", winner)).toMatchObject({
+    id: status.pipelineId,
+  });
   await expect(
-    invoke(next, "admit_ticket_build", request(winner.nodeId === a.nodeId ? b : a)),
+    invoke(next, "launch_ticket_build", request(winner.nodeId === a.nodeId ? b : a)),
   ).rejects.toThrow("reserved");
   expect(dispatched).toBe(1);
-  const independent = request(a);
-  independent.input.taskId = "another";
-  independent.input.source.issueId = "another";
-  expect(await invoke(next, "admit_ticket_build", independent)).toMatchObject({
+  const independent = launchRequest(a, "another");
+  expect(await invoke(next, "launch_ticket_build", independent)).toMatchObject({
     taskId: "another",
   });
-  const distinct = request(b);
-  expect(
-    await invoke(next, "admit_ticket_build", {
-      ...distinct,
-      input: { ...distinct.input, existingEnvironmentId: "other" },
-    }),
-  ).toMatchObject({ taskId: "issue" });
+  const distinct = { ...request(b), existingEnvironmentId: "other" };
+  expect(await invoke(next, "launch_ticket_build", distinct)).toMatchObject({ taskId: "issue" });
   expect(dispatched).toBe(3);
   await expect(
-    invoke(next, "admit_ticket_build", {
-      ...winner,
-      input: { ...winner.input, taskTitle: "Changed" },
-    }),
+    invoke(next, "launch_ticket_build", { ...winner, environmentType: "containerized" }),
   ).rejects.toThrow("different choices");
 });
 

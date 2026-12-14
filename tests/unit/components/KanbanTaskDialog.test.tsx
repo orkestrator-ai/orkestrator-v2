@@ -82,11 +82,20 @@ const readImageMock = mock(async (_pastedBlob?: Blob | null): Promise<ClipboardI
   throw new Error("no image");
 });
 
+const owner = { installationId: "node", namespace: "current" };
+const confirmed = { ...owner, operation: { state: "succeeded", ticketId: "task-created" } };
+const lookup = mock(async (_args: unknown) => ({
+  ...owner,
+  operation: null as typeof confirmed.operation | null,
+}));
+const createTicket = mock(
+  async (_input: Parameters<typeof realBackend.createCompleteTicket>[0]) => confirmed,
+);
 const addTaskMock = mock(
   async (_projectId: string, _title: string, _description: string): Promise<string | undefined> =>
     "task-created",
 );
-const updateTaskMock = mock(async (_taskId: string, _updates: KanbanTaskUpdates) => {});
+const updateTaskMock = mock(async (_taskId: string, _updates: KanbanTaskUpdates) => true);
 const updateTaskContentMock = mock(
   async (
     _taskId: string,
@@ -97,7 +106,7 @@ const deleteTaskMock = mock(async (_taskId: string) => {});
 const moveTaskMock = mock(async (_taskId: string, _status: KanbanTask["status"]) => {});
 const addCommentMock = mock(async (_taskId: string, _text: string) => true);
 const deleteCommentMock = mock(async (_taskId: string, _commentId: string) => {});
-const addImageMock = mock(async (_taskId: string, _filename: string, _data: string) => {});
+const addImageMock = mock(async (_taskId: string, _filename: string, _data: string) => true);
 const deleteImageMock = mock(async (_taskId: string, _imageId: string) => {});
 
 // Snapshot-and-restore the narrow app modules we stub so the global Bun module
@@ -129,6 +138,8 @@ mock.module("@/lib/backend", () => ({
   openInBrowser: openInBrowserMock,
   getEnvironmentHead: getEnvironmentHeadMock,
   getCachedOpenCodeModelCatalog: getCachedOpenCodeModelCatalogMock,
+  getTicketOperation: lookup,
+  createCompleteTicket: createTicket,
   getComposeDraft: getComposeDraftMock,
   saveComposeDraft: saveComposeDraftMock,
   deleteComposeDraft: deleteComposeDraftMock,
@@ -394,10 +405,12 @@ describe("KanbanTaskDialog", () => {
     readImageMock.mockImplementation(async () => {
       throw new Error("no image");
     });
+    createTicket.mockClear();
+    lookup.mockClear();
     addTaskMock.mockClear();
     addTaskMock.mockImplementation(async () => "task-created");
     updateTaskMock.mockClear();
-    updateTaskMock.mockImplementation(async () => {});
+    updateTaskMock.mockImplementation(async () => true);
     updateTaskContentMock.mockClear();
     updateTaskContentMock.mockImplementation(async () => true);
     deleteTaskMock.mockClear();
@@ -857,7 +870,7 @@ describe("KanbanTaskDialog", () => {
   });
 
   test("keeps the create-task draft when task creation fails", async () => {
-    addTaskMock.mockResolvedValueOnce(undefined);
+    createTicket.mockRejectedValueOnce(new Error("unreachable"));
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
     );
@@ -868,7 +881,7 @@ describe("KanbanTaskDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
 
     await waitFor(() => {
-      expect(addTaskMock).toHaveBeenCalledTimes(1);
+      expect(createTicket).toHaveBeenCalledTimes(1);
       expect(saveComposeDraftMock).toHaveBeenCalledWith(
         "kanban-create:project-1:task",
         "project",
@@ -907,12 +920,18 @@ describe("KanbanTaskDialog", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
 
-    expect(onOpenChange).toHaveBeenCalledWith(false);
     await waitFor(() => {
-      expect(addTaskMock).toHaveBeenCalledWith("project-1", "New task", "New description");
-      expect(updateTaskMock).toHaveBeenCalledWith("task-created", {
-        acceptanceCriteria: "Done means shipped",
-      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(createTicket).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectId: "project-1",
+          title: "New task",
+          description: "New description",
+          acceptanceCriteria: "Done means shipped",
+          build: null,
+        }),
+      );
+      expect(updateTaskMock).not.toHaveBeenCalled();
       expect(deleteComposeDraftMock).toHaveBeenCalledWith("kanban-create:project-1:task", 1);
     });
   });
@@ -1370,7 +1389,9 @@ describe("KanbanTaskDialog", () => {
     fireEvent.keyDown(title, { key: "Enter" });
 
     await waitFor(() => {
-      expect(addTaskMock).toHaveBeenCalledWith("project-1", "Keyboard task", "");
+      expect(createTicket).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Keyboard task" }),
+      );
     });
   });
 
@@ -1598,8 +1619,13 @@ describe("KanbanTaskDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
 
     await waitFor(() => {
-      expect(addTaskMock).toHaveBeenCalledWith("project-1", "Task with image", "");
-      expect(addImageMock).toHaveBeenCalledWith("task-created", "attached.png", expect.any(String));
+      expect(createTicket).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Task with image",
+          images: [{ filename: "attached.png", data: expect.any(String) }],
+        }),
+      );
+      expect(addImageMock).not.toHaveBeenCalled();
     });
   });
 
@@ -1678,8 +1704,8 @@ describe("KanbanTaskDialog", () => {
     });
   });
 
-  test("reports failed image persistence after creating a task", async () => {
-    addImageMock.mockRejectedValueOnce(new Error("disk full"));
+  test("reports failed image persistence and keeps the draft", async () => {
+    createTicket.mockRejectedValueOnce(new Error("disk full"));
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
     );
@@ -1694,7 +1720,14 @@ describe("KanbanTaskDialog", () => {
     });
     await screen.findByAltText("failure.png");
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("Failed to save 1 image"));
+    // The ledger has no row for the key: nothing was saved, and the draft stays.
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Task could not be saved. Your draft is still available.",
+      ),
+    );
+    expect(screen.getByAltText("failure.png")).toBeTruthy();
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
   });
 
   test("removes a pending image before creating the task", async () => {
@@ -1717,199 +1750,109 @@ describe("KanbanTaskDialog", () => {
       target: { value: "No image task" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
-    await waitFor(() => expect(addTaskMock).toHaveBeenCalled());
+    await waitFor(() => expect(createTicket).toHaveBeenCalled());
     expect(addImageMock).not.toHaveBeenCalled();
   });
 
-  test("does not start a build when task creation returns no id", async () => {
-    addTaskMock.mockImplementationOnce(async () => "");
+  test("a failed complete write retains the criteria and image without a separate launch", async () => {
+    createTicket.mockResolvedValueOnce({ ...owner, operation: { state: "failed", ticketId: "" } });
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
     );
-    fireEvent.change(screen.getByPlaceholderText("Task title..."), {
-      target: { value: "Failed creation" },
-    });
-    launchBuild("Container");
-
-    // The store reports a failed create itself; the dialog only stops.
-    await waitFor(() => expect(addTaskMock).toHaveBeenCalled());
-    expect(toastErrorMock).not.toHaveBeenCalledWith("Failed to create task");
-    expect(startBuildMock).not.toHaveBeenCalled();
-  });
-
-  test("continues a build when acceptance criteria persistence fails", async () => {
-    const createdTask = makeTask({
-      id: "task-created",
-      title: "Partial build task",
-    });
-    addTaskMock.mockImplementationOnce(async () => {
-      appCommandStore(kanbanStore).setState({ tasks: [createdTask] });
-      return createdTask.id;
-    });
-    updateTaskMock.mockRejectedValueOnce(new Error("storage unavailable"));
-    renderInAppCommandScope(
-      <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
-    );
-    fireEvent.change(screen.getByPlaceholderText("Task title..."), {
-      target: { value: createdTask.title },
-    });
+    fireEvent.change(screen.getByPlaceholderText("Task title..."), { target: { value: "Task" } });
     fireEvent.change(screen.getByPlaceholderText("Define what 'done' looks like..."), {
       target: { value: "Persist this" },
     });
-    launchBuild("Local");
-
-    await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Task created but acceptance criteria could not be saved",
-      );
-      expect(startBuildMock).toHaveBeenCalledWith(
-        createdTask,
-        "local",
-        "claude",
-        expect.objectContaining({
-          steps: defaultSteps(),
-          reviewers: expect.any(Array),
-          reviewPreparation: expect.any(Object),
-        }),
-      );
+    fireEvent.change(document.querySelector("input[type=file]")!, {
+      target: { files: [new File(["image"], "failure.png", { type: "image/png" })] },
     });
-  });
-
-  test("reports when a newly created task cannot be found for building", async () => {
-    renderInAppCommandScope(
-      <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
-    );
-    fireEvent.change(screen.getByPlaceholderText("Task title..."), {
-      target: { value: "Missing build task" },
-    });
-    launchBuild("Container");
-    await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith("Task created but could not start build");
-    });
-    expect(startBuildMock).not.toHaveBeenCalled();
-  });
-
-  test("creates a task and starts its local build", async () => {
-    const createdTask = makeTask({
-      id: "task-created",
-      title: "Created build task",
-    });
-    addTaskMock.mockImplementationOnce(async () => {
-      appCommandStore(kanbanStore).setState({ tasks: [createdTask] });
-      return createdTask.id;
-    });
-    renderInAppCommandScope(
-      <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
-    );
-    fireEvent.change(screen.getByPlaceholderText("Task title..."), {
-      target: { value: createdTask.title },
-    });
+    await screen.findByAltText("failure.png");
     launchBuild("Local");
     await waitFor(() =>
-      expect(startBuildMock).toHaveBeenCalledWith(
-        createdTask,
-        "local",
-        "claude",
-        expect.objectContaining({
-          steps: defaultSteps(),
-          reviewers: expect.any(Array),
-          reviewPreparation: expect.any(Object),
-        }),
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Task could not be saved. Check the images and try again.",
       ),
     );
+    expect(createTicket).toHaveBeenCalledWith(
+      expect.objectContaining({
+        acceptanceCriteria: "Persist this",
+        images: [{ filename: "failure.png", data: expect.any(String) }],
+        build: expect.objectContaining({ steps: defaultSteps(), environmentType: "local" }),
+      }),
+    );
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
+    expect(startBuildMock).not.toHaveBeenCalled();
+    expect(screen.getByAltText("failure.png")).toBeTruthy();
+    // The create answer alone does not release the key: the ledger confirms it.
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup.mock.calls[1]).toEqual(lookup.mock.calls[0]);
   });
 
-  test("reports rejected pending images but still starts the created task build", async () => {
-    const createdTask = makeTask({
-      id: "task-created",
-      title: "Build with missing image",
-    });
-    addTaskMock.mockImplementationOnce(async () => {
-      appCommandStore(kanbanStore).setState({ tasks: [createdTask] });
-      return createdTask.id;
-    });
-    addImageMock.mockRejectedValueOnce(new Error("disk full"));
-    renderInAppCommandScope(
-      <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
-    );
-    fireEvent.change(screen.getByPlaceholderText("Task title..."), {
-      target: { value: createdTask.title },
-    });
-    const fileInput = document.querySelector<HTMLInputElement>("input[type='file']")!;
-    fireEvent.change(fileInput, {
-      target: {
-        files: [new File(["image"], "unwritten.png", { type: "image/png" })],
-      },
-    });
-    await screen.findByAltText("unwritten.png");
-
-    launchBuild("Container");
-
-    await waitFor(() => {
-      expect(toastErrorMock).toHaveBeenCalledWith("Failed to save 1 image");
-      expect(startBuildMock).toHaveBeenCalledWith(
-        createdTask,
-        "containerized",
-        "claude",
-        expect.objectContaining({
-          steps: defaultSteps(),
-          reviewers: expect.any(Array),
-          reviewPreparation: expect.any(Object),
-        }),
-      );
-    });
-  });
-
-  test("create-and-build returns to the board before the build start settles", async () => {
-    const onOpenChange = mock(() => {});
-    const createdTask = makeTask({ id: "task-created", title: "Background build" });
-    addTaskMock.mockImplementationOnce(async () => {
-      appCommandStore(kanbanStore).setState({ tasks: [createdTask] });
-      return createdTask.id;
-    });
-    const pending = deferred<string | undefined>();
-    startBuildMock.mockImplementationOnce(() => pending.promise);
-    renderInAppCommandScope(
-      <KanbanTaskDialog
-        task={null}
-        open
-        onOpenChange={onOpenChange}
-        createForProjectId="project-1"
-      />,
-    );
-    fireEvent.change(screen.getByPlaceholderText("Task title..."), {
-      target: { value: createdTask.title },
-    });
-
-    launchBuild("Container");
-    await waitFor(() => expect(startBuildMock).toHaveBeenCalledTimes(1));
-    // Closed while the environment is still being created.
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(startBuildMock.mock.calls[0]![3]).toEqual(
-      expect.objectContaining({ openEnvironment: false }),
-    );
-    expect(appCommandStore(kanbanStore).getState().buildStarts.get(createdTask.id)?.status).toBe(
-      "starting",
-    );
-
-    await act(async () => {
-      pending.resolve(undefined);
+  test("switching away before acknowledgement leaves a recoverable submission on reload", async () => {
+    const pending = deferred<void>();
+    createTicket.mockImplementationOnce(async () => {
       await pending.promise;
+      return confirmed;
     });
-    expect(appCommandStore(kanbanStore).getState().buildStarts.get(createdTask.id)).toEqual(
-      expect.objectContaining({ status: "failed" }),
+    const openDialog = () =>
+      renderInAppCommandScope(
+        <KanbanTaskDialog
+          task={null}
+          open
+          onOpenChange={() => {}}
+          createForProjectId="project-1"
+        />,
+      );
+    const view = openDialog();
+    fireEvent.change(screen.getByPlaceholderText("Task title..."), { target: { value: "Task" } });
+    launchBuild("Container");
+    await waitFor(() => expect(createTicket).toHaveBeenCalledTimes(1));
+    const value = saveComposeDraftMock.mock.calls.at(-1)![3];
+    view.unmount();
+    await act(async () => pending.resolve());
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
+    getComposeDraftMock.mockResolvedValueOnce({
+      draftKey: "kanban-create:project-1:task",
+      ownerType: "project",
+      ownerId: "project-1",
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      value,
+    });
+    lookup.mockResolvedValueOnce(confirmed);
+    openDialog();
+    await waitFor(() => expect(deleteComposeDraftMock).toHaveBeenCalledTimes(1));
+    expect(lookup.mock.calls[1]).toEqual(lookup.mock.calls[0]);
+    expect(createTicket).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lost acknowledgement reconciles by key before discarding the draft", async () => {
+    lookup.mockResolvedValueOnce({ ...owner, operation: null }).mockResolvedValueOnce(confirmed);
+    const pending = deferred<void>();
+    createTicket.mockImplementationOnce(async () => {
+      await pending.promise;
+      throw new Error("lost");
+    });
+    const close = mock(() => {});
+    renderInAppCommandScope(
+      <KanbanTaskDialog task={null} open onOpenChange={close} createForProjectId="project-1" />,
     );
-    expect(addTaskMock).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByPlaceholderText("Task title..."), { target: { value: "Task" } });
+    launchBuild("Container");
+    await waitFor(() => expect(createTicket).toHaveBeenCalledTimes(1));
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    await act(async () => pending.resolve());
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(lookup.mock.calls[1]).toEqual(lookup.mock.calls[0]);
+    expect(deleteComposeDraftMock).toHaveBeenCalledTimes(1);
+    expect(startBuildMock).not.toHaveBeenCalled();
   });
 
   test("creates a task with a per-step harness chosen in the launcher", async () => {
     const createdTask = makeTask({
       id: "task-created",
       title: "Mixed harness build",
-    });
-    addTaskMock.mockImplementationOnce(async () => {
-      appCommandStore(kanbanStore).setState({ tasks: [createdTask] });
-      return createdTask.id;
     });
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
@@ -1919,9 +1862,16 @@ describe("KanbanTaskDialog", () => {
     });
     launchBuild("Local", { Review: "Codex", PR: "OpenCode" });
 
-    await waitFor(() => expect(startBuildMock).toHaveBeenCalled());
-    const [, environmentType, agent, options] = startBuildMock.mock.calls[0]!;
-    const steps = options?.steps;
+    await waitFor(() => expect(createTicket).toHaveBeenCalled());
+    const {
+      environmentType,
+      agentType: agent,
+      steps,
+    } = createTicket.mock.calls[0]![0].build! as {
+      environmentType: string;
+      agentType: string;
+      steps: ReturnType<typeof defaultSteps>;
+    };
     expect(environmentType).toBe("local");
     // The pipeline agent stays the build step's harness even when review differs.
     expect(agent).toBe("claude");
@@ -1933,13 +1883,7 @@ describe("KanbanTaskDialog", () => {
   });
 
   test("reports a create-and-build that throws instead of leaving the launch stuck", async () => {
-    // `addTask`, image saving and `startBuild` are all awaited from a `void`-ed
-    // confirm handler, so a rejection escaping here would be unhandled and the
-    // dialog would sit with a permanently disabled button and no explanation.
-    addTaskMock.mockImplementationOnce(async () => {
-      throw new Error("kanban store unavailable");
-    });
-
+    createTicket.mockRejectedValueOnce(new Error("kanban unavailable"));
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
     );
@@ -1949,19 +1893,14 @@ describe("KanbanTaskDialog", () => {
     launchBuild("Container");
 
     await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith("Failed to create task and start build"),
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Task could not be saved. Your draft is still available.",
+      ),
     );
     expect(startBuildMock).not.toHaveBeenCalled();
     // Cleared in `finally`, so the launcher can be opened again.
     await waitFor(() => expect(buildButton().disabled).toBe(false));
-    expect(logs.records()).toContainEqual(
-      expect.objectContaining({
-        level: "error",
-        area: "web.kanban",
-        event: "build.create-and-start-failed",
-        fields: expect.objectContaining({ projectId: "project-1" }),
-      }),
-    );
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
     expect(logs.lines.join("\n")).not.toContain("Doomed task");
   });
 
@@ -1991,10 +1930,12 @@ describe("KanbanTaskDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
 
     await waitFor(() => {
-      expect(addImageMock).toHaveBeenCalledWith(
-        "task-created",
-        expect.stringMatching(/^clipboard-.*\.png$/),
-        expect.any(String),
+      expect(createTicket).toHaveBeenCalledWith(
+        expect.objectContaining({
+          images: [
+            { filename: expect.stringMatching(/^clipboard-.*\.png$/), data: expect.any(String) },
+          ],
+        }),
       );
     });
   });
@@ -2470,10 +2411,8 @@ describe("KanbanTaskDialog", () => {
   });
 
   test("clears the in-flight state when a build cannot start", async () => {
-    // startBuild swallows its own failures and resolves undefined, so the
-    // launcher's failure path is an early return from inside the try block.
-    // Only the finally clause can put the buttons back.
-    addTaskMock.mockImplementationOnce(async () => "");
+    // A missing receipt must leave the original action available to retry.
+    createTicket.mockRejectedValueOnce(new Error("lost"));
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
     );
@@ -2483,8 +2422,8 @@ describe("KanbanTaskDialog", () => {
 
     launchBuild("Container");
 
-    // The store reports a failed create itself; the dialog only stops.
-    await waitFor(() => expect(addTaskMock).toHaveBeenCalled());
+    // No independent build should follow an uncertain create.
+    await waitFor(() => expect(createTicket).toHaveBeenCalled());
     expect(toastErrorMock).not.toHaveBeenCalledWith("Failed to create task");
     expect(startBuildMock).not.toHaveBeenCalled();
     await waitFor(() => expect(buildButton().disabled).toBe(false));

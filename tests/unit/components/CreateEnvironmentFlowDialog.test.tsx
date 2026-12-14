@@ -142,8 +142,7 @@ const baseOptions: ClaudeOptions = {
 afterEach(cleanup);
 
 /**
- * Drive the real dialog against an older node that returns no mode. Check
- * both the requested launch and the fallback write that installs it there.
+ * The dialog submits every launch field before the first acknowledgement.
  */
 async function submitCreateFlow(
   options: { turnOffLaunchAgent?: boolean; intent?: "Task" | "Interactive" } = {},
@@ -170,19 +169,12 @@ async function submitCreateFlow(
   }
   fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
-  await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
-  await waitFor(() => expect(startEnvironment).toHaveBeenCalled());
-  const update = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
-  // The fallback installs the launch without replacing agent defaults.
-  expect(update[1]).toBeUndefined();
-  return {
-    environmentId: update[0],
-    launch: createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch,
-    pendingAgentLaunch: update[2],
-    initialAgentModel: update[3],
-    initialReasoningEffort: update[4],
-    interactionMode: update[7],
-  };
+  await waitFor(() => expect(createEnvironment).toHaveBeenCalledTimes(1));
+  expect(startEnvironment).not.toHaveBeenCalled();
+  expect(updateEnvironmentAgentSettingsMock).not.toHaveBeenCalled();
+  const launch = createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch;
+  expect(launch.start).toBe(true);
+  return { environmentId: created.id, launch, ...launch };
 }
 
 describe("CreateEnvironmentFlowDialog", () => {
@@ -381,7 +373,7 @@ describe("CreateEnvironmentFlowDialog", () => {
         "GitHub credentials could not be verified",
       ),
     );
-    expect(startEnvironment).toHaveBeenCalledTimes(1);
+    expect(startEnvironment).not.toHaveBeenCalled();
   });
 
   test("leaves no notice when the container has GitHub access", async () => {
@@ -399,7 +391,7 @@ describe("CreateEnvironmentFlowDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
-    await waitFor(() => expect(startEnvironment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(startEnvironment).not.toHaveBeenCalled());
     await waitFor(() => expect(getContainerGitHubCredentialStatusMock).toHaveBeenCalledTimes(1));
     await act(async () => {
       await Promise.resolve();
@@ -455,7 +447,7 @@ describe("CreateEnvironmentFlowDialog", () => {
     await act(async () => {
       resolveCreate({ id: "env-real" } as Environment);
     });
-    await waitFor(() => expect(startEnvironment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(startEnvironment).not.toHaveBeenCalled());
     expect(useEnvironmentCreateStore.getState().pending).toEqual([]);
     expect(rows.queryByRole("status") === null).toBe(true);
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-real");
@@ -553,7 +545,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       resolveCreate({ id: "env-late" } as Environment);
     });
 
-    await waitFor(() => expect(startEnvironment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(startEnvironment).not.toHaveBeenCalled());
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-other");
   });
 
@@ -1199,10 +1191,11 @@ describe("CreateEnvironmentFlowDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: /Local/ }));
       await screen.findByText(commit);
       fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
       expect(create.mock.calls[0]).toHaveLength(11);
       expect(create.mock.calls[0]?.[9]).toEqual({ branch: "main", commit });
-      expect(start.mock.calls[0]?.[0]).toBe("env-pinned");
+      expect(create.mock.calls[0]?.[10]).toMatchObject({ start: true });
+      expect(start).not.toHaveBeenCalled();
     } finally {
       read.mockRestore();
     }
@@ -1288,162 +1281,30 @@ describe("CreateEnvironmentFlowDialog", () => {
     }
   });
 
-  test("starts a newly created environment as a backend-owned background task", async () => {
-    const startEnvironment = mock(async () => {});
-    renderInAppCommandScope(
-      <CreateEnvironmentFlowDialog
-        open
-        onOpenChange={() => {}}
-        projectId="project-1"
-        createEnvironment={mock(async () => ({ id: "env-background" }) as Environment)}
-        updateEnvironment={() => {}}
-        startEnvironment={startEnvironment}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-
-    await waitFor(() => {
-      expect(startEnvironment).toHaveBeenCalledWith("env-background", "", {
-        background: true,
-        silent: true,
-      });
-    });
-  });
-
-  test("closes without awaiting background provisioning", async () => {
-    const startEnvironment = mock(
-      () =>
-        new Promise<void>(() => {
-          // Backend admission intentionally never settles in this test.
-        }),
-    );
-    const onOpenChange = mock(() => {});
-    renderInAppCommandScope(
-      <CreateEnvironmentFlowDialog
-        open
-        onOpenChange={onOpenChange}
-        projectId="project-1"
-        createEnvironment={mock(async () => ({ id: "env-pending-start" }) as Environment)}
-        updateEnvironment={() => {}}
-        startEnvironment={startEnvironment}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-
-    await waitFor(() => {
-      expect(startEnvironment).toHaveBeenCalledWith("env-pending-start", "", {
-        background: true,
-        silent: true,
-      });
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-    });
-  });
-
-  test("closes after creation and contains a rejected background-start admission", async () => {
-    const startError = new Error("background admission rejected");
-    const startEnvironment = mock(async () => {
-      throw startError;
-    });
-    const onOpenChange = mock(() => {});
-    const logs = captureLogs();
-
-    try {
-      renderInAppCommandScope(
-        <CreateEnvironmentFlowDialog
-          open
-          onOpenChange={onOpenChange}
-          projectId="project-1"
-          createEnvironment={mock(async () => ({ id: "env-rejected" }) as Environment)}
-          updateEnvironment={() => {}}
-          startEnvironment={startEnvironment}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-
-      await waitFor(() => {
-        expect(onOpenChange).toHaveBeenCalledWith(false);
-        expect(logs.records()).toContainEqual(
-          expect.objectContaining({
-            level: "error",
-            area: "web.environment",
-            event: "auto-start.failed",
-            fields: expect.objectContaining({
-              environmentId: "env-rejected",
-              error: expect.objectContaining({ message: "background admission rejected" }),
-            }),
-          }),
-        );
-      });
-    } finally {
-      logs.restore();
-    }
-  });
-
   test.each(["Task", "Interactive"])(
-    "stops before launch when the node drops %s",
+    "refuses unsupported %s launch without a fallback write",
     async (intent) => {
-      const startEnvironment = mock(async () => {});
-      const onOpenChange = mock(() => {});
-      updateEnvironmentAgentSettingsMock.mockResolvedValueOnce({ id: "env-older" } as Environment);
+      const create = mock(async () => {
+        throw new Error("Unknown launch command");
+      });
+      const start = mock(async () => {});
       renderInAppCommandScope(
         <CreateEnvironmentFlowDialog
           open
-          onOpenChange={onOpenChange}
+          onOpenChange={() => {}}
           projectId="project-1"
-          createEnvironment={async () => ({ id: "env-older" }) as Environment}
+          createEnvironment={create}
           updateEnvironment={() => {}}
-          startEnvironment={startEnvironment}
+          startEnvironment={start}
         />,
       );
       fireEvent.click(screen.getByRole("button", { name: intent }));
       fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-      await waitFor(() =>
-        expect(mockToastError).toHaveBeenCalledWith("The environment was created but not set up", {
-          description: expect.stringContaining(
-            "This node could not save the selected interaction mode",
-          ),
-        }),
-      );
-      expect(startEnvironment).not.toHaveBeenCalled();
-      // The environment exists, so the form is not reopened to create a second one.
-      expect(useEnvironmentCreateStore.getState().failed).toEqual([]);
-      expect(useAppDialogStore.getState().request).toBeNull();
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expect(updateEnvironmentAgentSettingsMock).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
     },
   );
-
-  test("surfaces an agent-settings persistence failure and does not start", async () => {
-    const createEnvironment = mock(async () => ({ id: "env-settings-failed" }) as Environment);
-    const startEnvironment = mock(async () => {});
-    const onOpenChange = mock(() => {});
-    updateEnvironmentAgentSettingsMock.mockRejectedValueOnce(
-      new Error("Initial prompt attachments exceed the 32 MB limit"),
-    );
-
-    renderInAppCommandScope(
-      <CreateEnvironmentFlowDialog
-        open
-        onOpenChange={onOpenChange}
-        projectId="project-1"
-        createEnvironment={createEnvironment}
-        updateEnvironment={() => {}}
-        startEnvironment={startEnvironment}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith("The environment was created but not set up", {
-        description: "Initial prompt attachments exceed the 32 MB limit",
-      }),
-    );
-    expect(createEnvironment).toHaveBeenCalledTimes(1);
-    expect(startEnvironment).not.toHaveBeenCalled();
-    expect(useAppDialogStore.getState().request).toBeNull();
-  });
 
   test("persists a cleared launch intent when the user turns the agent off", async () => {
     const call = await submitCreateFlow({ turnOffLaunchAgent: true });
@@ -1483,7 +1344,7 @@ describe("CreateEnvironmentFlowDialog", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
-    await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
+    await waitFor(() => expect(createEnvironment).toHaveBeenCalledTimes(1));
     const launch = createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch;
     expect(launch).toMatchObject({
       interactionMode: "task",
@@ -1491,8 +1352,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       initialAgentModel: "gpt-6-luna",
       initialReasoningEffort: "high",
     });
-    const launchWrite = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
-    expect(launchWrite.slice(2, 5)).toEqual([true, "gpt-6-luna", "high"]);
+    expect(updateEnvironmentAgentSettingsMock).not.toHaveBeenCalled();
     expect(
       appCommandStore(claudeOptionsStore).getState().getOptions("env-selected-options"),
     ).toEqual(
@@ -1722,7 +1582,11 @@ describe("CreateEnvironmentFlowDialog", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /Launch agent/i }));
     fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
-    await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(
+        appCommandStore(claudeOptionsStore).getState().getOptions("env-agent-off"),
+      ).toBeDefined(),
+    );
     const stored = appCommandStore(claudeOptionsStore).getState().getOptions("env-agent-off");
     expect(stored?.launchAgent).toBe(false);
     expect(stored?.model).toBeUndefined();

@@ -37,6 +37,7 @@ import {
   getProjectNotesCommand,
   recordKanbanCriteriaChecksCommand,
   retryFeaturePlanningCommand,
+  commitProjectNotesCommand,
   saveProjectNotesCommand,
   setKanbanTaskLabelCommand,
   listFeatureAgentsCommand,
@@ -296,8 +297,16 @@ export function registerKanbanCommands(
       storage.kanban.getProjectNotes(asString(args.projectId, "projectId")),
     ),
   );
+  register(commitProjectNotesCommand, ({ projectId, content, expectedRevision }, { storage }) =>
+    storage.kanban.commitNotes(projectId, content, expectedRevision),
+  );
+  // Legacy clients can create notes, but cannot replace a revision they never read.
   register(saveProjectNotesCommand, ({ projectId, content }, { storage }) =>
-    storage.kanban.saveProjectNotes(asString(projectId, "projectId"), asString(content, "content")),
+    storage.kanban.saveProjectNotes(
+      asString(projectId, "projectId"),
+      asString(content, "content"),
+      0,
+    ),
   );
   register(getFeaturePlansCommand, (args, { storage }) =>
     conditionalManifestSnapshot(args, storage, "feature-plan", () =>

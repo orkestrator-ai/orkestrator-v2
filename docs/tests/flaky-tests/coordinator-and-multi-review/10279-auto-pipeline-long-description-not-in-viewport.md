@@ -37,6 +37,20 @@ draft), the line can leave the viewport, and `toBeInViewport` does not
 scroll again while it retries. That would need a trace from a failing run to
 confirm.
 
+## Recurrence: mobile, under host load (2026-12-14)
+
+On branch `project-sync-integrity-a6059d12e8ee-r1` at `08c182b5f` (merge base
+`473c88c49`), `mise run test:logged -- --name browser -- mise run test:browser`
+was run with the host's 15-minute load average at about 40. On
+mobile-chromium the test failed earlier than in the first observation, at
+line 121: `scrollIntoViewIfNeeded` reported "Element is not attached to the
+DOM" after repeated "element is not stable" retries. A detached node points
+to the rendered description being replaced during the scroll, which fits the
+layout-churn hypothesis above. The owner passed in a four-file rerun with two
+workers once load had dropped. The full recorded command then passed
+(1,164.8 s). `mise run flaky:recurrence -- 10279 --base 473c88c49` reported
+the case open.
+
 ## Recurrence 2026-12-14 (feature build flow review fixes)
 
 `feature-build-flow-8280dadaafc7-r1` at `bbcd63fd8`, merge base

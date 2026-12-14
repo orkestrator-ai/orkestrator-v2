@@ -16,6 +16,7 @@ import {
   type CoordinatorWaitingBlocker,
   defaultCoordinatorHostCapabilities,
   fastForwardBeforeCoordinatorMail,
+  syncBeforeCoordinatorMessage,
   findCoordinatorCheckoutTurn,
   lastAssistantText,
   runCoordinatorMaintenance,
@@ -71,6 +72,7 @@ import {
 import {
   type CommandContext,
   type CommandInvocation,
+  FleetUpdateCoordinator,
   requireGitHubProject,
   schedulingEnabled,
 } from "./commands/index.js";
@@ -110,7 +112,7 @@ import {
   ScheduledJobExecutor,
   ScheduledJobService,
 } from "./scheduled-jobs/index.js";
-import { publicActionHandlers } from "./public-api/index.js";
+import { publicActionHandlers, stopReconciler } from "./public-api/index.js";
 import { createCodexLoginRefresher } from "./codex-host-login-refresh.js";
 import {
   bridgeRemoteCoordinatorEvents,
@@ -1555,6 +1557,10 @@ export class OrkestratorBackend {
         },
         waitForMergeSync: (projectId) =>
           context.projectGit?.waitForMergeSync(projectId) ?? Promise.resolve(),
+        beforeCoordinatorMessage: async (projectId) =>
+          context.projectGit
+            ? syncBeforeCoordinatorMessage(context.projectGit, projectId)
+            : undefined,
         beforeMailInject: (environmentId) =>
           fastForwardBeforeCoordinatorMail({ storage, git: context.projectGit }, environmentId),
         coordinatorCheckoutChanges: async (projectId, from, to) =>
@@ -3321,6 +3327,10 @@ export class OrkestratorBackend {
       });
     });
     this.nodeCoordination.start();
+    this.context.fleetUpdate = new FleetUpdateCoordinator(this.context, (args) =>
+      this.commands.get("public_action")!(args, this.context),
+    );
+    this.context.fleetUpdate.wake();
     // Capability reconciliation resumes whatever a previous run left in flight.
     await this.context.capabilities
       ?.init()
@@ -3655,6 +3665,10 @@ export class OrkestratorBackend {
       this.usageSync.dispose();
     });
     stopStepNow("node-portal", () => this.nodePortal.stop());
+    const fleetStopped = beginShutdownStep(async () => {
+      await this.context.fleetUpdate?.stop();
+      await stopReconciler(this.context.storage);
+    });
     const nodesStopped = beginShutdownStep(() => this.nodes.stop()).catch(() => undefined);
     stopStepNow("activity-lease-sweep", () => {
       if (this.activityLeaseSweep) clearInterval(this.activityLeaseSweep);
@@ -3772,6 +3786,7 @@ export class OrkestratorBackend {
           log.warn("shutdown.step-failed", { step: "suborks", error: formatLogError(error) });
         }
         await nodesStopped;
+        await fleetStopped;
         await scheduledJobsStopped;
         await selfImprovementStopped;
         const commandTermination = await userCommandsStopped;

@@ -382,7 +382,10 @@ export class PromptQueueDrainer {
     const latestDraft = await this.storage.getComposeDraft(draftKey);
     if (this.composeDraftHoldsQueue(latestDraft?.value)) return;
 
-    const reservation = await this.storage.reservePromptQueueHeadForDispatch(queueKey);
+    const reservation = await this.storage.reservePromptQueueHeadForDispatch(
+      queueKey,
+      queue.revision,
+    );
     if (!reservation || typeof reservation.message !== "object") return;
     if (reservation.submittedAt) {
       await this.storage.acknowledgePromptQueueDispatch(queueKey, reservation.requestId);

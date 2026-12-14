@@ -34,8 +34,10 @@ it from here, and that lives in `tabLaunchStore`, never in the pane layout.
 
 ## A user's launch
 
-The renderer chooses the tab id, so the placeholder and the tab are the same
-thing, and passes it with the request:
+For Git workflows the renderer chooses a temporary placeholder id. The
+backend returns the durable tab id and the placeholder hands off focus
+if the user has kept it. For launches that take a renderer-selected id the
+placeholder and the tab share that id.
 
 1. `beginTabLaunch` adds the launch. The strip shows a focused placeholder, the
    pane shows shimmer outlines, and the tab that had focus stands down.

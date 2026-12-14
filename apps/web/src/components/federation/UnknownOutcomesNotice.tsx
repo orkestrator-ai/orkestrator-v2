@@ -12,6 +12,9 @@ type NodeOutcome = NodeOutcomeRecord;
 
 const COMMAND_LABELS: Record<string, string> = {
   start_environment_background: "Start environment",
+  run_environment_lifecycle: "Environment lifecycle",
+  launch_environment: "Launch environment",
+  arrange_environment: "Reorder environments",
   stop_environment: "Stop environment",
   delete_environment: "Delete environment",
   create_environment: "Create environment",

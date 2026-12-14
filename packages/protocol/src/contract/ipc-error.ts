@@ -74,6 +74,12 @@ export const REGISTERED_ERROR_CODES = {
    * member. The message keeps `McpManagementError:<reason>: text`.
    */
   "mcp-management": { reason: "text" },
+  /**
+   * A settings save was refused before admission (`save_workspace_settings`):
+   * nothing was recorded or written, so the client may correct and resubmit.
+   * `reason` is a fixed word; `field` names the offending setting.
+   */
+  "settings-save-rejected": { reason: "text", field: "text" },
   /** A pane layout save named a stale revision (`Pane layout revision conflict:`). */
   "pane-layout-revision-conflict": {},
   /** A design edit named a stale canvas or frame revision (`Design revision conflict:`). */

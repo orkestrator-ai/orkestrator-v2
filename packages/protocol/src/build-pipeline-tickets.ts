@@ -9,8 +9,8 @@
  * mapping lives here once: a build started from the CLI quotes its ticket
  * exactly as one started from the Build button does.
  *
- * Images are not fetched here. Each side reads them where it can (the renderer
- * over the command bridge, the backend from storage) and passes the result in.
+ * The owning backend reads the selected revision and its images. A renderer
+ * only needs a source reference to request a build.
  */
 import type { BuildPipelineSource, TaskSnapshot, TaskSnapshotImage } from "./build-pipeline.js";
 
@@ -80,8 +80,7 @@ function joinPrompt(parts: ReadonlyArray<string | undefined>): string {
 }
 
 /**
- * A Kanban ticket, as the Build button snapshots it. `images` are the ticket's
- * images the caller could read; an unreadable one is simply left out.
+ * A Kanban snapshot with the images resolved by the caller.
  */
 export function kanbanTaskBuildTicket(
   task: KanbanBuildTicketFields,
@@ -132,15 +131,7 @@ export function linearIssueBuildTicket(
     projectId,
     title,
     namingPrompt: joinPrompt([issue.identifier, issueTitle, description, issue.status]),
-    source: {
-      type: "linear",
-      issueId: issue.id,
-      issueIdentifier: issue.identifier,
-      ...(issue.url !== undefined ? { issueUrl: issue.url } : {}),
-      ...(issue.status !== undefined ? { status: issue.status } : {}),
-      ...(issue.teamKey !== undefined ? { teamKey: issue.teamKey } : {}),
-      ...(issue.updatedAt !== undefined ? { updatedAt: issue.updatedAt } : {}),
-    },
+    source: linearBuildSource(issue),
     taskSnapshot: {
       title,
       description,
@@ -177,15 +168,7 @@ export function githubIssueBuildTicket(
       issue.body,
       issue.status,
     ]),
-    source: {
-      type: "github",
-      repositoryOwner: issue.repositoryOwner,
-      repositoryName: issue.repositoryName,
-      issueNumber: issue.number,
-      issueUrl: issue.url,
-      status: issue.status,
-      ...(issue.updatedAt !== undefined ? { updatedAt: issue.updatedAt } : {}),
-    },
+    source: githubBuildSource(issue),
     taskSnapshot: {
       title,
       description: issue.body,
@@ -195,5 +178,29 @@ export function githubIssueBuildTicket(
       })),
       images: [],
     },
+  };
+}
+
+export function linearBuildSource(issue: LinearBuildIssue): BuildPipelineSource {
+  return {
+    type: "linear",
+    issueId: issue.id,
+    issueIdentifier: issue.identifier,
+    ...(issue.url !== undefined ? { issueUrl: issue.url } : {}),
+    ...(issue.status !== undefined ? { status: issue.status } : {}),
+    ...(issue.teamKey !== undefined ? { teamKey: issue.teamKey } : {}),
+    ...(issue.updatedAt !== undefined ? { updatedAt: issue.updatedAt } : {}),
+  };
+}
+
+export function githubBuildSource(issue: GitHubIssueBuildInput): BuildPipelineSource {
+  return {
+    type: "github",
+    repositoryOwner: issue.repositoryOwner,
+    repositoryName: issue.repositoryName,
+    issueNumber: issue.number,
+    issueUrl: issue.url,
+    status: issue.status,
+    ...(issue.updatedAt !== undefined ? { updatedAt: issue.updatedAt } : {}),
   };
 }

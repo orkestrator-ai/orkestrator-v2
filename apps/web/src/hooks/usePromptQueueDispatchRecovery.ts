@@ -13,7 +13,7 @@ export function usePromptQueueDispatchRecovery(agent: string, sessionKey: string
   const queueKey = promptQueueKey(agent, sessionKey);
   const dispatchError = useSyncExternalStore(
     subscribePromptQueueDispatchErrors,
-    () => getPromptQueueDispatchError(queueKey),
+    () => getPromptQueueDispatchError(queueKey, scope),
     () => undefined,
   );
   const retry = useCallback(

@@ -97,6 +97,7 @@ export interface KanbanTask {
 }
 
 export interface ProjectNotes {
+  revision?: number;
   projectId: string;
   content: string;
   updatedAt: string;
@@ -370,8 +371,10 @@ export function createKanbanApi(client: BackendClient) {
     return asKanbanModel<ProjectNotes>(domain().get_project_notes({ projectId }));
   }
 
-  async function saveProjectNotes(projectId: string, content: string): Promise<ProjectNotes> {
-    return asKanbanModel<ProjectNotes>(domain().save_project_notes({ projectId, content }));
+  async function saveProjectNotes(projectId: string, content: string, expectedRevision: number) {
+    return asKanbanModel<{ conflict: boolean; note: ProjectNotes }>(
+      domain().commit_project_notes({ projectId, content, expectedRevision }),
+    );
   }
 
   async function getFeaturePlans(projectId: string): Promise<FeaturePlan[]> {

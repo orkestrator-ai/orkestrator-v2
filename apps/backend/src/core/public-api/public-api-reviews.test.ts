@@ -13,6 +13,12 @@ import { cleanupSessionHarnesses, setup } from "./test-provider.js";
 
 afterEach(cleanupSessionHarnesses);
 
+const openPr = {
+  prUrl: "https://github.com/acme/site/pull/7",
+  prState: "open" as const,
+  hasMergeConflicts: true,
+};
+
 describe("pr.create and pr.resolve", () => {
   test("pr.create starts the PR agent with the button's prompt as a run", async () => {
     const { harness, stub } = await setup();
@@ -62,7 +68,11 @@ describe("pr.create and pr.resolve", () => {
   test("pr.resolve merges the environment's base branch by default", async () => {
     const { harness, stub } = await setup();
     const environment = (await harness.storage.getEnvironment("env-1"))!;
-    await harness.storage.updateEnvironment("env-1", { ...environment, prBaseBranch: "release" });
+    await harness.storage.updateEnvironment("env-1", {
+      ...environment,
+      ...openPr,
+      prBaseBranch: "release",
+    });
     const started = await harness.call(
       "pr.resolve",
       { environmentId: "env-1" },
@@ -76,6 +86,7 @@ describe("pr.create and pr.resolve", () => {
 
   test("pr.resolve follows the project default after the public settings action clears its PR base", async () => {
     const { harness, stub, projectId } = await setup();
+    await harness.storage.updateEnvironment("env-1", openPr);
     const settings = await harness.call<{ settings: PublicSettingsSnapshot }>(
       "project.config.set",
       { projectId, set: { defaultBranch: "dev" }, unset: ["prBaseBranch"] },
@@ -272,7 +283,8 @@ describe("review.*", () => {
 describe("PR button defaults and lifecycle", () => {
   for (const button of ["pr.create", "pr.resolve"] as const) {
     test(`${button} action defaults supply agent/model/reasoning and an explicit model drops inherited Fast`, async () => {
-      const { harness } = await setup();
+      const { harness, service, stub } = await setup();
+      if (button === "pr.resolve") await harness.storage.updateEnvironment("env-1", openPr);
       const config = await harness.storage.loadConfig();
       await harness.storage.saveConfig({
         ...config,
@@ -319,6 +331,10 @@ describe("PR button defaults and lifecycle", () => {
         reasoningId: "high",
         fastMode: true,
       });
+      await service.reconcileAgentActivity();
+      stub.setStatus(async () => "idle");
+      await service.reconcileAgentActivity();
+      await harness.call("run.get", { operationId: inherited.receipt!.operationId });
       const overridden = await harness.call(
         button,
         { environmentId: "env-1", agent: "claude", model: "haiku" },
@@ -332,19 +348,27 @@ describe("PR button defaults and lifecycle", () => {
   }
 
   for (const monitorFails of [false, true]) {
-    test(`PR monitor starts after acceptance and ${monitorFails ? "failure preserves the accepted run" : "replay never starts it twice"}`, async () => {
+    test(`PR monitor starts after acceptance and ${monitorFails ? "a failed watch is retried without resending" : "replay never starts it twice"}`, async () => {
       const { harness, stub } = await setup();
       const watches: unknown[] = [];
+      let failures = monitorFails ? 1 : 0;
       harness.commands.set("pr_monitor_watch", async (args) => {
         watches.push(args);
-        if (monitorFails) throw new Error("monitor unavailable");
+        if (failures > 0) {
+          failures--;
+          throw new Error("monitor unavailable");
+        }
       });
       const input = { environmentId: "env-1" };
       const first = await harness.call("pr.create", input, { requestId: "watch-pr" });
       expect(first.receipt?.dispatch?.state).toBe("accepted");
       expect(first.receipt?.state).toBe("running");
+      // The replay observes the run: a failed watch is armed again, an armed
+      // one is not repeated, and the prompt is never resent.
       await harness.call("pr.create", input, { requestId: "watch-pr" });
-      expect(watches).toEqual([{ environmentId: "env-1", mode: "create-pending" }]);
+      await harness.call("pr.create", input, { requestId: "watch-pr" });
+      const watch = { environmentId: "env-1", mode: "create-pending" };
+      expect(watches).toEqual(monitorFails ? [watch, watch] : [watch]);
       expect(stub.sends).toHaveLength(1);
     });
   }
@@ -388,6 +412,7 @@ describe("PR button defaults and lifecycle", () => {
     test(`${action} can be steered and stopped using the original run ID`, async () => {
       const { setActivity } = await import("./test-provider.js");
       const { harness, service, stub } = await setup();
+      if (action === "pr.resolve") await harness.storage.updateEnvironment("env-1", openPr);
       Object.assign(stub.provider, {
         activeSteerRun: async () => ({ state: "running", runId: "provider-turn" }),
         steerSupported: async () => true,
@@ -423,6 +448,7 @@ describe("PR button defaults and lifecycle", () => {
 
     test(`${action} dispatch rejection remains failed and never starts the monitor`, async () => {
       const { harness, stub } = await setup();
+      if (action === "pr.resolve") await harness.storage.updateEnvironment("env-1", openPr);
       const watches: unknown[] = [];
       harness.commands.set("pr_monitor_watch", async (args) => {
         watches.push(args);

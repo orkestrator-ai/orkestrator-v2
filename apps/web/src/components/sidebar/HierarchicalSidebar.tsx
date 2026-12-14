@@ -41,7 +41,6 @@ import { AddProjectDialog } from "@/components/projects/AddProjectDialog";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
 import { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
 import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
-import { startEnvironmentInBackground } from "@/components/environments/start-environment-in-background";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -236,11 +235,6 @@ export async function forkSidebarEnvironment(
     ) => Promise<Environment>;
     setProjectCollapsed: (projectId: string, collapsed: boolean) => void;
     selectProjectAndEnvironment: (projectId: string, environmentId: string) => void;
-    startEnvironment: (
-      environmentId: string,
-      initialPrompt?: string,
-      startOptions?: { background?: boolean; silent?: boolean },
-    ) => Promise<unknown>;
   },
 ): Promise<void> {
   const source = options.allEnvironments.find((environment) => environment.id === environmentId);
@@ -270,7 +264,6 @@ export async function forkSidebarEnvironment(
     const created = await options.forkEnvironment(environmentId, environmentType);
     options.setProjectCollapsed(created.projectId, false);
     options.selectProjectAndEnvironment(created.projectId, created.id);
-    startEnvironmentInBackground(options.startEnvironment, created.id);
   } catch (error) {
     log.error("fork.failed", { environmentId, error: formatLogError(error) });
   }
@@ -306,7 +299,6 @@ export function HierarchicalSidebar() {
     projects,
     addProject,
     createProjectFromScratch,
-    updateProject,
     arrangeProjectsByIntent,
     validateGitUrl,
     isLoading: projectsLoading,
@@ -676,7 +668,13 @@ export function HierarchicalSidebar() {
         projects,
         allEnvironments,
       );
-      if (reorder) await reorderEnvironments(reorder.projectId, reorder.ids);
+      if (reorder)
+        await reorderEnvironments(reorder.projectId, reorder.ids, {
+          activeId: draggedId,
+          overId: droppedOnId,
+          side:
+            reorder.ids.indexOf(draggedId) < reorder.ids.indexOf(droppedOnId) ? "before" : "after",
+        });
     } catch (err) {
       log.error("reorder.persist-failed", { error: formatLogError(err) });
     }
@@ -886,7 +884,6 @@ export function HierarchicalSidebar() {
         forkEnvironment,
         setProjectCollapsed,
         selectProjectAndEnvironment,
-        startEnvironment,
       });
     },
     [
@@ -898,7 +895,6 @@ export function HierarchicalSidebar() {
       projectsById,
       selectProjectAndEnvironment,
       setProjectCollapsed,
-      startEnvironment,
     ],
   );
 
@@ -907,7 +903,7 @@ export function HierarchicalSidebar() {
     setShowSettingsDialog(true);
   };
 
-  const handleUpdateProject = createProjectUpdateHandler(updateProject);
+  const handleUpdateProject = createProjectUpdateHandler(loadProjects);
 
   const folderDialogProject = folderDialogProjectId
     ? (projectsById.get(folderDialogProjectId) ?? null)
@@ -1148,7 +1144,11 @@ export function HierarchicalSidebar() {
       allEnvironments,
     );
     if (!reorder) return;
-    reorderEnvironments(reorder.projectId, reorder.ids).catch((err: unknown) => {
+    reorderEnvironments(reorder.projectId, reorder.ids, {
+      activeId: activeId,
+      overId: overId,
+      side: reorder.ids.indexOf(activeId) < reorder.ids.indexOf(overId) ? "before" : "after",
+    }).catch((err: unknown) => {
       log.error("reorder.persist-failed", { error: formatLogError(err) });
     });
   };

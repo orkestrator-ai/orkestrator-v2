@@ -101,7 +101,7 @@ describe("remote build network choice", () => {
         if (command === "check_docker") return { available: true };
         if (command === "get_config")
           return { repositories: { "destination-project": { lastBuildNetworkAccessMode: saved } } };
-        if (command === "launch_build_pipeline") {
+        if (command === "launch_ticket_build") {
           submitted.push(args);
           saved = (args!.environmentOptions as { networkAccessMode: NetworkAccessMode })
             .networkAccessMode;

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:6edefef128b25a047fffb10149d7e4d2f232a7e0a7aa3a1063f59e36c8fb2f2a",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "workflow": {
+          "enum": ["pr.create", "pr.push", "pr.resolve", "review.start"],
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "workflow"],
+      "type": "object"
+    }
+  }
+}

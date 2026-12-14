@@ -54,3 +54,28 @@ export function queuedPromptControlRestore(
       : {}),
   };
 }
+
+/**
+ * A transferred draft's saved settings (`metadata`, as the owning backend
+ * wrote them from the queued item) in the queued item's own shape, for
+ * `queuedPromptControlRestore`.
+ */
+export function transferredDraftControls(metadata: unknown): Record<string, unknown> {
+  if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) return {};
+  const saved = metadata as Record<string, unknown>;
+  return {
+    ...(typeof saved.modelId === "string" ? { model: saved.modelId } : {}),
+    ...(typeof saved.reasoningId === "string" ? { reasoningEffort: saved.reasoningId } : {}),
+    ...(saved.mode === "plan" || saved.mode === "build" ? { mode: saved.mode } : {}),
+    ...(typeof saved.fastMode === "boolean" ? { fastMode: saved.fastMode } : {}),
+    ...(typeof saved.executionProfileId === "string"
+      ? { executionAgent: saved.executionProfileId }
+      : {}),
+    ...(typeof saved.includeLocalSettings === "boolean"
+      ? { includeLocalSettings: saved.includeLocalSettings }
+      : {}),
+    ...(typeof saved.promptSuggestions === "boolean"
+      ? { promptSuggestions: saved.promptSuggestions }
+      : {}),
+  };
+}

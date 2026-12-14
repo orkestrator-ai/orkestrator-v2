@@ -128,6 +128,7 @@ export interface KanbanState {
   /** Where `tasks` came from for `currentProjectId`. */
   tasksSource: KanbanTasksSource;
   notes: string;
+  notesRevision: number;
   notesLoading: boolean;
   /** A successful snapshot exists for currentNotesProjectId, even during refresh. */
   notesLoaded: boolean;
@@ -178,7 +179,7 @@ export interface KanbanState {
         | "prMergeCommented"
       >
     >,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   /** Save an edit of the ticket's title, kind and markdown. Resolves false when it failed. */
   updateTaskContent: (
     taskId: string,
@@ -191,12 +192,16 @@ export interface KanbanState {
   /** Appends the comment at once; resolves false (after a toast, comment removed) on failure. */
   addComment: (taskId: string, text: string) => Promise<boolean>;
   deleteComment: (taskId: string, commentId: string) => Promise<void>;
-  addImage: (taskId: string, filename: string, data: string) => Promise<void>;
+  addImage: (taskId: string, filename: string, data: string) => Promise<boolean>;
   deleteImage: (taskId: string, imageId: string) => Promise<void>;
 
   // Notes actions
   loadNotes: (projectId: string) => Promise<void>;
-  saveNotes: (projectId: string, content: string) => Promise<void>;
+  saveNotes: (
+    projectId: string,
+    content: string,
+    expectedRevision: number,
+  ) => Promise<number | null>;
 }
 
 /**
@@ -404,6 +409,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     taskLoadResult: null,
     tasksSource: "none",
     notes: "",
+    notesRevision: 0,
     notesLoading: false,
     notesLoaded: false,
     notesError: null,
@@ -591,7 +597,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     updateTask: async (taskId, updates) => {
-      if (isPendingTicketId(taskId)) return;
+      if (isPendingTicketId(taskId)) return false;
       try {
         const updated = await api().updateKanbanTask(
           taskId,
@@ -606,8 +612,11 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
           updates.prMergeCommented,
         );
         applyTicket(updated.projectId, taskId, updated);
+        return true;
       } catch (error) {
         log.error("task.update-failed", { taskId, error: formatLogError(error) });
+        toast.error("Could not save the ticket");
+        return false;
       }
     },
 
@@ -769,12 +778,15 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     addImage: async (taskId, filename, data) => {
-      if (isPendingTicketId(taskId)) return;
+      if (isPendingTicketId(taskId)) return false;
       try {
         const updated = await api().addKanbanImage(taskId, filename, data);
         applyTicket(updated.projectId, taskId, updated);
+        return true;
       } catch (error) {
         log.error("image.add-failed", { taskId, error: formatLogError(error) });
+        toast.error("Could not save the image");
+        return false;
       }
     },
 
@@ -793,7 +805,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       // a project switch clears content and requires a new successful load.
       const sameProject = get().currentNotesProjectId === projectId;
       set({
-        ...(!sameProject ? { notes: "", notesLoaded: false } : {}),
+        ...(!sameProject ? { notes: "", notesRevision: 0, notesLoaded: false } : {}),
         notesLoading: true,
         notesError: null,
         currentNotesProjectId: projectId,
@@ -801,7 +813,17 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       try {
         const result = await api().getProjectNotes(projectId);
         if (get().currentNotesProjectId === projectId) {
-          set({ notes: result.content, notesLoaded: true, notesLoading: false, notesError: null });
+          if ((result.revision ?? 0) < get().notesRevision) {
+            set({ notesLoading: false });
+            return;
+          }
+          set({
+            notesRevision: result.revision ?? 0,
+            notes: result.content,
+            notesLoaded: true,
+            notesLoading: false,
+            notesError: null,
+          });
         }
       } catch (error) {
         log.error("notes.load-failed", { projectId, error: formatLogError(error) });
@@ -816,12 +838,18 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       }
     },
 
-    saveNotes: async (projectId, content) => {
+    saveNotes: async (projectId, content, expectedRevision) => {
       try {
-        await api().saveProjectNotes(projectId, content);
-        if (get().currentNotesProjectId === projectId) {
-          set({ notes: content });
+        const { note, conflict } = await api().saveProjectNotes(
+          projectId,
+          content,
+          expectedRevision,
+        );
+        const revision = note.revision ?? 0;
+        if (get().currentNotesProjectId === projectId && revision >= get().notesRevision) {
+          set({ notes: note.content, notesRevision: revision });
         }
+        return conflict ? null : revision;
       } catch (error) {
         log.error("notes.save-failed", { projectId, error: formatLogError(error) });
         throw error;

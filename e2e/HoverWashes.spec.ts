@@ -65,20 +65,20 @@ test("pinned pull request keeps its fill while the neighbouring hover is quieter
   await expect(pinned).toHaveAttribute("aria-current", "true");
 });
 
-test("features show selection in the compact switcher or above the sidebar hover", async ({
+test("features show the current choice in the picker or above the sidebar hover", async ({
   page,
   viewport,
 }) => {
   await page.goto("/hover-washes?surface=features");
   if (viewport && viewport.width < 768) {
-    const switcher = page.getByRole("button", { name: "Switch feature" });
-    await switcher.click();
-    await page.getByRole("menuitemradio", { name: "First feature" }).click();
-    await expect(switcher).toHaveText("First feature");
-    await switcher.click();
-    await expect(page.getByRole("menuitemradio", { name: "First feature" })).toBeChecked();
-    await page.getByRole("menuitemradio", { name: "Second feature" }).click();
-    await expect(switcher).toHaveText("Second feature");
+    const picker = page.getByRole("combobox", { name: "Switch feature" });
+    await picker.click();
+    await expect(page.getByRole("option", { name: "First feature" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.getByRole("option", { name: "Second feature" }).click();
+    await expect(picker).toHaveText("Second feature");
     return;
   }
   const selected = page.getByRole("button", { name: /First feature/ });

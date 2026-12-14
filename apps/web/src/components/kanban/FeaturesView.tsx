@@ -6,15 +6,7 @@ import {
   DropdownMenuRadioItem,
 } from "@/components/ui/dropdown-menu";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
-import {
-  ChevronDown,
-  CircleDashed,
-  CircleDot,
-  CircleCheck,
-  ListChecks,
-  Play,
-  Eye,
-} from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -37,6 +29,11 @@ import {
 } from "@/hooks/useWorkflowTranscriptArtifacts";
 import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
 import { toast } from "sonner";
+import { PageHeader } from "@/components/ui/page-header";
+import { Picker } from "@/components/ui/picker";
+import { TicketListError, TicketListSkeleton } from "@/components/tickets/TicketList";
+import { FeatureStoriesPanel, StoryBuildButton, ticketStory } from "./FeatureStoriesPanel";
+import { useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import { Button } from "@/components/ui/button";
 import {
   COMPOSE_FRAME_CLASS_NAME,
@@ -69,9 +66,7 @@ import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
 import { featurePlanStore, useAgentModelCatalogStore, useFeaturePlanStore } from "@/stores";
 import { isActiveFeaturePlanningPhase } from "@/stores/featurePlanStore";
-import { isKanbanBuildRunning, useTicketPipeline } from "./KanbanCard";
 import { KanbanCardBuildLauncher } from "./KanbanBoardTicketActions";
-import { useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import {
   AGENT_PLATFORM_LABELS,
   isAgentPlatform,
@@ -122,14 +117,15 @@ function FeatureListItem({
     <button
       type="button"
       onClick={onSelect}
+      aria-current={isSelected || undefined}
       className={cn(
-        "w-full rounded-md border px-3 py-2 text-left transition-colors",
+        "focus-hairline w-full rounded-md border px-3 py-2 text-left transition-colors",
         isSelected
           ? "border-primary/40 bg-primary/10"
           : "border-transparent hover:border-border hover:bg-hover/30",
       )}
     >
-      <div className="line-clamp-2 text-[13px] leading-5 font-medium text-foreground">
+      <div className="line-clamp-2 text-[13px] leading-5 font-medium text-foreground [overflow-wrap:anywhere]">
         {feature.title || "new feature"}
       </div>
       <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
@@ -233,14 +229,27 @@ function latestUserMessageTime(feature: FeaturePlan): number {
 }
 
 interface FeaturesViewProps {
+  /** Opens a board ticket, such as the ticket a plan was built as. */
+  onOpenTicket?: (task: KanbanTask) => void;
   projectId: string;
 }
 
-export function FeaturesView({ projectId }: FeaturesViewProps) {
+export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
   const nodeBackend = useScopeBackend();
   const { scope } = useScopesWithCommandFallback();
   const features = useFeaturePlanStore((state) => state.features);
-  const isLoading = useFeaturePlanStore((state) => state.isLoading);
+  const isLoading = useFeaturePlanStore(
+    (state) => state.isLoading || state.currentProjectId !== projectId,
+  );
+  const loadFailed = useFeaturePlanStore(
+    (state) => state.currentProjectId === projectId && state.loadFailed,
+  );
+  const tasks = useKanbanStore((state) => state.tasks);
+  const board = useMemo(
+    () =>
+      new Map(tasks.filter((task) => task.projectId === projectId).map((task) => [task.id, task])),
+    [tasks, projectId],
+  );
   const loadFeatures = useFeaturePlanStore((state) => state.loadFeatures);
   const createFeature = useFeaturePlanStore((state) => state.createFeature);
   const chatDrafts = useFeaturePlanStore((state) => state.chatDrafts);
@@ -251,7 +260,6 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<RightPaneTab>("chat");
   const [openStoryTabs, setOpenStoryTabs] = useState<string[]>([]);
-  const tasks = useKanbanStore((s) => s.tasks);
   const loaded = useKanbanStore(
     (s) => s.currentProjectId === projectId && s.tasksSource !== "none",
   );
@@ -290,21 +298,27 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
   const agents = agentAnswer?.agents ?? null;
   const agentsFailed = agentAnswer?.failed === true;
   const retryAgents = useCallback(() => setAgentRequest((request) => request + 1), []);
-  const board = useMemo(
-    () =>
-      new Map(tasks.filter((task) => task.projectId === projectId).map((task) => [task.id, task])),
-    [tasks, projectId],
-  );
   const featureTabsRef = useRef<HTMLDivElement>(null);
+  // The draft-restoring effect's hook for a plan read this view started.
+  const planLoadListenerRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    // The project's feature-chat drafts are one persisted record, so every
+    // write replaces the whole of it. Nothing is written until that record
+    // has been read and merged into the drafts held here (`restored`), and the
+    // merge waits for a successful plan read, which may come from a Retry.
+    // Before then a local edit stays in memory and is merged later.
     let disposed = false;
-    let hydrated = false;
-    let draftReadSucceeded = false;
+    let restored = false;
+    let restoring = false;
     let draftsChanged = false;
+    let plansRead = false;
+    let draftRead: "reading" | "failed" | { value: Record<string, string> | null } = "reading";
+    let draftReadDone: Promise<void> = Promise.resolve();
+    // Keys edited here before the merge: the merge never overwrites them.
+    const touchedBeforeRestore = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const draftKey = composeDraftKey("feature-chat", projectId, "all");
-    const featureLoadPromise = loadFeatures(projectId);
     const featurePlans = scope.store(featurePlanStore);
 
     const projectDrafts = () => {
@@ -322,8 +336,7 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       );
     };
 
-    const persistCurrentDrafts = () => {
-      const drafts = projectDrafts();
+    const writeRecord = (drafts: Record<string, string>) => {
       const operation =
         Object.keys(drafts).length === 0
           ? discardComposeDraft(draftKey)
@@ -334,8 +347,12 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       });
     };
 
+    const persistCurrentDrafts = () => {
+      if (restored) writeRecord(projectDrafts());
+    };
+
     const schedule = () => {
-      if (!hydrated || disposed) return;
+      if (!restored || disposed) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = undefined;
@@ -343,52 +360,115 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       }, FEATURE_CHAT_DRAFT_SAVE_DELAY_MS);
     };
 
+    const readDrafts = () => {
+      draftRead = "reading";
+      draftReadDone = loadComposeDraft<Record<string, string>>(draftKey).then(
+        (persisted) => {
+          const value = persisted?.value;
+          draftRead = {
+            value:
+              value && typeof value === "object" && !Array.isArray(value)
+                ? (value as Record<string, string>)
+                : null,
+          };
+          restore();
+        },
+        (error) => {
+          draftRead = "failed";
+          log.warn("drafts.restore-failed", { projectId, error: formatLogError(error) });
+        },
+      );
+    };
+
+    /** Merges the persisted record into the drafts held here, once plans and record are both read. */
+    function restore() {
+      if (disposed || restored || typeof draftRead !== "object" || !plansRead) return;
+      const persisted = draftRead.value ?? {};
+      restoring = true;
+      try {
+        for (const [key, value] of Object.entries(persisted)) {
+          if (
+            typeof value === "string" &&
+            !touchedBeforeRestore.has(key) &&
+            !featurePlans.getState().chatDrafts.has(key)
+          ) {
+            featurePlans.getState().setChatDraft(key, value);
+          }
+        }
+      } finally {
+        restoring = false;
+      }
+      restored = true;
+      touchedBeforeRestore.clear();
+      // Save the merged record, which includes any edits made before it.
+      schedule();
+    }
+
     const unsubscribe = featurePlans.subscribe((state, previous) => {
-      if (state.chatDrafts !== previous.chatDrafts) {
+      if (state.chatDrafts !== previous.chatDrafts && !restoring) {
         draftsChanged = true;
+        if (!restored) {
+          for (const key of new Set([...state.chatDrafts.keys(), ...previous.chatDrafts.keys()])) {
+            if (state.chatDrafts.get(key) !== previous.chatDrafts.get(key)) {
+              touchedBeforeRestore.add(key);
+            }
+          }
+        }
+      }
+      if (
+        previous.isLoading &&
+        !state.isLoading &&
+        !state.loadFailed &&
+        state.currentProjectId === projectId
+      ) {
+        plansLoadedOk();
       }
       if (state.chatDrafts !== previous.chatDrafts || state.features !== previous.features) {
         schedule();
       }
     });
 
-    void loadComposeDraft<Record<string, string>>(draftKey)
-      .then(async (persisted) => {
-        draftReadSucceeded = true;
-        const featureLoadSucceeded = await featureLoadPromise;
-        if (
-          disposed ||
-          !featureLoadSucceeded ||
-          draftsChanged ||
-          !persisted ||
-          typeof persisted.value !== "object" ||
-          !persisted.value
-        ) {
-          return;
-        }
-        for (const [key, value] of Object.entries(persisted.value)) {
-          if (typeof value === "string" && !featurePlans.getState().chatDrafts.has(key)) {
-            featurePlans.getState().setChatDraft(key, value);
-          }
-        }
-      })
-      .catch((error) => {
-        log.warn("drafts.restore-failed", { projectId, error: formatLogError(error) });
-      })
-      .finally(async () => {
-        const featureLoadSucceeded = await featureLoadPromise;
-        if (disposed || !featureLoadSucceeded) return;
-        if (draftReadSucceeded || draftsChanged) {
-          hydrated = true;
-          schedule();
-        }
-      });
+    /** A plan read succeeded (the first one, a Retry or a refresh). */
+    function plansLoadedOk() {
+      if (disposed || restored) return;
+      plansRead = true;
+      // An earlier record read failed: read it again before merging.
+      if (draftRead === "failed") readDrafts();
+      else restore();
+    }
+    planLoadListenerRef.current = plansLoadedOk;
+
+    readDrafts();
+    void loadFeatures(projectId).then((loaded) => {
+      if (loaded) plansLoadedOk();
+    });
 
     return () => {
       disposed = true;
+      if (planLoadListenerRef.current === plansLoadedOk) planLoadListenerRef.current = null;
       if (timer) clearTimeout(timer);
       unsubscribe();
-      if (draftsChanged) persistCurrentDrafts();
+      if (!draftsChanged) return;
+      if (restored) {
+        persistCurrentDrafts();
+        return;
+      }
+      // Left before the merge: write the persisted record with this view's
+      // edits laid over it, never the edits alone, which would drop every
+      // other conversation's draft. A record that could not be read is not
+      // written; the edits stay in memory for the next mount.
+      const touched = Array.from(touchedBeforeRestore);
+      const chatDrafts = featurePlans.getState().chatDrafts;
+      const edits = touched.map((key) => [key, chatDrafts.get(key)] as const);
+      void draftReadDone.then(() => {
+        if (typeof draftRead !== "object") return;
+        const merged: Record<string, string> = { ...draftRead.value };
+        for (const [key, value] of edits) {
+          if (value) merged[key] = value;
+          else delete merged[key];
+        }
+        writeRecord(merged);
+      });
     };
   }, [loadFeatures, projectId, scope]);
 
@@ -605,6 +685,13 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
     [agent, sendBlocked, selectedFeature, setChatDraft, startPlanning],
   );
 
+  /** Reads the plans again; a successful read lets drafts left unrestored merge. */
+  const reloadFeatures = useCallback(async () => {
+    const loaded = await loadFeatures(projectId);
+    if (loaded) planLoadListenerRef.current?.();
+    return loaded;
+  }, [loadFeatures, projectId]);
+
   /**
    * Re-read the authoritative snapshot.
    *
@@ -612,13 +699,13 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
    * refetch. The backend is already advancing whatever is in flight.
    */
   const refreshFeatures = useCallback(async () => {
-    const refreshed = await loadFeatures(projectId);
+    const refreshed = await reloadFeatures();
     if (!refreshed) {
       toast.error("Failed to refresh feature planning", {
         description: "The latest backend state could not be loaded.",
       });
     }
-  }, [loadFeatures, projectId]);
+  }, [reloadFeatures]);
 
   const retryFailedPlanning = useCallback(
     async (record: FeaturePlanningRecord) => {
@@ -678,17 +765,21 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
         />
       )}
       <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-muted/15 @3xl:flex">
-        <div className="flex h-14 items-center gap-2 border-b border-border px-4">
-          <h3 className="text-sm font-semibold text-foreground">Features</h3>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="ml-auto h-7 w-7"
-            onClick={() => void handleCreateFeature()}
-            title="New feature"
-          >
-            <Plus className="h-4 w-4" />
-          </Button>
+        <div className="border-b border-border px-4 py-3">
+          <PageHeader
+            size="section"
+            title="Features"
+            actions={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => void handleCreateFeature()}
+                title="New feature"
+              >
+                <Plus />
+              </Button>
+            }
+          />
         </div>
         <ScrollArea className="min-h-0 flex-1">
           <div className="space-y-1 p-2">
@@ -703,9 +794,9 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
                 }}
               />
             ))}
-            {projectFeatures.length === 0 && (
+            {projectFeatures.length === 0 && !isLoading && !loadFailed && (
               <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-                {isLoading ? "Loading features..." : "Create a feature to start discovery."}
+                Create a feature to start discovery.
               </div>
             )}
           </div>
@@ -713,46 +804,50 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
       </aside>
 
       <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="flex shrink-0 items-center gap-3 px-5 pt-4 @3xl:hidden">
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-blue-400">
-            <Layers3 className="size-4" />
-          </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                aria-label="Switch feature"
-                className="min-w-0 px-0 text-base font-semibold tracking-tight text-foreground"
-                disabled={!featureId}
-              >
-                <span className="truncate">{selectedFeature?.title || "Features"}</span>
-                <ChevronDown className="size-4 text-muted-foreground" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="max-w-[min(20rem,80vw)]">
-              <DropdownMenuRadioGroup value={featureId} onValueChange={setSelectedFeatureId}>
-                {projectFeatures.map((feature) => (
-                  <DropdownMenuRadioItem key={feature.id} value={feature.id}>
-                    {feature.title || "New feature"}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <div className="flex shrink-0 items-center gap-3 px-4 pt-3 @3xl:hidden">
+          <Layers3 className="size-5 shrink-0 text-primary" />
+          <Picker
+            label="Switch feature"
+            placeholder="Features"
+            value={featureId}
+            onChange={setSelectedFeatureId}
+            options={projectFeatures.map((feature) => ({
+              value: feature.id,
+              label: feature.title || "New feature",
+            }))}
+          />
           <Button
             size="sm"
             variant="ghost"
-            className="ml-auto gap-1 text-xs text-muted-foreground"
+            className="ml-auto"
             onClick={() => void handleCreateFeature()}
           >
-            <Plus className="size-3.5" />
+            <Plus />
             New
           </Button>
         </div>
+        {loadFailed && (
+          <TicketListError
+            message={
+              selectedFeature
+                ? "Could not refresh features. These plans may be out of date."
+                : "Could not load features."
+            }
+            onRetry={() => void reloadFeatures()}
+          />
+        )}
         {!selectedFeature ? (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            {isLoading ? "Loading features..." : "Select or create a feature."}
-          </div>
+          isLoading ? (
+            <div className="p-5">
+              <TicketListSkeleton label="Loading features" />
+            </div>
+          ) : (
+            !loadFailed && (
+              <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                Select or create a feature.
+              </div>
+            )
+          )
         ) : (
           <Tabs
             value={rightTab}
@@ -928,10 +1023,9 @@ export function FeaturesView({ projectId }: FeaturesViewProps) {
             <TabsContent value="stories" className={RIGHT_PANE_CONTENT_CLASS}>
               <FeatureStoriesPanel
                 feature={selectedFeature}
-                onOpenStory={openStory}
                 board={board}
-                loaded={loaded}
-                failed={failed}
+                onOpenStory={openStory}
+                onOpenTicket={onOpenTicket}
                 onBuild={setBuildId}
               />
             </TabsContent>
@@ -1269,194 +1363,6 @@ export function NativeStyleChatPanel({
   );
 }
 
-function ticketStory(story: FeatureStoryCard, task?: KanbanTask): FeatureStoryCard {
-  if (!task) return story;
-  return {
-    ...story,
-    title: task.title,
-    description: task.bodyOmitted
-      ? (task.sections.summary ?? task.sections.problem ?? task.sections.context ?? "")
-      : task.description,
-    acceptanceCriteria: task.sections?.acceptanceCriteria?.map((item) => item.text) ?? [],
-  };
-}
-
-function StoryBuildButton({ task, onBuild }: { task: KanbanTask; onBuild: (id: string) => void }) {
-  const pipeline = useTicketPipeline(task);
-  const start = useKanbanStore((s) => s.buildStarts.get(task.id));
-  const busy = start?.status === "starting" || isKanbanBuildRunning(pipeline?.phase);
-  return (
-    <Button
-      size="sm"
-      variant="outline"
-      className="h-7 gap-1.5 rounded-md border-border bg-foreground/[0.035] px-2.5 text-xs font-medium shadow-none hover:border-primary/40 hover:bg-primary/15"
-      aria-label={(busy ? "Building " : "Build ") + task.title}
-      disabled={busy}
-      onClick={() => onBuild(task.id)}
-    >
-      {busy ? <Loader2 className="animate-spin" /> : <Play className="size-3 fill-current" />}
-      {busy ? "Building" : "Build"}
-    </Button>
-  );
-}
-
-function FeatureStoriesPanel({
-  feature,
-  onOpenStory,
-  board,
-  loaded,
-  failed,
-  onBuild,
-}: {
-  feature: FeaturePlan;
-  onOpenStory: (storyId: string) => void;
-  board: Map<string, KanbanTask>;
-  loaded: boolean;
-  failed: boolean;
-  onBuild: (id: string) => void;
-}) {
-  const done = feature.stories.filter(
-    (story) => story.ticketId && board.get(story.ticketId)?.status === "done",
-  ).length;
-  return (
-    <ScrollArea className="h-full min-h-0 flex-1">
-      <div className="mx-auto max-w-[960px] px-5 pb-8 pt-5 @3xl:px-8 @3xl:pt-7">
-        <header className="mb-6">
-          <div className="hidden items-center gap-3 @3xl:flex">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-blue-400">
-              <Layers3 className="size-[19px]" />
-            </div>
-            <h2 className="text-xl font-semibold tracking-tight">
-              {feature.title || "New feature"}
-            </h2>
-          </div>
-          {feature.summary && (
-            <p className="line-clamp-3 max-w-2xl text-[13px] leading-5 text-muted-foreground @3xl:mt-3">
-              {feature.summary}
-            </p>
-          )}
-          <div className="mt-5 flex items-center gap-3">
-            <div className="flex flex-1 gap-1" aria-hidden="true">
-              {feature.stories.map((story) => {
-                const status = story.ticketId ? board.get(story.ticketId)?.status : undefined;
-                return (
-                  <div
-                    key={story.id}
-                    className={cn(
-                      "h-1 flex-1 rounded-full",
-                      status === "done"
-                        ? "bg-emerald-400"
-                        : status === "review"
-                          ? "bg-violet-400"
-                          : status === "in-progress"
-                            ? "bg-blue-400"
-                            : "bg-foreground/10",
-                    )}
-                  />
-                );
-              })}
-            </div>
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {done} of {feature.stories.length} done
-            </span>
-          </div>
-        </header>
-        {failed && <p role="alert">Could not refresh Kanban. Ticket details may be out of date.</p>}
-        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <span>Stories</span>
-          <span className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] tabular-nums">
-            {feature.stories.length}
-          </span>
-        </div>
-        <div className="divide-y divide-border/70">
-          {feature.stories.map((saved) => {
-            const task = saved.ticketId ? board.get(saved.ticketId) : undefined;
-            const story = ticketStory(saved, task);
-            const status = task?.status;
-            const Icon =
-              status === "done"
-                ? CircleCheck
-                : status === "in-progress"
-                  ? CircleDot
-                  : status === "review"
-                    ? Eye
-                    : CircleDashed;
-            const color =
-              status === "done"
-                ? "text-emerald-400"
-                : status === "in-progress"
-                  ? "text-blue-400"
-                  : status === "review"
-                    ? "text-violet-400"
-                    : "text-muted-foreground";
-            return (
-              <article
-                key={story.id}
-                className="group relative flex items-center gap-2 py-4 @3xl:gap-4 before:pointer-events-none before:absolute before:-inset-x-3 before:inset-y-1 before:rounded-lg hover:before:bg-foreground/[0.03]"
-              >
-                <div className="relative flex min-w-0 flex-1 items-start gap-3">
-                  <Icon className={cn("mt-0.5 size-4 shrink-0", color)} />
-                  <div className="min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => onOpenStory(story.id)}
-                      className="block w-full text-left outline-offset-2"
-                      title="Open story and refine"
-                    >
-                      <h4 className="text-sm font-medium leading-5 text-foreground">
-                        {story.title}
-                      </h4>
-                      {story.description && (
-                        <p className="mt-1 line-clamp-2 text-xs leading-[18px] text-muted-foreground @3xl:text-[13px]">
-                          {story.description}
-                        </p>
-                      )}
-                      <span className="sr-only">
-                        {story.acceptanceCriteria.length} acceptance criteria
-                      </span>
-                    </button>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                      <span className={cn("font-medium", color)}>
-                        {status
-                          ? {
-                              backlog: "Backlog",
-                              "in-progress": "In progress",
-                              review: "In review",
-                              done: "Done",
-                            }[status]
-                          : saved.ticketId
-                            ? loaded
-                              ? "Ticket unavailable"
-                              : "Loading…"
-                            : "Draft"}
-                      </span>
-                      <span aria-hidden="true" className="flex items-center gap-1">
-                        <ListChecks className="size-3.5" />
-                        {story.acceptanceCriteria.length} criteria
-                      </span>
-                      {task && (
-                        <button
-                          type="button"
-                          className="flex items-center gap-1 transition-colors hover:text-foreground"
-                          onClick={() => onOpenStory(story.id)}
-                        >
-                          <MessageSquare className="size-3" />
-                          Refine
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-                {task && <StoryBuildButton task={task} onBuild={onBuild} />}
-              </article>
-            );
-          })}
-        </div>
-      </div>
-    </ScrollArea>
-  );
-}
-
 function StoryDetailPanel({
   story,
   artifactConversation,
@@ -1487,8 +1393,8 @@ function StoryDetailPanel({
   onRefresh: () => void;
 }) {
   return (
-    <div className="grid h-full min-h-0 grid-rows-[minmax(0,35%)_1fr] @4xl:grid-cols-[minmax(240px,32%)_1fr] @4xl:grid-rows-1">
-      <aside className="min-h-0 overflow-y-auto border-r border-border p-5">
+    <div className="grid h-full min-h-0 grid-rows-[minmax(0,35%)_1fr] @4xl:grid-cols-[minmax(240px,32%)_minmax(0,1fr)] @4xl:grid-rows-1">
+      <aside className="min-h-0 overflow-y-auto border-b border-border p-5 [overflow-wrap:anywhere] @4xl:border-r @4xl:border-b-0">
         <h3 className="text-base font-semibold text-foreground">{story.title}</h3>
         <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{story.description}</p>
         <Separator className="my-5" />

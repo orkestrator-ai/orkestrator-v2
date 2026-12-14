@@ -550,6 +550,8 @@ export const clientEnvironmentFields = {
   interactionMode: Schema.optional(Schema.Literals(ENVIRONMENT_INTERACTION_MODES)),
   /** Backend-owned result of consuming pendingAgentLaunch. */
   startupAgentSession: Schema.optional(StartupAgentSessionSnapshotSchema),
+  /** Selection must never initiate or retry this launch. */
+  ownerManagedLaunch: optionalBoolean,
   hasInitialPromptAttachments: optionalBoolean,
 } as const;
 

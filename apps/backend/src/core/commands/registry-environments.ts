@@ -1,3 +1,5 @@
+import type { ArgsOf } from "@orkestrator/protocol/contract/command";
+import { registerEnvironmentWork } from "../public-api/index.js";
 import {
   acknowledgeStartupAgentSessionCommand,
   applyEnvironmentAllowedDomainsCommand,
@@ -7,6 +9,7 @@ import {
   cancelContainerOperationCommand,
   cleanupLogsCommand,
   clearEnvironmentPrCommand,
+  arrangeEnvironmentCommand,
   createEnvironmentCommand,
   deleteEnvironmentCommand,
   discardRecoveryCopyCommand,
@@ -314,10 +317,14 @@ export function registerEnvironmentCommands(
   register(getEnvironmentCommand, async ({ environmentId, includeFinalPrState }, { storage }) => {
     const environment = await storage.getEnvironment(asString(environmentId, "environmentId"));
     if (environment) {
-      const detail = await reconcileProjectHomeEnvironment(environment, storage);
-      if (!detail.openingInteraction) return detail;
-      const { openingInteraction: _openingInteraction, ...clientDetail } = detail;
-      return clientDetail;
+      const {
+        openingInteraction: _openingInteraction,
+        launchRequest,
+        ...clientDetail
+      } = await reconcileProjectHomeEnvironment(environment, storage);
+      // Selection must never start an owner-managed launch, so the detail read
+      // carries the same guard as list and mutation responses.
+      return launchRequest ? { ...clientDetail, ownerManagedLaunch: true } : clientDetail;
     }
     return includeFinalPrState === true
       ? storage.getFinalEnvironmentPr(asString(environmentId, "environmentId"))
@@ -341,211 +348,216 @@ export function registerEnvironmentCommands(
       .reorderEnvironments(asString(projectId, "projectId"), asStringArray(environmentIds))
       .then((environments) => environments.map(toClientEnvironment)),
   );
-  register(
-    createEnvironmentCommand,
-    async (
-      {
-        projectId,
-        name,
-        networkAccessMode,
-        initialPrompt,
-        portMappings,
-        environmentType,
-        namingPrompt,
-        buildPipelineId,
-        agentSettings,
-        promptLaunch,
-        pendingAgentLaunch: legacyLaunch,
-        initialAgentPlatform,
-        initialAgentModel,
-        initialReasoningEffort,
-        initialFastMode,
-        initialConversationMode,
-        controlRequestId,
-        controlRequestFingerprint,
-        delegationBaseBranch,
-        delegationBaseCommit,
-        worktreeBaseBranch,
-        worktreeBaseCommit,
-        worktreeBaseDir,
-      },
-      context,
-    ) => {
-      const started = performance.now();
-      const { storage } = context;
-      const project = await storage.getProject(asString(projectId, "projectId"));
-      if (!project) throw new Error(`Project not found: ${projectId}`);
-      const externalRequestId = asOptionalString(controlRequestId)?.trim();
-      const requestFingerprint = asOptionalString(controlRequestFingerprint);
-      if (requestFingerprint !== undefined && !/^[0-9a-f]{64}$/.test(requestFingerprint)) {
-        throw new Error("controlRequestFingerprint must be a SHA-256 hex digest");
-      }
-      if (requestFingerprint !== undefined && !externalRequestId) {
-        throw new Error("controlRequestFingerprint requires controlRequestId");
-      }
-      if (externalRequestId) {
-        if (externalRequestId.length > 256) {
-          throw new Error("controlRequestId must be at most 256 characters");
-        }
-        const existing = (await storage.getEnvironmentsByProject(project.id)).find(
-          (candidate) => candidate.controlRequestId === externalRequestId,
-        );
-        if (existing) {
-          if (
-            existing.controlRequestFingerprint &&
-            requestFingerprint &&
-            existing.controlRequestFingerprint !== requestFingerprint
-          ) {
-            throw new ControlRequestConflictError(externalRequestId, existing.id);
-          }
-          return toClientEnvironment(existing);
-        }
-      }
-      // Launch intent is validated before any branch allocation or write.
-      if (promptLaunch) {
-        if (legacyLaunch !== undefined) throw new Error("Specify only one launch intent");
-        // The pipeline's own environment follows the pipeline interaction
-        // policy, as update_environment_agent_settings already enforces.
-        if (asOptionalString(buildPipelineId)) {
-          throw new Error("Pipeline environments use the pipeline interaction policy");
-        }
-      }
-      const requestedEnvironmentType = asEnvironmentType(environmentType);
-      if (requestedEnvironmentType === "local" && !project.localPath) {
-        throw new Error("Project has no local path - cannot create a local worktree");
-      }
-      let chosenWorktreeBaseDir: string | undefined;
-      if (worktreeBaseDir !== undefined && worktreeBaseDir !== null) {
-        if (requestedEnvironmentType !== "local") {
-          throw new Error("Only a local environment can choose its worktree location");
-        }
-        chosenWorktreeBaseDir = validateWorktreeLocation(worktreeBaseDir, {
-          label: "Worktree location",
-          dataDir: storage.getDataDir(),
-          projectPath: project.localPath,
-        });
-      }
-      const repoConfig = await storage.getRepositoryConfig(project.id);
-      const explicitName = asOptionalString(name)?.trim();
-      const initialPromptText = asOptionalString(initialPrompt);
-      const pendingRenamePrompt = explicitName
-        ? undefined
-        : asOptionalString(namingPrompt)?.trim() || undefined;
-      const baseName = explicitName
-        ? sanitizeEnvironmentName(explicitName)
-        : defaultEnvironmentName();
-      const existingEnvironments = await storage.getEnvironmentsByProject(project.id);
-      const uniqueName = makeUniqueEnvironmentSlug(baseName, existingEnvironments);
-      const env = createEnvironment(project.id, {
-        name: uniqueName,
-        buildPipelineId: asOptionalString(buildPipelineId),
-        networkAccessMode:
-          networkAccessMode === "full"
-            ? "full"
-            : networkAccessMode === "restricted"
-              ? "restricted"
-              : undefined,
-        initialPrompt: initialPromptText,
-        portMappings: asPortMappings(portMappings),
-        environmentType: requestedEnvironmentType,
-        entryPort: repoConfig.entryPort,
-        pendingRenamePrompt,
-      });
-      // For a dialog worktree (ready or pending base), reserve the namespaced
-      // name against siblings here. createLocalWorktree checks local and live
-      // remote refs immediately before worktree add and persists the final name.
-      const dialogWorktree =
-        requestedEnvironmentType === "local" && worktreeBaseBranch !== undefined;
-      const allocating = performance.now();
-      env.branch = await allocateEnvironmentBranchName({
-        name: env.name,
-        environmentId: env.id,
-        siblingEnvironments: existingEnvironments,
-        projectPath:
-          requestedEnvironmentType === "local" && !dialogWorktree ? project.localPath : null,
-        remoteUrl: dialogWorktree ? null : project.gitUrl,
-      });
-      const allocated = performance.now();
-      env.controlRequestId = externalRequestId || undefined;
-      if (chosenWorktreeBaseDir) env.worktreeBaseDir = chosenWorktreeBaseDir;
-      if (requestFingerprint) env.controlRequestFingerprint = requestFingerprint;
-      if (delegationBaseBranch !== undefined || delegationBaseCommit !== undefined) {
-        const baseBranch = asOptionalString(delegationBaseBranch)?.trim();
-        const baseCommit = asOptionalString(delegationBaseCommit)?.trim();
-        if (!baseBranch || !baseCommit || !/^[0-9a-f]{40}$/i.test(baseCommit)) {
-          throw new Error("delegationBaseBranch and a full delegationBaseCommit are required");
-        }
-        env.delegationBaseBranch = baseBranch;
-        env.delegationBaseCommit = baseCommit;
-      }
-      if (worktreeBaseBranch !== undefined || worktreeBaseCommit !== undefined) {
-        if (requestedEnvironmentType !== "local" || env.delegationBaseCommit) {
-          throw new Error("Only an ordinary local environment can choose its worktree launch base");
-        }
-        // A null branch means Create was pressed while the dialog was resolving
-        // the project default. A commit, when present, names the base it showed.
-        if (worktreeBaseBranch === null && worktreeBaseCommit === undefined) {
-          env.worktreeBaseBranch = repoConfig.defaultBranch?.trim() || "main";
-        } else {
-          const branch = asOptionalString(worktreeBaseBranch)?.trim();
-          const commit = asOptionalString(worktreeBaseCommit)?.trim();
-          if (!branch || !commit || !/^[0-9a-f]{40}$/i.test(commit)) {
-            throw new Error("worktreeBaseBranch and a full worktreeBaseCommit are required");
-          }
-          env.worktreeBaseBranch = branch;
-          env.worktreeBaseCommit = commit;
-        }
-      }
-      if (agentSettings !== undefined) env.agentSettings = normalizedTier(agentSettings);
-      if (promptLaunch) env.interactionMode = promptLaunch.interactionMode;
-      const pendingAgentLaunch = promptLaunch?.pendingAgentLaunch ?? legacyLaunch;
-      if (pendingAgentLaunch === true) {
-        env.pendingAgentLaunch = true;
-        if (initialAgentPlatform !== undefined) {
-          if (!isAgentPlatform(initialAgentPlatform)) {
-            throw new Error("initialAgentPlatform is invalid");
-          }
-          env.initialAgentPlatform = initialAgentPlatform;
-        }
-        env.initialAgentModel = asOptionalString(initialAgentModel)?.trim() || undefined;
-        env.initialReasoningEffort = asOptionalString(initialReasoningEffort)?.trim() || undefined;
-        if (initialFastMode !== undefined && typeof initialFastMode !== "boolean") {
-          throw new Error("initialFastMode must be a boolean");
-        }
-        env.initialFastMode = initialFastMode;
-        if (
-          initialConversationMode !== undefined &&
-          initialConversationMode !== "plan" &&
-          initialConversationMode !== "build"
-        ) {
-          throw new Error("initialConversationMode must be plan or build");
-        }
-        env.initialConversationMode = initialConversationMode;
-      } else if (pendingAgentLaunch !== undefined && pendingAgentLaunch !== false) {
-        throw new Error("pendingAgentLaunch must be a boolean");
-      }
-      const savingConfig = performance.now();
-      await storage.patchRepositoryConfig(project.id, {
-        lastEnvironmentType: env.environmentType,
-      });
-      const adding = performance.now();
-      const created = await storage.addEnvironment(env);
-      const finished = performance.now();
-      // A concurrent retry of the same control request returns the row the
-      // other call inserted: that is a replay, not a second insertion.
-      if (created.id !== env.id) return toClientEnvironment(created);
-      log.info("create.persisted", {
-        environmentId: created.id,
-        environmentType: created.environmentType,
-        prepareMs: Math.round(allocating - started),
-        branchMs: Math.round(allocated - allocating),
-        configMs: Math.round(adding - savingConfig),
-        persistMs: Math.round(finished - adding),
-        durationMs: Math.round(finished - started),
-      });
-      return toClientEnvironment(created);
-    },
+  register(arrangeEnvironmentCommand, async (move, { storage }) =>
+    (await storage.reorderEnvironments(move.projectId, [], move)).map(toClientEnvironment),
   );
+  async function createRecord(
+    {
+      projectId,
+      name,
+      networkAccessMode,
+      initialPrompt,
+      portMappings,
+      environmentType,
+      namingPrompt,
+      buildPipelineId,
+      agentSettings,
+      promptLaunch,
+      pendingAgentLaunch: legacyLaunch,
+      initialAgentPlatform,
+      initialAgentModel,
+      initialReasoningEffort,
+      initialFastMode,
+      initialConversationMode,
+      controlRequestId,
+      controlRequestFingerprint,
+      delegationBaseBranch,
+      delegationBaseCommit,
+      worktreeBaseBranch,
+      worktreeBaseCommit,
+      worktreeBaseDir,
+    }: ArgsOf<typeof createEnvironmentCommand>,
+    context: CommandContext,
+    prepare?: (environment: Environment) => Promise<void>,
+  ) {
+    const started = performance.now();
+    const { storage } = context;
+    const project = await storage.getProject(asString(projectId, "projectId"));
+    if (!project) throw new Error(`Project not found: ${projectId}`);
+    const externalRequestId = asOptionalString(controlRequestId)?.trim();
+    const requestFingerprint = asOptionalString(controlRequestFingerprint);
+    if (requestFingerprint !== undefined && !/^[0-9a-f]{64}$/.test(requestFingerprint)) {
+      throw new Error("controlRequestFingerprint must be a SHA-256 hex digest");
+    }
+    if (requestFingerprint !== undefined && !externalRequestId) {
+      throw new Error("controlRequestFingerprint requires controlRequestId");
+    }
+    if (externalRequestId) {
+      if (externalRequestId.length > 256) {
+        throw new Error("controlRequestId must be at most 256 characters");
+      }
+      const existing = (await storage.getEnvironmentsByProject(project.id)).find(
+        (candidate) => candidate.controlRequestId === externalRequestId,
+      );
+      if (existing) {
+        if (
+          existing.controlRequestFingerprint &&
+          requestFingerprint &&
+          existing.controlRequestFingerprint !== requestFingerprint
+        ) {
+          throw new ControlRequestConflictError(externalRequestId, existing.id);
+        }
+        return toClientEnvironment(existing);
+      }
+    }
+    // Launch intent is validated before any branch allocation or write.
+    if (promptLaunch) {
+      if (legacyLaunch !== undefined) throw new Error("Specify only one launch intent");
+      // The pipeline's own environment follows the pipeline interaction
+      // policy, as update_environment_agent_settings already enforces.
+      if (asOptionalString(buildPipelineId)) {
+        throw new Error("Pipeline environments use the pipeline interaction policy");
+      }
+    }
+    const requestedEnvironmentType = asEnvironmentType(environmentType);
+    if (requestedEnvironmentType === "local" && !project.localPath) {
+      throw new Error("Project has no local path - cannot create a local worktree");
+    }
+    let chosenWorktreeBaseDir: string | undefined;
+    if (worktreeBaseDir !== undefined && worktreeBaseDir !== null) {
+      if (requestedEnvironmentType !== "local") {
+        throw new Error("Only a local environment can choose its worktree location");
+      }
+      chosenWorktreeBaseDir = validateWorktreeLocation(worktreeBaseDir, {
+        label: "Worktree location",
+        dataDir: storage.getDataDir(),
+        projectPath: project.localPath,
+      });
+    }
+    const repoConfig = await storage.getRepositoryConfig(project.id);
+    const explicitName = asOptionalString(name)?.trim();
+    const initialPromptText = asOptionalString(initialPrompt);
+    const pendingRenamePrompt = explicitName
+      ? undefined
+      : asOptionalString(namingPrompt)?.trim() || undefined;
+    const baseName = explicitName
+      ? sanitizeEnvironmentName(explicitName)
+      : defaultEnvironmentName();
+    const existingEnvironments = await storage.getEnvironmentsByProject(project.id);
+    const uniqueName = makeUniqueEnvironmentSlug(baseName, existingEnvironments);
+    const env = createEnvironment(project.id, {
+      name: uniqueName,
+      buildPipelineId: asOptionalString(buildPipelineId),
+      networkAccessMode:
+        networkAccessMode === "full"
+          ? "full"
+          : networkAccessMode === "restricted"
+            ? "restricted"
+            : undefined,
+      initialPrompt: initialPromptText,
+      portMappings: asPortMappings(portMappings),
+      environmentType: requestedEnvironmentType,
+      entryPort: repoConfig.entryPort,
+      pendingRenamePrompt,
+    });
+    // For a dialog worktree (ready or pending base), reserve the namespaced
+    // name against siblings here. createLocalWorktree checks local and live
+    // remote refs immediately before worktree add and persists the final name.
+    const dialogWorktree = requestedEnvironmentType === "local" && worktreeBaseBranch !== undefined;
+    const allocating = performance.now();
+    env.branch = await allocateEnvironmentBranchName({
+      name: env.name,
+      environmentId: env.id,
+      siblingEnvironments: existingEnvironments,
+      projectPath:
+        requestedEnvironmentType === "local" && !dialogWorktree ? project.localPath : null,
+      remoteUrl: dialogWorktree ? null : project.gitUrl,
+    });
+    const allocated = performance.now();
+    env.controlRequestId = externalRequestId || undefined;
+    if (chosenWorktreeBaseDir) env.worktreeBaseDir = chosenWorktreeBaseDir;
+    if (requestFingerprint) env.controlRequestFingerprint = requestFingerprint;
+    if (delegationBaseBranch !== undefined || delegationBaseCommit !== undefined) {
+      const baseBranch = asOptionalString(delegationBaseBranch)?.trim();
+      const baseCommit = asOptionalString(delegationBaseCommit)?.trim();
+      if (!baseBranch || !baseCommit || !/^[0-9a-f]{40}$/i.test(baseCommit)) {
+        throw new Error("delegationBaseBranch and a full delegationBaseCommit are required");
+      }
+      env.delegationBaseBranch = baseBranch;
+      env.delegationBaseCommit = baseCommit;
+    }
+    if (worktreeBaseBranch !== undefined || worktreeBaseCommit !== undefined) {
+      if (requestedEnvironmentType !== "local" || env.delegationBaseCommit) {
+        throw new Error("Only an ordinary local environment can choose its worktree launch base");
+      }
+      // A null branch means Create was pressed while the dialog was resolving
+      // the project default. A commit, when present, names the base it showed.
+      if (worktreeBaseBranch === null && worktreeBaseCommit === undefined) {
+        env.worktreeBaseBranch = repoConfig.defaultBranch?.trim() || "main";
+      } else {
+        const branch = asOptionalString(worktreeBaseBranch)?.trim();
+        const commit = asOptionalString(worktreeBaseCommit)?.trim();
+        if (!branch || !commit || !/^[0-9a-f]{40}$/i.test(commit)) {
+          throw new Error("worktreeBaseBranch and a full worktreeBaseCommit are required");
+        }
+        env.worktreeBaseBranch = branch;
+        env.worktreeBaseCommit = commit;
+      }
+    }
+    if (agentSettings !== undefined) env.agentSettings = normalizedTier(agentSettings);
+    if (promptLaunch) env.interactionMode = promptLaunch.interactionMode;
+    const pendingAgentLaunch = promptLaunch?.pendingAgentLaunch ?? legacyLaunch;
+    if (pendingAgentLaunch === true) {
+      env.pendingAgentLaunch = true;
+
+      if (initialAgentPlatform !== undefined) {
+        if (!isAgentPlatform(initialAgentPlatform)) {
+          throw new Error("initialAgentPlatform is invalid");
+        }
+        env.initialAgentPlatform = initialAgentPlatform;
+      }
+      env.initialAgentModel = asOptionalString(initialAgentModel)?.trim() || undefined;
+      env.initialReasoningEffort = asOptionalString(initialReasoningEffort)?.trim() || undefined;
+      if (initialFastMode !== undefined && typeof initialFastMode !== "boolean") {
+        throw new Error("initialFastMode must be a boolean");
+      }
+      env.initialFastMode = initialFastMode;
+      if (
+        initialConversationMode !== undefined &&
+        initialConversationMode !== "plan" &&
+        initialConversationMode !== "build"
+      ) {
+        throw new Error("initialConversationMode must be plan or build");
+      }
+      env.initialConversationMode = initialConversationMode;
+    } else if (pendingAgentLaunch !== undefined && pendingAgentLaunch !== false) {
+      throw new Error("pendingAgentLaunch must be a boolean");
+    }
+    await prepare?.(env);
+    const savingConfig = performance.now();
+    await storage.patchRepositoryConfig(project.id, {
+      lastEnvironmentType: env.environmentType,
+    });
+    const adding = performance.now();
+    const created = await storage.addEnvironment(env);
+    const finished = performance.now();
+    // A concurrent retry of the same control request returns the row the
+    // other call inserted: that is a replay, not a second insertion.
+    if (created.id !== env.id) return toClientEnvironment(created);
+    log.info("create.persisted", {
+      environmentId: created.id,
+      environmentType: created.environmentType,
+      prepareMs: Math.round(allocating - started),
+      branchMs: Math.round(allocated - allocating),
+      configMs: Math.round(adding - savingConfig),
+      persistMs: Math.round(finished - adding),
+      durationMs: Math.round(finished - started),
+    });
+    return toClientEnvironment(created);
+  }
+  // `async` keeps argument failures rejections (withAsyncArgumentFailures).
+  register(createEnvironmentCommand, async (args, context) => createRecord(args, context));
+  registerEnvironmentWork(register, dependencies, createRecord);
   register(ensureProjectHomeEnvironmentCommand, async (args, context) => {
     const projectId = asString(args.projectId, "projectId");
     const { storage } = context;

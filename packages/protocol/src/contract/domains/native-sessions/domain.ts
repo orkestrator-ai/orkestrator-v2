@@ -17,4 +17,4 @@
  */
 import { defineDomain } from "../../domain.js";
 
-export const nativeSessionsDomain = defineDomain({ name: "native-sessions", version: 6, min: 1 });
+export const nativeSessionsDomain = defineDomain({ name: "native-sessions", version: 7, min: 1 });

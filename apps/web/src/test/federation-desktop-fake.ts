@@ -213,10 +213,30 @@ export function installDesktopFake(options: {
     recordedAt: string;
   }> = [];
 
+  function lifecycle(command: string, args: Record<string, unknown>) {
+    if (command === "get_environment_work")
+      return { namespace: "test", installationId: "owner", operation: null };
+    if (command === "run_environment_lifecycle")
+      return (args.environmentIds as string[]).map((environmentId) => ({
+        environmentId,
+        operation: {
+          kind: args.kind,
+          environmentId,
+          targetId: environmentId,
+          state: "succeeded",
+          stage: "completed",
+          actions: [],
+          revision: 1,
+          operationId: "op",
+        },
+      }));
+  }
   const invoke = nativeInvoke as unknown as ReturnType<typeof mock>;
   invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
     const response = options.respondPortal?.(command, args);
     if (response !== undefined) return response;
+    const work = lifecycle(command, args);
+    if (work) return work;
     if (command === "get_node_status") return structuredClone(status);
     if (command === "get_node_summaries") return { selfId: SELF_NODE_ID, nodes: summaries() };
     if (command === "list_nodes") {
@@ -286,7 +306,10 @@ export function installDesktopFake(options: {
         return { outcome: "unknown", requestKey: String(args.requestKey), outcomeId };
       }
       if (custom instanceof Error) throw custom;
-      return { outcome: "ok", result: custom ?? { ok: true, id: "created-env" } };
+      return {
+        outcome: "ok",
+        result: custom ?? lifecycle(call.command, call.args) ?? { ok: true, id: "created-env" },
+      };
     }
     return undefined;
   });

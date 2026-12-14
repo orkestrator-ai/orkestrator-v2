@@ -317,6 +317,11 @@ describe("the ticket view's tabs", () => {
     act(() => scope.store(buildPipelineStore).getState().replacePipeline(summary));
     expect(screen.getByText("Loading Notes…")).toBeTruthy();
     expect(tab("Notes").hasAttribute("disabled")).toBe(true);
+    // Fail the read the Notes tab issued, once it has been issued: rejecting
+    // the response before anything awaits it is an unhandled rejection.
+    await waitFor(() =>
+      expect(client.invocations.some(({ command }) => command === "get_build_pipeline")).toBe(true),
+    );
     await act(async () => first.reject(new Error("offline")));
     expect(screen.getByText("Could not load Notes.")).toBeTruthy();
     client.respond("get_build_pipeline", {

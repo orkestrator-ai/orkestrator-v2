@@ -290,8 +290,8 @@ change together.
   held by another client refuses with `held-elsewhere` unless the caller asks
   to take it over; an expired one is taken over without asking. Annotation
   requests, goal turns, slash commands and prompts bound to job receipts are
-  frozen for in-place edits. The existing composer fallback handles slash
-  commands and annotations.
+  frozen for in-place edits. The [composer transfer](backend-operations.md#prompt-transfers) handles slash
+  commands. Annotation requests stay frozen and removal cancels the request.
 - While a lease names an item, `reservePromptQueueHeadForDispatch` and the
   steer reservation (`reservePromptQueueSteer`) leave it alone, in the same
   row transaction under the queue lease. A held head blocks the items behind
@@ -316,8 +316,8 @@ change together.
 - A lease follows its item through moves and leaves with it on removal
   (`nextPromptQueue`). Committing a rejected head clears its dispatch error
   exactly as any other change to it does; cancelling keeps it.
-- The renderer falls back to the composer edit when the node answers
-  `unknown-command` (a node from before these commands).
+- When in-place editing is unavailable the renderer checks for a safe
+  composer transfer. Older nodes without it refuse the edit before removal.
 
 ## Invariants the split keeps
 

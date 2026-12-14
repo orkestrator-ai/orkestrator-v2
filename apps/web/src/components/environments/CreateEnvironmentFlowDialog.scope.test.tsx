@@ -49,6 +49,7 @@ mock.module("./CreateEnvironmentDialog", () => ({
         initialPrompt: "",
         portMappings: [],
         environmentType,
+        interactionMode: "task",
         launchAgent: true,
         agentType: "cursor",
       } as unknown as ClaudeOptions).then((create) => {
@@ -157,7 +158,8 @@ test("a plain environment created on another node arms its startup agent tab on 
   const leafClient = new FakeNodeClient({
     nodeId: "bk_leaf" as BackendId,
     invoke: {
-      create_environment: created,
+      get_environment_work: { installationId: "leaf", namespace: "test", operation: null },
+      launch_environment: created,
       update_environment_agent_settings: created,
       start_environment_in_background: null,
     },
@@ -186,8 +188,8 @@ test("a plain environment created on another node arms its startup agent tab on 
   expect(arm.mock.calls[0]?.[0]).toBe("env-leaf");
   expect(arm.mock.calls[0]?.[1]).toBe(leaf);
   // The agent settings and the launch go with the create (ui-performance 2006,
-  // FB-6); with no interaction mode or attachments nothing follows it.
-  expect(leafClient.calls("create_environment")[0]?.args).toMatchObject({
+  // FB-6); no configuration write follows it.
+  expect(leafClient.calls("launch_environment")[0]?.args.source).toMatchObject({
     projectId: "project-leaf",
     agentSettings: expect.anything(),
     pendingAgentLaunch: true,
@@ -221,7 +223,12 @@ function renderStagedDialog(
   createEnvironment: () => Promise<Environment> = async () =>
     ({ id: "env-staged", projectId: "project-staged" }) as Environment,
 ) {
-  client.respond("create_environment", createEnvironment);
+  client.respond("get_environment_work", {
+    installationId: "leaf",
+    namespace: "test",
+    operation: null,
+  });
+  client.respond("launch_environment", createEnvironment);
   client.respond("start_environment_in_background", null);
   const windowScope = new WindowScope();
   scopes.push(windowScope);
@@ -274,7 +281,7 @@ test("a container create runs beside its credential check and never holds the bu
   await click("Create container environment");
   // The form hands the create off (ui-performance 2006, FB-6): no step holds it.
   expect(busyLabel()).toBe("idle");
-  expect(client.calls("create_environment")).toHaveLength(1);
+  expect(client.calls("launch_environment")).toHaveLength(1);
   expect(client.calls("get_container_github_credential_status")).toHaveLength(1);
   await act(async () =>
     created.release({ id: "env-staged", projectId: "project-staged" } as Environment),
@@ -298,7 +305,7 @@ test("a local environment checks no GitHub credential", async () => {
 
   await click("Create environment");
   expect(busyLabel()).toBe("idle");
-  await waitFor(() => expect(client.calls("create_environment")).toHaveLength(1));
+  await waitFor(() => expect(client.calls("launch_environment")).toHaveLength(1));
   expect(client.calls("get_container_github_credential_status")).toHaveLength(0);
 });
 

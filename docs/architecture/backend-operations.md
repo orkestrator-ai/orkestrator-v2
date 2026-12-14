@@ -99,6 +99,311 @@ Both deletion dialogs use the projects domain on the project's node.
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
 
+## Project notes and settings saves
+
+Project notes use a single SQLite compare and write. The editor sends the
+revision it edited to `commit_project_notes`. Missing notes start at zero and
+legacy notes at one. A stale write returns the current note and revision.
+Identical content acknowledges a lost reply without advancing the revision.
+The legacy command can create notes or acknowledge identical text. Replacing
+existing text requires the checked command. Only the editor reads recovery
+drafts. Agent prompts continue to read the saved note.
+
+The two settings dialogs use `save_workspace_settings` and discover progress
+with `get_settings_save` on the owning node. Reads select the latest operation
+for the operator and target or one request ID after a lost reply. A replay
+uses the original namespace, request ID and intent. Closing a dialog stops
+polling and leaves the backend responsible for the admitted work.
+
+- Each edited field carries its previous value. Lists and agent settings are
+  each compared as a unit. Under the project and configuration locks the
+  backend checks both groups before writing either. Repository configuration
+  lives in a file and project metadata in SQLite. A failure between writes
+  can leave only the repository settings saved. Review the recorded stage
+  and reopen to compare saved values before submitting another edit.
+- The environment lifecycle queue serializes a save with runtime changes.
+  One environment update records the name, branch result, domain list, ports
+  and agent settings. Ports wait for start or rebuild. The network service
+  checks effective policy and applies the latest saved configuration.
+  A failed live update can be retried separately. A branch retry requires
+  the original checkout binding and a confirmed source ref. Both retries
+  require the latest operation and matching runtime. If a backend dies
+  during a rename, inspect the checkout before making another change.
+- A request refused before admission (an invalid value, a busy or local
+  environment, a concurrent save, a stale retry) throws the typed
+  `settings-save-rejected` error and records nothing, so the dialog frees
+  the form for a corrected save under a new request ID. Only an uncertain
+  reply keeps the original request ID for a replay.
+- The save rechecks the admitted runtime inside the lifecycle queue, so a
+  rebuild queued ahead of it (including ahead of a network retry) refuses
+  the save as `runtime-changed` before any effect. The Git rename runs
+  there too, outside the shared environments lease; the record write then
+  rechecks the edited fields, runtime and rename identity, and marks the
+  branch for review if it cannot record a rename that already happened.
+- Outstanding outcomes (a failed network update, an unconfirmed or
+  interrupted rename) are carried from the predecessor read under the
+  admission lease, so a save that finished in between is never skipped.
+- Progress is tracked in memory as well as in the ledger. A ledger write
+  that fails after an effect reports a partial outcome at the stage reached,
+  never a rejection. A save whose first progress write fails is settled as
+  failed; if that fails too, the owning process settles the abandoned row on
+  its next read. Failed saves carry a fixed, content-free error code and
+  message; the cause of an unexpected one is logged.
+- A dialog advances its saved baseline only from a settled receipt of its
+  own submission, including one recovered after a lost reply, and only for
+  the fields the receipt proves were written. Environment names are compared
+  in their stored (slug) form.
+
+## Environment work
+
+The environments domain at version 2 exposes four workspace commands for
+launch and lifecycle work. Local and forwarded clients use the same commands
+on the selected machine. When the owner answers the read-only
+`get_environment_work` preflight with "unknown command" (a peer on the
+previous release), the client uses that peer's legacy commands for start,
+stop, restart, delete, fork and ordering (`arrange_environment` falls back
+to `reorder_environments` with the displayed order). A create cannot be
+split safely across legacy commands, so it fails closed there with an
+"update this machine" message and keeps the form's draft.
+
+- `get_environment_work` reads the owner installation, current namespace and
+  latest operation for a kind and target. Supply `requestId` to recover an
+  exact attempt. Target the project for create, the source environment for
+  fork and each selected environment for start, restart, stop or delete.
+  The snapshot gives the operation revision, stage, state, resulting
+  environment ID, failure and available actions. A missing receipt after a
+  disconnect gives no permission to repeat an effect.
+- `list_environment_work` takes up to 128 environment IDs and returns the
+  latest owner-managed operation on each (its launch, or its latest start,
+  restart, stop or delete), so a client that reloaded, reconnected or never
+  sent the request can show a recorded failure without issuing a mutation.
+  The web client reads it after installing an environment list, for
+  owner-managed rows that are not running cleanly and rows in error, and
+  shows a failure as a notice on the row.
+- `launch_environment` binds the request to the installation and namespace.
+  The owner reserves the new ID and saves the requested start state and
+  setup preview with the configured environment. Prompt attachments stay
+  private. Setup checks the actual checkout and still requires approval
+  where applicable. Selecting a row with `ownerManagedLaunch` never starts
+  it. A stopped create needs an explicit start.
+- `run_environment_lifecycle` takes up to 128 IDs on one machine. Each target
+  has its own reservation and recoverable outcome under the shared request
+  ID. A target whose request failed before a receipt could be read (a
+  request conflict, a capacity refusal) gets a failed row at stage
+  `admission` carrying the cause. A null result means that target has no
+  confirmed receipt. Restart holds
+  the lifecycle queue across stop, session reconciliation and startup.
+  An explicit stop or delete can interrupt setup after runtime startup.
+
+A failed launch or lifecycle receipt names its stage and a bounded cause
+(for example "Project has no local path"), and the backend logs the full
+cause (`public-api` `environment-work.failed`). `launch_environment` answers
+a failed receipt with that message even when an environment was created;
+the client then reads the same request to learn whether it exists. The
+client distinguishes three outcomes after an error: a definite rejection
+(the form reopens, "not created"), a recorded failure after the environment
+was saved (the row is shown with its failure, never offered for a second
+create) and an unconfirmed outcome (the form reopens saying it may already
+exist). An unconfirmed submission keeps its request key, by content-free
+fingerprint, for 24 hours on the client, so submitting the same form again
+replays that request rather than creating a second environment.
+
+While an opening agent is retried after a transient failure
+(`pendingAgentLaunch` stays set), the launch receipt stays active at
+`opening-agent`; it fails only when the backend stops retrying. A public
+start whose setup is ended by an explicit stop is settled as interrupted,
+so a later start is not refused as busy.
+
+Refresh observes progress. Approve uses the existing setup approval flow.
+Review means inspect the recorded stage and the environment before choosing
+a new action. On owner loss, uncertain starts and opening prompts are never
+resubmitted by operation recovery. Retrying the original key observes the
+recorded outcome.
+
+Ordering uses a single write. Under the environment mutation lease,
+`arrange_environment` resolves both rows in the current project, moves the
+active row before or after the anchor and preserves hidden home slots.
+A missing or invalid anchor rejects the move.
+
+## Complete tickets and ticket builds
+
+Pipelines v3 exposes three workspace commands. The backend fixes the action
+and authority. An older peer cannot accept these requests through a sequence
+of individual ticket edits.
+
+- `create_complete_ticket` binds the draft's installation, namespace and
+  request key to the complete form and optional local build choices. It uses
+  the public operation ledger in a separate project scope. The board publishes
+  the ticket with its criteria and normalized image references in one commit.
+  The draft retains the key through a lost reply. A partial result identifies
+  the saved ticket so the user can review it without creating another copy.
+- `launch_ticket_build` binds a request key to a project, source, ticket,
+  revision and launch choices. The owner checks the revision and resolves
+  content and defaults before admission. The persisted pipeline holds the
+  snapshot. Receipts contain identifiers and status only. The browser keeps
+  an ordinary launch's request key (`useBuildPipeline`, in local storage:
+  identifiers, the revision and a digest of the choices, at most 32 entries)
+  until it sees the outcome. The next launch of that ticket reconciles the
+  key first, so losing both the reply and the status read, or reloading,
+  never sends a second key for the same launch.
+- `get_ticket_operation` reads by project and optional request key. Supply a
+  ticket ID to find its creation or launch. The owner reconciles the receipt
+  with its pipeline and environment, including setup approval and failure.
+  Environment setup signals count only while the pipeline is still in setup;
+  a later setup attempt on a reused environment does not rewrite a past
+  build. On restart the deterministic ticket ID and reserved pipeline ID
+  establish what committed. Missing proof never triggers another start.
+- A finished creation whose receipt names no ticket is checked against the
+  board by its request before it is reported, and the receipt is repaired
+  when the ticket exists (its final write can fail after the board commit).
+  So a finished creation with no ticket ID, or no operation for the key,
+  means nothing was saved, and the dialog may release the draft for a fresh
+  request.
+- While a build of the ticket is active, a new launch answers with it only
+  when it runs the same content and delivery choice. Otherwise the launch is
+  refused before the ticket's policy is written.
+- A launch that includes a Linear or GitHub discussion reads the comments
+  strictly (a failed read refuses the launch) and reads the issue again after
+  them; both reads must agree on the revision and the discussion.
+
+For a machine selection the source saves the complete ticket first. The
+destination owns the launch and status read under its own project. The
+current client pins the destination installation and admission window before
+saving, then hands off the key and saved revision. If disconnected before
+handoff, retry from the draft. Backend ownership 07 covers automatic
+cross-machine admission. A destination missing the selected revision refuses
+the launch.
+
+## Prompt transfers
+
+The native sessions domain (version 7) exposes two workspace commands.
+`get_prompt_transfer` returns the queue and draft revisions, installation,
+request namespace and latest operation for the authenticated owner and queue.
+Passing a request ID reads that specific outcome. `start_prompt_transfer`
+uses those revisions and a fresh request ID. The operation ledger holds a
+hash of the target and fixed stages. Prompt content stays in the queue or draft.
+
+- The backend derives the draft key from the queue. Under both writer leases,
+  one SQLite transaction checks the item, lease, revisions and draft occupancy,
+  saves the draft with its source and removes the item. Both records are
+  announced after commit. A stale drainer must read again before reserving.
+- Deleting a compose draft leaves a content-free tombstone that keeps the
+  key's revision. The key's next draft, saved or transferred, starts above it,
+  so a client still holding a deleted draft's revision cannot overwrite or
+  delete a later draft under the same key. Removing the owner removes its
+  tombstones.
+- A tmux interrupt first tries to move the reviewed head. An occupied composer
+  keeps the queue in place. A refused move still sends the interrupt while the
+  reviewed head is still the queue's head, and leaves it queued; once that head
+  has been dispatched the request sends nothing (`transfer-refused`). An
+  interrupt with no head to move (`messageId: null`) is sent only while the
+  queue is at the reviewed revision; otherwise it ends `stale-review` and the
+  user interrupts again. The backend records the interrupt stage before
+  sending Escape. A lost reply leads to a status read with the same key.
+  An uncertain interrupt requires inspection and never runs again automatically.
+- A node older than version 7 has no transfer commands. The renderer knows
+  this from the negotiated range before sending anything, and its tmux stop
+  sends the plain scoped `claude_tmux_interrupt` and leaves the queue alone.
+- If a stage write fails after admission, the executor records a review state
+  when storage allows. Otherwise the reconciler settles the row once no
+  executor in this process holds its request key (as it does for a row from an
+  earlier process), so the queue's transfer scope is not held busy until a
+  restart. Neither path repeats the interrupt.
+- The renderer restores the saved draft only into an empty composer. On reload
+  or reconnect it reads the owning node. Active operations offer refresh,
+  transferred drafts offer resume and failures offer review. A backend restart
+  leaves the committed draft or original queue intact. A composer that adopted
+  a transfer keeps its operation ID in its autosave while the text is
+  unchanged, so another mounted window can still resume it, and recovery
+  never reapplies an operation that composer already adopted (it was sent,
+  cleared or is still shown). A native composer that recovers a transfer it did
+  not start restores the prompt's queued settings once the session accepts
+  settings changes, and says so when it cannot.
+
+## Git workflows
+
+The toolbar uses the projects domain on the environment's node.
+`get_git_workflow` returns the installation and request namespace, launch
+eligibility and the active or latest operator run. A request ID selects an
+exact receipt. `start_git_workflow` requires the installation, namespace and
+request ID. It admits only `pr.create`, `pr.resolve`, `pr.push` and
+`review.start` through their public handlers. Older nodes without these
+commands answer `unknown-command`; the toolbar then says the node needs an
+update instead of starting anything.
+
+Create PR, Push Changes and Resolve Conflicts each reserve the environment
+across authorities (`holdsEnvironmentReservation` in
+`public-api/operation-ledger.ts`); reviews may run side by side. Admission
+and the snapshot's `canStart` and `busy` apply the same rule. A run holds the
+reservation until it settles, except that a run whose turn has provably
+ended (an unqualified provider's `unsupported` result, or an ended turn with
+no outcome record) releases it while staying `unknown`, and a record admitted
+by a process that is gone releases it at once; reconciliation closes such a
+record out instead of running it later. A parked dispatch keeps the
+reservation. Closing a window or losing its response leaves the receipt and
+native dispatch journal in charge: a lost launch reply follows the new tab's
+journal or a reused tab's job receipt for every workflow. A parked opening
+prompt stays in the native session. Use its existing retry or discard
+controls after inspection. Confirmed dispatch arms the PR monitor; a watch
+that fails is retried by the run's next observation (once per backend
+process), never by resending. Resolve arms the existing completion recheck: a
+plain press continues an open Resolve tab on its own agent and model
+(`any-agent`), while an explicit agent, model, reasoning or speed reuses only
+a tab of that agent (`same-agent`). The receipt reports the reused tab's own
+selection. The snapshot reports the actual tab, dispatch and execution states,
+failure code and available actions. Prompt contents stay out of the snapshot.
+
+## Fleet updates
+
+Settings → Machines uses two admin commands on the command node. Neither is
+routable through a workspace grant or `invoke_on_node`. An older command node
+that lacks them cannot start a batch from this UI.
+
+- `get_fleet_update({})` returns the installation, current namespace and active
+  or latest operator batch. Pass `requestId` for an exact lookup after losing
+  a reply. The operation exposes revisions, ordered targets, the idle policy
+  and fixed outcomes. While `refresh` is available, the page polls every
+  1.5 seconds. `review` allows a new selection and confirmation. Individual
+  machines retain their own cancellation controls.
+- `start_fleet_update` binds the installation, ordered IDs, drain and idle wait
+  to one request. The public operation store admits one fleet-scoped
+  `host.update.apply` at a time across callers. To fit its 8 KiB record limit,
+  a batch accepts up to 32 distinct installation IDs totaling 2,000 characters
+  (`FLEET_UPDATE_LIMITS`). Settings checks the same limits before it sends,
+  and keeps the confirmation and the selection open with the reason when a
+  start is refused. A start reply that does not arrive within 20 seconds is
+  never resent: the page looks the request up by its ID and reports it
+  unconfirmed when the command node has no record of it.
+  Non-local checks run concurrently. The command node goes last, once the
+  other submissions have been attempted or skipped.
+- The runner starts after node links and resumes the active batch even
+  without a client. Each check has 90 seconds, with a 15-second limit per
+  call. A call that hits that limit, including a check whose reply never
+  comes, is followed by snapshot reads until the 90 seconds pass; the check
+  is never sent again. It joins pending checks and requires a fresh result. Each submission
+  has a durable marker and its own host-scoped request key derived from
+  the operation and target position. A lost reply or restart leads only to
+  `run.get` for that key on the same installation. The host reconciles its
+  receipt against its own retained maintenance job. Only a typed refusal
+  (`busy`; `unsupported`, `capability-unavailable` or `backend-incompatible`,
+  which settle as unsupported; or an input or conflict code) or a receipt that
+  names the job settles a submission. A failure that names no job, such as a
+  receipt the host could not write after creating its job, stays observed
+  and becomes unconfirmed at the deadline. An interrupted receipt is
+  unconfirmed at once.
+- An accepted job still needs a terminal receipt. The coordinator allows
+  90 seconds to confirm submission and the idle wait plus an hour to observe
+  completion. It makes a final lookup even after an outage exceeding those
+  limits. Missing evidence leaves the target unconfirmed. A mixed batch is
+  partial. Closing Settings stops observation in that window only.
+- Each settled target carries `settledAt` and, once a receipt names it, the
+  `jobId` it created. A row shows that job's own state when the host reports
+  it, and shows the batch result until the host reports something newer: a
+  job requested after `settledAt`, a later update check, or, for a machine
+  the batch found offline, any successful read. Those comparisons use each
+  machine's clock against the command node's, so they assume clocks that
+  roughly agree.
+
 ## GitHub credentials in containers
 
 Container access follows the latest saved choice on each machine. The config

@@ -68,7 +68,7 @@ export {
 } from "./launch-defaults.js";
 export { fastForwardBeforeCoordinatorMail } from "./mail-upstream.js";
 export { runCoordinatorMaintenance } from "./maintenance.js";
-export { checkUpstreamBeforeMessage } from "./message-upstream.js";
+export { checkUpstreamBeforeMessage, syncBeforeCoordinatorMessage } from "./message-upstream.js";
 export {
   connectCoordinatorNodeWakes,
   type CoordinatorNodeAttempt,

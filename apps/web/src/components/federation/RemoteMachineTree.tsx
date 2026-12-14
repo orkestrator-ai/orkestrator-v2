@@ -102,7 +102,7 @@ export function useRemoteEnvironments() {
       const idByKey = new Map(visible.map((environment) => [environment.key, environment]));
       const ids = keys.map((key) => idByKey.get(key)!.ref.environmentId);
       // Reorder only visible slots; home rows keep their owner position and are
-      // included in the whole-project payload so the owner never appends them.
+      // included in the optimistic order only. The owner moves visible slots.
       let nextVisible = 0;
       const allIds = [
         ...(machine.environmentsByProject.get(project.ref.projectId) ?? NO_ENVIRONMENTS),
@@ -111,8 +111,17 @@ export function useRemoteEnvironments() {
         .map((environment) =>
           environment.isProjectHome ? environment.ref.environmentId : ids[nextVisible++]!,
         );
-      orderWrites.submit(project.ref, allIds, (error: unknown) =>
-        reportWriteError(machine, "Reorder environments", error),
+      const activeId = idByKey.get(activeKey)!.ref.environmentId;
+      const overId = idByKey.get(overKey)!.ref.environmentId;
+      orderWrites.submit(
+        project.ref,
+        allIds,
+        {
+          activeId,
+          overId,
+          side: ids.indexOf(activeId) < ids.indexOf(overId) ? "before" : "after",
+        },
+        (error: unknown) => reportWriteError(machine, "Reorder environments", error),
       );
       return true;
     },

@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:268272bde11e8b50bf1bdcfe050d7be046ce5f4dca9f5684a694ed608bc6ad18",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "changes": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "after": {},
+              "before": {},
+              "field": {
+                "type": "string"
+              }
+            },
+            "required": ["after", "before", "field"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": ["project", "environment"],
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "retryBranch": {
+          "type": "string"
+        },
+        "retryNetwork": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": ["changes", "installationId", "kind", "namespace", "requestId", "targetId"],
+      "type": "object"
+    }
+  }
+}

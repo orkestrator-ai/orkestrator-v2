@@ -324,7 +324,7 @@ merge" and "Push, no PR"; `commit-only` stays valid for text and tools, and
 appears only as the current selection of a ticket that has it, so neither
 viewing it nor launching changes it. The tile always shows on the ticket dialog,
 even with no policy; the pipeline's Ticket node keeps the read-only view of its
-snapshot. A launch saves its choice to the ticket (`launch_build_pipeline`), and
+snapshot. A launch saves its choice to the ticket (`launch_ticket_build`), and
 a choice equal to the ticket's own writes nothing. The delivery note is kept.
 The form's "Pipeline" option has the same control under Advanced and saves it
 on the ticket it creates. Features uses the same control as the Kanban card for each story.
@@ -341,6 +341,14 @@ completed runs and the policy write accompanying a new launch do not warn.
 Restarting from Verify or
 earlier clears the decision, so the next pass reads the ticket again. Retrying
 or restarting the push or the PR stage itself keeps it.
+
+**Not frozen at launch.** A launch freezes the ticket's content, criteria,
+discussion and images for every stage, but not its delivery policy. A launch
+bound to a ticket revision captures the policy it started with
+(`BuildPipeline.deliveryPolicy`), and Verify still reads the ticket's current
+policy when it passes, so a choice the user changes on the ticket while the
+build runs is the one that decides. This is deliberate: delivery is the user's
+standing instruction for the ticket, not part of the content being built.
 
 **No ticket to read.** The pipeline keeps the last policy it saw
 (`BuildPipeline.deliveryPolicy`): captured at launch and refreshed on every
@@ -424,7 +432,7 @@ ticket's work location (`sync.work`), which the startup sweep reads too.
 The Kanban ticket's Build dialog starts the same kind of build: when another
 machine holds a project for the ticket's repository (matched by
 `repositoryHint`), its **Machine** choice offers it beside this one. The
-launch goes to that machine's own project through `launch_build_pipeline`
+launch goes to that machine's own project through `launch_ticket_build`
 (`useBuildPipeline`, `machine` option), with the ticket's id and Kanban
 source so the leaf links its synced copy. The pipeline is the other machine's,
 so it is not added to this window's pipeline store; the confirmation names the
@@ -433,8 +441,8 @@ machine's Docker, not this one's, and stays unavailable until it answers; Local
 is offered only when that machine's project has a checkout (its summary's
 `pathName`), since a repository match alone may be a remote-only project. A
 machine that goes offline after being picked falls back to this one. A ticket created in the same step may not
-have reached the other machine yet, in which case the build runs from the
-snapshot and does not move the ticket.
+have reached the other machine yet, in which case the destination refuses the launch. Retry after the selected
+revision has synced.
 
 **Why tickets stuck (2026-11).** Three causes, fixed together:
 
@@ -588,6 +596,15 @@ side.
 
 A ticket opened from the Review column with Notes opens on the Notes tab;
 every other ticket opens on Ticket (`defaultTicketViewTab`).
+
+Cards keep Open and Build visible. Card Build, the card menu's Build… and the
+ticket view's Build… all read the whole ticket first: a board row carries no
+description, criteria or comments (`bodyOmitted`), so the card launcher reads
+the ticket and checks again that it exists and is not already building before
+it starts; a failed read starts nothing. Features lists a built plan's one
+ticket (`buildTaskId`) and opens it in the ticket view; its build stays the
+plan-level Build. See the [shared controls and browser
+examples](../development/ticket-views.md).
 
 **A card's right-click menu** (`TicketContextMenu`, shared with the Linear
 tab) has Open (the ticket view), Build…, Run graph… (when graphs are on),
@@ -748,13 +765,21 @@ crosses a link once. A machine that is not connected cannot serve its images;
 the board says so. Images are bounded per ticket (200 references) and per read
 (16 MiB of base64). A leaf's own image the board never listed (attached before
 image sync) stays on the leaf; one the board listed and then dropped is
-removed there too. A build's ticket snapshot still carries the images the
-coordinator or the launcher send with it.
+removed there too. The build owner resolves these references directly into the frozen
+snapshot. A direct launch, and a coordinator launch that names the ticket
+revision (`expectedRevision`), refuses unreadable or over-budget images. A
+coordinator launch without one takes the images that fit in order and names
+each one it left out in the snapshot's coordinator brief, so no stage takes the
+snapshot for the whole ticket. The coordinator adds its own guidance within
+the remaining budget.
 
 **Updated times.** Snapshots and creations carry `updatedAt`, so a leaf's
 copy shows the command node's created and updated times. A leaf adopts the
-board's time unless a change of its own, of any kind, is still queued (then
-the later of the two). When a leaf creates a ticket and edits it before the
+board's time unless a change of its own, of any kind, is still queued. The
+merged copy then holds content the board never had, so it keeps its own newer
+time or moves one millisecond past the board's, never taking a board time: a
+build launched with the board's revision is refused on that copy rather than
+building the leaf's unsynced edits under it. When a leaf creates a ticket and edits it before the
 next sync, the command node applies both in one batch and the edit refreshes
 the time the creation brought. A change to only the board's own build or pull request links bumps
 the ticket's `seq` without a field revision, so the copy's time follows. A

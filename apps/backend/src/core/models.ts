@@ -130,7 +130,7 @@ type StoredPortField =
  */
 export interface Environment extends Omit<
   ClientEnvironment,
-  "containerLifecycle" | "hasInitialPromptAttachments" | StoredPortField
+  "containerLifecycle" | "ownerManagedLaunch" | "hasInitialPromptAttachments" | StoredPortField
 > {
   /**
    * Ports as stored: a number or absent. The client form also admits `null`
@@ -215,6 +215,12 @@ export interface Environment extends Omit<
       createdAt: string;
     }
   >;
+  /** Creation-time intent and advisory requirements. The checkout still owns setup approval. */
+  launchRequest?: {
+    operationId: string;
+    start: boolean;
+    setup: import("./project-setup-requirements.js").ProjectSetupRequirements;
+  };
   /** One-shot conversation mode for the agent tab created from pendingAgentLaunch. */
   initialConversationMode?: "plan" | "build";
   /** Backend-authenticated display treatment for the initial provider echo. */

@@ -34,6 +34,7 @@ import type { SelfImprovementRunStart, SelfImprovementStatus } from "../../../se
 import { MACHINE_LOAD_COMMAND } from "../../../machine-load.js";
 import { RECORD_RENDERER_ERRORS_COMMAND } from "../../../renderer-errors.js";
 import { systemDomain } from "./domain.js";
+import { getFleetUpdateCommand, startFleetUpdateCommand } from "./fleet-update.js";
 import { getFleetUpdatePolicyCommand, setFleetUpdatePolicyCommand } from "./fleet-update-policy.js";
 import { getPushMetricsCommand, pushSetSubscriptionsCommand } from "./push-subscriptions.js";
 import { setTerminalStreamEventsCommand } from "./terminal-stream-events.js";
@@ -71,6 +72,7 @@ import {
 } from "./schemas.js";
 
 export { recordDomainAdapterUsageCommand } from "../../client-usage.js";
+export * from "./fleet-update.js";
 export * from "./fleet-update-policy.js";
 export * from "./push-subscriptions.js";
 export * from "./terminal-stream-events.js";
@@ -781,6 +783,8 @@ export const SYSTEM_COMMANDS = [
   runSelfImprovementCommand,
   collectSelfImprovementDiagnosticsCommand,
   collectSelfImprovementConversationsCommand,
+  getFleetUpdateCommand,
+  startFleetUpdateCommand,
   getFleetUpdatePolicyCommand,
   setFleetUpdatePolicyCommand,
   getAppVersionCommand,

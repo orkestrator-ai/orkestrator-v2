@@ -23,6 +23,7 @@ import {
   currentNamespace,
   environmentSettingsRevision,
   emptyIndex,
+  holdsEnvironmentReservation,
   isActiveRecord,
   isPublicOperationRecord,
   MAX_RETIRED_NAMESPACES,
@@ -72,10 +73,15 @@ interface NamespaceRecords {
 /** Namespaces whose parsed rows are kept; more than a retention window ever holds. */
 const MAX_CACHED_NAMESPACES = 32;
 
-// Creates may race removal. The final empty-project fence orders their commits.
+// Ticket saves and launches must finish before removal can tear down their project.
+// Creates may race removal too; the final empty-project fence orders their commits.
 const REMOVAL_CONFLICTS = new Set<OperationName>([
+  "ticket.create",
+  "build.launch",
   "project.remove",
   "project.update",
+  "project.config.set",
+  "environment.config.set",
   "environment.delete",
   "environment.recreate",
   "environment.start",
@@ -83,6 +89,15 @@ const REMOVAL_CONFLICTS = new Set<OperationName>([
 ]);
 
 export interface AdmitPublicOperationInput {
+  /** A reviewed retry must still name the latest attempt under the admission lease. */
+  expectedLatestOperationId?: string;
+  /**
+   * Return the latest earlier operation of this authority, action and scope,
+   * read under the admission lease, as `predecessor`. A caller that carries
+   * outcomes forward must not use a copy read before admission.
+   */
+  withPredecessor?: boolean;
+  fleet?: PublicOperationRecord["fleet"];
   authority: PublicAuthority;
   action: OperationName;
   scope: string;
@@ -368,9 +383,11 @@ export class PublicOperationsRepository {
    * existing record for the same key. Nothing may run before this resolves;
    * if it throws, the caller must not execute.
    */
-  async admitPublicOperation(
-    input: AdmitPublicOperationInput,
-  ): Promise<{ record: PublicOperationRecord; replayed: boolean }> {
+  async admitPublicOperation(input: AdmitPublicOperationInput): Promise<{
+    record: PublicOperationRecord;
+    replayed: boolean;
+    predecessor?: PublicOperationRecord | null;
+  }> {
     const now = input.now ?? Date.now();
     return this.enqueuePublicOperationMutation(async () => {
       const index = await this.indexWithCurrent(now);
@@ -408,8 +425,65 @@ export class PublicOperationsRepository {
         }
         return { record: structuredClone(existing), replayed: true };
       }
+      const latest =
+        input.expectedLatestOperationId !== undefined || input.withPredecessor
+          ? await this.latestPublicOperation(input.authority, input.action, input.scope)
+          : null;
+      if (input.expectedLatestOperationId !== undefined) {
+        if (latest?.operationId !== input.expectedLatestOperationId)
+          throw new PublicActionError(
+            "revision-conflict",
+            "The operation has changed. Refresh before retrying.",
+          );
+      }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
+      // The owner holds the runtime through both halves of restart. Once setup
+      // is handed off, an explicit stop/delete must still be able to interrupt it.
+      let busy = false;
+      const environmentId = input.resources?.environmentId;
+      if (environmentId && REMOVAL_CONFLICTS.has(input.action)) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.resources.environmentId === environmentId &&
+                isActiveRecord(row) &&
+                (row.resolved?.workspaceLifecycle ||
+                  (input.resolved?.workspaceLifecycle && REMOVAL_CONFLICTS.has(row.action))) &&
+                !(
+                  ["setup", "opening-agent"].includes(row.stage) &&
+                  ["environment.stop", "environment.delete"].includes(input.action)
+                ),
+            )
+          ) {
+            if (!input.resolved?.workspaceLifecycle)
+              throw new PublicActionError("busy", "Environment lifecycle operation in progress");
+            busy = true;
+            break;
+          }
+        }
+      }
+      if (input.action === "prompt.transfer") {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.action === input.action && row.scope === input.scope && isActiveRecord(row),
+            )
+          )
+            throw new PublicActionError("busy", "Another prompt transfer is in progress");
+        }
+      }
+      if (input.fleet) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (rows.some((row) => row.fleet && isActiveRecord(row)))
+            throw new PublicActionError("busy", "A fleet update is in progress");
+        }
+      }
       const projectId = input.resources?.projectId;
       if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
         for (const entry of index.namespaces) {
@@ -419,13 +493,31 @@ export class PublicOperationsRepository {
               (row) =>
                 row.resources.projectId === projectId &&
                 isActiveRecord(row) &&
-                (row.action === "project.remove" ||
+                ((input.scope.startsWith("settings:environment:") && row.scope === input.scope) ||
+                  row.action === "project.remove" ||
                   (input.action === "project.remove" && REMOVAL_CONFLICTS.has(row.action))),
             )
           ) {
+            if (input.resolved?.workspaceLifecycle && environmentId) {
+              busy = true;
+              break;
+            }
             throw new PublicActionError("busy", "Another project operation is in progress");
           }
         }
+      }
+      // Create PR, Push Changes and Resolve Conflicts each run at most once per
+      // environment at a time, across authorities (`holdsEnvironmentReservation`).
+      const reserved = input.resources?.environmentId
+        ? await this.environmentReservationIn(index, input.action, input.resources.environmentId)
+        : null;
+      if (reserved) {
+        throw new PublicActionError(
+          "busy",
+          input.action === "pr.create"
+            ? "Pull request creation is already in progress"
+            : `Another ${input.action} is already in progress for this environment`,
+        );
       }
       if (input.action === "environment.exec" && input.resources?.environmentId) {
         let active = 0;
@@ -472,6 +564,7 @@ export class PublicOperationsRepository {
       const timestamp = new Date(now).toISOString();
       const record = boundRecord({
         version: PUBLIC_OPERATION_RECORD_VERSION,
+        ...(input.fleet ? { fleet: input.fleet } : {}),
         operationId: newOperationId(targetEntry.id),
         namespace: targetEntry.id,
         requestId: input.requestId,
@@ -482,15 +575,24 @@ export class PublicOperationsRepository {
         fingerprint: input.fingerprint,
         ...(input.resolved ? { resolved: input.resolved } : {}),
         revision: 1,
-        state: "admitted",
-        stage: "admitted",
+        state: busy ? "failed" : "admitted",
+        stage: busy ? "busy" : "admitted",
+        ...(busy
+          ? {
+              completedAt: timestamp,
+              error: {
+                code: "busy" as const,
+                message: "Environment lifecycle operation in progress",
+              },
+            }
+          : {}),
         resources: input.resources ?? {},
         generation: input.generation,
         createdAt: timestamp,
         updatedAt: timestamp,
       });
       this.saveNamespaceRecord(record);
-      return { record, replayed: false };
+      return { record, replayed: false, ...(input.withPredecessor ? { predecessor: latest } : {}) };
     });
   }
 
@@ -636,6 +738,42 @@ export class PublicOperationsRepository {
     return { records, total: changed.length };
   }
 
+  /**
+   * The record, of any authority, holding the environment's reservation of an
+   * exclusive workflow (`ENVIRONMENT_EXCLUSIVE_WORKFLOWS`), or null.
+   * Admission refuses a new one while it exists. Never return it to a caller
+   * of another authority: only that a reservation exists.
+   */
+  async environmentReservation(
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    const found = await this.environmentReservationIn(
+      await this.loadPublicOperationIndex(),
+      action,
+      environmentId,
+    );
+    return found && structuredClone(found);
+  }
+
+  private async environmentReservationIn(
+    index: PublicOperationIndex,
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (
+          row.action === action &&
+          row.resources.environmentId === environmentId &&
+          holdsEnvironmentReservation(row)
+        )
+          return row;
+      }
+    }
+    return null;
+  }
+
   async operationPage(
     authority: PublicOperationRecord["authority"],
     action: OperationName,
@@ -669,12 +807,14 @@ export class PublicOperationsRepository {
     authority: PublicOperationRecord["authority"],
     action: PublicOperationRecord["action"],
     scope: string,
+    ticketId?: string,
   ): Promise<PublicOperationRecord | null> {
     const index = await this.loadPublicOperationIndex();
     let latest: PublicOperationRecord | null = null;
     for (const entry of index.namespaces) {
       for (const row of await this.loadNamespaceRecords(entry.id)) {
         if (row.authority !== authority || row.action !== action || row.scope !== scope) continue;
+        if (ticketId !== undefined && row.result?.ticketId !== ticketId) continue;
         if (isActiveRecord(row)) return structuredClone(row);
         if (!latest || row.createdAt >= latest.createdAt) latest = row;
       }
@@ -946,6 +1086,7 @@ export type PublicOperationsStorage = Pick<
   | "listSettledPublicOperationsChangedSince"
   | "operationPage"
   | "latestPublicOperation"
+  | "environmentReservation"
   | "hasActiveProjectRemoval"
   | "listActivePublicOperations"
   | "collectPublicOperations"

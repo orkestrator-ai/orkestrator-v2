@@ -12,18 +12,15 @@ import {
   SquareArrowOutUpRight,
 } from "lucide-react";
 import { acceptanceCriteriaTally } from "@orkestrator/protocol/ticket-sections";
-import {
-  kanbanCommentCount,
-  useKanbanStore,
-  type KanbanStatus,
-  type KanbanTask,
-} from "@/stores/kanbanStore";
+import { kanbanCommentCount, useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import {
   isActiveBuildPhase,
   useBuildPipelineStore,
   type BuildPhase,
   type BuildPipeline,
 } from "@/stores/buildPipelineStore";
+import { ticketStatuses } from "@/components/tickets/TicketStatus";
+import { TicketBuildButton } from "@/components/tickets/TicketBuildButton";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import {
@@ -73,18 +70,6 @@ function CardLabels({ labels }: { labels: readonly string[] }) {
     </div>
   );
 }
-
-/**
- * Left accent stripe, matching the dot colour of the column the card sits in so
- * a card that has been dragged out of view still reads as belonging to its
- * status.
- */
-const STATUS_ACCENT: Record<KanbanStatus, string> = {
-  backlog: "bg-zinc-600",
-  "in-progress": "bg-blue-500",
-  review: "bg-amber-500",
-  done: "bg-green-500",
-};
 
 function getBuildPhaseDisplay(phase: BuildPhase): { label: string; className: string } {
   switch (phase) {
@@ -170,7 +155,7 @@ interface KanbanCardProps {
    */
   shareWith?: string;
   onShare?: (task: KanbanTask) => void;
-  /** Build… on the card's right-click menu: opens the build launcher for this ticket. */
+  /** Build on the card and its right-click menu opens the build launcher for this ticket. */
   onBuild?: (task: KanbanTask) => void;
   /** Delete… on the card's right-click menu: the board confirms before deleting. */
   onDelete?: (task: KanbanTask) => void;
@@ -192,7 +177,10 @@ export function KanbanPendingCard({ task }: { task: KanbanTask }) {
     >
       <span
         aria-hidden="true"
-        className={cn("absolute inset-y-0 left-0 w-[3px] opacity-60", STATUS_ACCENT[task.status])}
+        className={cn(
+          "absolute inset-y-0 left-0 w-[3px] opacity-60",
+          ticketStatuses[task.status].accent,
+        )}
       />
       <div className="min-w-0 flex-1 pb-8">
         <h4 className="truncate text-sm font-medium text-foreground/80">{task.title}</h4>
@@ -220,14 +208,6 @@ const newestPipelineIndex = new WeakMap<PipelineMap, ReadonlyMap<string, BuildPi
  * Every card's selector runs on every pipeline write; without the shared index
  * each one scanned every pipeline, O(cards x pipelines) per write.
  */
-export function useTicketPipeline(task: KanbanTask) {
-  return useBuildPipelineStore((s) => {
-    const linked = task.buildPipelineId ? s.pipelines.get(task.buildPipelineId) : undefined;
-    if (linked?.taskId === task.id) return linked;
-    return newestPipelineByTask(s.pipelines).get(task.id);
-  });
-}
-
 function newestPipelineByTask(pipelines: PipelineMap): ReadonlyMap<string, BuildPipeline> {
   let index = newestPipelineIndex.get(pipelines);
   if (!index) {
@@ -251,6 +231,14 @@ function newestPipelineByTask(pipelines: PipelineMap): ReadonlyMap<string, Build
  * board passes stable ones.
  */
 export const kanbanCardPropsEqual = rowPropsEqual<KanbanCardProps>("task");
+
+export function useTicketPipeline(task: KanbanTask) {
+  return useBuildPipelineStore((s) => {
+    const linked = task.buildPipelineId ? s.pipelines.get(task.buildPipelineId) : undefined;
+    if (linked?.taskId === task.id) return linked;
+    return newestPipelineByTask(s.pipelines).get(task.id);
+  });
+}
 
 export const KanbanCard = memo(function KanbanCard({
   task,
@@ -350,66 +338,20 @@ export const KanbanCard = memo(function KanbanCard({
   const now = useMinuteClock();
   const lastUpdated = ticketCardTime(task, now);
 
-  // While the card is being dragged the overlay copy follows the pointer, so
-  // the original stays put and renders as a dashed drop target. It deliberately
-  // does not take `style`: the transform belongs to the overlay, and applying it
-  // here would drag the outline along too.
-  if (isDragging && !isDragOverlay) {
-    return (
-      <div
-        ref={setNodeRef}
-        data-testid="kanban-card-drop-placeholder"
-        className="rounded-lg border border-dashed border-primary/60 bg-primary/5"
-        aria-hidden="true"
-      >
-        <div className="invisible p-3 pl-4">
-          <div className="min-w-0 pb-8">
-            <h4 className="truncate text-sm font-medium">{task.title}</h4>
-            {blurb && <p className="mt-1 text-xs line-clamp-2">{blurb}</p>}
-            {/* The same row as the card, so wrapped labels keep their height. */}
-            <CardLabels labels={labels} />
-            {hasFooter && <div className="mt-2 h-4" />}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const card = (
-    <div
-      ref={setNodeRef}
-      style={style}
-      data-testid="kanban-card"
-      className={cn(
-        "group relative overflow-hidden rounded-lg border bg-card p-3 pl-4",
-        "cursor-grab active:cursor-grabbing",
-        "transition-[border-color,background-color]",
-        "border-border hover:border-primary/50 hover:bg-accent/20",
-        isDragOverlay && "rotate-1 border-primary/60 shadow-2xl shadow-black/50",
-      )}
-      {...attributes}
-      {...listeners}
-      onClick={handleClick}
-    >
-      <span
-        aria-hidden="true"
-        className={cn("absolute inset-y-0 left-0 w-[3px]", STATUS_ACCENT[task.status])}
-      />
-      <div className="min-w-0 flex-1 pb-8">
+  // Use the same content in the placeholder so wrapped titles, labels and actions
+  // reserve exactly the height of the original card during a drag.
+  const content = (
+    <>
+      {" "}
+      <div className="min-w-0">
         <div className="flex items-start justify-between gap-2">
-          <h4 className="text-sm font-medium text-foreground truncate">{task.title}</h4>
+          <h4
+            title={task.title}
+            className="min-w-0 text-sm font-medium text-foreground line-clamp-2 [overflow-wrap:anywhere]"
+          >
+            {task.title}
+          </h4>
           <div className="flex shrink-0 items-center gap-1">
-            {phaseDisplay && (
-              <span
-                className={cn(
-                  "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide leading-none",
-                  phaseDisplay.className,
-                  isActivelyBuilding && "animate-pulse",
-                )}
-              >
-                {phaseDisplay.label}
-              </span>
-            )}
             {!isDragOverlay && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -417,7 +359,7 @@ export const KanbanCard = memo(function KanbanCard({
                     variant="ghost"
                     size="icon"
                     aria-label={`Task actions for ${task.title}`}
-                    className="pointer-events-none -mr-1 -mt-0.5 h-5 w-5 text-muted-foreground opacity-0 transition-opacity focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100"
+                    className="-mr-1 -mt-0.5 size-6"
                     onClick={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                   >
@@ -457,7 +399,22 @@ export const KanbanCard = memo(function KanbanCard({
             )}
           </div>
         </div>
-        {blurb && <p className="mt-1 text-xs text-muted-foreground line-clamp-2">{blurb}</p>}
+        {phaseDisplay && (
+          <span
+            className={cn(
+              "mt-1 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide leading-none",
+              phaseDisplay.className,
+              isActivelyBuilding && "animate-pulse",
+            )}
+          >
+            {phaseDisplay.label}
+          </span>
+        )}
+        {blurb && (
+          <p className="mt-1 text-xs text-muted-foreground line-clamp-2 [overflow-wrap:anywhere]">
+            {blurb}
+          </p>
+        )}
         <CardLabels labels={labels} />
         {hasFooter && (
           <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
@@ -543,32 +500,84 @@ export const KanbanCard = memo(function KanbanCard({
           </div>
         )}
       </div>
-      {lastUpdated && (
-        // In the space the card already keeps for its Open button, so the
-        // time adds no height.
-        <time
-          data-testid="kanban-card-updated-at"
-          dateTime={lastUpdated.dateTime}
-          title={lastUpdated.title}
-          className="absolute bottom-3 left-4 max-w-[60%] truncate text-[11px] leading-4 text-muted-foreground/70"
-        >
-          {lastUpdated.text}
-        </time>
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+        {lastUpdated && (
+          <time
+            data-testid="kanban-card-updated-at"
+            dateTime={lastUpdated.dateTime}
+            title={lastUpdated.title}
+            className="mr-auto min-w-0 text-[11px] leading-4 text-muted-foreground/70"
+          >
+            {lastUpdated.text}
+          </time>
+        )}
+        {!isDragOverlay && (
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs"
+              onClick={(event) => {
+                event.stopPropagation();
+                onClick(task);
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              Open
+            </Button>
+            {onBuild && (
+              <TicketBuildButton
+                title={task.title}
+                busy={buildStarting || isKanbanBuildRunning(buildPhase)}
+                onBuild={() => onBuild(task)}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </>
+  );
+
+  // While the card is being dragged the overlay copy follows the pointer, so
+  // the original stays put and renders as a dashed drop target. It deliberately
+  // does not take `style`: the transform belongs to the overlay, and applying it
+  // here would drag the outline along too.
+  if (isDragging && !isDragOverlay) {
+    return (
+      <div
+        ref={setNodeRef}
+        data-testid="kanban-card-drop-placeholder"
+        className="rounded-lg border border-dashed border-primary/60 bg-primary/5"
+        aria-hidden="true"
+      >
+        <div inert className="invisible p-3 pl-4">
+          {content}
+        </div>
+      </div>
+    );
+  }
+
+  const card = (
+    <div
+      ref={setNodeRef}
+      style={style}
+      data-testid="kanban-card"
+      className={cn(
+        "group relative overflow-hidden rounded-lg border bg-card p-3 pl-4",
+        "cursor-grab active:cursor-grabbing",
+        "transition-[border-color,background-color]",
+        "border-border hover:border-primary/50 hover:bg-accent/20",
+        isDragOverlay && "rotate-1 border-primary/60 shadow-2xl shadow-black/50",
       )}
-      {!isDragOverlay && (
-        <Button
-          variant="outline"
-          size="sm"
-          className="pointer-events-none absolute bottom-2.5 right-2.5 h-6 px-2 text-[11px] opacity-0 shadow-sm transition-opacity focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
-          onClick={(event) => {
-            event.stopPropagation();
-            onClick(task);
-          }}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          Open
-        </Button>
-      )}
+      {...attributes}
+      {...listeners}
+      onClick={handleClick}
+    >
+      <span
+        aria-hidden="true"
+        className={cn("absolute inset-y-0 left-0 w-[3px]", ticketStatuses[task.status].accent)}
+      />
+      {content}
     </div>
   );
 

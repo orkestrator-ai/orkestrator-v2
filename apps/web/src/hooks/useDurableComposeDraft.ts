@@ -1,3 +1,4 @@
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { createLogger, formatLogError } from "@/lib/logger";
 import {
   type Dispatch,
@@ -58,6 +59,7 @@ export function useDurableComposeDraft<T>({
   () => Promise<void>,
   () => Promise<void>,
 ] {
+  const { scope } = useScopesWithCommandFallback();
   const key = useMemo(
     () => composeDraftKey(namespace, ownerId, localKey),
     [localKey, namespace, ownerId],
@@ -105,11 +107,11 @@ export function useDurableComposeDraft<T>({
   const persistValue = useCallback(
     (draftKey: string, nextValue: T): Promise<void> =>
       clearedKeyRef.current === draftKey || isEmptyRef.current(nextValue)
-        ? discardComposeDraft(draftKey, revisionState)
-        : persistComposeDraft(draftKey, ownerType, ownerId, nextValue, revisionState).then(
+        ? discardComposeDraft(draftKey, revisionState, scope)
+        : persistComposeDraft(draftKey, ownerType, ownerId, nextValue, revisionState, scope).then(
             () => undefined,
           ),
-    [ownerId, ownerType, revisionState],
+    [ownerId, ownerType, revisionState, scope],
   );
 
   const reportPersistenceError = useCallback(
@@ -139,13 +141,14 @@ export function useDurableComposeDraft<T>({
             const latest = valueRef.current;
             const operation =
               clearedKeyRef.current === draftKey || isEmptyRef.current(latest)
-                ? resolveComposeDraftDiscardConflict(draftKey, revisionState)
+                ? resolveComposeDraftDiscardConflict(draftKey, revisionState, scope)
                 : resolveComposeDraftSaveConflict(
                     draftKey,
                     ownerType,
                     ownerId,
                     latest,
                     revisionState,
+                    scope,
                   );
             void operation.catch((retryError) => {
               reportPersistenceError(retryError, draftKey);
@@ -154,7 +157,7 @@ export function useDurableComposeDraft<T>({
         },
       });
     },
-    [namespace, ownerId, ownerType, revisionState],
+    [namespace, ownerId, ownerType, revisionState, scope],
   );
 
   useEffect(() => {
@@ -165,7 +168,7 @@ export function useDurableComposeDraft<T>({
     const revisionAtRequest = editRevisionRef.current;
     valueRef.current = initialRef.current;
 
-    void loadComposeDraft<T>(key, revisionState)
+    void loadComposeDraft<T>(key, revisionState, scope)
       .then((persisted) => {
         loadSucceeded = true;
         if (
@@ -204,7 +207,7 @@ export function useDurableComposeDraft<T>({
         });
       }
     };
-  }, [enabled, key, namespace, persistValue, reportPersistenceError, revisionState]);
+  }, [enabled, key, namespace, persistValue, reportPersistenceError, revisionState, scope]);
 
   useEffect(() => {
     if (!enabled || hydratedKey !== key) return;
@@ -235,12 +238,12 @@ export function useDurableComposeDraft<T>({
     valueRef.current = initialRef.current;
     setValue(initialRef.current);
     try {
-      await discardComposeDraft(key, revisionState);
+      await discardComposeDraft(key, revisionState, scope);
     } catch (error) {
       reportPersistenceError(error, key);
       throw error;
     }
-  }, [key, reportPersistenceError, revisionState]);
+  }, [key, reportPersistenceError, revisionState, scope]);
 
   // Successful submissions need to remove the durable recovery record without
   // rewriting the live editor. A save can finish after React has accepted a
@@ -249,12 +252,12 @@ export function useDurableComposeDraft<T>({
     editRevisionRef.current += 1;
     clearedKeyRef.current = key;
     try {
-      await discardComposeDraft(key, revisionState);
+      await discardComposeDraft(key, revisionState, scope);
     } catch (error) {
       reportPersistenceError(error, key);
       throw error;
     }
-  }, [key, reportPersistenceError, revisionState]);
+  }, [key, reportPersistenceError, revisionState, scope]);
 
   return [value, setDraftValue, clear, discardPersisted];
 }

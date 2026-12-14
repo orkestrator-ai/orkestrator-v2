@@ -1,4 +1,5 @@
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
+import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
 // Hook for managing environment operations with Electron backend
 import { useCallback, useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -19,11 +20,11 @@ import { formatErrorContext, useErrorDialogStore } from "@/stores/errorDialogSto
 import { paneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
 import { createSessionKey as createNativeSessionKey } from "@/lib/utils";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
-import { isEnvironmentCreateConfiguring } from "@/stores/environmentCreateStore";
+
 import type { CreateEnvironmentLaunch } from "@/lib/backend/projects-environments";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { getNativeAgentData } from "@/types/paneLayout";
-import { sessionStore, useSessionStore } from "@/stores/sessionStore";
+import { sessionStore } from "@/stores/sessionStore";
 import { uiStore } from "@/stores/uiStore";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
@@ -231,7 +232,9 @@ function environmentsApi(scope: NodeScope) {
     | "getEnvironmentSnapshotsConditional"
     | "getEnvironments"
     | "getEnvironmentsConditional"
+    | "listEnvironmentWork"
     | "reorderEnvironments"
+    | "restartEnvironment"
     | "startEnvironment"
     | "startEnvironmentInBackground"
     | "stopEnvironment"
@@ -927,10 +930,6 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
     })),
   );
 
-  const disconnectEnvironmentSessions = useSessionStore(
-    (state) => state.disconnectEnvironmentSessions,
-  );
-
   const showError = useErrorDialogStore((state) => state.showError);
 
   // Listen for background environment rename events
@@ -1077,6 +1076,15 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
             clearEpoch,
           );
           reconcileNodeLifecycleErrors(node);
+          // After a reload or reconnect, show what the owner recorded for
+          // work this window did not watch (a failed launch, stop or restart).
+          // Loaded on first use, off the startup graph (startup-closure.test.ts):
+          // it reads the owner after the list, so first paint never needs it. A
+          // failed load is retried with the next list, as a failed read is.
+          void import("@/lib/portal/environment-work-observer").then(
+            ({ observeEnvironmentWork }) => observeEnvironmentWork(api, next),
+            () => undefined,
+          );
         }
       } catch (err) {
         if (!scope.disposed && request > reads.applied && request === reads.issued) {
@@ -1163,6 +1171,12 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         toast.success("Environment created");
         return environment;
       } catch (err) {
+        // The owner created it but recorded a failure: show the row, and keep
+        // the typed error so the caller does not offer a second create.
+        if (err instanceof LaunchFailedError && err.environment) {
+          addEnvironmentToStore(err.environment);
+          throw err;
+        }
         const message = getErrorMessage(err, "Failed to create environment");
         setError(message);
         toast.error("Failed to create environment", {
@@ -1172,7 +1186,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
             onClick: () => showError("Failed to create environment", message),
           },
         });
-        throw new Error(message);
+        throw err instanceof LaunchOutcomeUnknownError || err instanceof LaunchFailedError
+          ? err
+          : new Error(message);
       } finally {
         finishEnvironmentCreation(node, pid);
         setLoading(false);
@@ -1202,6 +1218,12 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         );
         return environment;
       } catch (err) {
+        // The owner created it but recorded a failure: show the row, and keep
+        // the typed error so the caller does not offer a second create.
+        if (err instanceof LaunchFailedError && err.environment) {
+          addEnvironmentToStore(err.environment);
+          throw err;
+        }
         const message = getErrorMessage(err, "Failed to fork environment");
         setError(message);
         toast.error("Failed to fork environment", {
@@ -1211,7 +1233,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
             onClick: () => showError("Failed to fork environment", message),
           },
         });
-        throw new Error(message);
+        throw err instanceof LaunchOutcomeUnknownError || err instanceof LaunchFailedError
+          ? err
+          : new Error(message);
       } finally {
         if (projectId) finishEnvironmentCreation(node, projectId);
         setLoading(false);
@@ -1300,9 +1324,6 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       const existingEnv = node.environments
         .getState()
         .environments.find((env) => env.id === environmentId);
-      if (isEnvironmentCreateConfiguring(environmentId)) {
-        throw new Error("Environment setup is still saving its launch settings.");
-      }
       if (!existingEnv) {
         log.warn("start.unknown-environment", { environmentId });
       }
@@ -1415,10 +1436,6 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         updateStatusInStore(environmentId, "stopped");
         log.debug("stop.status-set", () => ({ environmentId, status: "stopped" }));
 
-        // Disconnect all sessions for this environment since container is stopped
-        log.debug("stop.sessions-disconnecting", () => ({ environmentId }));
-        await disconnectEnvironmentSessions(environmentId);
-        log.debug("stop.sessions-disconnected", () => ({ environmentId }));
         toast.success("Environment stopped");
       } catch (err) {
         log.error("stop.failed", { environmentId, error: formatLogError(err) });
@@ -1437,7 +1454,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
         throw new Error(message);
       }
     },
-    [scope, updateStatusInStore, setError, disconnectEnvironmentSessions, showError],
+    [scope, updateStatusInStore, setError, showError],
   );
 
   const setEnvironmentPR = useCallback(
@@ -1475,12 +1492,20 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
   );
 
   const reorderEnvironments = useCallback(
-    async (pid: string, environmentIds: string[]) => {
+    async (
+      pid: string,
+      environmentIds: string[],
+      move?: { activeId: string; overId: string; side: "before" | "after" },
+    ) => {
       // Optimistically update the store
       reorderEnvironmentsInStore(pid, environmentIds);
       try {
         // Persist to backend
-        const reorderedEnvs = await environmentsApi(scope).reorderEnvironments(pid, environmentIds);
+        const reorderedEnvs = await environmentsApi(scope).reorderEnvironments(
+          pid,
+          environmentIds,
+          move,
+        );
         // Update with the server response (uses current store state, not stale closure)
         mergeEnvironmentsForProject(pid, reorderedEnvs);
       } catch (err) {
@@ -1537,23 +1562,20 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
   const restartEnvironment = useCallback(
     async (environmentId: string) => {
       setError(null);
+      const node = environmentNode(scope);
+      const attempt = beginLifecycleAttempt(node, environmentId);
       try {
-        // Stop the environment
         updateStatusInStore(environmentId, "stopping");
-        await environmentsApi(scope).stopEnvironment(environmentId);
+        const environment = await environmentsApi(scope).restartEnvironment(environmentId);
 
-        // Disconnect all sessions since container is stopped
-        await disconnectEnvironmentSessions(environmentId);
-
-        // Re-use startEnvironment which handles setup commands centrally. Both
-        // of its toasts are suppressed: this caller owns the user-visible
-        // outcome under the "restarted" wording, either way.
-        await startEnvironment(environmentId, undefined, {
-          silent: true,
-          suppressFailureToast: true,
-        });
+        if (environment) {
+          updateEnvironmentInStore(environmentId, environment);
+          if (environment.setupSessionId)
+            bindSetupTerminalSession(environment, environment.setupSessionId, scope);
+        }
         toast.success("Environment restarted");
       } catch (err) {
+        markLifecycleErrorReportedByForeground(node, environmentId, attempt);
         log.error("restart.failed", { environmentId, error: formatLogError(err) });
         const message = getErrorMessage(err, "Failed to restart environment");
         setError(message);
@@ -1567,16 +1589,11 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
           },
         });
         throw new Error(message);
+      } finally {
+        finishLifecycleAttemptAdmission(node, environmentId, attempt);
       }
     },
-    [
-      scope,
-      updateStatusInStore,
-      setError,
-      disconnectEnvironmentSessions,
-      startEnvironment,
-      showError,
-    ],
+    [scope, updateStatusInStore, setError, updateEnvironmentInStore, showError],
   );
 
   const refreshSnapshot = useCallback(

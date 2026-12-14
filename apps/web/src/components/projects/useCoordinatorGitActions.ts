@@ -20,7 +20,7 @@ interface UseCoordinatorGitActionsOptions {
   runAction: RunCoordinatorAction;
 }
 
-/** What the panel does to the project's checkout: fetch, sync, switch, and fast-forward before a send. */
+/** What the panel does to the project's checkout: fetch, sync, switch and support older nodes. */
 export function useCoordinatorGitActions({
   projectId,
   snapshot,
@@ -90,33 +90,14 @@ export function useCoordinatorGitActions({
       ),
     [projectId, rereadStatus, runAction, nodeBackend],
   );
-  /*
-   * The main coordinator reads this checkout, so a message sent while the
-   * branch is behind its upstream is answered from older code. Before each
-   * message to the main coordinator (its first prompt included), the backend
-   * refreshes the "behind" state with a cooldown-bound fetch and decides
-   * whether the upstream commits can be merged
-   * (`check_coordinator_upstream_merge`). Whenever Git can fast-forward the
-   * checkout cleanly, the panel does so without asking. When the fetch is
-   * slow or fails, the backend itself fast-forwards to the upstream commit
-   * already fetched and answers `fast-forwarded`, so a slow remote does not
-   * leave the checkout behind commits it already has.
-   *
-   * Merging resolves only after the fast-forward, so the message then reads
-   * the merged code. A fast-forward that fails anyway (the remote moved, the
-   * network dropped) is reported in the toolbar and the message is still
-   * sent: nobody is asked any more, so a failure must not strand the draft
-   * with no way to send it. A blocked checkout (local commits, uncommitted
-   * changes, an unfinished operation) is left alone: the header already says
-   * why it cannot sync. So is one while any of this coordinator's
-   * conversations or the project home is running a turn, since the backend
-   * refuses to change the checkout under it.
-   */
+  // Compatibility for nodes predating backendMessageSync. Their check can
+  // offer a clean fast-forward or report one it applied after a slow fetch.
   const confirmUpstreamMerge = useCallback(
     async (conversation: { role?: string }) => {
       const lifetime = upstreamCheckLifetimeRef.current;
       if (!lifetime || lifetime.signal.aborted) return false;
-      if (conversation.role === "side") return;
+      // Only older nodes require the panel to perform the preflight.
+      if (conversation.role === "side" || snapshotRef.current?.backendMessageSync) return;
       let cancel!: () => void;
       const cancelled = new Promise<false>((resolve) => {
         cancel = () => resolve(false);

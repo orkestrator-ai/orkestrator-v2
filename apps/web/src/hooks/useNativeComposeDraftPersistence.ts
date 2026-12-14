@@ -2,6 +2,10 @@ import { createLogger, formatLogError } from "@/lib/logger";
 import { useEffect, useEffectEvent, useState } from "react";
 import { toast } from "sonner";
 import {
+  pendingDraftTransfers,
+  adoptTransferredDraft,
+  adoptedDraftTransfer,
+  recordAdoptedDraftTransfer,
   composeDraftKey,
   discardComposeDraft,
   DraftRevisionConflictError,
@@ -38,6 +42,8 @@ import {
   type PersistedDraftAttachment,
 } from "@/lib/native-draft-attachments";
 import { resolveMediaUrl } from "@/lib/chat/rich-markdown/media-resolver";
+import { onResourceChanged, onResourceResync } from "@/lib/resource-sync";
+import { onNodeReconnected } from "@/lib/transport-connectivity";
 import { environmentStore } from "@/stores/environmentStore";
 
 const log = createLogger("web.native-agent");
@@ -71,7 +77,8 @@ interface NativeComposeDraftStore<TMention, TAttachment> {
   ) => () => void;
 }
 
-interface PersistedNativeComposeDraft {
+export interface PersistedNativeComposeDraft {
+  operationId?: string;
   text: string;
   mentions: unknown[];
   attachments: unknown[];
@@ -147,8 +154,18 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
   /** Seed launch choices after the saved draft has had a chance to restore. */
   applyDefaults?: () => void,
   isDraftOwner?: () => boolean,
+  /**
+   * A draft a queued-prompt transfer saved entered this composer through
+   * recovery (another client's transfer, or a reload). The client that
+   * started the transfer applies the prompt's settings itself; a recovering
+   * client gets the saved value here to reconcile them.
+   */
+  onTransferRestored?: (value: PersistedNativeComposeDraft) => void,
 ): number {
   const applyDefaultsAfterHydration = useEffectEvent(() => applyDefaults?.());
+  const transferRestored = useEffectEvent((value: PersistedNativeComposeDraft) =>
+    onTransferRestored?.(value),
+  );
   const ownsDraft = useEffectEvent(() => isDraftOwner?.() ?? true);
   const [restoreGeneration, setRestoreGeneration] = useState(0);
   useEffect(() => {
@@ -159,6 +176,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     let restored = false;
     let readSucceeded = false;
     let locallyChanged = false;
+    let transferred = false;
     let applyingHydration = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const key = composeDraftKey(namespace, environmentId, sessionKey);
@@ -277,8 +295,12 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     };
 
     const persist = (state: NativeComposeDraftState<TMention, TAttachment>): Promise<void> => {
-      if (closeOwnsDraft()) return Promise.resolve();
+      if (closeOwnsDraft() || (transferred && !locallyChanged)) return Promise.resolve();
       const draft = readDraft(state, sessionKey);
+      // While the composer still holds the transferred text, the save keeps
+      // the transfer's identity: another client resumes and adopts by it.
+      const adopted = adoptedDraftTransfer(key, node);
+      if (adopted && adopted.text === draft.text) draft.operationId = adopted.operationId;
       return isEmptyDraft(draft)
         ? discardComposeDraft(key, undefined, node)
         : persistComposeDraft(key, "environment", environmentId, draft, undefined, node).then(
@@ -420,7 +442,130 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
       schedule(state);
     }, sessionKey);
 
-    void loadComposeDraft<PersistedNativeComposeDraft>(key, undefined, node)
+    const empty = () => isEmptyDraft(readDraft(store.getState(), sessionKey));
+    const restore = (value: PersistedNativeComposeDraft) => {
+      if (disposed || !empty()) return false;
+      const state = store.getState();
+      if (
+        !value ||
+        typeof value.text !== "string" ||
+        !Array.isArray(value.mentions) ||
+        !Array.isArray(value.attachments)
+      ) {
+        return false;
+      }
+      const mentions = value.mentions.filter(isPersistedFileMention);
+      // Structure first, then the shared capability table for the resolved
+      // platform. Model vision support is left to the composer's send path.
+      const attachments = restorableDraftAttachments(namespace, value.metadata, value.attachments);
+      const annotations = Array.isArray(value.annotations)
+        ? value.annotations
+            .filter(isTranscriptAnnotation)
+            .slice(0, MAX_TRANSCRIPT_ANNOTATIONS)
+            .map((annotation) => ({
+              ...annotation,
+              comment: normalizeTranscriptAnnotationComment(annotation.comment),
+            }))
+        : [];
+      applyingHydration = true;
+      try {
+        state.setDraftText(sessionKey, value.text);
+        state.setDraftMentions(sessionKey, mentions as TMention[]);
+        state.clearAttachments(sessionKey);
+        for (const attachment of attachments) {
+          state.addAttachment(sessionKey, attachment as TAttachment);
+        }
+        state.setAnnotations?.(sessionKey, annotations);
+        if (value.metadata !== undefined) {
+          state.setDraftMetadata?.(sessionKey, value.metadata);
+        }
+        transferred = Boolean(value.operationId);
+        restored = true;
+      } finally {
+        applyingHydration = false;
+      }
+      if (typeof value.operationId === "string" && value.operationId) {
+        recordAdoptedDraftTransfer(key, node, value.operationId, value.text);
+        transferRestored(value);
+      }
+      void rebuildImagePreviews(attachments).catch(() => undefined);
+
+      return true;
+    };
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let checking = false;
+    let missed = false;
+    // A second client can see the commit before the interrupt settles. Only
+    // active operations poll. Stopping the observer never stops the operation.
+    const recover = async () => {
+      if (disposed || namespace === "agent-native" || !drafts.getPromptTransfer) return;
+      if (checking) {
+        missed = true;
+        return;
+      }
+      checking = true;
+      if (recoveryTimer) clearTimeout(recoveryTimer);
+      try {
+        const { operation } = await drafts.getPromptTransfer({
+          queueKey: namespace + "\0" + sessionKey,
+          environmentId,
+        });
+        if (disposed || !operation) return;
+        if (operation.actions.includes("refresh")) {
+          recoveryTimer = setTimeout(() => void recover(), 1000);
+          return;
+        }
+        if (operation.actions.includes("review") && operation.stage === "interrupt-unconfirmed") {
+          toast.error("Interrupt unconfirmed. Check the turn and saved draft before continuing.", {
+            id: operation.operationId,
+          });
+        }
+        if (
+          pendingDraftTransfers(node).has(key) ||
+          // Adopted here already: the composer shows it, or it was sent or
+          // cleared and its debounced delete has not landed yet.
+          adoptedDraftTransfer(key, node)?.operationId === operation.operationId ||
+          !empty() ||
+          (!operation.actions.includes("resume") && operation.stage !== "interrupt-unconfirmed")
+        )
+          return;
+        await adoptTransferredDraft<PersistedNativeComposeDraft>(
+          key,
+          node,
+          operation.operationId,
+          (value) => {
+            if (pendingDraftTransfers(node).has(key) || !restore(value)) return false;
+            hydrated = true;
+            if (timer) clearTimeout(timer);
+            setRestoreGeneration((generation) => generation + 1);
+            return true;
+          },
+        );
+      } catch {
+        // Unavailable on older nodes. Ordinary saved-draft hydration still works.
+      } finally {
+        checking = false;
+        if (missed) {
+          missed = false;
+          void recover();
+        }
+      }
+    };
+    const offReconnect = onNodeReconnected(node, () => void recover());
+    const offChange = onResourceChanged(
+      "compose-draft",
+      (change) => {
+        if (change.id === environmentId && change.recordId === key) void recover();
+      },
+      node,
+    );
+    const offResync = onResourceResync(() => void recover(), node);
+    void loadComposeDraft<PersistedNativeComposeDraft>(
+      key,
+      undefined,
+      node,
+      () => !disposed && !locallyChanged && empty(),
+    )
       .then(async (primary) => {
         let persisted = primary;
         if (!persisted && fallbackKey) {
@@ -432,51 +577,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
         }
         readSucceeded = true;
         if (disposed || locallyChanged || !persisted) return;
-        const state = store.getState();
-        if (!isEmptyDraft(readDraft(state, sessionKey))) return;
-        const value = persisted.value;
-        if (
-          !value ||
-          typeof value.text !== "string" ||
-          !Array.isArray(value.mentions) ||
-          !Array.isArray(value.attachments)
-        ) {
-          return;
-        }
-        const mentions = value.mentions.filter(isPersistedFileMention);
-        // Structure first, then the shared capability table for the resolved
-        // platform. Model vision support is left to the composer's send path.
-        const attachments = restorableDraftAttachments(
-          namespace,
-          value.metadata,
-          value.attachments,
-        );
-        const annotations = Array.isArray(value.annotations)
-          ? value.annotations
-              .filter(isTranscriptAnnotation)
-              .slice(0, MAX_TRANSCRIPT_ANNOTATIONS)
-              .map((annotation) => ({
-                ...annotation,
-                comment: normalizeTranscriptAnnotationComment(annotation.comment),
-              }))
-          : [];
-        applyingHydration = true;
-        try {
-          state.setDraftText(sessionKey, value.text);
-          state.setDraftMentions(sessionKey, mentions as TMention[]);
-          state.clearAttachments(sessionKey);
-          for (const attachment of attachments) {
-            state.addAttachment(sessionKey, attachment as TAttachment);
-          }
-          state.setAnnotations?.(sessionKey, annotations);
-          if (value.metadata !== undefined) {
-            state.setDraftMetadata?.(sessionKey, value.metadata);
-          }
-          restored = true;
-        } finally {
-          applyingHydration = false;
-        }
-        void rebuildImagePreviews(attachments).catch(() => undefined);
+        restore(persisted.value);
       })
       .catch((error) => {
         log.warn("compose-draft.restore-failed", {
@@ -495,6 +596,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
           // browser notes typed before migration: reconcile them in memory.
           if (!disposed) void reconcile().catch(() => undefined);
         }
+        void recover();
         // Announced after the save above is scheduled, so a reconciliation the
         // host runs in response re-arms that same debounce instead of adding
         // a second write.
@@ -504,6 +606,10 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     return () => {
       disposed = true;
       if (timer) clearTimeout(timer);
+      if (recoveryTimer) clearTimeout(recoveryTimer);
+      offReconnect();
+      offChange();
+      offResync();
       unsubscribe();
       // Store cleanup happens synchronously before a native tab unmounts. An
       // immediate flush therefore deletes closed-tab drafts, while visibility

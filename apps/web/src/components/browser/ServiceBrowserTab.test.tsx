@@ -115,8 +115,15 @@ function installBackend(backend: Backend, native = true) {
         return backend.resolution;
       case "probe_preview_service":
         return backend.services[0];
-      case "start_environment_background":
-        return undefined;
+      case "get_environment_work":
+        return { namespace: "n", installationId: "owner", operation: null };
+      case "run_environment_lifecycle":
+        return [
+          {
+            environmentId: FIXTURE_ENVIRONMENT_ID,
+            operation: { state: "running", actions: ["refresh"] },
+          },
+        ];
       case "register_preview_service":
         return {
           kind: "definition",
@@ -1010,14 +1017,19 @@ describe("service browser tabs", () => {
       "Docker is still being checked",
       expect.anything(),
     );
-    expect(invokeMock).not.toHaveBeenCalledWith("start_environment_background", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith("run_environment_lifecycle", expect.anything());
 
     view.rerender(preview(true));
     fireEvent.click(start);
     await waitFor(() =>
-      expect(invokeMock).toHaveBeenCalledWith("start_environment_background", {
-        environmentId: FIXTURE_ENVIRONMENT_ID,
-      }),
+      expect(invokeMock).toHaveBeenCalledWith(
+        "run_environment_lifecycle",
+        expect.objectContaining({
+          kind: "start",
+          environmentIds: [FIXTURE_ENVIRONMENT_ID],
+          background: true,
+        }),
+      ),
     );
   });
 

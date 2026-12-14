@@ -1,4 +1,5 @@
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
+import { slugify, sanitizeEnvironmentName } from "@orkestrator/protocol/environment-name";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -244,6 +245,7 @@ export type KanbanLabelCatalogue = {
 };
 
 export type ProjectNotes = {
+  revision?: number;
   projectId: string;
   content: string;
   updatedAt: string;
@@ -438,32 +440,8 @@ export function isPortMapping(value: unknown): value is PortMapping {
   );
 }
 
-export function slugify(value: string, fallback: string, maxLength = 0): string {
-  let out = "";
-  let lastHyphen = false;
-
-  for (const char of value) {
-    if (/^[a-zA-Z0-9_]$/.test(char)) {
-      out += char.toLowerCase();
-      lastHyphen = false;
-    } else if (char === "-" || char === " " || char === "." || char === "/") {
-      if (!lastHyphen && out.length > 0) {
-        out += "-";
-        lastHyphen = true;
-      }
-    }
-  }
-
-  out = out.replace(/^-+/, "").replace(/-+$/, "");
-  if (maxLength > 0 && out.length > maxLength) {
-    out = out.slice(0, maxLength).replace(/-+$/, "");
-  }
-  return out || fallback;
-}
-
-export function sanitizeEnvironmentName(value: string): string {
-  return slugify(value, "env", 100);
-}
+// The stored name form is shared with the settings dialog.
+export { slugify, sanitizeEnvironmentName };
 
 export function sanitizeBranchName(value: string): string {
   return slugify(value, "env");

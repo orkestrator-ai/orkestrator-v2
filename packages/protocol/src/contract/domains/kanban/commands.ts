@@ -331,6 +331,21 @@ export const getProjectNotesCommand = defineCommand({
   critical: [],
 });
 
+export const commitProjectNotesCommand = defineCommand({
+  domain: kanbanDomain,
+  name: "commit_project_notes",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    content: Schema.String,
+    expectedRevision: Schema.Finite,
+  }),
+  result: Schema.Struct({ conflict: Schema.Boolean, note: ProjectNotesSchema }),
+  critical: ["expectedRevision"],
+});
+
 export const saveProjectNotesCommand = defineCommand({
   domain: kanbanDomain,
   name: "save_project_notes",
@@ -595,6 +610,7 @@ export const KANBAN_COMMANDS = [
   deleteKanbanImageCommand,
   getKanbanImageDataCommand,
   getProjectNotesCommand,
+  commitProjectNotesCommand,
   saveProjectNotesCommand,
   getFeaturePlansCommand,
   createFeaturePlanCommand,

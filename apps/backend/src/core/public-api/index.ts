@@ -33,6 +33,7 @@ export {
   controlMcpAuthority,
   currentNamespace,
   emptyIndex,
+  holdsEnvironmentReservation,
   isActiveRecord,
   isPublicOperationRecord,
   MAX_RETIRED_NAMESPACES,
@@ -50,6 +51,7 @@ export {
 } from "./operation-ledger.js";
 export { nativePromptQueueKey } from "./prompt-delivery.js";
 export { PublicApiReconciliations } from "./reconciliations.js";
+export { registerEnvironmentWork } from "./environment-work.js";
 export { publicActionHandlers, registerPublicApiCommands } from "./registry.js";
 export { withRelayController } from "./relay-context.js";
 export {
@@ -61,4 +63,5 @@ export { stopSessionTurn } from "./session-turn-stop.js";
 export { resolveSession, sessionActivity, type ResolvedSession } from "./sessions.js";
 export { nativeTabsOfLayout, type NativeTabInfo } from "./summaries.js";
 export type { PublicActionContext, PublicActionHandler } from "./types.js";
+export { stopReconciler } from "./reconciler.js";
 export { registerDesignLaunch } from "./design-launch.js";

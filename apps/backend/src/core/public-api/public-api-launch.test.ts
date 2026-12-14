@@ -437,3 +437,54 @@ describe("unqualified providers", () => {
     expect(capabilities.result.providers.claude!.completion).toBe("qualified");
   });
 });
+
+test("a workspace launch with no mounted renderer sends exactly one opening turn after replay", async () => {
+  const { harness, stub } = await setup();
+  const { projectPath } = await harness.createRepository("workspace");
+  const added = await harness.call<{ project: { id: string } }>(
+    "project.add",
+    { path: projectPath },
+    { requestId: "workspace-project" },
+  );
+  if (!added.ok) throw new Error(added.error.message);
+  const projectId = added.result.project.id;
+  const invoke = async (command: string, args: Record<string, unknown>) =>
+    harness.commands.get(command)!(args, harness.context);
+  const { namespace, installationId } = (await invoke("get_environment_work", {
+    kind: "create",
+    targetId: projectId,
+  })) as { namespace: string; installationId: string };
+  const args = {
+    namespace,
+    installationId,
+    requestId: "workspace-launch",
+    start: true,
+    environmentType: "local",
+    source: {
+      kind: "create",
+      projectId,
+      name: "opened",
+      initialPrompt: "first task",
+      networkAccessMode: "restricted",
+      portMappings: [],
+      interactionMode: "interactive",
+      initialPromptAttachments: [],
+      pendingAgentLaunch: true,
+      agentSettings: { defaultAgent: "claude", platforms: { claude: { mode: "native" } } },
+    },
+  };
+  const { id } = (await invoke("launch_environment", args)) as { id: string };
+  try {
+    await waitFor(
+      async () => stub.sends.length,
+      (count) => count > 0,
+    );
+    expect(await invoke("launch_environment", args)).toMatchObject({ id });
+    expect(stub.sends.map((send) => send.requestId)).toEqual([
+      `initial-prompt:${id}:startup-agent`,
+    ]);
+    expect(stub.sends[0]?.prompt).toContain("first task");
+  } finally {
+    await invoke("delete_environment", { environmentId: id });
+  }
+});

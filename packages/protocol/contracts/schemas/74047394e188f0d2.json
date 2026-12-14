@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:74047394e188f0d27e534d0073729dee91c0e3217d671190f91d765f84b8c96e",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentType": {
+          "enum": ["local", "containerized"],
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "environmentId": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["fork"],
+                  "type": "string"
+                }
+              },
+              "required": ["environmentId", "kind"],
+              "type": "object"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "agentSettings": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "defaultAgent": {
+                      "enum": [
+                        "claude",
+                        "codex",
+                        "cursor",
+                        "grok",
+                        "opencode",
+                        "pi",
+                        "antigravity"
+                      ],
+                      "type": "string"
+                    },
+                    "platforms": {
+                      "additionalProperties": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "mode": {
+                            "enum": ["native", "terminal"],
+                            "type": "string"
+                          }
+                        },
+                        "required": ["mode"],
+                        "type": "object"
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": ["defaultAgent", "platforms"],
+                  "type": "object"
+                },
+                "initialAgentModel": {
+                  "type": "string"
+                },
+                "initialAgentPlatform": {
+                  "enum": ["claude", "codex", "cursor", "grok", "opencode", "pi", "antigravity"],
+                  "type": "string"
+                },
+                "initialConversationMode": {
+                  "enum": ["plan", "build"],
+                  "type": "string"
+                },
+                "initialFastMode": {
+                  "type": "boolean"
+                },
+                "initialPrompt": {
+                  "type": "string"
+                },
+                "initialPromptAttachments": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "base64Data": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": ["image", "file"],
+                        "type": "string"
+                      }
+                    },
+                    "required": ["base64Data", "id", "name"],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "initialReasoningEffort": {
+                  "type": "string"
+                },
+                "interactionMode": {
+                  "enum": ["task", "interactive"],
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": ["create"],
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "namingPrompt": {
+                  "type": "string"
+                },
+                "networkAccessMode": {
+                  "enum": ["restricted", "full"],
+                  "type": "string"
+                },
+                "pendingAgentLaunch": {
+                  "type": "boolean"
+                },
+                "portMappings": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "containerPort": {
+                        "type": "number"
+                      },
+                      "hostPort": {
+                        "type": "number"
+                      },
+                      "hostPortMode": {
+                        "enum": ["auto"],
+                        "type": "string"
+                      },
+                      "protocol": {
+                        "enum": ["tcp", "udp"],
+                        "type": "string"
+                      }
+                    },
+                    "required": ["containerPort", "hostPort", "protocol"],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "worktreeBaseBranch": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "worktreeBaseCommit": {
+                  "type": "string"
+                },
+                "worktreeBaseDir": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agentSettings",
+                "initialPrompt",
+                "initialPromptAttachments",
+                "interactionMode",
+                "kind",
+                "networkAccessMode",
+                "pendingAgentLaunch",
+                "portMappings",
+                "projectId"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "start": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "environmentType",
+        "installationId",
+        "namespace",
+        "requestId",
+        "source",
+        "start"
+      ],
+      "type": "object"
+    }
+  }
+}

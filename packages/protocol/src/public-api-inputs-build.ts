@@ -123,6 +123,16 @@ export const BUILD_ACTION_INPUTS: Readonly<
         ticketId: id(
           "Kanban ticket to build, from ticket.list. Its title, description, criteria, comments and images are the task, as for the Build button.",
         ),
+        expectedRevision: {
+          type: "string",
+          minLength: 1,
+          maxLength: 100,
+          description: "Require this updatedAt value from ticket.get.",
+        },
+        includeComments: {
+          type: "boolean",
+          description: "Include ticket discussion in every stage (default true).",
+        },
         type: {
           type: "string",
           enum: ["local", "container"],

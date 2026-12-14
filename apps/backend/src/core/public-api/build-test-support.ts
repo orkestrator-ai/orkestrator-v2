@@ -43,6 +43,8 @@ async function attach(
     async <T>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
       invoked.push(name);
       // The environment is already running with setup done.
+      if (name === "create_environment")
+        return (await harness.storage.getEnvironment("env-1")) as T;
       if (name === "start_environment" || name === "run_environment_setup") {
         return (await harness.storage.getEnvironment(String(args.environmentId))) as T;
       }

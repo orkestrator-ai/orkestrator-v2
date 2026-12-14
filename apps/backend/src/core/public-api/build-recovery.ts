@@ -32,6 +32,17 @@ const reconcileBuild: ReconcileFunction = async (record, context) => {
   }
   const storage = context.command.storage;
   if (record.action === "build.launch") {
+    // A workspace launch reserves its exact pipeline id before starting.
+    const reserved = record.resolved?.pipelineId;
+    if (typeof reserved === "string") {
+      const pipeline = (await storage.getBuildPipeline(reserved))?.snapshot;
+      if (isBuildPipeline(pipeline) && pipeline.projectId === record.resources.projectId)
+        return {
+          state: "succeeded",
+          stage: "completed",
+          result: { ...result(pipeline), ticketId: pipeline.taskId },
+        };
+    }
     const admissionKey = record.resolved?.admissionKey;
     const projectId = record.resources.projectId;
     const admittedAt = Date.parse(record.createdAt);

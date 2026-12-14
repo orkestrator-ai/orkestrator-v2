@@ -172,7 +172,7 @@ test("late remote reads cannot overwrite a reconnected client", async () => {
   expect(result.current.snapshot?.revision).toBe(2);
 });
 
-test("summary reads retain per-machine errors and details, reject stale revisions and follow self events", async () => {
+test("summary reads clear a machine's error on any success, keep the newest snapshot and follow self events", async () => {
   const clock = pollingClock();
   const listeners = new Map<string, (payload: unknown) => void>();
   let finishSelf!: (value: HostMaintenanceSnapshot) => void;
@@ -210,9 +210,14 @@ test("summary reads retain per-machine errors and details, reject stale revision
   failRemote = false;
   remoteSnapshot = snapshot({ revision: 3 });
   await clock.tick(300_000);
-  expect(result.current.summaries[remote.key]?.snapshot?.revision).toBe(4);
-  expect(result.current.summaries[remote.key]?.error).toBe("leaf offline");
+  // An older revision still proves the machine is reachable (backend-operations.md#fleet-updates).
+  expect(result.current.summaries[remote.key]).toMatchObject({
+    snapshot: { revision: 4, tools: [] },
+    error: null,
+    readAt: expect.any(Number),
+  });
   remoteSnapshot = snapshot({ revision: 5 });
   await clock.tick(300_000);
+  expect(result.current.summaries[remote.key]?.snapshot?.revision).toBe(5);
   expect(result.current.summaries[remote.key]?.error).toBeNull();
 });

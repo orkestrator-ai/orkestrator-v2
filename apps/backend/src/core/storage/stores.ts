@@ -76,6 +76,19 @@ const ownerField =
     return typeof owner === "string" ? owner : undefined;
   };
 
+export const COMPOSE_DRAFTS_STORE = "compose-drafts";
+
+/** The indexed owner of a compose draft row. */
+export function composeDraftOwner(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { ownerType, ownerId } = value as Record<string, unknown>;
+  return (ownerType === "environment" || ownerType === "project") &&
+    typeof ownerId === "string" &&
+    ownerId
+    ? `${ownerType}:${ownerId}`
+    : undefined;
+}
+
 const STORE_LAYOUTS: Record<string, StoreLayout> = {
   projects: { kind: "array" },
   environments: { kind: "array", owner: ownerField("projectId") },
@@ -93,7 +106,11 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "agent-interaction-resolution-journal": { kind: "document" },
   "prompt-queues": { kind: "record" },
   "auto-pipeline-drafts": { kind: "record", owner: ownerField("environmentId") },
-  "compose-drafts": { kind: "record" },
+  // Owned by `ownerType:ownerId`, so one environment's drafts are read
+  // without decoding every draft (the annotation migration scans them).
+  // Rows written before the owner existed are backfilled at open.
+  "compose-drafts": { kind: "record", owner: composeDraftOwner },
+  "diff-reviews": { kind: "record" },
   "file-drafts": { kind: "record" },
   "agent-handoffs": { kind: "record" },
   "agent-mail": { kind: "envelope", collections: ["mailboxes", "idempotency", "counterparts"] },
@@ -135,6 +152,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "coordinator-usage-limit-notices": { kind: "document" },
   "node-action-requests": { kind: "document" },
   "agent-accounts": { kind: "document" },
+  "github-delivery": { kind: "document" },
   "public-operations/index": { kind: "document" },
   "control-mcp-voice-interrupts": { kind: "document" },
   "environment-cleanup-ledger": { kind: "envelope", collections: ["entries"] },
@@ -783,7 +801,7 @@ export function openBackendDatabase(
     backgroundCheckpoint: backgroundCheckpointsByDefault(),
     layoutFor: storeLayout,
     migrations: STORAGE_MIGRATIONS,
-    unownedRowIndexes: [NATIVE_AGENT_SESSIONS_STORE, "multi-reviews"],
+    unownedRowIndexes: [NATIVE_AGENT_SESSIONS_STORE, "multi-reviews", COMPOSE_DRAFTS_STORE],
     beforeMigrate: (opened, from) => snapshotBeforeMigration(opened, dataDir, from),
     ...RECURRING_STORAGE_OBSERVERS,
     cacheGaugeRegistry: recurringDiagnosticsRegistry,
@@ -825,6 +843,13 @@ export function openBackendDatabase(
     backfillEnvironmentOwners(database, "multi-reviews");
   } catch (error) {
     log.warn("multi-review-owners.backfill-failed", { error: formatLogError(error) });
+  }
+  try {
+    backfillEnvironmentOwners(database, COMPOSE_DRAFTS_STORE);
+  } catch (error) {
+    // Costs owner-scoped draft reads some time, never correctness: they also
+    // read the rows that have no owner.
+    log.warn("compose-draft-owners.backfill-failed", { error: formatLogError(error) });
   }
   return database;
 }

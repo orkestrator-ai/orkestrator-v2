@@ -241,7 +241,7 @@ checking). There is no separate Resolve or "Checking mergeability" button.
 ## Resolve launches
 
 The Merge PR dialog's Resolve option, the Resolve configure dialog and the
-`⌘⇧U` shortcut all call `launch_native_agent_job` with `tabReuse`. The backend, not the renderer,
+`⌘⇧U` shortcut request `pr.resolve` through `start_git_workflow`. It calls `launch_native_agent_job` with `tabReuse`. The backend, not the renderer,
 chooses the tab (`native-agent/job-tab-reuse.ts`), because it owns the layout, the
 session and the queue:
 
@@ -255,8 +255,7 @@ session and the queue:
   not, because the prompt may be running.
 - A running or blocked tab, or one with prompts already waiting, gets it through
   the durable prompt queue, so it runs when that work ends and overtakes nothing.
-  It never steers or interrupts. A second plain press adds nothing while an
-  identical prompt still waits. A draft in that tab's composer holds the queue, as
+  It never steers or interrupts. Repeated submissions with the same request key join the original run. A draft in that tab's composer holds the queue, as
   it does for any queued prompt.
 - `NativeAgentService.promptReadiness` answers `unavailable` for a missing
   session, a tab being closed, a parked dispatch or queue, and a provider session
@@ -275,10 +274,13 @@ session and the queue:
   If adoption succeeded but the resend is unavailable or rejected, the launch
   reports rejection and keeps that tab for inspection and retry; it does not
   open a duplicate beside it.
-- A plain press (`any-agent`) keeps the tab's own agent and model. The dialog
-  (`same-agent`) only reuses a tab on the agent it chose, and sends its model,
-  reasoning and speed with the prompt, as the composer's picker does. A different
-  agent opens a new tab, because a conversation cannot change provider.
+- A plain toolbar or operator CLI press reuses the open Resolve tab whatever
+  its agent (`any-agent`), keeping that tab's model, and follows an identical
+  earlier request instead of queuing it again. Choosing the agent, model,
+  reasoning or speed in the dialog reuses only a tab of that agent
+  (`same-agent`) with that selection. The operation tracks the actual tab,
+  the selection that tab runs and any queued dispatch. One Resolve runs per
+  environment at a time, across clients.
 - The tab limit stops Resolve only when no Resolve tab is open. If the open one
   turns out unusable on a full tab bar, the new tab is refused with the limit error.
 
@@ -290,12 +292,9 @@ before it already cleared the conflicts. That disarms the refresh, and only the
 regular PR poll sees the extra turn, which is fine because there is no stale
 conflict state left to clear.
 
-`pr.resolve` and the Control MCP's `resolve_conflicts` do not pass `tabReuse`:
-their receipt names a new tab and a run, so they always open one. Auto-merge and
-a coordinator's `resolve_conflicts` for a worker (`launchResolveConflictsAgent`)
-do pass it, so they reuse the open Resolve tab like the button. They still record the marker, so the
-button can reuse a tab they opened. Tabs opened before the marker existed have
-none, so the next press opens one more tab and reuses that from then on.
+Delegated Control MCP credentials always get a fresh tab. Auto-merge and
+a coordinator's `resolve_conflicts` for a worker can reuse any enabled
+Resolve agent. Older tabs without the completion marker are ineligible.
 
 ## Ready to merge
 

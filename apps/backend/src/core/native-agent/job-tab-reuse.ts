@@ -52,6 +52,15 @@ export interface ResentJob {
   reused: true;
   /** The prompt waits behind the tab's current work instead of running now. */
   queued?: true;
+  /** An identical earlier request this one follows instead of sending its own prompt. */
+  dispatchRequestId?: string;
+}
+
+/** The earlier request a receipt follows, when it is not the receipt's own. */
+function followed(receipt: { requestId: string; dispatchRequestId?: string }) {
+  return receipt.dispatchRequestId && receipt.dispatchRequestId !== receipt.requestId
+    ? { dispatchRequestId: receipt.dispatchRequestId }
+    : {};
 }
 
 /** The candidate whose conversation was used last; a tab with no session ranks below any other. */
@@ -180,6 +189,7 @@ export async function resendToOpenJobTab(
       reused: true,
       status,
       ...(receipt.queued ? { queued: true } : {}),
+      ...followed(receipt),
     };
   }
   const tab = await mostRecentJobTab(context, input);
@@ -263,6 +273,7 @@ export async function resendToOpenJobTab(
       ...resent,
       status: dispatchRequestId ? "unknown" : "accepted",
       ...(queued ? { queued: true } : {}),
+      ...(dispatchRequestId ? followed({ requestId: input.requestId, dispatchRequestId }) : {}),
     };
   }
 
@@ -278,7 +289,12 @@ export async function resendToOpenJobTab(
       undefined,
       true,
     );
-    return { ...resent, status: receipt.status, ...(receipt.queued ? { queued: true } : {}) };
+    return {
+      ...resent,
+      status: receipt.status,
+      ...(receipt.queued ? { queued: true } : {}),
+      ...followed(receipt),
+    };
   }
 
   if (readiness === "idle") {
@@ -294,7 +310,12 @@ export async function resendToOpenJobTab(
       coalesce,
     );
     if (receipt.dispatchRequestId && receipt.dispatchRequestId !== input.requestId) {
-      return { ...resent, status: receipt.status, ...(receipt.queued ? { queued: true } : {}) };
+      return {
+        ...resent,
+        status: receipt.status,
+        ...(receipt.queued ? { queued: true } : {}),
+        ...followed(receipt),
+      };
     }
     if (!(await authorized())) {
       await context.storage.settleNativeAgentJobRequest(queueKey, input.requestId, "rejected");
@@ -356,5 +377,6 @@ export async function resendToOpenJobTab(
     ...resent,
     status: queuedReceipt.status,
     ...(queuedReceipt.queued ? { queued: true } : {}),
+    ...followed(queuedReceipt),
   };
 }

@@ -15,6 +15,7 @@ export const WEB_ANNOTATIONS_LOG_AREAS = defineLogAreas({
       "legacy.files-archived":
         "Legacy files beside an imported environment were archived, not imported.",
       "migration.draft-failed": "Migrating one draft failed.",
+      "migration.scan-failed": "Scanning stored drafts for migration failed.",
       "draft-reconcile.deferred": "Draft reconciliation was deferred; a later pass retries.",
       "request.handoff-deferred": "A request's handoff was deferred; a later pass retries.",
       "evidence.materialize-failed":

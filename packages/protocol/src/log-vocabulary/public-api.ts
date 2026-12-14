@@ -12,6 +12,8 @@ export const PUBLIC_API_LOG_AREAS = defineLogAreas({
       "goal-workers.list-failed": "Goal check workers could not be listed.",
       "operation.reconcile-failed": "Reconciling one operation failed; the next pass retries.",
       "reconcile.pass-failed": "A reconciliation pass failed; the next one retries.",
+      "pr-monitor.watch-failed":
+        "A Create PR run's pull-request monitor watch failed; the run's next observation retries it.",
       "project-remove.environment-failed":
         "A reviewed project removal could not delete one environment; the project is kept and the operation is partial.",
       "project-remove.project-changed":

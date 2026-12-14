@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { AgentAccountLoginHandle } from "../agent-accounts/index.js";
+
+const log = createLogger("git");
 
 export type GitHubCliOperationState = "idle" | "pending" | "succeeded" | "failed";
 
@@ -35,8 +38,15 @@ function errorMessage(error: unknown): string {
 export class GitHubCliLoginSlot {
   private active: ActiveLogin | undefined;
 
-  /** Joins the pending sign-in, or begins one with `begin`. */
-  async start(begin: () => Promise<AgentAccountLoginHandle>): Promise<GitHubCliLoginProgress> {
+  /**
+   * Joins the pending sign-in, or begins one with `begin`. `onSuccess` runs
+   * after a completed sign-in in its own branch: `gh` is signed in whatever
+   * it does, so its failure is logged and never reported as a failed sign-in.
+   */
+  async start(
+    begin: () => Promise<AgentAccountLoginHandle>,
+    onSuccess?: () => Promise<void>,
+  ): Promise<GitHubCliLoginProgress> {
     if (this.active?.state === "pending") return this.progress();
     const entry: ActiveLogin = { operationId: randomUUID(), state: "pending" };
     this.active = entry;
@@ -56,6 +66,14 @@ export class GitHubCliLoginSlot {
     void handle.completion.then(
       () => {
         entry.state = "succeeded";
+        if (!onSuccess) return;
+        void Promise.resolve()
+          .then(onSuccess)
+          .catch((error: unknown) => {
+            log.warn("github-cli.login-follow-up-failed", {
+              error: formatLogError(error, { message: false }),
+            });
+          });
       },
       (error: unknown) => {
         entry.state = "failed";

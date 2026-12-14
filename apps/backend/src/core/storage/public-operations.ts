@@ -23,6 +23,7 @@ import {
   currentNamespace,
   environmentSettingsRevision,
   emptyIndex,
+  holdsEnvironmentReservation,
   isActiveRecord,
   isPublicOperationRecord,
   MAX_RETIRED_NAMESPACES,
@@ -93,6 +94,7 @@ export interface AdmitPublicOperationInput {
    * outcomes forward must not use a copy read before admission.
    */
   withPredecessor?: boolean;
+  fleet?: PublicOperationRecord["fleet"];
   authority: PublicAuthority;
   action: OperationName;
   scope: string;
@@ -433,6 +435,13 @@ export class PublicOperationsRepository {
       }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
+      if (input.fleet) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (rows.some((row) => row.fleet && isActiveRecord(row)))
+            throw new PublicActionError("busy", "A fleet update is in progress");
+        }
+      }
       const projectId = input.resources?.projectId;
       if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
         for (const entry of index.namespaces) {
@@ -450,6 +459,19 @@ export class PublicOperationsRepository {
             throw new PublicActionError("busy", "Another project operation is in progress");
           }
         }
+      }
+      // Create PR, Push Changes and Resolve Conflicts each run at most once per
+      // environment at a time, across authorities (`holdsEnvironmentReservation`).
+      const reserved = input.resources?.environmentId
+        ? await this.environmentReservationIn(index, input.action, input.resources.environmentId)
+        : null;
+      if (reserved) {
+        throw new PublicActionError(
+          "busy",
+          input.action === "pr.create"
+            ? "Pull request creation is already in progress"
+            : `Another ${input.action} is already in progress for this environment`,
+        );
       }
       if (input.action === "environment.exec" && input.resources?.environmentId) {
         let active = 0;
@@ -496,6 +518,7 @@ export class PublicOperationsRepository {
       const timestamp = new Date(now).toISOString();
       const record = boundRecord({
         version: PUBLIC_OPERATION_RECORD_VERSION,
+        ...(input.fleet ? { fleet: input.fleet } : {}),
         operationId: newOperationId(targetEntry.id),
         namespace: targetEntry.id,
         requestId: input.requestId,
@@ -658,6 +681,42 @@ export class PublicOperationsRepository {
       .slice(0, Math.max(0, limit))
       .map((record) => structuredClone(record));
     return { records, total: changed.length };
+  }
+
+  /**
+   * The record, of any authority, holding the environment's reservation of an
+   * exclusive workflow (`ENVIRONMENT_EXCLUSIVE_WORKFLOWS`), or null.
+   * Admission refuses a new one while it exists. Never return it to a caller
+   * of another authority: only that a reservation exists.
+   */
+  async environmentReservation(
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    const found = await this.environmentReservationIn(
+      await this.loadPublicOperationIndex(),
+      action,
+      environmentId,
+    );
+    return found && structuredClone(found);
+  }
+
+  private async environmentReservationIn(
+    index: PublicOperationIndex,
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (
+          row.action === action &&
+          row.resources.environmentId === environmentId &&
+          holdsEnvironmentReservation(row)
+        )
+          return row;
+      }
+    }
+    return null;
   }
 
   async operationPage(
@@ -881,7 +940,9 @@ export class PublicOperationsRepository {
       const current = structuredClone(stored ?? defaultRepositoryConfig());
       const updated = apply(current);
       config.repositories[projectId] = updated;
-      await this.context.saveSensitiveJson(this.files.configFile(), config);
+      // Through the config writer, which keeps the stored metadata
+      // (override tracking, the GitHub delivery intent) this load stripped.
+      await this.repos.config.persistOwnConfigLocked(config);
       return updated;
     });
     this.context.changes.announce("config", "app");
@@ -968,6 +1029,7 @@ export type PublicOperationsStorage = Pick<
   | "listSettledPublicOperationsChangedSince"
   | "operationPage"
   | "latestPublicOperation"
+  | "environmentReservation"
   | "hasActiveProjectRemoval"
   | "listActivePublicOperations"
   | "collectPublicOperations"

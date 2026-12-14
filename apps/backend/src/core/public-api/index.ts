@@ -33,6 +33,7 @@ export {
   controlMcpAuthority,
   currentNamespace,
   emptyIndex,
+  holdsEnvironmentReservation,
   isActiveRecord,
   isPublicOperationRecord,
   MAX_RETIRED_NAMESPACES,
@@ -61,4 +62,5 @@ export { stopSessionTurn } from "./session-turn-stop.js";
 export { resolveSession, sessionActivity, type ResolvedSession } from "./sessions.js";
 export { nativeTabsOfLayout, type NativeTabInfo } from "./summaries.js";
 export type { PublicActionContext, PublicActionHandler } from "./types.js";
+export { stopReconciler } from "./reconciler.js";
 export { registerDesignLaunch } from "./design-launch.js";

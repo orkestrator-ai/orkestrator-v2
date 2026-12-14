@@ -18,6 +18,7 @@
  *
  * Browser-safe.
  */
+import { OperationStatusSchema } from "../../operation-status.js";
 import * as Schema from "effect/Schema";
 import { mutableArray } from "../../model-schema.js";
 import { defineCommand } from "../../command.js";
@@ -317,6 +318,51 @@ export const reattachContainerCommand = defineCommand({
   critical: [],
 });
 
+const GitHubDeliverySnapshotSchema = Schema.Struct({
+  installationId: Schema.String,
+  operation: Schema.NullOr(
+    Schema.Struct({
+      ...OperationStatusSchema.fields,
+      actions: Schema.Array(Schema.Literals(["refresh", "retry"])),
+      total: Schema.Finite,
+      updated: Schema.Finite,
+      results: Schema.Array(
+        Schema.Struct({
+          environmentId: Schema.String,
+          state: Schema.Literals(["pending", "applying", "updated", "stopped", "failed"]),
+        }),
+      ),
+    }),
+  ),
+});
+export type GitHubDeliverySnapshot = typeof GitHubDeliverySnapshotSchema.Type;
+
+export const getGithubDeliveryCommand = defineCommand({
+  domain: dockerDomain,
+  name: "get_github_delivery",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ offset: Schema.Finite }),
+  result: GitHubDeliverySnapshotSchema,
+  critical: [],
+});
+
+export const retryGithubDeliveryCommand = defineCommand({
+  domain: dockerDomain,
+  name: "retry_github_delivery",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    installationId: Schema.String,
+    operationId: Schema.String,
+    revision: Schema.Finite,
+  }),
+  result: Schema.Boolean,
+  critical: ["installationId", "operationId", "revision"],
+});
+
 /** Applies the selected GitHub credential to every running container. */
 export const propagateGithubTokenToContainersCommand = defineCommand({
   domain: dockerDomain,
@@ -351,5 +397,7 @@ export const DOCKER_COMMANDS = [
   dockerCleanupPreviewCommand,
   dockerCleanupExecuteCommand,
   reattachContainerCommand,
+  getGithubDeliveryCommand,
+  retryGithubDeliveryCommand,
   propagateGithubTokenToContainersCommand,
 ] as const;

@@ -1085,6 +1085,32 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 It passed on both projects in 101.8 s. `mise run flaky:recurrence -- 0382 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0`
 reported the case open.
 
+### Recurrence 2026-12-13: fleet update review fixes
+
+Observed on branch `fleet-update-orchestration-683b9f498377-r1` (base
+`161227e2a`) while rerunning `mise run test:browser` after the review fixes,
+with the host load average between 45 and 59. A first run hit the 30-minute
+`test:logged` absolute deadline after naming NativeTranscriptAnnotations
+`:42` (mobile Enter and Escape), mobile TranscriptArrival `:288` and
+TranscriptArrival `:260`, and DesignCanvasAccessibility `:364`; it was
+rerun with `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000`. That run completed
+the component suite in 33.5 minutes: 2,173 passed, 168 skipped and one
+failed, desktop `e2e/TranscriptArrival.spec.ts:288` ("content updates and
+another append preserve an active entrance and following"), which counted
+four animating samples (`expect(...).toBeGreaterThan(4)`, received 4). The
+branch changes the fleet update coordinator, the Machines settings page and
+its fixture; nothing a transcript renders.
+
+The first one-worker owner rerun failed the same assertion on mobile (23
+passed, one failed, 1.9 min). A second one-worker owner rerun passed all 24
+cases on both projects (82.2 s):
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptArrival.spec.ts --workers=1
+```
+
+`mise run flaky:recurrence -- 0382 --base 161227e2a` reported the case open.
+The animation sampling case still needs a case of its own.
+
 ### Project sync integrity Address Findings rerun (2026-12-14)
 
 On branch `project-sync-integrity-a6059d12e8ee-r1` at `08c182b5f` (merge base

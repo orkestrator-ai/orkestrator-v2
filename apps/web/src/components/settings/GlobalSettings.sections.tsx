@@ -1,3 +1,4 @@
+import { GitHubDeliveryStatus } from "./GitHubDeliveryStatus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ContainerResourceLimitsSettings } from "./ContainerResourceLimitsSettings";
 import { isWindowMachine, useAccountMachine } from "./account-machine";
@@ -894,6 +895,7 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
               </Select>
             </div>
 
+            <GitHubDeliveryStatus key={JSON.stringify(machine)} saving={isSaving} />
             {containerGitHubCredential === "host-cli" ? (
               <div
                 role="note"

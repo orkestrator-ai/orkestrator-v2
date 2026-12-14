@@ -285,14 +285,16 @@ describe("KanbanCard", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  test("reserves an action row and disables hidden controls from intercepting pointers", () => {
+  test("reserves an action row and keeps the actions visible without hovering", () => {
     renderCard(makeTask({ description: "" }));
 
     const card = screen.getByTestId("kanban-card");
-    expect(card.querySelector(".pb-8")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open" }).className).toContain("pointer-events-none");
-    expect(screen.getByRole("button", { name: /Task actions/ }).className).toContain(
-      "pointer-events-none",
+    expect(
+      card.querySelector(".flex-wrap")?.contains(screen.getByRole("button", { name: "Open" })),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Open" }).className).not.toContain("opacity-0");
+    expect(screen.getByRole("button", { name: /Task actions/ }).className).not.toContain(
+      "opacity-0",
     );
   });
 
@@ -357,16 +359,16 @@ describe("KanbanCard", () => {
   test("renders a size-matched placeholder while dragging and restores the card afterward", () => {
     draggableState.isDragging = true;
     const task = makeTask({
-      title: "A title long enough that the source card must keep it to a single line",
+      title: "A title long enough to wrap across two lines on the source card",
       description: "Two lines of detail",
     });
     const view = renderCard(task, { environmentName: "attach-images-to" });
 
     const placeholder = screen.getByTestId("kanban-card-drop-placeholder");
     expect(screen.queryByTestId("kanban-card") === null).toBe(true);
-    expect(placeholder.querySelector("h4")?.className).toContain("truncate");
+    expect(placeholder.querySelector("h4")?.className).toContain("line-clamp-2");
     expect(placeholder.querySelector(".pl-4")).toBeTruthy();
-    expect(placeholder.querySelector(".pb-8")).toBeTruthy();
+    expect(placeholder.querySelector("[inert]")?.textContent).toContain("Open");
     expect(draggableState.setNodeRef).toHaveBeenCalled();
 
     draggableState.isDragging = false;
@@ -586,6 +588,7 @@ describe("KanbanCard environment failures", () => {
     });
     expect(build.getAttribute("aria-disabled")).toBe("true");
     expect(build.textContent).toContain("This ticket's build is starting");
+    expect(screen.getByRole("button", { name: /^Building / }).hasAttribute("disabled")).toBe(true);
     expect(
       within(screen.getByTestId("context-menu-content")).queryByRole("menuitem", {
         name: "Clear status",

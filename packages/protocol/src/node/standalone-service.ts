@@ -10,14 +10,31 @@
  *     current  -> releases/<version>  what the launcher starts
  *     previous -> releases/<version>  what it falls back to
  *     service.json                   Bun binary, serve arguments, rollback arguments
+ *     desktop-service                explicit Electron opt-in, removed on uninstall
  *     launcher-state.json            boot attempts, boot failures, rollback evidence
  *     restart-requested              the backend exited to be restarted
  *     launcher.js                    the launcher, copied from the release
  */
-import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import { lstatSync, existsSync, readFileSync, readlinkSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { runCommand } from "./command-capture.js";
+
+export * from "./instance-process.js";
+
+// Keep the opt-in separate from service.json. Uninstall retains that file and
+// older launchers can replace it on reinstall. Only absence means desktop.
+const desktopMarker = (dataDir: string) =>
+  path.join(standaloneLayout(dataDir).root, "desktop-service");
+
+export function desktopUsesService(dataDir: string): boolean {
+  return lstatSync(desktopMarker(dataDir), { throwIfNoEntry: false }) !== undefined;
+}
+
+export async function setDesktopService(dataDir: string, enabled: boolean): Promise<void> {
+  if (enabled) await writeAtomically(desktopMarker(dataDir), "1\n");
+  else await rm(desktopMarker(dataDir), { force: true });
+}
 
 export const STANDALONE_DIRECTORY = "backend";
 export const STANDALONE_PACKAGE = "orkestrator";

@@ -103,3 +103,13 @@ export function createProcessOwnerLock(directory: string, name: string): () => (
     name,
   );
 }
+
+/**
+ * The lock every backend launcher (desktop, service, foreground) holds for a
+ * data directory from before storage opens until process exit, and that
+ * `service install` holds while it enrolls a directory. It keeps the path a
+ * draining desktop backend from an earlier release takes.
+ */
+export function createBackendOwnershipLock(dataDir: string): () => (() => void) | null {
+  return createProcessOwnerLock(path.join(dataDir, "desktop-backend"), "owner");
+}

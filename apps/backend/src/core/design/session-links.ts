@@ -46,11 +46,20 @@ export async function linkSession(
   canvasId: string,
   link: DesignSessionLinkInput,
   replaceId?: string,
+  launchLinkId?: string,
 ): Promise<DesignSessionLink> {
   await design.initialize();
   return design.lane(canvasId, async () => {
     const { record, legacy } = await design.loadFor(canvasId, environmentId);
     const next = cloneRecord(record);
+    // A lost launch acknowledgement may be retried after a resume moved the link.
+    // Never overwrite a later association or resurrect the original tab.
+    if (launchLinkId) {
+      const linked = next.sessions.find((candidate) => candidate.id === launchLinkId);
+      if (linked) return linked;
+      if (next.sessions.some((candidate) => candidate.tabId === link.tabId))
+        throw new DesignError("conflict", "Conversation already linked");
+    }
     const existing = next.sessions.find((candidate) => candidate.tabId === link.tabId);
     if (existing) {
       Object.assign(existing, link);
@@ -65,7 +74,11 @@ export async function linkSession(
             retry: "review",
           },
         );
-      next.sessions.push({ ...link, id: randomUUID().slice(0, 12), createdAt: design.iso() });
+      next.sessions.push({
+        ...link,
+        id: launchLinkId ?? randomUUID().slice(0, 12),
+        createdAt: design.iso(),
+      });
     }
     next.statusVersion++;
     await design.commit(next, legacy, {

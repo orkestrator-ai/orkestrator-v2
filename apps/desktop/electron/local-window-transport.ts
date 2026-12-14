@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 /**
- * Whether a local window created now takes backend events and commands over
+ * Whether a desktop-managed local window created now takes backend events and commands over
  * the gateway directly instead of through main's relay (the
  * `localWindowGatewayTransport` setting in `config.json`).
  *

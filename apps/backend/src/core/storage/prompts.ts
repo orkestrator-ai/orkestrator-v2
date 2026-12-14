@@ -331,6 +331,7 @@ export class PromptsRepository {
     queueKey: string,
     environmentId: string,
     message: unknown,
+    acknowledgeReview?: () => void,
   ): Promise<PersistedPromptQueue> {
     if (!isNonBlankString(queueKey)) {
       throw new Error("Prompt queue key must not be blank");
@@ -369,6 +370,7 @@ export class PromptsRepository {
               (candidate) => isRecord(candidate) && candidate.id === message.id,
             ))
         ) {
+          if (acknowledgeReview) throw new Error("Duplicate review message");
           return { result: previous };
         }
         const saved = this.repos.promptQueues.nextPromptQueue(
@@ -377,6 +379,9 @@ export class PromptsRepository {
           [...(previous?.messages ?? []), message],
           previous,
         );
+        // updateStoreRow invokes this callback inside its synchronous
+        // SQLite transaction. A rejected receipt rolls back the append too.
+        acknowledgeReview?.();
         queuedAt = saved.updatedAt;
         return { result: saved, value: saved };
       });

@@ -1473,8 +1473,15 @@ export interface PublicExecutionState {
   observedAt?: string;
 }
 
-/** Workspace-only mutations can issue receipts without becoming CLI actions. */
-export type OperationAction = PublicActionName | "prompt.transfer";
+/**
+ * Workspace-only operations share receipts without exposing a generic CLI or MCP
+ * mutation: design launch and prompt transfer are not CLI actions.
+ */
+export type OperationName = PublicActionName | "design.launch" | "prompt.transfer";
+export function isOperationName(value: unknown): value is OperationName {
+  return value === "design.launch" || value === "prompt.transfer" || isPublicActionName(value);
+}
+
 export interface PublicReceipt {
   revision?: number;
   /** Bounded current/final action result, also available for partial outcomes. */
@@ -1482,7 +1489,7 @@ export interface PublicReceipt {
   operationId: string;
   namespace: string;
   requestId: string;
-  action: OperationAction;
+  action: OperationName;
   state: PublicOperationState;
   /** Last stage reached, e.g. `admitted`, `creating`, `starting`, `dispatching`. */
   stage: string;
@@ -1743,7 +1750,7 @@ export function isPublicReceipt(value: unknown): value is PublicReceipt {
     value.operationId.length > 0 &&
     typeof value.namespace === "string" &&
     isPublicRequestId(value.requestId) &&
-    (isPublicActionName(value.action) || value.action === "prompt.transfer") &&
+    isOperationName(value.action) &&
     OPERATION_STATES.includes(value.state as PublicOperationState) &&
     typeof value.stage === "string" &&
     typeof value.replayed === "boolean" &&

@@ -202,6 +202,8 @@ export function createBrowserNodeClient(options: BrowserNodeClientOptions): Brow
       listenOutput: (sessionId, handler) =>
         listenRaw(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`, handler),
       outputReady: (sessionId) => eventStreamReady(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`),
+      recoverOutput: (sessionId) =>
+        !disposed && (created.recoverTerminalOutput?.(sessionId) ?? false),
     },
     connection,
     domains: negotiation.domains,

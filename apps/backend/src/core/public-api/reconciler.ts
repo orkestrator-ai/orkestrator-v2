@@ -1,5 +1,5 @@
 import { isRecordedProcessAlive } from "../process-identity.js";
-import type { OperationAction } from "@orkestrator/protocol/public-api";
+import type { OperationName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
 import type { PublicOperationRecord } from "./operation-ledger.js";
@@ -27,9 +27,9 @@ export type ReconcileFunction = (
   context: PublicActionContext,
 ) => Promise<OperationPatch | null>;
 
-const reconcilers = new Map<OperationAction, ReconcileFunction>();
+const reconcilers = new Map<OperationName, ReconcileFunction>();
 
-export function registerReconciler(action: OperationAction, reconcile: ReconcileFunction): void {
+export function registerReconciler(action: OperationName, reconcile: ReconcileFunction): void {
   reconcilers.set(action, reconcile);
 }
 
@@ -249,10 +249,13 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
-  if (
-    (record.action === "project.remove" || record.action === "prompt.transfer") &&
-    fromPreviousGeneration(record, context)
-  ) {
+  // Owner-bound operations keep a record whose owner process from an earlier
+  // generation is still alive, and skip the stale-admission close-out below.
+  const ownerBound =
+    record.action === "project.remove" ||
+    record.action === "design.launch" ||
+    record.action === "prompt.transfer";
+  if (ownerBound && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -260,11 +263,7 @@ export async function reconcileOperation(
     )
       return record;
   }
-  if (
-    record.state === "admitted" &&
-    record.action !== "prompt.transfer" &&
-    record.action !== "project.remove"
-  ) {
+  if (record.state === "admitted" && !ownerBound) {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
     // cannot pin its namespace forever.

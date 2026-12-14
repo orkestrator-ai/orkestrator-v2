@@ -29,6 +29,15 @@ The agent on `PATH` is used; otherwise the copy Orkestrator installed. Pass
 `--data-dir DIR` when the backend uses a non-default data directory. Run
 `orkestrator --fix --help` for details.
 
+For unattended work with the desktop installed, quit the app first. Run
+`orkestrator service install --desktop` and select how remote clients will
+connect. Use the same data directory as the desktop. Reopen the app after
+`orkestrator service status` shows both desktop mode and active backend owner
+as `service`. The app can now quit while jobs continue. To stop and revert,
+quit the app and run `orkestrator service uninstall` for that directory.
+Reopen the app to start its own backend. Installation without `--desktop`
+keeps the existing desktop preference.
+
 Run the Orkestrator backend service without installing the desktop application:
 
 ```bash

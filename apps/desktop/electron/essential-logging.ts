@@ -36,7 +36,7 @@ export function exitWithEssentialLog(
 
 /**
  * The renderer's process exit ("Close application"). Exit code 0 is an
- * ordinary quit: the backend drains and the essential log records
+ * ordinary quit: any desktop-owned backend drains and the essential log records
  * `essential.stopped`. `app.exit` would skip `will-quit`, so the next launch
  * would read the close as a desktop that died (`logging:writer-died:desktop`).
  * Any other code still exits at once, after draining what is queued.

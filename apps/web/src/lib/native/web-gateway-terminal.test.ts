@@ -1333,6 +1333,89 @@ describe("web gateway terminal input and WebSocket", () => {
     stop();
   });
 
+  test("recovering silent output keeps pipelined input acknowledged and later writes usable", async () => {
+    const httpWrites: string[] = [];
+    globalThis.fetch = mock(async (input, init) => {
+      if (String(input).includes("/__orkestrator/events?")) {
+        return new Response(new ReadableStream({ start() {} }), { status: 200 });
+      }
+      const body = JSON.parse(String(init?.body)) as {
+        command: string;
+        args?: { data?: string };
+      };
+      if (body.command.includes("terminal_write")) httpWrites.push(body.args?.data ?? "");
+      return new Response(JSON.stringify({ result: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const api = createBrowserGatewayApi({
+      baseUrl: "http://localhost:4319",
+      terminalTransport: "websocket",
+      terminalWebSocketFactory: (url, protocols) =>
+        new MockWebSocket(url, protocols) as unknown as WebSocket,
+    });
+    // One listener: removing it would have torn the channel down.
+    const stop = api.listen("terminal-output-quiet", () => undefined);
+    const socket = MockWebSocket.instances[0]!;
+    openTerminalSocket(socket);
+    const channelId = subscribeTerminalSocket(socket, "quiet", "current", 7);
+    const binaries = () =>
+      socket.sent
+        .filter((frame) => typeof frame !== "string")
+        .map((frame) => decodeSentBinaryFrame(frame as ArrayBufferLike | ArrayBufferView));
+    const typed = () => binaries().map((frame) => new TextDecoder().decode(frame.bytes));
+
+    const first = api.invoke("terminal_write", { sessionId: "quiet", data: "a" });
+    const second = api.invoke("terminal_write", { sessionId: "quiet", data: "b" });
+    await waitForCondition(() => binaries().length === 2, "Writes did not reach the socket");
+    const [frameA, frameB] = binaries();
+    socket.receive(
+      JSON.stringify({ type: "input-results", channelId, throughOperationId: frameA!.revision }),
+    );
+    await expect(first).resolves.toEqual({ delivered: true });
+
+    // The first write's silence snapshot proved output went missing, while the
+    // second write's acknowledgement is still outstanding.
+    expect(api.recoverTerminalOutput("quiet")).toBe(true);
+    const third = api.invoke("terminal_write", { sessionId: "quiet", data: "c" });
+    await Promise.resolve();
+    expect(sentControlFrames(socket).filter((frame) => frame.type === "unsubscribe")).toEqual([]);
+    expect(httpWrites).toEqual([]);
+
+    socket.receive(
+      JSON.stringify({ type: "input-results", channelId, throughOperationId: frameB!.revision }),
+    );
+    await expect(second).resolves.toEqual({ delivered: true });
+    // The write the channel could not carry went over HTTP, behind the socket's.
+    await expect(third).resolves.toEqual({ delivered: true });
+    expect(httpWrites).toEqual(["c"]);
+    await waitForCondition(
+      () =>
+        sentControlFrames(socket).filter(
+          (frame) => frame.type === "subscribe" && frame.sessionId === "quiet",
+        ).length === 2,
+      "The channel was not resubscribed once its input settled",
+    );
+    expect(sentControlFrames(socket)).toContainEqual({ type: "unsubscribe", channelId });
+
+    const replacement = subscribeTerminalSocket(socket, "quiet", "current", 8);
+    const fourth = api.invoke("terminal_write", { sessionId: "quiet", data: "d" });
+    await waitForCondition(() => binaries().length === 3, "The refreshed channel took no input");
+    const frameD = binaries()[2]!;
+    expect(frameD.channelId).toBe(replacement);
+    socket.receive(
+      JSON.stringify({
+        type: "input-results",
+        channelId: replacement,
+        throughOperationId: frameD.revision,
+      }),
+    );
+    // No resume was needed, and no keystroke was sent twice.
+    await expect(fourth).resolves.toEqual({ delivered: true });
+    expect(typed()).toEqual(["a", "b", "d"]);
+    expect(httpWrites).toEqual(["c"]);
+    expect(socket.closeCode).toBeUndefined();
+    stop();
+  });
+
   test("rejects socket input after an HTTP write failure latched the queue, until resume", async () => {
     let failWrites = true;
     const invokes: string[] = [];

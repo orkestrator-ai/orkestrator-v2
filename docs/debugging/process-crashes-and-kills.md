@@ -63,11 +63,11 @@ How to read the result:
   A process-group or cgroup kill takes Electron down too. If Electron
   survived, the signal was aimed at one PID.
 
-Builds with the 2026-10-26 fixes also log `[desktop] quit.stopping-backend`,
+In desktop-managed mode, builds with the 2026-10-26 fixes also log `[desktop] quit.stopping-backend`,
 `[backend] shutdown.signal-received signal=SIGTERM` and
 `[backend] shutdown.finished code=0` on a normal quit (older builds wrote
 `[Backend] Received SIGTERM; shutting down`). If those lines
-are missing before an exit, the app did not quit by itself.
+are missing before an exit, the app did not quit by itself. In service mode a normal desktop quit only disconnects the client, so these shutdown lines are absent.
 
 ## 2. Who else was running
 

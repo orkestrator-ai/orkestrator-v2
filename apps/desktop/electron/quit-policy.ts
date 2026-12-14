@@ -41,12 +41,12 @@ export function registerWindowAllClosedQuit(options: {
 /**
  * Turns a request to open the app while it is quitting into a relaunch.
  *
- * `before-quit` stops the Local backend, but the process lingers while the
+ * `before-quit` detaches from a service or stops a desktop-owned backend, but the process lingers while the
  * log flush holds `will-quit` open. macOS "Quit & Reopen" (after a privacy
  * grant such as Full Disk Access) asks LaunchServices to open the app during
  * that window; LaunchServices finds the dying process and sends it a reopen
  * instead of starting a new one. Answering with a window leaves a renderer
- * bound to a stopped backend, and no fresh process is started to replace it.
+ * bound to a closed connection, and no fresh process is started to replace it.
  * Relaunching after exit gives the user the new instance they asked for.
  */
 export function registerQuitReopenRelaunch(options: {
@@ -86,7 +86,7 @@ export function registerQuitReopenRelaunch(options: {
   };
 }
 
-/** Startup promises can reject after before-quit has stopped their backend. */
+/** Startup promises can reject after before-quit has closed the connection. */
 export function handleStartupFailure(options: {
   isQuitting(): boolean;
   error: unknown;

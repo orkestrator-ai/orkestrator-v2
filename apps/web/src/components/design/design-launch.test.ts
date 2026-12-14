@@ -12,16 +12,12 @@ import { DesignClientError, getCapabilities, resetCapabilities } from "@/lib/des
 import { invoke } from "@/lib/native/backend";
 import {
   buildDesignAgentPrompt,
-  designAgentOpening,
-  DesignLaunchError,
+  buildDesignAgentContextAnnotation,
   importAndOpenDesign,
-  launchDesignWorkspace,
   loadDesignReadiness,
   readDesignImport,
   runDesignLifecycle,
   validateDesignName,
-  type DesignAgentOpening,
-  type DesignLaunchOptions,
 } from "./design-launch";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -36,193 +32,6 @@ const canvas = {
   frames: [],
 } satisfies DesignCanvas;
 
-function harness(overrides: Partial<DesignLaunchOptions> = {}) {
-  const calls: string[] = [];
-  const tabs = new Set<string>();
-  const options: DesignLaunchOptions = {
-    name: "  Design  ",
-    agent: "codex",
-    brief: "Build it",
-    framePreset: "none",
-    placement: "split",
-    canvasTabId: "canvas-tab",
-    agentTabId: "agent-tab",
-    createCanvas: mock(async (name: string) => {
-      calls.push(`create:${name}`);
-      return canvas;
-    }),
-    createFrame: mock(async () => {
-      calls.push("frame");
-      return { canvasRevision: 2 };
-    }),
-    openCanvas: mock((canvasId: string, tabId: string, placement: string) => {
-      calls.push(`open:${canvasId}:${tabId}:${placement}`);
-      tabs.add(tabId);
-      return true;
-    }),
-    createAgentTab: mock((agent: string, tabId: string, opening: DesignAgentOpening) => {
-      calls.push(`agent:${agent}:${tabId}`);
-      expect(opening.kind === "prompt" ? opening.prompt : opening.annotation.text).toContain(
-        canvas.id,
-      );
-      tabs.add(tabId);
-      return true;
-    }),
-    hasTab: (tabId) => tabs.has(tabId),
-    removeTab: mock((tabId: string) => {
-      calls.push(`remove:${tabId}`);
-      tabs.delete(tabId);
-    }),
-    deleteCanvas: mock(async (canvasId: string, revision: number) => {
-      calls.push(`delete:${canvasId}@${revision}`);
-    }),
-    linkSession: mock(async (canvasId: string, tabId: string, platform: string) => {
-      calls.push(`link:${canvasId}:${tabId}:${platform}`);
-    }),
-    ...overrides,
-  };
-  return { calls, tabs, options };
-}
-
-describe("design workspace launch transaction", () => {
-  test("creates the document, opens the canvas, then the agent, then links the session", async () => {
-    const { calls, options } = harness();
-    const stages: string[] = [];
-    const result = await launchDesignWorkspace({
-      ...options,
-      onStage: (stage) => stages.push(stage),
-    });
-    expect(result).toEqual({ canvas });
-    expect(calls).toEqual([
-      "create:Design",
-      `open:${canvas.id}:canvas-tab:split`,
-      "agent:codex:agent-tab",
-      `link:${canvas.id}:agent-tab:codex`,
-    ]);
-    expect(stages).toEqual([
-      "create-document",
-      "allocate-layout",
-      "create-agent",
-      "link-session",
-      "done",
-    ]);
-    const opening = (options.createAgentTab as ReturnType<typeof mock>).mock.calls[0]?.[2];
-    expect(opening.kind).toBe("prompt");
-    const initialPrompt = opening.prompt;
-    expect(initialPrompt).toStartWith(SYSTEM_INSTRUCTIONS_FRAME_OPEN);
-    expect(initialPrompt).toContain(`Canvas ID: ${canvas.id}`);
-    expect(userPromptDisplayText(initialPrompt)).toBe("Build it");
-  });
-
-  test("without a brief the agent tab sends nothing and holds the canvas identity as context", async () => {
-    const { calls, options } = harness({ brief: "   " });
-    await launchDesignWorkspace(options);
-    expect(calls).toContain("agent:codex:agent-tab");
-    const opening = (options.createAgentTab as ReturnType<typeof mock>).mock.calls[0]?.[2];
-    expect(opening.kind).toBe("context");
-    expect(opening.annotation).toMatchObject({
-      id: "agent-tab-design-context",
-      source: "design",
-      comment: "",
-    });
-    expect(opening.annotation.text).toContain(`Canvas ID: ${canvas.id}`);
-    expect(opening.annotation.text).toContain('Canvas: "Design"');
-    expect(opening.annotation.text).not.toContain("save_canvas");
-  });
-
-  test("a blank canvas creates no agent tab and no session link", async () => {
-    const { calls, options } = harness({ agent: null, placement: "current" });
-    await launchDesignWorkspace(options);
-    expect(calls).toEqual(["create:Design", `open:${canvas.id}:canvas-tab:current`]);
-  });
-
-  test("an initial frame preset is created before the layout is allocated", async () => {
-    const { calls, options } = harness({ framePreset: "mobile", agent: null });
-    await launchDesignWorkspace(options);
-    expect(calls.slice(0, 2)).toEqual(["create:Design", "frame"]);
-    const frame = (options.createFrame as ReturnType<typeof mock>).mock.calls[0]?.[1];
-    expect(frame).toMatchObject({ width: 390, height: 844 });
-  });
-
-  test("layout failure before the agent exists rolls back the canvas at its latest revision", async () => {
-    const { calls, options } = harness({
-      framePreset: "desktop",
-      openCanvas: () => false,
-    });
-    const error = await launchDesignWorkspace(options).catch((reason) => reason);
-    expect(error).toBeInstanceOf(DesignLaunchError);
-    expect(error.stage).toBe("allocate-layout");
-    expect(error.recoverable).toBe(false);
-    expect(error.canvas).toBeNull();
-    expect(calls).toEqual(["create:Design", "frame", `delete:${canvas.id}@2`]);
-  });
-
-  test("agent tab failure removes the canvas tab this attempt created and the canvas", async () => {
-    const { calls, tabs, options } = harness({ createAgentTab: () => false });
-    const error = await launchDesignWorkspace(options).catch((reason) => reason);
-    expect(error.stage).toBe("create-agent");
-    expect(error.recoverable).toBe(false);
-    expect(calls).toEqual([
-      "create:Design",
-      `open:${canvas.id}:canvas-tab:split`,
-      "remove:canvas-tab",
-      `delete:${canvas.id}@1`,
-    ]);
-    expect(tabs.size).toBe(0);
-  });
-
-  test("a failed rollback reports that the design remains", async () => {
-    const { options } = harness({
-      openCanvas: () => false,
-      deleteCanvas: async () => {
-        throw new Error("offline");
-      },
-    });
-    const error = await launchDesignWorkspace(options).catch((reason) => reason);
-    expect(error.message).toContain("remains in Saved designs");
-    expect(error.canvas).toBe(canvas);
-    expect(error.recoverable).toBe(false);
-  });
-
-  test("failure after the agent tab exists keeps the canvas and is recoverable", async () => {
-    const { calls, tabs, options } = harness({
-      createAgentTab: (_agent, tabId) => {
-        tabs.add(tabId);
-        throw new Error("mount failed");
-      },
-    });
-    const error = await launchDesignWorkspace(options).catch((reason) => reason);
-    expect(error).toBeInstanceOf(DesignLaunchError);
-    expect(error.recoverable).toBe(true);
-    expect(error.canvas).toBe(canvas);
-    expect(error.message).toContain("Your design was created");
-    expect(calls.some((call) => call.startsWith("delete:"))).toBe(false);
-    expect(calls.some((call) => call.startsWith("remove:"))).toBe(false);
-  });
-
-  test("a failed session link is best effort", async () => {
-    const { options } = harness({
-      linkSession: async () => {
-        throw new Error("links full");
-      },
-    });
-    const result = await launchDesignWorkspace(options);
-    expect(result.canvas).toBe(canvas);
-    expect(result.linkWarning).toContain("links full");
-  });
-
-  test("document creation failure creates nothing to roll back", async () => {
-    const { calls, options } = harness({
-      createCanvas: async () => {
-        throw new Error("Canvas limit reached");
-      },
-    });
-    const error = await launchDesignWorkspace(options).catch((reason) => reason);
-    expect(error.stage).toBe("create-document");
-    expect(calls).toEqual([]);
-  });
-});
-
 describe("design inputs", () => {
   test("validates trimmed, non-blank names of at most 120 characters", () => {
     expect(validateDesignName("   ")).toContain("Enter a name");
@@ -232,13 +41,12 @@ describe("design inputs", () => {
 
   test("the agent guidance recommends compact, conflict-safe tools and save_canvas", () => {
     const prompt = buildDesignAgentPrompt("canvas-1", "Mock it up");
-    const context = designAgentOpening(
-      { id: "canvas-1", name: "Design" },
-      "",
-      "tab-design-context",
-    );
-    if (context.kind !== "context") throw new Error("expected a context opening");
-    const firstMessage = buildNativeComposerPrompt("Mock it up", "tab", [context.annotation]);
+    const annotation = buildDesignAgentContextAnnotation({
+      id: "tab-design-context",
+      canvasId: "canvas-1",
+      canvasName: "Design",
+    });
+    const firstMessage = buildNativeComposerPrompt("Mock it up", "tab", [annotation]);
     for (const expected of [
       "Canvas ID: canvas-1",
       "get_canvas_summary",
@@ -260,13 +68,6 @@ describe("design inputs", () => {
     expect(prompt).toContain("Canvas ID: canvas-1");
     expect(prompt.endsWith("\n\nMock up the sidebar")).toBe(true);
     expect(userPromptDisplayText(prompt)).toBe("Mock up the sidebar");
-  });
-
-  test("only a brief produces an opening prompt; none is invented", () => {
-    expect(designAgentOpening({ id: "canvas-1", name: "Design" }, "  ", "c").kind).toBe("context");
-    const opening = designAgentOpening({ id: "canvas-1", name: "Design" }, " Go ", "c");
-    expect(opening.kind).toBe("prompt");
-    if (opening.kind === "prompt") expect(userPromptDisplayText(opening.prompt)).toBe("Go");
   });
 });
 

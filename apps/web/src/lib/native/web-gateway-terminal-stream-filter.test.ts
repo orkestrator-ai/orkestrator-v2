@@ -498,3 +498,49 @@ test("a refused or failed in-place change falls back to replacing the stream", a
     disposeBrowserGatewayApi(api);
   }
 });
+
+test("recovering one terminal's silent output replaces the shared stream every terminal rides", async () => {
+  // A stream that stopped delivering while its filter commands still succeed:
+  // changing the filter in place would keep every terminal on it.
+  const gateway = fakeGateway({ announce: true });
+  const api = bearerApi();
+  const payloads = { a: [] as unknown[], b: [] as unknown[] };
+  api.listen("terminal-output-a", (payload) => payloads.a.push(payload));
+  await flush();
+  await api.eventStreamReady("terminal-output-a");
+  api.listen("terminal-output-b", (payload) => payloads.b.push(payload));
+  await flush();
+  await api.eventStreamReady("terminal-output-b");
+  expect(gateway.streams).toHaveLength(1);
+  expect(gateway.filterCalls).toHaveLength(1);
+
+  expect(api.recoverTerminalOutput("a")).toBe(true);
+  await flush();
+
+  expect(gateway.streams).toHaveLength(2);
+  expect(gateway.streams[0]!.signal.aborted).toBe(true);
+  expect(gateway.streams[1]!.events.sort()).toEqual(["terminal-output-a", "terminal-output-b"]);
+  // No in-place change: that would have kept the stalled connection.
+  expect(gateway.filterCalls).toHaveLength(1);
+  // Each terminal on the replaced stream reconciles from the reopen.
+  expect(desyncs(payloads.a)).toBe(1);
+  expect(desyncs(payloads.b)).toBe(1);
+
+  // Output nobody typed for arrives live on the fresh stream.
+  gateway.streams[1]!.send("terminal-output-a", { bytesBase64: "YQ==" });
+  gateway.streams[1]!.send("terminal-output-b", { bytesBase64: "Yg==" });
+  await flush();
+  expect(payloads.a.at(-1)).toEqual({ bytesBase64: "YQ==" });
+  expect(payloads.b.at(-1)).toEqual({ bytesBase64: "Yg==" });
+});
+
+test("output recovery refuses a session no listener holds a stream for", async () => {
+  fakeGateway({ announce: true });
+  const api = bearerApi();
+  expect(api.recoverTerminalOutput("nobody")).toBe(false);
+  const stop = api.listen("terminal-output-a", () => undefined);
+  await flush();
+  stop();
+  await flush();
+  expect(api.recoverTerminalOutput("a")).toBe(false);
+});

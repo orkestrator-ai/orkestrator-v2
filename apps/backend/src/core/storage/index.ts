@@ -52,6 +52,7 @@ export type { CapabilitiesStorage } from "./capabilities.js";
 export { backgroundCheckpointsByDefault, pauseBackgroundCheckpoints } from "./checkpointer.js";
 export type { UsageLimitNoticeGroup, UsageLimitNoticeLedger } from "./coordinator-notices.js";
 export type { CoordinatorsStorage } from "./coordinators.js";
+export type { ReviewRow } from "./diff-reviews.js";
 export { StoreCorruptError } from "./database-errors.js";
 export {
   CHANGE_LEDGER_DATABASE_FILE,

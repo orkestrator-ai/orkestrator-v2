@@ -171,7 +171,7 @@ export function createRunReadHandlers(
   return [runGet];
 }
 
-const PROMPT_RUN_ACTIONS: readonly PublicActionName[] = [
+const PROMPT_RUN_ACTIONS: readonly PublicOperationRecord["action"][] = [
   "session.start",
   "pr.create",
   "pr.resolve",

@@ -99,6 +99,39 @@ Both deletion dialogs use the projects domain on the project's node.
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
 
+## Git workflows
+
+The toolbar uses the projects domain on the environment's node.
+`get_git_workflow` returns the installation and request namespace, launch
+eligibility and the active or latest operator run. A request ID selects an
+exact receipt. `start_git_workflow` requires the installation, namespace and
+request ID. It admits only `pr.create`, `pr.resolve`, `pr.push` and
+`review.start` through their public handlers. Older nodes without these
+commands answer `unknown-command`; the toolbar then says the node needs an
+update instead of starting anything.
+
+Create PR, Push Changes and Resolve Conflicts each reserve the environment
+across authorities (`holdsEnvironmentReservation` in
+`public-api/operation-ledger.ts`); reviews may run side by side. Admission
+and the snapshot's `canStart` and `busy` apply the same rule. A run holds the
+reservation until it settles, except that a run whose turn has provably
+ended (an unqualified provider's `unsupported` result, or an ended turn with
+no outcome record) releases it while staying `unknown`, and a record admitted
+by a process that is gone releases it at once; reconciliation closes such a
+record out instead of running it later. A parked dispatch keeps the
+reservation. Closing a window or losing its response leaves the receipt and
+native dispatch journal in charge: a lost launch reply follows the new tab's
+journal or a reused tab's job receipt for every workflow. A parked opening
+prompt stays in the native session. Use its existing retry or discard
+controls after inspection. Confirmed dispatch arms the PR monitor; a watch
+that fails is retried by the run's next observation (once per backend
+process), never by resending. Resolve arms the existing completion recheck: a
+plain press continues an open Resolve tab on its own agent and model
+(`any-agent`), while an explicit agent, model, reasoning or speed reuses only
+a tab of that agent (`same-agent`). The receipt reports the reused tab's own
+selection. The snapshot reports the actual tab, dispatch and execution states,
+failure code and available actions. Prompt contents stay out of the snapshot.
+
 ## Fleet updates
 
 Settings → Machines uses two admin commands on the command node. Neither is

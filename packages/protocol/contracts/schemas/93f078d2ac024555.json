@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:93f078d2ac02455553cdacf458a3be06c80f4eab45c160f812702f664ed7f6b9",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "fastMode": {
+          "type": "boolean"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "reasoning": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "targetBranch": {
+          "type": "string"
+        },
+        "workflow": {
+          "enum": ["pr.create", "pr.push", "pr.resolve", "review.start"],
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "installationId", "namespace", "requestId", "workflow"],
+      "type": "object"
+    }
+  }
+}

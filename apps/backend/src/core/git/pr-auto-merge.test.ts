@@ -4,6 +4,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/protocol/pr-monitor";
 import type { PrTargetRepositorySettings } from "@orkestrator/protocol/git-workflow-prompts";
 import {
+  type PrAutoMergeOptions,
   decideAutoMerge,
   PR_AUTO_MERGE_RESOLVE_SETTLE_MS,
   PR_AUTO_MERGE_RETRY_BASE_MS,
@@ -143,6 +144,7 @@ function harness(
   initial: Environment,
   defaultLogging = false,
   resolveSettled?: (environmentId: string) => boolean,
+  checks: Pick<PrAutoMergeOptions, "confirmConflict" | "resolveOutcome"> = {},
 ) {
   let stored = initial;
   let monitorState: PrMonitorEnvironmentState | null = monitor(initial);
@@ -195,6 +197,7 @@ function harness(
       return () => listeners.delete(listener);
     },
     monitorState: () => monitorState,
+    ...checks,
     ...(resolveSettled
       ? { resolveSettled: async (environmentId: string) => resolveSettled(environmentId) }
       : {}),
@@ -1007,6 +1010,7 @@ test("an automatic Resolve records the head it starts from", async () => {
   h.onInvoke((command) => {
     if (command === "launch_native_agent_job")
       void h.storage.updateEnvironment("env-1", {
+        autoMergeResolveRequestId: "automatic",
         prRecheckAfterAgentCompletionArmedAt: new Date().toISOString(),
       });
   });
@@ -1088,3 +1092,83 @@ for (const previousError of [null, "Earlier merge failure"]) {
     h.controller.dispose();
   });
 }
+
+const base = "d".repeat(40);
+const previous = resolvingEnvironment({
+  autoMergeResolveCompletedAt: isoAgo(PR_AUTO_MERGE_RESOLVE_SETTLE_MS + 10_000),
+  autoMergeResolveRequestId: "resolve-1",
+  autoMergeResolveHeadSha: HEAD_BEFORE,
+  autoMergeResolveBaseSha: base,
+  prBaseBranch: "develop",
+});
+
+test.each(["interrupted", "failed", "unknown"] as const)(
+  "pauses a %s Resolve before another dispatch",
+  async (outcome) => {
+    const h = harness(previous, false, () => true, { resolveOutcome: async () => outcome });
+    try {
+      await h.controller.evaluate("env-1");
+      expect(h.stored.autoMerge).toBe(false);
+      expect(h.stored.autoMergeError).toContain("Inspect the Resolve tab");
+      expect(h.invocations).toHaveLength(0);
+    } finally {
+      h.controller.dispose();
+    }
+  },
+);
+
+test.each([
+  ["unchanged", HEAD_BEFORE, base, 1],
+  ["head", HEAD_AFTER, base, 1],
+  ["base", HEAD_AFTER, "e".repeat(40), 0],
+] as const)(
+  "confirms both commits before retrying (%s)",
+  async (reason, headSha, baseSha, attempts) => {
+    let confirmed = false;
+    const h = harness(previous, false, () => true, {
+      resolveOutcome: async () => "completed",
+      confirmConflict: async () => ({
+        url: PR_URL,
+        state: "open",
+        headSha,
+        baseSha: confirmed ? baseSha : "f".repeat(40),
+        baseBranch: "develop",
+        hasMergeConflicts: true,
+        checkSummary: null,
+        checkSummaryStatus: "skipped",
+      }),
+    });
+    try {
+      h.setMonitor(monitor(previous, { headSha, baseSha }));
+      await h.controller.evaluate("env-1");
+      expect(h.stored.prRecheckAfterAgentCompletionArmedAt).toBeTruthy();
+      expect(h.invocations).toHaveLength(0);
+      confirmed = true;
+      await h.controller.evaluate("env-1");
+      await flush();
+      expect(h.invocations).toHaveLength(1);
+      expect(h.stored.autoMergeResolveRetryReason).toBe(reason);
+      expect(h.stored.autoMergeResolveAttempts).toBe(attempts);
+    } finally {
+      h.controller.dispose();
+    }
+  },
+);
+
+test("two unchanged attempts stop early", async () => {
+  const h = harness({
+    ...previous,
+    autoMergeResolveRetryReason: "unchanged",
+    autoMergeResolveEpisodes: 1,
+    autoMergeResolveAttempts: 1,
+  });
+  try {
+    h.setMonitor(monitor(previous, { headSha: HEAD_BEFORE, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    expect(h.stored.autoMerge).toBe(false);
+    expect(h.stored.autoMergeError).toContain("both branches unchanged");
+    expect(h.invocations).toHaveLength(0);
+  } finally {
+    h.controller.dispose();
+  }
+});

@@ -618,6 +618,7 @@ export function registerPullRequestCommands(
           autoMergeResolveCompletedAt: new Date().toISOString(),
         },
         (current) =>
+          !current.autoMergeResolveCompletedAt &&
           current.autoMergeResolveRequestId === environment.autoMergeResolveRequestId &&
           current.prRecheckAfterAgentCompletionArmedAt ===
             environment.prRecheckAfterAgentCompletionArmedAt,

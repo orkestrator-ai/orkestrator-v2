@@ -33,6 +33,7 @@ import {
   restoreCoordinatorDelegationPresentation,
 } from "../coordinator/index.js";
 import { createAgentModelCatalogReader, resolveFastMode } from "../build-pipeline/index.js";
+import { resolveFollowUp } from "../git/index.js";
 import { assertValidPromptAttachments } from "../prompt-attachments.js";
 import {
   isNativeAgentJobTabReuse,
@@ -253,15 +254,22 @@ async function launchNativeAgentJobInternal(
     }
   };
 
+  let followUp: string | undefined;
   if (autoMergePrUrl && !context.prAutoMerge?.isActive()) return { status: "skipped" };
   if (completionAction === "refresh-pr-after-agent-completion") {
     const armed = await context.storage.armPrRecheckAfterAgentCompletion(environmentId, {
       onlyIfUnarmed: !!autoMergePrUrl,
-      ...(autoMergePrUrl ? { autoMergePrUrl, autoMergeEnabledAt, requestId } : {}),
+      requestId,
+      ...(autoMergePrUrl ? { autoMergePrUrl, autoMergeEnabledAt } : {}),
     });
     armedAt = armed.armedAt;
     previousArmedAt = armed.previousArmedAt;
     if (!armedAt && autoMergePrUrl) return { status: "skipped" };
+    if (autoMergePrUrl) {
+      const env = armed.environment;
+      const target = env.prBaseBranch || env.autoMergeBaseRef || env.autoMergeTargetBranch;
+      if (target) followUp = resolveFollowUp(env, target);
+    }
     if (autoMergePrUrl && armed.environment.autoMergeResolveRequestId)
       requestId = armed.environment.autoMergeResolveRequestId;
   }
@@ -331,7 +339,7 @@ async function launchNativeAgentJobInternal(
         tabReuse,
         agent,
         enabledAgents: enabled,
-        prompt,
+        prompt: followUp ?? prompt,
         mode: conversationMode,
         selection: {
           ...(explicitModel ? { model: explicitModel } : {}),
@@ -345,6 +353,17 @@ async function launchNativeAgentJobInternal(
         if (resent.status === "skipped") {
           await rollBackCompletionAction();
           return { status: "skipped" };
+        }
+        // A manual submission can join an identical earlier dispatch. Only
+        // the dispatch it follows will have a recorded turn outcome.
+        if (!autoMergePrUrl && armedAt && resent.dispatchRequestId) {
+          await context.storage.updateEnvironment(
+            environmentId,
+            { manualResolveRequestId: resent.dispatchRequestId },
+            (current) =>
+              current.prRecheckAfterAgentCompletionArmedAt === armedAt &&
+              current.manualResolveRequestId === requestId,
+          );
         }
         return { jobId, environmentId, ...resent, ...completionActionResult };
       }

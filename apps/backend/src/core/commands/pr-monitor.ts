@@ -210,8 +210,8 @@ export function getPrMonitorDetectionRequest(target: PrMonitorTarget): PrMonitor
       target.prUrl,
       "--json",
       target.projectHome
-        ? "url,state,headRefOid,mergeable,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,headRefName,baseRefName,isCrossRepository"
-        : "url,state,headRefOid,mergeable,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,baseRefName",
+        ? "url,state,headRefOid,mergeable,baseRefOid,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,headRefName,baseRefName,isCrossRepository"
+        : "url,state,headRefOid,mergeable,baseRefOid,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,baseRefName",
     ];
     return {
       args,

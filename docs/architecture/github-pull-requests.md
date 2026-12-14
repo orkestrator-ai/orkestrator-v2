@@ -530,21 +530,22 @@ to a minute for the next throttled read. `decideAutoMerge` uses
   automatic turn, or, for any Resolve including one pressed by hand, once
   every open Resolve tab has settled (`resolveTabsSettled` in
   `git/pr-auto-merge-resolve-settled.ts`: nothing queued, in flight, unconfirmed
-  or still running). A successful conflict reading that started at least 30
-  seconds after that time (`PR_AUTO_MERGE_RESOLVE_SETTLE_MS`, room for GitHub
-  to recompute mergeability after the push) consumes the token and sends the
-  Resolve prompt again at once, to the open Resolve tab. A Resolve tab that is
-  working again clears the completion time, so the window restarts when it
-  ends. This continues until the PR merges. An attempt counts toward the limit
-  only when it left the PR's head where it was: each episode records the head
-  it starts from (`autoMergeResolveHeadSha`, written at an automatic launch, or
-  while a manual Resolve is first seen working), and a Resolve that moved it
-  pushed a commit, so the no-progress count starts over. Head movement does not
-  prove conflicts were fixed: a separate durable counter stops after ten
-  consecutive episodes that still report conflicts, even when every episode
-  pushes. A conflict-free reading or re-enabling auto-merge resets both counters. Three attempts that did not change the PR turn
-  auto-merge off and record an actionable error (shown beside the auto-merge
-  toggle). Re-enabling resets the attempt budget.
+  or still running). Work resuming in a Resolve tab restarts the settle window.
+  A conflict reading must start at least 30 seconds after completion. Before
+  retrying, the controller checks the request's durable outcome, including
+  Stop markers, and independently reads the open PR again. An interrupted,
+  failed or unconfirmed turn turns auto-merge off with an explanation. A
+  pending question holds the turn open. If the fresh read disagrees on
+  conflicts, the PR, the base branch or either commit, the controller waits
+  for a new monitor reading without consuming the attempt.
+
+  The open tab receives a numbered follow-up explaining which remote commits
+  changed. A new tab gets the complete instructions. Two consecutive attempts
+  that each leave both commits unchanged stop the loop. The three-attempt
+  counter resets when both commits move. For older records missing a starting
+  base, a changed head still resets it. Ten consecutive conflicting episodes
+  stop even a moving target. A clean reading or re-enabling auto-merge resets
+  both counters.
 - **Merge refused because a branch moved** ("Base branch was modified",
   HTTP 405): a race between the reading and the merge, not a failure. No error
   is recorded and the retry delay does not grow: the merge is tried again after

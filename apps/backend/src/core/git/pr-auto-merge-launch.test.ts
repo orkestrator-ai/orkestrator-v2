@@ -291,6 +291,21 @@ test("a later conflict episode sends Resolve again to the same settled tab", asy
       status: "skipped",
     });
     expect(dispatchIntent).toHaveBeenCalledTimes(2);
+    await storage.updateEnvironment("env", {
+      prRecheckAfterAgentCompletionArmedAt: undefined,
+      prBaseBranch: "develop",
+      autoMergeResolveEpisodes: 1,
+      autoMergeResolveRetryReason: "unchanged",
+    });
+    expect(await launch({ ...automatic, requestId: "retry" }, context)).toMatchObject({
+      reused: true,
+      tabId,
+    });
+    expect(dispatchIntent.mock.calls[2]?.[0]).toMatchObject({
+      prompt: expect.stringContaining(
+        "Auto-merge retry 1. GitHub still reports conflicts with origin/develop. Neither remote commit changed.",
+      ),
+    });
   });
 });
 
@@ -474,5 +489,21 @@ test("a thrown reused-tab dispatch retains episode ownership and its ambiguous r
       status: "skipped",
     });
     expect(context.nativeAgents!.dispatchIntent).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("a retry without an open conversation still gets the full instructions", async () => {
+  await fixture(async (storage, context) => {
+    await storage.updateEnvironment("env", {
+      prBaseBranch: "develop",
+      autoMergeResolveEpisodes: 1,
+      autoMergeResolveRetryReason: "head",
+    });
+    expect(await launch({ ...args, tabReuse: "any-agent" }, context)).toMatchObject({
+      status: "accepted",
+    });
+    expect(context.nativeAgents!.dispatchIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: args.prompt }),
+    );
   });
 });

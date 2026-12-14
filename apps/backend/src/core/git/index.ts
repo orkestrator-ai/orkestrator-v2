@@ -24,6 +24,7 @@
 //   `backend-runtime.ts`;
 // - `pr-required-checks.ts` (imports `commands/review.ts`), for
 //   `commands/pr-monitor.ts`.
+export { resolveFollowUp, resolveOutcome } from "./pr-resolve-retry.js";
 export {
   backgroundBranchFetchRefspec,
   backgroundFetchArgs,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PersistedNativeAgentSession, PersistedPromptQueue } from "../models.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
+import { resolveOutcome } from "./pr-resolve-retry.js";
 import { resolveConversationBusy, resolveTabsSettled } from "./pr-auto-merge-resolve-settled.js";
 import { nativePromptQueueKey } from "../public-api/index.js";
 
@@ -246,4 +247,19 @@ describe("resolveTabsSettled", () => {
       ),
     ).toBe(false);
   });
+});
+
+test("a Stop marker overrides a later idle completion only on its own request", () => {
+  const turns = [
+    session({
+      interruptedRequestIds: ["resolve-1"],
+      turnOutcomes: [
+        { requestId: "resolve-1", outcome: "completed", observedAt: new Date().toISOString() },
+        { requestId: "resolve-2", outcome: "completed", observedAt: new Date().toISOString() },
+      ],
+    }),
+  ];
+  expect(resolveOutcome(turns, ENV, "resolve-1")).toBe("interrupted");
+  expect(resolveOutcome(turns, ENV, "resolve-2")).toBe("completed");
+  expect(resolveOutcome(turns, "another", "resolve-1")).toBe("unknown");
 });

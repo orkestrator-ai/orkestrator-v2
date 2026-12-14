@@ -65,6 +65,7 @@ const log = createLogger("pull-request");
 
 export type PrDetectionResult = {
   headSha?: string | null;
+  baseSha?: string | null;
   baseBranch?: string;
   url: string;
   state: PrState;
@@ -88,6 +89,7 @@ export type MergeEnvironmentPrResult = MergePrResult & {
 
 export type GhPrListEntry = {
   headRefOid?: unknown;
+  baseRefOid?: unknown;
   baseRefName?: unknown;
   url?: unknown;
   state?: unknown;
@@ -1834,6 +1836,9 @@ export function buildPrDetectionCandidate(
     rank: prStateRank(state),
     updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : "",
     result: {
+      ...(typeof entry.baseRefOid === "string" && /^[a-f0-9]{40}$/i.test(entry.baseRefOid)
+        ? { baseSha: entry.baseRefOid }
+        : {}),
       ...(entry.headRefOid !== undefined
         ? {
             headSha:

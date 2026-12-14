@@ -379,11 +379,10 @@ export const clientEnvironmentFields = {
   /** Recoverable Resolve identity, retained across pre-dispatch failures. */
   autoMergeResolveRequestId: optionalString,
   autoMergeResolveCompletedAt: optionalString,
-  /**
-   * Pull request head when the current Resolve episode started. A Resolve that
-   * moved the head made progress, so conflicts found after it are new ones (the
-   * base moved again) and do not count toward the attempt limit.
-   */
+  /** Remote commits observed at the start of the current Resolve. */
+  autoMergeResolveBaseSha: optionalString,
+  autoMergeResolveRetryReason: optionalString,
+  manualResolveRequestId: optionalString,
   autoMergeResolveHeadSha: optionalString,
   autoMergeResolveAttempts: optionalNumber,
   autoMergeResolveEpisodes: optionalNumber,

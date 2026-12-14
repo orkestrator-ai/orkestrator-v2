@@ -1315,6 +1315,9 @@ export class ProjectsRepository {
         "deletionError",
         "autoMergeResolveCompletedAt",
         "autoMergeResolveHeadSha",
+        "autoMergeResolveBaseSha",
+        "autoMergeResolveRetryReason",
+        "manualResolveRequestId",
         "lifecycleOperationStartedAt",
         "setupSessionId",
         "setupStartedAt",
@@ -1582,6 +1585,8 @@ export class ProjectsRepository {
         environment.autoMergeResolveEpisodes = 0;
         environment.autoMergeResolveCompletedAt = undefined;
         environment.autoMergeResolveHeadSha = undefined;
+        environment.autoMergeResolveBaseSha = undefined;
+        environment.autoMergeResolveRetryReason = undefined;
         // Off is an explicit `false`, like lifecycleError's `null`: renderers
         // merge snapshots field-by-field, so a dropped key would leave it on.
         environment.autoMerge =
@@ -1632,12 +1637,16 @@ export class ProjectsRepository {
         !environment.prRecheckAfterAgentCompletionArmedAt
       ) {
         environment.autoMergeResolveRequestId = undefined;
+        environment.manualResolveRequestId = undefined;
       }
       if (environment.hasMergeConflicts === false) {
         environment.autoMergeResolveAttempts = 0;
         environment.autoMergeResolveEpisodes = 0;
         environment.autoMergeResolveCompletedAt = undefined;
         environment.autoMergeResolveHeadSha = undefined;
+        environment.autoMergeResolveBaseSha = undefined;
+        environment.autoMergeResolveRetryReason = undefined;
+        environment.manualResolveRequestId = undefined;
       }
       if ("tabTeardownIntents" in updates) {
         const intents = updates.tabTeardownIntents;
@@ -1936,7 +1945,10 @@ export class ProjectsRepository {
         environment.autoMergeResolveRequestId = undefined;
         environment.autoMergeResolveCompletedAt = undefined;
         environment.autoMergeResolveHeadSha = undefined;
+        environment.autoMergeResolveBaseSha = undefined;
+        environment.autoMergeResolveRetryReason = undefined;
       }
+      environment.manualResolveRequestId = claim?.autoMergePrUrl ? undefined : claim?.requestId;
       if (claim?.autoMergePrUrl && !environment.autoMergeResolveRequestId)
         environment.autoMergeResolveRequestId = claim.requestId;
       const previousArmedAt = environment.prRecheckAfterAgentCompletionArmedAt;

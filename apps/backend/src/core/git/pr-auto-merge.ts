@@ -10,6 +10,8 @@ import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/pro
 import { createResolveConflictsPrompt } from "@orkestrator/protocol/pr-prompt";
 import { resolveEnvironmentActionDefault } from "../action-default-selection.js";
 import type { CommandInvoker } from "../build-pipeline/index.js";
+import type { PrDetection } from "./pr-monitor.js";
+import type { ResolveOutcome } from "./pr-resolve-retry.js";
 import type { Environment } from "../models.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import type { StorageService } from "../storage/index.js";
@@ -38,12 +40,9 @@ const DESTINATION_HOLD =
  * A Resolve, automatic or pressed by hand, holds the armed re-check token
  * while it works. Once every Resolve tab has settled, a conflict reading that
  * started at least 30 seconds later (`PR_AUTO_MERGE_RESOLVE_SETTLE_MS`)
- * consumes the token and sends the Resolve prompt again. This keeps going
- * until the pull request merges: only an attempt that left the pull request's
- * head where it was counts toward the limit of three. A Resolve that moved the
- * head resets the no-progress count. Three attempts without progress, or ten
- * consecutive episodes still reporting conflicts, turn integration off and
- * store an actionable error.
+ * must be confirmed against both remote commits. Interrupted, failed or
+ * unconfirmed turns stop automatic retries. Two unchanged pairs, three
+ * attempts without progress or ten conflicting episodes stop the loop.
  *
  * A merge GitHub refuses because a branch moved under it ("Base branch was
  * modified") is a race, not a failure: it is retried from the next reading,
@@ -174,6 +173,8 @@ export interface PrAutoMergeOptions {
    * completion edge of an automatic launch.
    */
   resolveSettled?: (environmentId: string) => Promise<boolean>;
+  resolveOutcome?: (environmentId: string, requestId: string) => Promise<ResolveOutcome>;
+  confirmConflict?: (environment: Environment) => Promise<PrDetection | null>;
   schedule?: (callback: () => void, delayMs: number) => unknown;
   cancel?: (timer: unknown) => void;
   onWarning?: (warning: PrAutoMergeWarning, error: unknown) => void;
@@ -358,16 +359,8 @@ export class PrAutoMergeController {
    * automatic, owns the conflict. Once every Resolve tab has settled this
    * records the completion time; a reading that started at least
    * `PR_AUTO_MERGE_RESOLVE_SETTLE_MS` later and still reports conflicts
-   * consumes the token, counts the attempt, and re-evaluates at once, which
-   * sends the Resolve prompt again to the open Resolve tab. The settle window
-   * gives GitHub time to recompute mergeability after the Resolve's push.
-   *
-   * The attempt counts toward the limit only when the pull request's head is
-   * still the one recorded when the episode started: a moved head means the
-   * Resolve pushed. Head movement alone does not prove conflicts were fixed,
-   * so ten consecutive conflicting episodes stop even a pushing Resolve. With
-   * no recorded head (a manual Resolve that finished before it was seen working, or a reading
-   * without a head) the attempt counts, as it always did.
+   * must agree with a fresh PR read before a retry can consume the token.
+   * Keep the token if GitHub is still recomputing or either ref changed.
    */
   private async followResolve(
     environment: Environment,
@@ -385,10 +378,16 @@ export class PrAutoMergeController {
     // follow-up pass to decide from.
     const unchanged = (current: Environment): boolean =>
       current.autoMerge === true &&
+      current.prUrl === environment.prUrl &&
+      current.prBaseBranch === environment.prBaseBranch &&
+      current.hasMergeConflicts === true &&
       current.autoMergeEnabledAt === environment.autoMergeEnabledAt &&
       current.prRecheckAfterAgentCompletionArmedAt ===
         environment.prRecheckAfterAgentCompletionArmedAt &&
       current.autoMergeResolveCompletedAt === environment.autoMergeResolveCompletedAt &&
+      current.autoMergeResolveBaseSha === environment.autoMergeResolveBaseSha &&
+      current.autoMergeResolveRequestId === environment.autoMergeResolveRequestId &&
+      current.manualResolveRequestId === environment.manualResolveRequestId &&
       current.autoMergeResolveHeadSha === environment.autoMergeResolveHeadSha &&
       (current.autoMergeResolveEpisodes ?? 0) === (environment.autoMergeResolveEpisodes ?? 0) &&
       (current.autoMergeResolveAttempts ?? 0) === (environment.autoMergeResolveAttempts ?? 0);
@@ -396,7 +395,10 @@ export class PrAutoMergeController {
     // its progress is measured from. An automatic launch records it at launch.
     const startHead =
       settled !== true && !environment.autoMergeResolveHeadSha && isCommitSha(reading?.headSha)
-        ? { autoMergeResolveHeadSha: reading.headSha }
+        ? {
+            autoMergeResolveHeadSha: reading.headSha,
+            autoMergeResolveBaseSha: reading.baseSha ?? undefined,
+          }
         : {};
     if (!Number.isFinite(completedAt)) {
       if (settled === true) {
@@ -422,31 +424,96 @@ export class PrAutoMergeController {
     }
     const checkedAt = Date.parse(reading?.lastSuccessfulCheckStartedAt ?? "");
     if (!(checkedAt >= completedAt + PR_AUTO_MERGE_RESOLVE_SETTLE_MS)) return;
+    const requestId = environment.autoMergeResolveRequestId ?? environment.manualResolveRequestId;
+    if (this.options.resolveOutcome) {
+      const outcome = requestId
+        ? await this.options.resolveOutcome(environmentId, requestId)
+        : "unknown";
+      if (this.closed) return;
+      if (outcome !== "completed") {
+        const reason =
+          outcome === "interrupted"
+            ? "was interrupted"
+            : outcome === "failed"
+              ? "failed"
+              : "has no confirmed outcome";
+        await this.options.storage.updateEnvironment(
+          environmentId,
+          {
+            autoMerge: false,
+            autoMergeError: `Resolve ${reason}. Inspect the Resolve tab and enable auto-merge to resume.`,
+            prRecheckAfterAgentCompletionArmedAt: undefined,
+          },
+          unchanged,
+        );
+        return;
+      }
+    }
+    // A monitor reading may still describe an earlier push. Confirm both refs
+    // in an independent, uncached PR read before spending another turn.
+    if (this.options.confirmConflict) {
+      if (!isCommitSha(reading?.headSha) || !isCommitSha(reading?.baseSha)) return;
+      const remote = await this.options.confirmConflict(environment);
+      if (
+        this.closed ||
+        remote?.state !== "open" ||
+        remote.url !== environment.prUrl ||
+        remote.hasMergeConflicts !== true ||
+        remote.headSha !== reading.headSha ||
+        remote.baseSha !== reading.baseSha ||
+        remote.baseBranch !== environment.prBaseBranch
+      )
+        return;
+      const latest = this.options.monitorState(environmentId);
+      if (
+        latest?.headSha !== reading.headSha ||
+        latest.baseSha !== reading.baseSha ||
+        latest.lastSuccessfulCheckStartedAt !== reading.lastSuccessfulCheckStartedAt ||
+        (await this.options.resolveSettled?.(environmentId)) === false
+      )
+        return;
+    }
     const startedAt = environment.autoMergeResolveHeadSha;
-    const progressed =
+    const headMoved =
       isCommitSha(startedAt) && isCommitSha(reading?.headSha) && reading.headSha !== startedAt;
     const episodes = (environment.autoMergeResolveEpisodes ?? 0) + 1;
-    const attempts = progressed ? 0 : (environment.autoMergeResolveAttempts ?? 0) + 1;
+    const knownBase =
+      isCommitSha(environment.autoMergeResolveBaseSha) && isCommitSha(reading?.baseSha);
+    const baseMoved = knownBase && environment.autoMergeResolveBaseSha !== reading?.baseSha;
+    const samePair =
+      knownBase && !baseMoved && isCommitSha(startedAt) && startedAt === reading?.headSha;
+    const reason = baseMoved
+      ? "base"
+      : samePair
+        ? "unchanged"
+        : headMoved && knownBase
+          ? "head"
+          : "unknown";
+    const repeated = samePair && environment.autoMergeResolveRetryReason === "unchanged";
+    const attempts =
+      headMoved && (!knownBase || baseMoved) ? 0 : (environment.autoMergeResolveAttempts ?? 0) + 1;
+    let stopReason: string | undefined;
+    if (episodes >= 10) stopReason = "Resolve still reports conflicts after ten episodes.";
+    else if (repeated) stopReason = "Two Resolve attempts left both branches unchanged.";
+    else if (attempts >= PR_AUTO_MERGE_RESOLVE_MAX_ATTEMPTS) {
+      stopReason =
+        "Resolve stopped after three attempts that did not change the pull request or left conflicts against the same target.";
+    }
     await this.options.storage.updateEnvironment(
       environmentId,
       {
-        ...(episodes >= 10
+        ...(stopReason
           ? {
               autoMerge: false,
-              autoMergeError:
-                "Resolve still reports conflicts after ten episodes. Inspect the Resolve tab, then turn auto-merge on again to retry.",
+              autoMergeError: `${stopReason} Inspect the Resolve tab, then turn auto-merge on again to retry.`,
             }
-          : attempts >= PR_AUTO_MERGE_RESOLVE_MAX_ATTEMPTS
-            ? {
-                autoMerge: false,
-                autoMergeError:
-                  "Resolve still reports conflicts after three attempts that did not change the pull request. Inspect the Resolve tab, then turn auto-merge on again to retry.",
-              }
-            : {}),
+          : {}),
         autoMergeResolveAttempts: attempts,
         autoMergeResolveEpisodes: episodes,
         autoMergeResolveCompletedAt: undefined,
         autoMergeResolveHeadSha: undefined,
+        autoMergeResolveBaseSha: undefined,
+        autoMergeResolveRetryReason: reason,
         prRecheckAfterAgentCompletionArmedAt: undefined,
       },
       unchanged,
@@ -551,7 +618,8 @@ export class PrAutoMergeController {
     const configured = await this.authorizedTarget(current);
     if (!configured || this.closed) return false;
     // Read before the launch: by the time it returns, the Resolve may have pushed.
-    const headSha = this.options.monitorState(environment.id)?.headSha;
+    const reading = this.options.monitorState(environment.id);
+    const headSha = reading?.headSha;
     const targetBranch = current.prBaseBranch?.trim() || current.autoMergeBaseRef || configured;
     const result = await this.options.invoke<{ status?: unknown; error?: unknown }>(
       "launch_native_agent_job",
@@ -583,7 +651,7 @@ export class PrAutoMergeController {
           : "The conflict-resolution agent rejected the prompt",
       );
     }
-    await this.recordResolveStart(environment, headSha);
+    await this.recordResolveStart(environment, headSha, reading?.baseSha);
     return true;
   }
 
@@ -596,16 +664,18 @@ export class PrAutoMergeController {
   private async recordResolveStart(
     environment: Environment,
     headSha: string | null | undefined,
+    baseSha: string | null | undefined,
   ): Promise<void> {
     if (!isCommitSha(headSha)) return;
     await this.options.storage.updateEnvironment(
       environment.id,
-      { autoMergeResolveHeadSha: headSha },
+      { autoMergeResolveHeadSha: headSha, autoMergeResolveBaseSha: baseSha ?? undefined },
       (current) =>
         current.autoMerge === true &&
         current.prUrl === environment.prUrl &&
         current.autoMergeEnabledAt === environment.autoMergeEnabledAt &&
         !!current.prRecheckAfterAgentCompletionArmedAt &&
+        current.autoMergeResolveRequestId !== undefined &&
         !current.autoMergeResolveHeadSha,
     );
   }

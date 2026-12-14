@@ -141,6 +141,7 @@ const PULL_REQUEST_FIELDS = [
   "url",
   "state",
   "headRefOid",
+  "baseRefOid",
   "headRefName",
   "baseRefName",
   "isCrossRepository",

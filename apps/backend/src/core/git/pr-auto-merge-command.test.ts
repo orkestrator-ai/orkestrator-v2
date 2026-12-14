@@ -339,9 +339,12 @@ test("completion of another tab cannot release a running Resolve", async () => {
         { environmentId: env.id, turnOutcomes: [{ requestId: "resolve-request" }] },
       ] as never);
       await complete({ environmentId: env.id }, context);
-      expect((await storage.getEnvironment(env.id))?.autoMergeResolveCompletedAt).toEqual(
-        expect.any(String),
-      );
+      const completed = (await storage.getEnvironment(env.id))?.autoMergeResolveCompletedAt;
+      expect(completed).toEqual(expect.any(String));
+      const earlier = new Date(Date.now() - 10000).toISOString();
+      await storage.updateEnvironment(env.id, { autoMergeResolveCompletedAt: earlier });
+      await complete({ environmentId: env.id }, context);
+      expect((await storage.getEnvironment(env.id))?.autoMergeResolveCompletedAt).toBe(earlier);
     } finally {
       sessions.mockRestore();
     }

@@ -358,6 +358,7 @@ import {
   withWorkspaceCodeRewindReservation,
 } from "./workspace-code-rewind.js";
 import { WorkspaceWriters } from "./workspace-writers.js";
+import { resolveOutcome } from "./git/index.js";
 import { resolveTabsSettled } from "./git/pr-auto-merge-resolve-settled.js";
 import { PrAutoMergeController } from "./git/pr-auto-merge.js";
 import { autoPipelineToolHost, createAutoPipelineService } from "./auto-pipeline-wiring.js";
@@ -2049,6 +2050,14 @@ export class OrkestratorBackend {
       subscribe: (listener) => context.runtime.prMonitor.onEvent(listener),
       monitorState: (environmentId) =>
         context.runtime.prMonitor.announcedStates().get(environmentId) ?? null,
+      resolveOutcome: async (id, requestId) =>
+        resolveOutcome(await storage.listNativeAgentSessions(), id, requestId),
+      confirmConflict: (environment) =>
+        detectEnvironmentPullRequest(environmentToPrMonitorTarget(environment), {
+          storage,
+          gitHubCli: context.runtime.gitHubCli,
+          fresh: true,
+        }),
       resolveSettled: (environmentId) => resolveTabsSettled(storage, environmentId),
     });
     context.prAutoMerge = this.prAutoMerge;

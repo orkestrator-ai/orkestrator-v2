@@ -156,6 +156,7 @@ export interface PrMonitorEnvironmentState {
   lastSuccessfulCheckAt?: string | null;
   /** Head whose readiness was observed; absent on older backends. */
   headSha?: string | null;
+  baseSha?: string | null;
   mergeability?: GitHubPullRequestMergeability | null;
   /** Start of the answered observation, used to fence pre-opt-in readings. */
   lastSuccessfulCheckStartedAt?: string | null;

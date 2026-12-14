@@ -166,3 +166,4 @@ export {
   SuborkStorageError,
 } from "./suborks.js";
 export type { WatchedPullRequest, WatchedPullRequestReading } from "./watched-pull-requests.js";
+export type { GitHubDelivery, GitHubIntent, GitHubTarget } from "./github-delivery.js";

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:319a430c940edcbe078fe9ed08dcbf9bb0feddd95cb0af1c6424a3d23b0cbbf3",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "offset": {
+          "type": "number"
+        }
+      },
+      "required": ["offset"],
+      "type": "object"
+    }
+  }
+}

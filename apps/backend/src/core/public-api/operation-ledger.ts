@@ -1,3 +1,4 @@
+import type { FleetTarget } from "@orkestrator/protocol/contract/domains/system";
 /**
  * Pure rules of the public operation store: request-key scope, namespaces and
  * their expiry fence, record bounds, and the receipt projection. The storage
@@ -76,6 +77,13 @@ export function relayedAuthority(
 }
 
 export interface PublicOperationRecord {
+  /** Private execution state for host.update.apply at fleet scope. Never truncated with result. */
+  fleet?: {
+    installationId: string;
+    drain: "when-idle" | "now";
+    maxWaitSeconds: number;
+    targets: Array<FleetTarget & { deadline?: number; checkedAt?: number | null }>;
+  };
   revision?: number;
   version: typeof PUBLIC_OPERATION_RECORD_VERSION;
   operationId: string;

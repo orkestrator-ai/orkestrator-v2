@@ -28,7 +28,7 @@
 // must not re-export. `helpers.ts`, the re-export list the handler modules
 // share, is internal: outside callers import each symbol from this file, or
 // from the domain that defines it.
-export { dockerExec, getHostPort, isContainerRunning } from "./container-exec.js";
+export { dockerExec, getDockerStatus, getHostPort, isContainerRunning } from "./container-exec.js";
 export type { CommandContext, CommandHandler, CommandInvocation } from "./context.js";
 export {
   cleanupErrorMessage,
@@ -111,3 +111,4 @@ export {
   UNTRACKED_SCAN_CONCURRENCY,
   UNTRACKED_SCAN_MAX_FILES,
 } from "./validation.js";
+export { FleetUpdateCoordinator } from "./fleet-update.js";

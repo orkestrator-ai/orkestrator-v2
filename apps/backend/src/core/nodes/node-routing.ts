@@ -154,7 +154,9 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "get_portal_layout",
   "update_portal_layout",
   "update_repository_environment_order",
-  // The command node's own policy for its leaves (plan item 5006).
+  // The command node's own batches and policy for its leaves (plan item 5006).
+  "get_fleet_update",
+  "start_fleet_update",
   "get_fleet_update_policy",
   "set_fleet_update_policy",
   "open_node_workspace",

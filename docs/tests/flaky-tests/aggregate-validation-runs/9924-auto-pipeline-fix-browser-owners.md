@@ -394,3 +394,15 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   Also needed are an owning case for the listener checker's `lsof` deadline in
   previews-annotations-and-gateway (shared with case 4843), with an isolated
   rerun under load or a fix.
+
+## Recurrence 2026-12-13 (feature build flow review validation)
+
+`feature-build-flow-8280dadaafc7-r1`, review validation prepared
+2026-12-13T22:29Z against `main` at `7f8f4f9498e791fa588fdec82c35255b4a8620af`.
+The branch changes feature planning, story tickets and `FeaturesView`, not the
+coordinator mail pill. `cd '.' && mise run test:browser` did not finish (exit
+130); in it `e2e/CoordinatorActions.spec.ts:319` "with reduced motion the jump
+glow shows without fading and is removed" failed once and passed on the
+runner's retry. Review triage: not import-traceable to the branch, verdict
+unrelated. `mise run flaky:recurrence -- 9924 --base 5b0c948ee --registry-ref origin/main`
+reported `open`. No assertion, deadline, retry or skip changed.

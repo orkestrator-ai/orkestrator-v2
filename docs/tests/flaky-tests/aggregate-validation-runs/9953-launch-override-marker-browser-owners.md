@@ -131,3 +131,15 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   web-ui, recording whether `672c26a57` fixed the three-sizes failure (a
   throttled rerun of `e2e/SidebarMotion.spec.ts` before and after it), and
   the cause of the `NaN` zoom measurement.
+
+## Recurrence 2026-12-13 (feature build flow review validation)
+
+`feature-build-flow-8280dadaafc7-r1`, review validation prepared
+2026-12-13T22:29Z against `main` at `7f8f4f9498e791fa588fdec82c35255b4a8620af`.
+The branch changes feature planning, story tickets and `FeaturesView`, not the
+sidebar. `cd '.' && mise run test:browser` did not finish (exit 130); in it
+`e2e/SidebarMotion.spec.ts` "root CSS zoom 1.25 keeps pins in layout pixels"
+failed once and passed on the runner's retry. Review triage: not
+import-traceable to the branch, verdict unrelated.
+`mise run flaky:recurrence -- 9953 --base 5b0c948ee --registry-ref origin/main`
+reported `open`. No assertion, deadline, retry or skip changed.

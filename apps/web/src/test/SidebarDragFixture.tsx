@@ -434,13 +434,29 @@ function install() {
             })),
           } as T;
         case "invoke_on_node":
+          if (args?.command === "get_environment_work")
+            return {
+              outcome: "ok",
+              result: { installationId: args.nodeId, namespace: "test", operation: null },
+            } as T;
+          if (args?.command === "run_environment_lifecycle") {
+            calls.setState((state) => ({ writes: [...state.writes, { command, args }] }));
+            const { environmentIds } = args.args as { environmentIds: string[] };
+            return {
+              outcome: "ok",
+              result: environmentIds.map((environmentId) => ({
+                environmentId,
+                operation: { state: "succeeded", actions: [] },
+              })),
+            } as T;
+          }
           if (args?.command === "changes_get_view") return { outcome: "ok", result: null } as T;
           // The machine tiles' CPU reads are not writes.
           if (args?.command === "get_system_usage")
             return { outcome: "ok", result: usageSample(18) } as T;
           calls.setState((state) => ({ writes: [...state.writes, { command, args }] }));
           return { outcome: "ok", result: {} } as T;
-        case "reorder_environments":
+        case "arrange_environment":
           calls.setState((state) => ({ writes: [...state.writes, { command, args }] }));
           return undefined as T;
         case "get_connections":

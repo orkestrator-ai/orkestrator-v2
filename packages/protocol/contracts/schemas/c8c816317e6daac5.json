@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:c8c816317e6daac512f10bb18072e424a610b1b0353f39f91093577e35f9f0b1",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "activeId": {
+          "type": "string"
+        },
+        "overId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "side": {
+          "enum": ["before", "after"],
+          "type": "string"
+        }
+      },
+      "required": ["activeId", "overId", "projectId", "side"],
+      "type": "object"
+    }
+  }
+}

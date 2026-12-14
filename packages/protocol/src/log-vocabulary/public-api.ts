@@ -28,6 +28,10 @@ export const PUBLIC_API_LOG_AREAS = defineLogAreas({
         "A settings save failed unexpectedly; its record keeps fixed text and this event carries the cause.",
       "settings-save.start-failed":
         "A settings save could not record that it started; nothing ran and it is settled as failed.",
+      "environment-work.failed":
+        "An owner-managed environment launch or lifecycle step failed; its receipt keeps a bounded message and this event carries the cause.",
+      "environment-work.settle-failed":
+        "A stop could not settle an earlier start's pending setup; the reconciler retries.",
     },
   },
 });

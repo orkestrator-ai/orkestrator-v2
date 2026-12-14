@@ -35,6 +35,7 @@ export function toClientEnvironment(environment: Environment): ClientEnvironment
   const {
     agentActivitySources: _agentActivitySources,
     frontendAgentActivityObservers: _frontendObservers,
+    launchRequest: _launchRequest,
     initialPromptAttachments: _attachments,
     initialPromptPresentation: _initialPromptPresentation,
     openingInteraction: _openingInteraction,
@@ -71,6 +72,7 @@ export function toClientEnvironment(environment: Environment): ClientEnvironment
   // there are none" apart from "this backend is too old to say".
   return {
     ...client,
+    ...(_launchRequest ? { ownerManagedLaunch: true } : {}),
     hasInitialPromptAttachments: (_attachments?.length ?? 0) > 0,
     ...(_containerLifecycle === undefined
       ? {}

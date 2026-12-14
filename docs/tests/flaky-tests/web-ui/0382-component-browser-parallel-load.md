@@ -1163,3 +1163,35 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 
 The exact recorded command then passed in full (`PASS browser`, 1,164.8 s).
 `mise run flaky:recurrence -- 0382 --base 473c88c49` reported the case open.
+
+### Environment lifecycle review fixes (2026-12-13)
+
+Review validation of `distributed-env-lifecycle-667c023795f0-r1` (base
+7b7788268) ran `mise run test:browser`: 2,168 passed, 3 flaky, 3 failed. The
+branch changes environment lifecycle commands, the sidebar and the create
+dialog, but no transcript, annotation or composer code.
+
+- Desktop CoordinatorActions `:319` ("with reduced motion the jump glow shows
+  without fading and is removed") threw `getBoundingClientRect` of null in
+  `measureJumpGlow`, then passed on the Playwright retry.
+- Desktop NativeTranscriptAnnotations `:42` (Enter and Escape) failed both
+  attempts: "Message Codex" stayed non-empty.
+- Desktop TranscriptArrival `:288` failed both attempts: 1 animating sample,
+  more than 4 expected.
+
+On 2026-12-14 the four owners were rerun together with one worker, at head
+b00526991 (71 passed, 3 failed, 6.7 min):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/GitHubCliSetup.spec.ts e2e/CoordinatorActions.spec.ts e2e/NativeTranscriptAnnotations.spec.ts e2e/TranscriptArrival.spec.ts --workers=1
+```
+
+CoordinatorActions passed in full. The desktop annotation and arrival cases
+passed, but the mobile NativeTranscriptAnnotations `:42` cases (Enter and
+Escape; the draft was not cleared) and mobile TranscriptArrival `:288`
+(3 animating samples) failed. These are not flakes by this register's rule,
+since they failed alone; with the 2026-12-13 annotation failure recorded
+above for another branch, they look like a failure shared with origin/main,
+but that was not checked here. They remain unresolved.
+`mise run flaky:recurrence -- 0382 --base 7b7788268 --registry-ref origin/main`
+reported the case open.

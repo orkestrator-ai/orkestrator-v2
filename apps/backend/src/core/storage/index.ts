@@ -129,6 +129,7 @@ export {
   type FeaturePlan,
   type FeaturePlanMessage,
   isPortMapping,
+  isInitialPromptImageAttachment,
   isRecord,
   type JsonRecord,
   type KanbanStatus,

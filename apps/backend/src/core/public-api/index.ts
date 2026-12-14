@@ -51,6 +51,7 @@ export {
 } from "./operation-ledger.js";
 export { nativePromptQueueKey } from "./prompt-delivery.js";
 export { PublicApiReconciliations } from "./reconciliations.js";
+export { registerEnvironmentWork } from "./environment-work.js";
 export { publicActionHandlers, registerPublicApiCommands } from "./registry.js";
 export { withRelayController } from "./relay-context.js";
 export {

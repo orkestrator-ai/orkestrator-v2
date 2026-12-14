@@ -28,8 +28,6 @@ export interface PendingEnvironmentCreate {
   /** The name the user typed, or empty when the backend picks one. */
   name: string;
   environmentType: EnvironmentType;
-  /** Startup waits while this create still has a launch configuration write. */
-  configuringEnvironmentId?: string;
 }
 
 /**
@@ -41,6 +39,8 @@ export interface FailedEnvironmentCreate<Draft = unknown> {
   projectId: string;
   draft: Draft;
   error: string;
+  /** The owner may have created it: resubmitting the same form checks that request. */
+  uncertain?: boolean;
 }
 
 /** A warning shown on a created environment's row, e.g. no GitHub access. */
@@ -78,20 +78,6 @@ export function addPendingEnvironmentCreate(entry: Omit<PendingEnvironmentCreate
     pending: [...state.pending.slice(-(MAX_PENDING_ENVIRONMENT_CREATES - 1)), { ...entry, id }],
   }));
   return id;
-}
-
-export function noteEnvironmentCreateConfiguring(id: string, environmentId: string): void {
-  useEnvironmentCreateStore.setState((state) => ({
-    pending: state.pending.map((entry) =>
-      entry.id === id ? { ...entry, configuringEnvironmentId: environmentId } : entry,
-    ),
-  }));
-}
-
-export function isEnvironmentCreateConfiguring(environmentId: string): boolean {
-  return useEnvironmentCreateStore
-    .getState()
-    .pending.some((entry) => entry.configuringEnvironmentId === environmentId);
 }
 
 export function removePendingEnvironmentCreate(id: string): void {

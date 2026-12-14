@@ -1,3 +1,4 @@
+import { registerDesignLaunch } from "../public-api/index.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import { wrapRegistrar } from "./registry-contracts.js";
 import { registerDefinedDesignCommands } from "../design/index.js";
@@ -6,8 +7,9 @@ import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js"
 /** Registers the design command surface with its definitions (see `design/commands.ts`). */
 export function registerDesignCommands(
   register: CommandRegistrar,
-  _dependencies: RegistryDependencies,
+  dependencies: RegistryDependencies,
 ) {
+  registerDesignLaunch(designAdmissionRegistrar(register), dependencies);
   registerDefinedDesignCommands(designAdmissionRegistrar(register), {
     nativeSessionKey: nativeAgentSessionStorageKey,
   });

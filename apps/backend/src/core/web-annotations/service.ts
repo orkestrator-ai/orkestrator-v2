@@ -86,7 +86,8 @@ export class WebAnnotationService {
   }
 
   /** Stops the reconciler and waits for in-flight request work, then closes storage. */
-  close(): Promise<void> {
+  async close(): Promise<void> {
+    await this.migration.close();
     return this.requests.close();
   }
 
@@ -358,12 +359,14 @@ export class WebAnnotationService {
   startReconciler(
     ...args: Parameters<WebAnnotationRequests["startReconciler"]>
   ): ReturnType<WebAnnotationRequests["startReconciler"]> {
+    this.migration.start();
     return this.requests.startReconciler(...args);
   }
 
   stopReconciler(
     ...args: Parameters<WebAnnotationRequests["stopReconciler"]>
   ): ReturnType<WebAnnotationRequests["stopReconciler"]> {
+    this.migration.stop();
     return this.requests.stopReconciler(...args);
   }
 

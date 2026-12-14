@@ -1473,6 +1473,12 @@ export interface PublicExecutionState {
   observedAt?: string;
 }
 
+/** Workspace operations share receipts without exposing a generic CLI or MCP mutation. */
+export type OperationName = PublicActionName | "design.launch";
+export function isOperationName(value: unknown): value is OperationName {
+  return value === "design.launch" || isPublicActionName(value);
+}
+
 export interface PublicReceipt {
   revision?: number;
   /** Bounded current/final action result, also available for partial outcomes. */
@@ -1480,7 +1486,7 @@ export interface PublicReceipt {
   operationId: string;
   namespace: string;
   requestId: string;
-  action: PublicActionName;
+  action: OperationName;
   state: PublicOperationState;
   /** Last stage reached, e.g. `admitted`, `creating`, `starting`, `dispatching`. */
   stage: string;
@@ -1741,7 +1747,7 @@ export function isPublicReceipt(value: unknown): value is PublicReceipt {
     value.operationId.length > 0 &&
     typeof value.namespace === "string" &&
     isPublicRequestId(value.requestId) &&
-    isPublicActionName(value.action) &&
+    isOperationName(value.action) &&
     OPERATION_STATES.includes(value.state as PublicOperationState) &&
     typeof value.stage === "string" &&
     typeof value.replayed === "boolean" &&

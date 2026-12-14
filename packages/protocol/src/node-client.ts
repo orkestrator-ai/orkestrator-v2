@@ -89,6 +89,14 @@ export interface NodeTerminalTransport {
    * while the transport retries, so callers bound their wait.
    */
   outputReady(sessionId: string): Promise<void>;
+  /**
+   * Replaces whatever carries that session's output while its listeners stay
+   * registered, after a snapshot proved output went missing on a connection
+   * that still looks open. Pending input is never rejected by it. Returns
+   * false when this transport cannot (main owns the stream, or no listener
+   * holds one); the caller's snapshots then carry the terminal on their own.
+   */
+  recoverOutput?(sessionId: string): boolean;
 }
 
 /** Options of an untyped call. */

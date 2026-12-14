@@ -147,3 +147,112 @@ saving, then hands off the key and saved revision. If disconnected before
 handoff, retry from the draft. Backend ownership 07 covers automatic
 cross-machine admission. A destination missing the selected revision refuses
 the launch.
+
+## Fleet updates
+
+Settings → Machines uses two admin commands on the command node. Neither is
+routable through a workspace grant or `invoke_on_node`. An older command node
+that lacks them cannot start a batch from this UI.
+
+- `get_fleet_update({})` returns the installation, current namespace and active
+  or latest operator batch. Pass `requestId` for an exact lookup after losing
+  a reply. The operation exposes revisions, ordered targets, the idle policy
+  and fixed outcomes. While `refresh` is available, the page polls every
+  1.5 seconds. `review` allows a new selection and confirmation. Individual
+  machines retain their own cancellation controls.
+- `start_fleet_update` binds the installation, ordered IDs, drain and idle wait
+  to one request. The public operation store admits one fleet-scoped
+  `host.update.apply` at a time across callers. To fit its 8 KiB record limit,
+  a batch accepts up to 32 distinct installation IDs totaling 2,000 characters
+  (`FLEET_UPDATE_LIMITS`). Settings checks the same limits before it sends,
+  and keeps the confirmation and the selection open with the reason when a
+  start is refused. A start reply that does not arrive within 20 seconds is
+  never resent: the page looks the request up by its ID and reports it
+  unconfirmed when the command node has no record of it.
+  Non-local checks run concurrently. The command node goes last, once the
+  other submissions have been attempted or skipped.
+- The runner starts after node links and resumes the active batch even
+  without a client. Each check has 90 seconds, with a 15-second limit per
+  call. A call that hits that limit, including a check whose reply never
+  comes, is followed by snapshot reads until the 90 seconds pass; the check
+  is never sent again. It joins pending checks and requires a fresh result. Each submission
+  has a durable marker and its own host-scoped request key derived from
+  the operation and target position. A lost reply or restart leads only to
+  `run.get` for that key on the same installation. The host reconciles its
+  receipt against its own retained maintenance job. Only a typed refusal
+  (`busy`; `unsupported`, `capability-unavailable` or `backend-incompatible`,
+  which settle as unsupported; or an input or conflict code) or a receipt that
+  names the job settles a submission. A failure that names no job, such as a
+  receipt the host could not write after creating its job, stays observed
+  and becomes unconfirmed at the deadline. An interrupted receipt is
+  unconfirmed at once.
+- An accepted job still needs a terminal receipt. The coordinator allows
+  90 seconds to confirm submission and the idle wait plus an hour to observe
+  completion. It makes a final lookup even after an outage exceeding those
+  limits. Missing evidence leaves the target unconfirmed. A mixed batch is
+  partial. Closing Settings stops observation in that window only.
+- Each settled target carries `settledAt` and, once a receipt names it, the
+  `jobId` it created. A row shows that job's own state when the host reports
+  it, and shows the batch result until the host reports something newer: a
+  job requested after `settledAt`, a later update check, or, for a machine
+  the batch found offline, any successful read. Those comparisons use each
+  machine's clock against the command node's, so they assume clocks that
+  roughly agree.
+
+## GitHub credentials in containers
+
+Container access follows the latest saved choice on each machine. The config
+writer commits a private operation ID and increasing sequence in the same
+atomic rename as a changed token or container source. Completing an in-app
+GitHub sign-in also advances it when containers share the host login. Changing
+only the account the backend uses leaves the container choice alone.
+
+This is a single replaceable desired state. The config entry is the durable
+admission even if the owner stops before it can enumerate containers. Every
+writer of `config.json`, including the repository-settings patch, goes through
+the config writer, which carries the entry forward. A start on a config that
+has no entry yet mints one first, so every write is fenced. The registry
+writer wakes on a local save and sweeps every 15 seconds for another process's
+saves and for assignment changes (a running container attached or removed
+without a start). It reconstructs missing work on startup. The SQLite
+`github-delivery` record retains the latest operation's revision and outcomes
+by environment and assigned container. No token or digest is copied into it.
+A newer config entry immediately supersedes the old projection.
+
+An unassigned container that was given a credential at its start stays in the
+record, across operations, until Docker reports it gone or an environment
+adopts it, so a later clear reaches it too. It is counted in the totals and
+listed with an empty environment ID; its Docker ID is never shown.
+
+- `get_github_delivery` reads the installation and shared operation status,
+  totals and up to 25 environment IDs and outcomes at an offset. The Settings
+  view polls while open. Closing it only stops those reads.
+- A failed or stopped target gets two automatic retries, after 2 and 10
+  seconds. A start also triggers reconciliation. A start the event stream did
+  not deliver (the backend was down) is found by the sweep: the first sweep
+  after startup checks every outstanding target, later sweeps those last seen
+  stopped, and a running one is rearmed once. A manual
+  `retry_github_delivery` compares the installation, operation ID and observed
+  revision under the delivery lease. Only outstanding targets are rearmed.
+  After a lost reply, read the snapshot again.
+- Startup, the legacy propagation command and the worker share the lease and
+  permission cache rotation. The lease covers one container at a time (a host
+  token lookup and one docker exec), with limits sized for that, and each hold
+  re-reads the intent and the target. A Docker command may survive a
+  disconnect, so the script checks a (sequence, generation) fence under a
+  container lock and refuses anything older. Each distinct write of one
+  sequence takes a new generation, so a delayed clear cannot undo a later
+  retry; only the recovery of an interrupted write of the same effect reuses
+  one and checks its receipt. The receipt is written only after every
+  token-bearing Git rewrite and origin is verified gone (except the one just
+  written); a cleanup Git refuses, such as a held config lock, fails the write.
+- An unavailable host login clears old access and leaves a retryable failure.
+  It does not fail an environment start; only a failed write does, with a
+  cause that carries no command output. A save that lands during a start is
+  re-planned under the newer intent up to three times, then left to the
+  worker without failing the start. Each failed target is logged as
+  `github-delivery.target-failed` without the error's message.
+- A Settings client talking to a backend from before delivery existed asks
+  `get_github_delivery` after a token or source change. Only an
+  unknown-command answer sends the older `propagate_github_token_to_containers`
+  request, once; an uncertain answer is reported and never replayed.

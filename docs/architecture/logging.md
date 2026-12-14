@@ -320,7 +320,7 @@ and no site logs a stderr tail.
 | `process` | `rejection.unhandled` | `error`, throttled | A rejection reached the fatal rejection guard, beside the guard's own line. |
 | `process` | `uncaught-exception` | `error` | An exception reached the top of the backend, which then dies. See [the handler](#the-uncaught-exception-handler). |
 | `process` | `child.reaped`, `child.reap-abandoned`, `child.reap-unavailable` | `info`, `warn`, `warn` | macOS under Bun: a child whose exit Bun lost was reaped after its command settled, with `pid` and `waitedMs`; or was left a zombie, with `reason` (`not-a-zombie`, `capacity`, `waitpid-failed`); or `waitpid` could not be loaded. See [backend runtime](backend-runtime.md#one-shot-commands). |
-| `docker` | `writer-lease.not-acquired` | `info` | A backend starts without the lease, with `reason` (`busy`, `schema-incompatible`). A second backend on one directory is normal. |
+| `docker` | `writer-lease.not-acquired` | `info` | A backend starts without the lease, with `reason` (`busy`, `schema-incompatible`). The process lock now excludes concurrent backend starts on one directory. |
 | `local-server` | `bridge.exited` | `warn`, or `info` if the backend asked | Every exit of a local bridge, with `code`, `signal` and `requested`. A clean exit 0 nothing asked for warns. Read it with `server.stopping`. |
 | `local-server` | `bridge.orphans-reaped` | `warn`, or `error` if one survived | A bridge that exited on its own left processes in its group (its agent CLI, mid-turn), and the backend stopped them. `result` is `stopped` or `survived`. |
 | `bridge.pi`, `bridge.cursor` | `session.resume-fell-back` | `warn` | A saved conversation could not be resumed and a new one started. |
@@ -514,11 +514,11 @@ what cleaning removes.
 
 ### Who writes it
 
-One process, the one that owns the log file today:
+Each process that owns a log writes its own entries. In service mode both rows apply.
 
 | Setup | Writer | How the others reach it |
 | --- | --- | --- |
-| The app | The desktop main process, in every runtime flavor | The backend's lines over the [Electron relay](#the-electron-relay), a local bridge's over [the hop](#the-bridge-hop) first |
+| The app with any desktop-managed child | The desktop main process, in every runtime flavor | The backend's lines over the [Electron relay](#the-electron-relay), a local bridge's over [the hop](#the-bridge-hop) first |
 | A standalone backend | That backend | A local bridge's over the hop |
 
 So a backend crash in the app is still captured, by the desktop, which is what the
@@ -538,7 +538,7 @@ choice is for. Three limits follow from it:
 - **A container bridge has no hop**, so nothing in it reaches this file: its
   `session.resume-fell-back` stays in `/tmp/<provider>-bridge.log`. The backend's own
   `docker` `bridge.launched` is what records a container bridge's start or relaunch.
-- **A second standalone backend on one data directory** shares the files under a
+- **A service and its desktop client** share the files under a
   cross-process lock covering size inspection, rotation and append. The lock is
   published as a nonempty directory; only a dead owner's unique empty child can
   be reclaimed. A slow live process never loses ownership to a timeout. Contention
@@ -548,7 +548,7 @@ choice is for. Three limits follow from it:
 - **An explicit AppImage update holds the lock until Electron exits.** The
   updater applies the image without starting a replacement. A failed install
   leaves the current backend and writer active. A successful install begins
-  the normal quit, drains the backend, and checks that the final
+  the normal quit, drains any desktop-owned backend, and checks that the final
   `essential.stopped` append succeeded. Only then does the final quit schedule
   the updated image to start after process exit. The quit hold is bounded. If
   backend drain or the append cannot be confirmed, the desktop closes and the

@@ -1,9 +1,11 @@
+import { reviewCommands } from "@/test/diff-review-fake";
 import {
   afterAll,
   afterEach,
   beforeEach,
   describe,
   expect,
+  mock,
   spyOn,
   test,
   type Mock,
@@ -207,10 +209,12 @@ beforeEach(() => {
     contentGenerations: new Map(),
     toolPresentations: new Map(),
   });
+  appCommandStore(diffCommentsStore).getState().clearEnvironment(ENV);
   appCommandStore(diffCommentsStore).setState({ environments: new Map() });
   seedAgentTabs([agentTab("tab-1")]);
   identity = fileIdentity("diff-1", "blob-b");
   handlers = {
+    ...reviewCommands((args) => handlers.send!(args)),
     changes_get_view: () => ({
       kind: "error",
       error: { code: "unsupported-capability", reasonKey: "changes.error.unsupported" },
@@ -236,6 +240,24 @@ afterAll(() => {
 });
 
 describe("diff review comments", () => {
+  test("the tray observes the review only while its tab is active", async () => {
+    const client = appCommandStore(diffCommentsStore).getState().review(ENV);
+    const release = mock(() => {});
+    const observe = spyOn(client, "observe").mockImplementation(() => release);
+    try {
+      const view = renderInAppCommandScope(
+        <DiffViewerTab target={live} environmentId={ENV} isActive />,
+      );
+      await waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+      expect(release).not.toHaveBeenCalled();
+      view.rerender(<DiffViewerTab target={live} environmentId={ENV} isActive={false} />);
+      await waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      expect(observe).toHaveBeenCalledTimes(1);
+    } finally {
+      observe.mockRestore();
+    }
+  });
+
   test("reviews five issues, sends one batch and keeps what changed during the send", async () => {
     renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
     await screen.findByText("+const value = read();");
@@ -252,7 +274,7 @@ describe("diff review comments", () => {
 
     const write = deferred<unknown>();
     const enqueued: InvokeArgs[] = [];
-    handlers.enqueue_prompt_queue_message = (args) => {
+    handlers.send = (args) => {
       enqueued.push(args);
       return write.promise;
     };
@@ -260,15 +282,13 @@ describe("diff review comments", () => {
     await waitFor(() => expect(enqueued).toHaveLength(1));
     expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy();
 
-    // One prompt, on the agent tab's queue, quoting every comment and its code.
-    const message = enqueued[0]?.message as { text: string; id: string };
-    expect(enqueued[0]?.queueKey).toBe(`claude\u0000env-${ENV}:tab-1`);
-    expect(message.text).toContain("(5 comments)");
-    expect(message.text).toContain('## 1. ``` "src/app.ts:2 (removed line)" ```');
-    expect(message.text).toContain("-const value = read() ?? 0;");
-    expect(message.text).toContain('## 5. ``` "src/app.ts, hunk @@ -1,2 +1,4 @@" ```');
-    expect(message.text).toContain("Remove the debug log.");
-
+    expect(enqueued[0]).toMatchObject({
+      tabId: "tab-1",
+      sessionId: "session-tab-1",
+      platform: "claude",
+      items: comments().map(({ id, revision }) => ({ id, revision })),
+    });
+    expect(enqueued[0]?.message).toBeUndefined();
     // While the send is in flight: add one comment and start editing another.
     await addComment("Comment on src/app.ts line 1", "Use the shared io module.");
     const target = screen
@@ -317,15 +337,13 @@ describe("diff review comments", () => {
     expect(within(elsewhere).getByText("src/app.ts:3")).toBeTruthy();
 
     const enqueued: InvokeArgs[] = [];
-    handlers.enqueue_prompt_queue_message = (args) => {
+    handlers.send = (args) => {
       enqueued.push(args);
       return { messages: [] };
     };
     fireEvent.click(screen.getByRole("button", { name: "Send 1 to Claude Code" }));
     await waitFor(() => expect(enqueued).toHaveLength(1));
-    const text = (enqueued[0]!.message as { text: string }).text;
-    expect(text).toContain("this file has changed since the comment was written");
-    expect(text).toContain("+console.log(value);");
+    expect(enqueued[0]?.items).toHaveLength(1);
   });
 
   test("keeps a draft at the comment limit and saves it once there is room", async () => {
@@ -439,15 +457,13 @@ describe("diff review comments", () => {
 
     fileAUnavailable = true;
     const enqueued: InvokeArgs[] = [];
-    handlers.enqueue_prompt_queue_message = (args) => {
+    handlers.send = (args) => {
       enqueued.push(args);
       return { messages: [] };
     };
     fireEvent.click(screen.getByRole("button", { name: "Send 1 to Claude Code" }));
     await waitFor(() => expect(enqueued).toHaveLength(1));
-    expect((enqueued[0]!.message as { text: string }).text).toContain(
-      "current file content could not be verified",
-    );
+    expect(enqueued[0]?.items).toHaveLength(1);
   });
 
   test("pairs old and new comment slots in split mode and keeps historical anchors off live rows", async () => {
@@ -565,7 +581,7 @@ describe("diff review comments", () => {
     await addComment("Comment on src/app.ts line 3", "Remove the log.");
     const receipt = deferred<unknown>();
     const enqueued: InvokeArgs[] = [];
-    handlers.enqueue_prompt_queue_message = (args) => {
+    handlers.send = (args) => {
       enqueued.push(args);
       return receipt.promise;
     };
@@ -583,7 +599,7 @@ describe("diff review comments", () => {
     renderInAppCommandScope(<DiffViewerTab target={live} environmentId={ENV} isActive />);
     await screen.findByText("+console.log(value);");
     await addComment("Comment on src/app.ts line 3", "Remove the debug log.");
-    handlers.enqueue_prompt_queue_message = () => {
+    handlers.send = () => {
       throw new Error("Environment is stopped");
     };
 
@@ -617,13 +633,13 @@ describe("diff review comments", () => {
       target: { value: "tab-2" },
     });
     const enqueued: InvokeArgs[] = [];
-    handlers.enqueue_prompt_queue_message = (args) => {
+    handlers.send = (args) => {
       enqueued.push(args);
       return { messages: [] };
     };
     fireEvent.click(screen.getByRole("button", { name: "Send 1" }));
     await waitFor(() => expect(comments()).toHaveLength(1));
-    expect(enqueued[0]?.queueKey).toBe(`claude\u0000env-${ENV}:tab-2`);
+    expect(enqueued[0]?.tabId).toBe("tab-2");
     expect(comments()[0]?.body).toBe("Export a function instead.");
   });
 

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -760,6 +760,70 @@ describe("coordinator command registry", () => {
         source: { type: "kanban", taskId: ticket.id },
       }),
       expect.any(String),
+    );
+  });
+
+  test("a replay after the build linked its ticket returns the build instead of a stale refusal", async () => {
+    const project = await storage.addProject(createProject("remote", checkout));
+    const snapshot = await coordinator.ensure(project.id);
+    const head = (await runCommand("git", ["rev-parse", "HEAD"], { cwd: checkout })).stdout.trim();
+    const scope = {
+      projectId: project.id,
+      coordinatorId: snapshot.workspace.id,
+      conversationId: snapshot.workspace.conversations[0]!.id,
+    };
+    const ticket = await storage.kanban.addKanbanTask(project.id, "Task", "");
+    const started = { id: "pipeline-replayed", projectId: project.id, environmentId: "env-r" };
+    const startBuild = mock(async (_input: unknown, coordinatorLaunchId?: string) => ({
+      ...started,
+      coordinatorLaunchId,
+    }));
+    context.buildPipelines = { start: startBuild } as unknown as CommandContext["buildPipelines"];
+    const input = {
+      taskId: ticket.id,
+      expectedRevision: ticket.updatedAt ?? ticket.createdAt,
+      projectId: project.id,
+      taskTitle: "Task",
+      taskSnapshot: {
+        title: "Task",
+        description: "",
+        acceptanceCriteria: "",
+        comments: [],
+        images: [],
+      },
+      environmentType: "local",
+      agentType: "codex",
+      delegationBaseBranch: "main",
+      delegationBaseCommit: head,
+    };
+    const build = commands.get("start_coordinator_build_pipeline")!;
+    await build({ scope, requestId: "build-replay", input }, context);
+    // Linking the pipeline advances the ticket past the revision the request named.
+    await storage.kanban.updateKanbanTask(ticket.id, { buildPipelineId: started.id });
+    const read = storage.getBuildPipeline.bind(storage);
+    const stored = spyOn(storage, "getBuildPipeline").mockImplementation(async (id) =>
+      id === started.id
+        ? ({ snapshot: { ...started, taskId: ticket.id } } as Awaited<ReturnType<typeof read>>)
+        : read(id),
+    );
+    try {
+      expect(await build({ scope, requestId: "build-replay", input }, context)).toMatchObject({
+        id: started.id,
+        replayed: true,
+      });
+      await expect(
+        build(
+          { scope, requestId: "build-replay", input: { ...input, taskTitle: "Other" } },
+          context,
+        ),
+      ).rejects.toThrow(COORDINATOR_REQUEST_ID_REUSED_ERROR);
+    } finally {
+      stored.mockRestore();
+    }
+    expect(startBuild).toHaveBeenCalledTimes(1);
+    // A new request still has to name the ticket's current revision.
+    await expect(build({ scope, requestId: "build-fresh", input }, context)).rejects.toThrow(
+      "Ticket changed",
     );
   });
 

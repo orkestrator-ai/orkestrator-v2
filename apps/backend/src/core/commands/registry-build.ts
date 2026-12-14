@@ -148,7 +148,7 @@ export function registerBuildPipelineCommands(
     }),
   );
   /**
-   * The Build button: a ticket plus only the choices the user made; every
+   * Compatibility for earlier Build buttons: a ticket plus only the choices the user made; every
    * omitted step, reviewer and model comes from the saved Build defaults here,
    * the same way the coordinator and the public `build.launch` fill them.
    * `start_build_pipeline` stays for callers that send a complete request.

@@ -2,7 +2,7 @@
  * The `pipelines` domain on a `lib/backend` factory's client (plan item 7007):
  * `pipelines(client).pause_build_pipeline({ pipelineId })`. See
  * `./domain-api.ts` for the adapter choice: a node that advertises the domain
- * gets version 1 (envelope, decoded results), any other node today's call by
+ * gets the negotiated version (envelope, decoded results), any other node today's call by
  * name.
  */
 import type { PipelinesApi } from "@orkestrator/protocol/contract/domains/pipelines";

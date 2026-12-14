@@ -73,8 +73,11 @@ interface NamespaceRecords {
 /** Namespaces whose parsed rows are kept; more than a retention window ever holds. */
 const MAX_CACHED_NAMESPACES = 32;
 
-// Creates may race removal. The final empty-project fence orders their commits.
+// Ticket saves and launches must finish before removal can tear down their project.
+// Creates may race removal too; the final empty-project fence orders their commits.
 const REMOVAL_CONFLICTS = new Set<OperationName>([
+  "ticket.create",
+  "build.launch",
   "project.remove",
   "project.update",
   "environment.delete",
@@ -780,12 +783,14 @@ export class PublicOperationsRepository {
     authority: PublicOperationRecord["authority"],
     action: PublicOperationRecord["action"],
     scope: string,
+    ticketId?: string,
   ): Promise<PublicOperationRecord | null> {
     const index = await this.loadPublicOperationIndex();
     let latest: PublicOperationRecord | null = null;
     for (const entry of index.namespaces) {
       for (const row of await this.loadNamespaceRecords(entry.id)) {
         if (row.authority !== authority || row.action !== action || row.scope !== scope) continue;
+        if (ticketId !== undefined && row.result?.ticketId !== ticketId) continue;
         if (isActiveRecord(row)) return structuredClone(row);
         if (!latest || row.createdAt >= latest.createdAt) latest = row;
       }

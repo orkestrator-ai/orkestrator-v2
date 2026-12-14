@@ -4,8 +4,8 @@ import { coordinatorApi } from "@/lib/node-scope/domains/coordinator";
  * backend fills the saved defaults, owns every step and compensates failures.
  * A failed launch, an unknown command included, is the caller's ordinary error.
  */
-import type { BuildPipeline as BackendBuildPipeline } from "@orkestrator/protocol/build-pipeline";
-import type { LaunchBuildPipelineInput } from "@orkestrator/protocol/build-pipeline-defaults";
+
+import type { PipelinesApi } from "@orkestrator/protocol/contract/domains/pipelines";
 import type {
   StartFeaturePlanBuildInput,
   StartFeaturePlanBuildResult,
@@ -34,11 +34,12 @@ export interface MultiReviewLaunchDefaultRows {
  */
 export function createLaunchesApi(client: BackendClient) {
   /** The Build button: the ticket and only the choices the user made. */
-  async function launchBuildPipeline(
-    input: LaunchBuildPipelineInput,
-  ): Promise<BackendBuildPipeline> {
-    return pipelines(client).launch_build_pipeline({ ...input });
-  }
+  const launchBuildPipeline: PipelinesApi["launch_ticket_build"] = (input) =>
+    pipelines(client).launch_ticket_build(input);
+  const createCompleteTicket: PipelinesApi["create_complete_ticket"] = (input) =>
+    pipelines(client).create_complete_ticket(input);
+  const getTicketOperation: PipelinesApi["get_ticket_operation"] = (input) =>
+    pipelines(client).get_ticket_operation(input);
 
   /** The Features view's Build: the backend claims, creates the ticket and starts. */
   async function startFeaturePlanBuild(
@@ -74,6 +75,8 @@ export function createLaunchesApi(client: BackendClient) {
 
   return {
     launchBuildPipeline,
+    createCompleteTicket,
+    getTicketOperation,
     startFeaturePlanBuild,
     launchMultiReview,
     getMultiReviewLaunchDefaults,
@@ -85,6 +88,8 @@ export type LaunchesApi = ReturnType<typeof createLaunchesApi>;
 /** The window's command-scope binding (the counted shim, plan item 3002). */
 export const {
   launchBuildPipeline,
+  createCompleteTicket,
+  getTicketOperation,
   startFeaturePlanBuild,
   launchMultiReview,
   getMultiReviewLaunchDefaults,

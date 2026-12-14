@@ -14,6 +14,7 @@ const task = {
   description: "",
   acceptanceCriteria: "",
   comments: [],
+  createdAt: "2026-12-01T00:00:00.000Z",
 };
 
 function contextWithImages(count: number, readImage: (id: string) => Promise<string>) {
@@ -55,6 +56,44 @@ describe("coordinator build image budget", () => {
     expect(taskSnapshot.images.map(({ filename }) => filename)).toEqual(
       Array.from({ length: MAX_ATTACHMENT_COUNT }, (_, i) => `ticket-${i + 1}.png`),
     );
+    // Nothing is left out silently: the snapshot names what the build lacks.
+    expect(taskSnapshot.coordinatorBrief).toContain("ticket-0.png (unavailable)");
+    expect(taskSnapshot.coordinatorBrief).toContain(
+      `ticket-${MAX_ATTACHMENT_COUNT + 1}.png (over the build image budget)`,
+    );
+  });
+
+  test("a launch bound to a revision refuses an unavailable ticket image", async () => {
+    const context = contextWithImages(2, async (id) => {
+      if (id === "1") throw new Error("unavailable");
+      return "eA==";
+    });
+    await expect(
+      coordinatorBuildTicket(context, task.projectId, {
+        taskId: task.id,
+        expectedRevision: task.createdAt,
+      }),
+    ).rejects.toThrow("A ticket image is unavailable");
+  });
+
+  test("a launch bound to a revision refuses ticket images over the build budget", async () => {
+    const context = contextWithImages(MAX_ATTACHMENT_COUNT + 1, async () => "eA==");
+    await expect(
+      coordinatorBuildTicket(context, task.projectId, {
+        taskId: task.id,
+        expectedRevision: task.createdAt,
+      }),
+    ).rejects.toThrow("Ticket exceeds the build image budget");
+  });
+
+  test("a launch bound to a revision takes every ticket image", async () => {
+    const context = contextWithImages(2, async () => "eA==");
+    const { taskSnapshot } = await coordinatorBuildTicket(context, task.projectId, {
+      taskId: task.id,
+      expectedRevision: task.createdAt,
+    });
+    expect(taskSnapshot.images).toHaveLength(2);
+    expect(taskSnapshot.coordinatorBrief ?? "").not.toContain("not included");
   });
 
   test("stops reading at the byte limit even when image slots remain", async () => {

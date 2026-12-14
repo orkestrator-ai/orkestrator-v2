@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1138,
-    "defined": 1138,
+    "commands": 1141,
+    "defined": 1141,
     "untyped": 0,
     "events": 48
   },
@@ -90,7 +90,7 @@
       "min": 1
     },
     "pipelines": {
-      "version": 2,
+      "version": 3,
       "min": 1
     },
     "previews": {
@@ -1664,6 +1664,22 @@
       "critical": [],
       "argsDigest": "sha256:d3c1815072033195fd513170bde410a81a9e0bf1d5723c01866a4a9564bf8f12",
       "resultDigest": "sha256:4067feb1da6d29ab0341c20a43e0a8bafee738ca8da1920bce5dc643d5bcad16"
+    },
+    "create_complete_ticket": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "workspace",
+      "read": false,
+      "critical": [
+        "acceptanceCriteria",
+        "build",
+        "images",
+        "installationId",
+        "namespace",
+        "requestId"
+      ],
+      "argsDigest": "sha256:4b8cb94ab5948801562dc32de76a7a213b82b2f16654d5ebf2012b894a3d586e",
+      "resultDigest": "sha256:0a9e435f57beecf7cef97c5f67dbe11980d623124cd621b329511c2e1707a873"
     },
     "create_container_file": {
       "domain": "files",
@@ -4976,6 +4992,15 @@
       "argsDigest": "sha256:4c5c5f0cce6b5fdb203fb5567bba286dcf9741637fff766157bc33b8819da007",
       "resultDigest": "sha256:34b47a682826672d8717711b04836ab30c0f73a1ae4c7789d9a39b2f6f16f478"
     },
+    "get_ticket_operation": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:64099555723158d0b3b164a7be1f25357bc48c7f8e5df31a198f4eec6987884d",
+      "resultDigest": "sha256:0a9e435f57beecf7cef97c5f67dbe11980d623124cd621b329511c2e1707a873"
+    },
     "get_ticket_sync_cursor": {
       "domain": "ticket-sync",
       "since": 1,
@@ -5631,6 +5656,24 @@
       "critical": ["requestId"],
       "argsDigest": "sha256:2bd971a704fa0f576e834476e1f09a313a94c46512470288ce539e00c55a542a",
       "resultDigest": "sha256:6ceff5493e2cf5e4300dfa705445f94df916d3fac571e76246a9fe4d0608b71c"
+    },
+    "launch_ticket_build": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "workspace",
+      "read": false,
+      "critical": [
+        "deliveryPolicy",
+        "existingEnvironmentId",
+        "includeComments",
+        "installationId",
+        "namespace",
+        "requestId",
+        "revision",
+        "source"
+      ],
+      "argsDigest": "sha256:429269d7ac323f1e0deaefb8e9a533d92702e5e4d128ae5b8d292dc0aa61b43f",
+      "resultDigest": "sha256:a07846e6c0c637d3c664ad1f1918dddc92004bc963da66f77bd3e7260bf058d8"
     },
     "list_agent_accounts": {
       "domain": "accounts",

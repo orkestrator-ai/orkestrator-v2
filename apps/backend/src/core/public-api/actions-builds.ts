@@ -14,7 +14,7 @@ import {
   isBuildStepInstructions,
   MAX_BUILD_STEP_INSTRUCTIONS_BYTES,
 } from "@orkestrator/protocol/build-pipeline-stage-instructions";
-import { kanbanTaskBuildTicket } from "@orkestrator/protocol/build-pipeline-tickets";
+import { freezeKanbanTicket } from "../build-pipeline/launch.js";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import type {
   PublicBuildPipelineActionResult,
@@ -45,6 +45,7 @@ import {
   onlyActionKeys,
   onlyKeys,
   optionalInteger,
+  optionalBoolean,
   optionalString,
   requiredId,
 } from "./input.js";
@@ -78,6 +79,8 @@ type StepInput = Partial<Omit<BuildStepConfig, "agent">> & { agent?: AgentPlatfo
 export interface BuildLaunchInput {
   projectId: string;
   ticketId: string;
+  expectedRevision?: string;
+  includeComments?: boolean;
   type?: "local" | "container";
   environmentId?: string;
   baseBranch?: string;
@@ -173,6 +176,8 @@ export function parseBuildLaunch(input: Record<string, unknown>): BuildLaunchInp
   onlyActionKeys(input, "build.launch");
   const projectId = requiredId(input, "projectId");
   const ticketId = requiredId(input, "ticketId");
+  const expectedRevision = optionalString(input, "expectedRevision", 100);
+  const includeComments = optionalBoolean(input, "includeComments");
   const type = oneOf(input, "type", ["local", "container"] as const);
   const environmentId =
     input.environmentId === undefined ? undefined : requiredId(input, "environmentId");
@@ -247,6 +252,8 @@ export function parseBuildLaunch(input: Record<string, unknown>): BuildLaunchInp
   return {
     projectId,
     ticketId,
+    ...(expectedRevision ? { expectedRevision } : {}),
+    ...(includeComments !== undefined ? { includeComments } : {}),
     ...(type ? { type } : {}),
     ...(environmentId ? { environmentId } : {}),
     ...(baseBranch ? { baseBranch, baseCommit } : {}),
@@ -271,6 +278,11 @@ async function requestedStart(
   context: PublicActionContext,
 ): Promise<Record<string, unknown>> {
   const ticket = await requireTicket(context, input.projectId, input.ticketId);
+  if (
+    input.expectedRevision !== undefined &&
+    input.expectedRevision !== (ticket.updatedAt ?? ticket.createdAt)
+  )
+    throw new PublicActionError("conflict", "Ticket changed. Read the ticket before launching.");
   let environmentType: StartBuildPipelineInput["environmentType"] =
     input.type === "container" ? "containerized" : "local";
   if (input.environmentId) {
@@ -298,36 +310,21 @@ async function requestedStart(
       context,
     );
   }
-  const images = await Promise.all(
-    ticket.images.map(async (image) => {
-      try {
-        return {
-          filename: image.filename,
-          data: await context.command.storage.kanban.getKanbanImageData(image.id),
-        };
-      } catch {
-        // As in the launcher: an unreadable image is left out of the snapshot.
-        return null;
-      }
-    }),
-  );
-  // The snapshot, source link and naming prompt every stage uses, mapped by the
-  // same protocol function the Build button uses.
-  const build = kanbanTaskBuildTicket(
-    { ...ticket, projectId: input.projectId },
-    images.filter((image) => image !== null),
-  );
+  const build = await freezeKanbanTicket(context.command, ticket, {
+    includeComments: input.includeComments,
+  });
   return {
-    taskId: build.id,
+    taskId: ticket.id,
     projectId: input.projectId,
     environmentType,
     ...(input.agent ? { agentType: input.agent } : {}),
     ...(input.steps ? { steps: input.steps } : {}),
     ...(input.reviewers ? { reviewers: input.reviewers } : {}),
     ...(input.reviewPreparation ? { reviewPreparation: input.reviewPreparation } : {}),
-    taskTitle: build.title,
+    taskTitle: build.taskTitle,
     taskSnapshot: build.taskSnapshot,
     source: build.source,
+    deliveryPolicy: build.deliveryPolicy,
     namingPrompt: build.namingPrompt,
     ...(input.environmentId ? { existingEnvironmentId: input.environmentId } : {}),
     ...(input.baseBranch

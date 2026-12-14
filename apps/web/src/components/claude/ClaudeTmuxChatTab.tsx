@@ -64,7 +64,8 @@ import { resolvedPlatformSettings } from "@/lib/agent-settings";
 import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { configStore, useConfigStore } from "@/stores/configStore";
-import { enqueueAgentPrompt, removeAgentPrompt } from "@/lib/prompt-queue-sources";
+import { interruptTmuxTurn } from "@/lib/prompt-transfer";
+import { enqueueAgentPrompt } from "@/lib/prompt-queue-sources";
 import { submitClaudeTmuxAddressAll } from "@/lib/claude-tmux-address-all";
 import type { ClaudeTmuxData } from "@/types/paneLayout";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -907,40 +908,6 @@ export function ClaudeTmuxChatTab({
     [storeKey, tmuxScope],
   );
 
-  /**
-   * Queued prompts are drained by the backend.
-   *
-   * The dispatcher used to live here, behind a `mountedRef`: nothing sent the
-   * next queued prompt unless this component was mounted, connected and
-   * re-rendering, so a reload or a switch to another environment stranded the
-   * queue and could abandon an outstanding claim until its lease expired.
-   * `PromptQueueDrainer` now owns claim → submit → acknowledge server-side, and
-   * this tab renders the queue and its `dispatchError` from the snapshot.
-   */
-  const promoteNextQueuedPromptToDraft = useCallback(async () => {
-    const store = tmuxTabs.getState();
-    const hasCurrentDraft =
-      store.getDraftText(storeKey).trim().length > 0 || store.getAttachments(storeKey).length > 0;
-    if (hasCurrentDraft) return;
-
-    const head = store.getQueuedMessages(storeKey)[0];
-    if (!head) return;
-    const nextMessage = await removeAgentPrompt<TmuxQueuedMessage>(
-      "claude-tmux",
-      storeKey,
-      head.id,
-      tmuxScope,
-    );
-    if (!nextMessage) return;
-
-    store.setDraftText(storeKey, nextMessage.text);
-    store.setDraftMentions(storeKey, []);
-    store.clearAttachments(storeKey);
-    for (const attachment of nextMessage.attachments) {
-      store.addAttachment(storeKey, attachment);
-    }
-  }, [storeKey, tmuxTabs, tmuxScope]);
-
   const handleAddressAll = async () => {
     setError(null);
     try {
@@ -971,10 +938,7 @@ export function ClaudeTmuxChatTab({
     if (!running || settingsSwitching) return;
     setError(null);
     try {
-      await nodeTmux.interruptSession(tabId, environmentId);
-      await promoteNextQueuedPromptToDraft().catch((error) => {
-        log.error("queue.promote-failed", { tabId, environmentId, error: formatLogError(error) });
-      });
+      await interruptTmuxTurn(tmuxScope, environmentId, storeKey);
       setTabBusy(storeKey, false);
     } catch (e) {
       setError(String(e));

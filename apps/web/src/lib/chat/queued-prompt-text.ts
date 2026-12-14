@@ -58,25 +58,4 @@ export function queuedPromptAttachments(queued: unknown): QueuedPromptAttachment
   });
 }
 
-/**
- * The text to put back in the composer when a queued prompt is edited.
- *
- * Sending appends a path-reference block for the draft's attachments, and the
- * edit restores those attachments to the draft, so keeping the queued block in
- * the text would send it twice. The block is removed only when it names
- * exactly the restored attachments' paths: anything else in it would be lost
- * with it, so the text is then left as it was.
- */
-export function queuedPromptEditText(
-  text: string,
-  attachments: readonly { path: string }[],
-): string {
-  if (attachments.length === 0) return text;
-  const marked = extractMarkedAttachmentReferences(text);
-  if (marked.attachments.length === 0) return text;
-  const restored = new Set(attachments.map((attachment) => attachment.path));
-  const referenced = new Set(marked.attachments.map((reference) => reference.path));
-  if (restored.size !== referenced.size) return text;
-  for (const path of referenced) if (!restored.has(path)) return text;
-  return marked.prompt;
-}
+export { queuedPromptEditText } from "@orkestrator/protocol/initial-prompt-attachments";

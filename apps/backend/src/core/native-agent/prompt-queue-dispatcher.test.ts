@@ -27,6 +27,7 @@ import { seedLegacyPromptQueueClaim } from "../storage/test-support.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
 import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
+import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
 
 const identity = {
   environmentId: "env-1",
@@ -640,4 +641,66 @@ test("a coordinator's queued message waits for the running turn, then is sent as
     storage.close();
     await fs.rm(directory, { recursive: true, force: true });
   }
+});
+
+describe("NativeAgentPromptQueueDispatcher reserves only the queue it read", () => {
+  // A transfer (or any other edit) can take the head between the drain's
+  // read and its reservation; the next item must not be claimed in its place.
+  test("a failed session does not park the item behind a head that moved away", async () => {
+    await withPersistedQueue(async (storage, { dispatcher, host }) => {
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, {
+        id: "head",
+        text: "moved into the composer",
+      });
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, {
+        id: "next",
+        text: "must stay queued",
+      });
+      host.provider = async () =>
+        ({
+          status: async () => {
+            await storage.removePromptQueueMessage(queueKey, identity.environmentId, "head");
+            return "error";
+          },
+        }) as unknown as NativeAgentRuntimeProvider;
+      // The deferral is exhausted, so this pass parks whatever it reserves.
+      dispatcher.forTesting().queueAttempts.set(queueKey, 1_000);
+      await dispatcher.drainPromptQueueForSession(identity);
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.inFlight).toBeUndefined();
+      expect(queue?.dispatchError).toBeUndefined();
+      expect(queue?.messages.map((message) => (message as { id: string }).id)).toEqual(["next"]);
+      expect(host.dispatchPrompt).not.toHaveBeenCalled();
+    });
+  });
+
+  test("a running turn's async-question steer does not take the item behind a moved head", async () => {
+    await withPersistedQueue(async (storage, { dispatcher, host }) => {
+      const steer = mock(async () => ({ outcome: "applied" as const }));
+      host.dispatchQueuedAsyncQuestionAnswer =
+        steer as unknown as typeof host.dispatchQueuedAsyncQuestionAnswer;
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, {
+        id: "head",
+        requestId: nativeAsyncQuestionRequestId("question-1"),
+        text: "answer",
+      });
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, {
+        id: "next",
+        requestId: nativeAsyncQuestionRequestId("question-2"),
+        text: "a different answer",
+      });
+      host.provider = async () =>
+        ({
+          status: async () => {
+            await storage.removePromptQueueMessage(queueKey, identity.environmentId, "head");
+            return "running";
+          },
+        }) as unknown as NativeAgentRuntimeProvider;
+      await dispatcher.drainPromptQueueForSession(identity);
+      expect(steer).not.toHaveBeenCalled();
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.inFlight).toBeUndefined();
+      expect(queue?.messages.map((message) => (message as { id: string }).id)).toEqual(["next"]);
+    });
+  });
 });

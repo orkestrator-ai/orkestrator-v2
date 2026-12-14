@@ -148,6 +148,52 @@ handoff, retry from the draft. Backend ownership 07 covers automatic
 cross-machine admission. A destination missing the selected revision refuses
 the launch.
 
+## Prompt transfers
+
+The native sessions domain (version 7) exposes two workspace commands.
+`get_prompt_transfer` returns the queue and draft revisions, installation,
+request namespace and latest operation for the authenticated owner and queue.
+Passing a request ID reads that specific outcome. `start_prompt_transfer`
+uses those revisions and a fresh request ID. The operation ledger holds a
+hash of the target and fixed stages. Prompt content stays in the queue or draft.
+
+- The backend derives the draft key from the queue. Under both writer leases,
+  one SQLite transaction checks the item, lease, revisions and draft occupancy,
+  saves the draft with its source and removes the item. Both records are
+  announced after commit. A stale drainer must read again before reserving.
+- Deleting a compose draft leaves a content-free tombstone that keeps the
+  key's revision. The key's next draft, saved or transferred, starts above it,
+  so a client still holding a deleted draft's revision cannot overwrite or
+  delete a later draft under the same key. Removing the owner removes its
+  tombstones.
+- A tmux interrupt first tries to move the reviewed head. An occupied composer
+  keeps the queue in place. A refused move still sends the interrupt while the
+  reviewed head is still the queue's head, and leaves it queued; once that head
+  has been dispatched the request sends nothing (`transfer-refused`). An
+  interrupt with no head to move (`messageId: null`) is sent only while the
+  queue is at the reviewed revision; otherwise it ends `stale-review` and the
+  user interrupts again. The backend records the interrupt stage before
+  sending Escape. A lost reply leads to a status read with the same key.
+  An uncertain interrupt requires inspection and never runs again automatically.
+- A node older than version 7 has no transfer commands. The renderer knows
+  this from the negotiated range before sending anything, and its tmux stop
+  sends the plain scoped `claude_tmux_interrupt` and leaves the queue alone.
+- If a stage write fails after admission, the executor records a review state
+  when storage allows. Otherwise the reconciler settles the row once no
+  executor in this process holds its request key (as it does for a row from an
+  earlier process), so the queue's transfer scope is not held busy until a
+  restart. Neither path repeats the interrupt.
+- The renderer restores the saved draft only into an empty composer. On reload
+  or reconnect it reads the owning node. Active operations offer refresh,
+  transferred drafts offer resume and failures offer review. A backend restart
+  leaves the committed draft or original queue intact. A composer that adopted
+  a transfer keeps its operation ID in its autosave while the text is
+  unchanged, so another mounted window can still resume it, and recovery
+  never reapplies an operation that composer already adopted (it was sent,
+  cleared or is still shown). A native composer that recovers a transfer it did
+  not start restores the prompt's queued settings once the session accepts
+  settings changes, and says so when it cannot.
+
 ## Git workflows
 
 The toolbar uses the projects domain on the environment's node.

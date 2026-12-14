@@ -13,6 +13,7 @@ import { retryAgentPromptQueueDispatch } from "@/lib/prompt-queue-sources";
 import { invoke } from "@/lib/native/backend";
 import { claudeTmuxStore } from "@/stores/claudeTmuxStore";
 import { usePromptQueueDispatchRecovery } from "./usePromptQueueDispatchRecovery";
+import { appCommandScope } from "@/lib/node-scope-slots";
 import { appCommandStore } from "@/test/app-command-store";
 
 /**
@@ -52,6 +53,7 @@ function error(message: string): PromptQueueDispatchError {
 /** A source that only records, so publishing never touches a real store. */
 function recordingSource(agent: string): PromptQueueSource {
   return {
+    scope: appCommandScope(),
     agent,
     getQueues: () => new Map(),
     setQueue: () => {},

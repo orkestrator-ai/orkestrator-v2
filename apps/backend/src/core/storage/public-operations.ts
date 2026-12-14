@@ -415,6 +415,18 @@ export class PublicOperationsRepository {
       }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
+      if (input.action === "prompt.transfer") {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.action === input.action && row.scope === input.scope && isActiveRecord(row),
+            )
+          )
+            throw new PublicActionError("busy", "Another prompt transfer is in progress");
+        }
+      }
       if (input.fleet) {
         for (const entry of index.namespaces) {
           const rows = await this.loadNamespaceRecords(entry.id);

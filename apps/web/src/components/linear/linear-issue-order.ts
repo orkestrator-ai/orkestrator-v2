@@ -182,4 +182,4 @@ export function compareIssueOrder(
 export {
   planLinearDrop,
   type LinearDropAnchor,
-} from "@orkestrator/protocol/contract/domains/kanban";
+} from "@orkestrator/protocol/contract/domains/kanban/linear-order";

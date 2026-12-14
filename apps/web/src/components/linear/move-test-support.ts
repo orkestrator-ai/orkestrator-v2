@@ -1,8 +1,5 @@
-import {
-  planLinearDrop,
-  type MoveIntent,
-  type MoveSnapshot,
-} from "@orkestrator/protocol/contract/domains/kanban";
+import type { MoveIntent, MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
+import { planLinearDrop } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import type { LinearIssueListItem } from "@/types/linear";
 
 // Simulate a completed backend batch over the fixture board.

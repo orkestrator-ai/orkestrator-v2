@@ -1,12 +1,14 @@
 import {
   getLinearMoveCommand,
-  LINEAR_MOVE_BATCH_LIMIT,
-  planLinearDrop,
   retryLinearMoveCommand,
   startLinearMoveCommand,
   type MoveIntent,
   type MoveSnapshot,
 } from "@orkestrator/protocol/contract/domains/kanban";
+import {
+  LINEAR_MOVE_BATCH_LIMIT,
+  planLinearDrop,
+} from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import {
   getLinearBoardOptions,
   getLinearIssueWithIds,

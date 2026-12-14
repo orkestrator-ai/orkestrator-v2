@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import {
-  LINEAR_MOVE_BATCH_LIMIT,
-  type MoveIntent,
-  type MoveSnapshot,
-} from "@orkestrator/protocol/contract/domains/kanban";
+import type { MoveIntent, MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
+import { LINEAR_MOVE_BATCH_LIMIT } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import type { ScopeBackend } from "@/lib/backend/scope-backend";
 
 type MoveApi = Pick<ScopeBackend, "getLinearMove" | "startLinearMove" | "retryLinearMove">;

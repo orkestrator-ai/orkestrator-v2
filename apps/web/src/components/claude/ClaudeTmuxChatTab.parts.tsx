@@ -89,6 +89,7 @@ import {
   tmuxElicitationDraftKey,
   usePromptDraftField,
 } from "@/stores/promptDraftStore";
+import { transferTmuxPrompt } from "@/lib/prompt-transfer";
 import { moveAgentPrompt, removeAgentPrompt } from "@/lib/prompt-queue-sources";
 import { composerOccupiedError } from "@/lib/prompt-queue-errors";
 import { fallbackReasoningId } from "@orkestrator/protocol/native-agent";
@@ -1164,18 +1165,7 @@ export function TmuxComposeBar({
         throw composerOccupiedError();
       }
       try {
-        const removed = await removeAgentPrompt<TmuxQueuedMessage>(
-          "claude-tmux",
-          sessionKey,
-          message.id,
-        );
-        if (!removed) return;
-        setValue(sessionKey, removed.text);
-        setFileMentions(sessionKey, []);
-        clearAttachments(sessionKey);
-        for (const attachment of removed.attachments) {
-          addAttachmentToStore(sessionKey, attachment);
-        }
+        await transferTmuxPrompt(tmuxScope, environmentId, sessionKey, message.id, false);
         setQueueDialogOpen(false);
       } catch (error) {
         onQueueError?.(
@@ -1185,16 +1175,7 @@ export function TmuxComposeBar({
         );
       }
     },
-    [
-      addAttachmentToStore,
-      attachments.length,
-      clearAttachments,
-      onQueueError,
-      sessionKey,
-      setFileMentions,
-      setValue,
-      value,
-    ],
+    [tmuxScope, environmentId, sessionKey, attachments.length, value, onQueueError],
   );
 
   const handleMoveQueuedMessage = useCallback(

@@ -191,6 +191,9 @@ export const steerNativeAgentQueuedPromptMock = mock(
   > => ({ outcome: "applied" }),
 );
 export const enqueuePromptQueueMessageMock = mock(async () => {});
+export const transferPendingMock = mock(async () => {});
+let transferred = false;
+let transferItem: Record<string, unknown> | undefined;
 export const removePromptQueueMessageMock = mock(async () => {});
 const movePromptQueueMessageMock = mock(async () => {});
 /**
@@ -935,6 +938,62 @@ export async function installAgentNativeTabFixture() {
     performNativeAgentSessionAction: performNativeAgentSessionActionMock,
     steerNativeAgentQueuedPrompt: steerNativeAgentQueuedPromptMock,
     enqueuePromptQueueMessage: enqueuePromptQueueMessageMock,
+    getPromptTransfer: async (input: {
+      requestId?: string;
+      queueKey: string;
+      environmentId: string;
+    }) => {
+      if (!input.requestId) {
+        // The owning backend's own read, not the tab's: draft recovery reviews
+        // on mount, and the inactive-tab tests count projection reads.
+        const snapshot = await (sessionProjectionMock.getMockImplementation() ?? defaultProjection)(
+          {
+            agent: input.queueKey.split("\0")[0] as AgentPlatform,
+            environmentId: input.environmentId,
+          },
+        );
+        transferItem = snapshot.queue?.items[0] as Record<string, unknown> | undefined;
+      }
+      return {
+        installationId: "owner",
+        namespace: "ns",
+        queueRevision: 1,
+        draftRevision: 0,
+        operation:
+          input.requestId && transferred
+            ? { operationId: "op", state: "succeeded", stage: "draft-ready", actions: ["resume"] }
+            : null,
+      };
+    },
+    startPromptTransfer: async (input: {
+      queueKey: string;
+      environmentId: string;
+      messageId: string;
+    }) => {
+      await transferPendingMock();
+      const item = transferItem;
+      if (!item || input.messageId !== item.id) throw new Error("missing");
+      const [agent, key] = input.queueKey.split("\0");
+      const draftKey = agent + ":" + input.environmentId + ":" + encodeURIComponent(key!);
+      const value = {
+        operationId: "op",
+        text: item.text,
+        attachments: Array.isArray(item.attachments)
+          ? item.attachments.map((a) => ({ ...a, name: a.filename }))
+          : [],
+        mentions: [],
+      };
+      composeDraftRecords.set(draftKey, {
+        draftKey,
+        ownerType: "environment",
+        ownerId: input.environmentId,
+        revision: 1,
+        value,
+        updatedAt: new Date().toISOString(),
+      });
+      transferred = true;
+      return "op";
+    },
     removePromptQueueMessage: removePromptQueueMessageMock,
     movePromptQueueMessage: movePromptQueueMessageMock,
     beginPromptQueueMessageEdit: beginPromptQueueMessageEditMock,
@@ -1042,6 +1101,8 @@ export async function installAgentNativeTabFixture() {
     steerNativeAgentQueuedPromptMock.mockReset();
     steerNativeAgentQueuedPromptMock.mockResolvedValue({ outcome: "applied" });
     enqueuePromptQueueMessageMock.mockClear();
+    transferred = false;
+    transferPendingMock.mockClear();
     removePromptQueueMessageMock.mockClear();
     movePromptQueueMessageMock.mockClear();
     beginPromptQueueMessageEditMock.mockReset();

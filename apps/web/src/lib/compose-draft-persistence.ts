@@ -24,6 +24,14 @@ import { getNodeConnectivity, onNodeReconnected } from "@/lib/transport-connecti
 
 interface ComposeDraftWrites {
   readonly writeChains: Map<string, Promise<void>>;
+  readonly pendingTransfers: Set<string>;
+  /**
+   * The last transferred draft each key adopted in this scope: its operation
+   * and the text it entered the composer with. Recovery never re-adopts that
+   * operation (the composer either still shows it or has consumed it), and a
+   * save keeps its operation id while the text is still the adopted one.
+   */
+  readonly adoptedTransfers: Map<string, AdoptedTransfer>;
   readonly closing: Set<string>;
   readonly closeConflicts: Set<string>;
   readonly defaultRevisionStates: Map<string, DraftRevisionState>;
@@ -68,6 +76,8 @@ const composeDraftWrites = defineScopedSlot<ComposeDraftWrites>("compose-draft-w
   });
   return {
     writeChains,
+    pendingTransfers: new Set(),
+    adoptedTransfers: new Map(),
     closing: new Set(),
     closeConflicts: new Set(),
     defaultRevisionStates: new Map(),
@@ -206,6 +216,7 @@ export function loadComposeDraft<T>(
   draftKey: string,
   revisionState?: DraftRevisionState,
   scope: NodeScope = appCommandScope(),
+  canRestoreTransfer?: () => boolean,
 ): Promise<Awaited<ReturnType<typeof backend.getComposeDraft<T>>>> {
   const writes = composeDraftWrites(scope);
   return enqueue(writes, draftKey, async () => {
@@ -214,11 +225,67 @@ export function loadComposeDraft<T>(
     await writes.retries.flushInline(draftKey).catch(() => undefined);
     const draft = await writes.api.getComposeDraft<T>(draftKey);
     const state = revisionStateFor(writes, draftKey, revisionState);
+    if (draft?.sourcePromptQueue && canRestoreTransfer && !canRestoreTransfer()) {
+      // A failed hydration must not give the next local write permission to
+      // replace a transferred draft it never displayed.
+      if (state.revision !== draft.revision) state.conflictRevision = draft.revision;
+      return null;
+    }
     if (!writes.closeConflicts.has(draftKey)) {
       state.revision = draft?.revision ?? 0;
       state.conflictRevision = null;
     }
     return draft;
+  });
+}
+
+export function pendingDraftTransfers(scope: NodeScope) {
+  return composeDraftWrites(scope).pendingTransfers;
+}
+
+export interface AdoptedTransfer {
+  readonly operationId: string;
+  readonly text: string;
+}
+
+/** The transfer `key`'s composer last adopted in `scope`, if any. */
+export function adoptedDraftTransfer(key: string, scope: NodeScope): AdoptedTransfer | undefined {
+  return composeDraftWrites(scope).adoptedTransfers.get(key);
+}
+
+/** Records that a transferred draft entered `key`'s composer in `scope`. */
+export function recordAdoptedDraftTransfer(
+  key: string,
+  scope: NodeScope,
+  operationId: string,
+  text: string,
+): void {
+  composeDraftWrites(scope).adoptedTransfers.set(key, { operationId, text });
+}
+/** Only adopt the revision if the matching value actually entered the composer. */
+export function adoptTransferredDraft<T extends { operationId?: string }>(
+  key: string,
+  scope: NodeScope,
+  operationId: string,
+  apply: (value: T) => boolean,
+) {
+  const writes = composeDraftWrites(scope);
+  return enqueue(writes, key, async () => {
+    const draft = await writes.api.getComposeDraft<T>(key);
+    const state = revisionStateFor(writes, key);
+    if (
+      !draft ||
+      draft.value?.operationId !== operationId ||
+      writes.closing.has(key) ||
+      writes.closeConflicts.has(key) ||
+      state.conflictRevision !== null ||
+      !apply(draft.value)
+    )
+      return false;
+    state.revision = draft.revision;
+    const text = (draft.value as { text?: unknown }).text;
+    writes.adoptedTransfers.set(key, { operationId, text: typeof text === "string" ? text : "" });
+    return true;
   });
 }
 

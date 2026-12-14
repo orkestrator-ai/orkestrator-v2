@@ -221,7 +221,9 @@ exit 0
           releaseGitHub.resolve();
           await settled;
         }
-        expect(await settled).toBe(githubError);
+        expect(String(await settled)).toBe(
+          "Error: GitHub credential update failed (unexpected error)",
+        );
       },
     );
   } finally {

@@ -7,7 +7,7 @@ import { GatewayContext } from "../../../apps/backend/src/gateway-context.js";
 import { GatewayLifecycle } from "../../../apps/backend/src/gateway-lifecycle.js";
 import os from "node:os";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { chmod, cp, mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defaultDataDir } from "../../../apps/backend/src/data-dir.js";
 import {
@@ -15,7 +15,9 @@ import {
   DEFAULT_GATEWAY_PORT,
 } from "../../../apps/backend/src/fixed-ports.js";
 import * as connection from "../src/client/service-connection.js";
-import { freeServicePort } from "../src/client/commands/service.js";
+import { freeServicePort, managerJobState } from "../src/client/commands/service.js";
+import { serviceManagerCommands } from "../src/client/service-units.js";
+import { createBackendOwnershipLock } from "@orkestrator/protocol/node/process-owner-lock";
 import { parseOptions } from "../../../apps/backend/src/options.js";
 import { runClient } from "../src/client/main.js";
 import { captureIo, createSandbox, type ClientSandbox } from "./support/client-harness.js";
@@ -36,6 +38,7 @@ afterEach(async () => {
 async function fixture(
   options: {
     publish?: boolean;
+    owner?: "desktop" | "service";
     tty?: boolean;
     credentialFailure?: boolean;
     defaultDir?: boolean;
@@ -67,6 +70,7 @@ async function fixture(
         JSON.stringify({
           version: 1,
           type: "orkestrator-backend-instance",
+          owner: options.owner,
           installationId: "install-1",
           generation: "fresh",
           pid: process.pid,
@@ -638,3 +642,280 @@ test("interruption during installation prevents launcher and release activation"
   expect(activate).not.toHaveBeenCalled();
   expect(config).not.toHaveBeenCalled();
 });
+
+test("desktop service opt-in survives reinstall, status distinguishes ownership, uninstall reverts", async () => {
+  const f = await fixture({ owner: "service" });
+  expect((await f.run(["--desktop", "--dry-run"])).code).toBe(0);
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+  expect((await f.run(["--desktop"])).code).toBe(0);
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(true);
+  expect((await f.run()).code).toBe(0);
+  expect(installedArgs(f.dataDir)).toEqual(["--control-host", "127.0.0.1", "--command-node"]);
+  const io = captureIo(f.box.env, f.box.root);
+  const service = (command: string) =>
+    runClient(["service", command, "--data-dir", f.dataDir, "--output", "json"], {
+      io,
+      version: "9.9.9",
+    });
+  expect(await service("status")).toBe(0);
+  expect(JSON.parse(io.out.join("")).result).toMatchObject({
+    desktopMode: "service",
+    activeOwner: "service",
+  });
+  expect(await service("uninstall")).toBe(0);
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+  expect(existsSync(path.join(f.dataDir, "backend/service.json"))).toBe(true);
+});
+
+test("an unconfirmed service stop keeps the desktop opted in and retains releases", async () => {
+  const f = await fixture({ owner: "service" });
+  expect((await f.run(["--desktop"])).code).toBe(0);
+  f.manager.mockImplementation((() => ({
+    status: 1,
+    stdout: "",
+    stderr: "refused",
+  })) as unknown as typeof childProcess.spawnSync);
+  const io = captureIo(f.box.env, f.box.root);
+  expect(
+    await runClient(["service", "uninstall", "--data-dir", f.dataDir, "--purge"], {
+      io,
+      version: "9.9.9",
+    }),
+  ).not.toBe(0);
+  expect(io.err.join("")).toContain("Could not confirm service shutdown");
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(true);
+  expect(existsSync(standalone.standaloneLayout(f.dataDir).releases)).toBe(true);
+});
+
+test("a live desktop blocks service activation before enrollment", async () => {
+  const f = await fixture({ owner: "desktop" });
+  const descriptor = {
+    type: "orkestrator-backend-instance",
+    version: 1,
+    owner: "desktop",
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    processIdentity: (await readLinuxProcessIdentity(process.pid)) ?? undefined,
+    installationId: "bk_test",
+    generation: "existing",
+    appVersion: "9.9.9",
+    publicApiSchemaVersion: 1,
+    dataDir: f.dataDir,
+    authFile: f.authFile,
+    url: ADDRESS,
+  };
+  await writeFile(path.join(f.dataDir, "backend-instance.json"), JSON.stringify(descriptor), {
+    mode: 0o600,
+  });
+  const result = await f.run(["--desktop"]);
+  expect(result.code).not.toBe(0);
+  expect(result.err).toContain("Quit the desktop");
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+  expect(f.manager).not.toHaveBeenCalled();
+});
+
+async function unitFile(f: Awaited<ReturnType<typeof fixture>>): Promise<string> {
+  const io = captureIo(f.box.env, f.box.root);
+  const code = await runClient(
+    ["service", "install", "--data-dir", f.dataDir, "--yes", "--dry-run", "--output", "json"],
+    { io, version: "9.9.9" },
+  );
+  expect(code).toBe(0);
+  return JSON.parse(io.out.join("")).result.unit.file as string;
+}
+
+function uninstall(f: Awaited<ReturnType<typeof fixture>>, ...extra: string[]) {
+  const io = captureIo(f.box.env, f.box.root);
+  return runClient(["service", "uninstall", "--data-dir", f.dataDir, ...extra], {
+    io,
+    version: "9.9.9",
+  }).then((code) => ({ code, err: io.err.join("") }));
+}
+
+function reply(status: number | null, stdout = "", error?: Error) {
+  return {
+    status,
+    stdout,
+    stderr: "",
+    pid: 1,
+    output: [null, stdout, ""],
+    signal: status === null ? "SIGTERM" : null,
+    ...(error ? { error } : {}),
+  };
+}
+
+/** A simulated manager answering each command line from `answer`. */
+const managerReply = (answer: (args: string[]) => ReturnType<typeof reply>) =>
+  ((_command: string, args: string[]) => answer(args)) as unknown as typeof childProcess.spawnSync;
+
+test("manager status probes prove shutdown only when they name the job absent or inactive", () => {
+  expect(managerJobState("systemd", { status: 3, stdout: "inactive\n", output: "" })).toBe(
+    "stopped",
+  );
+  expect(managerJobState("systemd", { status: 3, stdout: "failed\n", output: "" })).toBe("stopped");
+  expect(managerJobState("systemd", { status: 0, stdout: "active\n", output: "" })).toBe("running");
+  expect(managerJobState("systemd", { status: 1, stdout: "", output: "bus error" })).toBe(
+    "unknown",
+  );
+  expect(managerJobState("launchd", { status: 113, stdout: "", output: "" })).toBe("stopped");
+  expect(
+    managerJobState("launchd", {
+      status: 1,
+      stdout: "",
+      output: 'Could not find service "x" in domain',
+    }),
+  ).toBe("stopped");
+  expect(managerJobState("launchd", { status: 0, stdout: "", output: "" })).toBe("running");
+  // A timed-out or unrunnable probe is never proof.
+  expect(managerJobState("launchd", { status: null, stdout: "", output: "" })).toBe("unknown");
+  expect(managerJobState("systemd", { status: null, stdout: "", output: "" })).toBe("unknown");
+});
+
+test("uninstall with the unit file gone still refuses while the manager reports the job running", async () => {
+  const f = await fixture({ owner: "service" });
+  expect((await f.run(["--desktop"])).code).toBe(0);
+  await rm(await unitFile(f), { force: true });
+  // Stopping by name fails, and the status probe answers that it is still active.
+  f.manager.mockImplementation(
+    managerReply((args) =>
+      args.includes("is-active") || args.includes("print") ? reply(0, "active\n") : reply(1),
+    ),
+  );
+  const result = await uninstall(f, "--purge");
+  expect(result.code).not.toBe(0);
+  expect(result.err).toContain("Could not confirm service shutdown");
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(true);
+  expect(existsSync(standalone.standaloneLayout(f.dataDir).releases)).toBe(true);
+  // Stop and status calls ran by unit name although the file was gone.
+  expect(f.manager).toHaveBeenCalled();
+});
+
+test("uninstall with ambiguous manager answers and no descriptor keeps enrollment and releases", async () => {
+  const f = await fixture({ owner: "service" });
+  expect((await f.run(["--desktop"])).code).toBe(0);
+  await rm(path.join(f.dataDir, "backend-instance.json"), { force: true });
+  f.manager.mockImplementation(
+    managerReply(() => reply(null, "", new Error("spawnSync ETIMEDOUT"))),
+  );
+  const result = await uninstall(f, "--purge");
+  expect(result.code).not.toBe(0);
+  expect(result.err).toContain("Could not confirm service shutdown");
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(true);
+  expect(existsSync(await unitFile(f))).toBe(true);
+  expect(existsSync(standalone.standaloneLayout(f.dataDir).releases)).toBe(true);
+});
+
+test("uninstall with the unit file gone proceeds once the manager confirms the job is absent", async () => {
+  const f = await fixture({ owner: "service" });
+  expect((await f.run(["--desktop"])).code).toBe(0);
+  await rm(await unitFile(f), { force: true });
+  await rm(path.join(f.dataDir, "backend-instance.json"), { force: true });
+  f.manager.mockImplementation(
+    managerReply((args) =>
+      args.includes("is-active")
+        ? reply(3, "inactive\n")
+        : args.includes("print")
+          ? reply(113)
+          : reply(1),
+    ),
+  );
+  const result = await uninstall(f, "--purge");
+  expect(result.code).toBe(0);
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+  expect(existsSync(standalone.standaloneLayout(f.dataDir).root)).toBe(false);
+});
+
+test("a unit write failure on a new enrollment leaves the desktop unenrolled", async () => {
+  const f = await fixture({ owner: "service" });
+  // A directory where the unit file goes makes the write fail.
+  await mkdir(await unitFile(f), { recursive: true });
+  const result = await f.run(["--desktop"]);
+  expect(result.code).not.toBe(0);
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+  expect(f.manager).not.toHaveBeenCalled();
+});
+
+test("a start failure after a new enrollment stops the new unit and restores desktop management", async () => {
+  const f = await fixture({ owner: "service" });
+  const file = await unitFile(f);
+  const wait = spyOn(connection, "awaitServiceConnection").mockRejectedValue(
+    new Error("orkestrator@9.9.9 did not start"),
+  );
+  restores.push(() => wait.mockRestore());
+  const result = await f.run(["--desktop"]);
+  expect(result.code).not.toBe(0);
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+  expect(existsSync(file)).toBe(false);
+  const calls = f.manager.mock.calls.map((call) => [call[0], ...((call[1] as string[]) ?? [])]);
+  expect(calls).toContainEqual(serviceManagerCommandsFor(file).unload[0]!);
+});
+
+test("a start failure on a reinstall keeps the existing unenrolled service's unit", async () => {
+  const f = await fixture({ owner: "service" });
+  expect((await f.run()).code).toBe(0);
+  const file = await unitFile(f);
+  const wait = spyOn(connection, "awaitServiceConnection").mockRejectedValue(
+    new Error("orkestrator@9.9.9 did not start"),
+  );
+  restores.push(() => wait.mockRestore());
+  expect((await f.run(["--desktop"])).code).not.toBe(0);
+  expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+  expect(existsSync(file)).toBe(true);
+});
+
+test.each(["descriptor", "lock"] as const)(
+  "a desktop that starts during the download (%s) blocks enrollment",
+  async (evidence) => {
+    const f = await fixture({ owner: "service" });
+    let release: (() => void) | null = null;
+    const install = spyOn(standalone, "installRelease").mockImplementation(async () => {
+      if (evidence === "lock") release = createBackendOwnershipLock(f.dataDir)();
+      else
+        await writeFile(
+          path.join(f.dataDir, "backend-instance.json"),
+          JSON.stringify({
+            type: "orkestrator-backend-instance",
+            version: 1,
+            owner: "desktop",
+            pid: process.pid,
+            startedAt: new Date().toISOString(),
+            processIdentity: (await readLinuxProcessIdentity(process.pid)) ?? undefined,
+            installationId: "bk_test",
+            generation: "existing",
+            appVersion: "9.9.9",
+            publicApiSchemaVersion: 1,
+            dataDir: f.dataDir,
+            authFile: f.authFile,
+            url: ADDRESS,
+          }),
+          { mode: 0o600 },
+        );
+      return standalone.releaseDirectory(standalone.standaloneLayout(f.dataDir), "9.9.9");
+    });
+    const activate = spyOn(standalone, "activateRelease");
+    restores.push(() => {
+      install.mockRestore();
+      activate.mockRestore();
+    });
+    try {
+      const result = await f.run(["--desktop"]);
+      expect(result.code).not.toBe(0);
+      expect(result.err).toContain(
+        evidence === "lock" ? "Another backend is starting" : "Quit the desktop",
+      );
+      expect(standalone.desktopUsesService(f.dataDir)).toBe(false);
+      expect(activate).not.toHaveBeenCalled();
+      expect(f.manager).not.toHaveBeenCalled();
+    } finally {
+      (release as (() => void) | null)?.();
+    }
+  },
+);
+
+function serviceManagerCommandsFor(file: string) {
+  return serviceManagerCommands({
+    manager: process.platform === "darwin" ? "launchd" : "systemd",
+    name: path.basename(file).replace(/\.plist$/, ""),
+    file,
+  });
+}

@@ -133,3 +133,35 @@ readiness loop saw the child's first event. The branch does not touch the
 mail benchmark or anything it imports. The runner's isolated rerun passed
 all 20 tests in 3.14 s (artifacts in `/tmp/orkestrator-test-run.2QP4mD`).
 `mise run flaky:recurrence -- 10254 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0` reported the case open.
+
+### Backend diff reviews address findings, and the mail benchmark fix
+
+The Address Findings stage on branch `backend-diff-reviews-2340e43a6f2a-r1`
+(merge base `7b778826866dfece4c650a7f6c090b4ac4b19cc0`) ran
+`mise run test:logged -- --name review-default-tests -- mise run test`,
+which exited 1 after 814.7 s of test groups. The root Node group reported
+2,747 passes, one failure and one skip across 220 files.
+`SIGTERM unwinds configured fixtures and awaits cleanup before exit` in
+`tests/unit/tmux-mail-benchmark.test.ts:167` hit `ENOENT` opening the
+fixture's `events` file after 3,226 ms. The runner's isolated rerun of the
+file passed in 2.5 s. `mise run flaky:recurrence -- 10254 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0`
+reported the case open.
+
+**Root cause (mail benchmark signal cases).** The parent gave the spawned
+child 300 polls of 10 ms, about three seconds, to boot Bun, import the
+benchmark scripts and write `waiting` to `events`. It then read the file
+unconditionally. On a loaded host the child takes longer than that, so the
+read found no file. Every recorded failure stopped at 3.2 to 3.4 s, which
+matches the poll budget, not the test's 15 s timeout.
+
+**Reproduction.** Forty concurrent
+`bun test <file> -t "unwinds configured"` runs of the previous test on a
+16-core host failed in all 40 with the same `ENOENT`.
+
+**Fix.** The child fixture now prints a ready line on stdout once it is
+parked in the benchmark's wait. The parent awaits that line, or the child's
+exit, with only the test's own timeout as the bound, before signalling it.
+The same 40-way concurrent run of the fixed test passed 40 of 40 (2 pass,
+0 fail each). The `apps/backend/src/core/build-pipeline/service-recovery.test.ts`
+held-dispatch timeout in this case is not addressed by that fix, so the case
+stays open.

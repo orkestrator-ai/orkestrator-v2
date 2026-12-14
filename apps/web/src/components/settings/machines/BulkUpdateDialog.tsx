@@ -41,11 +41,18 @@ export function BulkUpdateDialog({
   open,
   onOpenChange,
   onConfirm,
+  problem = null,
+  starting = false,
 }: {
   machines: MachineEntry[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The owner closes the dialog once the update has started. */
   onConfirm: (choice: BulkUpdateChoice) => void;
+  /** Why the update cannot start, shown in the dialog. */
+  problem?: string | null;
+  /** The start request is on its way. */
+  starting?: boolean;
 }) {
   const [whenIdle, setWhenIdle] = useState(false);
   const [maxWait, setMaxWait] = useState<number>(3_600);
@@ -128,6 +135,11 @@ export function BulkUpdateDialog({
               This window&apos;s machine is asked last. The page reconnects when it is back.
             </p>
           ) : null}
+          {problem ? (
+            <p role="alert" className="text-xs text-failure" data-testid="bulk-update-problem">
+              {problem}
+            </p>
+          ) : null}
           <div className="flex items-center justify-between gap-4">
             <Label htmlFor="bulk-update-when-idle" className="text-sm font-normal">
               Wait until no agent or pipeline is running
@@ -157,10 +169,20 @@ export function BulkUpdateDialog({
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            onClick={() => onConfirm({ whenIdle, maxWaitSeconds: maxWait })}
-            disabled={count === 0}
+            onClick={(event) => {
+              // Stay open until the owner knows the update started.
+              event.preventDefault();
+              onConfirm({ whenIdle, maxWaitSeconds: maxWait });
+            }}
+            disabled={count === 0 || starting || !!problem}
           >
-            {whenIdle ? "Update when idle" : count === 1 ? "Update" : `Update ${count} machines`}
+            {starting
+              ? "Starting…"
+              : whenIdle
+                ? "Update when idle"
+                : count === 1
+                  ? "Update"
+                  : `Update ${count} machines`}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

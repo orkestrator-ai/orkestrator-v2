@@ -1,6 +1,8 @@
 import {
   cancelHostUpdateCommand,
   getFleetUpdatePolicyCommand,
+  getFleetUpdateCommand,
+  startFleetUpdateCommand,
   getHostMaintenanceCommand,
   getHostRestartImpactCommand,
   requestHostUpdateCheckCommand,
@@ -46,6 +48,12 @@ function fleetUpdates(context: CommandContext) {
 }
 
 export function registerHostMaintenanceCommands(register: CommandRegistrar): void {
+  function batch(context: CommandContext) {
+    if (!context.fleetUpdate) throw new Error("Fleet updates unavailable");
+    return context.fleetUpdate;
+  }
+  register(getFleetUpdateCommand, (args, context) => batch(context).read(args.requestId));
+  register(startFleetUpdateCommand, (args, context) => batch(context).submit(args));
   // The command node's opt-in "keep leaves on this node's version" policy
   // (plan item 5006), which asks leaves for updates through these same commands.
   register(getFleetUpdatePolicyCommand, (_args, context) => fleetUpdates(context).policy());

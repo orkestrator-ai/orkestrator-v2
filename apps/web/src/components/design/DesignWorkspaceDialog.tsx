@@ -7,7 +7,12 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { toast } from "sonner";
+import {
+  designGetLaunchCommand,
+  designLaunchCommand,
+  type DesignLaunchProgress,
+} from "@orkestrator/protocol/contract/domains/design";
+import { DesignLaunchHistory } from "./DesignLaunchHistory";
 import type { DesignCanvas } from "@orkestrator/protocol/design-canvas";
 import type { CreatableTabType, CreateTabOptions } from "@/contexts/TerminalContext";
 import { MAX_TABS } from "@/contexts";
@@ -36,11 +41,9 @@ import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { buildReviewModelCatalog, type ReviewCatalogModels } from "@/lib/review-launch-options";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
-import {
-  handTabInitialPromptToBackend,
-  type TabInitialPromptOptions,
-} from "@/lib/tab-initial-prompt";
+import { type TabInitialPromptOptions } from "@/lib/tab-initial-prompt";
 import { createSessionKey } from "@/lib/utils";
+import { createUuid } from "@/lib/uuid";
 import { configStore, useConfigStore } from "@/stores";
 import { environmentStore } from "@/stores/environmentStore";
 import type { AppConfig, Environment } from "@/types";
@@ -54,15 +57,14 @@ import type { StoreApi } from "zustand/vanilla";
 import { createUniqueTabId } from "@/components/terminal/TerminalContainer.helpers";
 import {
   classifyTransportError,
-  designAction,
-  designApiFor,
+  design,
   designBackendKeyFor,
   failureOf,
-  getCapabilities,
   importDesignDocument,
   importDesignHostFile,
 } from "@/lib/design-client";
 import {
+  buildDesignAgentContextAnnotation,
   DESIGN_AGENTS,
   DESIGN_AGENT_LABELS,
   DESIGN_BRIEF_EXAMPLES,
@@ -70,13 +72,10 @@ import {
   DESIGN_CONTENT_EXPLANATION,
   DESIGN_FRAME_PRESETS,
   DESIGN_NAME_MAX,
-  DesignLaunchError,
-  launchDesignWorkspace,
   designReadinessDeps,
   loadDesignReadiness,
   rendererUnavailable,
   readDesignImport,
-  runDesignLifecycle,
   validateDesignName,
   type DesignAgent,
   type DesignFramePresetId,
@@ -101,6 +100,15 @@ import { DesignLibrary } from "./DesignLibrary";
 export type DesignWorkspaceMode = "new" | "open" | "saved";
 type AgentChoice = DesignAgent | "none";
 type CreateTab = (type: CreatableTabType, options?: CreateTabOptions) => boolean;
+
+/** A launch as it was submitted; later edits to the form never change it. */
+interface SubmittedLaunch {
+  name: string;
+  /** Whether a brief was sent; without one the agent opens with the design as context. */
+  brief: boolean;
+  images: readonly DesignPromptImage[];
+  promptOptions: TabInitialPromptOptions;
+}
 
 const DEFAULT_ENABLED_AGENTS: readonly string[] = ["claude", "codex", "opencode"];
 const MODE_TAB_CLASS = "h-auto min-h-8 min-w-0 px-1.5 py-1 whitespace-normal sm:px-3";
@@ -130,22 +138,14 @@ function focusTab(layouts: StoreApi<PaneLayoutState>, environmentId: string, tab
   return true;
 }
 
-function removeTab(layouts: StoreApi<PaneLayoutState>, environmentId: string, tabId: string) {
-  const store = layouts.getState();
-  const pane = store.findPaneWithTab(tabId, environmentId);
-  if (pane) store.removeTab(pane.id, tabId, environmentId);
-}
-
 const errorText = (error: unknown) => failureOf(error).message;
 
 /**
- * The settings the mounted tab would send its opening prompt with, so the
- * backend queue and the renderer fallback start the same session.
+ * Use the same model settings for the queued brief and the mounted tab.
  */
 function designInitialPromptOptions(
   environment: Environment | undefined,
   platform: DesignAgent,
-  images: readonly DesignPromptImage[],
   models: ReviewCatalogModels,
   config: AppConfig,
 ): TabInitialPromptOptions {
@@ -159,16 +159,9 @@ function designInitialPromptOptions(
     ? configured.fastMode
     : undefined;
   return {
-    model: configured.model,
-    reasoningEffort: configured.reasoningEffort,
+    ...(configured.model ? { model: configured.model } : {}),
+    ...(configured.reasoningEffort ? { reasoningEffort: configured.reasoningEffort } : {}),
     ...(typeof fastMode === "boolean" ? { fastMode } : {}),
-    mode: "build",
-    attachments: images.map((image) => ({
-      id: image.id,
-      type: image.type,
-      path: image.path,
-      filename: image.name,
-    })),
   };
 }
 
@@ -198,7 +191,7 @@ export function DesignWorkspaceDialog({
   const nodeScope = useNodeScope();
   const paneLayouts = nodeScope.store(paneLayoutStore);
   // Every design call goes to this node, the one that holds the canvas (plan item 4007).
-  const nodeDesign = designApiFor(nodeScope);
+
   const loadReadiness = useMemo(
     () =>
       loadReadinessOverride ??
@@ -209,8 +202,11 @@ export function DesignWorkspaceDialog({
   const scope = `${backendKey}\u0000${environmentId}`;
   const scopeRef = useRef(scope);
   useLayoutEffect(() => {
-    scopeRef.current = scope;
-  }, [scope]);
+    scopeRef.current = open ? scope : "";
+    return () => {
+      scopeRef.current = "";
+    };
+  }, [scope, open]);
 
   const [mode, setMode] = useState<DesignWorkspaceMode>(initialMode);
   // The draft lives here, outside the tab panels, so switching modes, closing
@@ -304,6 +300,16 @@ export function DesignWorkspaceDialog({
   useEffect(() => {
     importEpoch.current++;
   }, [scope]);
+  // Closing abandons a pending picker or import: its late result must not open a tab,
+  // and the reopened dialog must not stay busy waiting for it.
+  const [renderedOpen, setRenderedOpen] = useState(open);
+  if (renderedOpen !== open) {
+    setRenderedOpen(open);
+    if (!open) setBusy(false);
+  }
+  useLayoutEffect(() => {
+    if (!open) importEpoch.current++;
+  }, [open]);
 
   // Layout facts follow the pane store so open/focus choices stay current.
   // Subscribing to this environment's layout re-renders on tab/pane changes;
@@ -374,168 +380,210 @@ export function DesignWorkspaceDialog({
     [createTab, environmentId, onOpenChange, paneLayouts],
   );
 
+  const [pendingLaunch, setPendingLaunch] = useState<{
+    scope: string;
+    requestId: string;
+    installationId: string;
+    /** What was submitted, so a later check never seeds edits made since. */
+    launch: SubmittedLaunch;
+  } | null>(null);
+  const previous = pendingLaunch?.scope === scope ? pendingLaunch : null;
+  const launchEpoch = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      launchEpoch.current++;
+    },
+    [scope, open],
+  );
+  /** Open the canvas with its agent beside it, seeding a context-only opening as submitted. */
+  const placeWorkspace = (result: DesignLaunchProgress, submitted: SubmittedLaunch) => {
+    const { canvasId, tabId, agent: platform } = result;
+    if (!canvasId || !createTab || !plan.ok) return false;
+    if (tabId && focusTab(paneLayouts, environmentId, tabId)) return true;
+    const canvasTabId = createUniqueTabId("design");
+    if (
+      !createTab("design-canvas", {
+        canvasId,
+        tabId: canvasTabId,
+        designPlacement: plan.placement,
+      })
+    )
+      throw new Error("Could not open a tab for the design canvas.");
+    if (!platform || !tabId) return true;
+    const sessionKey = createSessionKey(environmentId, tabId);
+    const { promptOptions } = submitted;
+    let created = false;
+    try {
+      if (!submitted.brief) {
+        if (!addDesignImagesToDraft(sessionKey, submitted.images, composeDrafts))
+          throw new Error(
+            "Too many images for this conversation. Remove some images and try again.",
+          );
+        const drafts = composeDrafts.getState();
+        const annotation = buildDesignAgentContextAnnotation({
+          id: tabId + "-design-context",
+          canvasId,
+          canvasName: submitted.name,
+        });
+        const { annotations } = nativeComposeDraft(drafts, sessionKey);
+        if (!annotations.some((existing) => existing.id === annotation.id))
+          drafts.updateDraft(sessionKey, { annotations: [...annotations, annotation] });
+      }
+      created = createTab(platform, {
+        tabId,
+        embedIn: canvasTabId,
+        agentLaunchMode: "native",
+        displayTitle: "Design",
+        lockNativePlatform: true,
+        initialAgentModel: promptOptions.model,
+        initialReasoningEffort: promptOptions.reasoningEffort,
+        initialFastMode: promptOptions.fastMode,
+        initialConversationMode: "build",
+      });
+      if (!created) throw new Error("Could not open the design agent tab.");
+    } finally {
+      if (
+        !created &&
+        !submitted.brief &&
+        !paneLayouts.getState().findPaneWithTab(tabId, environmentId)
+      )
+        composeDrafts.getState().clearDraft(sessionKey);
+    }
+    return true;
+  };
+
   const create = async () => {
     setNameTouched(true);
+    // Checking an earlier launch only reads it and opens what it saved, so the
+    // form's own blockers do not apply to it.
     if (
       busy ||
-      nameProblem ||
-      createBlocker ||
-      !createTab ||
-      !plan.ok ||
+      (!previous && (nameProblem || createBlocker || !createTab || !plan.ok)) ||
       !imagePaste.tryBeginSubmission()
     )
       return;
-    const launchScope = scopeRef.current;
-    const images = withAgent ? briefImages : [];
+    const epoch = ++launchEpoch.current;
+    const current = () => launchEpoch.current === epoch && scopeRef.current === scope;
     setBusy(true);
     setError(null);
     setRecovery(null);
     try {
-      // Readiness also probes the renderer, so it can still be loading when
-      // Create is pressed. Session support does not depend on the renderer:
-      // read it directly rather than silently leave the agent unlinked.
-      const sessions = view
-        ? view.protocol === "v2" && Boolean(view.capabilities?.sessions)
-        : withAgent &&
-          (await getCapabilities(backendKey, nodeScope).then(
-            (capabilities) => Boolean(capabilities.sessions),
-            () => false,
-          ));
-      if (launchScope !== scopeRef.current) return;
-      const canvasTabId = createUniqueTabId("design");
-      const result = await launchDesignWorkspace({
-        name,
-        agent: withAgent ? agent : null,
-        brief,
-        framePreset: preset,
-        placement: plan.placement,
-        canvasTabId,
-        agentTabId: createUniqueTabId("design-agent"),
-        createCanvas: (canvasName) =>
-          designAction<DesignCanvas>(
-            environmentId,
-            "create_canvas",
-            { name: canvasName },
-            nodeScope,
-          ),
-        createFrame: (canvas, frame) =>
-          designAction<{ canvasRevision: number }>(
-            environmentId,
-            "create_frame",
-            { canvasId: canvas.id, expectedRevision: canvas.revision, x: 0, y: 0, ...frame },
-            nodeScope,
-          ),
-        openCanvas: (canvasId, tabId, placement) =>
-          createTab("design-canvas", {
-            canvasId,
-            tabId,
-            designPlacement: placement,
-          }),
-        createAgentTab: (platform, tabId, opening) => {
-          // Keep the staged images visible while the opening prompt is pending.
-          // The renderer fallback and backend queue each receive the launch's files.
-          const sessionKey = createSessionKey(environmentId, tabId);
-          if (!addDesignImagesToDraft(sessionKey, images, composeDrafts))
-            throw new Error(
-              "Too many images for this conversation. Remove some images and try again.",
-            );
-          // Without a brief nothing is sent: the canvas context waits in the
-          // composer and goes with the user's own first message.
-          const initialPrompt = opening.kind === "prompt" ? opening.prompt : undefined;
-          if (opening.kind === "context") {
-            const drafts = composeDrafts.getState();
-            const current = nativeComposeDraft(drafts, sessionKey).annotations;
-            drafts.updateDraft(sessionKey, { annotations: [...current, opening.annotation] });
-          }
-          const promptOptions = designInitialPromptOptions(
-            environments.getState().getEnvironmentById(environmentId),
-            platform,
-            images,
-            modelCatalog.getState(),
-            configs.getState().config,
-          );
-          let created = false;
-          try {
-            // The prompt stays on the tab as the renderer fallback until the
-            // backend queue has it; see `handTabInitialPromptToBackend`.
-            created = createTab(platform, {
-              tabId,
-              // Opened into the design, so it fits even at the tab limit.
-              embedIn: canvasTabId,
-              agentLaunchMode: "native",
-              displayTitle: "Design",
-              lockNativePlatform: true,
-              ...(initialPrompt ? { initialPrompt, initialPromptAttachments: images } : {}),
-              initialAgentModel: promptOptions.model,
-              initialReasoningEffort: promptOptions.reasoningEffort,
-              initialFastMode: promptOptions.fastMode,
-              initialConversationMode: "build",
-            });
-            if (created && initialPrompt)
-              void handTabInitialPromptToBackend(
-                {
-                  environmentId,
-                  tabId,
-                  agent: platform,
-                  prompt: initialPrompt,
-                  options: promptOptions,
-                },
-                undefined,
-                nodeScope,
-              ).catch((reason) => {
-                toast.error("Could not send the design opening prompt", {
-                  description: errorText(reason),
-                });
-              });
-            return created;
-          } finally {
-            const store = paneLayouts.getState();
-            if (
-              !created &&
-              (images.length > 0 || opening.kind === "context") &&
-              !store.findPaneWithTab(tabId, environmentId)
-            )
-              composeDrafts.getState().clearDraft(sessionKey);
-          }
-        },
-        hasTab: (tabId) => Boolean(paneLayouts.getState().findPaneWithTab(tabId, environmentId)),
-        removeTab: (tabId) => removeTab(paneLayouts, environmentId, tabId),
-        deleteCanvas: (canvasId, revision) =>
-          runDesignLifecycle(
-            environmentId,
-            canvasId,
-            { kind: "delete_canvas" },
-            {
-              canvasRevision: revision,
-            },
-            nodeDesign,
-          ),
-        ...(sessions
-          ? {
-              linkSession: (canvasId: string, tabId: string, platform: DesignAgent) =>
-                nodeDesign.linkSession(environmentId, canvasId, {
-                  tabId,
-                  platform,
-                  role: "design",
-                }),
-            }
-          : {}),
+      const nodeDesign = design(nodeScope);
+
+      const snapshot = await nodeDesign.command(designGetLaunchCommand, {
+        environmentId,
+        ...(previous ? { requestId: previous.requestId } : {}),
       });
-      if (launchScope !== scopeRef.current) return;
-      if (result.linkWarning) toast.warning(result.linkWarning);
-      setBrief("");
-      setBriefImages([]);
-      setName("Untitled design");
-      setNameTouched(false);
+      if (!current()) return;
+      const { installationId, namespace } = snapshot;
+      if (previous && previous.installationId !== installationId)
+        throw new Error("Reconnect to the original backend to check this launch.");
+      let result: DesignLaunchProgress | undefined;
+      let requestId: string;
+      let submitted: SubmittedLaunch;
+      if (previous) {
+        ({ requestId, launch: submitted } = previous);
+        result = snapshot.operations[0];
+        if (!result) {
+          // The backend that answers holds no receipt for the key: nothing was admitted.
+          setPendingLaunch(null);
+          throw new Error("The backend never received this launch. Create the workspace again.");
+        }
+      } else {
+        requestId = createUuid();
+        const images = withAgent ? briefImages : [];
+        submitted = {
+          name: name.trim(),
+          brief: withAgent && Boolean(brief.trim()),
+          images,
+          promptOptions: withAgent
+            ? designInitialPromptOptions(
+                environments.getState().getEnvironmentById(environmentId),
+                agent,
+                modelCatalog.getState(),
+                configs.getState().config,
+              )
+            : {},
+        };
+        setPendingLaunch({ scope, requestId, installationId, launch: submitted });
+        try {
+          result = await nodeDesign.command(designLaunchCommand, {
+            environmentId,
+            installationId,
+            namespace,
+            requestId,
+            name: submitted.name,
+            agent: withAgent ? agent : null,
+            preset,
+            brief: withAgent ? brief.trim() : "",
+            ...submitted.promptOptions,
+            attachments: submitted.brief
+              ? images.map((image) => ({
+                  type: "image" as const,
+                  path: image.path,
+                  filename: image.name,
+                }))
+              : [],
+          });
+        } catch (reason) {
+          if (!current()) return;
+          const recovered = await nodeDesign
+            .command(designGetLaunchCommand, { environmentId, requestId })
+            .catch(() => null);
+          if (recovered?.installationId === installationId) {
+            result = recovered.operations[0];
+            // No receipt under this key: the backend refused the launch before admitting
+            // it, so nothing ran and a new attempt may use a new request.
+            if (!result) {
+              if (current()) setPendingLaunch(null);
+              throw reason;
+            }
+          }
+        }
+      }
+      if (!current()) return;
+      if (!result || result.requestId !== requestId || result.actions.includes("refresh"))
+        throw new Error("Launch not confirmed. Check Saved designs before trying again.");
+      const { canvasId } = result;
+      if (previous && (result.state !== "succeeded" || !placeWorkspace(result, submitted))) {
+        setPendingLaunch(null);
+        // A fresh read may follow edits to the local form. Never seed those into an earlier launch.
+        if (result.canvasId) {
+          const problem = openDesign(result.canvasId, "current");
+          if (problem) throw new Error(problem);
+        } else throw new Error("The launch stopped before the workspace was saved.");
+        return;
+      }
+      if (result.state !== "succeeded" || !canvasId) {
+        if (!canvasId) setPendingLaunch(null);
+        if (canvasId) setRecovery({ canvasId, name: submitted.name });
+        throw new Error(
+          result.stage === "link-session"
+            ? "Conversation link failed. Retry the link in Saved designs."
+            : result.stage === "queue-uncertain"
+              ? "The brief may already be running. Check Saved designs before sending it again."
+              : "The design launch failed. Check Saved designs.",
+        );
+      }
+      if (!previous) {
+        setRecovery({ canvasId, name: submitted.name });
+        placeWorkspace(result, submitted);
+      }
+      setPendingLaunch(null);
+      setRecovery(null);
+      if (!previous) {
+        setBrief("");
+        setBriefImages([]);
+        setName("Untitled design");
+        setNameTouched(false);
+      }
       onOpenChange(false);
     } catch (reason) {
-      if (launchScope !== scopeRef.current) return;
-      if (reason instanceof DesignLaunchError && reason.recoverable && reason.canvas)
-        setRecovery({ canvasId: reason.canvas.id, name: reason.canvas.name });
+      if (!current()) return;
       setError(errorText(reason));
     } finally {
       imagePaste.endSubmission();
-      if (launchScope === scopeRef.current) setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
@@ -617,7 +665,8 @@ export function DesignWorkspaceDialog({
     );
   };
 
-  const createDisabled = busy || imagePaste.isPasting || Boolean(createBlocker);
+  // A pending launch can always be checked: that path only reads it and opens what it saved.
+  const createDisabled = busy || imagePaste.isPasting || (!previous && Boolean(createBlocker));
   const openDisabled = busy || !environmentId;
 
   // Cmd+Enter (Ctrl+Enter off macOS) from anywhere in the dialog does what the
@@ -759,20 +808,22 @@ export function DesignWorkspaceDialog({
                       {imagePaste.isPasting ? "Attaching image…" : DESIGN_PROMPT_IMAGE_HINT}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-1" aria-label="Brief examples">
-                    {DESIGN_BRIEF_EXAMPLES.map((example) => (
-                      <Button
-                        key={example}
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-auto whitespace-normal py-1 text-left text-xs"
-                        onClick={() => setBrief(example)}
-                      >
-                        {example}
-                      </Button>
-                    ))}
-                  </div>
+                  {(!previous || busy) && (
+                    <div className="flex flex-wrap gap-1" aria-label="Brief examples">
+                      {DESIGN_BRIEF_EXAMPLES.map((example) => (
+                        <Button
+                          key={example}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-auto whitespace-normal py-1 text-left text-xs"
+                          onClick={() => setBrief(example)}
+                        >
+                          {example}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
               <p className="text-xs text-muted-foreground">{DESIGN_CONTENT_EXPLANATION}</p>
@@ -797,11 +848,30 @@ export function DesignWorkspaceDialog({
                 disabled={createDisabled}
                 aria-describedby={createBlocker ? "design-create-blocker" : undefined}
               >
-                {busy ? "Opening…" : withAgent ? "Create design workspace" : "Create blank canvas"}
+                {busy
+                  ? "Opening…"
+                  : previous
+                    ? "Check launch"
+                    : withAgent
+                      ? "Create design workspace"
+                      : "Create blank canvas"}
               </Button>
+              {previous && !busy && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setPendingLaunch(null);
+                    setError(null);
+                  }}
+                >
+                  Start a separate design
+                </Button>
+              )}
             </form>
           </TabsContent>
           <TabsContent value="saved">
+            <DesignLaunchHistory key={scope} environmentId={environmentId} onOpen={openDesign} />
             {view && (
               <DesignLibrary
                 environmentId={environmentId}

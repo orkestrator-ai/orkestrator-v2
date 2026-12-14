@@ -4,6 +4,7 @@ import {
   type Ref,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import {
@@ -48,12 +49,18 @@ import {
   takeMachineUpdatesRequest,
 } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
-import { useMachineBulkUpdateStore, type BulkUpdateOutcome } from "@/stores/machineBulkUpdateStore";
+
 import { describeHostUpdateJob } from "../HostUpdatesPanel";
 import { AddMachineDialog } from "./AddMachineDialog";
 import { BulkUpdateDialog, type BulkUpdateChoice } from "./BulkUpdateDialog";
-import { summarizeBulkUpdate, updateMachinesToLatest } from "./bulk-update";
-import { machineMaintenanceClient } from "./machine-access";
+import {
+  bulkSelectionProblem,
+  summarizeBulkUpdate,
+  descriptions,
+  useFleetUpdate,
+  type BulkUpdateOutcome,
+} from "./bulk-update";
+
 import { ClientOptions } from "./ClientOptions";
 import { FleetUpdatePolicySection } from "./FleetUpdatePolicySection";
 import { MachineSettingsDialog } from "./MachineSettingsDialog";
@@ -82,7 +89,8 @@ export function MachinesSettings() {
   const machines = useMachines();
   const { api, entries, layout, status, nodes, nodesError, connections, connectionsError, loaded } =
     machines;
-  const { summaries, record } = useMaintenanceSummaries(entries);
+  const fleet = useFleetUpdate(status?.nodeId);
+  const { summaries, record } = useMaintenanceSummaries(entries, fleet.operation?.targets);
   const [adding, setAdding] = useState(false);
   const [settingsKey, setSettingsKey] = useState<string | null>(null);
   const [updatesKey, setUpdatesKey] = useState<string | null>(null);
@@ -93,9 +101,10 @@ export function MachinesSettings() {
   // A skewed machine's header or a typed incompatibility error asked to update one machine.
   const [wantsUpdateOf, setWantsUpdateOf] = useState(takeMachineUpdateRequest);
   const [singleUpdateKey, setSingleUpdateKey] = useState<string | null>(null);
-  const bulkOutcomes = useMachineBulkUpdateStore((state) => state.outcomes);
-  const bulkSnapshots = useMachineBulkUpdateStore((state) => state.snapshots);
-  const bulkRunning = useMachineBulkUpdateStore((state) => state.running);
+  // Why the confirmed update did not start, shown in its dialog.
+  const [startProblem, setStartProblem] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const bulkRunning = fleet.running;
 
   useEffect(
     () =>
@@ -179,9 +188,9 @@ export function MachinesSettings() {
   const requestedEntry = wantsUpdateOf
     ? (entries.find((entry) => entry.role !== "device" && entry.nodeId === wantsUpdateOf) ?? null)
     : null;
-  if (requestedEntry) {
+  if (requestedEntry && !fleet.loading) {
     setWantsUpdateOf(null);
-    if (updateBlocker(requestedEntry, summaries[requestedEntry.key]) === null) {
+    if (!fleet.locked && updateBlocker(requestedEntry, summaries[requestedEntry.key]) === null) {
       setSingleUpdateKey(requestedEntry.key);
     } else {
       setUpdatesKey(requestedEntry.key);
@@ -189,37 +198,46 @@ export function MachinesSettings() {
   }
   const singleUpdateMachine = entries.find((entry) => entry.key === singleUpdateKey) ?? null;
 
-  const startBulkUpdate = (choice: BulkUpdateChoice) => {
-    setConfirmingBulk(false);
-    setSelected(new Set());
-    runUpdates(selectedMachines, choice);
-  };
+  const selectionProblem =
+    selectedMachines.length > 0 ? bulkSelectionProblem(selectedMachines) : null;
+  const dialogOpen = useRef(false);
+  const anyDialogOpen = confirmingBulk || singleUpdateMachine !== null;
+  useEffect(() => {
+    dialogOpen.current = anyDialogOpen;
+  });
 
-  const runUpdates = (machinesToUpdate: readonly MachineEntry[], choice: BulkUpdateChoice) => {
-    const targets = machinesToUpdate.flatMap((entry) => {
-      const client = machineMaintenanceClient(entry);
-      return client ? [{ key: entry.key, client, last: entry.role === "self" }] : [];
-    });
-    if (targets.length === 0) return;
-    const store = useMachineBulkUpdateStore.getState();
-    store.start(targets.map((target) => target.key));
-    // Not tied to this page: closing Settings does not stop the requests.
-    void updateMachinesToLatest(
-      targets,
-      choice.whenIdle ? { drain: "when-idle", maxWaitSeconds: choice.maxWaitSeconds } : {},
-      (key, outcome, snapshot) => {
-        useMachineBulkUpdateStore.getState().report(key, outcome, snapshot);
-      },
-    )
-      .then((outcomes) => {
-        const results = [...outcomes.values()];
-        const summary = summarizeBulkUpdate(results);
-        if (results.every((outcome) => outcome.state === "failed")) toast.error(summary);
-        else if (results.some((outcome) => outcome.state === "failed")) toast.warning(summary);
-        else toast.success(summary);
-      })
-      .finally(() => useMachineBulkUpdateStore.getState().finish());
+  // The dialog and the selection stay until the command node has the update:
+  // a refusal says why there, and an unconfirmed request keeps the selection.
+  const runUpdates = async (
+    machines: readonly MachineEntry[],
+    choice: BulkUpdateChoice,
+    close: () => void,
+    clearSelection: boolean,
+  ) => {
+    setStartProblem(null);
+    setStarting(true);
+    const result = await fleet.start(machines, choice);
+    setStarting(false);
+    if (result.status === "refused") {
+      setStartProblem(result.reason);
+      if (!dialogOpen.current)
+        toast.error("The update did not start", { description: result.reason });
+      return;
+    }
+    close();
+    if (result.status === "unconfirmed") {
+      toast.warning("Could not confirm this request. Check machine status before trying again.");
+      return;
+    }
+    if (clearSelection) setSelected(new Set());
   };
+  const closeDialogs = () => {
+    setConfirmingBulk(false);
+    setSingleUpdateKey(null);
+    setStartProblem(null);
+  };
+  const startBulkUpdate = (choice: BulkUpdateChoice) =>
+    void runUpdates(selectedMachines, choice, closeDialogs, true);
 
   const openWindow = async (entry: MachineEntry) => {
     if (!api?.openWindow || !entry.connection) return;
@@ -328,19 +346,26 @@ export function MachinesSettings() {
               data-testid="bulk-update-bar"
             >
               <p className="text-xs text-zinc-500" aria-live="polite">
-                {bulkRunning
-                  ? "Updating the machines you picked…"
-                  : selectedMachines.length > 0
-                    ? `${selectedMachines.length} of ${updatable.length} selected`
-                    : "Tick machines to update them together"}
+                {fleet.error ||
+                  (fleet.operation && (bulkRunning || !selectedMachines.length)
+                    ? summarizeBulkUpdate(fleet.operation.targets)
+                    : bulkRunning
+                      ? "Updating the machines you picked…"
+                      : selectedMachines.length > 0
+                        ? `${selectedMachines.length} of ${updatable.length} selected` +
+                          (selectionProblem ? ` · ${selectionProblem}` : "")
+                        : "Tick machines to update them together")}
               </p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="gap-1.5"
-                disabled={selectedMachines.length === 0 || bulkRunning}
-                onClick={() => setConfirmingBulk(true)}
+                disabled={selectedMachines.length === 0 || fleet.locked || !!selectionProblem}
+                onClick={() => {
+                  setStartProblem(null);
+                  setConfirmingBulk(true);
+                }}
               >
                 {bulkRunning ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -371,7 +396,7 @@ export function MachinesSettings() {
                                 ? "indeterminate"
                                 : false
                           }
-                          disabled={updatable.length === 0 || bulkRunning}
+                          disabled={updatable.length === 0 || fleet.locked}
                           onCheckedChange={(checked) =>
                             setSelected(
                               new Set(checked === true ? updatable.map((entry) => entry.key) : []),
@@ -406,11 +431,12 @@ export function MachinesSettings() {
                           selection: {
                             checked: selected.has(entry.key),
                             blocker: updateBlocker(entry, summaries[entry.key]),
-                            locked: bulkRunning,
+                            locked: fleet.locked,
                             onChange: (checked) => toggleSelected(entry.key, checked),
                           },
-                          bulkOutcome: bulkOutcomes[entry.key],
-                          bulkSnapshot: bulkSnapshots[entry.key],
+                          bulkOutcome: fleet.operation?.targets.find(
+                            (target) => target.nodeId === entry.nodeId,
+                          ),
                         };
                         return reorderable && entry.role === "node" && entry.nodeId ? (
                           <SortableMachineRow key={entry.key} sortableId={entry.nodeId} {...row} />
@@ -470,19 +496,22 @@ export function MachinesSettings() {
           <BulkUpdateDialog
             machines={selectedMachines}
             open
-            onOpenChange={setConfirmingBulk}
+            onOpenChange={(open) => !open && closeDialogs()}
             onConfirm={startBulkUpdate}
+            problem={startProblem ?? selectionProblem}
+            starting={starting}
           />
         ) : null}
         {singleUpdateMachine && !confirmingBulk ? (
           <BulkUpdateDialog
             machines={[singleUpdateMachine]}
             open
-            onOpenChange={(open) => !open && setSingleUpdateKey(null)}
-            onConfirm={(choice) => {
-              setSingleUpdateKey(null);
-              runUpdates([singleUpdateMachine], choice);
-            }}
+            onOpenChange={(open) => !open && closeDialogs()}
+            onConfirm={(choice) =>
+              void runUpdates([singleUpdateMachine], choice, closeDialogs, false)
+            }
+            problem={startProblem}
+            starting={starting}
           />
         ) : null}
         <AddMachineDialog
@@ -545,7 +574,6 @@ interface MachineRowProps {
     onChange: (checked: boolean) => void;
   };
   bulkOutcome: BulkUpdateOutcome | undefined;
-  bulkSnapshot: MaintenanceSummary["snapshot"] | undefined;
 }
 
 /** Why "Update app to latest" cannot include this machine, or null when it can. */
@@ -553,7 +581,7 @@ function updateBlocker(
   entry: MachineEntry,
   summary: MaintenanceSummary | undefined,
 ): string | null {
-  if (!entry.maintenance) {
+  if (!entry.maintenance || !entry.nodeId) {
     return entry.role === "device"
       ? "Only machines the command node controls can be updated from here"
       : "Connect to this machine to update it";
@@ -565,12 +593,18 @@ function updateBlocker(
   return null;
 }
 
-/** What the row says about an update: the host's own job, else where the bulk update got to. */
+/**
+ * What the row says about an update: the host's own job, else where the bulk
+ * update got to. A settled batch result stays until the host shows something
+ * newer: a job requested after it, a later check, or (for a machine the batch
+ * found offline) any answer at all. A job the batch did not create is never
+ * shown as its result.
+ */
 function updateStatusText(
-  snapshot: MaintenanceSummary["snapshot"],
+  summary: MaintenanceSummary | undefined,
   outcome: BulkUpdateOutcome | undefined,
-  observed: MaintenanceSummary["snapshot"] | undefined,
 ): { text: string; tone: "muted" | "active" | "good" | "bad" } | null {
+  const snapshot = summary?.snapshot ?? null;
   const job = snapshot?.job ?? null;
   if (job && isActiveHostUpdateJob(job)) {
     const secondsLeft =
@@ -579,43 +613,36 @@ function updateStatusText(
         : null;
     return { text: describeHostUpdateJob(job, secondsLeft), tone: "active" };
   }
-  // Outcomes describe the state observed by this batch. A later job, check or
-  // installed version supersedes that message, including failures and skips.
-  const changed =
-    snapshot &&
-    observed &&
-    (snapshot.version !== observed.version ||
-      snapshot.job?.id !== observed.job?.id ||
-      snapshot.job?.state !== observed.job?.state ||
-      snapshot.updater.checkedAt !== observed.updater.checkedAt ||
-      snapshot.updater.available !== observed.updater.available);
-  if (
-    outcome?.state !== "checking" &&
-    (changed || outcome?.state === "requested" || outcome?.state === "busy") &&
-    job
-  ) {
-    return {
-      text: describeHostUpdateJob(job, null),
-      tone: job.state === "succeeded" ? "good" : job.state === "failed" ? "bad" : "muted",
-    };
+  if (!outcome) return null;
+  const jobText = (finished: NonNullable<typeof job>) => ({
+    text: describeHostUpdateJob(finished, null),
+    tone:
+      finished.state === "succeeded"
+        ? ("good" as const)
+        : finished.state === "failed"
+          ? ("bad" as const)
+          : ("muted" as const),
+  });
+  // The batch's own job, once the host has finished it, says how it ended.
+  if (job && outcome.jobId !== undefined && job.id === outcome.jobId) return jobText(job);
+  const settledAt = Date.parse(outcome.settledAt ?? "");
+  if (Number.isFinite(settledAt)) {
+    if (job && Date.parse(job.requestedAt) > settledAt) return jobText(job);
+    if (Date.parse(snapshot?.updater.checkedAt ?? "") > settledAt) return null;
+    if (outcome.state === "offline" && (summary?.readAt ?? 0) > settledAt) return null;
   }
-  if (changed && outcome?.state !== "checking") return null;
-  switch (outcome?.state) {
-    case undefined:
-      return null;
-    case "checking":
-      return { text: "Checking for the newest release…", tone: "active" };
-    case "requested":
-      return { text: "Update requested", tone: "active" };
-    case "current":
-      return { text: `Already on the newest release (${outcome.version})`, tone: "good" };
-    case "busy":
-      return { text: "An update was already in progress", tone: "muted" };
-    case "skipped":
-      return { text: outcome.reason, tone: "muted" };
-    case "failed":
-      return { text: `Could not update: ${outcome.error}`, tone: "bad" };
-  }
+  const { state } = outcome;
+  return {
+    text: descriptions[state],
+    tone:
+      state === "current" || state === "succeeded"
+        ? "good"
+        : ["checking", "submitting", "accepted"].includes(state)
+          ? "active"
+          : ["failed", "timeout", "unknown", "offline"].includes(state)
+            ? "bad"
+            : "muted",
+  };
 }
 
 const STATUS_TONE_CLASS = {
@@ -673,7 +700,7 @@ function MachineRow({
   leaf,
   selection,
   bulkOutcome,
-  bulkSnapshot,
+
   grip,
   rowRef,
   rowStyle,
@@ -687,7 +714,7 @@ function MachineRow({
   const snapshot = summary?.snapshot ?? null;
   const issues = snapshot ? maintenanceIssues(snapshot) : [];
   const outdated = issues.length > 0;
-  const updateStatus = updateStatusText(snapshot, bulkOutcome, bulkSnapshot);
+  const updateStatus = updateStatusText(summary, bulkOutcome);
   const lastConnected = formatMachineTime(entry.lastConnectedAt);
   const windowReason = !api?.openWindow
     ? "Only the desktop app opens machines in their own windows"

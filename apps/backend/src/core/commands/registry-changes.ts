@@ -1,3 +1,9 @@
+import { getReviewIfChanged, updateReview, sendReview } from "./diff-review.js";
+import {
+  getDiffReviewCommand,
+  updateDiffReviewCommand,
+  sendDiffReviewCommand,
+} from "@orkestrator/protocol/contract/domains/git";
 /**
  * `changes_*` commands: the read and command API of backend change tracking
  * (docs/architecture/change-tracking.md#client-contract).
@@ -89,6 +95,9 @@ function tracking(context: CommandContext): ChangeTrackingService {
 export function registerChangeCommands(registerCommand: CommandRegistrar): void {
   const register = <C extends AnyCommandDef>(def: C, handler: DefinedCommandHandler<C>) =>
     registerCommand(def, handler, ASYNC_HANDLER);
+  register(getDiffReviewCommand, async (args, ctx) => getReviewIfChanged(ctx, args));
+  register(updateDiffReviewCommand, async (args, ctx) => updateReview(ctx, args));
+  register(sendDiffReviewCommand, async (args, ctx) => sendReview(ctx, args));
   register(changesGetViewCommand, async (args, context): Promise<ChangeViewResult> => {
     const resourceKey = text(args.resourceKey, "resourceKey", 1_024);
     const parts = parseChangeResourceKey(resourceKey);

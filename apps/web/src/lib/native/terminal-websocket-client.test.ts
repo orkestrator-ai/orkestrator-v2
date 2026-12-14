@@ -329,6 +329,99 @@ describe("TerminalWebSocketClient cumulative input results", () => {
     expect(socket.closes).toEqual([]);
   });
 
+  test("an output refresh waits for pending input and resubscribes from the applied cursor", async () => {
+    const { client, socket, channelReady, channelUnavailable, fallback } = connected();
+    socket.receive(
+      encodeTerminalBinaryFrame({
+        type: TERMINAL_BINARY_FRAME_TYPE.output,
+        channelId: 11,
+        generation: 1,
+        revision: 1,
+        bytes: new TextEncoder().encode("prompt"),
+      }),
+    );
+    await tick();
+    const first = trackInput(client, "session-a", "a");
+    const second = trackInput(client, "session-a", "b");
+    const other = trackInput(client, "session-b", "z");
+    const ids = sentBinaries(socket).map((frame) => frame.revision);
+    channelReady.mockClear();
+
+    expect(client.refreshOutput("session-a")).toBe(true);
+    // New input leaves the channel (the sequencer sends it over HTTP behind
+    // these acknowledgements), but nothing is torn down while input is owed.
+    expect(client.enqueueInput("session-a", "c")).toBeNull();
+    const unsubscribes = () => sentControls(socket).filter((frame) => frame.type === "unsubscribe");
+    expect(unsubscribes()).toEqual([]);
+    expect(channelUnavailable).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+
+    socket.receive(
+      JSON.stringify({ type: "input-results", channelId: 11, throughOperationId: ids[0] }),
+    );
+    await tick();
+    expect(first.settled).toBe("resolved");
+    expect(unsubscribes()).toEqual([]);
+
+    socket.receive(
+      JSON.stringify({ type: "input-results", channelId: 11, throughOperationId: ids[1] }),
+    );
+    await tick();
+    expect(second.settled).toBe("resolved");
+    expect(unsubscribes()).toEqual([{ type: "unsubscribe", channelId: 11 }]);
+    // Exact replay from what the renderer applied, not a snapshot recovery,
+    // once the frames the old subscription queued have been applied.
+    await tick();
+    expect(subscribeFrame(socket, "session-a")).toMatchObject({
+      knownGeneration: 1,
+      knownRevision: 1,
+    });
+
+    acceptSubscription(socket, "session-a", 33, 1, 1);
+    expect(channelReady).toHaveBeenCalledWith("session-a");
+    const after = trackInput(client, "session-a", "c");
+    expect(sentBinaries(socket).at(-1)!.channelId).toBe(33);
+    socket.receive(
+      JSON.stringify({
+        type: "input-results",
+        channelId: 33,
+        throughOperationId: sentBinaries(socket).at(-1)!.revision,
+      }),
+    );
+    await tick();
+    expect(after.settled).toBe("resolved");
+    // The other session's channel never noticed.
+    expect(other.settled).toBe("pending");
+    expect(socket.closes).toEqual([]);
+  });
+
+  test("an output refresh of an idle channel resubscribes at once, and is refused for no channel", async () => {
+    const { client, socket } = connected();
+    expect(client.refreshOutput("session-missing")).toBe(false);
+    expect(client.refreshOutput("session-b")).toBe(true);
+    await tick();
+    await tick();
+    expect(sentControls(socket)).toContainEqual({ type: "unsubscribe", channelId: 22 });
+    expect(subscribeFrame(socket, "session-b")).toMatchObject({
+      knownGeneration: 1,
+      knownRevision: 0,
+    });
+  });
+
+  test("a socket drop during an output refresh leaves the reconnect to resubscribe", async () => {
+    const { client, socket, sockets } = connected();
+    const pending = trackInput(client, "session-a", "a");
+    expect(client.refreshOutput("session-a")).toBe(true);
+    socket.close(1006, "lost");
+    await tick();
+    expect(pending.settled).toBe("rejected");
+    const next = sockets.at(-1)!;
+    expect(next).not.toBe(socket);
+    openAndReady(next, "socket-two");
+    expect(sentControls(next).filter((frame) => frame.type === "subscribe")).toHaveLength(2);
+    expect(sentControls(next).filter((frame) => frame.type === "unsubscribe")).toEqual([]);
+  });
+
   test("a result for a channel it has left settles nothing", async () => {
     const { client, socket } = connected();
     const pending = trackInput(client, "session-a", "a");

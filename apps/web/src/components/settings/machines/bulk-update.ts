@@ -1,188 +1,202 @@
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  isActiveHostUpdateJob,
-  type HostMaintenanceSnapshot,
-  type HostUpdateDrain,
-} from "@orkestrator/protocol/host-maintenance";
-import type { HostMaintenanceClient } from "@/lib/host-maintenance-client";
-import type { BulkUpdateOutcome } from "@/stores/machineBulkUpdateStore";
+  fleetSelectionProblem,
+  type FleetSnapshot,
+  type FleetTarget,
+} from "@orkestrator/protocol/contract/domains/system";
+import { systemApi } from "@/lib/node-scope/domains/system";
+import { commandScopeBackendClient } from "@/lib/portal/command-scope";
+import type { BulkUpdateChoice } from "./BulkUpdateDialog";
+import type { MachineEntry } from "./machine-list";
 
-/** Total deadline for one target, including reads and mutation acknowledgements. */
-const CHECK_TIMEOUT_MS = 90_000;
-const CHECK_POLL_MS = 1_500;
+export type BulkUpdateOutcome = FleetTarget;
+export const descriptions = {
+  queued: "Waiting to check",
+  checking: "Checking for the newest release…",
+  submitting: "Confirming the update request…",
+  accepted: "Update accepted · waiting for completion",
+  current: "Already on the newest release",
+  succeeded: "Update completed",
+  busy: "An update was already in progress",
+  unsupported: "This machine cannot update from here",
+  offline: "Machine offline",
+  timeout: "Update check timed out",
+  unknown: "Update unconfirmed · check this machine before retrying",
+  failed: "Update failed",
+  cancelled: "Update cancelled",
+  postponed: "Restart postponed",
+} satisfies Record<FleetTarget["state"], string>;
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-export interface UpdateToLatestOptions {
-  drain?: HostUpdateDrain;
-  maxWaitSeconds?: number;
-  /** For tests. */
-  sleep?: (ms: number) => Promise<void>;
-  now?: () => number;
-  checkTimeoutMs?: number;
-}
-
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/**
- * Brings one machine to the newest Orkestrator release on its own update
- * channel. It checks first, so a machine already on that release is left
- * alone, then asks the host to install it. The host's own updater (the
- * desktop app where it runs one, otherwise the backend service) downloads,
- * restarts and reports progress in the machine's maintenance snapshot.
- */
-export async function updateMachineToLatest(
-  client: HostMaintenanceClient,
-  options: UpdateToLatestOptions = {},
-  onProgress: (outcome: BulkUpdateOutcome, snapshot: HostMaintenanceSnapshot | null) => void = () =>
-    undefined,
-): Promise<BulkUpdateOutcome> {
-  const sleep = options.sleep ?? wait;
-  const now = options.now ?? Date.now;
-  const timeout = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
-  const deadline = now() + timeout;
-  let snapshot: HostMaintenanceSnapshot | null = null;
-  // The transport has no abort API. Stop awaiting at the deadline, observe any
-  // late rejection, and never retry a mutation whose acknowledgement is unknown.
-  const bounded = async <T>(operation: () => Promise<T>, label: string): Promise<T> => {
-    const remaining = deadline - now();
-    const error = () => new Error(`Timed out ${label}; refresh the machine before trying again`);
-    if (remaining <= 0) throw error();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        operation(),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(error()), remaining);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  try {
-    snapshot = await bounded(() => client.getHostMaintenance(), "reading maintenance");
-    if (!snapshot.updater.available) {
-      const outcome: BulkUpdateOutcome = {
-        state: "skipped",
-        reason: snapshot.updater.reason ?? "This machine cannot update Orkestrator itself",
-      };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-    if (isActiveHostUpdateJob(snapshot.job)) {
-      const outcome: BulkUpdateOutcome = { state: "busy" };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-
-    onProgress({ state: "checking" }, snapshot);
-    if (snapshot.checkRequest === null) {
-      snapshot = await bounded(
-        () => client.requestHostUpdateCheck(),
-        "acknowledging the update check",
-      );
-      onProgress({ state: "checking" }, snapshot);
-    }
-    while (snapshot.checkRequest !== null) {
-      await bounded(
-        () => sleep(Math.min(CHECK_POLL_MS, deadline - now())),
-        "waiting for the update check",
-      );
-      snapshot = await bounded(() => client.getHostMaintenance(), "reading the update check");
-      onProgress({ state: "checking" }, snapshot);
-    }
-    // A different caller may have started a job while the check was pending.
-    if (isActiveHostUpdateJob(snapshot.job)) {
-      const outcome: BulkUpdateOutcome = { state: "busy" };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-    if (snapshot.updater.checkError) {
-      const outcome: BulkUpdateOutcome = {
-        state: "failed",
-        error: `The check failed: ${snapshot.updater.checkError}`,
-      };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-    if (snapshot.updater.updateAvailable === false) {
-      const outcome: BulkUpdateOutcome = { state: "current", version: snapshot.version };
-      onProgress(outcome, snapshot);
-      return outcome;
-    }
-
-    const version = snapshot.updater.latestVersion;
-    if (snapshot.updater.updateAvailable !== true || !version) {
-      throw new Error("The check did not identify a newer release");
-    }
-    const result = await bounded(
-      () =>
-        client.requestHostUpdate({
-          ...(version ? { version } : {}),
-          ...(options.drain === "when-idle"
-            ? { drain: "when-idle" as const, maxWaitSeconds: options.maxWaitSeconds }
-            : {}),
-        }),
-      "acknowledging the update request (it may still have been accepted)",
-    );
-    const outcome: BulkUpdateOutcome = { state: "requested", version };
-    onProgress(outcome, result.snapshot);
-    return outcome;
-  } catch (error) {
-    const outcome: BulkUpdateOutcome = { state: "failed", error: errorText(error) };
-    onProgress(outcome, snapshot);
-    return outcome;
+export function summarizeBulkUpdate(targets: readonly FleetTarget[]) {
+  const counts = new Map<string, number>();
+  for (const { state } of targets) {
+    const label = {
+      queued: "queued",
+      checking: "checking",
+      submitting: "awaiting confirmation",
+      accepted: "accepted",
+      current: "already current",
+      succeeded: "completed",
+      busy: "already updating",
+      unsupported: "unsupported",
+      offline: "offline",
+      timeout: "timed out",
+      unknown: "unconfirmed",
+      failed: "failed",
+      cancelled: "cancelled",
+      postponed: "postponed",
+    }[state];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
   }
+  return Array.from(counts, ([label, count]) => count + " " + label).join(" · ");
 }
 
-export interface BulkUpdateTarget {
-  key: string;
-  client: HostMaintenanceClient;
-  /**
-   * The machine this window is served by. Its restart drops this page, so it
-   * is asked only once every other machine has its request.
-   */
-  last: boolean;
+/** How long the hook waits. Tests shorten these; nothing else changes them. */
+export const fleetUpdateTimings = {
+  /** How long the start reply is awaited before the request is looked up instead. */
+  startReplyMs: 20_000,
+  /** How long one progress read may take before the next one is tried. */
+  readMs: 15_000,
+  /** Between reads while no batch runs, and while one does. */
+  idlePollMs: 5_000,
+  activePollMs: 1_500,
+};
+
+/** What became of a start: admitted, refused with a reason, or not known. */
+export type FleetStartResult =
+  { status: "started" } | { status: "refused"; reason: string } | { status: "unconfirmed" };
+
+const noReply = new Error("No reply from the command node");
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(noReply), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
-/** Updates every target to its newest release; machines run side by side. */
-export async function updateMachinesToLatest(
-  targets: BulkUpdateTarget[],
-  options: UpdateToLatestOptions,
-  onProgress: (
-    key: string,
-    outcome: BulkUpdateOutcome,
-    snapshot: HostMaintenanceSnapshot | null,
-  ) => void,
-): Promise<Map<string, BulkUpdateOutcome>> {
-  const outcomes = new Map<string, BulkUpdateOutcome>();
-  const run = async (target: BulkUpdateTarget) => {
-    outcomes.set(
-      target.key,
-      await updateMachineToLatest(target.client, options, (outcome, snapshot) =>
-        onProgress(target.key, outcome, snapshot),
+function reasonOf(cause: unknown): string {
+  const text = cause instanceof Error ? cause.message : String(cause ?? "");
+  return text.trim() || "The command node refused the update.";
+}
+
+/** Why these machines cannot be one batch, or null when they can. */
+export function bulkSelectionProblem(machines: readonly MachineEntry[]): string | null {
+  const missing = machines.find((entry) => !entry.nodeId || !entry.maintenance);
+  if (missing) return "Connect to " + missing.name + " to update it.";
+  return fleetSelectionProblem(machines.map((entry) => entry.nodeId!));
+}
+
+/** Only observe the command node. A read racing a submission loses its
+ * subscription, and a lost or late start reply triggers a lookup of the same
+ * request, never a resend. */
+export function useFleetUpdate(owner: string | undefined) {
+  const [snapshot, setSnapshot] = useState<FleetSnapshot | null>(null);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const sending = useRef(false);
+  const adopt = useCallback(
+    (value: FleetSnapshot) =>
+      setSnapshot((previous) =>
+        previous?.installationId === value.installationId &&
+        previous.operation &&
+        previous.operation.operationId === value.operation?.operationId &&
+        previous.operation.revision > value.operation.revision
+          ? previous
+          : value,
       ),
-    );
-  };
-  await Promise.all(targets.filter((target) => !target.last).map(run));
-  for (const target of targets.filter((target) => target.last)) await run(target);
-  return outcomes;
-}
+    [],
+  );
+  useEffect(() => {
+    if (!owner || submitting) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      let delay = fleetUpdateTimings.idlePollMs;
+      try {
+        const value = await within(
+          systemApi(commandScopeBackendClient).get_fleet_update({}),
+          fleetUpdateTimings.readMs,
+        );
+        if (disposed) return;
+        if (value.installationId !== owner) throw new Error("Machine identity changed");
+        setError("");
+        adopt(value);
+        if (value.operation?.actions.includes("refresh")) delay = fleetUpdateTimings.activePollMs;
+      } catch (cause) {
+        if (!disposed && incompatibility(cause, "get_fleet_update")) {
+          setError("Update the command node to use fleet updates.");
+          return;
+        }
+        if (!disposed) setError("Fleet updates unavailable. Reconnecting to the command node…");
+      }
+      if (!disposed) timer = setTimeout(read, delay);
+    }
+    void read();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [adopt, owner, submitting]);
 
-/** "Started on 2 machines · 1 already current · 1 failed". */
-export function summarizeBulkUpdate(outcomes: Iterable<BulkUpdateOutcome>): string {
-  const counts = { requested: 0, current: 0, busy: 0, skipped: 0, failed: 0 };
-  for (const outcome of outcomes) {
-    if (outcome.state !== "checking") counts[outcome.state] += 1;
-  }
-  const machines = (count: number) => `${count} machine${count === 1 ? "" : "s"}`;
-  const parts: string[] = [];
-  if (counts.requested) parts.push(`Started on ${machines(counts.requested)}`);
-  if (counts.current) parts.push(`${counts.current} already current`);
-  if (counts.busy) parts.push(`${counts.busy} already updating`);
-  if (counts.skipped) parts.push(`${counts.skipped} cannot update`);
-  if (counts.failed) parts.push(`${counts.failed} failed`);
-  return parts.join(" · ") || "Nothing to update";
+  const current = snapshot?.installationId === owner ? snapshot : null;
+  const operation = current?.operation;
+  const running = submitting || !!operation?.actions.includes("refresh");
+  const locked = !current || running || !!error;
+  const start = async (
+    machines: readonly MachineEntry[],
+    choice: BulkUpdateChoice,
+  ): Promise<FleetStartResult> => {
+    if (error) return { status: "refused", reason: error };
+    if (!current) return { status: "refused", reason: "Still reading the command node's updates." };
+    if (running || sending.current)
+      return { status: "refused", reason: "Another update is already running." };
+    const problem = bulkSelectionProblem(machines);
+    if (problem) return { status: "refused", reason: problem };
+    const requestId = crypto.randomUUID();
+    const api = systemApi(commandScopeBackendClient);
+    sending.current = true;
+    setSubmitting(true);
+    try {
+      let failure: unknown = null;
+      try {
+        await within(
+          api.start_fleet_update({
+            installationId: current.installationId,
+            namespace: current.namespace,
+            requestId,
+            nodeIds: machines.map((entry) => entry.nodeId!),
+            drain: choice.whenIdle ? "when-idle" : "now",
+            maxWaitSeconds: choice.maxWaitSeconds,
+          }),
+          fleetUpdateTimings.startReplyMs,
+        );
+      } catch (cause) {
+        failure = cause;
+      }
+      // Whatever the reply said, the exact request settles whether it was
+      // admitted. A late reply to this request is ignored.
+      let found: FleetSnapshot | null = null;
+      try {
+        found = await within(api.get_fleet_update({ requestId }), fleetUpdateTimings.readMs);
+      } catch {
+        found = null;
+      }
+      if (found?.operation && found.installationId === owner) {
+        adopt(found);
+        return { status: "started" };
+      }
+      if (failure === null) return { status: "started" };
+      // The command node answered without admitting it: nothing was submitted.
+      if (failure !== noReply && found) return { status: "refused", reason: reasonOf(failure) };
+      return { status: "unconfirmed" };
+    } finally {
+      sending.current = false;
+      setSubmitting(false);
+    }
+  };
+  return { start, locked, running, operation, error, loading: !current && !error };
 }

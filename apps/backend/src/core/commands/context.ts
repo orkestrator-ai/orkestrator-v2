@@ -115,6 +115,8 @@ export type CommandContext = {
   machineLoad?: import("../machine-load.js").MachineLoadSampler;
   /** Health, database and metrics figures for the Debug settings and the bundle. */
   diagnostics?: import("../backend-diagnostics.js").BackendDiagnostics;
+  /** Operator-confirmed updates of selected machines. */
+  fleetUpdate?: import("./fleet-update.js").FleetUpdateCoordinator;
   /** Command-node registry and leaf attachments (docs/architecture/command-nodes.md). */
   nodes?: import("../nodes/index.js").NodeService;
   /** Portal read model, routing and workspaces (command node); client grants (leaf). */

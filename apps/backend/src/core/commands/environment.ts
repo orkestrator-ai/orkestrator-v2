@@ -50,7 +50,7 @@ import {
   withContainerAdmission,
   withEnvironmentDraining,
 } from "../containers/index.js";
-import { syncRuntimeGitHubCredential } from "../containers/github-credential.js";
+import { reconcileGithubDelivery } from "../github-delivery.js";
 import {
   advanceContainerOperation,
   beginContainerOperation,
@@ -110,7 +110,6 @@ import { CommandFailedError, pathExists, runCommand } from "../shell.js";
 import {
   type GitHubCliConfigSource,
   type GitHubCliSelection,
-  resolveContainerGitHubToken,
   retryGitWithoutFsmonitorOnTimeout,
   stopGitFsmonitorDaemon,
 } from "../git/index.js";
@@ -1859,18 +1858,7 @@ export async function startEnvironmentOnce(
         "github-credential",
         async () => {
           if (context.runtimeFlavor === "agent-test") return;
-          const githubToken = await resolveContainerGitHubToken(
-            config.global,
-            context.runtime.gitHubCli,
-          );
-          const credentialEnvironmentId = started.id;
-          await context.runtime.prMonitor.viewerPermissions.rotateScope(
-            `container:${containerId}`,
-            async () => {
-              const current = await storage.getEnvironment(credentialEnvironmentId);
-              await syncRuntimeGitHubCredential(current, containerId, githubToken, context);
-            },
-          );
+          await reconcileGithubDelivery(context, { environmentId: started.id, containerId });
         },
       ],
       [

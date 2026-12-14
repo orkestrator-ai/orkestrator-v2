@@ -5,7 +5,6 @@ import {
   hostMaintenanceSnapshotFixture,
   hostUpdateJobFixture,
 } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
-import { useMachineBulkUpdateStore } from "@/stores/machineBulkUpdateStore";
 import { useMaintenanceSummaries } from "./useMaintenanceSummaries";
 import type { MachineEntry } from "./machine-list";
 
@@ -13,7 +12,6 @@ const invokeMock = invoke as ReturnType<typeof mock>;
 afterEach(() => {
   cleanup();
   mock.restore();
-  useMachineBulkUpdateStore.setState({ outcomes: {}, snapshots: {}, running: false });
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve());
 });
@@ -166,19 +164,13 @@ test("unmount cancels active polling and ignores an already pending poll", async
   await act(async () =>
     release({ outcome: "ok", result: hostMaintenanceSnapshotFixture({ revision: 10 }) }),
   );
-  expect(useMachineBulkUpdateStore.getState().snapshots).toEqual({});
 });
 
-test("starting another batch retains the earlier accepted job for remount polling", async () => {
+test("remount discovers accepted jobs directly from a fresh host snapshot", async () => {
   const clock = summaryClock();
   const remote = machine("bk_remote");
   const active = hostMaintenanceSnapshotFixture({ revision: 3, job: hostUpdateJobFixture() });
-  useMachineBulkUpdateStore
-    .getState()
-    .report(remote.key, { state: "requested", version: null }, active);
-  useMachineBulkUpdateStore.getState().start(["another-machine"]);
-  // The first read is older than the accepted job; it must not stop polling.
-  invokeMock.mockResolvedValue({ outcome: "ok", result: hostMaintenanceSnapshotFixture() });
+  invokeMock.mockResolvedValue({ outcome: "ok", result: active });
   const { result } = renderHook(() => useMaintenanceSummaries([remote]));
   await act(async () => undefined);
   expect(result.current.summaries[remote.key]?.snapshot?.job?.id).toBe(active.job!.id);

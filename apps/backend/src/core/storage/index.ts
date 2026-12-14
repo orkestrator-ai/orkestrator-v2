@@ -167,3 +167,4 @@ export {
 } from "./suborks.js";
 export type { WatchedPullRequest, WatchedPullRequestReading } from "./watched-pull-requests.js";
 export { transferTarget } from "./prompt-transfer.js";
+export type { GitHubDelivery, GitHubIntent, GitHubTarget } from "./github-delivery.js";

@@ -38,6 +38,10 @@ type Handler = NonNullable<
 
 const originalPath = process.env.PATH;
 const originalHome = process.env.HOME;
+// A session-scoped agent login (an agent running these tests sets these) would
+// otherwise be read as the host's, and the host-login paths change shape.
+const AGENT_HOME_KEYS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
+const originalAgentHomes = new Map(AGENT_HOME_KEYS.map((key) => [key, process.env[key]]));
 // Commands prefer these over HOME (OpenCode's `model.json` is read from
 // `XDG_STATE_HOME`), so the file clears them: every path resolves under the
 // fake HOME, never the host's own state.
@@ -290,6 +294,14 @@ function createContext(initialEnvironment = environment()): {
     emit: eventSink((event, payload) => events.push({ event, payload })),
     storage: {
       getDataDir: () => root,
+      // No stored delivery intent: the credential write runs unfenced.
+      githubIntent: async () => undefined,
+      ensureGitHubIntent: async () => {},
+      wakeGitHubDelivery: () => {},
+      githubDelivery: {
+        read: async () => null,
+        serialize: async (work: () => Promise<unknown>) => work(),
+      },
       // No added agent accounts: every launch uses the host login.
       agentAccounts: {
         loadAgentAccounts: mock(async () => ({ version: 1, accounts: [], active: {} })),
@@ -458,6 +470,7 @@ beforeAll(async () => {
   }
   process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ""}`;
   process.env.HOME = fakeHome;
+  for (const key of AGENT_HOME_KEYS) delete process.env[key];
   restoreXdg = isolateXdgEnvironment();
   process.env.FAKE_DOCKER_LOG = commandLog;
   process.env.FAKE_DOCKER_MANIFEST = await imageManifestArchive(root);
@@ -509,6 +522,10 @@ afterAll(async () => {
   else process.env.PATH = originalPath;
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
+  for (const [key, value] of originalAgentHomes) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   restoreXdg();
   for (const [key, value] of originalXdg) expect(process.env[key]).toBe(value);
   Object.defineProperty(os, "homedir", { configurable: true, value: originalHomedir });

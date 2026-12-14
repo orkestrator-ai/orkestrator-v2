@@ -249,6 +249,11 @@ export async function reconcileOperation(
   context: PublicActionContext,
 ): Promise<PublicOperationRecord> {
   if (!["admitted", "running", "unknown"].includes(record.state)) return record;
+  // Fleet rows use the command node runner, never the single host job reconciler.
+  if (record.scope === "fleet" && record.action === "host.update.apply") {
+    context.command.fleetUpdate?.wake();
+    return record;
+  }
   // Owner-bound operations keep a record whose owner process from an earlier
   // generation is still alive, and skip the stale-admission close-out below.
   const ownerBound =

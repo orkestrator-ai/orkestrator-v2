@@ -12,3 +12,9 @@
 - **Isolated rerun:** The aggregate runner reran `apps/desktop/scripts/dev/agent-tools-port-claims.test.ts` alone with one worker slot. The file passed in 308 ms. The aggregate retained its failing exit status.
 
 The duplicate was observed while launchers replaced stale claims. The available logs do not establish which claim operation allowed the duplicate.
+
+## Recurrence (2026-12-13)
+
+- **Branch base:** `7b778826866dfece4c650a7f6c090b4ac4b19cc0` (branch `backend-credential-reconciliation-f43a2590a0db-r1`, whose changes do not touch `apps/desktop`). `mise run flaky:recurrence -- 10272 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0` reported the case open with both cited commits ancestors of the base.
+- **Aggregate:** `mise run test` on Linux. The contention-tolerant workspace group had six worker slots and reported 48,237 passes, one failure and 187 skips. The test took 13.19 ms; line 133 expected 6 distinct ports and received 5.
+- **Isolated rerun:** The aggregate runner reran `apps/desktop/scripts/dev/agent-tools-port-claims.test.ts` alone with one worker slot. The file passed in 291 ms. The aggregate retained its failing exit status.

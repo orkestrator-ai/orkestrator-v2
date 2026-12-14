@@ -83,6 +83,7 @@ const REMOVAL_CONFLICTS = new Set<OperationName>([
 ]);
 
 export interface AdmitPublicOperationInput {
+  fleet?: PublicOperationRecord["fleet"];
   authority: PublicAuthority;
   action: OperationName;
   scope: string;
@@ -422,6 +423,13 @@ export class PublicOperationsRepository {
             throw new PublicActionError("busy", "Another prompt transfer is in progress");
         }
       }
+      if (input.fleet) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (rows.some((row) => row.fleet && isActiveRecord(row)))
+            throw new PublicActionError("busy", "A fleet update is in progress");
+        }
+      }
       const projectId = input.resources?.projectId;
       if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
         for (const entry of index.namespaces) {
@@ -484,6 +492,7 @@ export class PublicOperationsRepository {
       const timestamp = new Date(now).toISOString();
       const record = boundRecord({
         version: PUBLIC_OPERATION_RECORD_VERSION,
+        ...(input.fleet ? { fleet: input.fleet } : {}),
         operationId: newOperationId(targetEntry.id),
         namespace: targetEntry.id,
         requestId: input.requestId,
@@ -869,7 +878,9 @@ export class PublicOperationsRepository {
       const current = structuredClone(stored ?? defaultRepositoryConfig());
       const updated = apply(current);
       config.repositories[projectId] = updated;
-      await this.context.saveSensitiveJson(this.files.configFile(), config);
+      // Through the config writer, which keeps the stored metadata
+      // (override tracking, the GitHub delivery intent) this load stripped.
+      await this.repos.config.persistOwnConfigLocked(config);
       return updated;
     });
     this.context.changes.announce("config", "app");

@@ -13,8 +13,10 @@ import { DOMAIN_CLIENTS } from "../../client-adapters.js";
 import { decodeCommandArgs, decodeCommandResult, type AnyCommandDef } from "../../command.js";
 import { canonicalJsonSchema } from "../../json-schema.js";
 import {
+  FLEET_UPDATE_LIMITS,
   SYSTEM_COMMANDS,
   createScheduledJobCommand,
+  fleetSelectionProblem,
   getHostMaintenanceCommand,
   listScheduledJobsCommand,
   requestHostUpdateCommand,
@@ -32,6 +34,8 @@ const ADMIN = new Set([
   "record_domain_adapter_usage",
   "get_self_improvement_status",
   "run_self_improvement",
+  "get_fleet_update",
+  "start_fleet_update",
   "get_fleet_update_policy",
   "set_fleet_update_policy",
   "record_renderer_errors",
@@ -64,12 +68,22 @@ const INTERNAL = new Set([
 
 /** Commands added after version 1. */
 const SINCE: Record<string, number> = {
+  get_fleet_update: 2,
+  start_fleet_update: 2,
   collect_self_improvement_diagnostics: 2,
   collect_self_improvement_conversations: 2,
   set_terminal_stream_events: 2,
 };
 
 const CRITICAL: Record<string, readonly string[]> = {
+  start_fleet_update: [
+    "installationId",
+    "namespace",
+    "requestId",
+    "nodeIds",
+    "drain",
+    "maxWaitSeconds",
+  ],
   request_host_update: ["version", "drain"],
   cancel_host_update: ["jobId"],
   file_bug_report: ["via"],
@@ -79,10 +93,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("system definitions", () => {
-  it("defines the domain's 57 commands once each, since version 1 unless recorded", () => {
+  it("defines the domain's 59 commands once each, since version 1 unless recorded", () => {
     const names = SYSTEM_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(57);
-    expect(new Set(names).size).toBe(57);
+    expect(names).toHaveLength(59);
+    expect(new Set(names).size).toBe(59);
     expect(systemDomain).toMatchObject({ name: "system", version: 2, min: 1 });
     for (const def of SYSTEM_COMMANDS) {
       expect(def.domain).toBe(systemDomain);
@@ -241,5 +255,20 @@ describe("system client", () => {
     await expect(
       createDomainClient(systemClient, node.options).api().create_scheduled_job(createArgs),
     ).rejects.toThrow("Invalid result from create_scheduled_job");
+  });
+});
+
+describe("fleet update selection limits", () => {
+  it("names the limit a selection breaks and accepts one within them", () => {
+    const ids = (count: number, length = 10) =>
+      Array.from({ length: count }, (_, i) => String(i).padStart(length, "x"));
+    expect(fleetSelectionProblem([])).toBe("Select at least one machine.");
+    expect(fleetSelectionProblem(ids(FLEET_UPDATE_LIMITS.maxTargets))).toBeNull();
+    expect(fleetSelectionProblem(ids(FLEET_UPDATE_LIMITS.maxTargets + 1))).toBe(
+      "Select at most 32 machines in one update.",
+    );
+    expect(fleetSelectionProblem(ids(30, 70))).toBe(
+      "Too many machines for one update. Select fewer machines.",
+    );
   });
 });

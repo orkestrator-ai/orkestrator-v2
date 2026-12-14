@@ -249,7 +249,7 @@ describe("retired JSON archive", () => {
           await expect(
             recovery === "atomic" ? storageInternals(storage).context.atomically(remove) : remove(),
           ).rejects.toThrow("archive rename failed");
-          expect(storage.committed("compose-drafts")).not.toHaveProperty("draft");
+          expectNoDraftContent(storage.committed("compose-drafts"), deletion);
           expect(storage.committed("storage-legacy-json-cleanups")).toBeDefined();
           const copies = Object.entries(await archiveFiles(archive)).filter(([name]) =>
             name.startsWith("compose-drafts.json"),
@@ -278,10 +278,24 @@ describe("retired JSON archive", () => {
           if (!name.startsWith("compose-drafts.json")) continue;
           expect(copy).not.toContain("DELETED-DRAFT-SECRET");
           expect(copy).toContain("RETAINED-DRAFT");
-          expect(JSON.parse(copy)).not.toHaveProperty("draft");
+          expectNoDraftContent(JSON.parse(copy), deletion);
         }
       },
     );
+  }
+
+  /**
+   * An owner sweep leaves nothing under a deleted draft's key. A single
+   * delete leaves a tombstone keeping the key's revision, so the key may stay,
+   * but never with the draft's content.
+   */
+  function expectNoDraftContent(store: unknown, deletion: "single" | "environment" | "project") {
+    const entry = (store as Record<string, Record<string, unknown> | undefined>).draft;
+    if (deletion !== "single") {
+      expect(entry).toBeUndefined();
+      return;
+    }
+    if (entry !== undefined) expect(entry).not.toHaveProperty("value");
   }
 
   test("rolled-back draft deletes leave the primary and archive intact", async () => {

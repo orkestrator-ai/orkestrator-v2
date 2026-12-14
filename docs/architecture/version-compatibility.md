@@ -227,6 +227,7 @@ supported peer already has the newer behaviour.
 | Peers at version 3 of `pull-requests` keep their existing commands. Version 4 adds critical fields for PR identity and destination checks on merge and auto-merge. Older contract peers refuse the guarded calls, and a call made before the node's `domains` are known (no envelope) refuses them before sending. | `packages/protocol/src/contract/domains/pull-requests/client.ts` | `domain-adapter.renderer.pull-requests.v3` | Backends advertising `pull-requests` at version 3 | The floor is at or above the first Stable release advertising `pull-requests` version 4 | The one-time floor's forward policy ([One-time floor, 2026-11-26](#one-time-floor-2026-11-26)) |
 | Peers at version 3 of `native-sessions`: version 4 removed `get_native_agent_projection_update`, the `projectionSyncVersions` capability and the view's `historyPaging` flag (Retired, 2026-11-16). The current client keeps a version-3 adapter for the remaining commands, and backends accept `min: 1`. This does not preserve paging for older renderers: v2.39.x renderers through v2.39.1-beta require `historyPaging: "direct"` to adopt `historyCursor`, so against a version-4 backend they cannot load earlier history or reconcile held history. Upgrade renderers and backends together | The `3:` adapter of the `native-sessions` client (`packages/protocol/src/contract/domains/native-sessions/client.ts`) | `domain-adapter.renderer.native-sessions.v3` (renderer calls through that adapter) | Renderers and backends that advertise `native-sessions` at version 3 (v2.39.0-beta to the first release with version 4) | The floor is at or above the first Stable release that advertises `native-sessions` at version 4 (the contract CI job then reports the adapter due) | The one-time floor's forward policy ([One-time floor, 2026-11-26](#one-time-floor-2026-11-26)) |
 | Peers at version 4 of `native-sessions`: ordinary dispatch remains available. Failure Retry requires the version-5 admission guard | The `4:` adapter of the [native-sessions client](../../packages/protocol/src/contract/domains/native-sessions/client.ts) refuses guarded Retry before making a remote call | `domain-adapter.renderer.native-sessions.v4` | Backends advertising version 4 | The floor is at or above the first Stable release that advertises `native-sessions` version 5 | The one-time floor's forward policy ([One-time floor, 2026-11-26](#one-time-floor-2026-11-26)) |
+| Version 7 adds queue transfer and status commands. Earlier peers retain in-place editing where supported and refuse a transfer before removal | [Native sessions client](../../packages/protocol/src/contract/domains/native-sessions/client.ts) | `domain-adapter.renderer.native-sessions.v6` | Backends advertising version 6 | The floor reaches the first Stable release with version 7 | [Prompt transfers](backend-operations.md#prompt-transfers) |
 | Peers at version 5 of `native-sessions` retain their existing commands. Version 6 adds the critical tool-output `messageId` argument to distinguish each occurrence of a reused tool call ID. The renderer uses row details on older peers | The `5:` adapter of the [native-sessions client](../../packages/protocol/src/contract/domains/native-sessions/client.ts) refuses occurrence-aware reads before making a remote call | `domain-adapter.renderer.native-sessions.v5` | Backends advertising version 5 | The floor is at or above the first Stable release that advertises `native-sessions` version 6 | 8102 (retired) task 4; [push-events.md](push-events.md#the-tool-output-topic) |
 
 Not governed by the window (listed so nobody waits on it):
@@ -953,25 +954,25 @@ export const nodeMailClient = domainClient(nodeMail, {
   so the domain has no client: the CLI, Control MCP, scheduled jobs and a
   command node routing to a leaf call it by name.
 - **`native-sessions`** (plan item 7001):
-  all 87 commands (native agent sessions, terminal sessions and buffers, pane
+  all 85 commands (native agent sessions, terminal sessions and buffers, pane
   layouts, prompt queues, drafts, handoffs and the tab's host actions) are
-  defined at version 1 (min 1). Model records are open records (`openRecord`,
+  defined in one domain (min 1). Model records are open records (`openRecord`,
   `contract/model-schema.ts`): the listed fields are typed and
   every other key survives a tolerant decode. The four spliced transcript
   reads are `encoded: true`. The client's API is one function per command,
   keyed by name, plus `handoffCapabilities()` and `syncCapabilities()`, which
   every adapter answers without asking (both capability commands were folded
   into the domain and retired with the one-time floor). The client keeps
-  adapters 6 to 3: releases in the window speak versions 3 to 6. The web
+  adapters 7 to 3: releases in the window speak versions 3 to 6. The web
   binds it per `lib/backend` client
-  (`lib/node-scope/domains/native-sessions.ts`). The domain is at version 6
+  (`lib/node-scope/domains/native-sessions.ts`). The domain is at version 7
   (min 1): versions 2 to 4 only removed commands no client called (version
   4 also the `projectionSyncVersions` capability; see Retired). Version 5
   adds the critical `failureSessionId` argument so Retry verifies the failed
   turn before dispatch. Older adapters refuse that request before calling the
   backend. Version 6 adds the critical tool-output `messageId` argument.
   Older adapters fall back to row details because an unqualified tool call ID
-  can be reused in another row. Regular sends use each peer's negotiated version.
+  can be reused in another row. Version 7 adds durable queue transfers. Regular sends use each peer's negotiated version.
 - **Terminals, files and Claude tmux**
   (plan item 7002):
   `terminals` (26 commands, the composer's `!` user commands included),

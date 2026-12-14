@@ -754,6 +754,10 @@ export function createWorkflowsApi(client: BackendClient) {
     return native().discard_native_agent_dispatch(input);
   }
 
+  const getPromptTransfer: ReturnType<typeof native>["get_prompt_transfer"] = (input) =>
+    native().get_prompt_transfer(input);
+  const startPromptTransfer: ReturnType<typeof native>["start_prompt_transfer"] = (input) =>
+    native().start_prompt_transfer(input);
   async function getPromptQueue<T = unknown>(
     queueKey: string,
   ): Promise<PersistedPromptQueue<T> | null> {
@@ -1072,6 +1076,8 @@ export function createWorkflowsApi(client: BackendClient) {
     dispatchNativeAgentIntent,
     retryNativeAgentDispatch,
     discardNativeAgentDispatch,
+    getPromptTransfer,
+    startPromptTransfer,
     getPromptQueue,
     listPromptQueues,
     listEnvironmentHydration,
@@ -1140,6 +1146,8 @@ export const {
   dispatchNativeAgentIntent,
   retryNativeAgentDispatch,
   discardNativeAgentDispatch,
+  getPromptTransfer,
+  startPromptTransfer,
   getPromptQueue,
   listPromptQueues,
   listEnvironmentHydration,

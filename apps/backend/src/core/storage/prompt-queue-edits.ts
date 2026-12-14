@@ -8,6 +8,13 @@ import {
   type PromptQueueEditLease,
 } from "@orkestrator/protocol/prompt-queue-edit";
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
+import { transferTarget, transferDraftValue } from "./prompt-transfer.js";
+import type { StorageContext } from "./context.js";
+import {
+  composeDraftRevisionFloor,
+  isComposeDraftTombstone,
+  isPersistedComposeDraft,
+} from "./shared.js";
 import type { PersistedPromptQueue } from "../models.js";
 import { assertValidPromptAttachments, type PromptAttachment } from "../prompt-attachments.js";
 import { promptQueueMessageFingerprint } from "./record-upgrades.js";
@@ -76,10 +83,14 @@ function validTarget(target: EditTarget): void {
  * Backend-authored items, slash commands and job receipts bind their intent
  * to the existing payload.
  */
-function editable(queue: PersistedPromptQueue, message: Record<string, unknown>): boolean {
+function editable(
+  queue: PersistedPromptQueue,
+  message: Record<string, unknown>,
+  composer = false,
+): boolean {
   if (isRecord(message.origin) && isNonBlankString(message.origin.kind)) return false;
   return (
-    message.command === undefined &&
+    (composer || message.command === undefined) &&
     !queue.jobReceipts?.some((receipt) => {
       const requestId = receipt.dispatchRequestId ?? receipt.requestId;
       return requestId === message.requestId || requestId === message.id;
@@ -145,7 +156,115 @@ function findMessage(
  * lease and leaves the item alone or reserved it before the edit could begin.
  */
 export class PromptQueueEditsRepository {
-  constructor(private readonly repos: StorageRepositories) {}
+  constructor(
+    private readonly repos: StorageRepositories,
+    private readonly context: StorageContext,
+  ) {}
+
+  /** Hold both writers through commit. Nothing external runs inside this scope. */
+  async transferToDraft(
+    target: EditTarget & {
+      queueRevision: number;
+      draftRevision: number;
+      interrupt: boolean;
+      operationId: string;
+    },
+  ) {
+    validTarget(target);
+    const { environmentId, queueKey, messageId } = target;
+    const { agent, tmux, draftKey, fallbackKey } = transferTarget(queueKey, environmentId);
+    return this.repos.promptQueues.enqueuePromptQueueMutation(() =>
+      this.repos.prompts.enqueueComposeDraftMutation(async () => {
+        await this.repos.nativeAgentSessions.assertEnvironmentAcceptsBackgroundState(
+          environmentId,
+          "Compose draft",
+        );
+        if (!tmux && (await this.repos.drafts.getComposeDraft(fallbackKey)))
+          throw new Error("Provisional draft exists");
+        const moved = this.context.database.transaction(() =>
+          this.repos.promptQueues.updatePromptQueue<boolean>(
+            queueKey,
+            (previous) => {
+              const found = previous && findMessage(previous, messageId);
+              if (
+                !previous ||
+                !found ||
+                previous.environmentId !== environmentId ||
+                previous.revision !== target.queueRevision ||
+                (target.interrupt && (!tmux || found.index !== 0)) ||
+                !editable(previous, found.message, !tmux) ||
+                promptQueueEditLeases(previous).some((lease) => lease.messageId === messageId)
+              )
+                throw new Error("Queue changed or prompt unavailable");
+              const saved = this.context.updateSensitiveStoreRow<boolean>(
+                this.repos.files.composeDraftsFile(),
+                draftKey,
+                (stored) => {
+                  const record =
+                    isPersistedComposeDraft(stored, draftKey) ||
+                    isComposeDraftTombstone(stored, draftKey)
+                      ? stored
+                      : undefined;
+                  if (
+                    stored !== undefined &&
+                    (!record ||
+                      record.ownerType !== "environment" ||
+                      record.ownerId !== environmentId)
+                  )
+                    throw new Error("Invalid draft");
+                  // A deleted draft's tombstone counts as no draft (revision 0).
+                  const current = isPersistedComposeDraft(record, draftKey) ? record : undefined;
+                  if ((current?.revision ?? 0) !== target.draftRevision)
+                    throw new Error("Draft changed");
+                  const value = transferDraftValue(
+                    agent,
+                    found.message,
+                    current?.value,
+                    target.operationId,
+                  );
+                  if (!value) return { result: false };
+                  const draft = {
+                    draftKey,
+                    ownerId: environmentId,
+                    ownerType: "environment",
+                    value,
+                    sourcePromptQueue: { queueKey, messageId },
+                    updatedAt: nowIso(),
+                    // Above a deleted draft's revision too: a client still
+                    // holding that revision must not match this new draft.
+                    revision: composeDraftRevisionFloor(stored, draftKey) + 1,
+                  };
+                  if (
+                    !isPersistedComposeDraft(draft, draftKey) ||
+                    Buffer.byteLength(JSON.stringify(value)) > 32 * 1024 * 1024
+                  )
+                    throw new Error("Invalid draft transfer");
+                  return { result: true, value: draft };
+                },
+              );
+              if (!saved) return { result: false };
+              const messages = [...previous.messages];
+              messages.splice(found.index, 1);
+              return {
+                result: true,
+                value: this.repos.promptQueues.nextPromptQueue(
+                  queueKey,
+                  environmentId,
+                  messages,
+                  previous,
+                ),
+              };
+            },
+            { announce: false },
+          ),
+        );
+        if (!moved) return false;
+        this.context.changes.announceRecord("prompt-queue", environmentId, queueKey);
+        this.context.changes.announceRecord("compose-draft", environmentId, draftKey);
+        return true;
+      }),
+    );
+  }
 
   async beginPromptQueueMessageEdit(
     target: EditTarget,
@@ -364,5 +483,8 @@ export class PromptQueueEditsRepository {
 
 export type PromptQueueEditsStorage = Pick<
   PromptQueueEditsRepository,
-  "beginPromptQueueMessageEdit" | "renewPromptQueueMessageEdit" | "finishPromptQueueMessageEdit"
+  | "transferToDraft"
+  | "beginPromptQueueMessageEdit"
+  | "renewPromptQueueMessageEdit"
+  | "finishPromptQueueMessageEdit"
 >;

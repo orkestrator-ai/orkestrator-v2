@@ -32,11 +32,13 @@ type AnyQueueStore = {
 };
 
 function createSource(
+  scope: NodeScope,
   agent: string,
   store: AnyQueueStore,
   environmentIdFor: (sessionKey: string) => string | null,
 ): PromptQueueSource {
   return {
+    scope,
     agent,
     getQueues: () => store.getState().messageQueue,
     setQueue: (sessionKey, messages) => {
@@ -61,6 +63,7 @@ const scopeSources = defineScopedSlot("prompt-queue-sources", (scope): PromptQue
   const tmux = scope.store(claudeTmuxStore);
   return [
     createSource(
+      scope,
       "claude-tmux",
       {
         getState: () => tmux.getState(),
@@ -134,7 +137,7 @@ export async function removeAgentPrompt<TItem extends QueuedItem>(
   agent: string,
   sessionKey: string,
   messageId: string,
-  scope: NodeScope = appCommandScope(),
+  scope: NodeScope,
 ): Promise<TItem | null> {
   const source = sourceFor<TItem>(agent, scope);
   if (!source) throw new Error(`Unknown prompt queue agent: ${agent}`);
@@ -157,7 +160,7 @@ export async function moveAgentPrompt(
   sessionKey: string,
   messageId: string,
   direction: "up" | "down",
-  scope: NodeScope = appCommandScope(),
+  scope: NodeScope,
 ): Promise<void> {
   const source = sourceFor(agent, scope);
   if (!source) throw new Error(`Unknown prompt queue agent: ${agent}`);

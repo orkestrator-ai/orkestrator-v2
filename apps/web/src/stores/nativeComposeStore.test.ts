@@ -172,6 +172,17 @@ describe("nativeComposeStore", () => {
     });
   });
 
+  test("queued settings survive restoration and autosave", () => {
+    const sessionKey = "env-env-1:tab-queued-settings";
+    const settings = { promptSuggestions: false, includeLocalSettings: true };
+    unassignedNativeComposePersistenceStore.getState().setDraftMetadata?.(sessionKey, settings);
+    const store = appCommandStore(nativeComposeStore);
+    store.getState().updateDraft(sessionKey, { text: "edited" });
+    expect(
+      nativeComposeDraftPersistValue(store.getState().drafts.get(sessionKey)!).metadata,
+    ).toMatchObject(settings);
+  });
+
   test("annotation edits invalidate dispatch ownership", () => {
     const sessionKey = "env-env-1:tab-annotations";
     appCommandStore(nativeComposeStore)

@@ -15,6 +15,7 @@ export interface QueuedItem {
 }
 
 export interface PromptQueueSource<TItem extends QueuedItem = QueuedItem> {
+  scope?: object;
   agent: string;
   getQueues: () => ReadonlyMap<string, TItem[]>;
   setQueue: (sessionKey: string, messages: TItem[]) => void;
@@ -50,9 +51,22 @@ export function parsePromptQueueKey(
 }
 
 /** Highest backend revision installed per queue. */
-const queueRevisions = new Map<string, number>();
-
-const dispatchErrors = new Map<string, PromptQueueDispatchError>();
+const defaultScope = {};
+function newCache() {
+  return {
+    queueRevisions: new Map<string, number>(),
+    dispatchErrors: new Map<string, PromptQueueDispatchError>(),
+  };
+}
+let caches = new WeakMap<object, ReturnType<typeof newCache>>();
+function cache(scope: object = defaultScope) {
+  let current = caches.get(scope);
+  if (!current) {
+    current = newCache();
+    caches.set(scope, current);
+  }
+  return current;
+}
 const dispatchErrorListeners = new Set<() => void>();
 
 export function subscribePromptQueueDispatchErrors(listener: () => void): () => void {
@@ -62,11 +76,17 @@ export function subscribePromptQueueDispatchErrors(listener: () => void): () => 
 
 export function getPromptQueueDispatchError(
   queueKey: string,
+  scope?: object,
 ): PromptQueueDispatchError | undefined {
-  return dispatchErrors.get(queueKey);
+  return cache(scope).dispatchErrors.get(queueKey);
 }
 
-function observeDispatchError(queueKey: string, error: PromptQueueDispatchError | undefined): void {
+function observeDispatchError(
+  scope: object | undefined,
+  queueKey: string,
+  error: PromptQueueDispatchError | undefined,
+): void {
+  const { dispatchErrors } = cache(scope);
   const previous = dispatchErrors.get(queueKey);
   if (JSON.stringify(previous) === JSON.stringify(error)) return;
   if (error) dispatchErrors.set(queueKey, error);
@@ -76,8 +96,7 @@ function observeDispatchError(queueKey: string, error: PromptQueueDispatchError 
 
 /** Drops cached revisions. Tests use this to avoid cross-file bleed. */
 export function resetPromptQueueRevisions(): void {
-  queueRevisions.clear();
-  dispatchErrors.clear();
+  caches = new WeakMap();
 }
 
 export function applyPromptQueueSnapshot<TItem extends QueuedItem>(
@@ -87,7 +106,7 @@ export function applyPromptQueueSnapshot<TItem extends QueuedItem>(
   const parsed = parsePromptQueueKey(persisted.queueKey);
   if (!parsed || parsed.agent !== source.agent) return;
 
-  const observedRevision = queueRevisions.get(persisted.queueKey);
+  const observedRevision = cache(source.scope).queueRevisions.get(persisted.queueKey);
   if (observedRevision !== undefined && persisted.revision < observedRevision) {
     return;
   }
@@ -100,8 +119,8 @@ export function applyPromptQueueSnapshot<TItem extends QueuedItem>(
           typeof (message as QueuedItem).id === "string",
       )
     : [];
-  queueRevisions.set(persisted.queueKey, persisted.revision);
-  observeDispatchError(persisted.queueKey, persisted.dispatchError);
+  cache(source.scope).queueRevisions.set(persisted.queueKey, persisted.revision);
+  observeDispatchError(source.scope, persisted.queueKey, persisted.dispatchError);
   source.setQueue(parsed.sessionKey, messages);
 }
 
@@ -115,14 +134,14 @@ export async function retryPromptQueueDispatch<TItem extends QueuedItem>(
   const queueKey = promptQueueKey(source.agent, sessionKey);
   const persisted = await retry(queueKey);
   if (!persisted) {
-    queueRevisions.delete(queueKey);
-    observeDispatchError(queueKey, undefined);
+    cache(source.scope).queueRevisions.delete(queueKey);
+    observeDispatchError(source.scope, queueKey, undefined);
     source.setQueue(sessionKey, []);
     return;
   }
   // A retry may clear the latch without changing a test-double's revision.
   // Forget the observed revision so the authoritative response always wins.
-  queueRevisions.delete(queueKey);
+  cache(source.scope).queueRevisions.delete(queueKey);
   applyPromptQueueSnapshot(source, persisted as PersistedPromptQueue<TItem>);
 }
 
@@ -169,8 +188,8 @@ export async function hydratePromptQueue(
 
   const persisted = await load(queueKey);
   if (!persisted) {
-    queueRevisions.delete(queueKey);
-    observeDispatchError(queueKey, undefined);
+    cache(source.scope).queueRevisions.delete(queueKey);
+    observeDispatchError(source.scope, queueKey, undefined);
     source.setQueue(parsed.sessionKey, []);
     return;
   }

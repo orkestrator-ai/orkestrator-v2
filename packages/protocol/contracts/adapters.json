@@ -19,7 +19,7 @@
     "kanban": { "current": 2, "adapters": [2] },
     "mcp": { "current": 1, "adapters": [1] },
     "multi-review": { "current": 1, "adapters": [1] },
-    "native-sessions": { "current": 6, "adapters": [6, 5, 4, 3] },
+    "native-sessions": { "current": 7, "adapters": [7, 6, 5, 4, 3] },
     "node-files": { "current": 1, "adapters": [1] },
     "node-mail": { "current": 1, "adapters": [1] },
     "nodes": { "current": 1, "adapters": [1] },

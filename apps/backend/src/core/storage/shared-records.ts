@@ -132,6 +132,45 @@ export function isPersistedComposeDraft(
   );
 }
 
+/**
+ * A deleted compose draft's row: no content, only the revision it reached.
+ * Readers never see it (it has no `value`); writers start the key's next
+ * draft above it, so a client still holding an earlier draft's revision
+ * cannot match, overwrite or delete a later draft under the same key.
+ */
+export interface ComposeDraftTombstone {
+  draftKey: string;
+  ownerType: "environment" | "project";
+  ownerId: string;
+  deleted: true;
+  updatedAt: string;
+  revision: number;
+}
+
+export function isComposeDraftTombstone(
+  value: unknown,
+  expectedKey?: string,
+): value is ComposeDraftTombstone {
+  return (
+    isRecord(value) &&
+    value.deleted === true &&
+    !Object.hasOwn(value, "value") &&
+    isNonBlankString(value.draftKey) &&
+    (expectedKey === undefined || value.draftKey === expectedKey) &&
+    (value.ownerType === "environment" || value.ownerType === "project") &&
+    isNonBlankString(value.ownerId) &&
+    typeof value.updatedAt === "string" &&
+    isPositiveInteger(value.revision)
+  );
+}
+
+/** The highest revision a compose draft key has reached, live or deleted. */
+export function composeDraftRevisionFloor(stored: unknown, draftKey: string): number {
+  return isPersistedComposeDraft(stored, draftKey) || isComposeDraftTombstone(stored, draftKey)
+    ? stored.revision
+    : 0;
+}
+
 export function isPersistedFileDraft(
   value: unknown,
   expectedKey?: string,

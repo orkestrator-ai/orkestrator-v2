@@ -6,7 +6,10 @@ import {
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { checkUpstreamBeforeMessage } from "./coordinator/message-upstream.js";
+import {
+  checkUpstreamBeforeMessage,
+  syncBeforeCoordinatorMessage,
+} from "./coordinator/message-upstream.js";
 import { ProjectGitService } from "./project-git-service.js";
 import { runCommand } from "./shell.js";
 import { createProject, StorageService } from "./storage/service.js";
@@ -21,6 +24,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
   let projectId: string;
   let tip: string;
   let release: string;
+  let publisher: string;
 
   const git = (args: string[], cwd = checkout) =>
     runCommand("git", args, { cwd, timeoutMs: 20_000 }).then((result) => result.stdout.trim());
@@ -35,7 +39,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-fetched-ff-"));
     checkout = path.join(root, "checkout");
     const remote = path.join(root, "remote.git");
-    const publisher = path.join(root, "publisher");
+    publisher = path.join(root, "publisher");
     await fs.mkdir(checkout);
     await git(["init", "-q", "-b", "main"]);
     for (const cwd of [checkout]) {
@@ -150,6 +154,34 @@ describe("fast-forwarding to the upstream already fetched", () => {
       );
     },
   );
+
+  test("a message sync past the bound moves HEAD once; a turn started during the late fetch keeps it", async () => {
+    const service = new ProjectGitService(storage);
+    const before = await git(["rev-parse", "HEAD"]);
+    const sync = await syncBeforeCoordinatorMessage(service, projectId, 50);
+    expect(sync).toMatchObject({ outcome: "fast-forwarded", fetch: "timed-out" });
+    expect(await git(["rev-parse", "HEAD"])).toBe(tip);
+    // The message's turn starts while the fetch is still held open, and a
+    // further commit lands upstream for that fetch to bring in.
+    const admitted = await service.beginTurnAfterMergeSync(projectId);
+    await commit(publisher, "three.txt");
+    await git(["push", "-q"], publisher);
+    const newest = await git(["rev-parse", "HEAD"], publisher);
+    await fs.writeFile(release, "success");
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const status = (await storage.coordinators.getCoordinatorWorkspace(projectId))!
+        .repositoryStatus!;
+      if (status.operationState === "idle" && status.upstreamCommit === newest) break;
+      if (Date.now() > deadline) throw new Error("The late fetch never settled");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    // The late result is metadata only: under the turn nothing moves HEAD.
+    expect(await git(["rev-parse", "HEAD"])).toBe(tip);
+    expect(await git(["rev-parse", "origin/main"])).toBe(newest);
+    expect(await git(["rev-list", "--count", `${before}..HEAD`])).toBe("2");
+    admitted();
+  });
 
   test("turn admission waits for the local fast-forward", async () => {
     const service = new ProjectGitService(storage);

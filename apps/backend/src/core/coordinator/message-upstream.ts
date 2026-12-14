@@ -1,31 +1,21 @@
 /**
- * The backend half of "fast-forward the checkout before a message to the main
- * coordinator" (`check_coordinator_upstream_merge`, asked by the panel before
- * each send).
- *
- * The fetch is bounded. When it is slow or fails, the checkout is still
- * fast-forwarded to the upstream commit it already has
- * (`fastForwardToFetchedUpstream`), under the same rules, so a slow remote
- * costs only the commits it has not delivered yet. The late fetch only
- * refreshes the status: nothing merges after the answer has gone. A fetch that
- * answers in time is decided by the protocol rule
- * (`@orkestrator/protocol/coordinator-upstream-merge`) and the panel syncs.
- *
- * Every check logs `checkout.message-check` (content-free: outcome, fetch
- * result, duration), as mail does with `checkout.mail-follow`.
+ * Typed main messages own the full check and fast-forward at dispatch.
+ * Older clients still use check_coordinator_upstream_merge for the offer.
+ * Only a fetch may outlive the wait. Both paths can merge local refs when
+ * the remote is slow or unavailable.
  */
 import {
   decideUpstreamMergeOffer,
   type CoordinatorUpstreamMergeCheck,
 } from "@orkestrator/protocol/coordinator-upstream-merge";
-import type { ProjectGitStatus } from "@orkestrator/protocol/coordinator";
+import type { CoordinatorWorkspace, ProjectGitStatus } from "@orkestrator/protocol/coordinator";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { ProjectGitService } from "../project-git-service.js";
 
 const log = createLogger("coordinator");
 
 /**
- * How long the check waits for the fetch. Below the panel's own five-second
+ * How long the check waits for the fetch. Below the legacy panel's five-second
  * bound, so a fast-forward to the fetched upstream still answers in time.
  */
 export const COORDINATOR_MESSAGE_FETCH_TIMEOUT_MS = 3_000;
@@ -45,12 +35,17 @@ export function fetchedFromRemote(status: ProjectGitStatus | null): status is Pr
 export async function checkUpstreamBeforeMessage(
   git: CoordinatorMessageGit,
   projectId: string,
-  options: { timeoutMs?: number; now?: () => number } = {},
+  options: {
+    timeoutMs?: number;
+    now?: () => number;
+    onFetch?: (fetch: NonNullable<CoordinatorWorkspace["lastMessageSync"]>["fetch"]) => void;
+  } = {},
 ): Promise<CoordinatorUpstreamMergeCheck> {
   const now = options.now ?? Date.now;
   const started = now();
   let fetch: "skipped" | "fetched" | "failed" | "timed-out" = "skipped";
   const answer = (check: CoordinatorUpstreamMergeCheck) => {
+    options.onFetch?.(fetch);
     log.info("checkout.message-check", {
       projectId,
       outcome: check.offer ? "offer" : check.reason,
@@ -97,4 +92,33 @@ export async function checkUpstreamBeforeMessage(
       status: fetched === "timed-out" ? null : fetched,
     });
   }
+}
+
+/** The fetch may outlive the wait. Only this continuation may move HEAD,
+ * under the service's turn fence, using the exact fetched commit. */
+export async function syncBeforeCoordinatorMessage(
+  git: CoordinatorMessageGit,
+  projectId: string,
+  timeoutMs?: number,
+): Promise<NonNullable<CoordinatorWorkspace["lastMessageSync"]>> {
+  const result: NonNullable<CoordinatorWorkspace["lastMessageSync"]> = {
+    outcome: "failed",
+    fetch: "skipped",
+    checkedAt: new Date().toISOString(),
+  };
+  try {
+    const check = await checkUpstreamBeforeMessage(git, projectId, {
+      timeoutMs,
+      onFetch: (fetch) => {
+        result.fetch = fetch;
+      },
+    });
+    if (check.offer) {
+      const local = await git.fastForwardToFetchedUpstream(projectId);
+      result.outcome = local.outcome === "busy" ? "turn-running" : local.outcome;
+    } else result.outcome = check.reason;
+  } catch (error) {
+    log.warn("checkout.message-check-failed", { projectId, error: formatLogError(error) });
+  }
+  return result;
 }

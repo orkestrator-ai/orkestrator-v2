@@ -245,8 +245,12 @@ export async function reconcileOperation(
     context.command.fleetUpdate?.wake();
     return record;
   }
+  // Owner-bound records (a removal or design launch, or any record that names
+  // the process which admitted it) are kept while that process lives and
+  // handled by their reconciler or closed out once it is gone.
   const ownerBound = record.action === "project.remove" || record.action === "design.launch";
-  if (ownerBound && fromPreviousGeneration(record, context)) {
+  const ownedByProcess = typeof record.resolved?.ownerPid === "number" && !record.dispatch;
+  if ((ownerBound || ownedByProcess) && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};
     if (
       typeof ownerPid === "number" &&
@@ -257,10 +261,14 @@ export async function reconcileOperation(
   if (record.state === "admitted" && !ownerBound) {
     // Nothing ran for an admitted record. A replay of its key in a later
     // generation runs it; one left unclaimed for a day is closed out so it
-    // cannot pin its namespace forever.
+    // cannot pin its namespace forever. One whose recorded owner process is
+    // gone (checked above) is closed out at once: it may hold an
+    // environment's workflow reservation, and a toolbar client cannot replay
+    // a request key it kept only in memory.
     if (
       fromPreviousGeneration(record, context) &&
-      context.now() - Date.parse(record.createdAt) > STALE_ADMISSION_MS
+      (typeof record.resolved?.ownerPid === "number" ||
+        context.now() - Date.parse(record.createdAt) > STALE_ADMISSION_MS)
     ) {
       const updated = await context.command.storage.publicOperations.updatePublicOperation(
         record.operationId,

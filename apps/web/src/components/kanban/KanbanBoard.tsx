@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef, type ReactNode } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -12,7 +12,10 @@ import {
 } from "@dnd-kit/core";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
+import { PageHeader } from "@/components/ui/page-header";
+import { Picker } from "@/components/ui/picker";
+import { TicketList, TicketListError } from "@/components/tickets/TicketList";
+import { TicketStatus, ticketStatuses } from "@/components/tickets/TicketStatus";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -51,12 +54,10 @@ import { GitHubIssuesView } from "@/components/github";
 import { useNodeScope, useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import type { Environment } from "@/types";
 
-const COLUMNS: { id: KanbanStatus; label: string; color: string }[] = [
-  { id: "backlog", label: "Backlog", color: "bg-zinc-500" },
-  { id: "in-progress", label: "In progress", color: "bg-blue-500" },
-  { id: "review", label: "Review", color: "bg-amber-500" },
-  { id: "done", label: "Done", color: "bg-green-500" },
-];
+const COLUMNS = (["backlog", "in-progress", "review", "done"] as const).map((id) => ({
+  id,
+  label: ticketStatuses[id].label,
+}));
 
 interface KanbanBoardProps {
   projectId: string;
@@ -91,19 +92,59 @@ const SKELETON_CARDS: Record<KanbanStatus, number> = {
   done: 2,
 };
 
-function KanbanCardSkeleton({ index }: { index: number }) {
+// Own the selection with the scroll port. Returning to the tab mounts both at Backlog.
+function BoardColumns({ boardLoading, children }: { boardLoading: boolean; children: ReactNode }) {
+  const columnsRef = useRef<HTMLDivElement>(null);
+  const [visibleColumn, setVisibleColumn] = useState<KanbanStatus>("backlog");
   return (
-    <div className="relative overflow-hidden rounded-lg border border-border/60 bg-card p-3 pl-4">
-      {/* Lighter than the default: a card is already the muted colour. */}
-      <div className="min-w-0 pb-8">
-        <Skeleton
-          className={cn("bg-foreground/10", index % 2 === 0 ? "h-3.5 w-3/4" : "h-3.5 w-1/2")}
+    <>
+      <div className="border-b border-border px-4 py-2 @2xl:hidden">
+        <PageHeader
+          size="section"
+          title="Kanban"
+          actions={
+            <Picker
+              label="Jump to column"
+              value={visibleColumn}
+              options={COLUMNS.map(({ id, label }) => ({
+                value: id,
+                label: label + " column",
+              }))}
+              onChange={(id) => {
+                const index = COLUMNS.findIndex((column) => column.id === id);
+                columnsRef.current?.children[index]?.scrollIntoView({
+                  inline: "center",
+                  block: "nearest",
+                });
+              }}
+            />
+          }
         />
-        <Skeleton className="mt-2.5 h-2.5 w-full bg-foreground/10" />
-        <Skeleton className="mt-1.5 h-2.5 w-2/3 bg-foreground/10" />
       </div>
-      <Skeleton className="absolute bottom-3 left-4 h-2.5 w-16 bg-foreground/10" />
-    </div>
+      {/* In a compact pane exactly one column fills the scroll port. Track swipes too. */}
+      <div
+        className="flex-1 snap-x snap-mandatory overflow-x-auto p-3 @2xl:p-6"
+        onScroll={({ currentTarget }) => {
+          const range = currentTarget.scrollWidth - currentTarget.clientWidth;
+          if (range <= 0) setVisibleColumn("backlog");
+          else
+            setVisibleColumn(
+              COLUMNS[Math.round((currentTarget.scrollLeft / range) * (COLUMNS.length - 1))]?.id ??
+                "backlog",
+            );
+        }}
+      >
+        <div
+          ref={columnsRef}
+          className="flex h-full gap-3 @2xl:gap-4 [&>div]:snap-center"
+          role={boardLoading ? "status" : undefined}
+          aria-label={boardLoading ? "Loading tickets" : undefined}
+          aria-busy={boardLoading || undefined}
+        >
+          {children}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -150,52 +191,64 @@ function DroppableColumn({
   return (
     <div
       ref={setNodeRef}
-      className="flex h-full w-[calc(100vw-2rem)] min-w-[260px] shrink-0 flex-col sm:w-[320px] sm:min-w-[280px]"
+      className="flex h-full w-full min-w-0 shrink-0 flex-col sm:w-[320px] @max-2xl:w-full @5xl:flex-1"
     >
-      {/* Column Header */}
-      <div className="mb-2 flex h-9 items-center gap-2 border-b border-border/60 px-1 pb-2">
-        <div className={`h-2 w-2 rounded-full ${column.color}`} />
-        <h3 className="text-sm font-semibold text-foreground">{column.label}</h3>
-        {loading ? (
-          <Skeleton className="h-4 w-5" />
-        ) : hasSnapshot ? (
-          <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground">
-            {tasks.length}
-          </span>
-        ) : null}
-        {onAddTask && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={`Add task to ${column.label}`}
-            className="ml-auto h-6 w-6 text-muted-foreground hover:text-foreground"
-            onClick={onAddTask}
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </Button>
-        )}
+      <div className="mb-2 border-b border-border px-1 pb-2">
+        <PageHeader
+          size="section"
+          title={<TicketStatus status={column.id} heading />}
+          count={
+            loading ? <Skeleton className="h-3 w-3" /> : hasSnapshot ? tasks.length : undefined
+          }
+          actions={
+            onAddTask && (
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={`Add task to ${column.label}`}
+                className="ml-auto h-6 w-6 text-muted-foreground hover:text-foreground"
+                onClick={onAddTask}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </Button>
+            )
+          }
+        />
       </div>
 
       {/* Column Body */}
       <div
-        className={`min-h-[200px] flex-1 overflow-y-auto rounded-lg p-1 transition-colors ${
+        className={`min-h-0 flex-1 overflow-y-auto rounded-lg p-1 transition-colors ${
           isOver ? "bg-accent/20" : "bg-transparent"
         }`}
       >
-        <div className="space-y-2">
-          {loading && tasks.length === 0
-            ? Array.from({ length: SKELETON_CARDS[column.id] }, (_, index) => (
-                <KanbanCardSkeleton key={index} index={index} />
-              ))
-            : null}
-          {tasks.map((task) => {
+        <TicketList
+          label={column.label + " tickets"}
+          items={tasks}
+          cards
+          loading={loading}
+          skeletonCount={SKELETON_CARDS[column.id]}
+          empty={
+            hasSnapshot && (
+              <div
+                data-testid="kanban-column-empty"
+                className={`flex h-20 items-center justify-center rounded-lg border border-dashed text-xs transition-colors ${
+                  isOver
+                    ? "border-primary/60 bg-primary/5 text-primary"
+                    : "border-border/60 text-muted-foreground"
+                }`}
+              >
+                Drop tasks here
+              </div>
+            )
+          }
+          renderItem={(task) => {
             // Not yet created: shown, but not clickable, draggable or linkable.
-            if (isPendingTicketId(task.id)) return <KanbanPendingCard key={task.id} task={task} />;
+            if (isPendingTicketId(task.id)) return <KanbanPendingCard task={task} />;
             const buildPhase = buildPhaseByTaskId.get(task.id);
             const environment = environmentByTaskId.get(task.id);
             return (
               <KanbanCard
-                key={task.id}
                 task={task}
                 onClick={onClickTask}
                 buildPhase={buildPhase}
@@ -222,20 +275,8 @@ function DroppableColumn({
                 onDelete={onDeleteTask}
               />
             );
-          })}
-        </div>
-        {tasks.length === 0 && hasSnapshot && (
-          <div
-            data-testid="kanban-column-empty"
-            className={`flex h-20 items-center justify-center rounded-lg border border-dashed text-xs transition-colors ${
-              isOver
-                ? "border-primary/60 bg-primary/5 text-primary"
-                : "border-border/60 text-muted-foreground"
-            }`}
-          >
-            Drop tasks here
-          </div>
-        )}
+          }}
+        />
       </div>
     </div>
   );
@@ -344,7 +385,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  // A card's right-click Build… and Delete…: the ticket each is acting on.
+  // A ticket's Build and Delete actions: the ticket each is acting on.
   const [buildTaskId, setBuildTaskId] = useState<string | null>(null);
   const closeBuildLauncher = useCallback(() => setBuildTaskId(null), []);
   // Stable, as every card handler is: cards are memoised (ui-performance 3002).
@@ -508,7 +549,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   );
 
   return (
-    <div className="flex flex-col h-full bg-background">
+    <div className="@container flex flex-col h-full bg-background">
       <Tabs
         value={screenTab}
         onValueChange={(value) => setScreenTab(value as ProjectBoardTab)}
@@ -527,72 +568,60 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
             onShareAll={() => shareTickets()}
           />
           {taskLoadFailed && (
-            <div className="flex items-center justify-between gap-3 border-b px-4 py-2 text-sm">
-              <p role="alert">
-                {showingCachedTasks
+            <TicketListError
+              message={
+                showingCachedTasks
                   ? "Could not load Kanban tickets. These are from your last visit and may be out of date."
-                  : "Could not load Kanban tickets."}
-              </p>
-              <Button size="sm" variant="outline" onClick={() => void loadTasks(projectId)}>
-                Retry
-              </Button>
-            </div>
+                  : "Could not load Kanban tickets."
+              }
+              onRetry={() => void loadTasks(projectId)}
+            />
           )}
-          {/* Columns */}
-          <div className="flex-1 snap-x snap-mandatory overflow-x-auto p-3 sm:p-6">
-            <DndContext
-              sensors={sensors}
-              collisionDetection={pointerWithin}
-              onDragStart={handleDragStart}
-              onDragEnd={handleDragEnd}
-            >
-              <div
-                className="flex h-full gap-3 sm:gap-4 [&>div]:snap-center"
-                role={boardLoading ? "status" : undefined}
-                aria-label={boardLoading ? "Loading tickets" : undefined}
-                aria-busy={boardLoading || undefined}
-              >
-                {COLUMNS.map((column) => (
-                  <DroppableColumn
-                    key={column.id}
-                    column={column}
-                    tasks={tasksByColumn[column.id]}
-                    loading={boardLoading}
-                    hasSnapshot={hasSnapshot}
-                    onClickTask={handleClickTask}
-                    onAddTask={
-                      column.id === "backlog" ? () => setCreateDialogOpen(true) : undefined
-                    }
-                    onClearTaskStatus={handleClearTaskStatus}
-                    onRunGraph={graphsEnabled ? setRunGraphTask : undefined}
-                    buildPhaseByTaskId={buildPhaseByTaskId}
-                    environmentByTaskId={environmentByTaskId}
-                    failedBuildStartTaskIds={failedBuildStartTaskIds}
-                    syncedFromByControllerId={syncedFromByControllerId}
-                    shareWith={leafSync?.unshared ? shareWith : undefined}
-                    onShareTask={shareTask}
-                    onBuildTask={openBuildLauncher}
-                    onDeleteTask={setTaskToDelete}
-                  />
-                ))}
-              </div>
+          <DndContext
+            sensors={sensors}
+            collisionDetection={pointerWithin}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
+          >
+            <BoardColumns boardLoading={boardLoading}>
+              {COLUMNS.map((column) => (
+                <DroppableColumn
+                  key={column.id}
+                  column={column}
+                  tasks={tasksByColumn[column.id]}
+                  loading={boardLoading}
+                  hasSnapshot={hasSnapshot}
+                  onClickTask={handleClickTask}
+                  onAddTask={column.id === "backlog" ? () => setCreateDialogOpen(true) : undefined}
+                  onClearTaskStatus={handleClearTaskStatus}
+                  onRunGraph={graphsEnabled ? setRunGraphTask : undefined}
+                  buildPhaseByTaskId={buildPhaseByTaskId}
+                  environmentByTaskId={environmentByTaskId}
+                  failedBuildStartTaskIds={failedBuildStartTaskIds}
+                  syncedFromByControllerId={syncedFromByControllerId}
+                  shareWith={leafSync?.unshared ? shareWith : undefined}
+                  onShareTask={shareTask}
+                  onBuildTask={openBuildLauncher}
+                  onDeleteTask={setTaskToDelete}
+                />
+              ))}
+            </BoardColumns>
 
-              <DragOverlay>
-                {activeTask && (
-                  <KanbanCard
-                    task={activeTask}
-                    onClick={() => {}}
-                    isDragOverlay
-                    buildPhase={buildPhaseByTaskId.get(activeTask.id)}
-                    environmentId={activeEnvironment?.id}
-                    environmentName={activeEnvironment?.name}
-                    environmentStatus={activeEnvironment?.status}
-                    setupApprovalRequired={setupIsHeld(activeEnvironment)}
-                  />
-                )}
-              </DragOverlay>
-            </DndContext>
-          </div>
+            <DragOverlay>
+              {activeTask && (
+                <KanbanCard
+                  task={activeTask}
+                  onClick={() => {}}
+                  isDragOverlay
+                  buildPhase={buildPhaseByTaskId.get(activeTask.id)}
+                  environmentId={activeEnvironment?.id}
+                  environmentName={activeEnvironment?.name}
+                  environmentStatus={activeEnvironment?.status}
+                  setupApprovalRequired={setupIsHeld(activeEnvironment)}
+                />
+              )}
+            </DragOverlay>
+          </DndContext>
         </TabsContent>
 
         <TabsContent
@@ -613,7 +642,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
           value="features"
           className="m-0 h-full min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=active]:flex-col"
         >
-          <FeaturesView projectId={projectId} />
+          <FeaturesView projectId={projectId} onOpenTicket={handleClickTask} />
         </TabsContent>
 
         <TabsContent

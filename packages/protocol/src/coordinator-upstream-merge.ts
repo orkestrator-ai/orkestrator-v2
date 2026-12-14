@@ -2,7 +2,7 @@ import type { ProjectGitStatus } from "./coordinator.js";
 
 /**
  * Keeping a project's checkout on its upstream before a message to the main
- * coordinator. The backend decides (`check_coordinator_upstream_merge`):
+ * coordinator. The backend decides at dispatch:
  * whenever Git can fast-forward the checkout cleanly, it is fast-forwarded,
  * without asking. When the fetch is slow or fails, the backend fast-forwards
  * to the upstream commit already fetched itself and answers `fast-forwarded`. Nothing is merged under a running turn or into a checkout a
@@ -57,7 +57,7 @@ export type CoordinatorUpstreamMergeSkipReason =
   (typeof COORDINATOR_UPSTREAM_MERGE_SKIP_REASONS)[number];
 
 /**
- * The backend's answer to "merge before sending?". `status` is the refreshed
+ * The compatibility command's answer to "merge before sending?". `status` is the refreshed
  * checkout. Current backends answer every offer `automatic`; the client
  * fast-forwards, then sends. An offer without `automatic` comes only from an
  * older backend, and current clients merge it all the same.

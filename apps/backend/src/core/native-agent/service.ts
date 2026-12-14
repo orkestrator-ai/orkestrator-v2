@@ -922,7 +922,7 @@ export class NativeAgentService {
       assertEnvironmentLive: (environmentId) => this.assertEnvironmentLive(environmentId),
       assertProjectionInput: (input) => this.assertProjectionInput(input),
       beginBridgeWork: (input) => this.beginBridgeWork(input),
-      trustedSessionInput: (input) => this.trustedSessionInput(input),
+      trustedSessionInput: (input, message) => this.trustedSessionInput(input, message),
       ensureSession: (input) => this.ensureSession(input),
       provider: (input) => this.provider(input),
       resolveProjectionSession: (input) => this.resolveProjectionSession(input),
@@ -1298,7 +1298,10 @@ export class NativeAgentService {
   }
 
   /** Resolve coordinator authority from persisted ownership, never caller metadata. */
-  private async trustedSessionInput<T extends EnsureNativeAgentSessionInput>(input: T): Promise<T> {
+  private async trustedSessionInput<T extends EnsureNativeAgentSessionInput>(
+    input: T,
+    message = false,
+  ): Promise<T> {
     // Only the coordinator branch below sets the rules for a system channel;
     // a caller's own value never reaches a provider.
     if (!(COORDINATOR_CONTEXT_APPLIED in input) && "coordinatorInstructions" in input) {
@@ -1312,6 +1315,28 @@ export class NativeAgentService {
     }
     if (bugReport.status === "ready") return this.trustedBugReportInput(input, bugReport.record);
     let coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
+    // Refresh before constructing the trusted context, including the first
+    // prompt. Nested ensure/dispatch calls already carry its in-process marker.
+    if (
+      message &&
+      coordinator.status === "ready" &&
+      coordinator.conversation.role !== "side" &&
+      coordinator.conversation.agent === input.agent &&
+      !(COORDINATOR_CONTEXT_APPLIED in input) &&
+      this.options.beforeCoordinatorMessage
+    ) {
+      const { projectId, id } = coordinator.workspace;
+      const lastMessageSync = await this.options
+        .beforeCoordinatorMessage(projectId)
+        .catch(() => undefined);
+      if (lastMessageSync)
+        await this.storage.coordinators
+          .mutateCoordinatorWorkspace(projectId, (current) =>
+            current?.id === id ? { ...current, lastMessageSync } : current,
+          )
+          .catch(() => undefined);
+      coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
+    }
     if (coordinator.status === "ready" && this.options.waitForMergeSync) {
       await this.options.waitForMergeSync(coordinator.workspace.projectId);
       coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
@@ -1361,7 +1386,7 @@ export class NativeAgentService {
       throw new Error("Coordinator conversation is unavailable");
     }
     // Fetch updates remote refs, not the checkout the coordinator reads. It
-    // may still be running after the renderer's bounded pre-send check.
+    // may still be running after the bounded pre-send check.
     if (
       workspace.repositoryStatus?.operationState !== undefined &&
       workspace.repositoryStatus.operationState !== "idle" &&

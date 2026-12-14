@@ -146,6 +146,7 @@ export const operationInputSchema = Schema.Union([
 ]);
 
 export const preconditionsSchema = strictObject({
+  launchOwner: Schema.optionalKey(str({ min: 1, max: 100 })),
   canvasRevision: Schema.optionalKey(revision),
   frameRevision: Schema.optionalKey(revision),
   structureId: Schema.optionalKey(str({ min: 1, max: 64 })),

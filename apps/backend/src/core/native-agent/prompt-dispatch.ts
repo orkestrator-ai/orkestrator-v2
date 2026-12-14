@@ -174,7 +174,10 @@ export interface NativeAgentPromptDispatchHost {
   /** Reserve the bridge against a replacement; returns its release. */
   beginBridgeWork(input: NativeAgentProjectionInput): () => void;
   /** Resolve coordinator authority from persisted ownership, never caller metadata. */
-  trustedSessionInput<T extends EnsureNativeAgentSessionInput>(input: T): Promise<T>;
+  trustedSessionInput<T extends EnsureNativeAgentSessionInput>(
+    input: T,
+    message: boolean,
+  ): Promise<T>;
   ensureSession(input: EnsureNativeAgentSessionInput): Promise<EnsuredNativeAgentSession>;
   /** Resolve a provider, starting its bridge if needed. */
   provider(input: EnsureNativeAgentSessionInput): Promise<NativeAgentRuntimeProvider>;
@@ -344,7 +347,7 @@ export class NativeAgentPromptDispatch {
       provider: NativeAgentRuntimeProvider,
     ) => Promise<PromptDispatchPreparation>,
   ): Promise<NativeAgentDispatchOutcome> {
-    input = await this.host.trustedSessionInput(input);
+    input = await this.host.trustedSessionInput(input, !preserveExistingPending);
     // A manual prompt to a session with automatic turn recovery claims it
     // first, so a stale automatic continuation cannot be sent alongside.
     let manualClaimSession: PersistedNativeAgentSession | null = null;
@@ -1142,7 +1145,7 @@ export class NativeAgentPromptDispatch {
         : queuedText;
     const goalCarrier =
       recovery || goalText === undefined ? undefined : queuedGoalCarrier(goalText, goalRequestId);
-    input = await this.host.trustedSessionInput(input);
+    input = await this.host.trustedSessionInput(input, !mailInject && !recovery);
     const coordinatorContextRevision =
       input.owner?.kind === "coordinator"
         ? Number(input.prompt.match(/Repository context revision: (\d+)/)?.[1] ?? Number.NaN)

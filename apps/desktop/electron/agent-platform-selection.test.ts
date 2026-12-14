@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   applyAgentTestPlatformSelection,
+  desktopPlatformSelection,
   saveAgentPlatformSelection,
 } from "./agent-platform-selection";
 import { loadAgentPlatformSelection } from "@orkestrator/toolchain/platform-selection";
@@ -159,4 +160,17 @@ describe("pinned artifacts for a platform selection", () => {
       "gh",
     ]);
   });
+});
+
+test("desktop startup chooses once and a disposable launcher supplies its own selection", async () => {
+  const directory = await temporaryDirectory();
+  const unexpected = async () => {
+    throw new Error("unexpected platform picker");
+  };
+  expect(await desktopPlatformSelection(directory, undefined, async () => ["codex"])).toEqual([
+    "codex",
+  ]);
+  expect(await desktopPlatformSelection(directory, undefined, unexpected)).toEqual(["codex"]);
+  expect(await desktopPlatformSelection(directory, ["pi"], unexpected)).toEqual(["pi"]);
+  expect((await loadAgentPlatformSelection(directory)).enabled).toEqual(["pi"]);
 });

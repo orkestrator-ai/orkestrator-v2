@@ -883,7 +883,19 @@ describe("CoordinatorPanel", () => {
     return fetchGit.mock.calls.length;
   };
 
-  test("merges upstream commits before the first prompt without asking", async () => {
+  test("a node owning message sync gets the first launch without a panel fetch or merge", async () => {
+    prepareUnassignedLaunch();
+    ensuredSnapshot = { ...ensuredSnapshot!, backendMessageSync: true };
+    ensuredGit = behindGit();
+    renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
+    await screen.findByTestId("native-agent");
+    fireEvent.click(screen.getByRole("button", { name: "Assign claude" }));
+    await waitFor(() => expect(assignAgent).toHaveBeenCalledTimes(1));
+    expect(checkUpstream).not.toHaveBeenCalled();
+    expect(syncGit).not.toHaveBeenCalled();
+  });
+
+  test("legacy node merges upstream commits before the first prompt without asking", async () => {
     prepareUnassignedLaunch();
     ensuredGit = behindGit();
     const order: string[] = [];

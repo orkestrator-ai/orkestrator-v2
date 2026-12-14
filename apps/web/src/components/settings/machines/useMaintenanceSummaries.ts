@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FleetTarget } from "@orkestrator/protocol/contract/domains/system";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   HOST_MAINTENANCE_EVENT,
   isActiveHostUpdateJob,
   type HostMaintenanceSnapshot,
 } from "@orkestrator/protocol/host-maintenance";
-import { useMachineBulkUpdateStore } from "@/stores/machineBulkUpdateStore";
+
 import { commandScopeListen } from "@/lib/portal/command-scope";
 import { machineMaintenanceClient } from "./machine-access";
 import type { MachineEntry } from "./machine-list";
@@ -18,6 +19,8 @@ const UPDATING_REFRESH_MS = 3_000;
 export interface MaintenanceSummary {
   snapshot: HostMaintenanceSnapshot | null;
   error: string | null;
+  /** When this client last read the machine successfully (milliseconds since the epoch). */
+  readAt?: number;
 }
 
 function keep(
@@ -25,8 +28,9 @@ function keep(
   next: HostMaintenanceSnapshot,
 ): MaintenanceSummary {
   const current = previous?.snapshot ?? null;
-  if (current && next.revision < current.revision) return previous!;
-  return { snapshot: mergeMaintenanceSnapshot(current, next), error: null };
+  const readAt = Date.now();
+  if (current && next.revision < current.revision) return { ...previous!, error: null, readAt };
+  return { snapshot: mergeMaintenanceSnapshot(current, next), error: null, readAt };
 }
 
 /**
@@ -35,21 +39,11 @@ function keep(
  * reachable and every few minutes; the command node's own snapshot also
  * follows its events, and the updates dialog reports what it reads.
  */
-export function useMaintenanceSummaries(entries: MachineEntry[]) {
-  const [localSummaries, setSummaries] = useState<Record<string, MaintenanceSummary>>({});
-  const bulkSnapshots = useMachineBulkUpdateStore((state) => state.snapshots);
-  // A detached request publishes here even after the page that started it
-  // unmounts. A new page immediately sees it and starts polling active jobs.
-  const summaries = useMemo(() => {
-    const merged = { ...localSummaries };
-    for (const [key, snapshot] of Object.entries(bulkSnapshots)) {
-      const local = merged[key]?.snapshot;
-      if (!local || snapshot.revision > local.revision) {
-        merged[key] = keep(merged[key], snapshot);
-      }
-    }
-    return merged;
-  }, [localSummaries, bulkSnapshots]);
+export function useMaintenanceSummaries(
+  entries: MachineEntry[],
+  batch: readonly FleetTarget[] = [],
+) {
+  const [summaries, setSummaries] = useState<Record<string, MaintenanceSummary>>({});
   const reachable = entries.filter((entry) => entry.maintenance);
   const signature = reachable
     .map((entry) => `${entry.key}|${entry.nodeId}`)
@@ -101,7 +95,8 @@ export function useMaintenanceSummaries(entries: MachineEntry[]) {
     .filter(
       (entry) =>
         entry.role !== "self" &&
-        (isActiveHostUpdateJob(summaries[entry.key]?.snapshot?.job ?? null) ||
+        (batch.some((target) => target.nodeId === entry.nodeId && target.state === "accepted") ||
+          isActiveHostUpdateJob(summaries[entry.key]?.snapshot?.job ?? null) ||
           summaries[entry.key]?.snapshot?.checkRequest),
     )
     .map((entry) => entry.key)

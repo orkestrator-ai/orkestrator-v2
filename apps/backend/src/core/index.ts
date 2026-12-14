@@ -16,6 +16,7 @@ import {
   type CoordinatorWaitingBlocker,
   defaultCoordinatorHostCapabilities,
   fastForwardBeforeCoordinatorMail,
+  syncBeforeCoordinatorMessage,
   findCoordinatorCheckoutTurn,
   lastAssistantText,
   runCoordinatorMaintenance,
@@ -40,6 +41,7 @@ import {
 } from "./containers/index.js";
 import { ContainerClaudeLoginKeeper } from "./containers/claude-login-keeper.js";
 import { ContainerLifecycleReactor } from "./containers/lifecycle-events.js";
+import { GitHubDeliveryWorker } from "./github-delivery.js";
 import { reconcileContainerOperations } from "./containers/lifecycle-service.js";
 import { ContainerLoginFileWatcher } from "./containers/login-file-watcher.js";
 import { containerSignInGuidance } from "./containers/sign-in-guidance.js";
@@ -70,6 +72,7 @@ import {
 import {
   type CommandContext,
   type CommandInvocation,
+  FleetUpdateCoordinator,
   requireGitHubProject,
   schedulingEnabled,
 } from "./commands/index.js";
@@ -109,7 +112,7 @@ import {
   ScheduledJobExecutor,
   ScheduledJobService,
 } from "./scheduled-jobs/index.js";
-import { publicActionHandlers } from "./public-api/index.js";
+import { publicActionHandlers, stopReconciler } from "./public-api/index.js";
 import { createCodexLoginRefresher } from "./codex-host-login-refresh.js";
 import {
   bridgeRemoteCoordinatorEvents,
@@ -379,6 +382,7 @@ function observeSweepStep(kind: RecurringJobKind, run: () => unknown): Promise<u
 export class OrkestratorBackend {
   private readonly logScope = crypto.randomUUID();
   private readonly commands = createCommandRegistry();
+  private githubDelivery?: GitHubDeliveryWorker;
   private readonly context: CommandContext;
   private readonly buildPipelines: BuildPipelineService;
   private readonly nativeAgents: NativeAgentService;
@@ -1553,6 +1557,10 @@ export class OrkestratorBackend {
         },
         waitForMergeSync: (projectId) =>
           context.projectGit?.waitForMergeSync(projectId) ?? Promise.resolve(),
+        beforeCoordinatorMessage: async (projectId) =>
+          context.projectGit
+            ? syncBeforeCoordinatorMessage(context.projectGit, projectId)
+            : undefined,
         beforeMailInject: (environmentId) =>
           fastForwardBeforeCoordinatorMail({ storage, git: context.projectGit }, environmentId),
         coordinatorCheckoutChanges: async (projectId, from, to) =>
@@ -2626,6 +2634,8 @@ export class OrkestratorBackend {
     // operations a previous process left unresolved are settled by exact
     // Docker identity. An unreachable daemon leaves them for the next attempt.
     await writerStartup.runIfHeld(this.context.registryWriterLease);
+    this.githubDelivery = new GitHubDeliveryWorker(this.context);
+    this.githubDelivery.start();
     // Counts out-of-memory kills of this installation's containers for the
     // usage view; a read-only observer, stopped at shutdown.
     this.runtime.containerOom.start(dockerOwnerNamespace(this.context.storage.getDataDir()));
@@ -2634,7 +2644,10 @@ export class OrkestratorBackend {
     const lifecycleReactor = new ContainerLifecycleReactor(() => this.context);
     this.removeContainerLifecycleListener?.();
     this.removeContainerLifecycleListener = this.runtime.onContainerLifecycle(
-      (containerId, action) => lifecycleReactor.handle(containerId, action),
+      (containerId, action) => {
+        lifecycleReactor.handle(containerId, action);
+        if (action === "start") this.githubDelivery?.containerStarted(containerId);
+      },
     );
     this.startupProgress("agent-tools");
     await this.agentTools.start(this.agentToolsPort);
@@ -3310,6 +3323,10 @@ export class OrkestratorBackend {
       });
     });
     this.nodeCoordination.start();
+    this.context.fleetUpdate = new FleetUpdateCoordinator(this.context, (args) =>
+      this.commands.get("public_action")!(args, this.context),
+    );
+    this.context.fleetUpdate.wake();
     // Capability reconciliation resumes whatever a previous run left in flight.
     await this.context.capabilities
       ?.init()
@@ -3644,6 +3661,10 @@ export class OrkestratorBackend {
       this.usageSync.dispose();
     });
     stopStepNow("node-portal", () => this.nodePortal.stop());
+    const fleetStopped = beginShutdownStep(async () => {
+      await this.context.fleetUpdate?.stop();
+      await stopReconciler(this.context.storage);
+    });
     const nodesStopped = beginShutdownStep(() => this.nodes.stop()).catch(() => undefined);
     stopStepNow("activity-lease-sweep", () => {
       if (this.activityLeaseSweep) clearInterval(this.activityLeaseSweep);
@@ -3761,6 +3782,7 @@ export class OrkestratorBackend {
           log.warn("shutdown.step-failed", { step: "suborks", error: formatLogError(error) });
         }
         await nodesStopped;
+        await fleetStopped;
         await scheduledJobsStopped;
         await selfImprovementStopped;
         const commandTermination = await userCommandsStopped;
@@ -3883,6 +3905,7 @@ export class OrkestratorBackend {
           stopProjectGitMirrorRefreshes(this.context.storage.getDataDir()),
         ),
       );
+      yield* shutdownStep("github-delivery", () => this.githubDelivery?.stop());
       yield* shutdownStep("registry-writer-lease", () =>
         this.context.registryWriterLease?.release(),
       );

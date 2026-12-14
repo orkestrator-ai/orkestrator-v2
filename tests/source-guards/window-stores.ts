@@ -31,7 +31,6 @@ export const WINDOW_STORES: readonly WindowStore[] = [
   { store: "flow-graph-view", module: "stores/flowGraphViewStore" },
   { store: "flow-reader", module: "stores/flowReaderStore" },
   { store: "global-settings", module: "stores/globalSettingsStore" },
-  { store: "machine-bulk-update", module: "stores/machineBulkUpdateStore" },
   { store: "machine-view", module: "stores/machineViewStore" },
   { store: "merge-pr-request", module: "stores/mergePrRequestStore" },
   { store: "message-part-expansion", module: "stores/messagePartExpansionStore" },

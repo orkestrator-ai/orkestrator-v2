@@ -6,13 +6,13 @@ import {
 } from "../agent-voice-chats.js";
 import path from "node:path";
 import {
-  isPublicActionName,
+  isOperationName,
   isTerminalPublicOperationState,
   isPublicNamespace,
   isPublicRequestId,
   PUBLIC_OPERATION_RETENTION,
   PUBLIC_API_LIMITS,
-  type PublicActionName,
+  type OperationName,
 } from "@orkestrator/protocol/public-api";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { Environment, PortMapping, Project, RepositoryConfig } from "../models.js";
@@ -23,6 +23,7 @@ import {
   currentNamespace,
   environmentSettingsRevision,
   emptyIndex,
+  holdsEnvironmentReservation,
   isActiveRecord,
   isPublicOperationRecord,
   MAX_RETIRED_NAMESPACES,
@@ -73,7 +74,7 @@ interface NamespaceRecords {
 const MAX_CACHED_NAMESPACES = 32;
 
 // Creates may race removal. The final empty-project fence orders their commits.
-const REMOVAL_CONFLICTS = new Set<PublicActionName>([
+const REMOVAL_CONFLICTS = new Set<OperationName>([
   "project.remove",
   "project.update",
   "environment.delete",
@@ -83,8 +84,9 @@ const REMOVAL_CONFLICTS = new Set<PublicActionName>([
 ]);
 
 export interface AdmitPublicOperationInput {
+  fleet?: PublicOperationRecord["fleet"];
   authority: PublicAuthority;
-  action: PublicActionName;
+  action: OperationName;
   scope: string;
   requestId: string;
   /** Explicit namespace from the caller's receipt; omitted means current. */
@@ -335,7 +337,7 @@ export class PublicOperationsRepository {
     return (
       isPublicOperationRecord(record) &&
       record.operationId === key &&
-      isPublicActionName(record.action) &&
+      isOperationName(record.action) &&
       isPublicNamespace(record.namespace) &&
       isPublicRequestId(record.requestId) &&
       record.namespace === namespace &&
@@ -461,6 +463,13 @@ export class PublicOperationsRepository {
             throw new PublicActionError("conflict", "A tab action still needs attention");
         }
       }
+      if (input.fleet) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (rows.some((row) => row.fleet && isActiveRecord(row)))
+            throw new PublicActionError("busy", "A fleet update is in progress");
+        }
+      }
       const projectId = input.resources?.projectId;
       if (projectId && REMOVAL_CONFLICTS.has(input.action)) {
         for (const entry of index.namespaces) {
@@ -477,6 +486,19 @@ export class PublicOperationsRepository {
             throw new PublicActionError("busy", "Another project operation is in progress");
           }
         }
+      }
+      // Create PR, Push Changes and Resolve Conflicts each run at most once per
+      // environment at a time, across authorities (`holdsEnvironmentReservation`).
+      const reserved = input.resources?.environmentId
+        ? await this.environmentReservationIn(index, input.action, input.resources.environmentId)
+        : null;
+      if (reserved) {
+        throw new PublicActionError(
+          "busy",
+          input.action === "pr.create"
+            ? "Pull request creation is already in progress"
+            : `Another ${input.action} is already in progress for this environment`,
+        );
       }
       if (input.action === "environment.exec" && input.resources?.environmentId) {
         let active = 0;
@@ -523,6 +545,7 @@ export class PublicOperationsRepository {
       const timestamp = new Date(now).toISOString();
       const record = boundRecord({
         version: PUBLIC_OPERATION_RECORD_VERSION,
+        ...(input.fleet ? { fleet: input.fleet } : {}),
         operationId: newOperationId(targetEntry.id),
         namespace: targetEntry.id,
         requestId: input.requestId,
@@ -648,7 +671,7 @@ export class PublicOperationsRepository {
    */
   async findPublicOperationsByRequest(
     requestId: string,
-    filter: { authority: PublicAuthority; action?: PublicActionName; namespace?: string },
+    filter: { authority: PublicAuthority; action?: OperationName; namespace?: string },
   ): Promise<{ records: PublicOperationRecord[]; expiredNamespace?: string }> {
     const index = await this.loadPublicOperationIndex();
     if (filter.namespace !== undefined) {
@@ -731,6 +754,70 @@ export class PublicOperationsRepository {
       )
       .slice(0, 50)
       .map((row) => structuredClone(row));
+  }
+
+  /**
+   * The record, of any authority, holding the environment's reservation of an
+   * exclusive workflow (`ENVIRONMENT_EXCLUSIVE_WORKFLOWS`), or null.
+   * Admission refuses a new one while it exists. Never return it to a caller
+   * of another authority: only that a reservation exists.
+   */
+  async environmentReservation(
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    const found = await this.environmentReservationIn(
+      await this.loadPublicOperationIndex(),
+      action,
+      environmentId,
+    );
+    return found && structuredClone(found);
+  }
+
+  private async environmentReservationIn(
+    index: PublicOperationIndex,
+    action: PublicOperationRecord["action"],
+    environmentId: string,
+  ): Promise<PublicOperationRecord | null> {
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (
+          row.action === action &&
+          row.resources.environmentId === environmentId &&
+          holdsEnvironmentReservation(row)
+        )
+          return row;
+      }
+    }
+    return null;
+  }
+
+  async operationPage(
+    authority: PublicOperationRecord["authority"],
+    action: OperationName,
+    scope: string,
+    before?: string,
+  ) {
+    const index = await this.loadPublicOperationIndex();
+    const rows: PublicOperationRecord[] = [];
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (row.authority === authority && row.action === action && row.scope === scope)
+          rows.push(row);
+      }
+    }
+    rows.sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) || b.operationId.localeCompare(a.operationId),
+    );
+    const found = before ? rows.findIndex((row) => row.operationId === before) : -1;
+    // An unknown or retired cursor ends the listing; restarting at the newest page would loop.
+    if (before && found < 0) return { rows: [], more: false };
+    const offset = found + 1;
+    return {
+      rows: structuredClone(rows.slice(offset, offset + 20)),
+      more: rows.length > offset + 20,
+    };
   }
 
   /** Discovery after a reload, including terminal failures. Never cross authorities. */
@@ -944,7 +1031,9 @@ export class PublicOperationsRepository {
       const current = structuredClone(stored ?? defaultRepositoryConfig());
       const updated = apply(current);
       config.repositories[projectId] = updated;
-      await this.context.saveSensitiveJson(this.files.configFile(), config);
+      // Through the config writer, which keeps the stored metadata
+      // (override tracking, the GitHub delivery intent) this load stripped.
+      await this.repos.config.persistOwnConfigLocked(config);
       return updated;
     });
     this.context.changes.announce("config", "app");
@@ -1032,7 +1121,9 @@ export type PublicOperationsStorage = Pick<
   | "claimStalePublicOperation"
   | "findPublicOperationsByRequest"
   | "listSettledPublicOperationsChangedSince"
+  | "operationPage"
   | "latestPublicOperation"
+  | "environmentReservation"
   | "hasActiveProjectRemoval"
   | "listActivePublicOperations"
   | "collectPublicOperations"

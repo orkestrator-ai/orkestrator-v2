@@ -614,6 +614,7 @@ export class CoordinatorService {
     return {
       workspace,
       projectPath,
+      backendMessageSync: true,
       providerAvailability: availability,
       controlMcp: { enabled: mcp.enabled, running: mcp.running, error: mcp.error },
       agentMessaging: { enabled: await agentMessagingEnabled(this.storage) },

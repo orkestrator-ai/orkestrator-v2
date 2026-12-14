@@ -39,8 +39,6 @@ import type {
 import { usePullRequest } from "@/hooks/usePullRequest";
 import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import {
-  createPushChangesPrompt,
-  createReviewPrompt,
   defaultPrTargetBranch,
   resolvePrTargetBranch,
   type PrTargetRepositorySettings,
@@ -48,14 +46,13 @@ import {
   REVIEW_TAB_TITLE,
 } from "@orkestrator/protocol/git-workflow-prompts";
 import { createOrkestratorScriptPrompt } from "@orkestrator/protocol/orkestrator-script-prompt";
-import { createPRPrompt, createResolveConflictsPrompt } from "@orkestrator/protocol/pr-prompt";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { getEnvironmentBrowserUrl, getEnvironmentPortAddress } from "@/lib/environment-address";
 import { isBackendOnAnotherDevice, isGatewayBrowserPreviewSupported } from "@/lib/gateway-url";
 import { showTabLimitReachedToast } from "@/lib/tab-limit-toast";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { beginTabLaunch, claimTabLaunch, type TabLaunchHandle } from "@/lib/tab-launch";
+import { beginTabLaunch, claimTabLaunch } from "@/lib/tab-launch";
 import type { TabLaunchSurface } from "@/stores/tabLaunchStore";
 import type { ReviewLaunchSelection } from "@/components/review/ReviewLaunchDialog";
 import { getReviewAgent } from "@/components/review/review-tab-options";
@@ -64,14 +61,9 @@ import { type AgentLaunchSelection } from "@/components/launch/AgentLaunchDialog
 import { useReviewModelCatalog } from "@/hooks/useBuildLaunchOptions";
 import { modelSupportsSpeed } from "@/lib/agent-launch";
 import { useLongPressAction } from "@/hooks/useLongPressAction";
-import { handTabInitialPromptToBackend } from "@/lib/tab-initial-prompt";
+import { useGitWorkflow } from "./useGitWorkflow";
 import { createUuid } from "@/lib/uuid";
-import {
-  paneLayoutStore,
-  usePaneLayoutStore,
-  getAllLeaves,
-  type EnvironmentPaneState,
-} from "@/stores/paneLayoutStore";
+import { paneLayoutStore, usePaneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
 import { findProjectHomeEnvironment } from "@/lib/project-home";
 import { prTargetBranchSuggestions } from "@/lib/pr-target-branches";
 import {
@@ -88,50 +80,6 @@ import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.action-bar");
-
-/**
- * A Create PR launch that has not yet produced a pull request.
- *
- * The claim exists to keep a second launch out while the first agent works, so
- * it has to be released the moment that work can no longer finish.
- */
-interface CreatePrLaunchClaim {
-  /** Tab the launch published; null until the backend acknowledges it. */
-  tabId: string | null;
-  /** Whether that tab has been seen in the pane layout at least once. */
-  tabSeen: boolean;
-  /** Wall-clock when this environment's claim was first taken. */
-  claimedAt: number;
-  /** Whether the backend accepted the launch and now owns a live session. */
-  acknowledged: boolean;
-}
-
-/**
- * How long an unacknowledged claim waits before releasing itself. This covers
- * a hung `launchNativeAgentJob` only. Once the backend accepts the launch the
- * claim stays until a PR appears, the launched tab is closed, or the tab is
- * known to have appeared and already been torn down.
- */
-export const CREATE_PR_TAB_GRACE_MS = 60_000;
-
-/** Tab ids currently published in an environment's live pane layout. */
-function listEnvironmentTabIds(
-  environments: ReadonlyMap<string, EnvironmentPaneState>,
-  environmentId: string,
-): string[] {
-  const environmentState = environments.get(environmentId);
-  if (!environmentState) return [];
-  return getAllLeaves(environmentState.root).flatMap((leaf) => leaf.tabs.map((tab) => tab.id));
-}
-
-/** Whether an environment's live pane layout still holds a given tab. */
-function isTabOpen(
-  environments: ReadonlyMap<string, EnvironmentPaneState>,
-  environmentId: string,
-  tabId: string,
-): boolean {
-  return listEnvironmentTabIds(environments, environmentId).includes(tabId);
-}
 
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -286,14 +234,6 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
   const resolveBranchRequestRef = useRef(0);
   const prDialogOpen = prDialogTarget !== null;
   const createPrButtonRef = useRef<HTMLButtonElement>(null);
-  const createPrLaunchClaimsRef = useRef(new Map<string, CreatePrLaunchClaim>());
-  const [createPrLaunchClaims, setCreatePrLaunchClaims] = useState<
-    ReadonlyMap<string, CreatePrLaunchClaim>
-  >(() => new Map());
-  /** Tab ids observed in an environment while its claim was still unbound. */
-  const pendingSeenTabIdsRef = useRef(new Map<string, Set<string>>());
-  /** One grace timer per unacknowledged claim; later claims must not reset it. */
-  const createPrGraceTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const [resolveDialogTarget, setResolveDialogTarget] = useState<{
     environmentId: string;
     projectId: string;
@@ -417,7 +357,6 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     monitorSyncStatus,
     lastSuccessfulCheckAt,
     viewPR,
-    setModeCreatePending,
   } = usePullRequest({
     environmentId: selectedEnvironmentId,
   });
@@ -433,8 +372,10 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
   }, [selectedProjectId, loadEnvironments]);
 
   const hasPR = !!prUrl;
-  const createPrLaunchPending = Boolean(
-    selectedEnvironmentId && createPrLaunchClaims.has(selectedEnvironmentId),
+  const { launchGitWorkflow, createPrLaunchPending } = useGitWorkflow(
+    actionBarScope,
+    selectedEnvironmentId,
+    beginLaunchedTab,
   );
   const isPRMerged = prState === "merged";
   const cleanupTargetIsMerged = cleanupTarget?.isMerged ?? isPRMerged;
@@ -451,151 +392,6 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
   const isSelectedEnvironmentDeleteInFlight = useEnvironmentStore((state) =>
     selectedEnvironmentId ? state.deletingEnvironments.has(selectedEnvironmentId) : false,
   );
-
-  const releaseCreatePrLaunch = useCallback((environmentId: string) => {
-    pendingSeenTabIdsRef.current.delete(environmentId);
-    const timer = createPrGraceTimersRef.current.get(environmentId);
-    if (timer) {
-      clearTimeout(timer);
-      createPrGraceTimersRef.current.delete(environmentId);
-    }
-    if (!createPrLaunchClaimsRef.current.delete(environmentId)) return;
-    setCreatePrLaunchClaims(new Map(createPrLaunchClaimsRef.current));
-  }, []);
-
-  const bindCreatePrLaunchTab = useCallback(
-    (environmentId: string, tabId: string) => {
-      const { environments } = paneLayouts.getState();
-      const tabOpen = isTabOpen(environments, environmentId, tabId);
-      const seenDuringPending =
-        pendingSeenTabIdsRef.current.get(environmentId)?.has(tabId) ?? false;
-      pendingSeenTabIdsRef.current.delete(environmentId);
-
-      // The tab appeared and left while launchNativeAgentJob was still in
-      // flight. Presence could not bind it then, so treat it as already torn
-      // down instead of waiting out the grace period.
-      if (!tabOpen && seenDuringPending) {
-        releaseCreatePrLaunch(environmentId);
-        return;
-      }
-
-      const existing = createPrLaunchClaimsRef.current.get(environmentId);
-      createPrLaunchClaimsRef.current.set(environmentId, {
-        tabId,
-        tabSeen: tabOpen,
-        claimedAt: existing?.claimedAt ?? Date.now(),
-        acknowledged: true,
-      });
-      setCreatePrLaunchClaims(new Map(createPrLaunchClaimsRef.current));
-    },
-    [releaseCreatePrLaunch, paneLayouts],
-  );
-
-  useEffect(() => {
-    if (hasPR && selectedEnvironmentId) {
-      releaseCreatePrLaunch(selectedEnvironmentId);
-    }
-  }, [hasPR, releaseCreatePrLaunch, selectedEnvironmentId]);
-
-  // Change key for the claimed tabs' presence. The selector collapses the pane
-  // tree to a primitive so the pane store's unrelated writes (active tab,
-  // browser URLs, splits) cannot re-render the whole toolbar. Pending claims
-  // stay a constant token: their tabs are recorded by a store subscription
-  // that does not need to render.
-  const createPrLaunchTabPresence = usePaneLayoutStore((state) =>
-    [...createPrLaunchClaims]
-      .map(([environmentId, claim]) =>
-        claim.tabId
-          ? `${environmentId}:${isTabOpen(state.environments, environmentId, claim.tabId) ? "open" : "gone"}`
-          : `${environmentId}:pending`,
-      )
-      .join(","),
-  );
-
-  // Remember every tab that appears while a claim is still unbound so bind can
-  // tell "published then closed" from "not published yet".
-  useEffect(() => {
-    if (createPrLaunchClaims.size === 0) return;
-    const recordPendingSeenTabs = () => {
-      const { environments } = paneLayouts.getState();
-      for (const [environmentId, claim] of createPrLaunchClaimsRef.current) {
-        if (claim.tabId) continue;
-        let seen = pendingSeenTabIdsRef.current.get(environmentId);
-        if (!seen) {
-          seen = new Set();
-          pendingSeenTabIdsRef.current.set(environmentId, seen);
-        }
-        for (const tabId of listEnvironmentTabIds(environments, environmentId)) {
-          seen.add(tabId);
-        }
-      }
-    };
-    recordPendingSeenTabs();
-    return paneLayouts.subscribe(recordPendingSeenTabs);
-  }, [createPrLaunchClaims, paneLayouts]);
-
-  // A claim survives its launch only while the tab that owns the work is open.
-  // Closing that tab tears the session down (Codex interrupt included), so a
-  // claim held past the close would leave Create PR disabled with nothing left
-  // running that could ever release it.
-  useEffect(() => {
-    const claims = createPrLaunchClaimsRef.current;
-    if (claims.size === 0) return;
-    const { environments } = paneLayouts.getState();
-    let changed = false;
-    for (const [environmentId, claim] of Array.from(claims)) {
-      if (!claim.tabId) continue;
-      if (isTabOpen(environments, environmentId, claim.tabId)) {
-        if (claim.tabSeen) continue;
-        claims.set(environmentId, { ...claim, tabSeen: true });
-        changed = true;
-      } else if (claim.tabSeen) {
-        claims.delete(environmentId);
-        pendingSeenTabIdsRef.current.delete(environmentId);
-        changed = true;
-      }
-    }
-    if (changed) setCreatePrLaunchClaims(new Map(claims));
-    // `createPrLaunchTabPresence` is the trigger, not an input: the effect reads
-    // the same state it was computed from, one level below the memoized key.
-  }, [createPrLaunchTabPresence, paneLayouts]);
-
-  // One timer per unacknowledged claim, keyed by that claim's own claimedAt.
-  // A later Create PR in another environment must not restart this one, and an
-  // accepted launch is never released by wall-clock alone.
-  useEffect(() => {
-    const timers = createPrGraceTimersRef.current;
-    const claims = createPrLaunchClaimsRef.current;
-    for (const [environmentId, timer] of Array.from(timers)) {
-      const claim = claims.get(environmentId);
-      if (!claim || claim.acknowledged || claim.tabSeen) {
-        clearTimeout(timer);
-        timers.delete(environmentId);
-      }
-    }
-    for (const [environmentId, claim] of claims) {
-      if (claim.acknowledged || claim.tabSeen || timers.has(environmentId)) continue;
-      const remaining = Math.max(0, claim.claimedAt + CREATE_PR_TAB_GRACE_MS - Date.now());
-      timers.set(
-        environmentId,
-        setTimeout(() => {
-          timers.delete(environmentId);
-          const current = createPrLaunchClaimsRef.current.get(environmentId);
-          if (current && !current.acknowledged && !current.tabSeen) {
-            releaseCreatePrLaunch(environmentId);
-          }
-        }, remaining),
-      );
-    }
-  }, [createPrLaunchClaims, releaseCreatePrLaunch]);
-
-  useEffect(() => {
-    const timers = createPrGraceTimersRef.current;
-    return () => {
-      for (const timer of timers.values()) clearTimeout(timer);
-      timers.clear();
-    };
-  }, []);
 
   const canCreateTab = !!createTab && tabCount < MAX_TABS;
   // Workflow launches publish their own durable tab and start in the backend.
@@ -823,126 +619,16 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
         initialFastMode?: boolean;
       },
     ) => {
-      if (!createTab || !selectedEnvironmentId || !selectedProjectId || !canCreateTab) return;
-      const releaseLaunch = claimTabLaunch(
-        `review:${agentOverride ?? "default"}`,
-        selectedEnvironmentId,
-        actionBarScope,
-      );
-      if (!releaseLaunch) return;
-
-      // The same target-branch rule the backend's `review.start` action applies.
-      const repository =
-        config.repositories[selectedProjectId] ??
-        (await readPrTargetRepositorySettings(selectedProjectId));
-      if (selectedEnvironmentIdRef.current !== selectedEnvironmentId) {
-        releaseLaunch({ retryable: true });
-        return;
-      }
-      const targetBranch = defaultPrTargetBranch(repository);
-      const reviewPrompt = createReviewPrompt(targetBranch, config.global.reviewInstruction);
-
-      // A plain click has no dialog to configure the run, so the Defaults tab is
-      // what stands in for one. An explicit override — the dialog, or a caller
-      // that already chose an agent — always wins.
-      const actionDefault = actionDefaultFor("review");
-      const agent = agentOverride || actionDefault.agent;
-      // The configured default only carries its model and reasoning level while
-      // the launch is still going to the platform it named.
-      const defaultForAgent = agent === actionDefault.agent ? actionDefault : undefined;
-      // Resolved before the tab is created so the tab's own model selector and
-      // the first queued turn cannot disagree about what a plain click asked for.
-      // Every follow-up turn in the tab reads the tab's model, not this queue
-      // entry, so omitting it here would confine the default to one turn.
-      const initialAgentModel = launchOptions?.initialAgentModel ?? defaultForAgent?.model;
-      const initialReasoningEffort =
-        launchOptions?.initialReasoningEffort ?? defaultForAgent?.reasoningEffort;
-      const requestedModel = initialAgentModel ?? preferredModelsByPlatform[agent];
-      const configuredFastMode =
-        launchOptions?.initialFastMode ??
-        defaultForAgent?.fastMode ??
-        preferredFastModesByPlatform[agent];
-      const initialFastMode =
-        typeof configuredFastMode === "boolean" &&
-        modelSupportsSpeed(agent, reviewModelCatalog, requestedModel)
-          ? configuredFastMode
-          : undefined;
-      const tabId = `tab-${createUuid()}`;
-      const created = createTab(agent, {
-        tabId,
-        // Keep a renderer-owned fallback until the durable queue mutation
-        // succeeds. If persistence fails, the native tab can still retry the
-        // launch instead of becoming an empty, unrecoverable review tab.
-        initialPrompt: reviewPrompt,
-        displayTitle: REVIEW_TAB_TITLE,
-        isReviewTab: true,
-        agentLaunchMode: "native",
-        ...launchOptions,
-        ...(initialAgentModel ? { initialAgentModel } : {}),
-        ...(initialReasoningEffort ? { initialReasoningEffort } : {}),
-        // Written after the caller options so an unsupported explicit speed
-        // choice is erased rather than leaking through the spread above.
-        initialFastMode,
-      });
-      if (!created) {
-        releaseLaunch({ retryable: true });
-        toast.error("Could not open review", {
-          description: "The environment is not ready or the maximum tab count was reached.",
+      if (!canLaunchBackendJob) return;
+      try {
+        await launchGitWorkflow("review.start", REVIEW_TAB_TITLE, agentOverride, launchOptions);
+      } catch (error) {
+        toast.error("Could not start review", {
+          description: error instanceof Error ? error.message : String(error),
         });
-        return;
       }
-
-      // When neither the dialog nor a configured default named a model, the
-      // queued turn falls back to the platform's globally configured one. The tab
-      // is left to resolve that itself, which is why it is not passed above.
-      const model = requestedModel === "default" ? undefined : requestedModel;
-      const reasoningEffort = initialReasoningEffort ?? preferredEffortsByPlatform[agent];
-
-      // Do not await UI lifecycle work after this hand-off. The queue mutation is
-      // durable and wakes the backend dispatcher, so unmounting this ActionBar or
-      // switching environments cannot delay the review until the tab is opened.
-      void handTabInitialPromptToBackend(
-        {
-          environmentId: selectedEnvironmentId,
-          tabId,
-          agent,
-          prompt: reviewPrompt,
-          options: {
-            model,
-            reasoningEffort:
-              agent === "claude" || agent === "codex"
-                ? (reasoningEffort ?? "high")
-                : reasoningEffort,
-            mode: "build",
-            ...(typeof initialFastMode === "boolean" ? { fastMode: initialFastMode } : {}),
-          },
-        },
-        undefined,
-        actionBarScope,
-      )
-        .then(() => releaseLaunch())
-        .catch((error) => {
-          releaseLaunch({ retryable: true });
-          toast.error("Could not start review", {
-            description: error instanceof Error ? error.message : String(error),
-          });
-        });
     },
-    [
-      actionBarScope,
-      actionDefaultFor,
-      canCreateTab,
-      preferredModelsByPlatform,
-      preferredEffortsByPlatform,
-      preferredFastModesByPlatform,
-      reviewModelCatalog,
-      config.global.reviewInstruction,
-      config.repositories,
-      createTab,
-      readPrTargetRepositorySettings,
-      selectedEnvironmentId,
-      selectedProjectId,
-    ],
+    [canLaunchBackendJob, launchGitWorkflow],
   );
 
   const openReviewDialog = useCallback(() => {
@@ -1597,79 +1283,18 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
         tabCount >= MAX_TABS ||
         !isRunning ||
         hasPR ||
-        createPrLaunchClaimsRef.current.has(operationEnvironmentId)
+        createPrLaunchPending
       )
         return false;
-
-      createPrLaunchClaimsRef.current.set(operationEnvironmentId, {
-        tabId: null,
-        tabSeen: false,
-        claimedAt: Date.now(),
-        acknowledged: false,
-      });
-      setCreatePrLaunchClaims(new Map(createPrLaunchClaimsRef.current));
-
-      let launch: TabLaunchHandle | null = null;
       try {
-        const targetBranch = resolvePrTargetBranch({
-          override: targetBranchOverride,
-          repository: targetBranchOverride?.trim()
-            ? undefined
-            : (config.repositories[selectedProjectId] ??
-              (await readPrTargetRepositorySettings(selectedProjectId))),
-        });
-        const prPrompt = createPRPrompt(targetBranch);
-        const actionDefault = actionDefaultFor("pr");
-        const agent = agentOverride || actionDefault.agent;
-        const defaultForAgent = agent === actionDefault.agent ? actionDefault : undefined;
-        // Resolved once so the queued path and the tab-owned path cannot disagree
-        // about which model a plain click asked for.
-        const initialAgentModel = launchOptions?.initialAgentModel ?? defaultForAgent?.model;
-        const initialReasoningEffort =
-          launchOptions?.initialReasoningEffort ?? defaultForAgent?.reasoningEffort;
-        const requestedModel = initialAgentModel ?? preferredModelsByPlatform[agent];
-        const configuredFastMode =
-          launchOptions?.initialFastMode ??
-          defaultForAgent?.fastMode ??
-          preferredFastModesByPlatform[agent];
-        const initialFastMode =
-          typeof configuredFastMode === "boolean" &&
-          modelSupportsSpeed(agent, reviewModelCatalog, requestedModel)
-            ? configuredFastMode
-            : undefined;
-        const tabId = `agent-job-${createUuid()}`;
-        launch = beginLaunchedTab(operationEnvironmentId, tabId, "PR");
-        const result = await backendForScope(actionBarScope).launchNativeAgentJob({
-          requestId: `create-pr-${createUuid()}`,
-          environmentId: operationEnvironmentId,
-          tabId,
-          agent,
-          prompt: prPrompt,
-          title: "PR",
-          conversationMode: "build",
-          ...(requestedModel && requestedModel !== "default" ? { modelId: requestedModel } : {}),
-          ...(initialReasoningEffort ? { reasoningId: initialReasoningEffort } : {}),
-          ...(typeof initialFastMode === "boolean" ? { fastMode: initialFastMode } : {}),
-        });
-        launch.settled(result.tabId);
-        if (result.status === "rejected") {
-          releaseCreatePrLaunch(operationEnvironmentId);
-          toast.error("Could not start pull request creation", {
-            description: result.error || "The agent rejected the request.",
-          });
-          return false;
-        }
-        // Bind or re-arm the claim onto the accepted tab. Grace may have
-        // released an in-flight entry; the backend still owns the session.
-        bindCreatePrLaunchTab(operationEnvironmentId, result.tabId);
-        // Monitoring starts only after the backend owns the session and turn.
-        // Keep the local launch claim until a PR appears so a fast acknowledgement
-        // cannot reopen the duplicate-launch window while the agent is still working.
-        setModeCreatePending();
-        return true;
+        return !!(await launchGitWorkflow(
+          "pr.create",
+          "PR",
+          agentOverride,
+          launchOptions,
+          targetBranchOverride,
+        ));
       } catch (error) {
-        launch?.failed();
-        releaseCreatePrLaunch(operationEnvironmentId);
         toast.error("Could not start pull request creation", {
           description: error instanceof Error ? error.message : String(error),
         });
@@ -1677,22 +1302,13 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
       }
     },
     [
-      actionBarScope,
-      beginLaunchedTab,
-      actionDefaultFor,
-      bindCreatePrLaunchTab,
-      config.repositories,
-      readPrTargetRepositorySettings,
-      hasPR,
-      isRunning,
-      preferredFastModesByPlatform,
-      preferredModelsByPlatform,
-      reviewModelCatalog,
-      releaseCreatePrLaunch,
       selectedEnvironmentId,
       selectedProjectId,
-      setModeCreatePending,
       tabCount,
+      isRunning,
+      hasPR,
+      createPrLaunchPending,
+      launchGitWorkflow,
     ],
   );
 
@@ -1846,67 +1462,15 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     async (agentOverride?: AgentPlatform) => {
       const environmentId = selectedEnvironmentId;
       if (!environmentId || tabCount >= MAX_TABS || !isRunning) return;
-      const releaseLaunch = claimTabLaunch(
-        `push:${agentOverride ?? "default"}`,
-        environmentId,
-        actionBarScope,
-      );
-      if (!releaseLaunch) return;
-
-      const pushPrompt = createPushChangesPrompt();
-      // The context menu picks an agent only, so its choice keeps the configured
-      // model and reasoning level only while it stays on the same platform.
-      const actionDefault = actionDefaultFor("push");
-      const agent = agentOverride || actionDefault.agent;
-      const defaultForAgent = agent === actionDefault.agent ? actionDefault : undefined;
-      const requestedModel = defaultForAgent?.model ?? preferredModelsByPlatform[agent];
-      const configuredFastMode = defaultForAgent?.fastMode ?? preferredFastModesByPlatform[agent];
-      const fastMode =
-        typeof configuredFastMode === "boolean" &&
-        modelSupportsSpeed(agent, reviewModelCatalog, requestedModel)
-          ? configuredFastMode
-          : undefined;
-      const tabId = `agent-job-${createUuid()}`;
-      const launch = beginLaunchedTab(environmentId, tabId, PUSH_CHANGES_TAB_TITLE);
       try {
-        const result = await backendForScope(actionBarScope).launchNativeAgentJob({
-          requestId: `push-changes-${createUuid()}`,
-          environmentId,
-          tabId,
-          agent,
-          prompt: pushPrompt,
-          title: PUSH_CHANGES_TAB_TITLE,
-          conversationMode: "build",
-          ...(defaultForAgent?.model ? { modelId: defaultForAgent.model } : {}),
-          ...(defaultForAgent?.reasoningEffort
-            ? { reasoningId: defaultForAgent.reasoningEffort }
-            : {}),
-          ...(typeof fastMode === "boolean" ? { fastMode } : {}),
-        });
-        launch.settled(result.tabId);
-        if (result.status === "rejected") {
-          throw new Error(result.error || "The agent rejected the request.");
-        }
-        releaseLaunch();
+        await launchGitWorkflow("pr.push", PUSH_CHANGES_TAB_TITLE, agentOverride);
       } catch (error) {
-        launch.failed();
-        releaseLaunch({ retryable: true });
         toast.error("Could not push changes", {
           description: error instanceof Error ? error.message : String(error),
         });
       }
     },
-    [
-      actionBarScope,
-      beginLaunchedTab,
-      actionDefaultFor,
-      isRunning,
-      preferredFastModesByPlatform,
-      preferredModelsByPlatform,
-      reviewModelCatalog,
-      selectedEnvironmentId,
-      tabCount,
-    ],
+    [launchGitWorkflow, isRunning, selectedEnvironmentId, tabCount],
   );
 
   // Launch conflict resolution as a backend-owned job. The resulting tab is a
@@ -1953,68 +1517,16 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
         return { ok: false, message };
       };
 
-      let launch: TabLaunchHandle | null = null;
       try {
-        // The PR's observed base wins, so a Resolve merges the branch the PR
-        // really targets; the project settings are needed only without one.
-        const environmentBase = selectedEnvironment?.prBaseBranch;
-        const targetBranch = resolvePrTargetBranch({
-          override: targetBranchOverride,
-          environmentBase,
-          repository:
-            targetBranchOverride?.trim() || environmentBase?.trim()
-              ? undefined
-              : (config.repositories[selectedProjectId] ??
-                (await readPrTargetRepositorySettings(selectedProjectId))),
-        });
-        const resolvePrompt = createResolveConflictsPrompt(targetBranch);
-        const actionDefault = actionDefaultFor("resolve");
-        const agent = agentOverride || actionDefault.agent;
-        const defaultForAgent = agent === actionDefault.agent ? actionDefault : undefined;
-        // Same precedence as every other action: the dialog's selection first,
-        // then the configured default, resolved once rather than by spread order.
-        const initialAgentModel = launchOptions?.initialAgentModel ?? defaultForAgent?.model;
-        const initialReasoningEffort =
-          launchOptions?.initialReasoningEffort ?? defaultForAgent?.reasoningEffort;
-        const requestedModel = initialAgentModel ?? preferredModelsByPlatform[agent];
-        const configuredFastMode =
-          launchOptions?.initialFastMode ??
-          defaultForAgent?.fastMode ??
-          preferredFastModesByPlatform[agent];
-        const initialFastMode =
-          typeof configuredFastMode === "boolean" &&
-          modelSupportsSpeed(agent, reviewModelCatalog, requestedModel)
-            ? configuredFastMode
-            : undefined;
-        // An open Resolve tab is usually reused, so there is no new tab to show;
-        // the tab the backend answers with takes focus.
-        const tabId = hasOpenResolveTab ? undefined : `agent-job-${createUuid()}`;
-        launch = beginLaunchedTab(
-          operationEnvironmentId,
-          tabId ?? `resolve-focus-${createUuid()}`,
+        const result = await launchGitWorkflow(
+          "pr.resolve",
           "Resolve",
+          agentOverride,
+          launchOptions,
+          targetBranchOverride,
         );
-        const result = await backendForScope(actionBarScope).launchNativeAgentJob({
-          requestId: `resolve-${createUuid()}`,
-          environmentId: operationEnvironmentId,
-          ...(tabId ? { tabId } : {}),
-          agent,
-          prompt: resolvePrompt,
-          title: "Resolve",
-          conversationMode: "build",
-          completionAction: "refresh-pr-after-agent-completion",
-          // A plain press keeps whatever the open tab runs; the dialog's agent
-          // and model are an explicit choice the backend has to honour.
-          tabReuse: agentOverride || launchOptions ? "same-agent" : "any-agent",
-          ...(initialAgentModel ? { modelId: initialAgentModel } : {}),
-          ...(initialReasoningEffort ? { reasoningId: initialReasoningEffort } : {}),
-          ...(typeof initialFastMode === "boolean" ? { fastMode: initialFastMode } : {}),
-        });
-        launch.settled(result.tabId);
-        if (result.status === "rejected") {
-          return fail(result.error || "The conflict-resolution agent rejected the prompt.");
-        }
-        if (result.status === "unknown") {
+        if (!result) return { ok: false, message: null };
+        if (result.dispatch === "unknown") {
           toast.info("Conflict resolution is reconciling", {
             description:
               "The backend owns the launch and will recover its status without keeping this environment open.",
@@ -2028,13 +1540,11 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
         if (result.completionActionArmed === false) {
           toast.warning("Automatic PR refresh was not scheduled", {
             description:
-              result.warning ||
               "Conflict resolution is running, but PR status may need a manual refresh when it finishes.",
           });
         }
         return { ok: true };
       } catch (error) {
-        launch?.failed();
         return fail(error instanceof Error ? error.message : String(error));
       } finally {
         if (resolveLaunchEnvironmentIdRef.current === operationEnvironmentId) {
@@ -2043,21 +1553,7 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
         }
       }
     },
-    [
-      actionBarScope,
-      beginLaunchedTab,
-      actionDefaultFor,
-      canLaunchResolve,
-      hasOpenResolveTab,
-      config.repositories,
-      preferredFastModesByPlatform,
-      preferredModelsByPlatform,
-      readPrTargetRepositorySettings,
-      reviewModelCatalog,
-      selectedEnvironment?.prBaseBranch,
-      selectedEnvironmentId,
-      selectedProjectId,
-    ],
+    [canLaunchResolve, launchGitWorkflow, selectedEnvironmentId, selectedProjectId],
   );
 
   const resolveLaunchInFlight = resolveLaunchEnvironmentId !== null;
@@ -2516,7 +2012,6 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     monitorSyncStatus,
     lastSuccessfulCheckAt,
     viewPR,
-    setModeCreatePending,
     deleteEnvironment,
     hasPR,
     isPRMerged,

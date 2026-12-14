@@ -1,7 +1,6 @@
 /**
  * The single-agent Review, Push Changes and generic "Address all" prompts,
- * shared by the renderer's action bar and the backend's `review.start` and
- * `pr.push` public actions, so every client launches exactly the same workflow.
+ * used by the backend for toolbar and public workflow launches.
  *
  * The PR creation and conflict-resolution prompts live in `pr-prompt.ts`.
  */

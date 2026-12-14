@@ -615,6 +615,10 @@ export interface NativeAgentServiceOptions {
   /** Atomically admits a coordinator prompt against checkout mutations. */
   beginCoordinatorTurn?: (projectId: string) => (() => void) | Promise<() => void>;
   waitForMergeSync?: (projectId: string) => Promise<void>;
+  /** Bound the upstream check before constructing a typed main prompt. */
+  beforeCoordinatorMessage?: (
+    projectId: string,
+  ) => Promise<import("@orkestrator/protocol/coordinator").CoordinatorWorkspace["lastMessageSync"]>;
   /**
    * Runs before agent mail is injected as a new turn
    * (`coordinator/mail-upstream.ts`): fast-forwards the main coordinator's

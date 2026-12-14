@@ -1065,6 +1065,33 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 
 `mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.
 
+### Recurrence 2026-12-13: fleet update review fixes
+
+Observed on branch `fleet-update-orchestration-683b9f498377-r1` (base
+`161227e2a`) while rerunning `mise run test:browser` after the review fixes,
+with the host load average between 45 and 59. A first run hit the 30-minute
+`test:logged` absolute deadline after naming NativeTranscriptAnnotations
+`:42` (mobile Enter and Escape), mobile TranscriptArrival `:288` and
+TranscriptArrival `:260`, and DesignCanvasAccessibility `:364`; it was
+rerun with `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000`. That run completed
+the component suite in 33.5 minutes: 2,173 passed, 168 skipped and one
+failed, desktop `e2e/TranscriptArrival.spec.ts:288` ("content updates and
+another append preserve an active entrance and following"), which counted
+four animating samples (`expect(...).toBeGreaterThan(4)`, received 4). The
+branch changes the fleet update coordinator, the Machines settings page and
+its fixture; nothing a transcript renders.
+
+The first one-worker owner rerun failed the same assertion on mobile (23
+passed, one failed, 1.9 min). A second one-worker owner rerun passed all 24
+cases on both projects (82.2 s):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptArrival.spec.ts --workers=1
+```
+
+`mise run flaky:recurrence -- 0382 --base 161227e2a` reported the case open.
+The animation sampling case still needs a case of its own.
+
 ### Recurrence 2026-12-14: durable backend sessions review fixes
 
 Observed on branch `durable-backend-sessions-2e83a7befd17-r1` (base

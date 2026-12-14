@@ -3,6 +3,7 @@ import {
   StatusReadabilityFixture,
   installStatusReadabilityFixture,
 } from "./StatusReadabilityFixture";
+import { TicketViewsFixture, installTicketViewsFixture } from "./TicketViewsFixture";
 import { TabStylesFixture, installTabStylesFixture } from "./TabStylesFixture";
 import { DesignAgentDockFixture } from "./DesignAgentDockFixture";
 import { LinearBoardDragFixture } from "./LinearBoardDragFixture";
@@ -425,6 +426,8 @@ function installDesignLaunchFixture() {
       if (command === "write_local_file")
         return `/tmp/design-fixture/${(args as { filePath: string }).filePath}` as T;
       if (command === "design_action") return [] as T;
+      if (command === "design_get_launch")
+        return { installationId: "fixture", namespace: "ns", operations: [], more: false } as T;
       if (command === "design_capabilities") return ok<T>(capabilities);
       if (command === "design_readiness")
         return ok<T>({
@@ -2145,6 +2148,7 @@ function PullRequestCheckStatusFixture() {
 
 function fixtureForPath() {
   if (window.location.pathname === "/queued-prompt-edit") return <QueuedPromptEditFixture />;
+  if (window.location.pathname === "/ticket-views") return <TicketViewsFixture />;
   if (window.location.pathname === "/tab-styles") return <TabStylesFixture />;
   if (window.location.pathname === "/html-preview") return <HtmlPreviewFixture />;
   if (window.location.pathname === "/annotation-destination-layout")
@@ -2600,6 +2604,7 @@ if (window.location.pathname === "/files-empty-space") installFilesEmptySpaceFix
 if (window.location.pathname === "/file-sync") installFileSyncFixture();
 if (window.location.pathname === "/change-tracking") installChangeTrackingFixture();
 if (window.location.pathname === "/status-readability") installStatusReadabilityFixture();
+if (window.location.pathname === "/ticket-views") installTicketViewsFixture();
 if (window.location.pathname === "/tab-styles") installTabStylesFixture();
 if (window.location.pathname === "/linear-comment") installLinearCommentFixture();
 if (window.location.pathname === "/node-action-requests") installNodeActionRequestsFixture();

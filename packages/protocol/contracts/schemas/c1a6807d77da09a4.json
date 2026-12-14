@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:c1a6807d77da09a4b436c759d3c6fe4ba90b28824cb9744d71e0088950501151",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "installationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "operationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestId": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "installationId", "operationId", "requestId"],
+      "type": "object"
+    }
+  }
+}

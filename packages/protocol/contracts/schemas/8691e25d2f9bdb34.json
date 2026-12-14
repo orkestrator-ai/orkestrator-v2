@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:8691e25d2f9bdb345270ed510d144be3427b4e4b3f2f6b50178b3de593a65e6c",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "enum": ["claude", "codex"],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attachments": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "filename": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "path": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "enum": ["image"],
+                "type": "string"
+              }
+            },
+            "required": ["path", "type"],
+            "type": "object"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "brief": {
+          "maxLength": 20000,
+          "minLength": 0,
+          "type": "string"
+        },
+        "environmentId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "fastMode": {
+          "type": "boolean"
+        },
+        "installationId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 512,
+          "minLength": 0,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "namespace": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "preset": {
+          "enum": ["none", "mobile", "desktop"],
+          "type": "string"
+        },
+        "reasoningEffort": {
+          "maxLength": 100,
+          "minLength": 0,
+          "type": "string"
+        },
+        "requestId": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "attachments",
+        "brief",
+        "environmentId",
+        "installationId",
+        "name",
+        "namespace",
+        "preset",
+        "requestId"
+      ],
+      "type": "object"
+    }
+  }
+}

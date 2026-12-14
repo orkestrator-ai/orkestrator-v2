@@ -41,6 +41,8 @@ export interface BackendInstanceDescriptor {
   type: typeof BACKEND_INSTANCE_DESCRIPTOR_TYPE;
   installationId: string;
   generation: string;
+  /** Absent on older releases. Never infer service ownership from a port. */
+  owner?: "desktop" | "service" | "foreground";
   pid: number;
   startedAt: string;
   /** Linux boot ID and start ticks; stable across wall-clock changes. */
@@ -152,6 +154,9 @@ export function parseBackendInstanceDescriptor(value: unknown): BackendInstanceD
     type: BACKEND_INSTANCE_DESCRIPTOR_TYPE,
     installationId: text("installationId", 200),
     generation: text("generation", 200),
+    ...(value.owner === "desktop" || value.owner === "service" || value.owner === "foreground"
+      ? { owner: value.owner }
+      : {}),
     pid: value.pid as number,
     startedAt: text("startedAt", 64),
     ...(value.processIdentity !== undefined

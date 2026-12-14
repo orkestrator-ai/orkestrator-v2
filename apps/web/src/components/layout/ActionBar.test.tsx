@@ -46,7 +46,7 @@ import * as realUseFileSearch from "@/hooks/useFileSearch";
 import * as realPaneLayoutAuthoritative from "@/lib/pane-layout-authoritative";
 import { resetTabLaunches } from "@/lib/tab-launch";
 import { tabLaunchStore } from "@/stores/tabLaunchStore";
-import { getAllLeaves, paneLayoutStore } from "@/stores/paneLayoutStore";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { prMonitorStore } from "@/stores/prMonitorStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
 import { coordinatorActivityStore } from "@/stores/coordinatorActivityStore";
@@ -138,6 +138,26 @@ const setEnvironmentPrBackendMock = mock(
 );
 const setEnvironmentPRStoreMock = mock(() => {});
 const createTabMock = mock((_agent: string, _options?: unknown) => true);
+let savedRequest: unknown = null;
+const workflowJob = mock(
+  async (
+    _args: Record<string, unknown>,
+  ): Promise<Awaited<ReturnType<typeof realBackend.launchNativeAgentJob>>> => ({
+    jobId: "job",
+    environmentId: "env-1",
+    tabId: "agent-job-resolve",
+    agent: "codex",
+    logicalSessionKey: "env-env-1:agent-job-resolve",
+    status: "accepted",
+  }),
+);
+function workflowSnapshot(tabId?: string) {
+  return {
+    installationId: "node",
+    namespace: "current",
+    operation: tabId ? { actions: ["refresh", "inspect"], tabId, dispatch: "accepted" } : null,
+  };
+}
 const launchNativeAgentJobMock = mock(
   async (
     _input: Record<string, unknown>,
@@ -829,6 +849,20 @@ mock.module("@/contexts", () => ({
 }));
 
 mock.module("@/lib/backend", () => ({
+  getGitWorkflow: async (args: Record<string, unknown>) =>
+    workflowSnapshot(
+      savedRequest &&
+        args.environmentId === "env-1" &&
+        (!args.requestId || savedRequest === args.requestId)
+        ? "agent-job-recovered"
+        : undefined,
+    ),
+  startGitWorkflow: async (args: Record<string, unknown>) => {
+    const job = await workflowJob(args);
+    if (job.status === "rejected") throw new Error(job.error);
+    if (args.workflow === "pr.create") savedRequest = args.requestId;
+    return { ...workflowSnapshot(), operation: { ...job, dispatch: job.status } };
+  },
   launchNativeAgentJob: launchNativeAgentJobMock,
   launchTerminalJob: launchTerminalJobMock,
   tabActions: () => ({
@@ -985,6 +1019,8 @@ beforeEach(() => {
   createTabMock.mockImplementation(() => true);
   teardownTabMock.mockReset();
   teardownTabMock.mockImplementation(async () => ({ completed: true }));
+  savedRequest = null;
+  workflowJob.mockClear();
   launchNativeAgentJobMock.mockReset();
   launchNativeAgentJobMock.mockImplementation(async () => ({
     jobId: "resolve-job",
@@ -1318,8 +1354,8 @@ describe("ActionBar grid presentation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Push changes" }));
 
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ agent: "codex", title: "Git Push" }),
+      expect(workflowJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ workflow: "pr.push" }),
       ),
     );
   });
@@ -1945,7 +1981,7 @@ describe("ActionBar editor and run commands", () => {
         }),
     );
     let finishPush!: () => void;
-    launchNativeAgentJobMock.mockImplementationOnce(
+    workflowJob.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finishPush = () =>
@@ -2009,6 +2045,7 @@ describe("ActionBar editor and run commands", () => {
           ?.map(({ focused }) => focused),
       ).toEqual([false, true]);
 
+      await waitFor(() => expect(finishPush).toBeDefined());
       await act(async () => {
         finishPush();
         await Promise.resolve();
@@ -2940,123 +2977,27 @@ describe("ActionBar workflow tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Code review" }));
 
-    expect(createTabMock).toHaveBeenCalledWith(
-      "codex",
-      expect.objectContaining({
-        displayTitle: "Review",
-        isReviewTab: true,
+    expect(appCommandStore(tabLaunchStore).getState().launches.get("env-1")?.at(-1)?.title).toBe(
+      "Review",
+    );
+  });
+
+  test("a plain review leaves the prompt, settings and tab to the owning node", async () => {
+    currentReviewPrompt = "A stale instruction";
+    const view = renderInAppCommandScope(<ActionBar />);
+    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
+    view.unmount();
+    await waitFor(() =>
+      expect(workflowJob).toHaveBeenCalledWith({
+        workflow: "review.start",
+        environmentId: "env-1",
+        requestId: expect.any(String),
+        installationId: "node",
+        namespace: "current",
       }),
     );
-  });
-
-  test("durably queues the saved review instruction against the created tab", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentReviewPrompt = "Inspect origin/{{targetBranch}}...HEAD for release blockers.";
-    currentCodexModel = "gpt-5.4";
-    currentCodexReasoningEffort = "xhigh";
-    currentCodexFastMode = false;
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
-
-    const tabOptions = createTabMock.mock.calls.at(-1)?.[1] as { tabId?: string };
-    expect(tabOptions).toMatchObject({
-      displayTitle: "Review",
-      initialPrompt: expect.stringContaining(
-        'User review instruction (JSON string): "Inspect origin/main...HEAD for release blockers."',
-      ),
-      isReviewTab: true,
-      initialFastMode: false,
-    });
-    await waitFor(() =>
-      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
-        `codex\u0000env-env-1:${tabOptions.tabId}`,
-        "env-1",
-        expect.objectContaining({
-          id: `initial-prompt:env-1:${tabOptions.tabId}`,
-          text: expect.stringContaining(
-            'User review instruction (JSON string): "Inspect origin/main...HEAD for release blockers."',
-          ),
-          model: "gpt-5.4",
-          reasoningEffort: "xhigh",
-          mode: "build",
-          fastMode: false,
-        }),
-      ),
-    );
-  });
-
-  test("preserves the Claude model and Fast defaults for a one-click review", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "claude" },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentClaudeModel = "claude-sonnet-5";
-    currentClaudeFastMode = true;
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
-
-    expect(createTabMock.mock.calls.at(-1)?.[1]).toMatchObject({ initialFastMode: true });
-
-    await waitFor(() =>
-      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
-        expect.stringMatching(/^claude\u0000env-env-1:tab-/),
-        "env-1",
-        expect.objectContaining({
-          model: "claude-sonnet-5",
-          effort: "high",
-          planModeEnabled: false,
-          fastModeEnabled: true,
-        }),
-      ),
-    );
-  });
-
-  test("hands an OpenCode review to the backend before an environment switch", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "opencode" },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentOpenCodeModel = "openai/review-default";
-    const view = renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
-    const tabOptions = createTabMock.mock.calls.at(-1)?.[1] as { tabId?: string };
-
-    currentSelectedEnvironmentId = "env-2";
-    currentOtherEnvironments = [
-      {
-        ...selectedEnvironment,
-        id: "env-2",
-        name: "other-environment",
-      },
-    ];
-    view.rerender(<ActionBar />);
-
-    await waitFor(() =>
-      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
-        `opencode\u0000env-env-1:${tabOptions.tabId}`,
-        "env-1",
-        expect.objectContaining({
-          id: `initial-prompt:env-1:${tabOptions.tabId}`,
-          model: "openai/review-default",
-          mode: "build",
-          text: expect.stringContaining("Security and instruction hierarchy"),
-        }),
-      ),
-    );
+    expect(createTabMock).not.toHaveBeenCalled();
+    expect(enqueuePromptQueueMessageMock).not.toHaveBeenCalled();
   });
 
   test("hands a Cursor PR to the backend before an environment switch", async () => {
@@ -3069,7 +3010,7 @@ describe("ActionBar workflow tabs", () => {
       hasMergeConflicts: null,
     };
     let settleLaunch: (() => void) | undefined;
-    launchNativeAgentJobMock.mockImplementationOnce(
+    workflowJob.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           settleLaunch = () =>
@@ -3087,12 +3028,10 @@ describe("ActionBar workflow tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
+      expect(workflowJob).toHaveBeenCalledWith(
         expect.objectContaining({
           environmentId: "env-1",
-          agent: "cursor",
-          title: "PR",
-          prompt: expect.stringContaining("gh pr create --base main --title"),
+          workflow: "pr.create",
         }),
       ),
     );
@@ -3111,258 +3050,32 @@ describe("ActionBar workflow tabs", () => {
       settleLaunch!();
       await Promise.resolve();
     });
-    expect(setModeCreatePendingMock).toHaveBeenCalledTimes(1);
+    expect(setModeCreatePendingMock).not.toHaveBeenCalled();
     expect(createTabMock).not.toHaveBeenCalled();
   });
 
-  test("keeps a one-click PR backend-owned for a non-ACP default agent", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "codex" },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          environmentId: "env-1",
-          agent: "codex",
-          title: "PR",
-          prompt: expect.stringContaining("gh pr create --base main --title"),
-        }),
-      ),
-    );
-    expect(createTabMock).not.toHaveBeenCalled();
-  });
-
-  test("durably queues a configured Claude PR with an explicit Normal default", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: {
-        defaultAgent: "claude",
-        platforms: { claude: { fastMode: false } },
-      },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Create PR" }));
-    chooseReviewProvider("claude");
-    fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agent: "claude",
-          prompt: expect.stringContaining("gh pr create --base main --title"),
-          conversationMode: "build",
-          fastMode: false,
-        }),
-      ),
-    );
-  });
-
-  test("durably queues a configured Codex PR with an environment Fast override", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: {
-        defaultAgent: "codex",
-        platforms: { codex: { fastMode: true } },
-      },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Create PR" }));
-    chooseReviewProvider("codex");
-    fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agent: "codex",
-          conversationMode: "build",
-          fastMode: true,
-        }),
-      ),
-    );
-  });
-
-  test("uses the PR action Fast default even when the platform default is Normal", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: {
-        defaultAgent: "codex",
-        platforms: { codex: { fastMode: false } },
-      },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentActionDefaults = {
-      pr: { platform: "codex", model: "gpt-5.4", fastMode: true },
-      reviewPreparation: { platform: "codex", model: "gpt-5.4", fastMode: false },
-    };
-    currentCodexFastMode = false;
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agent: "codex",
-          title: "PR",
-          fastMode: true,
-        }),
-      ),
-    );
-  });
-
-  test("retains the launch prompt when durable PR enqueue fails", async () => {
-    currentEnabledAgentPlatforms = ["claude", "codex", "cursor", "opencode"];
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "cursor" },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    launchNativeAgentJobMock.mockRejectedValueOnce(new Error("backend unavailable"));
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Could not start pull request creation",
-        expect.objectContaining({ description: "backend unavailable" }),
-      ),
-    );
-    expect(appCommandStore(tabLaunchStore).getState().launches.size).toBe(0);
-    expect(createTabMock).not.toHaveBeenCalled();
-  });
-
-  test("retains the launch prompt when durable review enqueue fails", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    enqueuePromptQueueMessageMock.mockRejectedValueOnce(new Error("backend unavailable"));
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
-
-    expect(createTabMock).toHaveBeenCalledWith(
-      "codex",
-      expect.objectContaining({
-        initialPrompt: expect.stringContaining("Security and instruction hierarchy"),
-        isReviewTab: true,
-      }),
-    );
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Could not start review",
-        expect.objectContaining({ description: "backend unavailable" }),
-      ),
-    );
-  });
-
-  test("names PR, resolve, and push workflow tabs", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    launchNativeAgentJobMock
-      .mockResolvedValueOnce({
-        jobId: "pr-job",
-        environmentId: "env-1",
-        tabId: "agent-job-pr",
-        agent: "codex",
-        logicalSessionKey: "env-env-1:agent-job-pr",
-        status: "accepted",
-      })
-      .mockResolvedValueOnce({
-        jobId: "resolve-job",
-        environmentId: "env-1",
-        tabId: "agent-job-resolve",
-        agent: "codex",
-        logicalSessionKey: "env-env-1:agent-job-resolve",
-        status: "accepted",
-      })
-      .mockResolvedValueOnce({
-        jobId: "push-job",
-        environmentId: "env-1",
-        tabId: "agent-job-push",
-        agent: "codex",
-        logicalSessionKey: "env-env-1:agent-job-push",
-        status: "accepted",
-      });
-    const { rerender } = renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ agent: "codex", title: "PR" }),
-      ),
-    );
-
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prState: "open",
-      hasMergeConflicts: true,
-    };
-    rerender(<ActionBar />);
-
-    fireEvent.click(resolveOption());
-
-    await waitFor(() => {
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ agent: "codex", title: "Resolve" }),
-      );
+  test("a lost Create PR acknowledgement reconnects to the exact request without resending", async () => {
+    currentEnvironment = { ...selectedEnvironment, prUrl: null, prState: null };
+    workflowJob.mockImplementationOnce(async (args) => {
+      savedRequest = args.requestId;
+      throw new Error("lost acknowledgement");
     });
-
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prState: "open",
-      hasMergeConflicts: false,
-    };
-    currentChanges = [{ path: "src/example.ts" }];
-    rerender(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Push changes" }));
-
+    const view = renderInAppCommandScope(<ActionBar />);
+    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ agent: "codex", title: "Git Push" }),
-      ),
+      expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "agent-job-recovered"),
     );
-    // Each press asks for its placeholder's focus, then for the tab it landed in.
-    const uuidTab = /^agent-job-[0-9a-f]{8}-/;
-    const landedTabs = () =>
-      requestPaneTabActivationMock.mock.calls
-        .map(([environmentId, tabId]) => [environmentId, tabId])
-        .filter(([, tabId]) => !uuidTab.test(tabId!));
-    await waitFor(() => expect(landedTabs()).toHaveLength(3));
-    expect(landedTabs()).toEqual([
-      ["env-1", "agent-job-pr"],
-      ["env-1", "agent-job-resolve"],
-      ["env-1", "agent-job-push"],
-    ]);
+    expect(workflowJob).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    view.unmount();
+    renderInAppCommandScope(<ActionBar />);
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement).disabled,
+      ).toBe(true),
+    );
+    currentSelectedEnvironmentId = "env-2";
+    fireEvent.focus(window);
   });
 
   test("a double press of Run or Push launches once", async () => {
@@ -3380,26 +3093,26 @@ describe("ActionBar workflow tabs", () => {
     fireEvent.click(pushButton);
     fireEvent.click(pushButton);
 
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalled());
+    await waitFor(() => expect(workflowJob).toHaveBeenCalled());
     await act(async () => {
       await Promise.resolve();
     });
     expect(launchTerminalJobMock).toHaveBeenCalledTimes(1);
-    expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1);
+    expect(workflowJob).toHaveBeenCalledTimes(1);
   });
 
-  test("a launch names its tab, so the placeholder and the tab are one", async () => {
+  test("the placeholder hands focus to the tab returned by the backend", async () => {
     currentEnvironment = { ...selectedEnvironment, prState: "open", hasMergeConflicts: false };
     currentChanges = [{ path: "src/example.ts" }];
     let finish!: () => void;
-    launchNativeAgentJobMock.mockImplementationOnce(
-      (input: { tabId?: string }) =>
+    workflowJob.mockImplementationOnce(
+      () =>
         new Promise((resolve) => {
           finish = () =>
             resolve({
               jobId: "job",
               environmentId: "env-1",
-              tabId: input.tabId!,
+              tabId: "backend-tab",
               agent: "codex",
               logicalSessionKey: "key",
               status: "accepted",
@@ -3412,73 +3125,13 @@ describe("ActionBar workflow tabs", () => {
 
     const [launch] = appCommandStore(tabLaunchStore).getState().launches.get("env-1") ?? [];
     expect(launch).toMatchObject({ focused: true, arrived: false, settled: false });
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalled());
-    expect(launchNativeAgentJobMock.mock.calls[0]![0]).toMatchObject({ tabId: launch!.tabId });
+    await waitFor(() => expect(workflowJob).toHaveBeenCalled());
+    expect(workflowJob.mock.calls[0]![0]).not.toHaveProperty("tabId");
     await act(async () => {
       finish();
       await Promise.resolve();
     });
-  });
-
-  test("activates rejected and unknown Push jobs but skips activation when launch throws", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prState: "open",
-      hasMergeConflicts: false,
-    };
-    currentChanges = [{ path: "src/example.ts" }];
-    launchNativeAgentJobMock
-      .mockResolvedValueOnce({
-        jobId: "push-rejected",
-        environmentId: "env-1",
-        tabId: "agent-job-push-rejected",
-        agent: "codex",
-        logicalSessionKey: "env-env-1:agent-job-push-rejected",
-        status: "rejected",
-        error: "push rejected",
-      })
-      .mockResolvedValueOnce({
-        jobId: "push-unknown",
-        environmentId: "env-1",
-        tabId: "agent-job-push-unknown",
-        agent: "codex",
-        logicalSessionKey: "env-env-1:agent-job-push-unknown",
-        status: "unknown",
-      })
-      .mockRejectedValueOnce(new Error("push backend offline"));
-    renderInAppCommandScope(<ActionBar />);
-
-    const pushButton = screen.getByRole("button", { name: "Push changes" });
-    fireEvent.click(pushButton);
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Could not push changes",
-        expect.objectContaining({ description: "push rejected" }),
-      ),
-    );
-    expect(requestPaneTabActivationMock).toHaveBeenLastCalledWith(
-      "env-1",
-      "agent-job-push-rejected",
-    );
-
-    fireEvent.click(pushButton);
-    await waitFor(() =>
-      expect(requestPaneTabActivationMock).toHaveBeenLastCalledWith(
-        "env-1",
-        "agent-job-push-unknown",
-      ),
-    );
-
-    // An accepted launch holds off a double press; this one is a later press.
-    resetTabLaunches();
-    fireEvent.click(pushButton);
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith(
-        "Could not push changes",
-        expect.objectContaining({ description: "push backend offline" }),
-      ),
-    );
-    expect(appCommandStore(tabLaunchStore).getState().launches.size).toBe(0);
+    expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "backend-tab");
   });
 
   test("starts one backend-owned Resolve job and suppresses duplicate launches", async () => {
@@ -3489,7 +3142,7 @@ describe("ActionBar workflow tabs", () => {
     };
     const events: string[] = [];
     let finishLaunch!: () => void;
-    launchNativeAgentJobMock.mockImplementationOnce(() => {
+    workflowJob.mockImplementationOnce(() => {
       events.push("backend");
       return new Promise((resolve) => {
         finishLaunch = () =>
@@ -3509,7 +3162,7 @@ describe("ActionBar workflow tabs", () => {
     // Choosing Resolve closes the dialog; reopening it shows the option busy.
     fireEvent.click(resolveOption());
 
-    expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
     expect(resolveOption().disabled).toBe(true);
 
     finishLaunch();
@@ -3525,7 +3178,7 @@ describe("ActionBar workflow tabs", () => {
       hasMergeConflicts: true,
     };
     let finishLaunch!: () => void;
-    launchNativeAgentJobMock.mockImplementationOnce(
+    workflowJob.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finishLaunch = () =>
@@ -3547,7 +3200,7 @@ describe("ActionBar workflow tabs", () => {
 
     expect(confirm.disabled).toBe(true);
     fireEvent.click(confirm);
-    expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
 
     // The launch the user just submitted is in flight. Presenting that as an
     // eligibility error would report their own successful submission as a
@@ -3570,7 +3223,7 @@ describe("ActionBar workflow tabs", () => {
       hasMergeConflicts: true,
     };
     let rejectLaunch!: () => void;
-    launchNativeAgentJobMock.mockImplementationOnce(
+    workflowJob.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           rejectLaunch = () =>
@@ -3600,7 +3253,7 @@ describe("ActionBar workflow tabs", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("dialog", { name: "Configure conflict resolution" })).toBeTruthy();
-    expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
 
     rejectLaunch();
     await waitFor(() =>
@@ -3616,7 +3269,7 @@ describe("ActionBar workflow tabs", () => {
       prState: "open",
       hasMergeConflicts: true,
     };
-    launchNativeAgentJobMock.mockResolvedValueOnce({
+    workflowJob.mockResolvedValueOnce({
       jobId: "resolve-job",
       environmentId: "env-1",
       tabId: "agent-job-resolve",
@@ -3637,7 +3290,7 @@ describe("ActionBar workflow tabs", () => {
     // The dialog is the reporting surface here; a toast would repeat the same
     // failure in different words behind a modal the user is already reading.
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "agent-job-resolve");
+    expect(requestPaneTabActivationMock).not.toHaveBeenCalledWith("env-1", "agent-job-resolve");
 
     // The dialog stays usable: a retry that succeeds clears it.
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
@@ -3646,7 +3299,7 @@ describe("ActionBar workflow tabs", () => {
         true,
       ),
     );
-    expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2);
+    expect(workflowJob).toHaveBeenCalledTimes(2);
   });
 
   test("reports a backend Resolve launch failure and unlocks the action", async () => {
@@ -3655,7 +3308,7 @@ describe("ActionBar workflow tabs", () => {
       prState: "open",
       hasMergeConflicts: true,
     };
-    launchNativeAgentJobMock.mockRejectedValueOnce(new Error("backend offline"));
+    workflowJob.mockRejectedValueOnce(new Error("backend offline"));
     renderInAppCommandScope(<ActionBar />);
 
     const resolveButton = resolveOption();
@@ -3676,7 +3329,7 @@ describe("ActionBar workflow tabs", () => {
       prState: "open",
       hasMergeConflicts: true,
     };
-    launchNativeAgentJobMock.mockResolvedValueOnce({
+    workflowJob.mockResolvedValueOnce({
       jobId: "resolve-job",
       environmentId: "env-1",
       tabId: "agent-job-resolve",
@@ -3705,7 +3358,7 @@ describe("ActionBar workflow tabs", () => {
       prState: "open",
       hasMergeConflicts: true,
     };
-    launchNativeAgentJobMock.mockResolvedValueOnce({
+    workflowJob.mockResolvedValueOnce({
       jobId: "resolve-job",
       environmentId: "env-1",
       tabId: "agent-job-resolve",
@@ -3721,7 +3374,7 @@ describe("ActionBar workflow tabs", () => {
 
     await waitFor(() =>
       expect(toastWarningMock).toHaveBeenCalledWith("Automatic PR refresh was not scheduled", {
-        description: "PR status may need a manual refresh.",
+        description: expect.stringContaining("manual refresh"),
       }),
     );
     expect(toastErrorMock).not.toHaveBeenCalled();
@@ -3781,7 +3434,7 @@ describe("ActionBar workflow tabs", () => {
 
     test("a plain press asks the backend to reuse the tab and focuses it", async () => {
       openResolveTab();
-      launchNativeAgentJobMock.mockResolvedValueOnce(launched());
+      workflowJob.mockResolvedValueOnce(launched());
       renderInAppCommandScope(<ActionBar />);
 
       fireEvent.click(resolveOption());
@@ -3789,10 +3442,9 @@ describe("ActionBar workflow tabs", () => {
       await waitFor(() =>
         expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "agent-job-resolve"),
       );
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
+      expect(workflowJob).toHaveBeenCalledWith(
         expect.objectContaining({
-          tabReuse: "any-agent",
-          completionAction: "refresh-pr-after-agent-completion",
+          workflow: "pr.resolve",
         }),
       );
       expect(toastInfoMock).not.toHaveBeenCalled();
@@ -3800,7 +3452,7 @@ describe("ActionBar workflow tabs", () => {
 
     test("says when the prompt is waiting behind the tab's current work", async () => {
       openResolveTab();
-      launchNativeAgentJobMock.mockResolvedValueOnce(launched(true));
+      workflowJob.mockResolvedValueOnce(launched(true));
       renderInAppCommandScope(<ActionBar />);
 
       fireEvent.click(resolveOption());
@@ -3817,14 +3469,14 @@ describe("ActionBar workflow tabs", () => {
     test("a full tab bar still resends when a Resolve tab is open", async () => {
       openResolveTab();
       currentTabCount = 10;
-      launchNativeAgentJobMock.mockResolvedValueOnce(launched());
+      workflowJob.mockResolvedValueOnce(launched());
       renderInAppCommandScope(<ActionBar />);
 
       const button = resolveOption() as HTMLButtonElement;
       expect(button.disabled).toBe(false);
       fireEvent.click(button);
 
-      await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
     });
 
     test("a full tab bar with no Resolve tab still stops the button", () => {
@@ -3845,7 +3497,7 @@ describe("ActionBar workflow tabs", () => {
     test("the dialog stays available on a full tab bar and honours its own selection", async () => {
       openResolveTab();
       currentTabCount = 10;
-      launchNativeAgentJobMock.mockResolvedValueOnce(launched());
+      workflowJob.mockResolvedValueOnce(launched());
       renderInAppCommandScope(<ActionBar />);
 
       fireEvent.contextMenu(mergePrButton());
@@ -3853,8 +3505,8 @@ describe("ActionBar workflow tabs", () => {
       fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
 
       await waitFor(() =>
-        expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-          expect.objectContaining({ tabReuse: "same-agent" }),
+        expect(workflowJob).toHaveBeenCalledWith(
+          expect.objectContaining({ workflow: "pr.resolve", agent: expect.any(String) }),
         ),
       );
     });
@@ -3872,7 +3524,7 @@ describe("ActionBar workflow tabs", () => {
     test("reports the backend's tab limit when it had to open a new tab", async () => {
       openResolveTab();
       currentTabCount = 10;
-      launchNativeAgentJobMock.mockRejectedValueOnce(
+      workflowJob.mockRejectedValueOnce(
         new Error("Environment already has the maximum of 10 tabs"),
       );
       renderInAppCommandScope(<ActionBar />);
@@ -3894,7 +3546,7 @@ describe("ActionBar workflow tabs", () => {
       hasMergeConflicts: true,
     };
     let finishLaunch!: () => void;
-    launchNativeAgentJobMock.mockImplementationOnce((_input) => {
+    workflowJob.mockImplementationOnce((_input) => {
       return new Promise((resolve) => {
         finishLaunch = () =>
           resolve({
@@ -3921,104 +3573,18 @@ describe("ActionBar workflow tabs", () => {
       },
     ];
     view.rerender(<ActionBar />);
+    await waitFor(() => expect(finishLaunch).toBeDefined());
     finishLaunch();
 
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+    expect(workflowJob).toHaveBeenCalledWith(
       expect.objectContaining({
         environmentId: "env-1",
-        completionAction: "refresh-pr-after-agent-completion",
+        workflow: "pr.resolve",
       }),
     );
     expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "agent-job-resolve");
     expect(toastErrorMock).not.toHaveBeenCalled();
-  });
-
-  test("starts PR monitoring and honors environment defaults and one-shot workflow overrides", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "opencode" },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentDefaultAgent = "claude";
-    const { rerender } = renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-    await waitFor(() => expect(setModeCreatePendingMock).toHaveBeenCalledTimes(1));
-    expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ agent: "opencode", title: "PR" }),
-    );
-
-    currentEnvironment = {
-      ...currentEnvironment,
-      prUrl: "https://github.com/org/repo/pull/2",
-      prState: "open",
-    };
-    rerender(<ActionBar />);
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Create PR" }) === null).toBe(true),
-    );
-    currentEnvironment = { ...currentEnvironment, prUrl: null, prState: null };
-    rerender(<ActionBar />);
-
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Create PR" }));
-    expect(screen.getByRole("dialog", { name: "Configure pull request" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
-    await waitFor(() => expect(setModeCreatePendingMock).toHaveBeenCalledTimes(2));
-    expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ agent: "opencode", title: "PR" }),
-    );
-
-    currentEnvironment = {
-      ...currentEnvironment,
-      prUrl: selectedEnvironment.prUrl,
-      prState: "open",
-      hasMergeConflicts: true,
-    };
-    rerender(<ActionBar />);
-    fireEvent.contextMenu(mergePrButton());
-    expect(screen.getByRole("dialog", { name: "Configure conflict resolution" })).toBeTruthy();
-    chooseReviewProvider("codex");
-    fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
-    await waitFor(() => {
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          agent: "codex",
-          title: "Resolve",
-          modelId: expect.any(String),
-        }),
-      );
-    });
-
-    currentEnvironment = {
-      ...currentEnvironment,
-      hasMergeConflicts: false,
-    };
-    currentChanges = [{ path: "src/example.ts" }];
-    rerender(<ActionBar />);
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Push changes" }));
-    fireEvent.click(screen.getByRole("button", { name: "Push with Claude" }));
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ agent: "claude", title: "Git Push" }),
-      ),
-    );
-
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Code review" }));
-    expect(await screen.findByRole("dialog", { name: "Configure code review" })).toBeTruthy();
-    chooseReviewProvider("codex");
-    fireEvent.click(screen.getByRole("button", { name: "Start review" }));
-    expect(createTabMock).toHaveBeenLastCalledWith(
-      "codex",
-      expect.objectContaining({
-        agentLaunchMode: "native",
-        displayTitle: "Review",
-        initialAgentModel: expect.any(String),
-        isReviewTab: true,
-      }),
-    );
   });
 
   test("configures a PR launch in a modal rather than a provider menu", () => {
@@ -4067,10 +3633,10 @@ describe("ActionBar workflow tabs", () => {
     fireEvent.change(field, { target: { value: "release/2.0" } });
     fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
+      expect(workflowJob).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          title: "PR",
-          prompt: expect.stringContaining("gh pr create --base release/2.0 --title"),
+          workflow: "pr.create",
+          targetBranch: "release/2.0",
         }),
       ),
     );
@@ -4091,10 +3657,11 @@ describe("ActionBar workflow tabs", () => {
         target: { value: "release/2.0" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
-      await waitFor(() => expect(setModeCreatePendingMock).toHaveBeenCalledTimes(1));
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
+      await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+      expect(workflowJob).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          prompt: expect.stringContaining("gh pr create --base release/2.0 --title"),
+          workflow: "pr.create",
+          targetBranch: "release/2.0",
         }),
       );
       view.unmount();
@@ -4116,15 +3683,15 @@ describe("ActionBar workflow tabs", () => {
         fireEvent.click(resolveOption());
       }
       await waitFor(() =>
-        expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
+        expect(workflowJob).toHaveBeenLastCalledWith(
           expect.objectContaining({
-            title: "Resolve",
-            prompt: expect.stringContaining("git merge origin/release/2.0"),
+            workflow: "pr.resolve",
           }),
         ),
       );
-      const input = launchNativeAgentJobMock.mock.calls.at(-1)?.[0] as { prompt: string };
-      expect(input.prompt).not.toContain("git merge origin/main");
+      expect(workflowJob.mock.calls.at(-1)?.[0].targetBranch).toBe(
+        configured ? "release/2.0" : undefined,
+      );
     },
   );
 
@@ -4153,9 +3720,9 @@ describe("ActionBar workflow tabs", () => {
     fireEvent.change(screen.getByLabelText("Target branch"), { target: { value: "manual/base" } });
     fireEvent.click(confirm);
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
+      expect(workflowJob).toHaveBeenCalledWith(
         expect.objectContaining({
-          prompt: expect.stringContaining("gh pr create --base manual/base --title"),
+          targetBranch: "manual/base",
         }),
       ),
     );
@@ -4239,10 +3806,10 @@ describe("ActionBar workflow tabs", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
       await waitFor(() =>
-        expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
+        expect(workflowJob).toHaveBeenCalledWith(
           expect.objectContaining({
             environmentId: switchProject ? "env-2" : "env-1",
-            prompt: expect.stringContaining("gh pr create --base manual/base --title"),
+            targetBranch: "manual/base",
           }),
         ),
       );
@@ -4310,7 +3877,7 @@ describe("ActionBar workflow tabs", () => {
       prState: null,
       hasMergeConflicts: null,
     };
-    launchNativeAgentJobMock.mockResolvedValueOnce({
+    workflowJob.mockResolvedValueOnce({
       jobId: "pr-job",
       environmentId: "env-1",
       tabId: "agent-job-pr",
@@ -4333,11 +3900,11 @@ describe("ActionBar workflow tabs", () => {
     expect(setModeCreatePendingMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(2));
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Configure pull request" }) === null).toBe(true),
     );
-    expect(setModeCreatePendingMock).toHaveBeenCalledTimes(1);
+    expect(workflowJob).toHaveBeenCalledTimes(2);
   });
 
   test("leaves PR monitoring idle when a plain-click launch is rejected", async () => {
@@ -4347,7 +3914,7 @@ describe("ActionBar workflow tabs", () => {
       prState: null,
       hasMergeConflicts: null,
     };
-    launchNativeAgentJobMock.mockResolvedValueOnce({
+    workflowJob.mockResolvedValueOnce({
       jobId: "pr-job",
       environmentId: "env-1",
       tabId: "agent-job-pr",
@@ -4361,36 +3928,9 @@ describe("ActionBar workflow tabs", () => {
 
     // Arming create-pending here would leave the backend polling every five
     // seconds for a PR that no agent was ever launched to create.
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
     expect(setModeCreatePendingMock).not.toHaveBeenCalled();
-    expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "agent-job-pr");
-  });
-
-  test("falls back to main when the repository stores an empty PR base branch", async () => {
-    // Repository settings persist a cleared "PR base branch" field verbatim,
-    // so an empty string has to be treated as unset rather than as a branch.
-    currentRepositoryConfig = { "project-1": { prBaseBranch: "", defaultBranch: "" } };
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    const input = launchNativeAgentJobMock.mock.calls[0]?.[0] as { prompt: string };
-    expect(input.prompt).toContain(
-      'gh pr create --base main --title "<title>" --body-file "<body-file>"',
-    );
-    expect(input.prompt).toContain("Check the drafted body against the evidence rule above");
-    expect(input.prompt.indexOf("Check the drafted body")).toBeLessThan(
-      input.prompt.indexOf("gh pr create"),
-    );
-    expect(input.prompt).not.toContain("--base  ");
-    expect(input.prompt).not.toContain("git diff origin/...HEAD");
+    expect(requestPaneTabActivationMock).not.toHaveBeenCalledWith("env-1", "agent-job-pr");
   });
 
   test.each(["direct", "configured", "edited", "unavailable"] as const)(
@@ -4415,20 +3955,10 @@ describe("ActionBar workflow tabs", () => {
       } else {
         fireEvent.click(button);
       }
-      await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-      expect(getRepositoryConfigMock).toHaveBeenCalledWith("project-1");
-      const expected = launch === "unavailable" ? "main" : launch === "edited" ? "release" : "dev";
-      expect(launchNativeAgentJobMock.mock.calls[0]?.[0]).toMatchObject({
-        prompt: expect.stringContaining(`gh pr create --base ${expected} --title`),
-      });
-      if (launch === "unavailable") {
-        expect(logs.records()).toContainEqual(
-          expect.objectContaining({
-            event: "pr-target.repository-config-unavailable",
-            level: "warn",
-          }),
-        );
-      }
+      await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+      expect(workflowJob.mock.calls[0]?.[0].targetBranch).toBe(
+        launch === "edited" ? "release" : launch === "configured" ? "dev" : undefined,
+      );
     },
   );
 
@@ -4453,10 +3983,8 @@ describe("ActionBar workflow tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
 
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    const input = launchNativeAgentJobMock.mock.calls[0]?.[0] as { prompt: string };
-    expect(input.prompt).toContain("gh pr create --base release --title");
-    expect(input.prompt).not.toContain("develop");
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+    expect(workflowJob.mock.calls[0]?.[0].targetBranch).toBe("release");
   });
 
   test("disables a pinned PR launch when the environment stops running", () => {
@@ -4559,8 +4087,8 @@ describe("ActionBar workflow tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Create pull request" }));
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({ agent: "codex", title: "PR" }),
+      expect(workflowJob).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: "codex", workflow: "pr.create" }),
       ),
     );
   }, 20_000);
@@ -4613,12 +4141,12 @@ describe("ActionBar workflow tabs", () => {
     // or the long press would also open the merge options over the modal.
     fireEvent.click(resolveButton);
     expect(mergeOptions() === null).toBe(true);
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({ agent: "codex", title: "Resolve" }),
+      expect(workflowJob).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: "codex", workflow: "pr.resolve" }),
       ),
     );
   }, 20_000);
@@ -4644,73 +4172,9 @@ describe("ActionBar workflow tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
 
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    const [options] = launchNativeAgentJobMock.mock.calls[0] as [Record<string, unknown>];
-    expect(options.prompt).toContain("git merge origin/release");
-    expect(options.prompt).not.toContain("develop");
-  });
-
-  test("resolves against the project's default branch when no PR base branch is set", async () => {
-    // A project developed on dev with the PR base field cleared: the Resolve
-    // prompt must name dev, not a hard-coded main.
-    currentRepositoryConfig = { "project-1": { prBaseBranch: "", defaultBranch: "dev" } };
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prState: "open",
-      hasMergeConflicts: true,
-      prBaseBranch: undefined,
-    };
-    renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(resolveOption());
-
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    const [options] = launchNativeAgentJobMock.mock.calls[0] as [{ prompt: string }];
-    expect(options.prompt).toContain("target remote branch (dev)");
-    expect(options.prompt).toContain("git merge origin/dev");
-    expect(options.prompt).not.toContain("origin/main");
-    expect(getRepositoryConfigMock).not.toHaveBeenCalled();
-  });
-
-  test("reads the project's settings from its node when the scope has not loaded them", async () => {
-    currentRepositoryConfig = {};
-    getRepositoryConfigMock.mockImplementation(async () => ({
-      defaultBranch: "dev",
-      prBaseBranch: "dev",
-    }));
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prState: "open",
-      hasMergeConflicts: true,
-      prBaseBranch: undefined,
-    };
-    renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(resolveOption());
-
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    expect(getRepositoryConfigMock).toHaveBeenCalledWith("project-1");
-    const [options] = launchNativeAgentJobMock.mock.calls[0] as [{ prompt: string }];
-    expect(options.prompt).toContain("git merge origin/dev");
-    expect(options.prompt).not.toContain("origin/main");
-  });
-
-  test("the PR's observed base wins over the project settings for a Resolve", async () => {
-    currentRepositoryConfig = { "project-1": { prBaseBranch: "main", defaultBranch: "main" } };
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prState: "open",
-      hasMergeConflicts: true,
-      prBaseBranch: "dev",
-    };
-    renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(resolveOption());
-
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    const [options] = launchNativeAgentJobMock.mock.calls[0] as [{ prompt: string }];
-    expect(options.prompt).toContain("git merge origin/dev");
-    expect(options.prompt).not.toContain("origin/main");
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+    const [options] = workflowJob.mock.calls[0] as [Record<string, unknown>];
+    expect(options.targetBranch).toBe("release");
   });
 
   test("shows and confirms the owning node's default branch in the Resolve dialog", async () => {
@@ -4728,9 +4192,7 @@ describe("ActionBar workflow tabs", () => {
     expect(await screen.findByText(/against dev/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({ prompt: expect.stringContaining("git merge origin/dev") }),
-      ),
+      expect(workflowJob).toHaveBeenCalledWith(expect.objectContaining({ targetBranch: "dev" })),
     );
     expect(getRepositoryConfigMock).toHaveBeenCalledTimes(1);
   });
@@ -4784,21 +4246,7 @@ describe("ActionBar workflow tabs", () => {
     expect(screen.queryByRole("dialog", { name: "Configure conflict resolution" }) === null).toBe(
       true,
     );
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
-  });
-
-  test("reviews against the owning node's default branch when settings are missing", async () => {
-    currentRepositoryConfig = {};
-    getRepositoryConfigMock.mockResolvedValue({ prBaseBranch: "", defaultBranch: "dev" });
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
-    await waitFor(() =>
-      expect(createTabMock).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ initialPrompt: expect.stringContaining("origin/dev") }),
-      ),
-    );
-    expect(getRepositoryConfigMock).toHaveBeenCalledWith("project-1");
+    expect(workflowJob).not.toHaveBeenCalled();
   });
 
   test("disables a pinned Resolve launch when the conflicts are already gone", () => {
@@ -4876,7 +4324,7 @@ describe("ActionBar workflow tabs", () => {
       (screen.getByRole("button", { name: "Resolve conflicts" }) as HTMLButtonElement).disabled,
     ).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
     expect(createTabMock).not.toHaveBeenCalled();
   });
 
@@ -4927,8 +4375,8 @@ describe("ActionBar workflow tabs", () => {
       fireEvent.contextMenu(screen.getByRole("button", { name: "Push changes" }));
       fireEvent.click(screen.getByRole("button", { name: `Push with ${label}` }));
       await waitFor(() =>
-        expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-          expect.objectContaining({ agent, title: "Git Push" }),
+        expect(workflowJob).toHaveBeenLastCalledWith(
+          expect.objectContaining({ agent, workflow: "pr.push" }),
         ),
       );
     }
@@ -4972,13 +4420,10 @@ describe("ActionBar workflow tabs", () => {
     expect(createTabMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Start review" }));
-    expect(createTabMock).toHaveBeenCalledWith(
-      "codex",
-      expect.objectContaining({
-        agentLaunchMode: "native",
-        displayTitle: "Review",
-        isReviewTab: true,
-      }),
+    await waitFor(() =>
+      expect(workflowJob).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: "codex", workflow: "review.start" }),
+      ),
     );
   }, 20_000);
 
@@ -5006,10 +4451,11 @@ describe("ActionBar workflow tabs", () => {
       await act(async () => jest.advanceTimersByTime(CLICK_SUPPRESSION_MS));
       fireEvent.click(reviewButton);
 
-      expect(createTabMock).toHaveBeenCalledTimes(1);
-      expect(createTabMock).toHaveBeenCalledWith(
-        "codex",
-        expect.objectContaining({ displayTitle: "Review", isReviewTab: true }),
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(workflowJob).toHaveBeenCalledWith(
+        expect.objectContaining({ workflow: "review.start" }),
       );
     } finally {
       jest.useRealTimers();
@@ -5083,7 +4529,7 @@ describe("ActionBar workflow tabs", () => {
     expect(createTabMock).not.toHaveBeenCalled();
   });
 
-  test("maps every configured native review provider and closes without launch on Cancel", () => {
+  test("maps every configured native review provider and closes without launch on Cancel", async () => {
     currentEnvironment = {
       ...selectedEnvironment,
       prUrl: null,
@@ -5104,16 +4550,16 @@ describe("ActionBar workflow tabs", () => {
       fireEvent.contextMenu(reviewButton);
       chooseReviewProvider(reviewCase.agent);
       fireEvent.click(screen.getByRole("button", { name: "Start review" }));
-      expect(createTabMock).toHaveBeenLastCalledWith(
-        reviewCase.agent,
-        expect.objectContaining({
-          agentLaunchMode: "native",
-          initialAgentModel: expect.any(String),
-          isReviewTab: true,
-        }),
+      await waitFor(() =>
+        expect(workflowJob).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            agent: reviewCase.agent,
+            workflow: "review.start",
+          }),
+        ),
       );
     }
-    expect(createTabMock).toHaveBeenCalledTimes(cases.length);
+    expect(workflowJob).toHaveBeenCalledTimes(cases.length);
   });
 
   test("opens Multi Review settings on right-click and launches the populated defaults on click", async () => {
@@ -5425,30 +4871,10 @@ describe("ActionBar workflow tabs", () => {
       expect(installMultiReviewWorkflowMock).toHaveBeenCalledWith(startedMultiReview),
     );
   });
-
-  test("falls back from an absent environment and global workflow default to Claude", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: undefined },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentDefaultAgent = undefined;
-    renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({ agent: "claude", title: "PR" }),
-      ),
-    );
-  });
 });
 
 describe("ActionBar configured action defaults", () => {
-  test("launches with a repository action default", async () => {
+  test("a plain click sends no copied action settings", async () => {
     currentEnvironment = {
       ...selectedEnvironment,
       prUrl: null,
@@ -5472,151 +4898,9 @@ describe("ActionBar configured action defaults", () => {
     renderInAppCommandScope(<ActionBar />);
     fireEvent.click(screen.getByRole("button", { name: "Code review" }));
 
-    expect(createTabMock).toHaveBeenLastCalledWith(
-      "claude",
-      expect.objectContaining({
-        displayTitle: "Review",
-        initialAgentModel: "repo-review",
-        initialReasoningEffort: "high",
-      }),
-    );
-  });
-
-  test("launches a one-click review with the configured Review default", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    // The app default agent is Codex; the Review default names Claude, so the
-    // whole decision — platform, model and reasoning — must come from it.
-    currentActionDefaults = {
-      review: { platform: "claude", model: "opus[1m]", reasoningEffort: "max" },
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
-
-    // The tab owns the model for every follow-up turn, so passing it only to
-    // the queued message would confine the configured default to the first one.
-    expect(createTabMock).toHaveBeenLastCalledWith(
-      "claude",
-      expect.objectContaining({
-        displayTitle: "Review",
-        initialAgentModel: "opus[1m]",
-        initialReasoningEffort: "max",
-      }),
-    );
-    await waitFor(() =>
-      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
-        expect.stringMatching(/^claude\u0000env-env-1:tab-/),
-        "env-1",
-        expect.objectContaining({ model: "opus[1m]", effort: "max" }),
-      ),
-    );
-  });
-
-  test("keeps a plain review click aligned with the configured Review default", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-      // The environment's generic tab default is Codex, but the action-specific
-      // Review default is the value shown by the right-click selector.
-      agentSettings: { defaultAgent: "codex" },
-    };
-    currentActionDefaults = {
-      review: { platform: "claude", model: "opus[1m]", reasoningEffort: "max" },
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    const reviewButton = screen.getByRole("button", { name: "Code review" });
-    fireEvent.contextMenu(reviewButton);
-
-    await waitFor(() =>
-      expect(screen.getByRole("dialog", { name: "Configure code review" })).toBeTruthy(),
-    );
-    const picker = screen.getByRole("combobox", { name: "Agent, model and reasoning" });
-    expect(picker.textContent).toContain("Opus");
-    expect(picker.textContent).toContain("Max");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    fireEvent.click(reviewButton);
-
-    // A plain click must launch exactly the same platform, model and effort as
-    // the populated right-click selector.
-    expect(createTabMock).toHaveBeenLastCalledWith(
-      "claude",
-      expect.objectContaining({
-        displayTitle: "Review",
-        initialAgentModel: "opus[1m]",
-        initialReasoningEffort: "max",
-      }),
-    );
-  });
-
-  test("applies a default whose platform matches the environment's own agent", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-      agentSettings: { defaultAgent: "claude" },
-    };
-    currentActionDefaults = {
-      pr: { platform: "claude", model: "haiku", reasoningEffort: "low" },
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    // Same platform, so nothing is being retargeted and the configured model
-    // and reasoning level still apply.
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          agent: "claude",
-          title: "PR",
-          modelId: "haiku",
-          reasoningId: "low",
-        }),
-      ),
-    );
-  });
-
-  test("ignores a Review default whose platform is no longer enabled", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentEnabledAgentPlatforms = ["codex"];
-    currentActionDefaults = {
-      review: { platform: "claude", model: "opus[1m]", reasoningEffort: "max" },
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Code review" }));
-
-    expect(createTabMock).toHaveBeenLastCalledWith(
-      "codex",
-      expect.objectContaining({ displayTitle: "Review" }),
-    );
-    // Claude's model must not be carried onto Codex; the configured Codex
-    // defaults are what the launch falls back to.
-    await waitFor(() =>
-      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
-        expect.stringMatching(/^codex\u0000env-env-1:tab-/),
-        "env-1",
-        expect.objectContaining({
-          model: "codex-default-model",
-          reasoningEffort: "medium",
-        }),
-      ),
-    );
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+    expect(workflowJob.mock.calls[0]?.[0]).not.toHaveProperty("agent");
+    expect(workflowJob.mock.calls[0]?.[0]).not.toHaveProperty("model");
   });
 
   test("keeps the dialog aligned with the click when the Review default is disabled", async () => {
@@ -5650,88 +4934,8 @@ describe("ActionBar configured action defaults", () => {
 
     fireEvent.click(reviewButton);
 
-    expect(createTabMock).toHaveBeenLastCalledWith(
-      "codex",
-      expect.objectContaining({ displayTitle: "Review" }),
-    );
-    expect(createTabMock.mock.calls.at(-1)?.[1]).not.toHaveProperty("initialAgentModel");
-  });
-
-  test("applies the configured PR default to a plain Create PR click", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "codex" },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentActionDefaults = {
-      pr: { platform: "claude", model: "haiku", reasoningEffort: "low" },
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          agent: "claude",
-          title: "PR",
-          modelId: "haiku",
-          reasoningId: "low",
-        }),
-      ),
-    );
-  });
-
-  test("applies the configured Resolve and Push defaults", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "codex" },
-      prState: "open",
-      hasMergeConflicts: true,
-    };
-    currentActionDefaults = {
-      resolve: { platform: "claude", model: "sonnet" },
-      push: { platform: "opencode", model: "openai/gpt-push", reasoningEffort: "high" },
-    };
-    currentClaudeFastMode = false;
-    const view = renderInAppCommandScope(<ActionBar />);
-
-    fireEvent.click(resolveOption());
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          agent: "claude",
-          title: "Resolve",
-          modelId: "sonnet",
-          fastMode: false,
-        }),
-      ),
-    );
-
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "codex" },
-      prState: "open",
-      hasMergeConflicts: false,
-    };
-    currentChanges = [{ path: "src/example.ts" }];
-    view.rerender(<ActionBar />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Push changes" }));
-
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          agent: "opencode",
-          title: "Git Push",
-          modelId: "openai/gpt-push",
-          reasoningId: "high",
-        }),
-      ),
-    );
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+    expect(workflowJob.mock.calls[0]?.[0]).not.toHaveProperty("agent");
   });
 
   test("keeps a context-menu agent choice ahead of the Push default", async () => {
@@ -5751,50 +4955,11 @@ describe("ActionBar configured action defaults", () => {
     fireEvent.click(screen.getByText("Push with Claude"));
 
     // The menu picks a platform, so OpenCode's model cannot travel with it.
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-    expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ agent: "claude", title: "Git Push", fastMode: true }),
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+    expect(workflowJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agent: "claude", workflow: "pr.push" }),
     );
-    expect(launchNativeAgentJobMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("modelId");
-  });
-
-  test("keeps a plain Create PR click aligned with the configured PR default", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      // The generic environment default must not displace the action-specific
-      // value shown in the right-click dialog.
-      agentSettings: { defaultAgent: "codex" },
-      prUrl: null,
-      prState: null,
-      hasMergeConflicts: null,
-    };
-    currentActionDefaults = {
-      pr: { platform: "claude", model: "sonnet", reasoningEffort: "high" },
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    const createPrButton = screen.getByRole("button", { name: "Create PR" });
-    fireEvent.contextMenu(createPrButton);
-
-    await waitFor(() =>
-      expect(screen.getByRole("dialog", { name: "Configure pull request" })).toBeTruthy(),
-    );
-    const picker = screen.getByRole("combobox", { name: "Agent, model and reasoning" });
-    expect(picker.textContent).toContain("Sonnet");
-    expect(picker.textContent).toContain("High");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    fireEvent.click(createPrButton);
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          agent: "claude",
-          title: "PR",
-          modelId: "sonnet",
-          reasoningId: "high",
-        }),
-      ),
-    );
+    expect(workflowJob.mock.calls.at(-1)?.[0]).not.toHaveProperty("model");
   });
 
   test("opens the Code review dialog on the configured Review default", async () => {
@@ -5818,41 +4983,6 @@ describe("ActionBar configured action defaults", () => {
     const picker = screen.getByRole("combobox", { name: "Agent, model and reasoning" });
     expect(picker.textContent).toContain("Sonnet");
     expect(picker.textContent).toContain("High");
-  });
-
-  test("keeps a plain Resolve click aligned with the configured Resolve default", async () => {
-    currentEnvironment = {
-      ...selectedEnvironment,
-      agentSettings: { defaultAgent: "codex" },
-      prState: "open",
-      hasMergeConflicts: true,
-    };
-    currentActionDefaults = {
-      resolve: { platform: "claude", model: "sonnet", reasoningEffort: "high" },
-    };
-
-    renderInAppCommandScope(<ActionBar />);
-    fireEvent.contextMenu(mergePrButton());
-
-    await waitFor(() =>
-      expect(screen.getByRole("dialog", { name: "Configure conflict resolution" })).toBeTruthy(),
-    );
-    const picker = screen.getByRole("combobox", { name: "Agent, model and reasoning" });
-    expect(picker.textContent).toContain("Sonnet");
-    expect(picker.textContent).toContain("High");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    fireEvent.click(resolveOption());
-    await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          agent: "claude",
-          title: "Resolve",
-          modelId: "sonnet",
-          reasoningId: "high",
-        }),
-      ),
-    );
   });
 
   /**
@@ -5881,9 +5011,8 @@ describe("ActionBar configured action defaults", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start review" }));
 
     await waitFor(() =>
-      expect(createTabMock).toHaveBeenLastCalledWith(
-        "claude",
-        expect.objectContaining({ displayTitle: "Review" }),
+      expect(workflowJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ agent: "claude", workflow: "review.start" }),
       ),
     );
   });
@@ -6242,7 +5371,7 @@ describe("ActionBar pull request actions", () => {
     expect(
       (options.getByRole("button", { name: "Auto-merge & Cleanup" }) as HTMLButtonElement).disabled,
     ).toBe(false);
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
     expect(mergeEnvironmentPrMock).not.toHaveBeenCalled();
   });
 
@@ -6252,7 +5381,7 @@ describe("ActionBar pull request actions", () => {
       prState: "open",
       hasMergeConflicts: true,
     };
-    launchNativeAgentJobMock.mockResolvedValueOnce({
+    workflowJob.mockResolvedValueOnce({
       jobId: "resolve-job",
       environmentId: "env-1",
       tabId: "agent-job-resolve",
@@ -6281,9 +5410,7 @@ describe("ActionBar pull request actions", () => {
     fireEvent.click(options.getByRole("button", { name: "Resolve" }));
     expect(mergeOptions() === null).toBe(true);
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Resolve" }),
-      ),
+      expect(workflowJob).toHaveBeenCalledWith(expect.objectContaining({ workflow: "pr.resolve" })),
     );
   });
 
@@ -6324,7 +5451,7 @@ describe("ActionBar pull request actions", () => {
     fireEvent.click(within(mergeOptions()!).getByRole("button", { name: "Choose agent…" }));
     expect(mergeOptions() === null).toBe(true);
     expect(screen.getByRole("dialog", { name: "Configure conflict resolution" })).toBeTruthy();
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
   });
 
   test("Auto-merge & Cleanup arms auto-merge with cleanup from the merge options", async () => {
@@ -6531,7 +5658,7 @@ describe("ActionBar pull request actions", () => {
       prState: "open",
       hasMergeConflicts: null,
     };
-    launchNativeAgentJobMock.mockResolvedValueOnce({
+    workflowJob.mockResolvedValueOnce({
       jobId: "resolve-job",
       environmentId: "env-1",
       tabId: "agent-job-resolve",
@@ -6548,10 +5675,9 @@ describe("ActionBar pull request actions", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflicts" }));
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
+      expect(workflowJob).toHaveBeenCalledWith(
         expect.objectContaining({
-          title: "Resolve",
-          completionAction: "refresh-pr-after-agent-completion",
+          workflow: "pr.resolve",
         }),
       ),
     );
@@ -6588,7 +5714,7 @@ describe("ActionBar pull request actions", () => {
     ).toBeTruthy();
     fireEvent.click(checking);
     expect(mergeOptions() === null).toBe(true);
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
   }, 20_000);
 
   test("suppresses a pending long press's trailing click after the PR proves mergeable", async () => {
@@ -6622,7 +5748,7 @@ describe("ActionBar pull request actions", () => {
 
     expect(screen.queryByTestId("alert-dialog-content") === null).toBe(true);
     expect(mergeEnvironmentPrMock).not.toHaveBeenCalled();
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
 
     // Only the synthesized click is consumed; a later deliberate click works.
     fireEvent.click(merge);
@@ -8239,9 +7365,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
       ),
     );
     await waitFor(() =>
-      expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "PR" }),
-      ),
+      expect(workflowJob).toHaveBeenCalledWith(expect.objectContaining({ workflow: "pr.create" })),
     );
     await waitFor(() => expect(launchMultiReviewMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(openInEditorMock).toHaveBeenCalledWith("container-1", "vscode"));
@@ -8284,7 +7408,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     fireEvent.keyDown(window, { key: "u", code: "KeyU", metaKey: true, shiftKey: true });
 
     expect(screen.getByRole("heading", { name: "Configure pull request" })).toBeTruthy();
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
   });
 
   test.each([true, null])(
@@ -8300,7 +7424,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
       fireEvent.keyDown(window, { key: "u", code: "KeyU", metaKey: true, shiftKey: true });
 
       expect(screen.getByRole("heading", { name: "Configure conflict resolution" })).toBeTruthy();
-      expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+      expect(workflowJob).not.toHaveBeenCalled();
     },
   );
 
@@ -8318,13 +7442,13 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     expect(await screen.findByRole("heading", { name: "Open file" })).toBeTruthy();
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Configure pull request" }) === null).toBe(true);
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
   });
 
   test("suppresses repeated PR launches, retries known failures, and unlocks after a PR appears", async () => {
     currentEnvironment = { ...currentEnvironment, prUrl: null, prState: null };
     let rejectFirstLaunch!: () => void;
-    launchNativeAgentJobMock.mockImplementationOnce(
+    workflowJob.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           rejectFirstLaunch = () =>
@@ -8344,7 +7468,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     fireEvent.keyDown(window, { key: "p", code: "KeyP", metaKey: true });
     fireEvent.keyDown(window, { key: "p", code: "KeyP", metaKey: true, repeat: true });
     fireEvent.keyDown(window, { key: "p", code: "KeyP", metaKey: true });
-    expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
 
     rejectFirstLaunch();
     await waitFor(() =>
@@ -8360,11 +7484,15 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     );
 
     fireEvent.keyDown(window, { key: "p", code: "KeyP", metaKey: true });
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(setModeCreatePendingMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement).disabled,
+      ).toBe(true),
+    );
 
     fireEvent.keyDown(window, { key: "p", code: "KeyP", metaKey: true });
-    expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2);
+    expect(workflowJob).toHaveBeenCalledTimes(2);
     expect((screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -8378,105 +7506,16 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Create PR" }) === null).toBe(true),
     );
-
-    currentEnvironment = { ...currentEnvironment, prUrl: null, prState: null };
-    view.rerender(<ActionBar />);
-    await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement).disabled,
-      ).toBe(false),
-    );
-    fireEvent.keyDown(window, { key: "p", code: "KeyP", metaKey: true });
-    await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(3));
   });
-
-  test("releases the PR launch claim when the launched tab is closed", async () => {
-    currentEnvironment = { ...currentEnvironment, prUrl: null, prState: null };
-    launchNativeAgentJobMock.mockImplementationOnce(async () => ({
-      jobId: "pr-job",
-      environmentId: "env-1",
-      tabId: "agent-job-pr",
-      agent: "codex" as const,
-      logicalSessionKey: "env-env-1:agent-job-pr",
-      status: "accepted" as const,
-    }));
-    const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-    try {
-      act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-      renderInAppCommandScope(<ActionBar />);
-
-      fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-      await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-      await waitFor(() =>
-        expect(
-          (screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement).disabled,
-        ).toBe(true),
-      );
-
-      // The claim holds while the launched tab is open: the agent is still
-      // working towards the PR that would release it.
-      act(() =>
-        appCommandStore(paneLayoutStore)
-          .getState()
-          .addTab("default", { id: "agent-job-pr", type: "agent-native" }, "env-1"),
-      );
-      expect(
-        (screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement).disabled,
-      ).toBe(true);
-
-      act(() =>
-        appCommandStore(paneLayoutStore).getState().removeTab("default", "agent-job-pr", "env-1"),
-      );
-      await waitFor(() =>
-        expect(
-          (screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement).disabled,
-        ).toBe(false),
-      );
-
-      fireEvent.click(screen.getByRole("button", { name: "Create PR" }));
-      await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2));
-    } finally {
-      appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-    }
-  });
-
-  describe("Create PR launch claim lifecycle", () => {
-    const CREATE_PR_TAB_GRACE_MS = 60_000;
+  describe("Create PR backend reservation", () => {
     const envWithoutPr = (): Environment => ({
       ...selectedEnvironment,
       prUrl: null,
       prState: null,
     });
-    const otherEnvWithoutPr = (): Environment => ({
-      ...selectedEnvironment,
-      id: "env-2",
-      name: "other-environment",
-      prUrl: null,
-      prState: null,
-    });
-
-    function acceptedPrJob(tabId: string, environmentId = "env-1") {
-      return {
-        jobId: `pr-job-${tabId}`,
-        environmentId,
-        tabId,
-        agent: "codex" as const,
-        logicalSessionKey: `env-${environmentId}:${tabId}`,
-        status: "accepted" as const,
-      };
-    }
 
     function createPrButton() {
       return screen.getByRole("button", { name: "Create PR" }) as HTMLButtonElement;
-    }
-
-    function holdLaunch() {
-      let resolveLaunch!: (value: ReturnType<typeof acceptedPrJob>) => void;
-      const launched = new Promise<ReturnType<typeof acceptedPrJob>>((resolve) => {
-        resolveLaunch = resolve;
-      });
-      launchNativeAgentJobMock.mockImplementationOnce(() => launched);
-      return { resolve: resolveLaunch, launched };
     }
 
     function addPrTab(tabId: string, environmentId: string, platform?: "codex") {
@@ -8495,342 +7534,15 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
         );
     }
 
-    test("holds an unseen claim until CREATE_PR_TAB_GRACE_MS, then releases it", async () => {
+    test("a second client observes a live reservation and its release on reconnect", async () => {
       currentEnvironment = envWithoutPr();
-      const launch = holdLaunch();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      jest.useFakeTimers();
-      try {
-        act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-        renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        expect(createPrButton().disabled).toBe(true);
-
-        await act(async () => {
-          jest.advanceTimersByTime(CREATE_PR_TAB_GRACE_MS - 1);
-        });
-        expect(createPrButton().disabled).toBe(true);
-
-        await act(async () => {
-          jest.advanceTimersByTime(2);
-        });
-        expect(createPrButton().disabled).toBe(false);
-
-        launch.resolve(acceptedPrJob("agent-job-pr"));
-        await act(async () => {
-          await launch.launched;
-        });
-        expect(createPrButton().disabled).toBe(true);
-      } finally {
-        jest.useRealTimers();
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("does not release a tabSeen claim when the grace timer fires", async () => {
-      currentEnvironment = envWithoutPr();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      jest.useFakeTimers();
-      try {
-        act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-        renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        await act(async () => {
-          await Promise.resolve();
-        });
-        act(() => addPrTab("agent-job-resolve", "env-1"));
-        expect(createPrButton().disabled).toBe(true);
-
-        await act(async () => {
-          jest.advanceTimersByTime(CREATE_PR_TAB_GRACE_MS + 1);
-        });
-        expect(createPrButton().disabled).toBe(true);
-      } finally {
-        jest.useRealTimers();
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("keeps an acknowledged launch claimed when its tab never appears", async () => {
-      currentEnvironment = envWithoutPr();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      jest.useFakeTimers();
-      try {
-        act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-        renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        await act(async () => {
-          await Promise.resolve();
-        });
-        expect(createPrButton().disabled).toBe(true);
-
-        await act(async () => {
-          jest.advanceTimersByTime(CREATE_PR_TAB_GRACE_MS + 1);
-        });
-        expect(createPrButton().disabled).toBe(true);
-      } finally {
-        jest.useRealTimers();
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("does not restart env A's grace when env B starts a Create PR", async () => {
-      currentEnvironment = envWithoutPr();
-      const launchA = holdLaunch();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      jest.useFakeTimers();
-      try {
-        act(() => {
-          appCommandStore(paneLayoutStore).getState().initialize(null, "env-1");
-          appCommandStore(paneLayoutStore).getState().initialize(null, "env-2");
-        });
-        const view = renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        expect(createPrButton().disabled).toBe(true);
-
-        await act(async () => {
-          jest.advanceTimersByTime(CREATE_PR_TAB_GRACE_MS - 1_000);
-        });
-
-        const env2 = otherEnvWithoutPr();
-        currentSelectedEnvironmentId = env2.id;
-        currentEnvironment = env2;
-        currentOtherEnvironments = [envWithoutPr()];
-        const launchB = holdLaunch();
-        view.rerender(<ActionBar />);
-        expect(createPrButton().disabled).toBe(false);
-        fireEvent.click(createPrButton());
-        expect(createPrButton().disabled).toBe(true);
-
-        await act(async () => {
-          jest.advanceTimersByTime(2_000);
-        });
-
-        currentSelectedEnvironmentId = "env-1";
-        currentEnvironment = envWithoutPr();
-        currentOtherEnvironments = [env2];
-        view.rerender(<ActionBar />);
-        expect(createPrButton().disabled).toBe(false);
-
-        currentSelectedEnvironmentId = env2.id;
-        currentEnvironment = env2;
-        currentOtherEnvironments = [envWithoutPr()];
-        view.rerender(<ActionBar />);
-        expect(createPrButton().disabled).toBe(true);
-
-        launchA.resolve(acceptedPrJob("agent-job-pr-a", "env-1"));
-        launchB.resolve(acceptedPrJob("agent-job-pr-b", "env-2"));
-        await act(async () => {
-          await Promise.all([launchA.launched, launchB.launched]);
-        });
-      } finally {
-        jest.useRealTimers();
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("marks tabSeen when the tab is published before launch acknowledges", async () => {
-      currentEnvironment = envWithoutPr();
-      const launch = holdLaunch();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      try {
-        act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-        renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        act(() => addPrTab("agent-job-pr", "env-1"));
-        launch.resolve(acceptedPrJob("agent-job-pr"));
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-        expect(createPrButton().disabled).toBe(true);
-
-        act(() =>
-          appCommandStore(paneLayoutStore).getState().removeTab("default", "agent-job-pr", "env-1"),
-        );
-        await waitFor(() => expect(createPrButton().disabled).toBe(false));
-      } finally {
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("releases immediately when the tab opens and closes before acknowledgement", async () => {
-      currentEnvironment = envWithoutPr();
-      const launch = holdLaunch();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      try {
-        act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-        renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        expect(createPrButton().disabled).toBe(true);
-
-        act(() => addPrTab("agent-job-pr", "env-1"));
-        act(() =>
-          appCommandStore(paneLayoutStore).getState().removeTab("default", "agent-job-pr", "env-1"),
-        );
-        launch.resolve(acceptedPrJob("agent-job-pr"));
-        await waitFor(() => expect(createPrButton().disabled).toBe(false));
-      } finally {
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("keeps Create PR enabled on env B while env A has a live claim", async () => {
-      currentEnvironment = envWithoutPr();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      try {
-        act(() => {
-          appCommandStore(paneLayoutStore).getState().initialize(null, "env-1");
-          appCommandStore(paneLayoutStore).getState().initialize(null, "env-2");
-        });
-        const view = renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-        act(() => addPrTab("agent-job-resolve", "env-1"));
-        expect(createPrButton().disabled).toBe(true);
-
-        const env2 = otherEnvWithoutPr();
-        currentSelectedEnvironmentId = env2.id;
-        currentEnvironment = env2;
-        currentOtherEnvironments = [envWithoutPr()];
-        view.rerender(<ActionBar />);
-        expect(createPrButton().disabled).toBe(false);
-
-        fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2));
-        expect(createPrButton().disabled).toBe(true);
-      } finally {
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("closing env A's tab while viewing env B releases only A's claim", async () => {
-      currentEnvironment = envWithoutPr();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      try {
-        act(() => {
-          appCommandStore(paneLayoutStore).getState().initialize(null, "env-1");
-          appCommandStore(paneLayoutStore).getState().initialize(null, "env-2");
-        });
-        const view = renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-        act(() => addPrTab("agent-job-resolve", "env-1"));
-
-        const env2 = otherEnvWithoutPr();
-        currentSelectedEnvironmentId = env2.id;
-        currentEnvironment = env2;
-        currentOtherEnvironments = [envWithoutPr()];
-        view.rerender(<ActionBar />);
-        fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2));
-        act(() => addPrTab("agent-job-resolve", "env-2"));
-
-        act(() =>
-          appCommandStore(paneLayoutStore)
-            .getState()
-            .removeTab("default", "agent-job-resolve", "env-1"),
-        );
-        expect(createPrButton().disabled).toBe(true);
-
-        currentSelectedEnvironmentId = "env-1";
-        currentEnvironment = envWithoutPr();
-        currentOtherEnvironments = [env2];
-        view.rerender(<ActionBar />);
-        await waitFor(() => expect(createPrButton().disabled).toBe(false));
-
-        currentSelectedEnvironmentId = env2.id;
-        currentEnvironment = env2;
-        currentOtherEnvironments = [envWithoutPr()];
-        view.rerender(<ActionBar />);
-        expect(createPrButton().disabled).toBe(true);
-      } finally {
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("keeps a live claim through relocate and unrelated pane-store writes", async () => {
-      currentEnvironment = envWithoutPr();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      try {
-        act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-        renderInAppCommandScope(<ActionBar />);
-        fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-        act(() => {
-          addPrTab("agent-job-resolve", "env-1");
-          appCommandStore(paneLayoutStore)
-            .getState()
-            .addTab("default", { id: "companion", type: "plain" }, "env-1");
-        });
-        expect(createPrButton().disabled).toBe(true);
-
-        act(() =>
-          appCommandStore(paneLayoutStore)
-            .getState()
-            .splitPane("default", "horizontal", "companion", "env-1"),
-        );
-        expect(createPrButton().disabled).toBe(true);
-
-        const leaves = getAllLeaves(
-          appCommandStore(paneLayoutStore).getState().environments.get("env-1")!.root,
-        );
-        const prPane = leaves.find((leaf) =>
-          leaf.tabs.some((tab) => tab.id === "agent-job-resolve"),
-        );
-        const otherPane = leaves.find((leaf) => leaf.id !== prPane?.id);
-        expect(prPane && otherPane).toBeTruthy();
-        act(() =>
-          appCommandStore(paneLayoutStore)
-            .getState()
-            .moveTab(prPane!.id, otherPane!.id, "agent-job-resolve", undefined, "env-1"),
-        );
-        expect(createPrButton().disabled).toBe(true);
-
-        act(() =>
-          appCommandStore(paneLayoutStore)
-            .getState()
-            .setActiveTab(otherPane!.id, "companion", "env-1"),
-        );
-        expect(createPrButton().disabled).toBe(true);
-      } finally {
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
-    });
-
-    test("hasPR release does not leave a stale tabSeen claim after the tab closes", async () => {
-      currentEnvironment = envWithoutPr();
-      const paneEnvironments = appCommandStore(paneLayoutStore).getState().environments;
-      const view = renderInAppCommandScope(<ActionBar />);
-      try {
-        act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
-        view.rerender(<ActionBar />);
-        fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
-        act(() => addPrTab("agent-job-resolve", "env-1"));
-        expect(createPrButton().disabled).toBe(true);
-
-        currentEnvironment = {
-          ...currentEnvironment,
-          prUrl: "https://github.com/org/repo/pull/9",
-          prState: "open",
-        };
-        view.rerender(<ActionBar />);
-        await waitFor(() =>
-          expect(screen.queryByRole("button", { name: "Create PR" }) === null).toBe(true),
-        );
-
-        act(() =>
-          appCommandStore(paneLayoutStore)
-            .getState()
-            .removeTab("default", "agent-job-resolve", "env-1"),
-        );
-        currentEnvironment = envWithoutPr();
-        view.rerender(<ActionBar />);
-        await waitFor(() => expect(createPrButton().disabled).toBe(false));
-
-        fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(2));
-      } finally {
-        appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
-      }
+      savedRequest = "existing";
+      renderInAppCommandScope(<ActionBar />);
+      await waitFor(() => expect(createPrButton().disabled).toBe(true));
+      savedRequest = null;
+      fireEvent.focus(window);
+      await waitFor(() => expect(createPrButton().disabled).toBe(false));
+      expect(workflowJob).not.toHaveBeenCalled();
     });
 
     test("closing a Codex PR tab tears the session down so the turn can stop", async () => {
@@ -8840,7 +7552,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
         act(() => appCommandStore(paneLayoutStore).getState().initialize(null, "env-1"));
         renderInAppCommandScope(<ActionBar />);
         fireEvent.click(createPrButton());
-        await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
         await act(async () => {
           await Promise.resolve();
           await Promise.resolve();
@@ -8859,7 +7571,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
           kind: "codex-native",
           sessionId: undefined,
         });
-        await waitFor(() => expect(createPrButton().disabled).toBe(false));
+        expect(createPrButton().disabled).toBe(true);
       } finally {
         appCommandStore(paneLayoutStore).setState({ environments: paneEnvironments });
       }
@@ -8874,7 +7586,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     fireEvent(window, event);
 
     expect(event.defaultPrevented).toBe(false);
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
   });
 
   test("⌘T opens a tab wherever focus is", () => {
@@ -8947,7 +7659,7 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     expect(createTabMock).not.toHaveBeenCalled();
     expect(launchMultiReviewMock).not.toHaveBeenCalled();
     expect(launchTerminalJobMock).not.toHaveBeenCalled();
-    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
+    expect(workflowJob).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog") === null).toBe(true);
   });
 
@@ -9099,15 +7811,8 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Code review" }));
 
-    await waitFor(() =>
-      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
-        expect.stringMatching(/^codex\u0000env-env-1:tab-/),
-        "env-1",
-        expect.objectContaining({
-          text: expect.stringContaining("Security and instruction hierarchy"),
-        }),
-      ),
-    );
+    await waitFor(() => expect(workflowJob).toHaveBeenCalledTimes(1));
+    expect(workflowJob.mock.calls[0]?.[0]).not.toHaveProperty("prompt");
   });
 });
 

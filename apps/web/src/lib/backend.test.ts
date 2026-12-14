@@ -1834,6 +1834,9 @@ describe("backend command wrapper coverage", () => {
       // Returns the native-sessions domain client for workspace tab actions,
       // not a command; its client is covered in `backend/factories.test.ts`.
       "tabActions",
+      // The error class the Git workflow wrappers throw on an older node, not a
+      // wrapper; covered in useGitWorkflow.test.tsx.
+      "GitWorkflowsUnsupportedError",
     ]);
     // `createXApi(client)` factories (plan item 3002) are covered per client in
     // `backend/factories.test.ts`; their named exports are the wrappers swept here.

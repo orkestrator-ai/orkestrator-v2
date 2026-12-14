@@ -1836,8 +1836,9 @@ export class DesignService {
     canvasId: string,
     link: DesignSessionLinkInput,
     replaceId?: string,
+    launchLinkId?: string,
   ): Promise<DesignSessionLink> {
-    return sessionLinks.linkSession(this, environmentId, canvasId, link, replaceId);
+    return sessionLinks.linkSession(this, environmentId, canvasId, link, replaceId, launchLinkId);
   }
 
   unlinkSession(environmentId: string, canvasId: string, linkId: string): Promise<void> {

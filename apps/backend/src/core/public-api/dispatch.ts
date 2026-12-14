@@ -339,8 +339,10 @@ async function applyOutcome(
   });
 }
 
-async function runMutation(
-  handler: MutationActionHandler,
+type LedgerMutation = MutationActionHandler<any, PublicOperationRecord["action"]>;
+
+export async function runMutation(
+  handler: LedgerMutation,
   input: Record<string, unknown>,
   rawRequest: unknown,
   context: PublicActionContext,
@@ -369,8 +371,13 @@ async function runMutation(
   if (existing) {
     if (
       existing.action === "project.remove" ||
+      existing.action === "design.launch" ||
       existing.state !== "admitted" ||
-      existing.generation === context.generation
+      existing.generation === context.generation ||
+      // A recorded owner: reconciliation keeps it while that process runs and
+      // closes it out once it is gone, rather than running it a second time
+      // past another client's reservation of the same environment workflow.
+      typeof existing.resolved?.ownerPid === "number"
     ) {
       return replayResponse(await reconcileOperation(existing, context));
     }
@@ -416,7 +423,7 @@ async function runMutation(
 }
 
 async function execute(
-  handler: MutationActionHandler,
+  handler: LedgerMutation,
   prepared: Awaited<ReturnType<MutationActionHandler["prepare"]>>,
   record: PublicOperationRecord,
   context: PublicActionContext,
@@ -442,7 +449,7 @@ async function execute(
 }
 
 async function finishExecution(
-  handler: MutationActionHandler,
+  handler: LedgerMutation,
   prepared: Awaited<ReturnType<MutationActionHandler["prepare"]>>,
   handle: OperationHandle,
   replayed: boolean,
@@ -472,7 +479,9 @@ async function finishExecution(
         message:
           handler.action === "project.remove"
             ? "Project removal failed. Review the remaining project."
-            : boundedMessage(error),
+            : handler.action === "design.launch"
+              ? "Design launch failed"
+              : boundedMessage(error),
       },
     });
   }

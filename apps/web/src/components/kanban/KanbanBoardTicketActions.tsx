@@ -17,14 +17,25 @@ import { useBuildLaunchOptions } from "@/hooks/useBuildLaunchOptions";
 import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { useNodeScope } from "@/lib/node-scope/providers";
+import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { kanbanStore, useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import { startKanbanBuildInBackground } from "./kanban-build-start";
+import { isKanbanBuildRunning } from "./KanbanCard";
+
+const BODY_READ_FAILED = "Could not load this ticket's details. Try Build again.";
+const TICKET_REMOVED = "This ticket was removed from the board";
 
 /**
- * Build… from a card's right-click menu: the same launcher, "Environment
+ * Build from a card, its menu or a linked feature story: the same launcher, "Environment
  * already exists" confirmation and start as the ticket dialog's Build…, without
  * opening the ticket first. Both confirmations read the current ticket. Like
  * the dialog's, the start returns to the board at once.
+ *
+ * A board row carries no description, criteria or comments (`bodyOmitted`,
+ * network-bytes 2002), and a build snapshots the ticket it is given. So a
+ * row without its body is read whole before anything starts, and the ticket,
+ * its project and its build state are checked again after that read. A read
+ * that fails, or a ticket that is gone, starts nothing.
  */
 export function KanbanCardBuildLauncher({
   projectId,
@@ -60,7 +71,7 @@ export function KanbanCardBuildLauncher({
     launcherTicketMissing || (confirmSelection !== null && !confirmationTaskExists);
 
   useEffect(() => {
-    if (missingTicket) toast.error("This ticket was removed from the board");
+    if (missingTicket) toast.error(TICKET_REMOVED);
     if (launcherTicketMissing) onClose();
   }, [launcherTicketMissing, missingTicket, onClose]);
 
@@ -69,18 +80,56 @@ export function KanbanCardBuildLauncher({
       .getState()
       .tasks.find((candidate) => candidate.id === id && candidate.projectId === projectId);
 
+  // Read the whole ticket as soon as the launcher opens on a body-free row, so
+  // a confirmation normally finds it already in place.
+  const bodyOmitted = task?.bodyOmitted === true;
+  useEffect(() => {
+    if (!taskId || !bodyOmitted) return;
+    void tasks
+      .getState()
+      .refreshTask(projectId, taskId)
+      .catch(() => false);
+  }, [tasks, projectId, taskId, bodyOmitted]);
+
+  /**
+   * The current, whole ticket to build, or why there is none. A body-free row
+   * is read once (twice when the first read only reloaded the board).
+   */
+  const resolveWholeTicket = async (
+    id: string,
+  ): Promise<{ task: KanbanTask } | { error: string }> => {
+    let target = findTask(id);
+    for (let attempt = 0; target?.bodyOmitted && attempt < 2; attempt += 1) {
+      await tasks
+        .getState()
+        .refreshTask(projectId, id)
+        .catch(() => false);
+      // The board switched project meanwhile: this ticket is no longer in view.
+      if (scope.disposed || tasks.getState().currentProjectId !== projectId) return { error: "" };
+      target = findTask(id);
+    }
+    if (!target) return { error: TICKET_REMOVED };
+    if (target.bodyOmitted) return { error: BODY_READ_FAILED };
+    return { task: target };
+  };
+
+  /** True when the ticket's build already holds it: starting another would duplicate it. */
+  const buildBusy = (target: KanbanTask) => {
+    if (tasks.getState().buildStarts.get(target.id)?.status === "starting") return true;
+    const pipelines = scope.store(buildPipelineStore).getState().pipelines;
+    const linked = target.buildPipelineId ? pipelines.get(target.buildPipelineId) : undefined;
+    return linked?.taskId === target.id && isKanbanBuildRunning(linked.phase);
+  };
+
   // The board stays in view: the environment is created in the background,
   // and a failure arrives as a toast and a red environment name on the card.
   const start = (target: KanbanTask, selection: BuildLaunchSelection) => {
     void startKanbanBuildInBackground({ scope, task: target, selection, startBuild });
   };
 
-  const handleConfirm = (selection: BuildLaunchSelection) => {
-    if (!taskId) return;
-    const target = findTask(taskId);
-    onClose();
-    if (!target) {
-      toast.error("This ticket was removed from the board");
+  const proceed = (target: KanbanTask, selection: BuildLaunchSelection) => {
+    if (buildBusy(target)) {
+      toast.error("This ticket's build is already running");
       return;
     }
     if (target.environmentId) {
@@ -88,6 +137,27 @@ export function KanbanCardBuildLauncher({
       return;
     }
     start(target, selection);
+  };
+
+  const handleConfirm = (selection: BuildLaunchSelection) => {
+    if (!taskId) return;
+    const target = findTask(taskId);
+    onClose();
+    if (!target) {
+      toast.error(TICKET_REMOVED);
+      return;
+    }
+    if (!target.bodyOmitted) {
+      proceed(target, selection);
+      return;
+    }
+    void resolveWholeTicket(target.id).then((resolved) => {
+      if ("error" in resolved) {
+        if (resolved.error) toast.error(resolved.error);
+        return;
+      }
+      proceed(resolved.task, selection);
+    });
   };
 
   return (
@@ -124,10 +194,29 @@ export function KanbanCardBuildLauncher({
             <AlertDialogAction
               onClick={() => {
                 if (!confirmSelection) return;
+                const { selection } = confirmSelection;
                 const target = findTask(confirmSelection.taskId);
                 setConfirmSelection(null);
-                if (target) start(target, confirmSelection.selection);
-                else toast.error("This ticket was removed from the board");
+                if (!target) {
+                  toast.error(TICKET_REMOVED);
+                  return;
+                }
+                // A board reload between the two confirmations can put a
+                // body-free row back: read it whole again before starting.
+                if (!target.bodyOmitted) {
+                  if (buildBusy(target)) toast.error("This ticket's build is already running");
+                  else start(target, selection);
+                  return;
+                }
+                void resolveWholeTicket(target.id).then((resolved) => {
+                  if ("error" in resolved) {
+                    if (resolved.error) toast.error(resolved.error);
+                  } else if (buildBusy(resolved.task)) {
+                    toast.error("This ticket's build is already running");
+                  } else {
+                    start(resolved.task, selection);
+                  }
+                });
               }}
               disabled={!confirmationTaskExists}
             >

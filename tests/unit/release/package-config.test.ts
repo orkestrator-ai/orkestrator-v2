@@ -304,10 +304,12 @@ describe("Electron packaging configuration", () => {
     expect(desktopMain).toContain("runtimeFlavor");
     expectLocalBackendAfterPermissionGate(desktopMain);
     // Ordering of the Local start relative to the startup window and its readiness
-    // wait, for the current startup shape (`const localStart = startLocal()`).
+    // wait, for the current startup shape: `const localStart = …startLocal();`,
+    // which since the backend-ownership fence (#2827) rejects at once instead
+    // when another process owns the backend.
     const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
     expect(permissionGateSettled).toBeGreaterThan(-1);
-    const localStart = desktopMain.indexOf("const localStart = startLocal()");
+    const localStart = desktopMain.search(/const localStart = [^;\n]*\bstartLocal\(\);/);
     const startupWindow = desktopMain.indexOf("const startupWindow = trackStartupWindow(");
     const localReady = desktopMain.indexOf("const client = await localStart");
     expect(localStart).toBeGreaterThan(permissionGateSettled);

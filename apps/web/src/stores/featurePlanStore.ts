@@ -34,6 +34,7 @@ export {
 export interface FeaturePlanState {
   features: FeaturePlan[];
   isLoading: boolean;
+  loadFailed: boolean;
   currentProjectId: string | null;
   chatDrafts: Map<string, string>;
 
@@ -145,13 +146,14 @@ export const featurePlanStore = defineScopedStore<FeaturePlanState>(
     return {
       features: [],
       isLoading: false,
+      loadFailed: false,
       currentProjectId: null,
       chatDrafts: new Map(),
 
       loadFeatures: async (projectId) => {
         const requestId = ++nextFeatureLoadRequestId;
         latestFeatureLoadRequestByProject.set(projectId, requestId);
-        set({ isLoading: true, currentProjectId: projectId });
+        set({ isLoading: true, loadFailed: false, currentProjectId: projectId });
         try {
           const features = await api().getFeaturePlans(projectId);
           if (
@@ -168,7 +170,7 @@ export const featurePlanStore = defineScopedStore<FeaturePlanState>(
             get().currentProjectId === projectId &&
             latestFeatureLoadRequestByProject.get(projectId) === requestId
           ) {
-            set({ isLoading: false });
+            set({ isLoading: false, loadFailed: true });
           }
           return false;
         }

@@ -172,7 +172,7 @@ test("late remote reads cannot overwrite a reconnected client", async () => {
   expect(result.current.snapshot?.revision).toBe(2);
 });
 
-test("summary reads retain per-machine errors and details, reject stale revisions and follow self events", async () => {
+test("summary reads clear a machine's error on any success, keep the newest snapshot and follow self events", async () => {
   const clock = pollingClock();
   const listeners = new Map<string, (payload: unknown) => void>();
   let finishSelf!: (value: HostMaintenanceSnapshot) => void;
@@ -196,10 +196,14 @@ test("summary reads retain per-machine errors and details, reject stale revision
   );
   const { result } = renderHook(() => useMaintenanceSummaries([self, remote]));
   await waitFor(() => expect(result.current.summaries[remote.key]?.snapshot?.revision).toBe(4));
+  const firstReadAt = result.current.summaries[remote.key]?.readAt;
+  expect(firstReadAt).toEqual(expect.any(Number));
   await act(async () => finishSelf(snapshot({ revision: 5, tools: [] })));
   failRemote = true;
   await clock.tick(300_000);
   await waitFor(() => expect(result.current.summaries[remote.key]?.error).toBe("leaf offline"));
+  // A failed read records no contact, so an offline batch outcome stays visible.
+  expect(result.current.summaries[remote.key]?.readAt).toBeUndefined();
   await act(async () => finishSelf(snapshot({ revision: 6 })));
   expect(result.current.summaries[remote.key]?.snapshot?.revision).toBe(4);
   expect(result.current.summaries[remote.key]?.error).toBe("leaf offline");
@@ -209,10 +213,21 @@ test("summary reads retain per-machine errors and details, reject stale revision
   expect(result.current.summaries[self.key]?.snapshot?.version).toBe("new");
   failRemote = false;
   remoteSnapshot = snapshot({ revision: 3 });
+  // The contact time must be the time of this read, later than the failure it
+  // supersedes: MachinesSettings hides an offline outcome only once readAt passes settledAt.
+  const contactAt = Date.now() + 60_000;
+  const now = spyOn(Date, "now").mockReturnValue(contactAt);
   await clock.tick(300_000);
-  expect(result.current.summaries[remote.key]?.snapshot?.revision).toBe(4);
-  expect(result.current.summaries[remote.key]?.error).toBe("leaf offline");
+  now.mockRestore();
+  // An older revision still proves the machine is reachable (backend-operations.md#fleet-updates).
+  expect(result.current.summaries[remote.key]).toMatchObject({
+    snapshot: { revision: 4, tools: [] },
+    error: null,
+    readAt: contactAt,
+  });
+  expect(contactAt).toBeGreaterThan(firstReadAt!);
   remoteSnapshot = snapshot({ revision: 5 });
   await clock.tick(300_000);
+  expect(result.current.summaries[remote.key]?.snapshot?.revision).toBe(5);
   expect(result.current.summaries[remote.key]?.error).toBeNull();
 });

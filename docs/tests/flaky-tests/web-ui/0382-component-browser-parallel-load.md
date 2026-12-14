@@ -1065,6 +1065,33 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 
 `mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.
 
+### Recurrence 2026-12-13: queued-prompt transfer review fixes
+
+Branch `queued-prompt-recovery-6df3de2be639-r1`, base `7b7788268`.
+`mise run test:browser` with the default workers reached the 30-minute group
+deadline at 2,153 of 2,342 starts. Before it, three cases failed:
+
+- mobile `e2e/NativeTranscriptAnnotations.spec.ts:42` (Enter): the composer
+  kept "Please revise this header" after Enter;
+- mobile `e2e/TranscriptArrival.spec.ts:288`: `toBeGreaterThan(4)` received 3;
+- desktop `e2e/RichTranscriptPerf.spec.ts:4`: the perf stream row was not
+  found within 30 s.
+
+A three-owner rerun with the default workers failed mobile
+`TranscriptArrival.spec.ts:288` and desktop `NativeTranscriptAnnotations.spec.ts:42`
+(Escape) the same way (30 passed, 2 failed, 59.8 s). The three complete owners
+then passed with one worker (85.5 s):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 e2e/NativeTranscriptAnnotations.spec.ts e2e/TranscriptArrival.spec.ts e2e/RichTranscriptPerf.spec.ts
+```
+
+The owners the deadline cut short (desktop `StaticHtmlTranscript` onward, 30
+files) passed in a desktop-only run (187.5 s), and the public-site suite passed
+(45.5 s). The branch changes queued-prompt transfer and compose-draft
+persistence; the same annotation cases failed the same way on 2026-12-12 and
+earlier on 2026-12-13 on branches without it (see above). `mise run flaky:recurrence -- 0382 --base 7b7788268` reported the case
+open.
 ### Recurrence 2026-12-13: fleet update review fixes
 
 Observed on branch `fleet-update-orchestration-683b9f498377-r1` (base

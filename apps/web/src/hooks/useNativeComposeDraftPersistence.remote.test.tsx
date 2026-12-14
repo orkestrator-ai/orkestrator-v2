@@ -11,6 +11,7 @@ import { WEB_ANNOTATION_MIGRATED_REFERENCE_TEXT } from "@orkestrator/protocol/we
 import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
 import { awaitComposeDraftWrites, composeDraftKey } from "@/lib/compose-draft-persistence";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { setTransportDisconnected } from "@/lib/transport-connectivity";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { invokeMock } from "@/test/web-annotation-fakes";
@@ -130,6 +131,45 @@ describe("compose draft reconciliation on another machine's environment", () => 
     );
   }
 
+  test("an inactive composer recovers a transfer after reconnect and a fresh mount", async () => {
+    const fresh = () => {
+      const store = dirtyStore();
+      store.setState({ draftText: new Map(), attachments: new Map(), annotations: new Map() });
+      return store;
+    };
+    const key = composeDraftKey("claude", ENV, SESSION);
+    const store = fresh();
+    const first = render(store);
+    await waitFor(() => expect(client.calls("get_prompt_transfer").length).toBeGreaterThan(0));
+    setTransportDisconnected("gateway-event-stream", true, scope);
+    const value = {
+      operationId: "op",
+      text: "restored",
+      mentions: [],
+      attachments: [{ id: "file", type: "file", name: "notes", path: "/notes" }],
+    };
+    client.respond("get_prompt_transfer", {
+      operation: { operationId: "op", stage: "draft-ready", actions: ["resume"] },
+    });
+    client.respond("get_compose_draft", {
+      draftKey: key,
+      ownerType: "environment",
+      ownerId: ENV,
+      revision: 1,
+      value,
+      sourcePromptQueue: { queueKey: "claude\0" + SESSION, messageId: "m" },
+    });
+    setTransportDisconnected("gateway-event-stream", false, scope);
+    await waitFor(() => expect(store.getState().draftText.get(SESSION)).toBe(value.text));
+    first.unmount();
+    await awaitComposeDraftWrites(key, scope);
+    const next = fresh();
+    render(next);
+    await waitFor(() => expect(next.getState().draftText.get(SESSION)).toBe(value.text));
+    expect(next.getState().attachments.get(SESSION)).toEqual(value.attachments);
+    expect(localCalls).toEqual([]);
+    expect(saved).toEqual([]);
+  });
   async function fireSave() {
     await waitFor(() => expect(debounce!.pendingCount()).toBe(1));
     await act(async () => {

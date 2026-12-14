@@ -1,3 +1,4 @@
+import { appCommandScope } from "@/lib/node-scope-slots";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realBackend from "@/lib/backend";
 import { claudeTmuxStore } from "@/stores/claudeTmuxStore";
@@ -163,9 +164,11 @@ describe("backend mutation adapters", () => {
       queue: snapshot(queueKey, "env-1", [{ id: "m1" }], 3),
     });
 
-    await moveAgentPrompt("claude-tmux", sessionKey, "m2", "up");
+    await moveAgentPrompt("claude-tmux", sessionKey, "m2", "up", appCommandScope());
     expect(getTmuxProjection(sessionKey)).toEqual([{ id: "m2" }, { id: "m1" }]);
-    await expect(removeAgentPrompt("claude-tmux", sessionKey, "m2")).resolves.toEqual({
+    await expect(
+      removeAgentPrompt("claude-tmux", sessionKey, "m2", appCommandScope()),
+    ).resolves.toEqual({
       id: "m2",
     });
 
@@ -175,12 +178,12 @@ describe("backend mutation adapters", () => {
   test("clears projections for null remove and move snapshots", async () => {
     setTmuxProjection([{ id: "ghost" }]);
     removePromptQueueMessage.mockResolvedValueOnce({ removed: null, queue: null });
-    await removeAgentPrompt("claude-tmux", sessionKey, "ghost");
+    await removeAgentPrompt("claude-tmux", sessionKey, "ghost", appCommandScope());
     expect(getTmuxProjection(sessionKey)).toEqual([]);
 
     setTmuxProjection([{ id: "ghost" }]);
     movePromptQueueMessage.mockResolvedValueOnce(null);
-    await moveAgentPrompt("claude-tmux", sessionKey, "ghost", "up");
+    await moveAgentPrompt("claude-tmux", sessionKey, "ghost", "up", appCommandScope());
     // A missing queue leaves the current move projection alone; the resource
     // change/hydration path owns deletion reconciliation.
     expect(getTmuxProjection(sessionKey)).toEqual([{ id: "ghost" }]);
@@ -197,8 +200,8 @@ describe("backend mutation adapters", () => {
      */
     const mutations: Array<[string, (agent: string, key: string) => Promise<unknown>]> = [
       ["enqueue", (agent, key) => enqueueAgentPrompt(agent, key, { id: "m1" })],
-      ["remove", (agent, key) => removeAgentPrompt(agent, key, "m1")],
-      ["move", (agent, key) => moveAgentPrompt(agent, key, "m1", "up")],
+      ["remove", (agent, key) => removeAgentPrompt(agent, key, "m1", appCommandScope())],
+      ["move", (agent, key) => moveAgentPrompt(agent, key, "m1", "up", appCommandScope())],
     ];
 
     for (const [label, mutate] of mutations) {

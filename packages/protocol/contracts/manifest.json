@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1136,
-    "defined": 1136,
+    "commands": 1138,
+    "defined": 1138,
     "untyped": 0,
     "events": 48
   },
@@ -74,7 +74,7 @@
       "min": 1
     },
     "native-sessions": {
-      "version": 6,
+      "version": 7,
       "min": 1
     },
     "node-files": {
@@ -4805,6 +4805,15 @@
       "argsDigest": "sha256:c70ee0a2c1492907562dc615d9b55359b88a0961e7bdd96ebf93f46ea8ed5fc0",
       "resultDigest": "sha256:3976352feee717732405fa31960dbae93ad03b24068b31c5255329d1fb9588e3"
     },
+    "get_prompt_transfer": {
+      "domain": "native-sessions",
+      "since": 7,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:068e7fdaba6bc78cb7d49449f2cfef5c81e7d374603b3e574d5200d67dfca182",
+      "resultDigest": "sha256:7f0d10aed7d345d19a8ace93c0654eb5057b734e33388d57acb0c223abcab977"
+    },
     "get_push_metrics": {
       "domain": "system",
       "since": 1,
@@ -9049,6 +9058,23 @@
       "read": false,
       "critical": ["namespace", "requestId", "token"],
       "argsDigest": "sha256:18cbaf6313998b179e34208e4cd828e06e31bc74ee60b6f70ac868ed4d3029b0",
+      "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
+    },
+    "start_prompt_transfer": {
+      "domain": "native-sessions",
+      "since": 7,
+      "access": "workspace",
+      "read": false,
+      "critical": [
+        "draftRevision",
+        "installationId",
+        "interrupt",
+        "messageId",
+        "namespace",
+        "queueRevision",
+        "requestId"
+      ],
+      "argsDigest": "sha256:85f1e8739b344f48bcac4e8bafbe7e3dcffdc8c76c7540c38995e16652ccf243",
       "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
     },
     "start_review_validation": {

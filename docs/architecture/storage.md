@@ -434,8 +434,12 @@ from that.
   ordered against the owner deletion sweeps. Inside it a save or a single
   delete is one `updateSensitiveStoreRow` that checks the owner and the
   draft's `revision` in its own transaction, so typing never decodes or
-  rewrites the other drafts. An owner sweep is one `updateStore` that removes
-  only that owner's rows and writes nothing when the owner has none.
+  rewrites the other drafts. A delete replaces the draft with a
+  content-free tombstone holding its revision, which readers never see and
+  which the key's next draft starts above, so a revision is never reused for
+  a later draft under the same key. An owner sweep is one `updateStore` that
+  removes only that owner's rows, tombstones included, and writes nothing when
+  the owner has none.
 
   Prompt queues keep the store's lease, because some writers await between the
   read and the write (an idempotent append and a job reservation read the native

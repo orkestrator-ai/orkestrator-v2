@@ -131,6 +131,7 @@ function currentApi(
 }
 
 export const nativeSessionsClient = domainClient(nativeSessionsDomain, {
+  7: (call) => currentApi(call, true, true),
   6: (call) => currentApi(call, true, true),
   5: (call) => currentApi(call, true),
   // Older peers cannot verify that the requested failure is still current.

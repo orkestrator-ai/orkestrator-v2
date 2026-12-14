@@ -592,6 +592,8 @@ export class ControlMcpServer {
         "update_repository_config",
         "patch_repository_settings",
         "remove_project",
+        "start_git_workflow",
+        "get_git_workflow",
         "start_project_removal",
         "get_project_removal",
         "create_complete_ticket",

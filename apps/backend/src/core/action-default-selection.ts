@@ -25,6 +25,14 @@ export async function resolveEnvironmentActionDefault(
   key: ActionDefaultKey,
 ): Promise<ResolvedActionDefault> {
   const config = await storage.loadConfig();
+  return environmentActionDefault(config, environment, key);
+}
+
+export function environmentActionDefault(
+  config: Awaited<ReturnType<StorageService["loadConfig"]>>,
+  environment: Pick<Environment, "agentSettings" | "projectId">,
+  key: ActionDefaultKey,
+): ResolvedActionDefault {
   const tiers: AgentSettingsTiers = {
     environment: environment.agentSettings,
     repository: config.repositories?.[environment.projectId]?.agentSettings,

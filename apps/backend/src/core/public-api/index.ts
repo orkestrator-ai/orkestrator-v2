@@ -33,6 +33,7 @@ export {
   controlMcpAuthority,
   currentNamespace,
   emptyIndex,
+  holdsEnvironmentReservation,
   isActiveRecord,
   isPublicOperationRecord,
   MAX_RETIRED_NAMESPACES,

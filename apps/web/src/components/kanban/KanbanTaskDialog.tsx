@@ -1,6 +1,7 @@
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
 import { createLaunchesApi } from "@/lib/backend/launches";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
+import { TicketStatus } from "@/components/tickets/TicketStatus";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -110,13 +111,6 @@ import {
 } from "./kanban-ticket-setup-watch";
 
 const log = createLogger("web.kanban");
-
-const STATUS_LABELS: Record<KanbanStatus, string> = {
-  backlog: "Backlog",
-  "in-progress": "In progress",
-  review: "Review",
-  done: "Done",
-};
 
 /** Max image file size in bytes (5 MB) */
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
@@ -1663,9 +1657,7 @@ export function KanbanTaskDialog({
               </DialogDescription>
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                    {STATUS_LABELS[task.status]}
-                  </span>
+                  <TicketStatus status={task.status} />
                   {content ? <TicketKindBadge kind={content.kind} /> : null}
                 </div>
                 <Button

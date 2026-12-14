@@ -1,3 +1,4 @@
+import { registerGitWorkflowCommands } from "./git-workflows.js";
 import { registerProjectRemovalCommands } from "./project-removal.js";
 import { PERMISSION_RULE_HANDLERS } from "./actions-permission-rules.js";
 import type { PublicActionName, PublicCapabilities } from "@orkestrator/protocol/public-api";
@@ -117,5 +118,6 @@ export function registerPublicApiCommands(
 ): void {
   const table = buildPublicHandlerTable();
   registerPublicActionCommand(register, dependencies, table);
+  registerGitWorkflowCommands(register, dependencies, table);
   registerProjectRemovalCommands(register, dependencies, table);
 }

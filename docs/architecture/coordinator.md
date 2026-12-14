@@ -1986,44 +1986,20 @@ coordinator or project-home turn, because the backend refuses to change the
 checkout then. It happens at three moments.
 
 **Before each message to the main coordinator**, its first prompt included,
-the panel asks the backend (`check_coordinator_upstream_merge`, waited on for
-at most five seconds). The backend answers without fetching while the
-checkout cannot change, and otherwise runs the cooldown-bound fetch and
-answers a mergeable checkout `{ offer: true, automatic: true }`. The panel
-then fast-forwards with `syncProjectGit` and sends. The user does not wait to
-see the message: it is drawn in the transcript as sent, with the waiting
-indicator, before the check is asked, and the composer looks empty while the
-draft stays stored. It is dispatched only after the check. Its transcript
-position stays anchored to the rows visible at send time, and its echo is
-detected against the transcript at dispatch time. A stopped send removes its
-own row and the composer shows the draft again. A failed turn's Retry is
-drawn the same way, before the check, and dispatched after it under the
-failure's own request ID. The draft stays in the composer. During the check,
-the Retry button keeps keyboard focus and cannot be activated again. If the
-check stops the retry, the provisional row is removed and the same Retry
-button becomes available again. A newer transcript row retires the failure's
-Retry and the provisional row is removed when the check answers. A message
-that will join a running turn's queue is drawn when the queue accepts it. The
-panel holds each opening prompt under its own request ID across pane remounts,
-assignment and dispatch. If another turn is already active when the agent
-binds, the panel reports why the opening prompt was returned to the composer.
-It also reports assignment failures after a pane remount. The backend waits for the
-fetch for at most three seconds (`coordinator/message-upstream.ts`). When it
-is slower, or fails, the backend fast-forwards the checkout itself to the
-upstream commit it has already fetched (`fastForwardToFetchedUpstream`, a
-local `git merge --ff-only` under the same rules) and answers
-`{ offer: false, reason: "fast-forwarded" }`; the panel refreshes and sends.
-That merge does not wait in the checkout's Git queue, where the slow fetch
-is, and turn admission waits for it as for a merge sync. The late fetch only
-refreshes the status. Every check logs `checkout.message-check` with its
-outcome, how the fetch went and `durationMs`. A fast-forward that fails
-anyway (the remote moved, the network dropped) is reported in the toolbar's
-error and the message is still sent, since there is no question left from
-which to choose to skip it. Side agents and `!` commands do not merge, and
-neither does a blocked checkout; the toolbar already says why that one cannot
-sync. Against a backend without the check, the renderer applies the same
-protocol rule to its own fetch. Any offer, including one without `automatic`
-from an older backend that would have asked, is merged.
+the native dispatcher checks the persisted conversation and syncs before
+building the repository context in the prompt. The first prompt stays in
+the panel across pane remounts during assignment. The panel keeps the draft
+and optimistic row while sending. A snapshot with `backendMessageSync` tells
+it to skip the old panel preflight. Older nodes still use
+`check_coordinator_upstream_merge` and the panel syncs a clean offer.
+
+The backend waits up to three seconds for the cooldown-bound fetch. It then
+uses `fastForwardToFetchedUpstream` to merge the exact eligible upstream
+commit, including the last fetched commit when the remote fails or is slow.
+The late fetch can update status only. Turn admission waits for a merge
+already under way. A sync failure allows the message through. The workspace
+reports the fetch result, checkout outcome and timestamp in `lastMessageSync`.
+Side conversations skip the check. See `coordinator/message-upstream.ts`.
 
 **Before agent mail wakes the main coordinator** (a worker's report, a side
 agent's question, a status notice), the backend does the same itself, since no

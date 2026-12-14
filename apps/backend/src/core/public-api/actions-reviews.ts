@@ -1,7 +1,8 @@
+import { processStartIdentity } from "../process-identity.js";
 import { reviewLaunchId } from "./review-recovery.js";
-import { resolveActionDefault, type ActionDefaultKey } from "@orkestrator/protocol/action-defaults";
-import { normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
-import { resolveActionDefaults, resolveDefaultAgent } from "@orkestrator/protocol/agent-settings";
+import { armPrMonitorWatch } from "./run-observer.js";
+import type { ActionDefaultKey } from "@orkestrator/protocol/action-defaults";
+import { environmentActionDefault } from "../action-default-selection.js";
 import {
   isLaunchMultiReviewActionInput,
   isMultiReviewWorkflow,
@@ -23,6 +24,7 @@ import type { Environment } from "../models.js";
 import { MULTI_REVIEW_AUTO_PR_TAB_TITLE } from "../review/index.js";
 import { requireEnvironment } from "./actions-discovery.js";
 import {
+  assertReadyForAgents,
   parseAgentSelection,
   prepareSessionStart,
   type SessionStartExtras,
@@ -51,7 +53,7 @@ import type {
  * (`review.*`), Review (`review.start`), Create PR (`pr.create`), Resolve
  * Conflicts (`pr.resolve`) and Push Changes (`pr.push`).
  *
- * Each runs the backend twin of the button. A Multi Review launches through
+ * The toolbar and public clients use these same handlers. A Multi Review launches through
  * `launch_controller_multi_review`, the unscoped Multi Review button a command
  * node's coordinator also uses, under an ID reserved from the operation, so a
  * retried request key reaches the same review. Review, PR, Resolve and Push
@@ -288,17 +290,7 @@ async function buttonSelection(
   input: ButtonInput,
 ) {
   const config = await context.command.storage.loadConfig();
-  const tiers = {
-    environment: environment.agentSettings,
-    repository: config.repositories?.[environment.projectId]?.agentSettings,
-    global: config.global.agentSettings,
-  };
-  const enabled = normalizeAgentPlatforms(config.global.enabledAgentPlatforms);
-  const fallback = resolveDefaultAgent(tiers);
-  const action = resolveActionDefault(resolveActionDefaults(tiers), key, {
-    fallbackAgent: enabled.includes(fallback) ? fallback : (enabled[0] ?? fallback),
-    enabledAgents: enabled,
-  });
+  const action = environmentActionDefault(config, environment, key);
   const agent = input.agent ?? action.agent;
   // The action's model applies only to its own agent, as on the button.
   const own = agent === action.agent ? action : undefined;
@@ -346,6 +338,39 @@ function buttonPrompt(
   }
 }
 
+export function assertWorkflowEligible(action: ButtonAction, environment: Environment) {
+  assertReadyForAgents(environment);
+  if (action === "pr.create" && environment.prUrl) {
+    throw new PublicActionError(
+      "conflict",
+      "This environment already has a pull request; no PR agent was started",
+      { details: { prUrl: environment.prUrl } },
+    );
+  }
+  if (
+    action === "pr.resolve" &&
+    (!environment.prUrl ||
+      environment.prState === "merged" ||
+      environment.prState === "closed" ||
+      environment.hasMergeConflicts === false)
+  ) {
+    throw new PublicActionError(
+      "conflict",
+      "An open pull request with possible conflicts is required",
+    );
+  }
+  // The Push Changes button is offered only on an open pull request.
+  if (action === "pr.push" && (!environment.prUrl || environment.prState !== "open")) {
+    throw new PublicActionError(
+      "conflict",
+      environment.prUrl
+        ? "This environment's pull request is not open; no push agent was started"
+        : "This environment has no pull request; use pr.create to open one",
+      { details: { prUrl: environment.prUrl ?? null, prState: environment.prState ?? null } },
+    );
+  }
+}
+
 function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput> {
   const button = BUTTONS[action];
   return {
@@ -377,23 +402,7 @@ function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput>
     },
     async prepare(input, context) {
       const environment = await requireEnvironment(context, input.environmentId);
-      if (action === "pr.create" && environment.prUrl) {
-        throw new PublicActionError(
-          "conflict",
-          "This environment already has a pull request; no PR agent was started",
-          { details: { prUrl: environment.prUrl } },
-        );
-      }
-      // The Push Changes button is offered only on an open pull request.
-      if (action === "pr.push" && (!environment.prUrl || environment.prState !== "open")) {
-        throw new PublicActionError(
-          "conflict",
-          environment.prUrl
-            ? "This environment's pull request is not open; no push agent was started"
-            : "This environment has no pull request; use pr.create to open one",
-          { details: { prUrl: environment.prUrl ?? null, prState: environment.prState ?? null } },
-        );
-      }
+      assertWorkflowEligible(action, environment);
       const { repository, reviewInstruction, ...selection } = await buttonSelection(
         context,
         environment,
@@ -418,14 +427,22 @@ function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput>
         action === "pr.create"
           ? {
               // Poll faster until the PR appears, as the Create PR button does.
-              afterAccepted: (target) =>
-                context.invoke("pr_monitor_watch", {
-                  environmentId: target.id,
-                  mode: "create-pending",
-                }),
+              // A failed watch is retried by the run's observer.
+              afterAccepted: (target, operationId) =>
+                armPrMonitorWatch(operationId, target.id, context),
             }
           : action === "pr.resolve"
-            ? { completionAction: "refresh-pr-after-agent-completion" }
+            ? {
+                completionAction: "refresh-pr-after-agent-completion",
+                // A plain press continues the open Resolve tab on its own agent
+                // and model; a chosen agent, model, reasoning or speed reuses
+                // only a tab of that agent.
+                explicitSelection:
+                  input.agent !== undefined ||
+                  input.model !== undefined ||
+                  input.reasoning !== undefined ||
+                  input.fastMode !== undefined,
+              }
             : action === "review.start"
               ? // A review tab, as the Review button opens: it offers Address all.
                 { reviewTab: true }
@@ -433,7 +450,29 @@ function buttonHandler(action: ButtonAction): MutationActionHandler<ButtonInput>
       const prepared = await prepareSessionStart(start, context, extras, environment);
       return {
         ...prepared,
-        resolved: { ...prepared.resolved, ...(targetBranch ? { targetBranch } : {}) },
+        resolved: {
+          ...prepared.resolved,
+          ownerPid: process.pid,
+          ownerStart: processStartIdentity(process.pid),
+          ...(targetBranch ? { targetBranch } : {}),
+        },
+        async execute(operation) {
+          // Recheck the PR after the reservation, including a stale client whose
+          // preparation overlapped an earlier, now completed, operation.
+          const current = await requireEnvironment(context, environment.id);
+          assertWorkflowEligible(action, current);
+          if (
+            action !== "review.start" &&
+            (current.prUrl !== environment.prUrl ||
+              current.prState !== environment.prState ||
+              (action === "pr.resolve" &&
+                (current.hasMergeConflicts === false ||
+                  current.prBaseBranch !== environment.prBaseBranch)))
+          ) {
+            throw new PublicActionError("conflict", "Pull request changed before launch");
+          }
+          return prepared.execute(operation);
+        },
       };
     },
   };

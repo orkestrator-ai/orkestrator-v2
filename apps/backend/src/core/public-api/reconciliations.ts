@@ -36,6 +36,12 @@ export class PublicApiReconciliations {
    * everything again.
    */
   private readonly settledRuns = new Map<string, string>();
+  /**
+   * Create PR runs whose pull-request monitor watch this process armed. The
+   * monitor's watch lives in this process too, so a restart arms it again,
+   * and a watch that failed is retried by the next observation.
+   */
+  private readonly prMonitorWatches = new Set<string>();
 
   observeRun(
     operationId: string,
@@ -75,6 +81,25 @@ export class PublicApiReconciliations {
   retainSettledRuns(active: ReadonlySet<string>): void {
     for (const operationId of Array.from(this.settledRuns.keys())) {
       if (!active.has(operationId)) this.settledRuns.delete(operationId);
+    }
+    for (const operationId of Array.from(this.prMonitorWatches)) {
+      if (!active.has(operationId)) this.prMonitorWatches.delete(operationId);
+    }
+  }
+
+  /** Whether this process armed the run's pull-request monitor watch. */
+  hasPrMonitorWatch(operationId: string): boolean {
+    return this.prMonitorWatches.has(operationId);
+  }
+
+  /** Remember an accepted watch; past {@link MAX_SETTLED_RUNS} the oldest is forgotten. */
+  markPrMonitorWatch(operationId: string): void {
+    this.prMonitorWatches.delete(operationId);
+    this.prMonitorWatches.add(operationId);
+    while (this.prMonitorWatches.size > MAX_SETTLED_RUNS) {
+      const oldest = this.prMonitorWatches.values().next().value;
+      if (oldest === undefined) break;
+      this.prMonitorWatches.delete(oldest);
     }
   }
 

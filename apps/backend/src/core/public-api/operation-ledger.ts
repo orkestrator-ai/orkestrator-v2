@@ -7,6 +7,7 @@ import type { FleetTarget } from "@orkestrator/protocol/contract/domains/system"
  * Admission and progress are SQLite row writes. See docs/architecture/storage.md.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { isRecordedProcessAlive } from "../process-identity.js";
 import {
   canonicalJson,
   formatPublicNamespace,
@@ -212,6 +213,69 @@ export function namespaceOfOperationId(operationId: string): string | null {
 
 export function isActiveRecord(record: PublicOperationRecord): boolean {
   return !isTerminalPublicOperationState(record.state);
+}
+
+/** What a run settles to when its turn ended but no outcome was recorded. */
+export const TURN_ENDED_WITHOUT_OUTCOME = "The turn ended but its outcome was not recorded";
+
+/**
+ * Whether an observation said the run's turn had ended, whatever its outcome:
+ * an unqualified provider's ended turn (`unsupported`) or an ended turn with
+ * no outcome record. The record stays `unknown` (success is not proven), but
+ * nothing is running for it any more.
+ */
+export function runTurnEnded(execution: PublicExecutionState | undefined): boolean {
+  if (!execution) return false;
+  return (
+    execution.state === "unsupported" ||
+    (execution.state === "unknown" && execution.reason === TURN_ENDED_WITHOUT_OUTCOME)
+  );
+}
+
+/**
+ * Toolbar Git workflows that one environment runs at most one of at a time,
+ * whoever asked: each commits, pushes or opens a pull request in the same
+ * worktree. A review only reads, so several may run.
+ */
+export const ENVIRONMENT_EXCLUSIVE_WORKFLOWS: ReadonlySet<OperationName> = new Set<OperationName>([
+  "pr.create",
+  "pr.push",
+  "pr.resolve",
+]);
+
+/**
+ * Whether an admitted record's recorded owner process is gone. Such a record
+ * never executed and nothing can execute it except a same-key replay, which
+ * reconciliation closes out first.
+ */
+export function admittedOwnerGone(
+  record: PublicOperationRecord,
+  alive: (pid: number, start: string | null) => boolean = isRecordedProcessAlive,
+): boolean {
+  if (record.state !== "admitted") return false;
+  const pid = record.resolved?.ownerPid;
+  if (typeof pid !== "number") return false;
+  const start = record.resolved?.ownerStart;
+  return !alive(pid, typeof start === "string" ? start : null);
+}
+
+/**
+ * Whether a record holds its environment's reservation of an exclusive
+ * workflow. Admission and the workflow snapshot share this rule, so what the
+ * toolbar offers is what admission accepts. An active record stops holding it
+ * once its turn has provably ended, or when it was admitted by a process that
+ * is gone; a parked or still-running dispatch keeps holding it.
+ */
+export function holdsEnvironmentReservation(
+  record: PublicOperationRecord,
+  alive?: (pid: number, start: string | null) => boolean,
+): boolean {
+  return (
+    ENVIRONMENT_EXCLUSIVE_WORKFLOWS.has(record.action) &&
+    isActiveRecord(record) &&
+    !runTurnEnded(record.execution) &&
+    !admittedOwnerGone(record, alive)
+  );
 }
 
 /** Minimal, authority-filtered by the caller. Never forward a domain's raw payload or error. */

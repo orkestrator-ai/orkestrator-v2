@@ -1922,6 +1922,9 @@ describe("backend command wrapper coverage", () => {
       // Its keys and expectations are lists, which a string cannot stand in
       // for; covered below.
       "resetGlobalSettings",
+      // The error class the Git workflow wrappers throw on an older node, not a
+      // wrapper; covered in useGitWorkflow.test.tsx.
+      "GitWorkflowsUnsupportedError",
     ]);
     // `createXApi(client)` factories (plan item 3002) are covered per client in
     // `backend/factories.test.ts`; their named exports are the wrappers swept here.

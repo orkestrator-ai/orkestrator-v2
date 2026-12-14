@@ -138,4 +138,16 @@
   Playwright reported 11 passed, 1 failed and 1 skipped. The inactive path
   still passed on return and reload for both the terminal and the agent.
   Load average was about 70 on 16 CPUs (other worktrees' suites were
-  running). The profile was removed. It was not rerun in Address Findings.
+  running). The profile was removed.
+- Address Findings reran
+  `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name environment-switch -- mise run test:agent:environment-switch`
+  twice on 2026-12-14 against `cb3cb6767` (clean tree), with the load
+  average falling from about 41 to about 10. Reports
+  `2026-12-14T00-31-49-723Z-environment-switch-focused-tabs-4b3a0e2f` and
+  `2026-12-14T00-36-02-024Z-environment-switch-focused-tabs-3345b57b` both
+  recorded `SwitchFixtureNotReady (agent)` in run 1 (11 passed, 1 failed,
+  1 skipped, in 237 s and 388 s), with the inactive return and reload checks
+  true. So on this host it now fails at low load as well. The fixture's
+  agent tab is seeded straight into the pane layout as an `agent-native`
+  tab and goes through none of the reviewed-prompt, fork or tab-launch paths
+  the branch changes.

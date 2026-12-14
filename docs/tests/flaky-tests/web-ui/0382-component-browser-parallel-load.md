@@ -1064,3 +1064,31 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 ```
 
 `mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.
+
+### Recurrence 2026-12-14: durable backend sessions review fixes
+
+Observed on branch `durable-backend-sessions-2e83a7befd17-r1` (base
+`f7bfeb4b4`) while rerunning `mise run test:logged -- --name browser -- mise
+run test:browser` after the review fixes, with the host's load average
+around 30 to 50. Both mobile `e2e/NativeTranscriptAnnotations.spec.ts:42`
+cases failed again: after Enter the `Message Codex` composer still held the
+draft (`toBeEmpty` timed out after 30 s). The run then reached the runner's
+30-minute group deadline at 1,971 of 2,342 starts. The desktop
+`RemoteEnvironmentRows` and `ReadCoordinator` cases were in progress, and
+Playwright reported them as interrupted (`Target page, context or browser
+has been closed`). The branch changes tab actions, forks and terminal
+launches, not the annotation composer.
+
+The complete annotation owner then passed on both projects with one worker
+(13.7 s):
+
+```sh
+mise run test:logged -- --name annotations-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output=output/agent-testing/addr-2e83/annotations --workers=1 e2e/NativeTranscriptAnnotations.spec.ts
+```
+
+The 62 desktop spec files that run from `ReadCoordinator` onward, which the
+deadline cut off, passed together on `desktop-chromium` with the default
+workers (174.4 s). The public-site suite also passed (23.7 s).
+
+`mise run flaky:recurrence -- 0382 --base f7bfeb4b4` reported the case open.
+

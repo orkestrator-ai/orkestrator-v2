@@ -305,7 +305,7 @@ function installKanbanActionMocks() {
     addImage: addImageMock,
     deleteImage: deleteImageMock,
     loadNotes: mock(async () => {}),
-    saveNotes: mock(async () => {}),
+    saveNotes: mock(async () => 1),
   });
 }
 

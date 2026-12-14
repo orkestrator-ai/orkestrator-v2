@@ -600,7 +600,18 @@ test("repository settings waits for saved config, saves through the owner's proj
     nativeInvoke.mockImplementation(async (command: string) => {
       if (command === "get_projects") return [project];
       if (command === "update_project") return { ...project, name: "renamed", localPath: null };
-      if (command === "patch_repository_settings") return savedConfig;
+      if (command === "get_settings_save" || command === "save_workspace_settings")
+        return {
+          installationId: "node",
+          namespace: "ns",
+          operation: {
+            operationId: "op",
+            revision: 2,
+            state: "succeeded" as const,
+            stage: "saved",
+            actions: [],
+          },
+        };
       return [];
     });
     appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
@@ -620,21 +631,17 @@ test("repository settings waits for saved config, saves through the owner's proj
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(
-        nativeInvoke.mock.calls.some(([command]) => command === "patch_repository_settings"),
+        nativeInvoke.mock.calls.some(([command]) => command === "save_workspace_settings"),
       ).toBe(true),
     );
     expect(nativeInvoke).toHaveBeenCalledWith(
-      "update_project",
+      "save_workspace_settings",
       expect.objectContaining({
-        projectId: project.id,
-        updates: expect.objectContaining({ name: "renamed" }),
+        targetId: project.id,
+        changes: [{ field: "name", before: project.name, after: "renamed" }],
       }),
     );
-    // The dialog loaded the saved record, so an unchanged branch is not resent.
-    expect(nativeInvoke).toHaveBeenCalledWith("patch_repository_settings", {
-      projectId: project.id,
-      updates: {},
-    });
+    expect(nativeInvoke.mock.calls.some(([command]) => command === "update_project")).toBe(false);
     await waitFor(() => expect(useAppDialogStore.getState().request).toBeNull());
     act(() =>
       useAppDialogStore

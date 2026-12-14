@@ -17,7 +17,11 @@ const clearTaskBuildStatusMock = mock(async (taskId: string) => ({
   removedPipelineIds: [] as string[],
 }));
 const getProjectNotesMock = mock(async (_projectId: string) => ({ content: "" }));
-const saveProjectNotesMock = mock(async (_projectId: string, _content: string) => {});
+const savedNotes = async (_projectId: string, content: string, base: number) => ({
+  conflict: false,
+  note: { content, revision: base + 1 },
+});
+const saveProjectNotesMock = mock(savedNotes);
 const getKanbanTasksMock = mock(async () => [] as KanbanTask[]);
 type BoardRead =
   | { status: "unchanged"; generation: string; revision: string }
@@ -299,9 +303,10 @@ describe("kanbanStore project notes", () => {
     getProjectNotesMock.mockReset();
     getProjectNotesMock.mockResolvedValue({ content: "" });
     saveProjectNotesMock.mockReset();
-    saveProjectNotesMock.mockResolvedValue(undefined);
+    saveProjectNotesMock.mockImplementation(savedNotes);
     appCommandStore(kanbanStore).setState({
       notes: "",
+      notesRevision: 0,
       notesLoading: false,
       notesLoaded: false,
       notesError: null,
@@ -438,9 +443,9 @@ describe("kanbanStore project notes", () => {
       notes: "project 2",
     });
 
-    await appCommandStore(kanbanStore).getState().saveNotes("project-1", "project 1 update");
+    await appCommandStore(kanbanStore).getState().saveNotes("project-1", "project 1 update", 0);
 
-    expect(saveProjectNotesMock).toHaveBeenCalledWith("project-1", "project 1 update");
+    expect(saveProjectNotesMock).toHaveBeenCalledWith("project-1", "project 1 update", 0);
     expect(appCommandStore(kanbanStore).getState().notes).toBe("project 2");
   });
 
@@ -452,7 +457,7 @@ describe("kanbanStore project notes", () => {
     saveProjectNotesMock.mockRejectedValue(new Error("disk full"));
 
     await expect(
-      appCommandStore(kanbanStore).getState().saveNotes("project-1", "replacement"),
+      appCommandStore(kanbanStore).getState().saveNotes("project-1", "replacement", 0),
     ).rejects.toThrow("disk full");
     expect(appCommandStore(kanbanStore).getState().notes).toBe("original");
   });

@@ -80,6 +80,8 @@ const REMOVAL_CONFLICTS = new Set<OperationName>([
   "build.launch",
   "project.remove",
   "project.update",
+  "project.config.set",
+  "environment.config.set",
   "environment.delete",
   "environment.recreate",
   "environment.start",
@@ -87,6 +89,14 @@ const REMOVAL_CONFLICTS = new Set<OperationName>([
 ]);
 
 export interface AdmitPublicOperationInput {
+  /** A reviewed retry must still name the latest attempt under the admission lease. */
+  expectedLatestOperationId?: string;
+  /**
+   * Return the latest earlier operation of this authority, action and scope,
+   * read under the admission lease, as `predecessor`. A caller that carries
+   * outcomes forward must not use a copy read before admission.
+   */
+  withPredecessor?: boolean;
   fleet?: PublicOperationRecord["fleet"];
   authority: PublicAuthority;
   action: OperationName;
@@ -373,9 +383,11 @@ export class PublicOperationsRepository {
    * existing record for the same key. Nothing may run before this resolves;
    * if it throws, the caller must not execute.
    */
-  async admitPublicOperation(
-    input: AdmitPublicOperationInput,
-  ): Promise<{ record: PublicOperationRecord; replayed: boolean }> {
+  async admitPublicOperation(input: AdmitPublicOperationInput): Promise<{
+    record: PublicOperationRecord;
+    replayed: boolean;
+    predecessor?: PublicOperationRecord | null;
+  }> {
     const now = input.now ?? Date.now();
     return this.enqueuePublicOperationMutation(async () => {
       const index = await this.indexWithCurrent(now);
@@ -412,6 +424,17 @@ export class PublicOperationsRepository {
           );
         }
         return { record: structuredClone(existing), replayed: true };
+      }
+      const latest =
+        input.expectedLatestOperationId !== undefined || input.withPredecessor
+          ? await this.latestPublicOperation(input.authority, input.action, input.scope)
+          : null;
+      if (input.expectedLatestOperationId !== undefined) {
+        if (latest?.operationId !== input.expectedLatestOperationId)
+          throw new PublicActionError(
+            "revision-conflict",
+            "The operation has changed. Refresh before retrying.",
+          );
       }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
@@ -470,7 +493,8 @@ export class PublicOperationsRepository {
               (row) =>
                 row.resources.projectId === projectId &&
                 isActiveRecord(row) &&
-                (row.action === "project.remove" ||
+                ((input.scope.startsWith("settings:environment:") && row.scope === input.scope) ||
+                  row.action === "project.remove" ||
                   (input.action === "project.remove" && REMOVAL_CONFLICTS.has(row.action))),
             )
           ) {
@@ -568,7 +592,7 @@ export class PublicOperationsRepository {
         updatedAt: timestamp,
       });
       this.saveNamespaceRecord(record);
-      return { record, replayed: false };
+      return { record, replayed: false, ...(input.withPredecessor ? { predecessor: latest } : {}) };
     });
   }
 

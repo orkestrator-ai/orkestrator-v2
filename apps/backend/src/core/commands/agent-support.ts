@@ -905,6 +905,16 @@ async function containerBranchRefExists(containerId: string, branch: string): Pr
   return probe !== null && probe.includes(BRANCH_REF_EXISTS_SENTINEL);
 }
 
+/** A retry must find the source ref on the original checkout. Never turn
+ * an unreachable runtime or a missing source into a second rename. */
+export async function canRetryBranchRename(environment: Environment) {
+  if (environment.worktreePath)
+    return localBranchRefExists(environment.worktreePath, environment.branch);
+  if (environment.containerId && environment.status === "running")
+    return containerBranchRefExists(environment.containerId, environment.branch);
+  return false;
+}
+
 /**
  * Decide what to persist when a rename's push configuration failed and rolling the
  * rename back failed too.
@@ -970,14 +980,6 @@ export async function renameEnvironmentToName(
   knownProjectPath?: string | null,
   knownRemoteUrl?: string | null,
 ): Promise<Environment> {
-  const oldBranch = environment.branch;
-  const project =
-    knownProjectPath === undefined || knownRemoteUrl === undefined
-      ? await context.storage.getProject(environment.projectId)
-      : undefined;
-  const siblingEnvironments = (
-    await context.storage.getEnvironmentsByProject(environment.projectId)
-  ).filter((candidate) => candidate.id !== environment.id);
   if (newName === environment.name) {
     const updated =
       environment.pendingRenamePrompt === undefined
@@ -992,6 +994,39 @@ export async function renameEnvironmentToName(
     });
     return updated;
   }
+  const { updates } = await environmentRenamePatch(
+    environment,
+    newName,
+    context,
+    knownProjectPath,
+    knownRemoteUrl,
+  );
+  const updated = await context.storage.updateEnvironment(environment.id, updates);
+
+  context.emit(environmentRenamedEvent, {
+    environment_id: updated.id,
+    new_name: updated.name,
+    new_branch: updated.branch,
+  });
+  return updated;
+}
+
+/** Called under the environment mutation lease by the combined settings save. */
+export async function environmentRenamePatch(
+  environment: Environment,
+  newName: string,
+  context: CommandContext,
+  knownProjectPath?: string | null,
+  knownRemoteUrl?: string | null,
+) {
+  const oldBranch = environment.branch;
+  const project =
+    knownProjectPath === undefined || knownRemoteUrl === undefined
+      ? await context.storage.getProject(environment.projectId)
+      : undefined;
+  const siblingEnvironments = (
+    await context.storage.getEnvironmentsByProject(environment.projectId)
+  ).filter((candidate) => candidate.id !== environment.id);
   const currentBranchRevision =
     Number.isSafeInteger(environment.branchRevision) && (environment.branchRevision ?? -1) >= 0
       ? environment.branchRevision!
@@ -1019,24 +1054,20 @@ export async function renameEnvironmentToName(
   const persistBranch =
     branchChanged && (await renameLiveGitBranch(environment, oldBranch, newBranch));
 
-  const updated = await context.storage.updateEnvironment(environment.id, {
-    name: newName,
-    ...(persistBranch
-      ? {
-          branch: newBranch,
-          branchRevision,
-          prUrl: null,
-          prState: null,
-          hasMergeConflicts: null,
-        }
-      : {}),
-    ...(environment.pendingRenamePrompt !== undefined ? { pendingRenamePrompt: undefined } : {}),
-  });
-
-  context.emit(environmentRenamedEvent, {
-    environment_id: updated.id,
-    new_name: updated.name,
-    new_branch: updated.branch,
-  });
-  return updated;
+  return {
+    branchFailed: branchChanged && !persistBranch,
+    updates: {
+      name: newName,
+      ...(persistBranch
+        ? {
+            branch: newBranch,
+            branchRevision,
+            prUrl: null,
+            prState: null,
+            hasMergeConflicts: null,
+          }
+        : {}),
+      ...(environment.pendingRenamePrompt !== undefined ? { pendingRenamePrompt: undefined } : {}),
+    },
+  };
 }

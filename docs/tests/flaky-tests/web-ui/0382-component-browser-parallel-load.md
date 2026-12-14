@@ -1084,3 +1084,29 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 
 It passed on both projects in 101.8 s. `mise run flaky:recurrence -- 0382 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0`
 reported the case open.
+
+### Project sync integrity Address Findings rerun (2026-12-14)
+
+On branch `project-sync-integrity-a6059d12e8ee-r1` at `08c182b5f` (merge base
+`473c88c49`), the Address Findings stage reran
+`mise run test:logged -- --name browser -- mise run test:browser` while the
+host's 15-minute load average was about 40. The group hit the runner's
+1,800,000 ms deadline at test 2,073 of 2,348 and was terminated. Before
+that, three tests had failed: `e2e/NativeTranscriptAnnotations.spec.ts:42`
+("Enter in an annotation comment returns to the draft and the next Enter
+sends") on both projects, where the composer was still not empty 30 s after
+Enter (line 84), and its mobile "Escape" variant. The deadline also interrupted
+five tests that were running at that moment, in `SidebarActivitySort.spec.ts:52`
+and `SidebarActivityProbe.spec.ts`. Each failed with "Test was interrupted"
+or a closed page. A mobile AutoPipeline failure from the same run is recorded
+in case 10279.
+
+Once load had fallen to about 3, the four owners passed together with two
+workers (`PASS browser-owners`, 58.0 s):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/NativeTranscriptAnnotations.spec.ts e2e/AutoPipeline.spec.ts e2e/SidebarActivitySort.spec.ts e2e/SidebarActivityProbe.spec.ts --workers=2
+```
+
+The exact recorded command then passed in full (`PASS browser`, 1,164.8 s).
+`mise run flaky:recurrence -- 0382 --base 473c88c49` reported the case open.

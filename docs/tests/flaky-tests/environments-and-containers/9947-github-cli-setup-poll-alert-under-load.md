@@ -127,3 +127,20 @@ component's mount-time `getGitHubCliLogin` resume read, if it lands after
 error. Nothing was changed. Needed: on the next recurrence, the order and
 time of every `get_github_cli_login` call. Recording them in the fixture's
 `localStorage` state would show this.
+
+## Recurrence 2026-12-13 (environment lifecycle review fixes)
+
+Review validation of `distributed-env-lifecycle-667c023795f0-r1` (base
+7b7788268) ran `mise run test:browser` (2,168 passed, 3 flaky, 3 failed). The
+mobile case missed the `Poll temporarily unavailable` alert at its 30 s
+assertion and passed on the automatic Playwright retry. The branch changes
+environment lifecycle commands, not GitHub CLI setup. On 2026-12-14 the
+complete owner passed with one worker, at head b00526991, in a four-owner rerun:
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/GitHubCliSetup.spec.ts e2e/CoordinatorActions.spec.ts e2e/NativeTranscriptAnnotations.spec.ts e2e/TranscriptArrival.spec.ts --workers=1
+```
+
+`mise run flaky:recurrence -- 9947 --base 7b7788268 --registry-ref origin/main`
+reported the case open. The order of `get_github_cli_login` calls was not
+captured, so the candidate cause above is still unconfirmed.

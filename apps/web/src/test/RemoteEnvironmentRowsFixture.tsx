@@ -121,8 +121,15 @@ function install() {
         } as T;
       }
       if (command === "list_node_outcomes") return [...outcomes] as T;
-      if (command === "invoke_on_node" && args?.command === "reorder_environments") {
-        const ids = (args.args as { environmentIds: string[] }).environmentIds;
+      if (command === "invoke_on_node" && args?.command === "arrange_environment") {
+        const { activeId, overId, side } = args.args as {
+          activeId: string;
+          overId: string;
+          side: string;
+        };
+        const visible = state.getState().owner.filter((id) => id !== "home" && id !== activeId);
+        visible.splice(visible.indexOf(overId) + (side === "after" ? 1 : 0), 0, activeId);
+        const ids = state.getState().owner.map((id) => (id === "home" ? id : visible.shift()!));
         state.setState((current) => ({ calls: [...current.calls, ids] }));
         return new Promise<T>((resolve, reject) => {
           state.setState((current) => ({
@@ -137,7 +144,7 @@ function install() {
                   outcomes.push({
                     outcomeId: "unknown",
                     nodeId,
-                    command: "reorder_environments",
+                    command: "arrange_environment",
                     recordedAt: "t",
                   });
                   resolve({

@@ -63,7 +63,10 @@ function nodeClient(nodeId: BackendId, label: string): FakeNodeClient {
     invoke: {
       get_projects: [project(`project-${label}`)],
       get_environments: [environment(`env-${label}`)],
-      stop_environment: null,
+      get_environment_work: { namespace: "n", installationId: "owner", operation: null },
+      run_environment_lifecycle: [
+        { environmentId: "env-1", operation: { state: "succeeded", actions: [] } },
+      ],
     },
   });
 }
@@ -123,10 +126,13 @@ test("two node scopes with the same project and environment ids keep their own l
   await act(async () => {
     await stopOnB!("env-1");
   });
-  expect(clientB.calls("stop_environment")).toEqual([
-    { command: "stop_environment", args: { environmentId: "env-1" } },
+  expect(clientB.calls("run_environment_lifecycle")).toEqual([
+    {
+      command: "run_environment_lifecycle",
+      args: expect.objectContaining({ kind: "stop", environmentIds: ["env-1"] }),
+    },
   ]);
-  expect(clientA.calls("stop_environment")).toEqual([]);
+  expect(clientA.calls("run_environment_lifecycle")).toEqual([]);
   expect(scopeB.store(environmentStore).getState().getEnvironmentById("env-1")?.status).toBe(
     "stopped",
   );
@@ -146,7 +152,8 @@ test.each([false, true])(
     const client = new FakeNodeClient({
       nodeId: NODE_B,
       invoke: {
-        delete_environment: () => deletion.promise,
+        get_environment_work: { namespace: "n", installationId: "owner", operation: null },
+        run_environment_lifecycle: () => deletion.promise,
       },
     });
     let remove: ReturnType<typeof useEnvironmentActions>["deleteEnvironment"] | undefined;
@@ -170,7 +177,7 @@ test.each([false, true])(
       act(() => {
         removed = remove!(home.id);
       });
-      await waitFor(() => expect(client.calls("delete_environment")).toHaveLength(1));
+      await waitFor(() => expect(client.calls("run_environment_lifecycle")).toHaveLength(1));
       expect(windowScope.selection.get()).toEqual({
         nodeId: NODE_B,
         projectId: null,

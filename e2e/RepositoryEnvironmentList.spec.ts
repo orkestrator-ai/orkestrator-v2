@@ -196,7 +196,9 @@ test("by machine, a row moves only within its machine's run", async ({ page }) =
       {
         nodeId: "bk_mini",
         projectId: "ork",
-        environmentIds: ["fix-merge-queue", "sidebar-redesign"],
+        activeId: "sidebar-redesign",
+        overId: "fix-merge-queue",
+        side: "after",
       },
     ]),
   );

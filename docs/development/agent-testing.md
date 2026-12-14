@@ -3869,8 +3869,9 @@ notice suite below is in `coordinator-two-node-support.ts`.
 This opt-in check pairs a fresh command profile with the published 2.39.8-beta
 backend. It makes a disposable copy of the profile's fixture repository on the
 leaf, aims the open browser dialog at it, and checks that the same dialog stays
-open, that creation reaches the leaf and that the environment remains visible
-after a reload. A second
+open. The leaf predates owner-managed launch, so submission must preserve the
+draft and issue no creation write. After reload neither machine should have
+the environment. A second
 browser context uses the signed-in storage state and installs module routing
 before opening its first page. It checks that the form stays on its machine
 when a project's summary still advertises a checkout but the live read omits

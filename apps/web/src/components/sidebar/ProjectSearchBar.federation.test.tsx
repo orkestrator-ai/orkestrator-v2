@@ -640,7 +640,7 @@ describe("ProjectSearchBar across machines", () => {
         : "Docker recovery targets the failed check's machine",
       async () => {
         const fake = install((call) =>
-          call.command === "stop_environment" ? OUTCOME_UNKNOWN : undefined,
+          call.command === "run_environment_lifecycle" ? OUTCOME_UNKNOWN : undefined,
         );
         renderSearch([localProject], [{ ...localEnvironment, id: "run" }]);
         await waitFor(() =>
@@ -678,18 +678,18 @@ describe("ProjectSearchBar across machines", () => {
           if (dockerAvailable) {
             fireEvent.click(await screen.findByTestId("command-palette-confirm-run"));
             await waitFor(() =>
-              expect(fake.callsTo("mbp3", "stop_environment")).toEqual([
+              expect(fake.callsTo("mbp3", "run_environment_lifecycle")).toEqual([
                 {
                   connectionId: "mbp3",
-                  command: "stop_environment",
-                  args: { environmentId: "run" },
+                  command: "run_environment_lifecycle",
+                  args: expect.objectContaining({ kind: "stop", environmentIds: ["run"] }),
                 },
               ]),
             );
             expect(fake.outcomes).toHaveLength(1);
-            expect(fake.calls.filter((call) => call.command === "stop_environment")).toHaveLength(
-              1,
-            );
+            expect(
+              fake.calls.filter((call) => call.command === "run_environment_lifecycle"),
+            ).toHaveLength(1);
           } else {
             expect(row.textContent).toContain("Open Docker settings");
             fireEvent.keyDown(input, { key: "Enter" });

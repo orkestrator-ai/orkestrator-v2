@@ -43,6 +43,7 @@ import { seedQueuedPrompt } from "@/stores/testing/queue-projection";
 
 import { resetPromptQueueRevisions } from "@/lib/prompt-queue-persistence";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
+import { createTmuxPromptTransferBackend } from "../../mocks/tmux-prompt-transfer";
 
 const realTmuxClientSnapshot = { ...realTmuxClient };
 
@@ -193,6 +194,14 @@ const promptQueueSnapshot = (
   messages,
   updatedAt: "2026-01-01T00:00:00.000Z",
   revision: promptQueueRevision++,
+});
+
+// Editing a queued prompt and interrupting a turn run on the owning backend.
+const transfers = createTmuxPromptTransferBackend({
+  queue: (sessionKey) => appCommandStore(claudeTmuxStore).getState().getQueuedMessages(sessionKey),
+  snapshot: (queueKey, environmentId, messages) =>
+    promptQueueSnapshot(queueKey, environmentId, messages),
+  interrupt: (tabId, environmentId) => interruptSessionMock(tabId, environmentId),
 });
 
 const retryPromptQueueDispatchMock = mock(async (queueKey: string) => {
@@ -395,7 +404,12 @@ mock.module("@/lib/backend", () => ({
   openInBrowser: openInBrowserMock,
   patchGlobalConfig: patchGlobalConfigMock,
   getClaudeModelCatalog: getClaudeModelCatalogMock,
-  getComposeDraft: getComposeDraftMock,
+  getComposeDraft: async (draftKey: string) =>
+    (await transfers.getComposeDraft(draftKey)) ??
+    (getComposeDraftMock as (key: string) => Promise<unknown>)(draftKey),
+  getPromptTransfer: transfers.getPromptTransfer,
+  startPromptTransfer: transfers.startPromptTransfer,
+  getPromptQueue: transfers.getPromptQueue,
   saveComposeDraft: saveComposeDraftMock,
   deleteComposeDraft: deleteComposeDraftMock,
 }));
@@ -667,6 +681,7 @@ describe("ClaudeTmuxChatTab", () => {
     setMobileViewport(false);
     cleanup();
     resetPromptQueueRevisions();
+    transfers.reset();
     getFileTreeMock.mockReset();
     getFileTreeMock.mockResolvedValue([]);
     getLocalFileTreeMock.mockReset();

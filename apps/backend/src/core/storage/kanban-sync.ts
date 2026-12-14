@@ -289,15 +289,23 @@ export function touchTicket(input: {
     return;
   }
   const diff = diffTickets(before, after);
-  if (syncedChange(diff) || diff.work) stored.updatedAt = now;
+  if (syncedChange(diff) || diff.work) {
+    // A launch's revision must distinguish two edits in the same millisecond.
+    const previous = Date.parse(ticketUpdatedAt(before));
+    stored.updatedAt = previous >= Date.parse(now) ? new Date(previous + 1).toISOString() : now;
+  }
 }
 
 /**
  * A leaf copy's `updatedAt` after a command node's snapshot. The board's own
  * time, so the copy shows the same as the original, unless a change made here
- * is still queued for the command node: then the later of the two. A snapshot
- * from a command node that predates `updatedAt` refreshes it only when it
- * changed the copy. `before` and `after` are normalized.
+ * is still queued for the command node. The merged copy then holds content
+ * the board never had, so it never takes one of the board's times: it keeps
+ * its own newer time, or moves just past the board's. A build launched with
+ * the board's revision is then refused on this copy instead of building the
+ * leaf's unsynced edits under that revision. A snapshot from a command node
+ * that predates `updatedAt` refreshes it only when it changed the copy.
+ * `before` and `after` are normalized.
  */
 export function replicaUpdatedAt(input: {
   before: KanbanTask;
@@ -313,7 +321,8 @@ export function replicaUpdatedAt(input: {
     return syncedChange(diff) || diff.work ? now : current;
   }
   if (!pendingLocal) return incoming;
-  return Date.parse(incoming) >= Date.parse(current) ? incoming : current;
+  const board = Date.parse(incoming);
+  return board >= Date.parse(current) ? new Date(board + 1).toISOString() : current;
 }
 
 function syncedChange(diff: TicketDiff): boolean {

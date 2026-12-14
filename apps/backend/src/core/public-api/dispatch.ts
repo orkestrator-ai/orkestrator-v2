@@ -370,6 +370,7 @@ export async function runMutation(
   const existing = await lookup();
   if (existing) {
     if (
+      existing.resolved?.workspaceLifecycle ||
       existing.action === "project.remove" ||
       existing.action === "design.launch" ||
       existing.state !== "admitted" ||
@@ -418,7 +419,7 @@ export async function runMutation(
     generation: context.generation,
     now: context.now(),
   });
-  if (replayed) return replayResponse(record);
+  if (replayed || record.state !== "admitted") return replayResponse(record);
   return execute(handler, prepared, record, context, false);
 }
 
@@ -464,10 +465,20 @@ async function finishExecution(
     final = await applyOutcome(handle, outcome);
   } catch (error) {
     const code = isPublicActionError(error) ? error.code : "operation-failed";
+    const workspace = handle.current().resolved?.workspaceLifecycle;
     if (handler.action === "project.remove") {
       // The record keeps fixed text only; the cause is diagnosable from the log.
       log.warn("project-remove.failed", {
         operationId: handle.operationId,
+        code,
+        error: formatLogError(error),
+      });
+    } else if (workspace) {
+      // The receipt keeps a bounded message; the full cause stays in the log.
+      log.warn("environment-work.failed", {
+        operationId: handle.operationId,
+        kind: workspace,
+        stage: handle.current().stage,
         code,
         error: formatLogError(error),
       });
@@ -476,8 +487,11 @@ async function finishExecution(
       state: "failed",
       error: {
         code,
-        message:
-          handler.action === "project.remove"
+        // A workspace failure names its stage and cause, e.g. a missing local
+        // path raised while creating, so the form can say what to fix.
+        message: workspace
+          ? `Environment ${workspace} failed during ${handle.current().stage}: ${boundedMessage(error)}`
+          : handler.action === "project.remove"
             ? "Project removal failed. Review the remaining project."
             : handler.action === "design.launch"
               ? "Design launch failed"

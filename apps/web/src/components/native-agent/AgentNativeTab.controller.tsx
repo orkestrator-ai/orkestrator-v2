@@ -185,7 +185,7 @@ import {
   queuedSettingsLockedError,
   webAnnotationQueueItemFrozenError,
 } from "@/lib/prompt-queue-errors";
-import { queuedPromptControlRestore } from "./queued-prompt-controls";
+import { queuedPromptControlRestore, transferredDraftControls } from "./queued-prompt-controls";
 import {
   autoSteerNotice,
   attachmentsSteerByPath,
@@ -202,7 +202,8 @@ import {
   resolveWorkspaceAttachment,
   retainSupportedAttachments,
 } from "@/lib/chat/workspace-attachments";
-import { queuedPromptAttachments, queuedPromptEditText } from "@/lib/chat/queued-prompt-text";
+import { transferPrompt } from "@/lib/prompt-transfer";
+import { queuedPromptAttachments } from "@/lib/chat/queued-prompt-text";
 import { createSessionKey } from "@/lib/utils";
 import {
   conversationScrollTargetKey,
@@ -730,7 +731,14 @@ export function SharedNativeAgentController({
   const consumeBrowserAnnotations = useNativeComposeStore(
     (state) => state.consumeBrowserAnnotations,
   );
-  useNativeComposeDraftPersistence(
+  /*
+   * The settings a queued prompt carried, when its transferred draft reached
+   * this composer through recovery rather than this tab's own edit (which
+   * applies them before the transfer). Applied once, below, when the session
+   * accepts settings changes; a later choice by the user is never overridden.
+   */
+  const recoveredTransferControlsRef = useRef<Record<string, unknown> | null>(null);
+  const draftRestoreGeneration = useNativeComposeDraftPersistence(
     platform,
     data.environmentId,
     sessionKey,
@@ -739,6 +747,10 @@ export function SharedNativeAgentController({
     composeScope,
     undefined,
     () => Boolean(paneLayouts.getState().findPaneWithTab(tabId, data.environmentId)),
+    (value) => {
+      const controls = transferredDraftControls(value.metadata);
+      recoveredTransferControlsRef.current = Object.keys(controls).length > 0 ? controls : null;
+    },
   );
   const addTranscriptAnnotation = useCallback(
     (selectedText: string): TranscriptAnnotation | null => {
@@ -2126,6 +2138,26 @@ export function SharedNativeAgentController({
       composeExecutionProfiles.find((profile) => profile.id === DEFAULT_EXECUTION_PROFILE_ID) ??
       composeExecutionProfiles[0]
     )?.id;
+  useEffect(() => {
+    const saved = recoveredTransferControlsRef.current;
+    if (!saved || !composer || settingsLocked) return;
+    recoveredTransferControlsRef.current = null;
+    const controls = queuedPromptControlRestore(saved, composer, effectiveComposeProfileId);
+    if (Object.keys(controls).length === 0) return;
+    void updateControls(controls).catch(() => {
+      toast.error("This prompt was queued with different settings", {
+        id: `queued-settings:${sessionKey}`,
+        description: "They could not be restored. Check the model and settings before sending.",
+      });
+    });
+  }, [
+    composer,
+    draftRestoreGeneration,
+    effectiveComposeProfileId,
+    sessionKey,
+    settingsLocked,
+    updateControls,
+  ]);
   // The profile the picker shows: a pending choice before the backend's own.
   const selectedComposeProfileId =
     ("selectedExecutionProfileId" in optimisticControls.pending
@@ -2401,7 +2433,9 @@ export function SharedNativeAgentController({
        * the start of its next one. Literal sends and prepared prompts are text.
        */
       const userCommand =
-        preparedPrompt || submitOptions?.literal === true ? null : parseUserCommand(text);
+        preparedPrompt || draft.queuedLiteral || submitOptions?.literal === true
+          ? null
+          : parseUserCommand(text);
       if (userCommand) {
         if (
           draft.attachments.length > 0 ||
@@ -2480,7 +2514,8 @@ export function SharedNativeAgentController({
       const submittedBrowserAnnotationIds = (launchDraft?.annotations ?? draft.annotations)
         .filter((annotation) => annotation.source === "browser")
         .map((annotation) => annotation.id);
-      const literal = submitOptions?.literal === true;
+      const literal =
+        submitOptions?.literal === true || (!preparedPrompt && draft.queuedLiteral === true);
       if (
         !literal &&
         !preparedPrompt &&
@@ -4683,7 +4718,7 @@ export function SharedNativeAgentController({
   };
   const editQueuedPrompt = async (message: { id: string; text: string }) => {
     // Removing an annotation request cancels it, so the
-    // remove-then-load edit below must never run for one.
+    // composer edit below must never run for one.
     if (webAnnotationQueueOrigin(message)) throw webAnnotationQueueItemFrozenError();
     // Editing loads the prompt into the composer, so anything
     // already there would be destroyed. Refusing with a reason
@@ -4692,7 +4727,8 @@ export function SharedNativeAgentController({
     if (
       queueEditPendingRef.current ||
       submitInFlightRef.current ||
-      current.text.trim().length > 0 ||
+      current.mentions.length > 0 ||
+      current.text.length > 0 ||
       current.attachments.length > 0 ||
       current.annotations.length > 0
     ) {
@@ -4705,67 +4741,63 @@ export function SharedNativeAgentController({
         id: string;
         text: string;
       };
-      const attachments = Array.isArray(queued.attachments)
-        ? queued.attachments.flatMap((candidate) => {
-            if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-              return [];
-            }
-            const attachment = candidate as Record<string, unknown>;
-            if (
-              (attachment.type !== "file" && attachment.type !== "image") ||
-              typeof attachment.path !== "string" ||
-              !attachment.path
-            )
-              return [];
-            const type: "file" | "image" = attachment.type;
-            return [
-              {
-                id: typeof attachment.id === "string" ? attachment.id : crypto.randomUUID(),
-                type,
-                path: attachment.path,
-                name:
-                  typeof attachment.filename === "string"
-                    ? attachment.filename
-                    : (attachment.path.split("/").at(-1) ?? "attachment"),
-                ...(typeof attachment.dataUrl === "string"
-                  ? { previewUrl: attachment.dataUrl }
-                  : {}),
-              },
-            ];
-          })
-        : [];
-      // Keep the queued item recoverable if restoring its settings fails.
-      const controls = queuedPromptControlRestore(queued, composer, effectiveComposeProfileId);
-      if (Object.keys(controls).length > 0) {
-        try {
-          await updateControls(controls);
-        } catch (error) {
-          // Match Claude's specific config-route refusal as serialized by the
-          // backend. Phase alone cannot distinguish a lock from invalid controls
-          // or transport failures, and may lag behind the provider's state.
+      await transferPrompt<NativeComposeDraft["attachments"][number]>(
+        composeScope,
+        platform,
+        data.environmentId,
+        sessionKey,
+        message.id,
+        false,
+        (value) => {
+          const latest = nativeComposeDraft(composeDrafts.getState(), sessionKey);
           if (
-            platform === "claude" &&
-            error instanceof Error &&
-            error.message === "Claude session config update failed (HTTP 409): Session is running"
-          ) {
-            throw queuedSettingsLockedError(label, { cause: error });
+            latest.text ||
+            latest.mentions.length ||
+            latest.attachments.length ||
+            latest.annotations.length ||
+            latest.followUp ||
+            latest.requestId ||
+            latest.submissionPending
+          )
+            return false;
+          editComposerDraft(sessionKey, {
+            text: value.text,
+            mentions: [],
+            attachments: value.attachments,
+            annotations: [],
+          });
+          nativeComposePersistence(composeDrafts)
+            .getState()
+            .setDraftMetadata?.(sessionKey, value.metadata);
+          inputRef.current?.focusAtEnd(value.text);
+          return true;
+        },
+        async () => {
+          // Keep the queued item recoverable if restoring its settings fails.
+          const controls = queuedPromptControlRestore(queued, composer, effectiveComposeProfileId);
+          if (Object.keys(controls).length > 0) {
+            try {
+              await updateControls(controls);
+            } catch (error) {
+              // Match Claude's specific config-route refusal as serialized by the
+              // backend. Phase alone cannot distinguish a lock from invalid controls
+              // or transport failures, and may lag behind the provider's state.
+              if (
+                platform === "claude" &&
+                error instanceof Error &&
+                error.message ===
+                  "Claude session config update failed (HTTP 409): Session is running"
+              ) {
+                throw queuedSettingsLockedError(label, { cause: error });
+              }
+              throw error;
+            }
           }
-          throw error;
-        }
-      }
-      await removeQueued(message.id);
-      // Sending appends the path-reference block for the restored attachments
-      // again, so the queued copy of it must not stay in the text.
-      const text = queuedPromptEditText(message.text, attachments);
-      editComposerDraft(sessionKey, {
-        text,
-        mentions: [],
-        attachments,
-        annotations: [],
-      });
-      // Queue an end-caret request even if the store replacement has not
-      // reached the editable DOM yet. Plain focus preserves the old offset.
-      inputRef.current?.focusAtEnd(text);
+        },
+        async () => {
+          await refresh();
+        },
+      );
     } finally {
       queueEditPendingRef.current = false;
       setQueueEditPending(false);

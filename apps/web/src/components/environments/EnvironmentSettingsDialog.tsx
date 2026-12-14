@@ -9,6 +9,8 @@ import {
   type AgentSettingsTier,
 } from "@orkestrator/protocol/agent-settings";
 import { normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
+import { settingChange, useSettingsSave } from "@/components/settings/useSettingsSave";
+import { sanitizeEnvironmentName } from "@orkestrator/protocol/environment-name";
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
@@ -468,33 +470,34 @@ export function EnvironmentSettingsDialog({
   const extensionLoadSeq = useRef(0);
 
   // Track if port mappings have changed
+  const [baseline, setBaseline] = useState(environment);
+  const settings = useSettingsSave(
+    "environment",
+    environment.id,
+    open,
+    JSON.stringify([name, useGlobalDefaults, customDomains, portMappings, agentSettings]),
+    // Advance only fields a settled receipt proves were written, whichever
+    // path observed it. Concurrent input and untouched fields keep their bases.
+    (committed) =>
+      setBaseline((current) => ({
+        ...current,
+        ...Object.fromEntries(committed.map((c) => [c.field, c.after])),
+      })),
+  );
   const portMappingsChanged =
-    JSON.stringify(portMappings) !== JSON.stringify(environment.portMappings || []);
+    JSON.stringify(portMappings) !== JSON.stringify(baseline.portMappings || []);
 
   const agentSettingsChanged =
     JSON.stringify(agentSettings) !==
-    JSON.stringify(normalizeAgentSettings(environment.agentSettings));
+    JSON.stringify(normalizeAgentSettings(baseline.agentSettings));
 
   // Reset state when dialog opens. Both resets also run on the first render.
-  const resetInputs = {
-    open,
-    name: environment.name,
-    allowedDomains: environment.allowedDomains,
-    portMappings: environment.portMappings,
-    agentSettings: environment.agentSettings,
-    globalDomains,
-  };
+  const resetInputs = { open, id: environment.id };
   const [resetFor, setResetFor] = useState<typeof resetInputs | null>(null);
-  if (
-    resetFor?.open !== open ||
-    resetFor.name !== resetInputs.name ||
-    resetFor.allowedDomains !== resetInputs.allowedDomains ||
-    resetFor.portMappings !== resetInputs.portMappings ||
-    resetFor.agentSettings !== resetInputs.agentSettings ||
-    resetFor.globalDomains !== globalDomains
-  ) {
+  if (resetFor?.open !== open || resetFor.id !== environment.id) {
     setResetFor(resetInputs);
     if (open) {
+      setBaseline(environment);
       // Reset name
       setName(environment.name);
       setNameError(null);
@@ -726,6 +729,17 @@ export function EnvironmentSettingsDialog({
     setPortError(null);
   };
 
+  const savePortsBeforeRebuild = async () => {
+    if (!portMappingsChanged) return;
+    const saved = await settings.save([
+      settingChange("portMappings", baseline.portMappings, portMappings),
+    ]);
+    // The rebuild needs the ports durable, not every outstanding effect of
+    // earlier saves (a pending branch review stays reported separately).
+    if (!saved || !saved.current() || !saved.committed.some((c) => c.field === "portMappings"))
+      throw new Error("Review port settings before rebuilding.");
+  };
+
   const openResetConfirm = () => {
     setReviewedContainerId(environment.containerId);
     setResetAcknowledged(false);
@@ -741,9 +755,7 @@ export function EnvironmentSettingsDialog({
 
     setIsResetting(true);
     try {
-      if (portMappingsChanged) {
-        await nodeBackend.updatePortMappings(environment.id, portMappings);
-      }
+      await savePortsBeforeRebuild();
       onUpdate({ ...environment, status: "creating" });
       setShowResetConfirm(false);
       onOpenChange(false);
@@ -792,9 +804,7 @@ export function EnvironmentSettingsDialog({
       return;
     }
 
-    // Saving never replaces the container. The workspace lives in its
-    // filesystem, so applying new port mappings means discarding it; that is
-    // offered only as the separately named, explicitly acknowledged reset.
+    // Applying port changes requires a separate, explicit rebuild or reset.
     const portsDeferred =
       portMappingsChanged &&
       environment.environmentType !== "local" &&
@@ -809,34 +819,31 @@ export function EnvironmentSettingsDialog({
 
     setIsSaving(true);
     try {
-      let updated = environment;
-
-      // Update name if changed
-      const trimmedName = name.trim();
-      if (trimmedName !== environment.name) {
-        updated = await nodeBackend.renameEnvironment(environment.id, trimmedName);
-      }
-
-      // Update domains only when they changed (ui-performance 2006, FB-10g): a
-      // rename must not rewrite them. A real change still goes through the
-      // backend, which applies it to a running container.
-      const isFullAccess = (environment.networkAccessMode ?? "restricted") === "full";
-      const domainsToSave = useGlobalDefaults ? [] : domains || [];
-      if (!isFullAccess && !sameDomainList(domainsToSave, environment.allowedDomains ?? [])) {
-        updated = await nodeBackend.updateEnvironmentAllowedDomains(environment.id, domainsToSave);
-      }
-
-      // Update port mappings if changed (only effective after restart for running containers)
-      if (portMappingsChanged) {
-        updated = await nodeBackend.updatePortMappings(environment.id, portMappings);
-      }
-
-      // Update agent settings if changed
-      if (agentSettingsChanged) {
-        updated = await nodeBackend.updateEnvironmentAgentSettings(environment.id, agentSettings);
-      }
-
-      onUpdate(updated);
+      const changes = [];
+      // The backend stores the slug; compare and submit that form so the
+      // baseline always equals what storage holds.
+      const storedName = sanitizeEnvironmentName(name.trim());
+      if (storedName !== baseline.name)
+        changes.push(settingChange("name", baseline.name, storedName));
+      const nextDomains = domains ?? [];
+      if (!isFullAccess && !sameDomainList(nextDomains, baseline.allowedDomains ?? []))
+        changes.push(settingChange("allowedDomains", baseline.allowedDomains, nextDomains));
+      if (portMappingsChanged)
+        changes.push(settingChange("portMappings", baseline.portMappings, portMappings));
+      if (agentSettingsChanged)
+        changes.push(
+          settingChange(
+            "agentSettings",
+            baseline.agentSettings,
+            normalizeAgentSettings(agentSettings),
+          ),
+        );
+      const saved = await settings.save(changes);
+      if (!saved || !saved.current()) return;
+      const updated = await nodeBackend.getEnvironment(environment.id);
+      if (!saved.current()) return;
+      if (updated) onUpdate(updated);
+      if (!saved.complete) return;
       toast.success("Environment settings saved", {
         description: portsDeferred
           ? "Port changes are saved and apply when this container is rebuilt. The current container keeps its ports and files."
@@ -849,7 +856,7 @@ export function EnvironmentSettingsDialog({
         error: formatLogError(err),
       });
       const message = err instanceof Error ? err.message : "Failed to save settings";
-      setNameError(message);
+
       toast.error("Failed to save settings", { description: message });
     } finally {
       setIsSaving(false);
@@ -1197,7 +1204,7 @@ export function EnvironmentSettingsDialog({
                 )}
                 {environment.status === "running" && (
                   <p className="text-xs text-muted-foreground">
-                    Changes will be applied to the running container immediately.
+                    Supported containers apply saved domains immediately. Others need a rebuild.
                   </p>
                 )}
               </>
@@ -1220,11 +1227,7 @@ export function EnvironmentSettingsDialog({
                 environment={environment}
                 dockerAvailable={dockerAvailable}
                 onRestart={onRestart}
-                beforeRebuild={async () => {
-                  if (portMappingsChanged) {
-                    await nodeBackend.updatePortMappings(environment.id, portMappings);
-                  }
-                }}
+                beforeRebuild={savePortsBeforeRebuild}
                 onUpdate={onUpdate}
                 onClose={() => onOpenChange(false)}
               />
@@ -1603,6 +1606,7 @@ export function EnvironmentSettingsDialog({
             title={menuItems.find((item) => item.id === section)?.label}
             width={section === "defaults" || section === "extensions" ? "wide" : "default"}
           >
+            {settings.notice}
             {renderSection(section)}
           </SettingsPageLayout>
         )}

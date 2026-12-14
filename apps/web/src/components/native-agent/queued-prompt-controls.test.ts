@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { NativeAgentComposerState } from "@orkestrator/protocol/native-agent";
-import { queuedPromptControlRestore } from "./queued-prompt-controls";
+import { queuedPromptControlRestore, transferredDraftControls } from "./queued-prompt-controls";
 
 const composer: NativeAgentComposerState = {
   models: [],
@@ -64,5 +64,45 @@ describe("queuedPromptControlRestore", () => {
         undefined,
       ),
     ).toEqual({ modelId: "opus", reasoningId: "high", mode: "plan", promptSuggestions: true });
+  });
+});
+
+describe("transferredDraftControls", () => {
+  test("maps a transferred draft's saved settings onto the queued item's shape", () => {
+    const saved = transferredDraftControls({
+      platform: "opencode",
+      modelId: "sonnet",
+      reasoningId: "low",
+      mode: "plan",
+      fastMode: true,
+      executionProfileId: "general",
+      includeLocalSettings: false,
+      promptSuggestions: true,
+      commandSelection: { commandId: "ignored" },
+    });
+    expect(saved).toEqual({
+      model: "sonnet",
+      reasoningEffort: "low",
+      mode: "plan",
+      fastMode: true,
+      executionAgent: "general",
+      includeLocalSettings: false,
+      promptSuggestions: true,
+    });
+    expect(queuedPromptControlRestore(saved, composer, "build")).toEqual({
+      modelId: "sonnet",
+      reasoningId: "low",
+      mode: "plan",
+      fastMode: true,
+      executionProfileId: "general",
+      includeLocalSettings: false,
+      promptSuggestions: true,
+    });
+  });
+
+  test("reads nothing from a draft without saved settings", () => {
+    expect(transferredDraftControls(undefined)).toEqual({});
+    expect(transferredDraftControls(["model"])).toEqual({});
+    expect(transferredDraftControls({ mode: "other", modelId: 3 })).toEqual({});
   });
 });

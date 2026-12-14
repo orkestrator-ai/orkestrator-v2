@@ -383,7 +383,13 @@ function install() {
   });
   const state = createStore(() => ({
     updates: [] as Array<PortalLayoutUpdate | RepositoryEnvironmentOrderUpdate>,
-    reorders: [] as Array<{ nodeId: unknown; projectId: unknown; environmentIds: unknown }>,
+    reorders: [] as Array<{
+      nodeId: unknown;
+      projectId: unknown;
+      activeId: unknown;
+      overId: unknown;
+      side: unknown;
+    }>,
   }));
   window.orkestrator = {
     ...window.orkestrator!,
@@ -473,15 +479,22 @@ function install() {
               outcome: "ok",
               result: { generatedAt: new Date(0).toISOString(), entries: [], environments: [] },
             } as T;
-          if (routed === "reorder_environments") {
-            const routedArgs = args?.args as { projectId?: unknown; environmentIds?: unknown };
+          if (routed === "arrange_environment") {
+            const routedArgs = args?.args as {
+              projectId?: unknown;
+              activeId: unknown;
+              overId: unknown;
+              side: unknown;
+            };
             state.setState((current) => ({
               reorders: [
                 ...current.reorders,
                 {
                   nodeId,
                   projectId: routedArgs?.projectId,
-                  environmentIds: routedArgs?.environmentIds,
+                  activeId: routedArgs.activeId,
+                  overId: routedArgs.overId,
+                  side: routedArgs.side,
                 },
               ],
             }));

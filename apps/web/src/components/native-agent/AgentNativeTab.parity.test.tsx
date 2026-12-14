@@ -46,6 +46,7 @@ import {
   performNativeAgentSessionActionMock,
   steerNativeAgentQueuedPromptMock,
   enqueuePromptQueueMessageMock,
+  transferPendingMock,
   removePromptQueueMessageMock,
   dismissNativeAgentSuggestedPromptMock,
   updateNativeAgentControlsMock,
@@ -4022,7 +4023,7 @@ describe("AgentNativeTab", () => {
           complete = resolve;
         });
         let refreshStarted = false;
-        removePromptQueueMessageMock.mockImplementationOnce(async () => {
+        transferPendingMock.mockImplementationOnce(async () => {
           if (step === "removal") await pending;
           else {
             const projection = await sessionProjectionMock({
@@ -4039,7 +4040,7 @@ describe("AgentNativeTab", () => {
         renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("codex")} isActive />);
         const input = await screen.findByRole("textbox");
         fireEvent.click(await screen.findByRole("button", { name: "Edit queued prompt 1 of 1" }));
-        await waitFor(() => expect(removePromptQueueMessageMock).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(transferPendingMock).toHaveBeenCalledTimes(1));
         if (step === "refresh") await waitFor(() => expect(refreshStarted).toBe(true));
         expect(input.getAttribute("contenteditable")).toBe("false");
         expect(
@@ -4239,7 +4240,8 @@ describe("AgentNativeTab", () => {
       mockToastError.mockClear();
       fireEvent.click(await screen.findByRole("button", { name: "Edit queued prompt 1 of 1" }));
       await waitFor(() => expect(input.textContent).toBe("Queued task"));
-      expect(removePromptQueueMessageMock).toHaveBeenCalled();
+      expect(transferPendingMock).toHaveBeenCalled();
+      expect(removePromptQueueMessageMock).not.toHaveBeenCalled();
       expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
       expect(mockToastError).not.toHaveBeenCalled();
     });
@@ -4348,6 +4350,8 @@ describe("AgentNativeTab", () => {
         const button = await screen.findByRole("button", { name });
         if (action === "steer")
           steerNativeAgentQueuedPromptMock.mockRejectedValueOnce(new Error("Disconnected"));
+        else if (action === "edit")
+          transferPendingMock.mockRejectedValueOnce(new Error("Disconnected"));
         else removePromptQueueMessageMock.mockRejectedValueOnce(new Error("Disconnected"));
         mockToastError.mockClear();
         fireEvent.click(button);
@@ -4355,7 +4359,9 @@ describe("AgentNativeTab", () => {
           expect(mockToastError).toHaveBeenCalledWith(
             action === "steer"
               ? "Could not steer the running turn: Disconnected"
-              : "Could not confirm the prompt queue update. Wait for the queue to refresh before retrying.",
+              : action === "edit"
+                ? "Prompt transfer unconfirmed. Check the queue and draft before continuing."
+                : "Could not confirm the prompt queue update. Wait for the queue to refresh before retrying.",
           ),
         );
         await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());

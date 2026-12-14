@@ -24,6 +24,16 @@ const startBuildPipelineMock = mock(async (_input: unknown) =>
     projectId: "project-1",
   }),
 );
+const noOperation = { installationId: "install-1", namespace: "ns-1", operation: null };
+const getTicketOperationMock = mock(async (_input: unknown): Promise<unknown> => noOperation);
+const getBuildPipelineMock = mock(async (id: string) => ({
+  snapshot: buildPipelineFixture({
+    id,
+    environmentId: "env-new",
+    taskId: "task-1",
+    projectId: "project-1",
+  }),
+}));
 const getKanbanImageDataMock = mock(async (imageId: string) =>
   imageId === "image-bad" ? Promise.reject(new Error("missing image")) : `data:${imageId}`,
 );
@@ -31,6 +41,8 @@ const getKanbanImageDataMock = mock(async (imageId: string) =>
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
   launchBuildPipeline: startBuildPipelineMock,
+  getTicketOperation: getTicketOperationMock,
+  getBuildPipeline: getBuildPipelineMock,
   getKanbanImageData: getKanbanImageDataMock,
 }));
 
@@ -97,6 +109,29 @@ function startInput() {
   return startBuildPipelineMock.mock.calls[0]?.[0] as Record<string, unknown>;
 }
 
+function ticketOperation(state: string, extra: Record<string, unknown> = {}) {
+  return {
+    ...noOperation,
+    operation: {
+      operationId: "op-1",
+      revision: 1,
+      stage: state,
+      state,
+      setup: "none",
+      actions: [],
+      ...extra,
+    },
+  };
+}
+
+function launchKeys() {
+  return startBuildPipelineMock.mock.calls.map(
+    (call) => (call[0] as { requestId: string }).requestId,
+  );
+}
+
+const PENDING_LAUNCHES = "orkestrator.pending-build-launches.v1";
+
 function buildTabs(environmentId: string) {
   const state = appCommandStore(paneLayoutStore).getState().environments.get(environmentId);
   return state ? getAllLeaves(state.root).flatMap((leaf) => leaf.tabs) : [];
@@ -107,6 +142,8 @@ describe("useBuildPipeline", () => {
     cleanup();
     localStorage.clear();
     startBuildPipelineMock.mockClear();
+    getTicketOperationMock.mockClear();
+    getBuildPipelineMock.mockClear();
     getKanbanImageDataMock.mockClear();
     appCommandStore(buildPipelineStore).setState({
       pipelines: new Map(),
@@ -124,7 +161,7 @@ describe("useBuildPipeline", () => {
     });
   });
 
-  test("starts from a Kanban snapshot and leaves build-tab creation to the backend", async () => {
+  test("starts from a Kanban revision and leaves build-tab creation to the backend", async () => {
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
 
     let pipelineId: string | undefined;
@@ -136,13 +173,9 @@ describe("useBuildPipeline", () => {
     expect(startBuildPipelineMock).toHaveBeenCalledTimes(1);
     const input = startBuildPipelineMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(input.agentType).toBe("codex");
-    expect(input.taskSnapshot).toEqual({
-      title: "Ship feature",
-      description: "Implement the feature",
-      acceptanceCriteria: "It works",
-      comments: [{ text: "Remember tests" }],
-      images: [{ filename: "good.png", data: "data:image-good" }],
-    });
+    expect(input.taskSnapshot).toBeUndefined();
+    expect(input.revision).toBe(task.updatedAt ?? task.createdAt);
+    expect(getKanbanImageDataMock).not.toHaveBeenCalled();
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-new");
     expect(appCommandStore(uiStore).getState().collapsedProjects).not.toContain("project-1");
     expect(buildTabs("env-new")).toEqual([]);
@@ -263,7 +296,7 @@ describe("useBuildPipeline", () => {
     }
   });
 
-  test("converts Linear and GitHub issues into backend-owned task snapshots", async () => {
+  test("sends Linear and GitHub references without ticket bodies", async () => {
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
     await act(async () => {
       await result.current.startBuildFromLinearIssue(
@@ -298,10 +331,7 @@ describe("useBuildPipeline", () => {
         issueIdentifier: "ENG-42",
       }),
     );
-    expect(linear.taskSnapshot.comments).toContainEqual({
-      text: "Ada: A comment",
-    });
-
+    expect(linear.taskSnapshot).toBeUndefined();
     startBuildPipelineMock.mockClear();
     await act(async () => {
       await result.current.startBuildFromGitHubIssue(
@@ -329,10 +359,10 @@ describe("useBuildPipeline", () => {
     expect(github.taskId).toBe("github:acme/widget#7");
     expect(github.existingEnvironmentId).toBe("env-existing");
     expect(github.featurePlanId).toBe("feature-1");
-    expect(github.taskSnapshot.comments).toEqual([{ text: "@grace: Please fix" }]);
+    expect(github.taskSnapshot).toBeUndefined();
   });
 
-  test("preserves supported Linear metadata and both comment attribution forms", async () => {
+  test("preserves supported Linear metadata without sending discussion", async () => {
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
 
     await act(async () => {
@@ -374,13 +404,7 @@ describe("useBuildPipeline", () => {
       teamKey: "ENG",
       updatedAt: "2026-07-29",
     });
-    expect(input.taskSnapshot.comments).toEqual([
-      { text: "Linear issue: ENG-42" },
-      { text: "URL: https://linear.example/ENG-42" },
-      { text: "Status: In Progress" },
-      { text: "Ada: Attributed comment" },
-      { text: "Unattributed comment" },
-    ]);
+    expect(input.revision).toBe("2026-07-29");
     // Creator, assignee, and creation dates are accepted input metadata, but
     // are deliberately not invented as fields on the narrower protocol source.
     expect(input.source).not.toHaveProperty("creatorName");
@@ -410,11 +434,7 @@ describe("useBuildPipeline", () => {
       );
     });
 
-    expect((startInput().taskSnapshot as { comments: Array<{ text: string }> }).comments).toEqual([
-      { text: "Linear issue: ENG-42" },
-      { text: "URL: https://linear.example/ENG-42" },
-      { text: "Status: In Progress" },
-    ]);
+    expect(startInput().includeComments).toBe(false);
   });
 
   test("omits optional Linear context when it is unavailable", async () => {
@@ -436,14 +456,13 @@ describe("useBuildPipeline", () => {
     });
 
     const input = startInput() as Record<string, any>;
-    expect(input.namingPrompt).toBe("ENG-42\n\nLinear title");
-    expect(input.taskSnapshot.comments).toEqual([{ text: "Linear issue: ENG-42" }]);
+    expect(input.namingPrompt).toBeUndefined();
     expect(input.source.issueUrl).toBeUndefined();
     expect(input.source.status).toBe("");
     expect(input.source.teamKey).toBeUndefined();
   });
 
-  test("preserves supported GitHub dates and both comment attribution forms", async () => {
+  test("preserves supported GitHub dates without sending discussion", async () => {
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
 
     await act(async () => {
@@ -484,10 +503,7 @@ describe("useBuildPipeline", () => {
       status: "open",
       updatedAt: "2026-07-30",
     });
-    expect(input.taskSnapshot.comments).toEqual([
-      { text: "@ada: Attributed comment" },
-      { text: "Unattributed comment" },
-    ]);
+    expect(input.revision).toBe(input.source.updatedAt);
     // The protocol source identifies the issue; personal metadata and comment
     // dates stay out of that durable routing object.
     expect(input.source).not.toHaveProperty("authorLogin");
@@ -586,7 +602,7 @@ describe("useBuildPipeline", () => {
 
   test("an unknown-command answer fails the launch like any other error", async () => {
     startBuildPipelineMock.mockImplementationOnce(async () => {
-      throw new Error("Unknown backend command: launch_build_pipeline");
+      throw new Error("Unknown backend command: launch_ticket_build");
     });
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
 
@@ -597,7 +613,7 @@ describe("useBuildPipeline", () => {
 
     expect(pipelineId).toBeUndefined();
     expect(toastErrorMock).toHaveBeenCalledWith("Failed to start build pipeline", {
-      description: "Unknown backend command: launch_build_pipeline",
+      description: "Unknown backend command: launch_ticket_build",
     });
   });
 
@@ -627,6 +643,129 @@ describe("useBuildPipeline", () => {
     expect(toastErrorMock).toHaveBeenCalledWith("Failed to start build pipeline", {
       description: "Unknown error",
     });
+  });
+
+  test("a launch whose reply and status read were both lost reconciles its key after a reload", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    const first = renderHookInAppCommandScope(() => useBuildPipeline());
+
+    let pipelineId: string | undefined = "unset";
+    await act(async () => {
+      pipelineId = await first.result.current.startBuild(task, "local");
+    });
+    expect(pipelineId).toBeUndefined();
+    const [requestId] = launchKeys();
+    // The key outlives the failure, and holds no ticket content.
+    const stored = localStorage.getItem(PENDING_LAUNCHES) ?? "";
+    expect(stored).toContain(requestId!);
+    expect(stored).not.toContain(task.title);
+    expect(stored).not.toContain(task.description);
+
+    // Still unreachable: nothing is started under a new key.
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    await act(async () => {
+      pipelineId = await first.result.current.startBuild(task, "local");
+    });
+    expect(pipelineId).toBeUndefined();
+    expect(startBuildPipelineMock).toHaveBeenCalledTimes(1);
+
+    // A reload: only the browser's storage survives. The first build has
+    // since ended, so the backend's active-build guard no longer applies.
+    first.unmount();
+    cleanup();
+    getTicketOperationMock.mockResolvedValueOnce(
+      ticketOperation("succeeded", { pipelineId: "pipeline-new", environmentId: "env-new" }),
+    );
+    getBuildPipelineMock.mockResolvedValueOnce({
+      snapshot: buildPipelineFixture({
+        id: "pipeline-new",
+        environmentId: "env-new",
+        taskId: "task-1",
+        projectId: "project-1",
+        phase: "complete",
+      }),
+    });
+    const reloaded = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      pipelineId = await reloaded.result.current.startBuild(task, "local");
+    });
+
+    expect(pipelineId).toBe("pipeline-new");
+    expect(startBuildPipelineMock).toHaveBeenCalledTimes(1);
+    expect(getTicketOperationMock.mock.calls.at(-1)?.[0]).toEqual({
+      projectId: "project-1",
+      taskId: "task-1",
+      requestId,
+    });
+    expect(appCommandStore(buildPipelineStore).getState().pipelines.has("pipeline-new")).toBe(true);
+    expect(localStorage.getItem(PENDING_LAUNCHES)).toBeNull();
+  });
+
+  test("a pending launch known to have failed gives the next click a fresh key", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      await result.current.startBuild(task, "local");
+    });
+
+    getTicketOperationMock.mockResolvedValueOnce(ticketOperation("failed"));
+    let pipelineId: string | undefined;
+    await act(async () => {
+      pipelineId = await result.current.startBuild(task, "local");
+    });
+
+    expect(pipelineId).toBe("pipeline-new");
+    const [lost, fresh] = launchKeys();
+    expect(launchKeys()).toHaveLength(2);
+    expect(fresh).not.toBe(lost);
+    expect(getTicketOperationMock.mock.calls.at(-1)?.[0]).toMatchObject({ requestId: lost });
+    expect(localStorage.getItem(PENDING_LAUNCHES)).toBeNull();
+  });
+
+  test("a pending launch that started for an older revision does not block a new build", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockRejectedValueOnce(new Error("connection lost"));
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      await result.current.startBuild(task, "local");
+    });
+
+    getTicketOperationMock.mockResolvedValueOnce(
+      ticketOperation("succeeded", { pipelineId: "pipeline-old" }),
+    );
+    await act(async () => {
+      await result.current.startBuild({ ...task, updatedAt: "2026-12-01" }, "local");
+    });
+
+    expect(launchKeys()).toHaveLength(2);
+    expect(launchKeys()[1]).not.toBe(launchKeys()[0]);
+    expect(startBuildPipelineMock.mock.calls[1]?.[0]).toMatchObject({ revision: "2026-12-01" });
+    expect(getBuildPipelineMock).not.toHaveBeenCalled();
+  });
+
+  test("a launch still being admitted is reported, not started again", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("connection lost"));
+    getTicketOperationMock.mockResolvedValueOnce(ticketOperation("running"));
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+    await act(async () => {
+      await result.current.startBuild(task, "local");
+    });
+
+    toastErrorMock.mockClear();
+    getTicketOperationMock.mockResolvedValueOnce(ticketOperation("running"));
+    let pipelineId: string | undefined = "unset";
+    await act(async () => {
+      pipelineId = await result.current.startBuild(task, "local");
+    });
+
+    expect(pipelineId).toBeUndefined();
+    expect(startBuildPipelineMock).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).toHaveBeenCalledWith("Failed to start build pipeline", {
+      description: "This ticket's previous build request is still starting.",
+    });
+    expect(localStorage.getItem(PENDING_LAUNCHES)).toContain(launchKeys()[0]!);
   });
 
   test("navigation does not synthesize a build tab before backend layout hydration", async () => {

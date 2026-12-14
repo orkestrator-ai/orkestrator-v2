@@ -98,7 +98,20 @@ for (const stored of [undefined, true]) {
       },
     };
     appCommandStore(configStore).setState({ config });
-    const save = spyOn(backend, "patchRepositorySettings").mockResolvedValue(config);
+    const receipt = {
+      installationId: "node",
+      namespace: "ns",
+      operation: {
+        operationId: "op",
+        revision: 2,
+        state: "succeeded" as const,
+        stage: "saved",
+        actions: [],
+      },
+    };
+    spyOn(backend, "getSettingsSave").mockResolvedValue(receipt);
+    spyOn(backend, "getRepositoryConfig").mockResolvedValue(config.repositories[project.id]!);
+    const save = spyOn(backend, "saveWorkspaceSettings").mockResolvedValue(receipt);
     const close = mock(() => {});
     try {
       renderInAppCommandScope(<RepositorySettings project={project} open onOpenChange={close} />);
@@ -111,9 +124,16 @@ for (const stored of [undefined, true]) {
       expect(control.getAttribute("aria-checked")).toBe(String(stored !== true));
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-      expect(save.mock.calls[0]![0]).toBe(project.id);
-      expect(save.mock.calls[0]![1]).toEqual(stored ? {} : { coordinatorOtherEnvironments: true });
-      expect(save.mock.calls[0]![2]).toEqual(stored ? ["coordinatorOtherEnvironments"] : []);
+      expect(save.mock.calls[0]![0]).toMatchObject({
+        targetId: project.id,
+        changes: [
+          {
+            field: "coordinatorOtherEnvironments",
+            before: stored ?? null,
+            after: stored ? null : true,
+          },
+        ],
+      });
       await waitFor(() => expect(close).toHaveBeenCalledWith(false));
     } finally {
       appCommandStore(configStore).setState({ config: original });

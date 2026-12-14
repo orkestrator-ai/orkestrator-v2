@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:2becbf26f33c70cf36ab0ea4d43077886f6b873d610f995ce31c554388fdfa25",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "kind": {
+          "enum": ["create", "fork", "start", "restart", "stop", "delete"],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "targetId"],
+      "type": "object"
+    }
+  }
+}

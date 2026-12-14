@@ -51,11 +51,15 @@ import { ProjectIconImage } from "@/components/federation/MachineDot";
 import type { Project, RepositoryConfig, PortMapping, PortProtocol } from "@/types";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import { SettingsPageLayout } from "./SettingsPageLayout";
+import { settingChange, useSettingsSave } from "./useSettingsSave";
+import { isSettingBranchName } from "@orkestrator/protocol/public-api-resources";
 import { repositorySettingsPatch } from "./repository-settings-patch";
 import { COORDINATOR_OTHER_ENVIRONMENTS_SETTING_LABEL } from "@orkestrator/protocol/coordinator";
 import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.settings");
+/** Fields saved on the project record; every other setting is repository configuration. */
+const PROJECT_FIELDS = new Set(["name", "gitUrl", "localPath", "icon"]);
 
 interface RepositorySettingsProps {
   project: Project;
@@ -88,7 +92,7 @@ export function RepositorySettings({
   const pickHostPath = usePickHostPath();
   const nodeBackend = useScopeBackend();
   const getRepositoryConfig = useConfigStore((state) => state.getRepositoryConfig);
-  const setConfig = useConfigStore((state) => state.setConfig);
+  const setRepositoryConfig = useConfigStore((state) => state.setRepositoryConfig);
   const config = useConfigStore((state) => state.config);
   const enabledPlatforms = useMemo(
     () => normalizeAgentPlatforms(config.global.enabledAgentPlatforms),
@@ -131,6 +135,7 @@ export function RepositorySettings({
     initialConfig.coordinatorOtherEnvironments === true,
   );
   // The record the form was loaded from: a save sends only what differs from it.
+  const [baselineProject, setBaselineProject] = useState(project);
   const [baselineConfig, setBaselineConfig] = useState<RepositoryConfig>(initialConfig);
   const tiers = useMemo(
     () => ({ ...agentSettingsTiers(config, project.id), repository: agentSettings }),
@@ -139,16 +144,35 @@ export function RepositorySettings({
   const [isSaving, setIsSaving] = useState(false);
 
   // Reset form when project changes or dialog opens
-  const formResetKey = open
-    ? JSON.stringify([project.id, project.name, project.gitUrl, project.localPath, project.icon])
-    : null;
+  const formResetKey = open ? project.id : null;
   const [formFor, setFormFor] = useState(formResetKey);
+  // A remote icon replacement invalidates a pending conversion. Keep edits
+  // to this and every other field anchored to their original values.
+  if (
+    formFor === formResetKey &&
+    open &&
+    baselineProject.icon !== project.icon &&
+    icon === (baselineProject.icon ?? null)
+  ) {
+    setBaselineProject({ ...baselineProject, icon: project.icon });
+    setIcon(project.icon ?? null);
+    setIsConvertingIcon(false);
+  }
+  // Any remote icon change invalidates the conversion in flight (the layout
+  // effect below fences it), so it must also release the busy state, even
+  // when a local icon choice is kept.
+  const [seenIcon, setSeenIcon] = useState(project.icon);
+  if (seenIcon !== project.icon) {
+    setSeenIcon(project.icon);
+    setIsConvertingIcon(false);
+  }
   if (formFor !== formResetKey) {
     setFormFor(formResetKey);
     setIsConvertingIcon(false);
     if (formResetKey !== null) {
       setIsReadingRemote(false);
       // Reset project fields
+      setBaselineProject(project);
       setProjectName(project.name);
       setGitUrl(project.gitUrl);
       setLocalPath(project.localPath || "");
@@ -181,7 +205,7 @@ export function RepositorySettings({
     () => () => {
       iconConversionGeneration.current += 1;
     },
-    [formResetKey],
+    [formResetKey, project.icon],
   );
 
   const abandonIconConversion = () => {
@@ -426,6 +450,40 @@ export function RepositorySettings({
     return { valid: true };
   }, [portMappings]);
 
+  const settings = useSettingsSave(
+    "project",
+    project.id,
+    open,
+    JSON.stringify([
+      projectName,
+      gitUrl,
+      localPath,
+      icon,
+      defaultBranch,
+      prBaseBranch,
+      portMappings,
+      filesToCopy,
+      entryPort,
+      agentSettings,
+      coordinatorOtherEnvironments,
+    ]),
+    // Advance only fields a settled receipt proves were written, whichever
+    // path observed it; a partial project save may prove only the settings.
+    (committed) => {
+      const project = committed.filter((c) => PROJECT_FIELDS.has(c.field));
+      const repository = committed.filter((c) => !PROJECT_FIELDS.has(c.field));
+      if (project.length)
+        setBaselineProject((current) => ({
+          ...current,
+          ...Object.fromEntries(project.map((c) => [c.field, c.after])),
+        }));
+      if (repository.length)
+        setBaselineConfig((current) => ({
+          ...current,
+          ...Object.fromEntries(repository.map((c) => [c.field, c.after ?? undefined])),
+        }));
+    },
+  );
   const handleSave = async () => {
     if (isReadingRemote || isConvertingIcon) return;
     // Validate project name
@@ -447,6 +505,21 @@ export function RepositorySettings({
       return;
     }
 
+    // The backend refuses these too; saying so here keeps the request local.
+    for (const [key, value, label] of [
+      ["defaultBranch", defaultBranch, "default branch"],
+      ["prBaseBranch", prBaseBranch, "PR base branch"],
+    ] as const) {
+      if (value !== baselineConfig[key] && !isSettingBranchName(value)) {
+        toast.error(`Invalid ${label}`, {
+          description: value.trim()
+            ? `"${value}" is not a valid branch name.`
+            : "The branch name cannot be empty.",
+        });
+        return;
+      }
+    }
+
     // Validate files to copy
     const filesValidation = validateFilesToCopy();
     if (!filesValidation.valid) {
@@ -462,25 +535,21 @@ export function RepositorySettings({
       const trimmedName = projectName.trim();
       const trimmedGitUrl = gitUrl.trim();
       const trimmedPath = localPath.trim() || null;
-      const projectChanged =
-        trimmedName !== project.name ||
-        trimmedGitUrl !== project.gitUrl ||
-        trimmedPath !== project.localPath ||
-        icon !== (project.icon ?? null);
-
-      if (projectChanged && onUpdateProject) {
-        await onUpdateProject({
-          ...project,
-          name: trimmedName,
-          gitUrl: trimmedGitUrl,
-          localPath: trimmedPath,
-          icon,
-        });
-      }
+      const metadata = { name: trimmedName, gitUrl: trimmedGitUrl, localPath: trimmedPath, icon };
+      const fields = (Object.keys(metadata) as (keyof typeof metadata)[]).filter(
+        (key) => metadata[key] !== (baselineProject[key] ?? null),
+      );
 
       // Update repository config - filter out empty file paths
       const cleanedFilesToCopy = filesToCopy.filter((f) => f.trim() !== "");
-      const parsedEntryPort = entryPort.trim() ? parseInt(entryPort.trim(), 10) : undefined;
+      const parsedEntryPort = entryPort.trim() ? Number(entryPort.trim()) : undefined;
+      if (
+        parsedEntryPort !== undefined &&
+        (!Number.isInteger(parsedEntryPort) || parsedEntryPort < 1 || parsedEntryPort > 65535)
+      ) {
+        toast.error("Entry port must be between 1 and 65535");
+        return;
+      }
       const repoConfig: RepositoryConfig = {
         defaultBranch,
         prBaseBranch,
@@ -495,11 +564,21 @@ export function RepositorySettings({
       };
 
       // Only the edited fields travel; the backend merges them onto its own
-      // record, so another window's change to a different field is kept. An
-      // empty patch still returns the authoritative record.
+      // record, so another window's change to a different field is kept.
       const { updates, unset } = repositorySettingsPatch(repoConfig, baselineConfig);
-      const newConfig = await nodeBackend.patchRepositorySettings(project.id, updates, unset);
-      setConfig(newConfig);
+      const keys = [...(Object.keys(updates) as (keyof RepositoryConfig)[]), ...unset];
+      const ok = await settings.save([
+        ...fields.map((key) => settingChange(key, baselineProject[key], metadata[key])),
+        ...keys.map((key) => settingChange(key, baselineConfig[key], updates[key])),
+      ]);
+      if (!ok || !ok.complete || !ok.current()) return;
+      if (fields.length) await onUpdateProject?.({ ...baselineProject, ...metadata });
+      if (!ok.current()) return;
+      if (keys.length) {
+        const latest = await nodeBackend.getRepositoryConfig(project.id);
+        if (!ok.current()) return;
+        setRepositoryConfig(project.id, latest);
+      }
 
       toast.success("Settings saved");
       onOpenChange(false);
@@ -991,6 +1070,7 @@ export function RepositorySettings({
           title={repoMenuItems.find((item) => item.id === section)?.label}
           width={section === "defaults" ? "wide" : "default"}
         >
+          {settings.notice}
           {renderRepoSection(section)}
         </SettingsPageLayout>
       )}

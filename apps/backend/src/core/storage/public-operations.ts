@@ -73,10 +73,15 @@ interface NamespaceRecords {
 /** Namespaces whose parsed rows are kept; more than a retention window ever holds. */
 const MAX_CACHED_NAMESPACES = 32;
 
-// Creates may race removal. The final empty-project fence orders their commits.
+// Ticket saves and launches must finish before removal can tear down their project.
+// Creates may race removal too; the final empty-project fence orders their commits.
 const REMOVAL_CONFLICTS = new Set<OperationName>([
+  "ticket.create",
+  "build.launch",
   "project.remove",
   "project.update",
+  "project.config.set",
+  "environment.config.set",
   "environment.delete",
   "environment.recreate",
   "environment.start",
@@ -84,6 +89,14 @@ const REMOVAL_CONFLICTS = new Set<OperationName>([
 ]);
 
 export interface AdmitPublicOperationInput {
+  /** A reviewed retry must still name the latest attempt under the admission lease. */
+  expectedLatestOperationId?: string;
+  /**
+   * Return the latest earlier operation of this authority, action and scope,
+   * read under the admission lease, as `predecessor`. A caller that carries
+   * outcomes forward must not use a copy read before admission.
+   */
+  withPredecessor?: boolean;
   fleet?: PublicOperationRecord["fleet"];
   authority: PublicAuthority;
   action: OperationName;
@@ -393,9 +406,11 @@ export class PublicOperationsRepository {
    * existing record for the same key. Nothing may run before this resolves;
    * if it throws, the caller must not execute.
    */
-  async admitPublicOperation(
-    input: AdmitPublicOperationInput,
-  ): Promise<{ record: PublicOperationRecord; replayed: boolean }> {
+  async admitPublicOperation(input: AdmitPublicOperationInput): Promise<{
+    record: PublicOperationRecord;
+    replayed: boolean;
+    predecessor?: PublicOperationRecord | null;
+  }> {
     const now = input.now ?? Date.now();
     return this.enqueuePublicOperationMutation(async () => {
       const index = await this.indexWithCurrent(now);
@@ -433,8 +448,58 @@ export class PublicOperationsRepository {
         }
         return { record: structuredClone(existing), replayed: true };
       }
+      const latest =
+        input.expectedLatestOperationId !== undefined || input.withPredecessor
+          ? await this.latestPublicOperation(input.authority, input.action, input.scope)
+          : null;
+      if (input.expectedLatestOperationId !== undefined) {
+        if (latest?.operationId !== input.expectedLatestOperationId)
+          throw new PublicActionError(
+            "revision-conflict",
+            "The operation has changed. Refresh before retrying.",
+          );
+      }
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
+      // The owner holds the runtime through both halves of restart. Once setup
+      // is handed off, an explicit stop/delete must still be able to interrupt it.
+      let busy = false;
+      const environmentId = input.resources?.environmentId;
+      if (environmentId && REMOVAL_CONFLICTS.has(input.action)) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.resources.environmentId === environmentId &&
+                isActiveRecord(row) &&
+                (row.resolved?.workspaceLifecycle ||
+                  (input.resolved?.workspaceLifecycle && REMOVAL_CONFLICTS.has(row.action))) &&
+                !(
+                  ["setup", "opening-agent"].includes(row.stage) &&
+                  ["environment.stop", "environment.delete"].includes(input.action)
+                ),
+            )
+          ) {
+            if (!input.resolved?.workspaceLifecycle)
+              throw new PublicActionError("busy", "Environment lifecycle operation in progress");
+            busy = true;
+            break;
+          }
+        }
+      }
+      if (input.action === "prompt.transfer") {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.action === input.action && row.scope === input.scope && isActiveRecord(row),
+            )
+          )
+            throw new PublicActionError("busy", "Another prompt transfer is in progress");
+        }
+      }
       if (input.scope.startsWith("workspace-tab:")) {
         for (const entry of index.namespaces) {
           const rows = await this.loadNamespaceRecords(entry.id);
@@ -479,10 +544,15 @@ export class PublicOperationsRepository {
               (row) =>
                 row.resources.projectId === projectId &&
                 isActiveRecord(row) &&
-                (row.action === "project.remove" ||
+                ((input.scope.startsWith("settings:environment:") && row.scope === input.scope) ||
+                  row.action === "project.remove" ||
                   (input.action === "project.remove" && REMOVAL_CONFLICTS.has(row.action))),
             )
           ) {
+            if (input.resolved?.workspaceLifecycle && environmentId) {
+              busy = true;
+              break;
+            }
             throw new PublicActionError("busy", "Another project operation is in progress");
           }
         }
@@ -556,15 +626,24 @@ export class PublicOperationsRepository {
         fingerprint: input.fingerprint,
         ...(input.resolved ? { resolved: input.resolved } : {}),
         revision: 1,
-        state: "admitted",
-        stage: "admitted",
+        state: busy ? "failed" : "admitted",
+        stage: busy ? "busy" : "admitted",
+        ...(busy
+          ? {
+              completedAt: timestamp,
+              error: {
+                code: "busy" as const,
+                message: "Environment lifecycle operation in progress",
+              },
+            }
+          : {}),
         resources: input.resources ?? {},
         generation: input.generation,
         createdAt: timestamp,
         updatedAt: timestamp,
       });
       this.saveNamespaceRecord(record);
-      return { record, replayed: false };
+      return { record, replayed: false, ...(input.withPredecessor ? { predecessor: latest } : {}) };
     });
   }
 
@@ -826,6 +905,7 @@ export class PublicOperationsRepository {
     action: PublicOperationRecord["action"],
     scope: string,
     kind?: string,
+    ticketId?: string,
   ): Promise<PublicOperationRecord | null> {
     const index = await this.loadPublicOperationIndex();
     let latest: PublicOperationRecord | null = null;
@@ -838,6 +918,7 @@ export class PublicOperationsRepository {
           (kind && row.resolved?.kind !== kind)
         )
           continue;
+        if (ticketId !== undefined && row.result?.ticketId !== ticketId) continue;
         if (isActiveRecord(row)) return structuredClone(row);
         if (!latest || row.createdAt >= latest.createdAt) latest = row;
       }

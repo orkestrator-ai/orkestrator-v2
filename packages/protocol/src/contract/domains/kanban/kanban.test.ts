@@ -69,6 +69,7 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   delete_kanban_image: ["taskId", "imageId"],
   get_kanban_image_data: ["imageId"],
   get_project_notes: ["projectId", "knownManifestGeneration", "knownResourceRevision"],
+  commit_project_notes: ["projectId", "content", "expectedRevision"],
   save_project_notes: ["projectId", "content"],
   get_feature_plans: ["projectId", "knownManifestGeneration", "knownResourceRevision"],
   create_feature_plan: ["projectId"],
@@ -128,8 +129,9 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   copy_linear_connection_from_node: ["nodeId"],
 };
 
-/** The Linear board commands and the one-ticket read (PL-3), new in domain version 2. */
+/** Checked notes, the Linear board commands and the one-ticket read (PL-3), new in domain version 2. */
 const SINCE_2 = new Set([
+  "commit_project_notes",
   "get_kanban_task",
   "get_linear_teams",
   "get_linear_board_link",
@@ -168,9 +170,9 @@ function argsError(def: AnyCommandDef, raw: unknown): string {
 }
 
 describe("kanban definitions", () => {
-  it("cover the 44 commands once, the Linear board ones and the ticket read since version 2", () => {
-    expect(ALL).toHaveLength(44);
-    expect(new Set(ALL.map((def) => def.name)).size).toBe(44);
+  it("cover the 45 commands once, the Linear board ones and the ticket read since version 2", () => {
+    expect(ALL).toHaveLength(45);
+    expect(new Set(ALL.map((def) => def.name)).size).toBe(45);
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(HANDLER_KEYS).sort());
     for (const def of ALL) {
       expect({ name: def.name, since: def.since, domain: def.domain.name }).toEqual({
@@ -215,6 +217,7 @@ describe("kanban definitions", () => {
       ALL.filter((def) => def.critical.length).map((def) => [def.name, [...def.critical]]),
     );
     expect(critical).toEqual({
+      commit_project_notes: ["expectedRevision"],
       delete_idle_kanban_task: ["projectId"],
       add_kanban_task: ["requestId", "markdown", "sections", "labels"],
       update_kanban_task: ["markdown", "sections", "labels", "preserveDoneStatus"],

@@ -21,11 +21,17 @@ function orderBytes(ref: ProjectRef, ids: readonly string[]): number {
   return bytes;
 }
 
-type Write = { ref: ProjectRef; ids: readonly string[]; onError: (error: unknown) => void };
-type Pending = { latest: Write; writing: boolean; cleanup?: () => void };
+type Move = Parameters<typeof reorderFederatedEnvironments>[2];
+type Write = {
+  move: Move;
+  ref: ProjectRef;
+  ids: readonly string[];
+  onError: (error: unknown) => void;
+};
+type Pending = { queue: Write[]; latest: Write; writing: boolean; cleanup?: () => void };
 
 /**
- * One active write and one latest pending order per owner/project. Owned by
+ * One active write and a bounded queue of relative moves per owner/project. Owned by
  * the portal, so hiding or remounting a sidebar neither cancels nor duplicates
  * a write. Only an acknowledged write can release the next one; an ambiguous
  * outcome discards queued work rather than racing a possibly still running write.
@@ -67,22 +73,32 @@ export function createRemoteOrderWrites(portal: PortalStore) {
 
   const send = (key: string, entry: Pending, write: Write) => {
     entry.writing = true;
-    void reorderFederatedEnvironments(portal, write.ref, write.ids).then(
+    void reorderFederatedEnvironments(portal, write.ref, write.move, write.ids).then(
       () => {
         entry.writing = false;
-        if (entry.latest !== write) send(key, entry, entry.latest);
-        else settle(key, entry, write);
+        const next = entry.queue.shift();
+        if (next) send(key, entry, next);
+        else settle(key, entry, entry.latest);
       },
       (error: unknown) => {
+        // Each submit hears about its own write: the failed one gets the
+        // cause, and moves still queued behind it are reported as not sent.
+        const dropped = entry.queue.splice(0);
         forget(key, entry);
         write.onError(error);
+        for (const queued of dropped)
+          queued.onError(
+            new Error(
+              "This move was not sent because an earlier move failed. Refresh the machine.",
+            ),
+          );
       },
     );
   };
 
   return {
     store,
-    submit(ref: ProjectRef, ids: readonly string[], onError: Write["onError"]) {
+    submit(ref: ProjectRef, ids: readonly string[], move: Move, onError: Write["onError"]) {
       const key = projectKey(ref);
       if (
         ids.length > MAX_SUMMARY_ENVIRONMENTS_PER_PROJECT ||
@@ -95,14 +111,19 @@ export function createRemoteOrderWrites(portal: PortalStore) {
         onError(new Error("Too many pending environment reorders. Try again once they finish."));
         return;
       }
-      const write: Write = { ref, ids: [...ids], onError };
+      const write: Write = { move, ref, ids: [...ids], onError };
       let entry = pending.get(key);
       if (entry) {
+        if (entry.queue.length >= 32) {
+          onError(new Error("Too many pending moves"));
+          return;
+        }
+        if (entry.writing) entry.queue.push(write);
         entry.cleanup?.();
         entry.cleanup = undefined;
         entry.latest = write;
       } else {
-        entry = { latest: write, writing: false };
+        entry = { queue: [], latest: write, writing: false };
         pending.set(key, entry);
       }
       store.setState((current) => new Map(current).set(key, write.ids), true);

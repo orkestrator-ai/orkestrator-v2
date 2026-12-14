@@ -221,6 +221,34 @@ describe("startKanbanBuildInBackground", () => {
     }
   });
 
+  test("a start that waited for a clear launches the cleared ticket's revision", async () => {
+    let clearFinished!: () => void;
+    const clear = new Promise<void>((resolve) => (clearFinished = resolve));
+    const store = appCommandStore(kanbanStore);
+    const original = store.getState().pendingBuildStatusClear;
+    const originalTasks = store.getState().tasks;
+    const linked = { ...task, updatedAt: "2026-11-29T01:00:00.000Z", buildPipelineId: "p-old" };
+    store.setState({ pendingBuildStatusClear: () => clear, tasks: [linked] });
+    const startBuild = mock(async (..._args: unknown[]) => "p-1");
+    try {
+      const started = startKanbanBuildInBackground({
+        scope: scope(),
+        task: linked,
+        selection: selection(),
+        startBuild: startBuild as never,
+      });
+      // The backend's answer to the clear: unlinked, with a newer revision.
+      const cleared = { ...task, updatedAt: "2026-11-29T02:00:00.000Z" };
+      store.setState({ tasks: [cleared] });
+      clearFinished();
+      await started;
+      expect(startBuild).toHaveBeenCalledTimes(1);
+      expect(startBuild.mock.calls[0]?.[0]).toEqual(cleared);
+    } finally {
+      store.setState({ pendingBuildStatusClear: original, tasks: originalTasks });
+    }
+  });
+
   test("a throw the hook did not catch still toasts and records the failure", async () => {
     const startBuild = mock(async () => {
       throw new Error("bridge exploded");

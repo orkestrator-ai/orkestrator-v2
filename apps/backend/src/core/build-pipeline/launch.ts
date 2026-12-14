@@ -44,6 +44,7 @@ import type { CommandContext } from "../commands/index.js";
 import type { KanbanTask } from "../storage/index.js";
 import { buildPipelineInputWithDefaults, savedLaunchSettings } from "../coordinator/index.js";
 import {
+  assertValidPromptImages,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_COUNT,
   MAX_TOTAL_ATTACHMENT_BYTES,
@@ -93,10 +94,16 @@ export async function buildPipelineStartWithSavedDefaults(
 export async function coordinatorBuildTicket(
   context: Pick<CommandContext, "storage" | "nodeCoordination" | "nodes">,
   projectId: string,
-  input: { taskId: unknown; taskSnapshot?: TaskSnapshot },
+  input: {
+    taskId: unknown;
+    taskSnapshot?: TaskSnapshot;
+    expectedRevision?: string;
+    includeComments?: boolean;
+  },
 ): Promise<
   Pick<BuildPipelineTicket, "source" | "taskSnapshot" | "namingPrompt"> & {
     taskTitle: string;
+    deliveryPolicy?: DeliveryPolicy;
   }
 > {
   const ticketId = typeof input.taskId === "string" ? input.taskId.trim() : "";
@@ -109,15 +116,42 @@ export async function coordinatorBuildTicket(
       { code: "coordinator-build-ticket-required" },
     );
   }
+  if (
+    input.expectedRevision !== undefined &&
+    input.expectedRevision !== (task.updatedAt ?? task.createdAt)
+  )
+    throw new Error("Ticket changed. Reload before building.");
+  return freezeKanbanTicket(context, task, {
+    ...input,
+    coordinator: true,
+    // A launch bound to a revision selected that ticket's images too.
+    requireAllImages: input.expectedRevision !== undefined,
+  });
+}
+
+export async function freezeKanbanTicket(
+  context: Pick<CommandContext, "storage" | "nodeCoordination" | "nodes">,
+  task: KanbanTask,
+  input: {
+    taskSnapshot?: TaskSnapshot;
+    includeComments?: boolean;
+    coordinator?: boolean;
+    requireAllImages?: boolean;
+  } = {},
+) {
+  const strict = !input.coordinator || input.requireAllImages === true;
   const build = kanbanTaskBuildTicket(task);
+  if (input.includeComments === false) build.taskSnapshot.comments = [];
   const snapshot = build.taskSnapshot;
+  snapshot.sourceRevision = task.updatedAt ?? task.createdAt;
   const content = normalizeTicketContent(task, { now: task.createdAt });
   snapshot.kind = content.kind;
-  snapshot.acceptanceCriteriaItems = (content.sections.acceptanceCriteria ?? [])
-    .slice(0, TICKET_SECTION_LIMITS.maxAcceptanceCriteria)
-    .map(({ id, text }) => ({ id, text }));
+  const criteria = content.sections.acceptanceCriteria ?? [];
+  if (criteria.length > TICKET_SECTION_LIMITS.maxAcceptanceCriteria)
+    throw new Error("Too many acceptance criteria to include in one build");
+  snapshot.acceptanceCriteriaItems = criteria.map(({ id, text }) => ({ id, text }));
 
-  const coordinator = input.taskSnapshot;
+  const coordinator = input.coordinator ? input.taskSnapshot : undefined;
   if (coordinator) {
     const known = new Set(snapshot.comments.map((comment) => comment.text.trim()));
     for (const comment of coordinator.comments) {
@@ -133,33 +167,56 @@ export async function coordinatorBuildTicket(
   let imageBytes = 0;
   const hasImageCapacity = () =>
     snapshot.images.length < MAX_ATTACHMENT_COUNT && imageBytes < MAX_TOTAL_ATTACHMENT_BYTES;
-  const addImage = (image: TaskSnapshotImage) => {
+  const addImage = (image: TaskSnapshotImage): "added" | "duplicate" | "rejected" => {
     const size = base64ByteLength(image.data);
     if (
       size === 0 ||
       size > MAX_ATTACHMENT_BYTES ||
       imageBytes + size > MAX_TOTAL_ATTACHMENT_BYTES
     ) {
-      return;
+      return "rejected";
     }
     if (
+      input.coordinator &&
       snapshot.images.some(
         ({ filename, data }) => filename === image.filename && data === image.data,
       )
     ) {
-      return;
+      return "duplicate";
     }
     snapshot.images.push(image);
     imageBytes += size;
+    return "added";
   };
   // Read one image at a time. A synced image can require a node transfer.
+  // An unbound coordinator launch keeps its bounded context by taking the
+  // available images in order, and records each one it left out so no stage
+  // mistakes the snapshot for the whole ticket. A direct launch, or a
+  // coordinator launch bound to a revision, requires every image.
+  const omitted: string[] = [];
   for (const { filename, id } of task.images ?? []) {
-    if (!hasImageCapacity()) break;
-    try {
-      addImage({ filename, data: await readKanbanImageData(context, id) });
-    } catch {
-      // As in the Build button, leave unavailable images out of the snapshot.
+    let added: ReturnType<typeof addImage> = "rejected";
+    if (hasImageCapacity()) {
+      try {
+        added = addImage({ filename, data: await readKanbanImageData(context, id) });
+      } catch {
+        if (strict)
+          throw new Error("A ticket image is unavailable. Restore or remove it before building.");
+        omitted.push(`${filename} (unavailable)`);
+        continue;
+      }
     }
+    if (added === "rejected") {
+      if (strict) throw new Error("Ticket exceeds the build image budget");
+      omitted.push(`${filename} (over the build image budget)`);
+    }
+  }
+  if (strict) assertValidPromptImages(snapshot.images);
+  if (omitted.length) {
+    const note = `Ticket images not included in this build: ${omitted.slice(0, 20).join(", ")}${omitted.length > 20 ? `, and ${omitted.length - 20} more` : ""}.`;
+    snapshot.coordinatorBrief = snapshot.coordinatorBrief
+      ? `${snapshot.coordinatorBrief}\n\n${note}`
+      : note;
   }
   for (const image of coordinator?.images ?? []) {
     if (!hasImageCapacity()) break;
@@ -167,6 +224,7 @@ export async function coordinatorBuildTicket(
   }
   return {
     source: build.source,
+    ...(task.sections?.delivery?.policy ? { deliveryPolicy: task.sections.delivery.policy } : {}),
     taskTitle: build.title,
     taskSnapshot: snapshot,
     namingPrompt: build.namingPrompt,
@@ -215,8 +273,8 @@ export async function saveTicketDeliveryPolicy(
     {
       sections: { delivery: { ...delivery, policy } },
     },
-    undefined,
-    { notifyDeliveryPolicyChange: false },
+    task.projectId,
+    { notifyDeliveryPolicyChange: false, expectedRevision: task.updatedAt ?? task.createdAt },
   );
 }
 

@@ -583,6 +583,16 @@ function agentSettingDescriptors(scope: PublicSettingScope): PublicSettingDescri
   ];
 }
 
+const SETTING_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[^\s~^:?*[\\\x00-\x1f\x7f]{1,200}(?<![./])$/;
+
+/**
+ * Whether a branch-name setting (`defaultBranch`, `prBaseBranch`) is
+ * accepted. The settings form checks it before saving; the backend enforces it.
+ */
+export function isSettingBranchName(value: string): boolean {
+  return SETTING_BRANCH_NAME.test(value);
+}
+
 export const PUBLIC_PROJECT_SETTINGS: readonly PublicSettingDescriptor[] = Object.freeze([
   {
     key: "defaultBranch",
@@ -824,6 +834,7 @@ export interface PublicAggregateAttentionPage {
 // Tickets
 
 export interface PublicTicketSummary {
+  updatedAt?: string;
   id: string;
   projectId: string;
   title: string;

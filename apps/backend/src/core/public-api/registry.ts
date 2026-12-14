@@ -1,4 +1,7 @@
+import { registerSettingsCommands } from "./workspace-settings.js";
+import { registerTicketOperations } from "./ticket-operations.js";
 import { registerGitWorkflowCommands } from "./git-workflows.js";
+import { registerPromptTransfers } from "./prompt-transfer.js";
 import { registerProjectRemovalCommands } from "./project-removal.js";
 import { PERMISSION_RULE_HANDLERS } from "./actions-permission-rules.js";
 import type { PublicActionName, PublicCapabilities } from "@orkestrator/protocol/public-api";
@@ -118,6 +121,9 @@ export function registerPublicApiCommands(
 ): void {
   const table = buildPublicHandlerTable();
   registerPublicActionCommand(register, dependencies, table);
+  registerPromptTransfers(register, dependencies);
   registerGitWorkflowCommands(register, dependencies, table);
   registerProjectRemovalCommands(register, dependencies, table);
+  registerSettingsCommands(register, dependencies);
+  registerTicketOperations(register, dependencies);
 }

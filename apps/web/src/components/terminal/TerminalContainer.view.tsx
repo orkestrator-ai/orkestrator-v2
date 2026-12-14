@@ -1,12 +1,12 @@
-import { useTabActionRecovery } from "@/hooks/useTabActionRecovery";
-import { launchTab } from "@/lib/tab-actions";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { createUuid } from "@/lib/uuid";
-import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
+import { loadOpenEnvironmentSeed, loadTabActionRecoveryObserver } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -141,6 +141,8 @@ import { commandClient } from "@/lib/node-scope/app-window-scope";
 
 const log = createLogger("terminal");
 const setupLog = createLogger("terminal.setup");
+// Loaded on first render, so the recovery observer's code stays off the startup graph.
+const LazyTabActionRecoveryObserver = lazy(loadTabActionRecoveryObserver);
 
 export function TerminalContainer({
   environmentId,
@@ -158,7 +160,6 @@ export function TerminalContainer({
   // This node's Multi Review workflows and tab launches (plan item 3003).
   const multiReviewScope = useNodeScope();
   const tabLaunchScope = useNodeScope();
-  useTabActionRecovery(tabLaunchScope, environmentId, isActive);
   // This node's environments (plan item 3004).
   const environments = useNodeScope().store(environmentStore);
   // This node's build pipelines (plan item 3011).
@@ -1567,6 +1568,7 @@ export function TerminalContainer({
                     .getClaudeModels(environmentId),
                 })
               : undefined;
+          const { launchTab } = await import("@/lib/tab-actions");
           await launchTab(tabLaunchScope, {
             environmentId,
             tabId: requestedTabId || createUuid(),
@@ -2367,6 +2369,14 @@ export function TerminalContainer({
 
   return (
     <div className={cn("relative flex h-full min-h-0 flex-col bg-background", className)}>
+      {/* Tab-action recovery reads for this node, mounted once its code has loaded. */}
+      <Suspense fallback={null}>
+        <LazyTabActionRecoveryObserver
+          scope={tabLaunchScope}
+          environmentId={environmentId}
+          active={isActive}
+        />
+      </Suspense>
       {/* Main content with DnD context */}
       {showTerminal && (
         <DndContext

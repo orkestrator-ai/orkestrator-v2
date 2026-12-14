@@ -489,6 +489,34 @@ describe("the ticket decides at the moment Verify passes", () => {
     });
   });
 
+  // Content is frozen at launch; the delivery choice deliberately is not. A
+  // revision-bound launch captures the policy it was started with, and the
+  // user can still change their mind on the ticket until Verify passes.
+  test("a revision-bound launch follows a policy change made before Verify passes", async () => {
+    await withService(async (service, storage, _provider, _invocations, controls) => {
+      setTicketPolicy(controls, "commit-only");
+      const started = await service.start(
+        startInput({
+          source: KANBAN_SOURCE,
+          deliveryPolicy: "commit-only",
+          taskSnapshot: {
+            ...startInput().taskSnapshot,
+            sourceRevision: "2026-01-01T00:00:00.000Z",
+          },
+        }),
+      );
+      expect((await pipeline(storage, started.id)).deliveryPolicy).toBe("commit-only");
+      await advanceUntil(service, storage, started.id, verifying);
+
+      setTicketPolicy(controls, "open-pr");
+      const completed = await advanceUntil(service, storage, started.id, finished);
+
+      expect(completed.taskSnapshot.sourceRevision).toBe("2026-01-01T00:00:00.000Z");
+      expect(completed.delivery?.policy).toBe("open-pr");
+      expect(completed.sessions.some((session) => session.phase === "pr")).toBe(true);
+    });
+  });
+
   test("the latest passing Verify is the one that counts after fix rounds", async () => {
     await withService(async (service, storage, provider, _invocations, controls) => {
       setTicketPolicy(controls, "open-pr");

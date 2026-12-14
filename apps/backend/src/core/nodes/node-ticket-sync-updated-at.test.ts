@@ -1,3 +1,4 @@
+import { touchTicket } from "../storage/kanban-sync.js";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { isTicketTombstone, type TicketSnapshot } from "@orkestrator/protocol/ticket-sync";
@@ -45,6 +46,14 @@ async function applyToLeaf(f: Fleet, epoch: string, items: TicketSnapshot[]): Pr
 }
 
 describe("ticket updatedAt across machines", () => {
+  test("two edits in the same millisecond have distinct launch revisions", async () => {
+    const f = await fleet();
+    const before = await f.command.kanban.addKanbanTask(f.commandProject.id, "First", "");
+    const stored = { ...before, title: "Second" };
+    touchTicket({ before, after: stored, stored, now: before.createdAt });
+    expect(Date.parse(stored.updatedAt!)).toBeGreaterThan(Date.parse(before.createdAt));
+  });
+
   test("a leaf's copy shows the command node's created and updated times", async () => {
     const f = await fleet();
     const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Ship it", "");
@@ -192,6 +201,25 @@ describe("ticket updatedAt across machines", () => {
     ]);
     expect((await f.leafTicket(ticket.id))?.updatedAt).toBe(checked!.updatedAt!);
     expect((await f.leafTicket(linked.id))?.updatedAt).toBe(built.updatedAt!);
+  });
+
+  test("a copy with a queued edit never shares a board revision with different content", async () => {
+    const f = await fleet();
+    const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Board title", "");
+    await f.sync.sync(LEAF_ID);
+    const seen = await snapshotOf(f, ticket.id);
+    await applyToLeaf(f, seen.epoch, [{ ...seen.item, updatedAt: OLD }]);
+    // A title edit on the leaf, still queued for the command node.
+    await f.leaf.kanban.updateKanbanTask(ticket.id, { title: "Leaf title" });
+
+    // A newer board change (a comment) arrives while the title is pending.
+    const NEWER = "2030-01-01T00:00:00.000Z";
+    await applyToLeaf(f, seen.epoch, [{ ...seen.item, seq: seen.item.seq + 1, updatedAt: NEWER }]);
+    const copy = (await f.leafTicket(ticket.id))!;
+    expect(copy.title).toBe("Leaf title");
+    // The board's revision selects the board's content; this copy differs.
+    expect(copy.updatedAt).not.toBe(NEWER);
+    expect(Date.parse(copy.updatedAt!)).toBeGreaterThan(Date.parse(NEWER));
   });
 
   test("an older command node's snapshot without updatedAt is tolerated", async () => {

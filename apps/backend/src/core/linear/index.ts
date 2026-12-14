@@ -37,6 +37,7 @@ export {
 } from "./boards.js";
 export {
   getLinearIssue,
+  listLinearIssueComments,
   listLinearIssues,
   postLinearIssueComment,
   sanitizeLinearError,

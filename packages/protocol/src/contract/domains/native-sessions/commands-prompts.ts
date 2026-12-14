@@ -7,6 +7,7 @@
  *
  * Browser-safe.
  */
+import { OperationStatusSchema } from "../../operation-status.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { nativeSessionsDomain } from "./domain.js";
@@ -29,6 +30,56 @@ const optionalRevision = Schema.optionalKey(Schema.Finite);
 
 const PromptQueues = Schema.Array(PromptQueueSchema);
 const NullablePromptQueue = Schema.NullOr(PromptQueueSchema);
+
+const transferTarget = { queueKey: Schema.String, environmentId: Schema.String };
+export const getPromptTransferCommand = defineCommand({
+  domain: nativeSessionsDomain,
+  name: "get_prompt_transfer",
+  since: 7,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ ...transferTarget, requestId: Schema.optionalKey(Schema.String) }),
+  result: Schema.Struct({
+    installationId: Schema.String,
+    namespace: Schema.String,
+    queueRevision: Schema.Finite,
+    draftRevision: Schema.Finite,
+    operation: Schema.NullOr(
+      Schema.Struct({
+        ...OperationStatusSchema.fields,
+        actions: Schema.Array(Schema.Literals(["refresh", "review", "resume"])),
+      }),
+    ),
+  }),
+  critical: [],
+});
+export const startPromptTransferCommand = defineCommand({
+  domain: nativeSessionsDomain,
+  name: "start_prompt_transfer",
+  since: 7,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...transferTarget,
+    installationId: Schema.String,
+    namespace: Schema.String,
+    requestId: Schema.String,
+    queueRevision: Schema.Finite,
+    draftRevision: Schema.Finite,
+    messageId: Schema.NullOr(Schema.String),
+    interrupt: Schema.Boolean,
+  }),
+  result: Schema.String,
+  critical: [
+    "installationId",
+    "namespace",
+    "requestId",
+    "queueRevision",
+    "draftRevision",
+    "messageId",
+    "interrupt",
+  ],
+});
 
 export const getPromptQueueCommand = defineCommand({
   domain: nativeSessionsDomain,
@@ -329,6 +380,8 @@ export const createAgentHandoffCommand = defineCommand({
 });
 
 export const PROMPT_COMMANDS = [
+  getPromptTransferCommand,
+  startPromptTransferCommand,
   getPromptQueueCommand,
   listPromptQueuesCommand,
   listEnvironmentHydrationCommand,

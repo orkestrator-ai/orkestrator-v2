@@ -281,10 +281,10 @@ test("callers waiting on a failed Codex create share one retry", async () => {
         creates = spyOn(storage, "getOrCreateNativeAgentSession");
         failing.resolve();
         expect(await firstOutcome).toMatchObject({ message: "create unavailable" });
-        // One waiter starts the retry, the other finds it in flight.
+        // One waiter starts the retry, the other finds it in flight. The retry is
+        // held in its model lookup, so nothing has reached storage yet.
         await waitForCondition(() => resolveModel.mock.calls.length === 2);
         await waitForCondition(() => lookups.count >= before + 6);
-        // The retry is parked on `retryLookup`, so nothing can have created yet.
         // Whether the second waiter started a retry of its own is checked once
         // every waiter has settled, below, rather than after a fixed sleep.
         expect(creates).not.toHaveBeenCalled();
@@ -296,7 +296,8 @@ test("callers waiting on a failed Codex create share one retry", async () => {
       for (const session of await Promise.all(waiters)) {
         expect(session).toMatchObject({ providerSessionId: "replacement" });
       }
-      // Every waiter has settled, so these counts are final: one retry, shared by both.
+      // With every caller settled, a waiter that had started its own retry
+      // would show as a third model lookup or a second create.
       expect(resolveModel).toHaveBeenCalledTimes(2);
       expect(creates).toHaveBeenCalledTimes(1);
       expect(attempts).toBe(2);

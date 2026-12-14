@@ -193,7 +193,7 @@ function withSavedSelection(step: unknown, saved: BuildStepConfig | undefined): 
  * A build request with every omitted choice filled from the Build button's defaults.
  *
  * The one implementation every launcher shares: the renderer's Build buttons
- * (`launch_build_pipeline`), the feature-plan build, the coordinator and the
+ * (`launch_ticket_build`), the feature-plan build, the coordinator and the
  * public `build.launch`. Explicit steps are layered over the saved ones and
  * explicit reviewers replace them; the review step is always the first
  * reviewer. Environment-tier settings are not read: a launch resolves before

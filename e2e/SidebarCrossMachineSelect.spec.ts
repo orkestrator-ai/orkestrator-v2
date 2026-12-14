@@ -8,7 +8,7 @@ const toggle = { modifiers: ["ControlOrMeta" as const] };
 
 const writes = async (page: Page) =>
   JSON.parse((await page.getByTestId("sidebar-writes").textContent()) ?? "[]") as Array<{
-    args: { nodeId: string; command: string; args: { environmentId: string } };
+    args: { nodeId: string; command: string; args: { environmentIds: string[]; kind: string } };
   }>;
 
 test.describe("multi-select across machines", () => {
@@ -75,12 +75,12 @@ test.describe("multi-select across machines", () => {
       .poll(async () =>
         (await writes(page))
           // Rows also read their details from their machines.
-          .filter(({ args }) => args.command === "stop_environment")
-          .map(({ args }) => [args.nodeId, args.command, args.args.environmentId]),
+          .filter(({ args }) => args.command === "run_environment_lifecycle")
+          .map(({ args }) => [args.nodeId, args.args.kind, args.args.environmentIds[0]]),
       )
       .toEqual([
-        ["bk_remote", "stop_environment", "r-env"],
-        ["bk_spare", "stop_environment", "spare-env"],
+        ["bk_remote", "stop", "r-env"],
+        ["bk_spare", "stop", "spare-env"],
       ]);
   });
 
@@ -119,7 +119,7 @@ test("pending restart disables bulk controls and marks its row busy", async ({
       args?: Record<string, unknown>,
     ): Promise<T> => {
       const result = await original<T>(command, args);
-      if (command === "invoke_on_node" && args?.command === "stop_environment") {
+      if (command === "invoke_on_node" && args?.command === "run_environment_lifecycle") {
         await new Promise<void>((resolve) =>
           window.addEventListener("release-test-stop", () => resolve(), { once: true }),
         );
@@ -140,11 +140,11 @@ test("pending restart disables bulk controls and marks its row busy", async ({
   await expect(target).not.toHaveAttribute("aria-busy");
   await expect(page.getByTitle("Stop selected")).toBeEnabled();
   expect(
-    (await writes(page)).filter(({ args }) => args.command === "stop_environment"),
+    (await writes(page)).filter(({ args }) => args.command === "run_environment_lifecycle"),
   ).toHaveLength(1);
   expect(
     (await writes(page)).filter(({ args }) => args.command === "start_environment_background"),
-  ).toHaveLength(1);
+  ).toHaveLength(0);
 });
 
 test("remote row arming expires and child-frame focus revokes it", async ({ page }, testInfo) => {

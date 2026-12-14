@@ -202,6 +202,8 @@ export class KanbanRepository {
       status?: KanbanStatus;
       requestId?: string;
       featureBuildRequestHash?: string;
+      /** Complete create only. The caller validates the aggregate attachment budget. */
+      images?: readonly { filename: string; data: string }[];
       labels?: readonly string[];
       /**
        * Comments written in the same commit as the ticket, each under its own
@@ -293,7 +295,24 @@ export class KanbanRepository {
           ? { featureBuildRequestHash: initial.featureBuildRequestHash }
           : {}),
       };
-      await this.board.commit([{ before: null, stored: task }]);
+      // Publish the entire ticket in one board/sync transaction. No other
+      // reader can see a ticket awaiting its criteria or its last image.
+      const images = initial.images ?? [];
+      if (images.length > TICKET_SYNC_LIMITS.maxImageRefs) throw new Error("Too many images");
+      try {
+        if (images.length) await fs.mkdir(this.files.kanbanImagesDir(), { recursive: true });
+        for (const { filename, data } of images) {
+          const image = { id: randomUUID(), filename, createdAt };
+          parseTicketSyncImageRef(image);
+          const bytes = await resizeKanbanImage(Buffer.from(data, "base64"));
+          task.images.push(image);
+          await fs.writeFile(this.files.kanbanImageFile(image.id), bytes);
+        }
+        await this.board.commit([{ before: null, stored: task }]);
+      } catch (error) {
+        await this.board.removeImageFilesBestEffort(task.images.map((image) => image.id));
+        throw error;
+      }
       this.context.changes.announceRecord("kanban", projectId, task.id);
       return task;
     });
@@ -338,6 +357,7 @@ export class KanbanRepository {
     expectedProjectId?: string,
     options: {
       notifyDeliveryPolicyChange?: boolean;
+      expectedRevision?: string;
       /**
        * A build lifecycle write (`build-pipeline/kanban-lifecycle.ts`): it
        * never moves a done ticket, and a status it writes is recorded as the
@@ -371,6 +391,11 @@ export class KanbanRepository {
         throw new Error(`Kanban task not found: ${taskId}`);
       }
 
+      if (
+        options.expectedRevision !== undefined &&
+        options.expectedRevision !== (task.updatedAt ?? task.createdAt)
+      )
+        throw new Error("Ticket changed. Reload before building.");
       if (options.canMoveOnAdmission && !(await options.canMoveOnAdmission())) {
         return normalizeKanbanTask(task);
       }
@@ -1100,22 +1125,47 @@ export class KanbanRepository {
       this.files.projectNotesFile(),
       () => [],
     );
-    return (
-      notes.find((note) => note.projectId === projectId) ?? {
-        projectId,
-        content: "",
-        updatedAt: nowIso(),
-      }
-    );
+    const stored = notes.find((note) => note.projectId === projectId);
+    // Revision zero is reserved for the absence of a row. Existing notes
+    // written before revisions were introduced are already a first commit.
+    return stored
+      ? { ...stored, revision: stored.revision ?? 1 }
+      : { projectId, content: "", revision: 0, updatedAt: nowIso() };
   }
 
-  async saveProjectNotes(projectId: string, content: string): Promise<ProjectNotes> {
+  async saveProjectNotes(
+    projectId: string,
+    content: string,
+    expectedRevision?: number,
+  ): Promise<ProjectNotes> {
+    const result = this.commitNotes(projectId, content, expectedRevision);
+    if (result.conflict)
+      throw new Error("Notes changed. Reload with an updated client to edit them.");
+    return result.note;
+  }
+
+  commitNotes(projectId: string, content: string, expectedRevision?: number) {
+    if (
+      expectedRevision !== undefined &&
+      (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
+    )
+      throw new Error("Invalid notes revision");
+    let changed = false;
     const note = this.context.updateStore(
       this.files.projectNotesFile(),
       (): ProjectNotes[] => [],
       (notes) => {
         this.board.removal.assertAcceptsContent(projectId);
         let existing = notes.find((candidate) => candidate.projectId === projectId);
+        const revision = existing ? (existing.revision ?? 1) : 0;
+        if (expectedRevision !== undefined && revision !== expectedRevision) {
+          return {
+            conflict: existing?.content !== content,
+            note: existing
+              ? { ...existing, revision }
+              : { projectId, content: "", updatedAt: nowIso(), revision },
+          };
+        }
         if (!existing) {
           existing = { projectId, content, updatedAt: nowIso() };
           notes.push(existing);
@@ -1123,10 +1173,12 @@ export class KanbanRepository {
           existing.content = content;
           existing.updatedAt = nowIso();
         }
-        return existing;
+        changed = true;
+        existing.revision = revision + 1;
+        return { conflict: false, note: existing };
       },
     );
-    this.context.changes.announce("project-notes", projectId);
+    if (changed) this.context.changes.announce("project-notes", projectId);
     return note;
   }
 
@@ -1678,6 +1730,7 @@ export type KanbanStorage = Pick<
   | "deleteKanbanImage"
   | "getKanbanImageData"
   | "getProjectNotes"
+  | "commitNotes"
   | "saveProjectNotes"
   | "getFeaturePlans"
   | "createFeaturePlan"

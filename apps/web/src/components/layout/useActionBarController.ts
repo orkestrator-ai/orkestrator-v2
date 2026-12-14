@@ -1,4 +1,3 @@
-import { submitTabLaunch } from "@/lib/tab-actions";
 import { environmentDeletionFailure } from "@orkestrator/protocol/node-summaries";
 import { useEnvironmentChangeProjection } from "@/hooks/useChangeProjection";
 import { environmentBrowserTarget, environmentEntryIntent } from "@/lib/preview-service-entry";
@@ -881,6 +880,7 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     const tabId = `terminal-job-${createUuid()}`;
     const launch = beginLaunchedTab(environmentId, tabId, "Run commands", "terminal");
     try {
+      const { submitTabLaunch } = await import("@/lib/tab-actions");
       const result = await submitTabLaunch(actionBarScope, {
         environmentId,
         tabId,

@@ -1,3 +1,10 @@
+import {
+  arrangeOnOwner,
+  launchOnOwner,
+  observeOnOwner,
+  runSingle,
+} from "@/lib/portal/environment-work";
+import type { InitialPromptImageAttachment } from "@/types";
 import { environmentRequests, hydrationRequests } from "@/lib/hydration-request-limiter";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { hydrationActivity } from "@/lib/hydration-activity";
@@ -62,6 +69,8 @@ export interface PrDetectionResult {
 
 /** What `createEnvironment` can record about the environment's first agent. */
 export interface CreateEnvironmentLaunch {
+  start?: boolean;
+  initialPromptAttachments?: InitialPromptImageAttachment[];
   agentSettings?: AgentSettingsTier;
   interactionMode?: Environment["interactionMode"];
   pendingAgentLaunch?: boolean;
@@ -266,6 +275,14 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     });
   }
 
+  function getSettingsSave(args: Parameters<ReturnType<typeof projects>["get_settings_save"]>[0]) {
+    return projects().get_settings_save(args);
+  }
+  function saveWorkspaceSettings(
+    args: Parameters<ReturnType<typeof projects>["save_workspace_settings"]>[0],
+  ) {
+    return projects().save_workspace_settings(args);
+  }
   /**
    * Toolbar Git workflows are started by the backend. A node from before
    * those commands answers `unknown-command`; this becomes
@@ -458,8 +475,15 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
   async function reorderEnvironments(
     projectId: string,
     environmentIds: string[],
+    move?: { activeId: string; overId: string; side: "before" | "after" },
   ): Promise<Environment[]> {
+    if (move) return arrangeOnOwner(environments(), projectId, move, environmentIds);
     return environments().reorderEnvironments({ projectId, environmentIds });
+  }
+
+  /** The owner's latest recorded work on each environment; `null` from an older owner. */
+  async function listEnvironmentWork(environmentIds: readonly string[]) {
+    return observeOnOwner(environments(), environmentIds);
   }
 
   /**
@@ -492,11 +516,68 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     launchBase?: EnvironmentLaunchBase,
     /**
      * Agent settings and the startup launch the create command records with
-     * the environment (ui-performance 2006, FB-6). A node that ignores
-     * promptLaunch returns no mode and the dialog finishes setup separately.
+     * the environment. A requested start requires the complete launch command.
      */
     launch?: CreateEnvironmentLaunch,
   ): Promise<Environment> {
+    // An explicit start (true or false) is owner-managed intent; only callers
+    // that omit it keep the legacy create.
+    if (typeof launch?.start === "boolean") {
+      if (
+        !launch.start &&
+        (launch.pendingAgentLaunch || (launch.initialPromptAttachments?.length ?? 0) > 0)
+      )
+        throw new Error("Opening an agent requires starting the environment");
+      const defaultAgent = launch.agentSettings?.defaultAgent;
+      const mode = defaultAgent && launch.agentSettings?.platforms?.[defaultAgent]?.mode;
+      if (
+        !defaultAgent ||
+        !mode ||
+        !launch.interactionMode ||
+        !environmentType ||
+        !networkAccessMode ||
+        buildPipelineId
+      )
+        throw new Error("Incomplete environment launch settings");
+      return launchOnOwner(
+        environments(),
+        environmentType,
+        {
+          kind: "create",
+          projectId,
+          agentSettings: { defaultAgent, platforms: { [defaultAgent]: { mode } } },
+          networkAccessMode,
+          portMappings: portMappings ?? [],
+          initialPrompt: initialPrompt ?? "",
+          interactionMode: launch.interactionMode,
+          pendingAgentLaunch: launch.pendingAgentLaunch === true,
+          initialPromptAttachments: (launch.initialPromptAttachments ?? []).map(
+            ({ id, name, type, base64Data }) => ({
+              id,
+              name,
+              ...(type ? { type } : {}),
+              base64Data,
+            }),
+          ),
+          ...(name ? { name } : {}),
+          ...(namingPrompt ? { namingPrompt } : {}),
+          ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
+          ...(launch.initialAgentModel ? { initialAgentModel: launch.initialAgentModel } : {}),
+          ...(launch.initialReasoningEffort
+            ? { initialReasoningEffort: launch.initialReasoningEffort }
+            : {}),
+          ...(typeof launch.initialFastMode === "boolean"
+            ? { initialFastMode: launch.initialFastMode }
+            : {}),
+          ...(launchBase
+            ? "pending" in launchBase
+              ? { worktreeBaseBranch: null }
+              : { worktreeBaseBranch: launchBase.branch, worktreeBaseCommit: launchBase.commit }
+            : {}),
+        },
+        launch.start,
+      );
+    }
     return environments().createEnvironment({
       ...createEnvironmentLaunchArgs(launch),
       projectId,
@@ -520,7 +601,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     environmentId: string,
     environmentType: EnvironmentType,
   ): Promise<Environment> {
-    return environments().forkEnvironment({ environmentId, environmentType });
+    return launchOnOwner(environments(), environmentType, { kind: "fork", environmentId });
   }
 
   /**
@@ -533,11 +614,18 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
   }
 
   async function deleteEnvironment(environmentId: string): Promise<void> {
-    return environments().deleteEnvironment({ environmentId });
+    return runSingle(environments(), "delete", environmentId);
   }
 
   async function startEnvironment(environmentId: string): Promise<StartEnvironmentResult> {
-    return environments().startEnvironment({ environmentId });
+    await runSingle(environments(), "start", environmentId);
+    const env = await getEnvironment(environmentId);
+    return { setupStarted: !!env?.setupSessionId, setupSessionId: env?.setupSessionId };
+  }
+
+  async function restartEnvironment(environmentId: string) {
+    await runSingle(environments(), "restart", environmentId);
+    return getEnvironment(environmentId);
   }
 
   /**
@@ -546,11 +634,11 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
    * authoritative environment snapshot and setup lifecycle events.
    */
   async function startEnvironmentInBackground(environmentId: string): Promise<void> {
-    return environments().startEnvironmentBackground({ environmentId });
+    return runSingle(environments(), "start", environmentId, true);
   }
 
   async function stopEnvironment(environmentId: string): Promise<void> {
-    return environments().stopEnvironment({ environmentId });
+    return runSingle(environments(), "stop", environmentId);
   }
 
   /** Earlier states this environment keeps (rebuild, reset and restore sources). */
@@ -736,6 +824,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     createProjectFromScratch,
     listGitHubCloneAccounts,
     listGitHubCloneRepositories,
+    getSettingsSave,
+    saveWorkspaceSettings,
     getGitWorkflow,
     startGitWorkflow,
     getProjectRemoval,
@@ -753,6 +843,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     getEnvironmentSnapshotsConditional,
     getEnvironmentSnapshot,
     reorderEnvironments,
+    listEnvironmentWork,
     getEnvironment,
     getEnvironmentInitialPrompt,
     createEnvironment,
@@ -760,6 +851,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     ensureProjectHomeEnvironment,
     deleteEnvironment,
     startEnvironment,
+    restartEnvironment,
     startEnvironmentInBackground,
     stopEnvironment,
     listRecoveryCopies,
@@ -796,6 +888,8 @@ export const {
   createProjectFromScratch,
   listGitHubCloneAccounts,
   listGitHubCloneRepositories,
+  getSettingsSave,
+  saveWorkspaceSettings,
   getGitWorkflow,
   startGitWorkflow,
   getProjectRemoval,
@@ -813,6 +907,7 @@ export const {
   getEnvironmentSnapshotsConditional,
   getEnvironmentSnapshot,
   reorderEnvironments,
+  listEnvironmentWork,
   getEnvironment,
   getEnvironmentInitialPrompt,
   createEnvironment,
@@ -820,6 +915,7 @@ export const {
   ensureProjectHomeEnvironment,
   deleteEnvironment,
   startEnvironment,
+  restartEnvironment,
   startEnvironmentInBackground,
   stopEnvironment,
   listRecoveryCopies,

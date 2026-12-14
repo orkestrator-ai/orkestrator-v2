@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:85f1e8739b344f48bcac4e8bafbe7e3dcffdc8c76c7540c38995e16652ccf243",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "draftRevision": {
+          "type": "number"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "interrupt": {
+          "type": "boolean"
+        },
+        "messageId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "queueKey": {
+          "type": "string"
+        },
+        "queueRevision": {
+          "type": "number"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draftRevision",
+        "environmentId",
+        "installationId",
+        "interrupt",
+        "messageId",
+        "namespace",
+        "queueKey",
+        "queueRevision",
+        "requestId"
+      ],
+      "type": "object"
+    }
+  }
+}

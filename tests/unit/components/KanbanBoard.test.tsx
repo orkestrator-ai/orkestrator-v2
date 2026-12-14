@@ -443,7 +443,9 @@ describe("KanbanBoard card right-click menu", () => {
     const launcher = await openBuild(task.title);
     act(() =>
       appCommandStore(kanbanStore).setState({
-        tasks: [{ ...task, description: "Updated description" }],
+        tasks: [
+          { ...task, description: "Updated description", updatedAt: "2026-01-02T00:00:00.000Z" },
+        ],
       }),
     );
     fireEvent.change(within(launcher).getByLabelText("When verified"), {
@@ -458,8 +460,10 @@ describe("KanbanBoard card right-click menu", () => {
       deliveryPolicy: "push-no-pr",
       steps: { build: { agent: expect.any(String) } },
       source: { type: "kanban", taskId: task.id },
-      taskSnapshot: { description: "Updated description" },
+      // The owner reads the content; the launch names the revision now shown.
+      revision: "2026-01-02T00:00:00.000Z",
     });
+    expect(launch.mock.calls[0]?.[0]).not.toHaveProperty("taskSnapshot");
   });
 
   test("rechecks the environment at submit, supports cancel, and creates an additional environment after confirmation", async () => {
@@ -484,12 +488,16 @@ describe("KanbanBoard card right-click menu", () => {
     const retry = await openBuild(task.title);
     fireEvent.click(within(retry).getByRole("button", { name: /Start build/ }));
     const confirm = await screen.findByRole("alertdialog", { name: "Environment already exists" });
-    act(() => store.setState({ tasks: [{ ...linked, description: "Updated again" }] }));
+    act(() =>
+      store.setState({
+        tasks: [{ ...linked, description: "Updated again", updatedAt: "2026-01-03T00:00:00.000Z" }],
+      }),
+    );
     fireEvent.click(within(confirm).getByRole("button", { name: "Start build" }));
     await waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
     expect(launch.mock.calls[0]?.[0]).toMatchObject({
       existingEnvironmentId: undefined,
-      taskSnapshot: { description: "Updated again" },
+      revision: "2026-01-03T00:00:00.000Z",
     });
   });
 

@@ -75,7 +75,7 @@ for (const outcome of ["Reject", "Unknown"] as const) {
       await expect(page.getByTestId("unknown-outcomes")).toContainText(
         "Outcome unknown: Reorder environments.",
       );
-      await expect(page.getByTestId("unknown-outcomes")).not.toContainText("reorder_environments");
+      await expect(page.getByTestId("unknown-outcomes")).not.toContainText("arrange_environment");
     }
     await expect(page.getByTestId("calls")).toHaveText('[["b","home","a","c"]]');
   });

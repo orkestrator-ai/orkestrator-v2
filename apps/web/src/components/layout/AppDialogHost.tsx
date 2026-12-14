@@ -187,7 +187,7 @@ function useRequestedProject(projectId: string) {
 
 function RepositorySettingsHost({ projectId }: { projectId: string }) {
   const { project, close } = useRequestedProject(projectId);
-  const { updateProject } = useProjects();
+  const { loadProjects } = useProjects();
   const configLoaded = useConfigStore((state) => state.hasLoaded);
 
   if (!project || !configLoaded) return null;
@@ -206,7 +206,7 @@ function RepositorySettingsHost({ projectId }: { projectId: string }) {
         onOpenChange={(open) => {
           if (!open) close();
         }}
-        onUpdateProject={createProjectUpdateHandler(updateProject)}
+        onUpdateProject={createProjectUpdateHandler(loadProjects)}
       />
     </LazyLoadBoundary>
   );

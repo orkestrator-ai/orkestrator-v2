@@ -834,6 +834,7 @@ export interface PublicAggregateAttentionPage {
 // Tickets
 
 export interface PublicTicketSummary {
+  updatedAt?: string;
   id: string;
   projectId: string;
   title: string;

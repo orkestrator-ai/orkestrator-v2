@@ -56,6 +56,7 @@ const routed = spyOn(portalStore, "invokeOnNode");
 
 beforeEach(() => {
   cleanup();
+  localStorage.clear();
   ownLaunchMock.mockClear();
   routed.mockReset();
   routed.mockImplementation((async () =>
@@ -98,7 +99,7 @@ describe("useBuildPipeline on another machine", () => {
     expect(routed).toHaveBeenCalledTimes(1);
     const [nodeId, command, args] = routed.mock.calls[0]!;
     expect(String(nodeId)).toBe("builder");
-    expect(command).toBe("launch_build_pipeline");
+    expect(command).toBe("launch_ticket_build");
     expect(args).toMatchObject({
       taskId: "task-1",
       projectId: "project-builder",

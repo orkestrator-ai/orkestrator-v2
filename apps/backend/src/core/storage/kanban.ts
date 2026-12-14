@@ -202,6 +202,8 @@ export class KanbanRepository {
       status?: KanbanStatus;
       requestId?: string;
       featureBuildRequestHash?: string;
+      /** Complete create only. The caller validates the aggregate attachment budget. */
+      images?: readonly { filename: string; data: string }[];
       labels?: readonly string[];
       /**
        * Comments written in the same commit as the ticket, each under its own
@@ -293,7 +295,24 @@ export class KanbanRepository {
           ? { featureBuildRequestHash: initial.featureBuildRequestHash }
           : {}),
       };
-      await this.board.commit([{ before: null, stored: task }]);
+      // Publish the entire ticket in one board/sync transaction. No other
+      // reader can see a ticket awaiting its criteria or its last image.
+      const images = initial.images ?? [];
+      if (images.length > TICKET_SYNC_LIMITS.maxImageRefs) throw new Error("Too many images");
+      try {
+        if (images.length) await fs.mkdir(this.files.kanbanImagesDir(), { recursive: true });
+        for (const { filename, data } of images) {
+          const image = { id: randomUUID(), filename, createdAt };
+          parseTicketSyncImageRef(image);
+          const bytes = await resizeKanbanImage(Buffer.from(data, "base64"));
+          task.images.push(image);
+          await fs.writeFile(this.files.kanbanImageFile(image.id), bytes);
+        }
+        await this.board.commit([{ before: null, stored: task }]);
+      } catch (error) {
+        await this.board.removeImageFilesBestEffort(task.images.map((image) => image.id));
+        throw error;
+      }
       this.context.changes.announceRecord("kanban", projectId, task.id);
       return task;
     });
@@ -338,6 +357,7 @@ export class KanbanRepository {
     expectedProjectId?: string,
     options: {
       notifyDeliveryPolicyChange?: boolean;
+      expectedRevision?: string;
       /**
        * A build lifecycle write (`build-pipeline/kanban-lifecycle.ts`): it
        * never moves a done ticket, and a status it writes is recorded as the
@@ -371,6 +391,11 @@ export class KanbanRepository {
         throw new Error(`Kanban task not found: ${taskId}`);
       }
 
+      if (
+        options.expectedRevision !== undefined &&
+        options.expectedRevision !== (task.updatedAt ?? task.createdAt)
+      )
+        throw new Error("Ticket changed. Reload before building.");
       if (options.canMoveOnAdmission && !(await options.canMoveOnAdmission())) {
         return normalizeKanbanTask(task);
       }

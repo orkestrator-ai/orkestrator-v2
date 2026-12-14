@@ -484,6 +484,9 @@ export class BuildPipelineLifecycle {
   private async launchDeliveryPolicy(
     input: StartBuildPipelineInput,
   ): Promise<DeliveryPolicy | undefined> {
+    // The source resolver already captured the policy with this revision.
+    if (input.source?.type === "kanban" && input.taskSnapshot.sourceRevision)
+      return input.deliveryPolicy;
     const ticketId =
       input.source?.type === "kanban"
         ? input.source.taskId
@@ -530,6 +533,7 @@ export class BuildPipelineLifecycle {
     input: StartBuildPipelineInput,
     coordinatorLaunchId?: string,
     completedBuild?: CompletedBuildAttempt,
+    reservedId?: string,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) throw new Error("Invalid build pipeline start request");
     const unqualified = unqualifiedPipelineAgent(input);
@@ -544,7 +548,7 @@ export class BuildPipelineLifecycle {
       ? this.ctx.options.environmentFence?.beginMutation(input.existingEnvironmentId.trim())
       : undefined;
     try {
-      return await this.startAdmitted(input, coordinatorLaunchId, completedBuild);
+      return await this.startAdmitted(input, coordinatorLaunchId, completedBuild, reservedId);
     } finally {
       release?.();
     }
@@ -554,6 +558,7 @@ export class BuildPipelineLifecycle {
     input: StartBuildPipelineInput,
     coordinatorLaunchId?: string,
     completedBuild?: CompletedBuildAttempt,
+    reservedId?: string,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
@@ -576,7 +581,7 @@ export class BuildPipelineLifecycle {
     const reviewers = normalizeReviewers(input.reviewers);
     const reviewPreparation = normalizeReviewPreparation(input.reviewPreparation);
     const pipeline: BuildPipeline = {
-      id: randomUUID(),
+      id: reservedId ?? randomUUID(),
       ...(coordinatorLaunchId ? { coordinatorLaunchId } : {}),
       taskId: input.taskId,
       projectId: input.projectId,

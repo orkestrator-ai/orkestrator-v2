@@ -49,22 +49,31 @@ const INTERNAL = new Set([
 ]);
 
 const DOMAINS = [
-  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 40, version: 2 },
+  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 43, version: 3 },
   { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 32, version: 1 },
 ] as const;
 
 describe("pipelines and multi-review definitions", () => {
-  it.each(DOMAINS)("defines $domain.name's $count commands once each, since version 1", (entry) => {
-    const commands: readonly AnyCommandDef[] = entry.commands;
-    const names = commands.map((def) => def.name);
-    expect(names).toHaveLength(entry.count);
-    expect(new Set(names).size).toBe(entry.count);
-    expect(entry.domain).toMatchObject({ version: entry.version, min: 1 });
-    for (const def of commands) {
-      expect(def.domain).toBe(entry.domain);
-      expect(def.since).toBe(1);
-    }
-  });
+  it.each(DOMAINS)(
+    "defines $domain.name's $count commands once each at the supported version",
+    (entry) => {
+      const commands: readonly AnyCommandDef[] = entry.commands;
+      const names = commands.map((def) => def.name);
+      expect(names).toHaveLength(entry.count);
+      expect(new Set(names).size).toBe(entry.count);
+      expect(entry.domain).toMatchObject({ version: entry.version, min: 1 });
+      for (const def of commands) {
+        expect(def.domain).toBe(entry.domain);
+        expect(def.since).toBe(
+          ["get_ticket_operation", "launch_ticket_build", "create_complete_ticket"].includes(
+            def.name,
+          )
+            ? 3
+            : 1,
+        );
+      }
+    },
+  );
 
   it("classifies reads with the routing classifier, access as recorded, nothing encoded", () => {
     for (const def of [...PIPELINES_COMMANDS, ...MULTI_REVIEW_COMMANDS] as AnyCommandDef[]) {
@@ -245,6 +254,16 @@ const feature = {
 };
 
 describe("pipelines and multi-review clients", () => {
+  it("refuses ticket operations before sending to a v2 peer", async () => {
+    const node = fakeNode({ pipelines: { min: 1, max: 2 } }, () => null);
+    const client = createDomainClient(pipelinesClient, node.options);
+    await expect(client.api().get_ticket_operation({ projectId: "p1" })).rejects.toThrow(
+      "arrived in version 3",
+    );
+    expect(node.sent).toEqual([]);
+    expect(node.invoked).toEqual([]);
+  });
+
   it("version 2: typed calls carry the envelope and the critical keys sent, results decode", async () => {
     const created = { taskId: "t1", pipelineId: "p1", later: true };
     const node = fakeNode({ pipelines: { min: 1, max: 2 } }, () => created);
@@ -259,7 +278,7 @@ describe("pipelines and multi-review clients", () => {
       },
     ]);
     expect(node.invoked).toEqual([]);
-    expect(node.usage).toEqual([]);
+    expect(node.usage).toEqual([["pipelines", 2]]);
   });
 
   it("version 1: a result that does not match its schema is refused", async () => {

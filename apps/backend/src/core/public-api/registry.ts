@@ -1,4 +1,5 @@
 import { registerSettingsCommands } from "./workspace-settings.js";
+import { registerTicketOperations } from "./ticket-operations.js";
 import { registerGitWorkflowCommands } from "./git-workflows.js";
 import { registerPromptTransfers } from "./prompt-transfer.js";
 import { registerProjectRemovalCommands } from "./project-removal.js";
@@ -124,4 +125,5 @@ export function registerPublicApiCommands(
   registerGitWorkflowCommands(register, dependencies, table);
   registerProjectRemovalCommands(register, dependencies, table);
   registerSettingsCommands(register, dependencies);
+  registerTicketOperations(register, dependencies);
 }

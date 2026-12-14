@@ -61,6 +61,7 @@ export function publicTicketSummary(task: KanbanTask): PublicTicketSummary {
     status: task.status,
     order: task.order,
     createdAt: task.createdAt,
+    updatedAt: task.updatedAt ?? task.createdAt,
     commentCount: task.comments.length,
     imageCount: task.images.length,
     environmentId: task.environmentId ?? null,

@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:4b8cb94ab5948801562dc32de76a7a213b82b2f16654d5ebf2012b894a3d586e",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "acceptanceCriteria": {
+          "type": "string"
+        },
+        "build": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "agentType": {},
+                "deliveryPolicy": {},
+                "environmentOptions": {},
+                "environmentType": {
+                  "type": "string"
+                },
+                "includeComments": {
+                  "type": "boolean"
+                },
+                "reviewPreparation": {},
+                "reviewers": {},
+                "steps": {}
+              },
+              "required": ["environmentType", "includeComments"],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "images": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "filename": {
+                "type": "string"
+              }
+            },
+            "required": ["data", "filename"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "acceptanceCriteria",
+        "build",
+        "description",
+        "images",
+        "installationId",
+        "namespace",
+        "projectId",
+        "requestId",
+        "title"
+      ],
+      "type": "object"
+    }
+  }
+}

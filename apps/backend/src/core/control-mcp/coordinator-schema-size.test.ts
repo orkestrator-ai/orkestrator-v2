@@ -38,6 +38,9 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-12: 105,521 bytes once update_ticket and update_schedule published
 // their sections, kind and action as pointers to create_ticket's and
 // create_schedule's instead of second copies (network-bytes 2031).
+// 2026-12-13: start_build_pipeline took expectedRevision and includeComments
+// (docs/architecture/tickets.md, "Build lifecycle"); its taskId description
+// was trimmed to pay for them.
 const MAX_TOOLS = 96;
 const MAX_SCHEMA_BYTES = 105_600;
 

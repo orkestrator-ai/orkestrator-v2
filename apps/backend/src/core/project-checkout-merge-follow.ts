@@ -66,8 +66,6 @@ function isBusyRefusal(error: unknown): boolean {
 }
 
 export interface FastForwardProjectCheckoutOptions {
-  /** A planner must know the upstream was refreshed before it reads files. */
-  requireFreshUpstream?: boolean;
   /**
    * Bypass the fetch cooldown. Defaults to true: a merge just moved the
    * remote. Mail to the coordinator passes false and settles for a fetch at
@@ -95,11 +93,6 @@ export async function fastForwardProjectCheckout(
   const status = await git.fetch(projectId, options.forceFetch ?? true).catch(() => null);
   if (!status || status.remoteState === "stale" || status.lastError?.operation === "fetch")
     return "no-status";
-  if (
-    options.requireFreshUpstream &&
-    (!status.upstream || status.behind === null || status.remoteState !== "fresh")
-  )
-    return "no-status";
   const decision = decideUpstreamMergeOffer(status);
   if (!decision.offer) {
     return decision.reason === "blocked" || decision.reason === "no-status"
@@ -108,17 +101,70 @@ export async function fastForwardProjectCheckout(
   }
   if (options.proceed && !options.proceed()) return "abandoned";
   try {
-    const synced = await (git.syncAfterMerge?.(projectId) ?? git.sync(projectId));
-    if (
-      options.requireFreshUpstream &&
-      (synced.upstream !== status.upstream || synced.behind !== 0)
-    )
-      return "blocked";
+    await (git.syncAfterMerge?.(projectId) ?? git.sync(projectId));
     return "fast-forwarded";
   } catch (error) {
     if (isBusyRefusal(error)) return "busy";
     log.warn("checkout.merge-follow-failed", { projectId, error: formatLogError(error) });
     return "failed";
+  }
+}
+
+/** The `ProjectGitService` surface a read-only reader of the checkout needs. */
+export interface ProjectCheckoutReaderGit extends ProjectCheckoutGit {
+  isMutationActive(projectId: string): boolean;
+}
+
+export type ProjectCheckoutReaderRefresh =
+  /** Up to date with a freshly fetched upstream; nothing changed. */
+  | { outcome: "current"; status: ProjectGitStatus }
+  /** Was behind and is now at the freshly fetched upstream. */
+  | { outcome: "fast-forwarded"; status: ProjectGitStatus }
+  /** The checkout is changing, or is behind under a running turn; try again later. */
+  | { outcome: "busy" }
+  /** Behind, but local commits, changes or an operation block a fast-forward. */
+  | { outcome: "blocked" }
+  /** The fetch failed or there is no upstream to compare with. */
+  | { outcome: "no-status" }
+  /** The fast-forward itself failed. */
+  | { outcome: "failed" };
+
+/**
+ * Brings the checkout up to its freshly fetched upstream for a read-only
+ * reader (feature planning), which must not read stale code.
+ *
+ * Unlike the merge follower, a running coordinator or project-home turn only
+ * matters when the checkout has to move: a reader may share a current
+ * checkout with a turn (the coordinator that launched it, for one), but never
+ * a half-changed one, so a Git mutation in progress is always `busy`. `busy`
+ * is transient; the caller retries.
+ */
+export async function refreshProjectCheckoutForReader(
+  git: ProjectCheckoutReaderGit,
+  projectId: string,
+): Promise<ProjectCheckoutReaderRefresh> {
+  if (git.isMutationActive(projectId)) return { outcome: "busy" };
+  const status = await git.fetch(projectId, true).catch(() => null);
+  if (
+    !status ||
+    status.remoteState !== "fresh" ||
+    status.lastError?.operation === "fetch" ||
+    !status.upstream ||
+    status.behind === null
+  )
+    return { outcome: "no-status" };
+  if (status.behind === 0) return { outcome: "current", status };
+  if (await git.isCheckoutBusy(projectId)) return { outcome: "busy" };
+  if (!decideUpstreamMergeOffer(status).offer) return { outcome: "blocked" };
+  try {
+    const synced = await (git.syncAfterMerge?.(projectId) ?? git.sync(projectId));
+    // Anything but the same upstream, fully caught up, is not the fresh code.
+    if (synced.upstream !== status.upstream || synced.behind !== 0) return { outcome: "blocked" };
+    return { outcome: "fast-forwarded", status: synced };
+  } catch (error) {
+    if (isBusyRefusal(error)) return { outcome: "busy" };
+    log.warn("checkout.reader-refresh-failed", { projectId, error: formatLogError(error) });
+    return { outcome: "failed" };
   }
 }
 

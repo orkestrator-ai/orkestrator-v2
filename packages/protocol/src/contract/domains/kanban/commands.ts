@@ -417,7 +417,17 @@ export const listFeatureAgentsCommand = defineCommand({
   access: "workspace",
   read: true,
   args: Schema.Struct({}),
-  result: Schema.Array(Schema.String),
+  /**
+   * Each eligible agent with its coordinator tier and, below `enforced`, the
+   * caveat the picker shows beside it.
+   */
+  result: Schema.Array(
+    Schema.Struct({
+      agent: Schema.String,
+      tier: Schema.String,
+      reason: Schema.optional(Schema.String),
+    }),
+  ),
 });
 export const convertFeatureStoriesCommand = defineCommand({
   domain: kanbanDomain,

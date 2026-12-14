@@ -13,20 +13,40 @@ migration), `apps/backend/src/core/storage/kanban.ts` (reads and writes),
 ## Features and Kanban
 
 Each new story from Features gets its own backlog ticket. A saved plan with
-unlinked stories offers **Convert to tickets**. The backend records the story
-ids before creating tickets and uses a stable request key per feature and story
-so a retry can finish a partial conversion. Removing a story from a plan leaves
-its board ticket intact.
+unlinked stories offers **Convert to tickets**; a story whose ticket was
+deleted from the board counts as unlinked and is relinked to a new ticket.
+The backend records the story ids before creating tickets and uses a stable
+request key per feature and story so a retry can finish a partial conversion.
+Conversion is refused while a planning or refinement turn is running. Removing
+a story from a plan leaves its board ticket intact.
 
 Open a story to refine it. The planner reads the current ticket and checks its
-version before writing, so a concurrent board edit requires another review.
-**Build** opens the same launcher as the Kanban card. Each ticket can run its
-own pipeline while other stories are still being refined.
+version before writing, so a concurrent board edit requires another review. A
+refinement writes only the ticket's title, summary and acceptance criteria;
+delivery policy and every other section stay as they were, and a `## ` heading
+the planner writes into the description is escaped rather than read as a new
+section. Once a story has a ticket the feature chat cannot change its text:
+the planner keeps it exactly, and an edit it returns anyway is dropped with a
+note in the chat. Story tabs show the ticket's current board title. Each
+linked story has its own **Build**, which opens the same launcher as the Kanban
+card, so each ticket can run its own pipeline while other stories are still
+being refined.
 
-Planning uses the project's local checkout and a private read-only bridge
-for the selected coordinator-qualified agent. Before each turn the backend
-fetches the tracking branch and fast-forwards when safe. If it cannot verify
-the upstream or the checkout is blocked, resolve that condition and retry.
+Planning uses the project's local checkout and a private read-only bridge for
+the selected agent. The picker lists only agents a coordinator could use on
+this host, with the caveat for any whose read-only boundary is not enforced by
+the system; it waits for that list before sending, and a failed read shows an
+error with **Retry**. When no agent is chosen (a coordinator launching the
+plan), the plan's own agent is kept, then Codex, then the first eligible one.
+Before each turn the backend fetches the tracking branch. A current checkout
+is used even while another turn runs; a checkout that is behind waits until
+nothing else holds it, then fast-forwards when safe. The turn holds the same
+reservation as an agent turn until it has been sent, so nothing moves the
+checkout under it, and the bridge is re-admitted each turn so a moved checkout
+or changed account gets a new bridge and session. If the upstream cannot be
+verified, the checkout is blocked, or it stays busy past the turn's deadline,
+the turn fails with the cause; resolve it and retry. A turn past its deadline
+is stopped and stays active until the agent reports idle.
 Only launching a build requests a build environment.
 
 ## Kinds

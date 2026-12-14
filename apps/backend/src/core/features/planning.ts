@@ -1,8 +1,14 @@
-import { featureRuntime, featureRuntimeId, isFeatureRuntime } from "../feature-runtime.js";
 import {
-  fastForwardProjectCheckout,
-  type ProjectCheckoutGit,
+  featureRuntime,
+  featureRuntimeId,
+  isFeatureRuntime,
+  resolvePlanningAgent,
+} from "../feature-runtime.js";
+import {
+  refreshProjectCheckoutForReader,
+  type ProjectCheckoutReaderGit,
 } from "../project-checkout-merge-follow.js";
+import type { ProjectGitStatus } from "@orkestrator/protocol/coordinator";
 import { linkFeatureTickets, readStoryTicket, writeStoryTicket } from "./tickets.js";
 import { resolveAgentPlatformSettings } from "@orkestrator/protocol/agent-settings";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
@@ -38,8 +44,10 @@ import {
   AmbiguousPromptDispatchError,
   createBuildPipelineProvider,
   readProviderStatus,
+  type BridgeConnection,
   type BuildPipelineProvider,
 } from "../build-pipeline/provider.js";
+import type { ProviderActivityState } from "../agent-provider-contract.js";
 import {
   FeaturePlanningFenceError,
   type FeaturePlan,
@@ -91,6 +99,12 @@ const REPLY_DEADLINE_MS = 10 * 60_000;
  * claim the agent is still working about a session doing nothing.
  */
 const IDLE_WITHOUT_REPLY_MS = 8_000;
+/**
+ * How often a turn past its reply deadline is asked again to stop. The record
+ * stays `running` (and keeps the checkout reserved) until the provider
+ * confirms the turn ended, so a planner never reads a checkout Git is changing.
+ */
+const EXPIRED_TURN_ABORT_INTERVAL_MS = 30_000;
 
 /** Bridge transcript entry, validated before anything is read out of it. */
 interface BridgeMessage {
@@ -106,6 +120,31 @@ interface AssistantReply {
   id: string;
   content: string;
   modelId?: string;
+}
+
+/** Whether a planner's card differs from the saved story in anything its ticket holds. */
+function storyTextChanged(
+  saved: Pick<FeaturePlan["stories"][number], "title" | "description" | "acceptanceCriteria">,
+  next: Pick<FeaturePlan["stories"][number], "title" | "description" | "acceptanceCriteria">,
+): boolean {
+  return (
+    saved.title !== next.title ||
+    saved.description !== next.description ||
+    saved.acceptanceCriteria.length !== next.acceptanceCriteria.length ||
+    saved.acceptanceCriteria.some(
+      (criterion, index) => criterion !== next.acceptanceCriteria[index],
+    )
+  );
+}
+
+/** Whether admission answered with the bridge a cached provider already talks to. */
+function sameBridge(a: PlanningBridgeConnection, b: PlanningBridgeConnection): boolean {
+  return (
+    a.agent === b.agent &&
+    a.baseUrl === b.baseUrl &&
+    a.authToken === b.authToken &&
+    a.directory === b.directory
+  );
 }
 
 function message(error: unknown): string {
@@ -198,14 +237,35 @@ function latestAssistantReply(
   return null;
 }
 
+/**
+ * The `ProjectGitService` surface planning needs: refresh the checkout, then
+ * hold a turn reservation (which refuses Git mutations) until the dispatch is
+ * recorded, when the checkout busy predicate sees the record instead.
+ */
+export interface FeaturePlanningGit extends ProjectCheckoutReaderGit {
+  status(projectId: string): Promise<ProjectGitStatus>;
+  beginTurnAfterMergeSync(projectId: string): Promise<() => void>;
+}
+
+/** A local planning bridge as admitted by `start_local_<agent>_server_cmd`. */
+export type PlanningBridgeConnection = BridgeConnection;
+
+/** A resolved planning checkout, and the reservation held until dispatch is recorded. */
+interface PlanningEnvironment {
+  environment: Environment;
+  release?: () => void;
+}
+
 export interface FeaturePlanningServiceOptions extends KeyedWorkflowServiceOptions {
   autoAdvance?: boolean;
   pollIntervalMs?: number;
   environmentReadyDeadlineMs?: number;
   replyDeadlineMs?: number;
   idleWithoutReplyMs?: number;
-  projectGit?: ProjectCheckoutGit;
+  projectGit?: FeaturePlanningGit;
   provider?: (environmentId: string) => Promise<BuildPipelineProvider>;
+  /** Builds the provider for an admitted bridge; tests substitute a fake bridge. */
+  createProvider?: (connection: PlanningBridgeConnection) => BuildPipelineProvider;
   workflowResults?: WorkflowResultService;
   workflowResultRollout?: WorkflowResultRollout;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
@@ -245,6 +305,10 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
   private readonly locks = new Map<string, Promise<void>>();
   private readonly scheduledRuns = new Map<string, { pending: boolean; promise: Promise<void> }>();
   private readonly providers = new Map<string, BuildPipelineProvider>();
+  /** The admitted bridge behind each cached local provider. */
+  private readonly bridges = new Map<string, PlanningBridgeConnection>();
+  /** Operation id → when its expired turn was last asked to stop. */
+  private readonly expiryAborts = new Map<string, number>();
   /** Feature id → when the session was first seen idle with no new reply. */
   private readonly idleSince = new Map<string, number>();
   /** Feature id -> operation id requested for cancellation. */
@@ -307,6 +371,8 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     ]);
     await Promise.allSettled([...this.providers.values()].map((provider) => provider.dispose?.()));
     this.providers.clear();
+    this.bridges.clear();
+    this.expiryAborts.clear();
     this.idleSince.clear();
     this.cancellationRequests.clear();
     this.cancellationAborts.clear();
@@ -328,6 +394,9 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       const story = plan.stories.find((candidate) => candidate.id === input.storyId);
       if (!story) throw new Error(`Feature story not found: ${input.storyId}`);
     }
+    // A caller that names no agent (the coordinator's launch_feature_plan) gets
+    // an eligible one here, never a hard-coded default this host may refuse.
+    const agent = input.agent ?? (await resolvePlanningAgent(this.storage, plan.agent));
     const timestamp = nowIso();
     const record: FeaturePlanningRecord = {
       version: FEATURE_PLANNING_RECORD_VERSION,
@@ -335,7 +404,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       featureId: plan.id,
       projectId: plan.projectId,
       kind: input.kind,
-      agent: input.agent ?? plan.agent ?? "codex",
+      agent,
       ...(input.kind === "story" ? { storyId: input.storyId } : {}),
       userMessage: input.userMessage,
       ...(plan.codexEnvironmentId ? { environmentId: plan.codexEnvironmentId } : {}),
@@ -595,10 +664,20 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
         "The planning environment did not become ready in time",
       );
     }
-    const environment = await this.ensureEnvironment(record);
-    if (!environment) return;
+    const checkout = await this.ensureEnvironment(record);
+    if (!checkout) return;
+    try {
+      await this.dispatchTurn(record, checkout.environment);
+    } finally {
+      // Once the dispatch id is recorded the checkout busy predicate sees this
+      // turn itself; before that only the reservation keeps Git from moving it.
+      checkout.release?.();
+    }
+  }
+
+  private async dispatchTurn(record: FeaturePlanningRecord, environment: Environment) {
     const launchSettings = await this.planningLaunchSettings(record, environment);
-    const provider = await this.provider(environment.id);
+    const provider = await this.admitProvider(record, environment);
     const session = await this.ensureSession(record, environment.id, provider, launchSettings);
     const sessionId = session.sessionId;
     if (await this.clearIfCancellationRequested(record)) return;
@@ -621,21 +700,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       this.options.workflowResults !== undefined &&
       this.options.resolveAgentToolConnection !== undefined &&
       this.workflowRollout.allows(provider.agent, plannedResultKind);
-    if (record.kind === "story") {
-      const story = plan.stories.find((item) => item.id === record.storyId);
-      if (story?.ticketId) {
-        const version = await readStoryTicket(this.storage, plan.projectId, story).catch(() => {
-          throw new DefiniteFeaturePlanningError(
-            "persistence",
-            "dispatching",
-            "Could not read this story’s Kanban ticket. Check the board and retry.",
-          );
-        });
-        await this.update(record, (_plan, current) => {
-          current.ticketVersion = version;
-        });
-      }
-    }
+    if (record.kind === "story") await this.captureStoryTicket(record, plan);
     const prompt = this.buildPrompt(plan, record, sessionId, session.created, toolMode);
     const requestId = randomUUID();
     const dispatchId = randomUUID();
@@ -735,6 +800,48 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     });
   }
 
+  /**
+   * Reads a story's linked ticket into `plan` for the prompt, and records
+   * which ticket, at which version, the refinement starts from: persistence
+   * writes back only to that ticket at that version. A ticket removed from
+   * the board unlinks the story, so the refinement runs on the saved draft and
+   * Convert to tickets can make it a ticket again.
+   */
+  private async captureStoryTicket(record: FeaturePlanningRecord, plan: FeaturePlan) {
+    const story = plan.stories.find((item) => item.id === record.storyId);
+    let ticket: { id: string; version: string } | undefined;
+    if (story?.ticketId) {
+      const ticketId = story.ticketId;
+      const read = await readStoryTicket(this.storage, plan.projectId, story).catch(() => {
+        throw new DefiniteFeaturePlanningError(
+          "persistence",
+          "dispatching",
+          "Could not read this story’s Kanban ticket. Check the board and retry.",
+        );
+      });
+      if (read === "missing") {
+        await this.storage.kanban.unlinkStoryTicket(
+          plan.id,
+          story.id,
+          ticketId,
+          record.operationId,
+        );
+        delete story.ticketId;
+      } else if (read !== undefined) {
+        ticket = { id: ticketId, version: read };
+      }
+    }
+    await this.update(record, (_plan, current) => {
+      if (ticket) {
+        current.ticketId = ticket.id;
+        current.ticketVersion = ticket.version;
+      } else {
+        delete current.ticketId;
+        delete current.ticketVersion;
+      }
+    });
+  }
+
   private async runAwaitReply(record: FeaturePlanningRecord): Promise<void> {
     if (!record.environmentId || !record.providerSessionId) {
       throw new DefiniteFeaturePlanningError(
@@ -744,12 +851,8 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       );
     }
     const provider = await this.provider(record.environmentId);
-    const activity = await this.providerOperation(record.environmentId, provider, async () =>
-      provider.activity
-        ? await provider.activity(record.providerSessionId!)
-        : (await provider.status(record.providerSessionId!)) === "idle"
-          ? ("idle" as const)
-          : ("working" as const),
+    const activity = await this.providerOperation(record.environmentId, provider, () =>
+      this.readActivity(provider, record.providerSessionId!),
     );
     if (activity === "missing") {
       throw new DefiniteFeaturePlanningError(
@@ -851,6 +954,17 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       return;
     }
     if (activity === "idle" && !reply) {
+      const dispatchedAt = record.dispatchedAt ?? record.updatedAt ?? record.startedAt;
+      // An expired turn that has now stopped: nothing is left to wait for.
+      if (Date.now() - Date.parse(dispatchedAt) > this.replyDeadlineMs()) {
+        this.idleSince.delete(record.featureId);
+        this.expiryAborts.delete(record.operationId);
+        throw new DefiniteFeaturePlanningError(
+          "provider",
+          "dispatching",
+          "The agent did not finish this planning turn in time",
+        );
+      }
       const since = this.idleSince.get(record.featureId) ?? Date.now();
       this.idleSince.set(record.featureId, since);
       if (Date.now() - since >= this.idleWithoutReplyMs()) {
@@ -865,12 +979,47 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     this.idleSince.delete(record.featureId);
     const dispatchedAt = record.dispatchedAt ?? record.updatedAt ?? record.startedAt;
     if (Date.now() - Date.parse(dispatchedAt) > this.replyDeadlineMs()) {
-      throw new DefiniteFeaturePlanningError(
-        "provider",
-        "dispatching",
-        "The agent did not finish this planning turn in time",
-      );
+      await this.stopExpiredTurn(record, record.environmentId, provider);
     }
+  }
+
+  private async readActivity(
+    provider: BuildPipelineProvider,
+    sessionId: string,
+  ): Promise<ProviderActivityState> {
+    if (provider.activity) return provider.activity(sessionId);
+    return (await provider.status(sessionId)) === "idle" ? "idle" : "working";
+  }
+
+  /**
+   * Fails a turn past its reply deadline only once the provider confirms it
+   * has stopped. Until then the record stays `running`: its dispatch id keeps
+   * the checkout reserved, so Git never moves the checkout under a planner
+   * that is still reading it, and no retry can send a second turn beside it.
+   * The user can still cancel, which aborts and detaches at once.
+   */
+  private async stopExpiredTurn(
+    record: FeaturePlanningRecord,
+    environmentId: string,
+    provider: BuildPipelineProvider,
+  ): Promise<void> {
+    const sessionId = record.providerSessionId!;
+    const lastAbort = this.expiryAborts.get(record.operationId);
+    if (lastAbort === undefined || Date.now() - lastAbort >= EXPIRED_TURN_ABORT_INTERVAL_MS) {
+      log.info("planning.turn-expired", { featureId: record.featureId });
+      await this.providerOperation(environmentId, provider, () => provider.abort(sessionId));
+      this.expiryAborts.set(record.operationId, Date.now());
+    }
+    const activity = await this.providerOperation(environmentId, provider, () =>
+      this.readActivity(provider, sessionId),
+    );
+    if (activity !== "idle" && activity !== "missing") return;
+    this.expiryAborts.delete(record.operationId);
+    throw new DefiniteFeaturePlanningError(
+      "provider",
+      "dispatching",
+      "The agent did not finish this planning turn in time",
+    );
   }
 
   private async finishTickets(record: FeaturePlanningRecord) {
@@ -950,11 +1099,25 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     if (record.kind === "story") {
       const plan = await this.storage.kanban.getFeaturePlan(record.featureId);
       const story = plan?.stories.find((item) => item.id === record.storyId);
+      // The refinement was written against one ticket at one version (or no
+      // ticket). A story linked, relinked or unlinked since then is not what
+      // the agent read, so its board text must not be overwritten.
+      if (
+        plan &&
+        story &&
+        (story.ticketId !== record.ticketId || (story.ticketId && !record.ticketVersion))
+      )
+        throw new DefiniteFeaturePlanningError(
+          "persistence",
+          "dispatching",
+          "This story’s Kanban ticket changed during the refinement. Review the board, then retry.",
+        );
       if (plan && story?.ticketId) {
         try {
-          await readStoryTicket(this.storage, plan.projectId, story);
+          if ((await readStoryTicket(this.storage, plan.projectId, story)) === "missing")
+            throw new Error("The ticket was removed");
           this.applyStoryRefinement(plan, record, parsed);
-          await writeStoryTicket(this.storage, plan, story, record.ticketVersion);
+          await writeStoryTicket(this.storage, plan, story, record.ticketVersion!);
         } catch (error) {
           if (error instanceof DefiniteFeaturePlanningError) throw error;
           throw new DefiniteFeaturePlanningError(
@@ -1055,17 +1218,33 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       if (parsed.phase === "stories") {
         plan.status = "stories";
         const previous = new Map(plan.stories.map((story) => [story.id, story]));
+        // A story with a Kanban ticket is edited through that ticket (story
+        // refinement or the board), never by the feature chat: a revision here
+        // would be written to the plan but not the ticket. Additions and
+        // removals apply; an attempted edit is reported back below.
+        const locked: string[] = [];
         plan.stories = createStoryCardsFromParsedState(parsed, plan.stories, {
           now: nowIso(),
           newStoryId: randomUUID,
         }).map((story) => {
           const original = previous.get(story.id);
-          return original?.ticketId
-            ? original
-            : original
-              ? story
-              : { ...story, pendingTicket: true };
+          if (original?.ticketId) {
+            if (storyTextChanged(original, story)) locked.push(original.title);
+            return original;
+          }
+          return original ? story : { ...story, pendingTicket: true };
         });
+        if (locked.length)
+          this.appendMessage(
+            plan,
+            record,
+            "system",
+            `Not changed: ${locked.map((title) => `“${title}”`).join(", ")} already ${
+              locked.length === 1 ? "has a Kanban ticket" : "have Kanban tickets"
+            }, so the feature chat cannot edit ${
+              locked.length === 1 ? "it" : "them"
+            }. Refine a story from its tab, or edit its ticket on the board.`,
+          );
         if (new Set(plan.stories.map((story) => story.id)).size !== plan.stories.length)
           throw new DefiniteFeaturePlanningError(
             "parse",
@@ -1126,8 +1305,16 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
    * Environment, bridge and session
    * ---------------------------------------------------------------- */
 
-  /** Resolve a read-only checkout for this turn without registering an environment. */
-  private async ensureEnvironment(record: FeaturePlanningRecord): Promise<Environment | null> {
+  /**
+   * Resolves a read-only checkout for this turn without registering an
+   * environment: refreshes it to the fetched upstream, then reserves it so no
+   * Git mutation runs until the dispatch is recorded. Null means "not yet":
+   * the checkout is changing, or is behind under a running turn, and the next
+   * pass tries again until the environment deadline.
+   */
+  private async ensureEnvironment(
+    record: FeaturePlanningRecord,
+  ): Promise<PlanningEnvironment | null> {
     const plan = await this.storage.kanban.getFeaturePlan(record.featureId);
     if (!plan) {
       throw new DefiniteFeaturePlanningError(
@@ -1137,35 +1324,58 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       );
     }
     // A provider harness can supply its own already running environment.
-    if (!this.options.projectGit && plan.codexEnvironmentId)
-      return this.storage.getEnvironment(plan.codexEnvironmentId);
+    if (!this.options.projectGit && plan.codexEnvironmentId) {
+      const environment = await this.storage.getEnvironment(plan.codexEnvironmentId);
+      return environment ? { environment } : null;
+    }
     const agent = record.agent ?? plan.agent ?? "codex";
     const id = featureRuntimeId(plan.id, agent);
-    if (!this.options.projectGit) throw new Error("Project Git is unavailable");
-    const outcome = await fastForwardProjectCheckout(this.options.projectGit, plan.projectId, {
-      requireFreshUpstream: true,
-    });
-    if (outcome !== "not-behind" && outcome !== "fast-forwarded")
+    const git = this.options.projectGit;
+    if (!git) throw new Error("Project Git is unavailable");
+    const refreshed = await refreshProjectCheckoutForReader(git, plan.projectId);
+    if (refreshed.outcome === "busy") {
+      log.debug("planning.checkout-busy", { featureId: plan.id });
+      return null;
+    }
+    if (refreshed.outcome !== "current" && refreshed.outcome !== "fast-forwarded")
       throw new DefiniteFeaturePlanningError(
         "environment",
         "dispatching",
         "Could not refresh the project checkout (" +
-          outcome +
+          refreshed.outcome +
           "). Check the tracking branch and local changes, then retry.",
       );
-    await this.update(record, (feature, current) => {
-      if (feature.codexEnvironmentId !== id) {
-        delete feature.codexSessionId;
-        delete current.providerSessionId;
-      }
-      feature.agent = agent;
-      feature.codexEnvironmentId = id;
-      current.environmentId = id;
-    });
+    const release = await git.beginTurnAfterMergeSync(plan.projectId).catch(() => null);
+    // A Git operation started since the refresh; the next pass refreshes again.
+    if (!release) return null;
     try {
-      return (await featureRuntime(this.storage, id)).environment;
+      // The reservation is taken after the refresh, so make sure nothing moved
+      // the checkout in between; if it did, refresh again rather than read it.
+      const reserved = await git.status(plan.projectId);
+      if (
+        reserved.branch !== refreshed.status.branch ||
+        reserved.headCommit !== refreshed.status.headCommit
+      ) {
+        release();
+        return null;
+      }
+      await this.update(record, (feature, current) => {
+        if (feature.codexEnvironmentId !== id) {
+          delete feature.codexSessionId;
+          delete current.providerSessionId;
+        }
+        feature.agent = agent;
+        feature.codexEnvironmentId = id;
+        current.environmentId = id;
+      });
+      try {
+        return { environment: (await featureRuntime(this.storage, id)).environment, release };
+      } catch (error) {
+        throw new DefiniteFeaturePlanningError("environment", "dispatching", message(error));
+      }
     } catch (error) {
-      throw new DefiniteFeaturePlanningError("environment", "dispatching", message(error));
+      release();
+      throw error;
     }
   }
 
@@ -1324,6 +1534,39 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
     });
   }
 
+  /**
+   * The provider for a fresh dispatch.
+   *
+   * A local planning bridge goes back through local server admission every
+   * time, which replaces a bridge whose checkout path, launch settings or
+   * account changed. The cached provider is reused only while admission
+   * answers with the same bridge. A changed checkout path also needs a new
+   * session: the old one was opened in the old directory. Reconciling an
+   * existing dispatch uses `provider`, never this, so it stays on the bridge
+   * that took the turn.
+   */
+  private async admitProvider(
+    record: FeaturePlanningRecord,
+    environment: Environment,
+  ): Promise<BuildPipelineProvider> {
+    if (this.options.provider || environment.environmentType !== "local") {
+      return this.provider(environment.id);
+    }
+    const connection = await this.localConnection(environment);
+    const cached = this.providers.get(environment.id);
+    const previous = this.bridges.get(environment.id);
+    if (cached && previous && sameBridge(previous, connection)) return cached;
+    if (cached) await this.evictProvider(environment.id, cached);
+    if (previous && previous.directory !== connection.directory) {
+      await this.update(record, (feature, current) => {
+        delete feature.codexSessionId;
+        delete current.providerSessionId;
+      });
+    }
+    return this.cacheProvider(environment.id, connection);
+  }
+
+  /** The cached provider, or one for the bridge as it is now (reconciliation path). */
   private async provider(environmentId: string): Promise<BuildPipelineProvider> {
     const cached = this.providers.get(environmentId);
     if (cached) return cached;
@@ -1344,11 +1587,21 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
       environment.environmentType === "local"
         ? await this.localConnection(environment)
         : await this.containerConnection(environment);
-    const provider = createBuildPipelineProvider(connection, {
-      workflowResults: this.options.workflowResults,
-      planUsage: this.options.planUsage,
-    });
+    return this.cacheProvider(environmentId, connection);
+  }
+
+  private cacheProvider(
+    environmentId: string,
+    connection: PlanningBridgeConnection,
+  ): BuildPipelineProvider {
+    const provider =
+      this.options.createProvider?.(connection) ??
+      createBuildPipelineProvider(connection, {
+        workflowResults: this.options.workflowResults,
+        planUsage: this.options.planUsage,
+      });
     this.providers.set(environmentId, provider);
+    this.bridges.set(environmentId, connection);
     return provider;
   }
 
@@ -1418,6 +1671,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
   ): Promise<void> {
     if (this.providers.get(environmentId) !== provider) return;
     this.providers.delete(environmentId);
+    this.bridges.delete(environmentId);
     await Promise.resolve(provider.dispose?.()).catch(() => undefined);
   }
 
@@ -1452,6 +1706,7 @@ export class FeaturePlanningService implements KeyedWorkflowOwner {
   }
 
   private async finalizeCancellation(record: FeaturePlanningRecord): Promise<void> {
+    this.expiryAborts.delete(record.operationId);
     this.settleArtifactTurn(record);
     if (record.resultTransport === "tool-v1" && record.requestId) {
       await this.options.workflowResults?.close(record.requestId, "cancelled");

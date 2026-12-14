@@ -2,6 +2,7 @@ import { TICKET_SYNC_LIMITS, parseTicketSyncImageRef } from "@orkestrator/protoc
 import * as shared from "./shared.js";
 import { createHash } from "node:crypto";
 import { Data } from "effect";
+import { isActiveFeaturePlanningPhase } from "@orkestrator/protocol/feature-planning";
 import {
   applyTicketContentUpdate,
   effectiveDeliveryPolicy,
@@ -99,6 +100,30 @@ function boardLabels(
     ...tasks.filter((task) => task.projectId === projectId).flatMap((task) => task.labels ?? []),
   ];
   return canonicalTicketLabels(normalizeTicketLabels(labels), known);
+}
+
+/**
+ * Whether a story write (`features/tickets.ts`: a title and a summary and
+ * criteria patch) already shows on the ticket, so a replay after a crash is
+ * recognized rather than refused as a conflicting edit.
+ */
+function storyWriteApplied(
+  task: KanbanTask,
+  updates: { title?: string; sections?: TicketSectionsPatch },
+): boolean {
+  const sections = updates.sections ?? {};
+  const summary = sections.summary === null ? undefined : sections.summary;
+  const criteria =
+    sections.acceptanceCriteria === null
+      ? []
+      : sections.acceptanceCriteria?.map((item) => (typeof item === "string" ? item : item.text));
+  const current = task.sections?.acceptanceCriteria?.map((item) => item.text) ?? [];
+  return (
+    (updates.title === undefined || task.title === updates.title) &&
+    (sections.summary === undefined || task.sections?.summary === summary) &&
+    (criteria === undefined ||
+      (criteria.length === current.length && criteria.every((text, i) => text === current[i])))
+  );
 }
 
 function sameLabels(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
@@ -373,15 +398,11 @@ export class KanbanRepository {
       }
 
       if (
-        options.expectedStoryVersion &&
+        options.expectedStoryVersion !== undefined &&
         (task.updatedAt ?? task.createdAt) !== options.expectedStoryVersion
       ) {
-        if (
-          task.title === updates.title &&
-          task.description === updates.description &&
-          task.acceptanceCriteria === updates.acceptanceCriteria
-        )
-          return normalizeKanbanTask(task);
+        // A replay of this same write (a crash after it landed) finds it applied.
+        if (storyWriteApplied(normalizeKanbanTask(task), updates)) return normalizeKanbanTask(task);
         throw new Error(
           "The ticket changed during refinement. Review it and send your request again.",
         );
@@ -1171,20 +1192,61 @@ export class KanbanRepository {
     return result;
   }
 
-  async linkStoryTickets(featureId: string, links: Map<string, string>, operationId?: string) {
+  /**
+   * Links stories to their tickets. A planning turn links its own new stories
+   * (`operationId`). A manual conversion is refused while any planning turn is
+   * active, checked here under the same write: a story refinement dispatched
+   * against an unlinked story must not find a ticket attached when it
+   * settles. `replacing` names links to tickets removed from the board.
+   */
+  async linkStoryTickets(
+    featureId: string,
+    links: Map<string, string>,
+    options: { operationId?: string; replacing?: ReadonlySet<string> } = {},
+  ) {
+    const { operationId, replacing } = options;
     return this.mutateFeaturePlans(
       (plans) => {
         const plan = plans.find((item) => item.id === featureId);
         if (!plan || (operationId && plan.planning?.operationId !== operationId))
           throw new Error("Planning changed while linking tickets");
+        if (!operationId && plan.planning && isActiveFeaturePlanningPhase(plan.planning.phase))
+          throw new Error("Wait for planning to finish before converting stories");
         for (const story of plan.stories) {
           const ticketId = links.get(story.id);
-          if (ticketId && !story.ticketId) {
+          if (ticketId && (!story.ticketId || replacing?.has(story.ticketId))) {
             story.ticketId = ticketId;
             delete story.pendingTicket;
           }
         }
         plan.updatedAt = nowIso();
+        return plan;
+      },
+      (plan) => plan.projectId,
+    );
+  }
+
+  /**
+   * Unlinks a story from a ticket that no longer exists on the board, within
+   * the planning operation that found it missing.
+   */
+  async unlinkStoryTicket(
+    featureId: string,
+    storyId: string,
+    ticketId: string,
+    operationId: string,
+  ) {
+    return this.mutateFeaturePlans(
+      (plans) => {
+        const plan = plans.find((item) => item.id === featureId);
+        if (!plan || plan.planning?.operationId !== operationId)
+          throw new Error("Planning changed while unlinking a ticket");
+        const story = plan.stories.find((item) => item.id === storyId);
+        if (story?.ticketId === ticketId) {
+          delete story.ticketId;
+          delete story.pendingTicket;
+          plan.updatedAt = nowIso();
+        }
         return plan;
       },
       (plan) => plan.projectId,
@@ -1245,13 +1307,17 @@ export class KanbanRepository {
         const originalCreatedAt = plan.createdAt;
         const originalOrder = plan.order;
         const originalPlanning = plan.planning;
-        // A legacy editor round-trips only the story text and chat.
+        // A legacy editor round-trips only the story text and chat. Ticket
+        // links are the backend's: kept as stored, never taken from the edit,
+        // so no client can attach a ticket past the conversion checks.
         if (updates.stories) {
           const existing = new Map(plan.stories.map((story) => [story.id, story]));
           for (const story of updates.stories) {
             const original = existing.get(story.id);
             if (original?.ticketId) story.ticketId = original.ticketId;
+            else delete story.ticketId;
             if (original?.pendingTicket) story.pendingTicket = true;
+            else delete story.pendingTicket;
           }
         }
         Object.assign(plan, updates);
@@ -1705,6 +1771,7 @@ export type KanbanStorage = Pick<
   | "addKanbanTask"
   | "findKanbanTaskByRequestId"
   | "linkStoryTickets"
+  | "unlinkStoryTicket"
   | "updateKanbanTask"
   | "recordKanbanCriteriaChecks"
   | "closeKanbanTasksForMergedPullRequests"

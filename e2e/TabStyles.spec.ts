@@ -68,7 +68,8 @@ test("long story tabs scroll without covering Build", async ({ page }) => {
   await page.goto("/tab-styles?view=features");
   const tabs = page.getByRole("tablist", { name: "Feature views" });
   const stories = tabs.getByRole("tab", { name: "Stories", exact: true });
-  const build = page.getByRole("button", { name: "Build", exact: true });
+  // The selected story's own ticket carries the Build control.
+  const build = page.getByRole("button", { name: /^Build Story 7:/ });
   const newest = tabs.getByRole("tab", { name: /^Story 7:/ });
   const closeNewest = tabs.getByRole("button", { name: /^Close Story 7:/ });
   for (let story = 1; story <= 7; story++) {

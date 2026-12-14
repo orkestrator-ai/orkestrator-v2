@@ -38,6 +38,13 @@ const realBackendSnapshot = { ...realBackend };
 const defaultConfigSnapshot = structuredClone(appCommandStore(configStore).getState().config);
 
 const startBuildMock = mock(async () => undefined);
+type AgentOption = { agent: string; tier: string; reason?: string };
+const ENFORCED_AGENTS: AgentOption[] = [
+  { agent: "codex", tier: "enforced" },
+  { agent: "claude", tier: "enforced" },
+];
+const listFeatureAgentsMock = mock(async (): Promise<AgentOption[]> => ENFORCED_AGENTS);
+const convertFeatureStoriesMock = mock(async (_featureId: string) => undefined as unknown);
 // Each Build test stubs the backend's one-request launch it needs.
 const unknownFeaturePlanBuild = async (_input: unknown): Promise<unknown> => {
   throw new Error("start_feature_plan_build was not stubbed by this test");
@@ -219,7 +226,8 @@ mock.module("@/hooks/useEnvironments", () => ({
 }));
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
-  listFeatureAgents: async () => ["codex", "claude"],
+  listFeatureAgents: listFeatureAgentsMock,
+  convertFeatureStories: convertFeatureStoriesMock,
   startFeaturePlanBuild: startFeaturePlanBuildMock,
   getEnvironment: getEnvironmentMock,
   updateEnvironmentAgentSettings: updateEnvironmentAgentSettingsMock,
@@ -503,6 +511,12 @@ async function settleDraftRestore() {
   });
 }
 
+/** Waits for the planning-agent list; a send is refused until it has answered. */
+async function agentsReady() {
+  const picker = screen.getByRole("button", { name: "Planning agent" });
+  await waitFor(() => expect(picker.textContent).toContain("Codex"));
+}
+
 afterEach(async () => {
   await drainReconcileMonitors();
 });
@@ -513,6 +527,10 @@ beforeEach(() => {
   mockToastWarning.mockClear();
   startBuildMock.mockClear();
   startBuildMock.mockImplementation(async () => undefined);
+  listFeatureAgentsMock.mockReset();
+  listFeatureAgentsMock.mockImplementation(async () => ENFORCED_AGENTS);
+  convertFeatureStoriesMock.mockReset();
+  convertFeatureStoriesMock.mockResolvedValue(undefined);
   addTaskMock.mockClear();
   addTaskMock.mockImplementation(async () => "task-1");
   updateTaskMock.mockClear();
@@ -839,6 +857,7 @@ describe("FeaturesView message drafts", () => {
     });
     const first = renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
+    await agentsReady();
     fireEvent.click(screen.getByTitle("Send message"));
     await waitFor(() =>
       expect(startPlanningMock).toHaveBeenCalledWith(
@@ -846,7 +865,7 @@ describe("FeaturesView message drafts", () => {
         "feature",
         "send feature",
         undefined,
-        undefined,
+        "codex",
       ),
     );
     expect(appCommandStore(featurePlanStore).getState().getChatDraft("feature:feature-1")).toBe("");
@@ -870,6 +889,7 @@ describe("FeaturesView message drafts", () => {
     });
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
     openStory();
+    await agentsReady();
     fireEvent.click(screen.getByTitle("Send message"));
 
     await waitFor(() =>
@@ -878,7 +898,7 @@ describe("FeaturesView message drafts", () => {
         "story",
         "send story",
         "story-1",
-        undefined,
+        "codex",
       ),
     );
     expect(
@@ -897,6 +917,7 @@ describe("FeaturesView message drafts", () => {
     });
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
 
+    await agentsReady();
     fireEvent.click(screen.getByTitle("Send message"));
 
     await waitFor(() =>
@@ -905,7 +926,7 @@ describe("FeaturesView message drafts", () => {
         "feature",
         "keep my exact wording",
         undefined,
-        undefined,
+        "codex",
       ),
     );
     await waitFor(() =>
@@ -931,6 +952,7 @@ describe("FeaturesView message drafts", () => {
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
     openStory();
 
+    await agentsReady();
     fireEvent.click(screen.getByTitle("Send message"));
 
     await waitFor(() =>
@@ -939,7 +961,7 @@ describe("FeaturesView message drafts", () => {
         "story",
         "preserve story spacing",
         "story-1",
-        undefined,
+        "codex",
       ),
     );
     await waitFor(() =>
@@ -1727,5 +1749,117 @@ describe("FeaturesView ticket actions", () => {
       ),
     );
     expect(startFeaturePlanBuildMock).not.toHaveBeenCalled();
+  });
+  test("waits for the agent list before sending, then plans with the only eligible agent", async () => {
+    const answer = deferred<AgentOption[]>();
+    listFeatureAgentsMock.mockImplementation(() => answer.promise);
+    seedStores(featureWithStories({ status: "collecting", stories: [] }));
+    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    const picker = screen.getByRole("button", { name: "Planning agent" });
+    expect(picker.textContent).toContain("Loading agents");
+    fireEvent.change(
+      await screen.findByPlaceholderText("Describe the feature or answer the agent..."),
+      { target: { value: "Plan it" } },
+    );
+    fireEvent.click(screen.getByTitle("Send message"));
+    expect(startPlanningMock).not.toHaveBeenCalled();
+    await act(async () => answer.resolve([{ agent: "claude", tier: "enforced" }]));
+    await waitFor(() => expect(picker.textContent).toContain("Claude Code"));
+    fireEvent.click(screen.getByTitle("Send message"));
+    await waitFor(() =>
+      expect(startPlanningMock).toHaveBeenCalledWith(
+        "feature-1",
+        "feature",
+        "Plan it",
+        undefined,
+        "claude",
+      ),
+    );
+  });
+
+  test("a failed agent list is an error with a retry, not an empty list", async () => {
+    listFeatureAgentsMock.mockImplementationOnce(async () => {
+      throw new Error("backend offline");
+    });
+    seedStores(featureWithStories());
+    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not load planning agents.");
+    const picker = screen.getByRole("button", { name: "Planning agent" });
+    expect(picker.textContent).toContain("Agents unavailable");
+    expect(picker.textContent).not.toContain("No eligible agents");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(picker.textContent).toContain("Codex"));
+    expect(screen.queryByText("Could not load planning agents.") === null).toBe(true);
+    expect(listFeatureAgentsMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("shows each agent's read-only caveat in the menu and on the picker", async () => {
+    listFeatureAgentsMock.mockImplementation(async () => [
+      { agent: "codex", tier: "enforced" },
+      { agent: "claude", tier: "advisory", reason: "Sandbox unavailable on this host." },
+      { agent: "opencode", tier: "provider-configured" },
+    ]);
+    seedStores(featureWithStories({ agent: "claude" }));
+    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    const picker = screen.getByRole("button", { name: "Planning agent" });
+    await waitFor(() => expect(picker.textContent).toContain("Claude Code"));
+    expect(picker.getAttribute("title")).toBe("Sandbox unavailable on this host.");
+    fireEvent.keyDown(picker, { key: "Enter" });
+    const claude = await screen.findByRole("menuitemradio", { name: /Claude Code/ });
+    expect(claude.textContent).toContain("Sandbox unavailable on this host.");
+    expect(screen.getByRole("menuitemradio", { name: /OpenCode/ }).textContent).toContain(
+      "provider's configuration",
+    );
+    expect(screen.getByRole("menuitemradio", { name: /Codex/ }).textContent).toBe("Codex");
+  });
+
+  test("an open story tab follows a rename on the board", async () => {
+    seedStores(
+      featureWithStories({ stories: [makeStory({ title: "Old title", ticketId: "task-1" })] }),
+    );
+    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    fireEvent.click(screen.getByRole("button", { name: /^Task / }));
+    expect(screen.getByRole("tab", { name: "Task" })).toBeTruthy();
+    act(() => appCommandStore(kanbanStore).setState({ tasks: [makeTask({ title: "Renamed" })] }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Renamed" })).toBeTruthy());
+    expect(screen.queryByRole("tab", { name: "Old title" }) === null).toBe(true);
+  });
+
+  test("converts unlinked and deleted-ticket stories, then reloads the board and features", async () => {
+    const loadTasks = mock(async () => undefined);
+    seedStores(
+      featureWithStories({
+        stories: [makeStory({ ticketId: "task-gone" }), makeStory({ id: "story-2" })],
+      }),
+    );
+    appCommandStore(kanbanStore).setState({
+      currentProjectId: "project-1",
+      tasksSource: "backend",
+      taskLoadResult: "loaded",
+      loadTasks: loadTasks as unknown as KanbanState["loadTasks"],
+    });
+    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    expect(screen.getByText("2 saved stories have no Kanban ticket.")).toBeTruthy();
+    loadFeaturesMock.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Convert to tickets" }));
+    await waitFor(() => expect(convertFeatureStoriesMock).toHaveBeenCalledWith("feature-1"));
+    await waitFor(() => expect(loadTasks).toHaveBeenCalledWith("project-1"));
+    expect(loadFeaturesMock).toHaveBeenCalledWith("project-1");
+
+    convertFeatureStoriesMock.mockRejectedValueOnce(new Error("planning is running"));
+    fireEvent.click(screen.getByRole("button", { name: "Convert to tickets" }));
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith("Could not convert stories", {
+        description: "planning is running",
+      }),
+    );
+  });
+
+  test("a story's Build opens the launcher for that story's ticket", async () => {
+    seedStores(featureWithStories({ stories: [makeStory({ ticketId: "task-1" })] }));
+    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Build Task" }));
+    expect(await screen.findByRole("dialog", { name: "Configure build" })).toBeTruthy();
+    expect(startBuildMock).not.toHaveBeenCalled();
   });
 });

@@ -88,6 +88,14 @@ export interface ParsedStoryRefinement {
   acceptanceCriteria?: string[];
 }
 
+/**
+ * A story with a Kanban ticket is edited through that ticket (story
+ * refinement or the board). The feature chat may add and remove stories, but
+ * the backend keeps a linked story's text as it is and tells the user so.
+ */
+const LINKED_STORY_RULE =
+  "A story that already has a Kanban ticket cannot be edited in this chat. Keep its id, title, description and acceptance criteria exactly as they are when you include it, and tell the user to refine it from the story's own tab instead.";
+
 export const FEATURE_PLANNER_SYSTEM_PROMPT = `You are the Orkestrator feature discovery agent.
 
 Your job is to collect enough information to create implementable user stories.
@@ -101,6 +109,7 @@ Rules:
 - Acceptance criteria: ${ACCEPTANCE_CRITERIA_RULE}
 - Do not write code, edit files, or run mutating commands in this planning chat.
 - When you regenerate or revise stories that already appeared in an earlier state block, reuse that story's exact "id" value. Only omit "id" for brand-new stories you are introducing for the first time.
+- ${LINKED_STORY_RULE}
 - Every assistant response must end with exactly one machine-readable state block.
 
 State block format:
@@ -131,6 +140,7 @@ Rules:
 - Acceptance criteria: ${ACCEPTANCE_CRITERIA_RULE}
 - Do not write code, edit files, or run mutating commands in this planning chat.
 - When you regenerate or revise stories from an earlier accepted state, reuse each story's exact "id" value. Only omit "id" for brand-new stories.
+- ${LINKED_STORY_RULE}
 - Submit the complete current planning state through the assigned workflow result tool, then respond conversationally without a state block.`;
 
 export function createFeaturePlannerInitialPrompt(
@@ -159,7 +169,11 @@ export function createFeaturePlannerResumePrompt(
 
   const existingStories = feature.stories.length
     ? `\n\nExisting stories (reuse the exact id when you regenerate or revise any of these):\n${feature.stories
-        .map((story) => `- id: ${story.id} | title: ${story.title}`)
+        .map((story) =>
+          story.ticketId
+            ? `- id: ${story.id} | title: ${story.title} | has a Kanban ticket, keep exactly:\n  description: ${story.description}\n  acceptance criteria: ${JSON.stringify(story.acceptanceCriteria)}`
+            : `- id: ${story.id} | title: ${story.title}`,
+        )
         .join("\n")}`
     : "";
 
@@ -494,6 +508,12 @@ export interface FeaturePlanningFailure {
 export type FeaturePlanningKind = "feature" | "story";
 
 export interface FeaturePlanningRecord {
+  /**
+   * A story refinement's linked Kanban ticket as dispatch read it, and that
+   * ticket's version. Persistence writes back only to this ticket at this
+   * version; absent means the story had no ticket when the turn was sent.
+   */
+  ticketId?: string;
   ticketVersion?: string;
   agent?: AgentPlatform;
   version: typeof FEATURE_PLANNING_RECORD_VERSION;
@@ -653,7 +673,9 @@ export function isFeaturePlanningRecord(value: unknown): value is FeaturePlannin
     !isOptionalBoundedId(candidate.dispatchId, maxIdLength) ||
     !isOptionalBoundedId(candidate.requestId, maxIdLength) ||
     !isOptionalBoundedId(candidate.responseMessageId, maxIdLength) ||
-    !isOptionalBoundedId(candidate.responseModelId, maxIdLength)
+    !isOptionalBoundedId(candidate.responseModelId, maxIdLength) ||
+    !isOptionalBoundedId(candidate.ticketId, maxIdLength) ||
+    !isOptionalBoundedId(candidate.ticketVersion, maxIdLength)
   ) {
     return false;
   }

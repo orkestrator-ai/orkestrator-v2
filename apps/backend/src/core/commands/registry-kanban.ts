@@ -1,5 +1,4 @@
-import { AGENT_PLATFORMS, normalizeAgentPlatforms } from "@orkestrator/protocol/agent-platforms";
-import { coordinatorProviderQualifications } from "../coordinator/index.js";
+import { planningAgentQualifications } from "../feature-runtime.js";
 import { linkFeatureTickets } from "../features/index.js";
 import { ticketHeldByBuild } from "../build-pipeline/index.js";
 import { kanbanTaskListRow } from "@orkestrator/protocol/kanban-list-row";
@@ -341,14 +340,9 @@ export function registerKanbanCommands(
   // Backend-owned planning workflow. The renderer sends the user's message and
   // then renders the record; every step after this — environment, bridge,
   // session, dispatch, reply, parse, persist — happens without it.
-  register(listFeatureAgentsCommand, async (_args, { storage }) => {
-    const { global } = await storage.loadConfig();
-    const qualifications = coordinatorProviderQualifications({
-      tierSetting: global.coordinatorProviderTiers,
-      enabledPlatforms: normalizeAgentPlatforms(global.enabledAgentPlatforms),
-    });
-    return AGENT_PLATFORMS.filter((agent) => qualifications[agent]?.available);
-  });
+  // Each entry carries its tier and caveat, so the picker can say when the
+  // read-only boundary rests on the provider's configuration rather than the OS.
+  register(listFeatureAgentsCommand, (_args, { storage }) => planningAgentQualifications(storage));
   register(convertFeatureStoriesCommand, ({ featureId }, { storage }) =>
     linkFeatureTickets(storage, featureId),
   );

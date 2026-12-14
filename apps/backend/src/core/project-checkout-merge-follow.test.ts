@@ -3,6 +3,7 @@ import type { ProjectGitStatus } from "@orkestrator/protocol/coordinator";
 import {
   fastForwardProjectCheckout,
   ProjectCheckoutMergeFollower,
+  refreshProjectCheckoutForReader,
   type ProjectCheckoutGit,
 } from "./project-checkout-merge-follow.js";
 
@@ -282,4 +283,110 @@ test("an expired fetch failure permits a later observation of the same PR", asyn
   await follower.idle();
   expect(git.sync).toHaveBeenCalledTimes(1);
   follower.shutdown();
+});
+
+describe("refreshProjectCheckoutForReader", () => {
+  const fresh = { ...behind, remoteState: "fresh" } as ProjectGitStatus;
+  const reader = (overrides: Partial<ProjectCheckoutGit> & { mutating?: boolean } = {}) => {
+    const { mutating = false, ...rest } = overrides;
+    return {
+      ...fakeGit({ fetch: mock(async () => fresh), ...rest }),
+      isMutationActive: mock((_projectId: string) => mutating),
+    };
+  };
+
+  test("a current checkout is read beside a running coordinator turn", async () => {
+    const current = { ...fresh, behind: 0 } as ProjectGitStatus;
+    const git = reader({
+      isCheckoutBusy: mock(async () => true),
+      fetch: mock(async () => current),
+    });
+    expect(await refreshProjectCheckoutForReader(git, "project-1")).toEqual({
+      outcome: "current",
+      status: current,
+    });
+    expect(git.sync).not.toHaveBeenCalled();
+  });
+
+  test("a Git operation in progress is busy before anything is fetched", async () => {
+    const git = reader({ mutating: true });
+    expect(await refreshProjectCheckoutForReader(git, "project-1")).toEqual({ outcome: "busy" });
+    expect(git.fetch).not.toHaveBeenCalled();
+  });
+
+  test("a checkout behind under a running turn is busy, not failed", async () => {
+    const git = reader({ isCheckoutBusy: mock(async () => true) });
+    expect(await refreshProjectCheckoutForReader(git, "project-1")).toEqual({ outcome: "busy" });
+    expect(git.sync).not.toHaveBeenCalled();
+  });
+
+  test("fast-forwards a clean, behind checkout to the fetched upstream", async () => {
+    const synced = { ...fresh, behind: 0 } as ProjectGitStatus;
+    const git = reader({ sync: mock(async () => synced) });
+    expect(await refreshProjectCheckoutForReader(git, "project-1")).toEqual({
+      outcome: "fast-forwarded",
+      status: synced,
+    });
+    expect(git.fetch).toHaveBeenCalledWith("project-1", true);
+  });
+
+  test("no upstream, an unknown distance or a stale fetch is no status", async () => {
+    for (const status of [
+      { ...fresh, upstream: null },
+      { ...fresh, behind: null },
+      { ...fresh, remoteState: "stale" },
+      { ...fresh, remoteState: "unknown" },
+      { ...fresh, lastError: { operation: "fetch", message: "offline" } },
+    ]) {
+      const git = reader({ fetch: mock(async () => status as ProjectGitStatus) });
+      expect(await refreshProjectCheckoutForReader(git, "project-1")).toEqual({
+        outcome: "no-status",
+      });
+    }
+    const failing = reader({
+      fetch: mock(async () => {
+        throw new Error("offline");
+      }),
+    });
+    expect(await refreshProjectCheckoutForReader(failing, "project-1")).toEqual({
+      outcome: "no-status",
+    });
+  });
+
+  test("a sync that leaves the checkout behind or on another upstream is blocked", async () => {
+    for (const synced of [
+      { ...fresh, behind: 1 },
+      { ...fresh, behind: 0, upstream: "origin/other" },
+    ]) {
+      const git = reader({ sync: mock(async () => synced as ProjectGitStatus) });
+      expect(await refreshProjectCheckoutForReader(git, "project-1")).toEqual({
+        outcome: "blocked",
+      });
+    }
+  });
+
+  test("local changes block, a busy refusal waits and any other failure fails", async () => {
+    const dirty = reader({
+      fetch: mock(async () => ({ ...fresh, trackedChanges: 1 }) as ProjectGitStatus),
+    });
+    expect(await refreshProjectCheckoutForReader(dirty, "project-1")).toEqual({
+      outcome: "blocked",
+    });
+    const refused = reader({
+      sync: mock(async () => {
+        throw new Error("The project checkout is already changing");
+      }),
+    });
+    expect(await refreshProjectCheckoutForReader(refused, "project-1")).toEqual({
+      outcome: "busy",
+    });
+    const broken = reader({
+      sync: mock(async () => {
+        throw new Error("fatal: not possible to fast-forward");
+      }),
+    });
+    expect(await refreshProjectCheckoutForReader(broken, "project-1")).toEqual({
+      outcome: "failed",
+    });
+  });
 });

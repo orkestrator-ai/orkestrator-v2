@@ -61,7 +61,12 @@ test("a backend without the command-node portal says so", async () => {
 });
 
 test("the update policy belongs to the command node: never routed to a node or a workspace", () => {
-  for (const command of ["get_fleet_update_policy", "set_fleet_update_policy"]) {
+  for (const command of [
+    "get_fleet_update",
+    "start_fleet_update",
+    "get_fleet_update_policy",
+    "set_fleet_update_policy",
+  ]) {
     expect(isNodeRoutingExcludedCommand(command)).toBe(true);
     expect(grantAdmits(command)).toBe(false);
   }

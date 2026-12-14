@@ -1,5 +1,5 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, mock, test } from "bun:test";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { NodeListResult, NodeStatus, NodeView } from "@orkestrator/protocol/command-nodes";
 import type {
   HostMaintenanceSnapshot,
@@ -11,28 +11,21 @@ import {
 } from "@orkestrator/protocol/testing/host-maintenance-fixtures";
 import { invoke } from "@/lib/native/backend";
 import { expectDomAbsent } from "../../../../../../tests/bounded-test-diagnostics";
-import { useMachineBulkUpdateStore } from "@/stores/machineBulkUpdateStore";
-import {
-  mockToastSuccess,
-  mockToastWarning,
-  mockToastError,
-  resetSonnerMocks,
-} from "../../../../../../tests/mocks/sonner";
+import { descriptions, fleetUpdateTimings } from "./bulk-update";
+import { describeHostUpdateJob } from "../HostUpdatesPanel";
+import { mockToastWarning, resetSonnerMocks } from "../../../../../../tests/mocks/sonner";
 import { MachinesSettings } from "./MachinesSettings";
 
-const originalSetTimeout = globalThis.setTimeout;
-const originalClearTimeout = globalThis.clearTimeout;
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+const defaultTimings = { ...fleetUpdateTimings };
 
 afterEach(() => {
+  Object.assign(fleetUpdateTimings, defaultTimings);
   cleanup();
   mock.restore();
-  globalThis.setTimeout = originalSetTimeout;
-  globalThis.clearTimeout = originalClearTimeout;
   resetSonnerMocks();
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve());
-  useMachineBulkUpdateStore.setState({ outcomes: {}, snapshots: {}, running: false });
 });
 
 const status: NodeStatus = {
@@ -111,12 +104,13 @@ function install(
   ) => unknown,
 ) {
   const calls: string[] = [];
+  const submissions: Record<string, unknown>[] = [];
   const desk = hostMaintenanceSnapshotFixture({ version: "2.36.0" });
   const build = hostMaintenanceSnapshotFixture({
     version: "2.35.0",
     updater: updater({}),
   });
-  const answer = (machine: "self" | "bk_build", command: string, args: Record<string, unknown>) => {
+  const answer = (machine: "self" | "bk_build", command: string) => {
     calls.push(`${machine}:${command}`);
     const before = machine === "self" ? desk : build;
     switch (command) {
@@ -124,30 +118,20 @@ function install(
         return before;
       case "get_host_restart_impact":
         return impact;
-      case "request_host_update_check":
-        return machine === "self"
-          ? {
-              ...desk,
-              revision: 2,
-              updater: updater({ latestVersion: "2.36.0", updateAvailable: false, checkedAt: "t" }),
-            }
-          : {
-              ...build,
-              revision: 2,
-              updater: updater({ latestVersion: "2.36.0", updateAvailable: true, checkedAt: "t" }),
-            };
-      case "request_host_update": {
-        const job = hostUpdateJobFixture({
-          fromVersion: "2.35.0",
-          requestedVersion: String(args.version),
-        });
-        return { job, snapshot: { ...build, revision: 3, job } };
-      }
       default:
         return undefined;
     }
   };
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
+    if (command === "start_fleet_update") submissions.push(args);
+    if (command === "get_fleet_update")
+      return (
+        override?.("self", command, args) ?? {
+          installationId: "bk_self",
+          namespace: "ns",
+          operation: null,
+        }
+      );
     if (command === "get_node_status") return status;
     if (command === "list_nodes") {
       return {
@@ -176,12 +160,12 @@ function install(
           "bk_build",
           inner,
           (args.args as Record<string, unknown>) ?? {},
-        ) ?? answer("bk_build", inner, (args.args as Record<string, unknown>) ?? {})),
+        ) ?? answer("bk_build", inner)),
       };
     }
-    return override?.("self", command, args) ?? answer("self", command, args);
+    return override?.("self", command, args) ?? answer("self", command);
   });
-  return { calls };
+  return { calls, submissions };
 }
 
 function row(name: string): HTMLElement {
@@ -215,24 +199,13 @@ test("ticked machines update to the latest release, this window's machine last",
   expect(within(dialog).getByText(/This window's machine is asked last/)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "Update 2 machines" }));
 
-  await waitFor(() =>
-    expect(mockToastSuccess.mock.calls[0]?.[0]).toBe("Started on 1 machine · 1 already current"),
-  );
-  // Desk was current, so only Build box was asked to install.
-  expect(backend.calls.filter((call) => call.endsWith(":request_host_update"))).toEqual([
-    "bk_build:request_host_update",
-  ]);
-  expect(backend.calls.indexOf("self:request_host_update_check")).toBeGreaterThan(
-    backend.calls.indexOf("bk_build:request_host_update"),
-  );
-  expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toBe(
-    "Starting the update to 2.36.0…",
-  );
-  expect(within(row("Desk")).getByTestId("machine-update-status").textContent).toBe(
-    "Already on the newest release (2.36.0)",
-  );
-  // The selection is cleared once the update starts.
-  expect(screen.getByText("Tick machines to update them together")).toBeTruthy();
+  await waitFor(() => expect(backend.submissions).toHaveLength(1));
+  expect(backend.submissions[0]).toMatchObject({
+    installationId: "bk_self",
+    nodeIds: ["bk_self", "bk_build"],
+    drain: "now",
+  });
+  expect(backend.calls.some((call) => call.includes("request_host_update"))).toBe(false);
 });
 
 test("a single ticked machine names itself in the confirmation", async () => {
@@ -256,152 +229,71 @@ async function confirmBuild() {
   fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
 }
 
-for (const stage of ["read", "check", "request"] as const) {
-  test(`Settings remount follows a remote batch paused at ${stage}, progress, and completion`, async () => {
-    let release!: (value: unknown) => void;
-    let reads = 0;
-    let next = hostMaintenanceSnapshotFixture({ version: "2.35.0" });
-    install((machine, command) => {
-      if (machine !== "bk_build") return;
-      if (command === "get_host_maintenance") {
-        reads++;
-        if (stage === "read" && reads === 2)
-          return new Promise((resolve) => {
-            release = resolve;
-          });
-        return next;
-      }
-      if (
-        (stage === "check" && command === "request_host_update_check") ||
-        (stage === "request" && command === "request_host_update")
-      ) {
-        return new Promise((resolve) => {
-          release = resolve;
-        });
-      }
-    });
-    const mounted = render(<MachinesSettings />);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-    await confirmBuild();
-    await waitFor(() => expect(release).toBeDefined());
-    mounted.unmount();
-    render(<MachinesSettings />);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-    expect(useMachineBulkUpdateStore.getState().running).toBe(true);
-    expect(
-      (screen.getByRole("checkbox", { name: "Select Build box" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    const job = hostUpdateJobFixture({ state: "downloading", requestedVersion: "2.36.0" });
-    await act(async () =>
-      release(
-        stage === "request"
-          ? { job, snapshot: { ...next, revision: 3, job } }
-          : stage === "check"
-            ? {
-                ...next,
-                revision: 2,
-                updater: updater({ latestVersion: "2.36.0", updateAvailable: true }),
-              }
-            : next,
-      ),
+for (const state of [
+  "checking",
+  "submitting",
+  "accepted",
+  "failed",
+  "unknown",
+  "succeeded",
+] as const) {
+  test("a reloaded window reads " + state + " from the owner without dispatch", async () => {
+    install((_machine, command) =>
+      command === "get_fleet_update"
+        ? {
+            installationId: "bk_self",
+            namespace: "ns",
+            operation: {
+              operationId: "op",
+              revision: 3,
+              stage: "observing",
+              state: "running",
+              actions: ["checking", "submitting", "accepted"].includes(state)
+                ? ["refresh"]
+                : ["review"],
+              targets: [{ nodeId: "bk_build", state }],
+              drain: "now",
+              maxWaitSeconds: 3600,
+            },
+          }
+        : undefined,
     );
-    await waitFor(() => expect(useMachineBulkUpdateStore.getState().running).toBe(false));
-    expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toMatch(
-      /Starting|Downloading/,
-    );
-    // Drive only the summary polling interval; other page timers stay untouched.
-    const callbacks: Array<() => void> = [];
-    const realSet = globalThis.setInterval.bind(globalThis);
-    spyOn(globalThis, "setInterval").mockImplementation(((callback: () => void, delay: number) => {
-      if (delay === 3000) callbacks.push(callback);
-      return realSet(callback, delay);
-    }) as typeof setInterval);
-    // Remount also proves the accepted job is retained independently of its initiating hook.
-    cleanup();
-    render(<MachinesSettings />);
-    await waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
-    next = {
-      ...next,
-      revision: 4,
-      job: { ...job, state: "failed", error: "download interrupted" },
-    };
-    await act(async () => callbacks.at(-1)!());
-    await waitFor(() =>
-      expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toContain(
-        "download interrupted",
-      ),
-    );
-    cleanup();
-    render(<MachinesSettings />);
-    await waitFor(() =>
-      expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toContain(
-        "download interrupted",
-      ),
-    );
+    for (let i = 0; i < 2; i++) {
+      const view = render(<MachinesSettings />);
+      await waitFor(() =>
+        expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toBe(
+          descriptions[state],
+        ),
+      );
+      expect(within(row("Desk")).getByRole("checkbox").hasAttribute("disabled")).toBe(
+        ["checking", "submitting", "accepted"].includes(state),
+      );
+      view.unmount();
+    }
   });
 }
-
-test("blocked selections are pruned and do not reappear when the machine becomes eligible", async () => {
-  install();
+test("a lost acknowledgement reads the exact request without resending", async () => {
+  let submitted: unknown;
+  let recovered = false;
+  const backend = install((_machine, command, args) => {
+    if (command === "start_fleet_update") {
+      submitted = args.requestId;
+      throw new Error("disconnected");
+    }
+    if (command === "get_fleet_update" && submitted && args.requestId === submitted)
+      recovered = true;
+  });
   render(<MachinesSettings />);
   await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-  const checkbox = () => screen.getByRole("checkbox", { name: "Select Desk" });
-  fireEvent.click(checkbox());
-  expect(checkbox().getAttribute("aria-checked")).toBe("true");
-  // Publish host state through the same shared path as detached batch snapshots.
-  act(() =>
-    useMachineBulkUpdateStore
-      .getState()
-      .report(
-        "self:bk_self",
-        { state: "skipped", reason: "unavailable" },
-        hostMaintenanceSnapshotFixture({ revision: 10, updater: updater({ available: false }) }),
-      ),
-  );
-  await waitFor(() => expect(checkbox().hasAttribute("disabled")).toBe(true));
-  act(() =>
-    useMachineBulkUpdateStore
-      .getState()
-      .report(
-        "self:bk_self",
-        { state: "current", version: "2.36.0" },
-        hostMaintenanceSnapshotFixture({ revision: 11 }),
-      ),
-  );
-  await waitFor(() => expect(checkbox().hasAttribute("disabled")).toBe(false));
-  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  await confirmBuild();
+  await waitFor(() => expect(recovered).toBe(true));
+  expect(backend.submissions).toHaveLength(1);
 });
-
-for (const mixed of [false, true]) {
-  test(`${mixed ? "mixed" : "all failed"} batch reports a ${mixed ? "warning" : "error"} toast and releases its lock`, async () => {
-    install((machine, command) => {
-      if (command === "request_host_update_check" && (machine === "bk_build" || !mixed)) {
-        throw new Error("check offline");
-      }
-    });
-    render(<MachinesSettings />);
-    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select every machine that can update" }));
-    fireEvent.click(screen.getByRole("button", { name: "Update app to latest" }));
-    fireEvent.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Update 2 machines",
-      }),
-    );
-    await waitFor(() =>
-      expect((mixed ? mockToastWarning : mockToastError).mock.calls).toHaveLength(1),
-    );
-    expect(useMachineBulkUpdateStore.getState().running).toBe(false);
-    expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toContain(
-      "check offline",
-    );
-  });
-}
 
 test("the wait-until-idle switch and restart timeout reach the selected host", async () => {
   let request: Record<string, unknown> | undefined;
   install((machine, command, args) => {
-    if (machine === "bk_build" && command === "request_host_update") request = args;
+    if (machine === "self" && command === "start_fleet_update") request = args;
   });
   render(<MachinesSettings />);
   await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
@@ -416,134 +308,239 @@ test("the wait-until-idle switch and restart timeout reach the selected host", a
   fireEvent.click(await screen.findByRole("option", { name: "30 minutes" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Update when idle" }));
   await waitFor(() =>
-    expect(request).toEqual({ version: "2.36.0", drain: "when-idle", maxWaitSeconds: 1800 }),
+    expect(request).toMatchObject({
+      nodeIds: ["bk_build"],
+      drain: "when-idle",
+      maxWaitSeconds: 1800,
+    }),
   );
 });
 
-for (const prior of ["failed", "current", "busy", "skipped", "requested"] as const) {
-  for (const state of ["succeeded", "failed", "cancelled"] as const) {
-    test(`${prior} outcome yields to a later ${state} job, even for a different version`, async () => {
-      let next = hostMaintenanceSnapshotFixture({ version: "2.35.0" });
-      install((machine, command) =>
-        machine === "bk_build" && command === "get_host_maintenance" ? next : undefined,
-      );
-      const mounted = render(<MachinesSettings />);
-      await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-      const outcome =
-        prior === "failed"
-          ? ({ state: prior, error: "old check failure" } as const)
-          : prior === "current"
-            ? ({ state: prior, version: next.version } as const)
-            : prior === "skipped"
-              ? ({ state: prior, reason: "old skip" } as const)
-              : prior === "requested"
-                ? ({ state: prior, version: "2.36.0" } as const)
-                : { state: prior };
-      act(() => useMachineBulkUpdateStore.getState().report("node:bk_build", outcome, next));
-      expect(within(row("Build box")).getByTestId("machine-update-status")).toBeTruthy();
-      mounted.unmount();
-      next = {
-        ...next,
-        revision: 5,
-        job: hostUpdateJobFixture({
-          id: "later-job",
-          state,
-          requestedVersion: "2.38.0",
-          error: state === "failed" ? "later download failed" : null,
-        }),
+test("no fallback to renderer updates when the command node cannot return a batch", async () => {
+  const backend = install((_machine, command) => {
+    if (command === "get_fleet_update") throw new Error("unavailable");
+  });
+  render(<MachinesSettings />);
+  await screen.findByText(/Fleet updates unavailable/);
+  expect(within(row("Build box")).getByRole("checkbox").hasAttribute("disabled")).toBe(true);
+  expect(backend.submissions).toHaveLength(0);
+});
+
+test("switching away after acceptance and returning recovers completion and controls", async () => {
+  let state = "idle";
+  const backend = install((_machine, command) => {
+    if (command === "start_fleet_update") {
+      state = "accepted";
+      return "operation";
+    }
+    if (command === "get_fleet_update" && state !== "idle") {
+      const active = state === "accepted";
+      return {
+        installationId: "bk_self",
+        namespace: "ns",
+        operation: {
+          operationId: "operation",
+          revision: active ? 3 : 4,
+          stage: active ? "observing" : "succeeded",
+          state: active ? "running" : "succeeded",
+          actions: [active ? "refresh" : "review"],
+          targets: [{ nodeId: "bk_build", state }],
+          drain: "now",
+          maxWaitSeconds: 3600,
+        },
       };
-      render(<MachinesSettings />);
-      await waitFor(() =>
-        expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toMatch(
-          state === "succeeded"
-            ? /Updated/
-            : state === "failed"
-              ? /later download failed/
-              : /canceled/i,
-        ),
-      );
-      expectDomAbsent(
-        within(row("Build box"))
-          .getByTestId("machine-update-status")
-          .querySelector(".animate-spin"),
-      );
-    });
-  }
+    }
+  });
+  const view = render(<MachinesSettings />);
+  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+  await confirmBuild();
+  await screen.findByText(descriptions.accepted);
+  view.rerender(<div>Another environment</div>);
+  state = "succeeded";
+  view.rerender(<MachinesSettings />);
+  await screen.findByText(descriptions.succeeded);
+  expect(within(row("Build box")).getByRole("checkbox").hasAttribute("disabled")).toBe(false);
+  expect(backend.submissions).toHaveLength(1);
+});
+
+function fleetOperation(
+  targets: Record<string, unknown>[],
+  active: boolean,
+  operationId = "operation",
+) {
+  return {
+    installationId: "bk_self",
+    namespace: "ns",
+    operation: {
+      operationId,
+      revision: active ? 3 : 4,
+      stage: active ? "observing" : "failed",
+      state: active ? "running" : "failed",
+      actions: [active ? "refresh" : "review"],
+      targets,
+      drain: "now",
+      maxWaitSeconds: 3600,
+    },
+  };
 }
 
-for (const stage of [
-  "get_host_maintenance",
-  "request_host_update_check",
-  "request_host_update",
-] as const) {
-  test(`a hung ${stage} releases the bulk lock and permits serving-host processing`, async () => {
-    const callbacks = new Map<number, () => void>();
-    let id = 100000;
-    let reads = 0;
-    let entered = false;
-    const realSet = globalThis.setTimeout.bind(globalThis);
-    const realClear = globalThis.clearTimeout.bind(globalThis);
-    globalThis.setTimeout = ((callback: () => void, delay: number) => {
-      if (delay > 89_000 && delay <= 90_000) {
-        callbacks.set(++id, callback);
-        return id;
-      }
-      return realSet(callback, delay);
-    }) as typeof setTimeout;
-    globalThis.clearTimeout = ((timer: number) => {
-      if (!callbacks.delete(timer)) realClear(timer);
-    }) as typeof clearTimeout;
-    const backend = install((machine, command) => {
-      if (machine !== "bk_build") return;
-      if (command === "get_host_maintenance") reads++;
-      if (command === stage && (stage !== "get_host_maintenance" || reads > 1)) {
-        entered = true;
-        return new Promise(() => undefined);
-      }
+test("a start reply that never comes is looked up by its request, not resent", async () => {
+  fleetUpdateTimings.startReplyMs = 30;
+  fleetUpdateTimings.activePollMs = 20;
+  let requestId: unknown;
+  let completed = false;
+  const backend = install((_machine, command, args) => {
+    if (command === "start_fleet_update") {
+      requestId = args.requestId;
+      return new Promise(() => {});
+    }
+    if (command === "get_fleet_update" && requestId !== undefined)
+      return fleetOperation(
+        [{ nodeId: "bk_build", state: completed ? "succeeded" : "accepted" }],
+        !completed,
+      );
+  });
+  render(<MachinesSettings />);
+  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+  await confirmBuild();
+  await screen.findByText(descriptions.accepted);
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(within(row("Desk")).getByRole("checkbox").hasAttribute("disabled")).toBe(true);
+  completed = true;
+  await screen.findByText(descriptions.succeeded);
+  await waitFor(() =>
+    expect(within(row("Desk")).getByRole("checkbox").hasAttribute("disabled")).toBe(false),
+  );
+  expect(backend.submissions).toHaveLength(1);
+  expect(mockToastWarning).not.toHaveBeenCalled();
+});
+
+test("a refused start keeps the dialog and the selection and says why", async () => {
+  const backend = install((_machine, command) => {
+    if (command === "start_fleet_update") throw new Error("A fleet update is in progress");
+  });
+  render(<MachinesSettings />);
+  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+  await confirmBuild();
+  const dialog = await screen.findByRole("alertdialog");
+  await waitFor(() =>
+    expect(within(dialog).getByRole("alert").textContent).toBe("A fleet update is in progress"),
+  );
+  expect(
+    (within(dialog).getByRole("button", { name: "Update" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  expect(backend.submissions).toHaveLength(1);
+  expect(mockToastWarning).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(screen.getByText("1 of 2 selected")).toBeTruthy();
+});
+
+test("a batch that starts elsewhere while confirming is refused without a request", async () => {
+  fleetUpdateTimings.idlePollMs = 20;
+  let elsewhere = false;
+  const backend = install((_machine, command) => {
+    if (command === "get_fleet_update" && elsewhere)
+      return fleetOperation([{ nodeId: "bk_build", state: "checking" }], true, "other");
+  });
+  render(<MachinesSettings />);
+  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+  fireEvent.click(within(row("Build box")).getByRole("checkbox", { name: "Select Build box" }));
+  fireEvent.click(screen.getByRole("button", { name: "Update app to latest" }));
+  const dialog = await screen.findByRole("alertdialog");
+  elsewhere = true;
+  await screen.findByText(descriptions.checking);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
+  await waitFor(() =>
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "Another update is already running.",
+    ),
+  );
+  expect(backend.submissions).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expectDomAbsent(screen.queryByRole("alertdialog")));
+  expect(
+    within(row("Build box"))
+      .getByRole("checkbox", { name: "Select Build box" })
+      .getAttribute("data-state"),
+  ).toBe("checked");
+});
+
+const settledAt = "2026-11-01T12:00:00.000Z";
+const before = "2026-11-01T11:00:00.000Z";
+const after = "2026-11-01T13:00:00.000Z";
+const oldFailure = hostUpdateJobFixture({ id: "old", state: "failed", requestedAt: before });
+const laterJob = hostUpdateJobFixture({ id: "later", state: "succeeded", requestedAt: after });
+for (const { name, target, build, status } of [
+  {
+    name: "an unrelated revision keeps the batch result over an older failed job",
+    target: { state: "current", observedRevision: 2, settledAt },
+    build: { revision: 9, job: oldFailure },
+    status: descriptions.current,
+  },
+  {
+    name: "the batch's own finished job says how it ended",
+    target: { state: "accepted", jobId: "old" },
+    build: { revision: 9, job: oldFailure },
+    status: describeHostUpdateJob(oldFailure, null),
+  },
+  {
+    name: "a job requested after the batch settled supersedes its result",
+    target: { state: "failed", observedRevision: 2, settledAt },
+    build: { revision: 9, job: laterJob },
+    status: describeHostUpdateJob(laterJob, null),
+  },
+  {
+    name: "a later check clears a settled failure",
+    target: { state: "failed", observedRevision: 2, settledAt },
+    build: { revision: 9, updater: updater({ checkedAt: after, updateAvailable: false }) },
+    status: null,
+  },
+  {
+    name: "a check timeout stays until the machine checks again",
+    target: { state: "timeout", settledAt },
+    build: { revision: 9, updater: updater({ checkedAt: before }) },
+    status: descriptions.timeout,
+  },
+  {
+    name: "a machine the batch found offline that answers again is no longer offline",
+    target: { state: "offline", settledAt },
+    build: { revision: 1 },
+    status: null,
+  },
+]) {
+  test(name, async () => {
+    install((machine, command) => {
+      if (command === "get_fleet_update")
+        return fleetOperation([{ nodeId: "bk_build", ...target }], target.state === "accepted");
+      if (machine === "bk_build" && command === "get_host_maintenance")
+        return hostMaintenanceSnapshotFixture({
+          version: "2.35.0",
+          updater: updater({}),
+          ...build,
+        });
     });
     render(<MachinesSettings />);
     await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select every machine that can update" }));
-    fireEvent.click(screen.getByRole("button", { name: "Update app to latest" }));
-    fireEvent.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Update 2 machines",
-      }),
+    // The fleet snapshot and Build box's reading have both arrived.
+    await waitFor(() => expect(screen.getByTestId("bulk-update-bar").textContent).toMatch(/^1 /));
+    await waitFor(() =>
+      expect(
+        within(row("Build box"))
+          .getByRole("button", { name: /^Updates for/ })
+          .getAttribute("title"),
+      ).not.toBe("Updates"),
     );
-    await waitFor(() => expect(entered).toBe(true));
-    expect(useMachineBulkUpdateStore.getState().running).toBe(true);
-    await act(async () => {
-      for (const callback of Array.from(callbacks.values())) callback();
-    });
-    await waitFor(() => expect(useMachineBulkUpdateStore.getState().running).toBe(false));
-    expect(backend.calls).toContain("self:request_host_update_check");
-    expect(mockToastWarning).toHaveBeenCalledTimes(1);
-    expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toContain(
-      "Timed out",
-    );
-    expect(callbacks.size).toBe(0);
+    if (status === null) {
+      await waitFor(() =>
+        expectDomAbsent(within(row("Build box")).queryByTestId("machine-update-status")),
+      );
+    } else {
+      await waitFor(() =>
+        expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toBe(
+          status,
+        ),
+      );
+    }
   });
 }
-
-test("a changed installed version clears an old requested spinner without a job", async () => {
-  let next = hostMaintenanceSnapshotFixture({ version: "2.35.0" });
-  install((machine, command) =>
-    machine === "bk_build" && command === "get_host_maintenance" ? next : undefined,
-  );
-  const mounted = render(<MachinesSettings />);
-  await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
-  act(() =>
-    useMachineBulkUpdateStore
-      .getState()
-      .report("node:bk_build", { state: "requested", version: "2.36.0" }, next),
-  );
-  expect(within(row("Build box")).getByTestId("machine-update-status").textContent).toBe(
-    "Update requested",
-  );
-  mounted.unmount();
-  next = { ...next, revision: 5, version: "2.38.0" };
-  render(<MachinesSettings />);
-  await waitFor(() =>
-    expectDomAbsent(within(row("Build box")).queryByTestId("machine-update-status")),
-  );
-});

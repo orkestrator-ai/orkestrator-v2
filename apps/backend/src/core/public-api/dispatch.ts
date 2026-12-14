@@ -339,8 +339,10 @@ async function applyOutcome(
   });
 }
 
+type LedgerMutation = MutationActionHandler<any, PublicOperationRecord["action"]>;
+
 export async function runMutation(
-  handler: MutationActionHandler,
+  handler: LedgerMutation,
   input: Record<string, unknown>,
   rawRequest: unknown,
   context: PublicActionContext,
@@ -370,6 +372,7 @@ export async function runMutation(
     if (
       existing.resolved?.workspaceLifecycle ||
       existing.action === "project.remove" ||
+      existing.action === "design.launch" ||
       existing.state !== "admitted" ||
       existing.generation === context.generation
     ) {
@@ -417,7 +420,7 @@ export async function runMutation(
 }
 
 async function execute(
-  handler: MutationActionHandler,
+  handler: LedgerMutation,
   prepared: Awaited<ReturnType<MutationActionHandler["prepare"]>>,
   record: PublicOperationRecord,
   context: PublicActionContext,
@@ -443,7 +446,7 @@ async function execute(
 }
 
 async function finishExecution(
-  handler: MutationActionHandler,
+  handler: LedgerMutation,
   prepared: Awaited<ReturnType<MutationActionHandler["prepare"]>>,
   handle: OperationHandle,
   replayed: boolean,
@@ -486,7 +489,9 @@ async function finishExecution(
           ? `Environment ${workspace} failed during ${handle.current().stage}: ${boundedMessage(error)}`
           : handler.action === "project.remove"
             ? "Project removal failed. Review the remaining project."
-            : boundedMessage(error),
+            : handler.action === "design.launch"
+              ? "Design launch failed"
+              : boundedMessage(error),
       },
     });
   }

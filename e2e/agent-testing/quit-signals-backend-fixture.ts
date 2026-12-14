@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { acquireDesktopBackendOwnership } from "../../apps/backend/src/desktop-backend-ownership";
+import { acquireBackendOwnership } from "../../apps/backend/src/desktop-backend-ownership";
 
 const scratch = process.cwd();
 const dataDir = path.join(scratch, "profile");
@@ -9,11 +9,11 @@ if (process.argv.includes("--replacement")) {
     () => writeFileSync(path.join(scratch, "replacement-waiting"), ""),
     250,
   );
-  await acquireDesktopBackendOwnership(dataDir);
+  await acquireBackendOwnership(dataDir, "desktop");
   clearTimeout(pending);
   writeFileSync(path.join(scratch, "replacement-acquired"), "");
 } else {
-  await acquireDesktopBackendOwnership(dataDir);
+  await acquireBackendOwnership(dataDir, "desktop");
   // Keep the old owner alive until the test releases the drain. Its watchdog
   // also handles an interrupted test after the Electron parent has exited.
   process.on("SIGTERM", () => writeFileSync(path.join(scratch, "backend-draining"), ""));

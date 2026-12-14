@@ -36,6 +36,8 @@ export const BACKEND_LOG_AREAS = defineLogAreas({
       "instance.republish-failed":
         "The instance descriptor could not be republished; a later pass retries.",
       "parent.exited": "The parent process exited, so local servers are shutting down.",
+      "ownership.stale-descriptor-unconfirmed":
+        "A leftover instance descriptor names a live pid whose identity could not be confirmed; it is treated as stale and startup continues under the ownership lock.",
       "push.observe-event-failed":
         "The push layer threw while looking at an emitted event; the event was already delivered.",
       "startup.step-failed":

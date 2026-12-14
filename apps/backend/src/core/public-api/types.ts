@@ -108,9 +108,12 @@ export interface PreparedMutation {
   execute(operation: OperationHandle): Promise<ExecuteOutcome>;
 }
 
-export interface MutationActionHandler<I = unknown> {
+export interface MutationActionHandler<
+  I = unknown,
+  A extends PublicOperationRecord["action"] = PublicActionName,
+> {
   kind: "mutation";
-  action: PublicActionName;
+  action: A;
   parse(input: Record<string, unknown>): ParsedMutation<I>;
   /** Existence, readiness and default resolution. Throws before admission. */
   prepare(input: I, context: PublicActionContext): Promise<PreparedMutation>;

@@ -113,6 +113,11 @@ interface Window {
     /** Browser gateway only: resolves once the event's filtered stream is live. */
     eventStreamReady?(event: string): Promise<void>;
     /**
+     * Browser gateway only: replaces whatever carries a terminal session's
+     * output (`NodeTransport.recoverTerminalOutput`). False when nothing does.
+     */
+    recoverTerminalOutput?(sessionId: string): boolean;
+    /**
      * Browser gateway only: whether the authoritative main event stream is up.
      * Electron reports transport state through `connections` instead.
      */

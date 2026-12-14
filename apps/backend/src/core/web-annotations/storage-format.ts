@@ -145,6 +145,8 @@ export interface ManifestMigration {
       sourceRevision: number;
       legacyIds: string[];
       reason?: string;
+      /** Consecutive failures at this source revision; spaces out retries. */
+      attempts?: number;
       backup?: string;
       updatedAt: string;
       screenshots?: ManifestMigrationScreenshot[];

@@ -202,6 +202,56 @@ function requestUpdate(nodeId: string, args: Record<string, unknown> | undefined
   return { job: fleetJobs[nodeId], snapshot: maintenance(nodeId) };
 }
 
+// The command node's fleet batch, simulated: a start records the request,
+// checks each machine (this window's machine last), and asks the machines one
+// release behind to update, which leaves their jobs downloading.
+let fleetRequestId: string | null = null;
+let fleetOperation: Record<string, unknown> | null = null;
+
+function fleetSnapshot(requestId?: unknown) {
+  return {
+    installationId: "bk_self",
+    namespace: "fixture",
+    operation: requestId === undefined || requestId === fleetRequestId ? fleetOperation : null,
+  };
+}
+
+function startFleetUpdate(args: Record<string, unknown> | undefined) {
+  const starts = JSON.parse(localStorage.getItem("machines-fixture-fleet-starts") ?? "[]");
+  localStorage.setItem("machines-fixture-fleet-starts", JSON.stringify([...starts, args]));
+  if (fleetOperation && args?.requestId === fleetRequestId) return fleetOperation.operationId;
+  if (fleetOperation) throw new Error("A fleet update is in progress");
+  const nodeIds = (args?.nodeIds ?? []) as string[];
+  const order = [
+    ...nodeIds.filter((id) => id !== "bk_self"),
+    ...nodeIds.filter((id) => id === "bk_self"),
+  ];
+  const targets = order.map((nodeId) => {
+    const version = nodeId === "bk_self" ? "2.26.0" : maintenance(nodeId).version;
+    if (version === "2.26.0")
+      return { nodeId, state: "current", observedRevision: 2, settledAt: new Date().toISOString() };
+    const { job } = requestUpdate(nodeId, {
+      confirm: true,
+      version: "2.26.0",
+      drain: args?.drain,
+      ...(args?.drain === "when-idle" ? { maxWaitSeconds: args.maxWaitSeconds } : {}),
+    });
+    return { nodeId, state: "accepted", jobId: (job as { id: string }).id };
+  });
+  fleetRequestId = String(args?.requestId);
+  fleetOperation = {
+    operationId: "fleet-operation",
+    revision: 1,
+    stage: "observing",
+    state: "running",
+    actions: ["refresh"],
+    drain: args?.drain,
+    maxWaitSeconds: args?.maxWaitSeconds,
+    targets,
+  };
+  return fleetOperation.operationId;
+}
+
 function restartImpact(nodeId: string) {
   const impact = FLEET_IMPACT[nodeId] ?? { workingAgents: 0, terminals: 0 };
   return {
@@ -330,6 +380,10 @@ function installMachinesFixture() {
             return snapshot("2.26.0", "2.26.0");
           case "get_host_restart_impact":
             return restartImpact("bk_self");
+          case "get_fleet_update":
+            return fleetSnapshot(args?.requestId);
+          case "start_fleet_update":
+            return startFleetUpdate(args);
           case "list_machine_agent_accounts":
             return {
               machines: [

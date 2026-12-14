@@ -372,6 +372,8 @@ function createLease(
         disposed
           ? Promise.reject(disposedError())
           : shared.current().terminal.outputReady(sessionId),
+      recoverOutput: (sessionId) =>
+        !disposed && (shared.current().terminal.recoverOutput?.(sessionId) ?? false),
     },
     connection: shared.connection,
     domains: shared.domains,

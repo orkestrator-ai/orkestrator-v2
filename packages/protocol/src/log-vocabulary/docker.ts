@@ -69,6 +69,10 @@ export const DOCKER_LOG_AREAS = defineLogAreas({
         "Terminal sessions could not be cleared after a container replacement.",
       "recovery.clear-terminals-failed":
         "Terminal sessions could not be cleared after a recovery restore.",
+      "github-delivery.target-failed":
+        "Applying the GitHub credential to one container failed. `environmentId` is the owning environment (empty for an unassigned container), `mode` is `background`, `legacy` or `start`, `error` the error's class without its message. Never the token.",
+      "github-delivery.reconcile-failed":
+        "A background GitHub credential delivery pass failed before it finished; the worker retries on its next sweep.",
       "github-ranges.seed-not-copied":
         "The GitHub ranges seed could not be copied into a container created before the seed directory was bound, so its firewall fetches them.",
       "github-ranges.fetch-failed":

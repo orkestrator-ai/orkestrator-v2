@@ -1,3 +1,4 @@
+import type { FleetTarget } from "@orkestrator/protocol/contract/domains/system";
 /**
  * Pure rules of the public operation store: request-key scope, namespaces and
  * their expiry fence, record bounds, and the receipt projection. The storage
@@ -13,7 +14,7 @@ import {
   isTerminalPublicOperationState,
   PUBLIC_OPERATION_RETENTION,
   publicNamespaceCreatedAt,
-  type PublicActionName,
+  type OperationName,
   type PublicDispatchState,
   type PublicErrorCode,
   type PublicExecutionState,
@@ -75,6 +76,13 @@ export function relayedAuthority(
 }
 
 export interface PublicOperationRecord {
+  /** Private execution state for host.update.apply at fleet scope. Never truncated with result. */
+  fleet?: {
+    installationId: string;
+    drain: "when-idle" | "now";
+    maxWaitSeconds: number;
+    targets: Array<FleetTarget & { deadline?: number; checkedAt?: number | null }>;
+  };
   revision?: number;
   version: typeof PUBLIC_OPERATION_RECORD_VERSION;
   operationId: string;
@@ -83,7 +91,7 @@ export interface PublicOperationRecord {
   /** sha256(authority, action, scope, requestId); namespace-independent. */
   requestKey: string;
   authority: PublicAuthority;
-  action: PublicActionName;
+  action: OperationName;
   /** Canonical target scope, e.g. `project:<id>` or `environment:<id>`. */
   scope: string;
   /** sha256 of the canonical validated intent. */
@@ -173,7 +181,7 @@ export function namespaceStatus(index: PublicOperationIndex, namespace: string):
 
 export function requestKey(
   authority: PublicAuthority,
-  action: PublicActionName,
+  action: OperationName,
   scope: string,
   requestId: string,
 ): string {
@@ -188,7 +196,7 @@ export function requestKey(
     .digest("hex");
 }
 
-export function intentFingerprint(action: PublicActionName, intent: unknown): string {
+export function intentFingerprint(action: OperationName, intent: unknown): string {
   return createHash("sha256").update(canonicalJson({ action, intent })).digest("hex");
 }
 
@@ -207,7 +215,9 @@ export function isActiveRecord(record: PublicOperationRecord): boolean {
 }
 
 /** Minimal, authority-filtered by the caller. Never forward a domain's raw payload or error. */
-export function operationStatus(record: PublicOperationRecord) {
+export function operationStatus(
+  record: Pick<PublicOperationRecord, "operationId" | "revision" | "stage" | "state">,
+) {
   return {
     operationId: record.operationId,
     revision: record.revision ?? 0,

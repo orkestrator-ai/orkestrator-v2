@@ -2409,10 +2409,56 @@ export function containerMoveFileCommand(
  * helper and keeps the token-bearing rewrite. Pass the helper's path for the
  * former. `""` first drops any helper a copied host config names for GitHub.
  */
+/**
+ * Fences one credential write inside a container. `sequence` is the config
+ * revision; `generation` orders distinct writes of the same revision (a
+ * clear after a failed host lookup, then a successful retry), so a delayed
+ * older exec cannot undo a newer one. `resume` skips a write whose exact
+ * receipt is already present; reuse a generation only to recover the same
+ * effect. `unavailable` writes the clear but never a receipt.
+ */
+export interface GitHubCredentialDelivery {
+  sequence: number;
+  generation: number;
+  resume: boolean;
+  unavailable?: boolean;
+}
+
 export function buildSyncContainerGitHubCredentialCommand(
   credentialFile = CONTAINER_GITHUB_CREDENTIAL_FILE,
   gitCredentialHelper?: string,
+  delivery?: GitHubCredentialDelivery,
 ): string {
+  // A docker exec can outlive its client. Check the receipt under the
+  // container lock before replacing either the credential or Git config.
+  if (
+    delivery &&
+    [delivery.sequence, delivery.generation].some(
+      (value) => !Number.isSafeInteger(value) || value < 0,
+    )
+  )
+    throw new Error("Invalid GitHub credential revision");
+  const fence = delivery
+    ? `
+  exec 9>"$credential_file.lock"
+  flock -w 20 9
+  revision="${delivery.sequence} ${delivery.generation}"
+  seen="0 0"
+  if [ -e "$credential_file.revision" ]; then seen="$(cat "$credential_file.revision")"; fi
+  case "$seen" in *" "*) ;; *) seen="$seen 0" ;; esac
+  seen_sequence="\${seen%% *}"
+  seen_generation="\${seen#* }"
+  [[ "$seen_sequence" =~ ^[0-9]+$ && "$seen_generation" =~ ^[0-9]+$ ]] || exit 1
+  if [ "$seen_sequence" -gt ${delivery.sequence} ] ||
+    { [ "$seen_sequence" -eq ${delivery.sequence} ] && [ "$seen_generation" -gt ${delivery.generation} ]; }; then
+    exit 1
+  fi
+  ${delivery.resume ? 'if [ "$(cat "$credential_file.done" 2>/dev/null)" = "$revision" ]; then cat >/dev/null; exit 0; fi' : ""}
+  echo "$revision" > "$credential_file.revision.tmp"
+  mv -f "$credential_file.revision.tmp" "$credential_file.revision"
+  rm -f "$credential_file.done"
+  `
+    : "";
   const configureGit = gitCredentialHelper
     ? `
   git config --global --remove-section credential.https://github.com 2>/dev/null || true
@@ -2427,18 +2473,37 @@ export function buildSyncContainerGitHubCredentialCommand(
   token="$(cat "$credential_file")"
   if [ -n "$token" ]; then
     token_url="https://x-access-token:$token@github.com/"
+    expected_section="url.$token_url"
     git config --global --replace-all "url.$token_url.insteadOf" "https://github.com/"
     git config --global --add "url.$token_url.insteadOf" "https://github.com"
     git config --global --add "url.$token_url.insteadOf" "git@github.com:"
   fi
   unset token token_url
 `;
+  // Publishing a receipt makes the write authoritative, so first prove that
+  // no token-bearing rewrite or origin is left except the one just written.
+  // A config that exists but cannot be read counts as a failure.
+  const verify = delivery
+    ? `
+  if ! global_config="$(git config --global --list 2>/dev/null)"; then
+    [ ! -e "\${HOME:-/nonexistent}/.gitconfig" ] || exit 1
+    global_config=""
+  fi
+  leftover="$(printf '%s\\n' "$global_config" | grep '^url\\.https://x-access-token:' | sed 's/\\.insteadof=.*//' | sort -u || true)"
+  if [ -n "$leftover" ] && [ "$leftover" != "\${expected_section:-}" ]; then exit 1; fi
+  case "$(git -C /workspace remote get-url origin 2>/dev/null || true)" in
+    https://x-access-token:*@github.com/*) exit 1 ;;
+  esac
+  unset global_config leftover expected_section
+${delivery.unavailable ? "" : '  echo "$revision" > "$credential_file.done"'}`
+    : "";
   return `
   set -e
   credential_file=${quoteShell(credentialFile)}
   credential_dir="$(dirname "$credential_file")"
   umask 077
   mkdir -p "$credential_dir"
+  ${fence}
   credential_tmp="$(mktemp "$credential_dir/.github-token.XXXXXX")"
   trap 'rm -f "$credential_tmp"' EXIT
   cat > "$credential_tmp"
@@ -2447,12 +2512,14 @@ export function buildSyncContainerGitHubCredentialCommand(
   credential_tmp=
   trap - EXIT
 
+  # A removal that fails (a held config lock) fails the whole sync rather
+  # than leave an old token behind a successful answer.
   git config --global --list 2>/dev/null |
     grep '^url\\.https://x-access-token:' |
     sed 's/\\.insteadof=.*//' |
     sort -u |
     while read -r section; do
-      git config --global --remove-section "$section" 2>/dev/null || true
+      git config --global --remove-section "$section"
     done
 
   # A clone by an earlier image kept the token in origin, which a preserving
@@ -2460,11 +2527,11 @@ export function buildSyncContainerGitHubCredentialCommand(
   origin_url="$(git -C /workspace remote get-url origin 2>/dev/null || true)"
   case "$origin_url" in
     https://x-access-token:*@github.com/*)
-      git -C /workspace remote set-url origin "https://github.com/\${origin_url#*@github.com/}" || true
+      git -C /workspace remote set-url origin "https://github.com/\${origin_url#*@github.com/}"
       ;;
   esac
   unset origin_url
-${configureGit}`;
+${configureGit}${verify}`;
 }
 
 export const CONTAINER_GIT_CREDENTIAL_HELPER = "/usr/local/bin/orkestrator-git-credential";
@@ -2478,7 +2545,10 @@ const SYNC_CONTAINER_GITHUB_CREDENTIAL_HELPER_COMMAND = buildSyncContainerGitHub
 export async function syncContainerGitHubCredential(
   containerId: string,
   token: string | undefined,
-  options: { gitCredentialHelper: boolean },
+  options: {
+    gitCredentialHelper: boolean;
+    delivery?: GitHubCredentialDelivery;
+  },
 ): Promise<void> {
   await runCommand(
     "docker",
@@ -2488,9 +2558,15 @@ export async function syncContainerGitHubCredential(
       containerId,
       "bash",
       "-lc",
-      options.gitCredentialHelper
-        ? SYNC_CONTAINER_GITHUB_CREDENTIAL_HELPER_COMMAND
-        : SYNC_CONTAINER_GITHUB_CREDENTIAL_COMMAND,
+      options.delivery
+        ? buildSyncContainerGitHubCredentialCommand(
+            CONTAINER_GITHUB_CREDENTIAL_FILE,
+            options.gitCredentialHelper ? CONTAINER_GIT_CREDENTIAL_HELPER : undefined,
+            options.delivery,
+          )
+        : options.gitCredentialHelper
+          ? SYNC_CONTAINER_GITHUB_CREDENTIAL_HELPER_COMMAND
+          : SYNC_CONTAINER_GITHUB_CREDENTIAL_COMMAND,
     ],
     {
       stdin: token ?? "",

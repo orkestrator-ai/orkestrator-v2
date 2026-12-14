@@ -62,14 +62,14 @@ function mount(section: GlobalSettingsSection, machine: string | null = "other")
 }
 // The command node itself is this window's own machine (the window's suites).
 for (const machine of ["other"]) {
-  test(`${machine} autosave, credential writes and GitHub propagation carry the selected target`, async () => {
+  test(`${machine} autosave, credential writes and GitHub progress reads carry the selected target`, async () => {
     const save = spyOn(backend, "patchGlobalConfig").mockImplementation(
       async (patch) => (selected = { ...selected, global: { ...selected.global, ...patch } }),
     );
     const token = spyOn(backend, "setGitHubToken").mockResolvedValue(selected);
-    const propagate = spyOn(backend, "propagateGithubCredentialsToContainers").mockResolvedValue({
-      updated: [],
-      failed: [],
+    const status = spyOn(backend, "getGithubDelivery").mockResolvedValue({
+      installationId: "owner",
+      operation: null,
     });
     spyOn(backend, "getGitHubCliStatus").mockResolvedValue({
       installed: false,
@@ -105,7 +105,7 @@ for (const machine of ["other"]) {
     fireEvent.blur(field);
     await waitFor(() => expect(token).toHaveBeenCalledWith("fixture-token", machine));
     fireEvent.click(screen.getByRole("switch", { name: "Use host GitHub CLI credentials" }));
-    await waitFor(() => expect(propagate).toHaveBeenCalledWith(machine));
+    await waitFor(() => expect(status).toHaveBeenCalledWith(0, machine));
   });
 }
 

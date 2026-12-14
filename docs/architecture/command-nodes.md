@@ -495,7 +495,7 @@ A command node attached to another command node operates in leaf mode:
     that stream from its cursor, so nothing is lost and nothing re-reads. A gap
     the ring cannot cover reaches each watched node as a `resync` frame.
   - *The desktop's relay does the same for its windows.* A renderer that takes
-    events through main (a window with `localWindowGatewayTransport` off)
+    events through main (service mode or `localWindowGatewayTransport` off)
     keeps its listeners in the preload, which
     tells main the per-node names it starts and stops listening to
     (`orkestrator:relayed-events:*`) and resets them when a new document loads.

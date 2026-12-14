@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:720fba8ac9fdaaa09a64108bc6b0390fb130065afe027458c984532fa8dabcd6",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "number"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "number"
+              }
+            },
+            "required": ["id", "revision"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "platform": {
+          "enum": ["claude", "codex", "cursor", "grok", "opencode", "pi", "antigravity"],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "environmentId",
+        "expectedRevision",
+        "installationId",
+        "items",
+        "platform",
+        "requestId",
+        "sessionId",
+        "tabId"
+      ],
+      "type": "object"
+    }
+  }
+}

@@ -210,7 +210,7 @@ when it starts, so remote access returns with the backend.
 
 ## Standalone service
 
-`orkestrator service install [--release V] [--yes] [-- <serve args>]`
+`orkestrator service install [--desktop] [--release V] [--yes] [-- <serve args>]`
 ([`service.ts`](../../packages/cli/src/client/commands/service.ts)) sets up
 the service:
 0. With no serve arguments, an interactive terminal, human output and no
@@ -270,7 +270,11 @@ Both rules were qualified with two services in a disposable systemd container
 on 2026-11-06 (to-dos 0244 and 7370, retired 2026-11-10; the records are in
 their Git history).
 
+`--desktop` opts this directory into [service-managed desktop use](remote-gateway.md#desktop-lifetime).
+Electron leaves host updates to the launcher in this mode.
+
 `service status` reports:
+- the configured desktop mode and active backend owner
 - the unit, and whether it is running
 - the current and previous releases
 - the last ready version
@@ -345,7 +349,13 @@ which shows:
   environment. There is deliberately no bulk rebuild. A node older than this
   dialog ignores it and only selects the environment.
 
-Commands for the command node go over the portal channel; commands for a
+**Update app to latest** for selected machines and the single-machine
+version warning use the [command node's durable fleet batch](backend-operations.md#fleet-updates).
+Settings displays the accepted and completed counts separately. The command
+node checks the selected machines and submits keyed host jobs even when all
+windows close.
+
+For the individual maintenance dialog, commands for the command node go over the portal channel; commands for a
 registered node go through it with `invoke_on_node`, so a client can update
 any machine the command node controls. `useMachineMaintenance` follows the
 command node's own `host-maintenance-updated` events and rehydrates on every

@@ -130,6 +130,9 @@ test.each([
   expect(h.events.at(-1)).toBe("server-stopped");
 });
 
+/** Printed by the interrupt fixture once it is waiting inside the benchmark. */
+const READY = "mail-benchmark-fixture-waiting";
+
 test.each(["SIGINT", "SIGTERM"] as const)(
   "%s unwinds configured fixtures and awaits cleanup before exit",
   async (signal) => {
@@ -145,25 +148,34 @@ test.each(["SIGINT", "SIGTERM"] as const)(
     const h = mailBenchmarkFixture(${JSON.stringify(root)});
     h.runtime.sleep = async (ms, signal) => {
       appendFileSync(${JSON.stringify(path.join(root, "events"))}, "waiting\\n");
+      process.stdout.write("${READY}\\n");
       await __testing.mailRuntime.sleep(ms, signal);
     };
     process.exitCode = await withTerminationSignals(signal => runMailBenchmark(${JSON.stringify(options(root))}, signal, h.runtime));
   `,
     );
-    const child = spawn(process.execPath, [script], { stdio: "ignore" });
+    const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "ignore"] });
     const done = new Promise<number | null>((resolve, reject) => {
       child.once("exit", resolve);
       child.once("error", reject);
     });
+    // The child says when it is parked in the benchmark's wait. A busy host can
+    // take seconds to boot it, so wait for that line rather than guessing a delay;
+    // the test's own timeout bounds the wait.
+    const ready = new Promise<boolean>((resolve) => {
+      let output = "";
+      child.stdout!.setEncoding("utf8");
+      child.stdout!.on("data", (chunk: string) => {
+        output = (output + chunk).slice(-4096);
+        if (output.includes(READY)) resolve(true);
+      });
+      void done.then(
+        () => resolve(false),
+        () => resolve(false),
+      );
+    });
     try {
-      for (let attempt = 0; attempt < 300; attempt += 1) {
-        if (
-          existsSync(path.join(root, "events")) &&
-          readFileSync(path.join(root, "events"), "utf8").includes("waiting")
-        )
-          break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      expect(await ready).toBe(true);
       expect(readFileSync(path.join(root, "events"), "utf8")).toContain("waiting");
       child.kill(signal);
       expect(await done).toBe(signal === "SIGINT" ? 130 : 143);

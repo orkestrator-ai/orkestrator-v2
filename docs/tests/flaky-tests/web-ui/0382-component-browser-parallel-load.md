@@ -1064,3 +1064,18 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 ```
 
 `mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.
+
+Feature build flow review fixes (2026-12-14, `feature-build-flow-8280dadaafc7-r1`
+at `bbcd63fd8`, merge base `5b0c948ee`; the branch does not touch the native
+composer or annotations). A first `mise run test:browser` under `test:logged`
+reached the 30-minute absolute deadline at 1,446 of 2,348 tests; before that,
+mobile `e2e/NativeTranscriptAnnotations.spec.ts:42` "Enter in an annotation
+comment returns to the draft and the next Enter sends" kept the draft after
+Enter, and the four DesignCanvas failures were contexts closed by the deadline
+kill. The complete owner then passed alone with `--workers=1` (23.2 s). The
+rerun with `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=6600000` (four workers, no
+retries) finished: 2,177 passed, 168 skipped, 3 failed in 51.2 min; the same
+Enter case failed on both mobile and desktop. The complete owner, run together
+with `e2e/AutoPipeline.spec.ts` with `--workers=1`, passed on both projects
+(128.9 s). `mise run flaky:recurrence -- 0382 --base 5b0c948ee --registry-ref origin/main`
+reported the case open.

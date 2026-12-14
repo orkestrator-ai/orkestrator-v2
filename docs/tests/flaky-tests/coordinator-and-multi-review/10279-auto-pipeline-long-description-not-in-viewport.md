@@ -36,3 +36,17 @@ if the page's layout grows again afterwards (a late-loading part of the
 draft), the line can leave the viewport, and `toBeInViewport` does not
 scroll again while it retries. That would need a trace from a failing run to
 confirm.
+
+## Recurrence 2026-12-14 (feature build flow review fixes)
+
+`feature-build-flow-8280dadaafc7-r1` at `bbcd63fd8`, merge base
+`5b0c948ee721323ff429aae6f83a975cf8f05e8a`. The branch changes feature
+planning, story tickets and `FeaturesView`, not the auto-pipeline draft.
+`ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=6600000 mise run test:logged -- --name test-browser-2 -- mise run test:browser`
+(four workers, no retries): 2,177 passed, 168 skipped, 3 failed in 51.2 min.
+Desktop `e2e/AutoPipeline.spec.ts:96` failed with `toBeInViewport` reading
+viewport ratio 0, as before. The complete owner, run together with
+`e2e/NativeTranscriptAnnotations.spec.ts` with `--workers=1` on both projects,
+passed (128.9 s). `mise run flaky:recurrence -- 10279 --base 5b0c948ee --registry-ref origin/main`
+reported `open`. No trace was kept, so the late-growth hypothesis above is
+still unconfirmed. No assertion, deadline, retry or skip changed.

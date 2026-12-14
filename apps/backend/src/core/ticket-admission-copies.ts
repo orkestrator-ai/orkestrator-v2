@@ -1,6 +1,6 @@
 import { isBackendId } from "@orkestrator/protocol/federation";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
-import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import type { BuildPipeline, StartBuildPipelineInput } from "@orkestrator/protocol/build-pipeline";
 import { getProjectsCommand } from "@orkestrator/protocol/contract/domains/projects";
 import {
   fenceTicketBuildCommand,
@@ -9,7 +9,7 @@ import {
 import { intentFingerprint } from "./public-api/operation-ledger.js";
 import { buildAdmissionKey } from "./build-pipeline/index.js";
 import { applyTicketFence } from "./ticket-fences.js";
-import type { CopyEvidence, FencedCopy } from "./ticket-operations.js";
+import type { Admission, CopyEvidence, FencedCopy } from "./ticket-operations.js";
 import type { CommandContext } from "./commands/index.js";
 
 /**
@@ -97,11 +97,20 @@ export function attemptKey(input: Input, nodeId: string) {
 
 type Copy = CopyEvidence["copies"][number];
 const text = (value: unknown) => typeof value === "string";
+/** The admission key an owner's build service would give this launch, or null. */
+function launchAdmissionKey(input: Input) {
+  try {
+    return buildAdmissionKey(input as StartBuildPipelineInput);
+  } catch {
+    return null;
+  }
+}
 /**
- * Active and failed copies of every ticket in one project; complete ones never
- * block. Only the fields a copy is judged by are checked: a record whose
- * identity, phase, source or ticket cannot be read fails the scan closed, while
- * an unrelated field that fails stricter validation does not block the project.
+ * Every ticket copy in one project: active ones block, failed and complete
+ * ones (a complete build's step can still be restarted) are fenced. Only the
+ * fields a copy is judged by are checked: a record whose identity, phase,
+ * source or ticket cannot be read fails the scan closed, while an unrelated
+ * field that fails stricter validation does not block the project.
  */
 function readCopies(nodeId: string, projectId: string, records: unknown): Copy[] {
   if (!Array.isArray(records)) throw new Error(unavailable);
@@ -121,26 +130,24 @@ function readCopies(nodeId: string, projectId: string, records: unknown): Copy[]
     if (source !== undefined && (typeof source !== "object" || source === null))
       throw new Error(unavailable);
     const kind = snapshot.source?.type;
-    if (snapshot.phase === "complete" || (kind !== "kanban" && kind !== "linear")) continue;
+    if (kind !== "kanban" && kind !== "linear") continue;
     if (!text(snapshot.taskId)) throw new Error(unavailable);
     // The snapshot stores the assigned environment, not whether the caller
     // chose it. Only an explicit checkout contributes to the admission key,
-    // and an explicit checkout is its own attempt.
-    if (
-      snapshot.environmentId &&
-      snapshot.admissionKey ===
-        buildAdmissionKey({
-          ...(snapshot as BuildPipeline),
-          existingEnvironmentId: snapshot.environmentId,
-        })
-    )
-      continue;
+    // and an explicit checkout is its own attempt on its own machine.
+    const checkout = {
+      ...(snapshot as BuildPipeline),
+      existingEnvironmentId: snapshot.environmentId,
+    };
+    const explicit =
+      !!snapshot.environmentId && snapshot.admissionKey === launchAdmissionKey(checkout);
     copies.push({
       kind,
       id: snapshot.taskId!,
-      attempt: attemptKey(snapshot as BuildPipeline, nodeId),
+      attempt: attemptKey(explicit ? checkout : (snapshot as BuildPipeline), nodeId),
       pipelineId: snapshot.id!,
-      active: snapshot.phase !== "failed",
+      active: snapshot.phase !== "failed" && snapshot.phase !== "complete",
+      ...(text(snapshot.admissionKey) ? { admissionKey: snapshot.admissionKey } : {}),
     });
   }
   return copies;
@@ -161,9 +168,11 @@ function remember(context: RecoveryContext, entry: CopyEvidence) {
 
 /**
  * Throws when another copy of this ticket attempt is active (or may be, on
- * a machine that cannot answer). Returns the failed copies that the new
- * admission must fence. The destination's own active copy is left to its
- * build service, which returns it for the same admission key.
+ * a machine that cannot answer). Returns the failed and complete copies that
+ * the new admission must fence. Only the destination project's own active
+ * copy under the launch's admission key is left to its build service, which
+ * returns it for the same key. An explicit checkout is its own attempt on the
+ * destination, so only the destination is read for it.
  */
 export async function checkOtherCopies(
   context: CommandContext,
@@ -172,9 +181,11 @@ export async function checkOtherCopies(
   source: string,
   input: Input,
 ): Promise<FencedCopy[]> {
-  if (input.existingEnvironmentId) return [];
-  const { kind, id } = ticket(input);
+  const { kind, id, projectId: destinationProject } = ticket(input);
+  const explicit =
+    typeof input.existingEnvironmentId === "string" && !!input.existingEnvironmentId.trim();
   const wanted = attemptKey(input, destination);
+  const ownKey = launchAdmissionKey(input);
   const fences: FencedCopy[] = [];
   const matches = (hint: string | undefined, nodeId: string, projectId: string) =>
     sourceIdentity(hint, nodeId, projectId, kind, id) === source;
@@ -183,19 +194,27 @@ export async function checkOtherCopies(
       if (copy.kind !== kind || copy.id !== id || copy.attempt !== wanted) continue;
       if (!online) throw new Error(`${unavailable} (${nodeId} may hold ${copy.pipelineId})`);
       if (!copy.active) fences.push({ nodeId, projectId, pipelineId: copy.pipelineId });
-      else if (nodeId !== destination)
+      else if (
+        nodeId !== destination ||
+        projectId !== destinationProject ||
+        !ownKey ||
+        copy.admissionKey !== ownKey
+      )
         throw new Error(`Build already reserved on ${nodeId} (${copy.pipelineId})`);
     }
   };
-  for (const project of await context.storage.loadProjects()) {
-    if (!matches(repositoryHint(project.gitUrl), self, project.id)) continue;
-    const records = await context.storage.listBuildPipelines(project.id);
-    judge(self, project.id, readCopies(self, project.id, records), true);
-  }
+  if (!explicit || destination === self)
+    for (const project of await context.storage.loadProjects()) {
+      if (!matches(repositoryHint(project.gitUrl), self, project.id)) continue;
+      const records = await context.storage.listBuildPipelines(project.id);
+      judge(self, project.id, readCopies(self, project.id, records), true);
+    }
   if (!context.nodePortal || context.nodes?.mode() !== "command") return fences;
   const evidence = await context.storage.publicOperations.ticketOperations(evidenceStore);
+  const admissions = await context.storage.publicOperations.ticketOperations("ticket-admissions");
   for (const node of (await context.nodePortal.summaries()).nodes) {
     const nodeId = node.nodeId;
+    if (explicit && nodeId !== destination) continue;
     // Project summaries may be initialising or truncated: read the list itself.
     let projects: unknown = null;
     try {
@@ -208,6 +227,8 @@ export async function checkOtherCopies(
         if (typeof project?.id !== "string") throw new Error(unavailable);
         const hint = repositoryHint(typeof project.gitUrl === "string" ? project.gitUrl : "");
         if (!matches(hint, nodeId, project.id)) continue;
+        // Taken before the read: a build recorded after it is newer than this evidence.
+        const readAt = Date.now();
         const records = await link(context, nodeId).invokeCommand(listBuildPipelinesCommand, {
           projectId: project.id,
           omitDetail: true,
@@ -219,7 +240,7 @@ export async function checkOtherCopies(
           nodeId,
           projectId: project.id,
           ...(hint ? { hint } : {}),
-          readAt: Date.now(),
+          readAt,
           truncated: kept.length < copies.length,
           copies: kept,
         });
@@ -242,11 +263,73 @@ export async function checkOtherCopies(
       if (row.truncated) throw new Error(`${unavailable} (${nodeId})`);
       judge(nodeId, row.projectId, row.copies, false);
     }
+    // A build this node admitted there after the last read (it may have
+    // failed or finished since, and can be restarted offline) is a copy
+    // until a newer read of that project resolves it.
+    for (const row of admissions) {
+      if (!dispatchedCopy(row, self, nodeId, source, wanted)) continue;
+      const read = known.find((item) => item.projectId === row.projectId);
+      if (!read || read.readAt <= (row.dispatchedAt ?? 0))
+        throw new Error(`${unavailable} (${nodeId} may hold ${row.pipelineId})`);
+    }
   }
   return fences;
 }
 
-/** Fences, or releases, one failed copy on its owner. */
+/** An admission of this attempt that handed a recorded build to `nodeId`. */
+function dispatchedCopy(
+  row: Admission,
+  self: string,
+  nodeId: string,
+  source: string,
+  attempt: string,
+) {
+  return (
+    row.installationId === self &&
+    row.nodeId === nodeId &&
+    row.source === source &&
+    row.attempt === attempt &&
+    !!row.pipelineId &&
+    !(row.state === "failed" && (row.stage === "rejected" || row.stage === "absent"))
+  );
+}
+
+/**
+ * Keeps the last read of `row`'s machine current with a build this node
+ * recorded there, so the evidence still shows it once the machine is offline.
+ * Only an existing read is updated: a partial one would vouch for the rest of
+ * that project's tickets.
+ */
+export function noteDispatchedCopy(
+  context: RecoveryContext,
+  row: Admission,
+  pipeline: Pick<BuildPipeline, "id" | "phase">,
+) {
+  if (row.nodeId === row.installationId || !row.kind || !row.ticketId) return;
+  const copy: Copy = {
+    kind: row.kind,
+    id: row.ticketId,
+    attempt: row.attempt,
+    pipelineId: pipeline.id,
+    active: pipeline.phase !== "failed" && pipeline.phase !== "complete",
+  };
+  try {
+    context.storage.publicOperations.editTicketOperations(evidenceStore, (rows) => {
+      const read = rows.find(
+        (item) => item.nodeId === row.nodeId && item.projectId === row.projectId,
+      );
+      if (!read) return;
+      const at = read.copies.findIndex((item) => item.pipelineId === copy.pipelineId);
+      if (at !== -1) read.copies[at] = { ...read.copies[at]!, active: copy.active };
+      else if (read.copies.length < MAX_EVIDENCE_COPIES) read.copies.push(copy);
+      else read.truncated = true;
+    });
+  } catch {
+    /* The admission ledger still holds the build until the next read. */
+  }
+}
+
+/** Fences, or releases, one failed or complete copy on its owner. */
 export async function fenceCopy(
   context: RecoveryContext,
   self: string,

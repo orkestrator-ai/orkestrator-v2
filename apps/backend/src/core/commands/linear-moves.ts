@@ -6,7 +6,7 @@ import {
   type MoveSnapshot,
 } from "@orkestrator/protocol/contract/domains/kanban";
 import {
-  LINEAR_MOVE_BATCH_LIMIT,
+  LINEAR_MOVE_LIMIT,
   planLinearDrop,
 } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import {
@@ -26,8 +26,6 @@ import { requireLinearApiKey } from "./validation.js";
 import { requireProjectLinearBoard } from "./registry-linear-boards.js";
 
 const store = "linear-moves";
-/** Issues one batch may write, neighbours renumbered for the drop included. */
-const RENUMBER_LIMIT = 500;
 /**
  * `binding` is the project's current board. A batch from another board, or
  * one whose plan was never saved, offers review only: a retry would write to
@@ -131,9 +129,25 @@ async function run(context: CommandContext, row: Batch) {
           .filter((issue) => !row.issues.some((item) => item.issueId === issue.id))
           .map((issue) => [issue.id, issue.sortOrder]),
       );
+    // A renumbered lane puts the anchor and its neighbours in the batch, so the
+    // fingerprint above no longer covers them. The plan still holds only while
+    // the anchor is in the lane and every renumbered neighbour sits where it
+    // was or where the plan put it (only there once its write is confirmed).
+    // A dropped card's confirmed write must still be in place too.
+    const arranged = () => {
+      if (anchor && byId.get(anchor.issueId)?.stateId !== stateId) return false;
+      return row.issues.every((item) => {
+        const dropped = issueIds.includes(item.issueId);
+        if (dropped && item.outcome !== "moved") return true;
+        const current = byId.get(item.issueId);
+        if (current?.stateId !== stateId) return false;
+        if (item.sortOrder === undefined || current.sortOrder === item.sortOrder) return true;
+        return !dropped && item.outcome !== "moved" && current.sortOrder === item.from;
+      });
+    };
     // Planning reads the drop's anchor once. A retry reconciles the saved plan
-    // even when the anchor has since left the lane; moved neighbours mark the
-    // unwritten issues changed below.
+    // even when the anchor has since left the lane, but a lane that no longer
+    // matches the plan marks every unwritten issue changed below.
     if (!row.planned) {
       const options = await getLinearBoardOptions(token, board.teamId, timeout());
       if (!options.states.some((s) => s.id === stateId)) throw new Error("Invalid destination");
@@ -145,7 +159,7 @@ async function run(context: CommandContext, row: Batch) {
         throw new Error("Drop target changed");
       const orders =
         anchor === undefined ? null : planLinearDrop({ issues: lane }, dropped, anchor);
-      if (orders && new Set([...orders.keys(), ...issueIds]).size > RENUMBER_LIMIT)
+      if (orders && new Set([...orders.keys(), ...issueIds]).size > LINEAR_MOVE_LIMIT)
         throw new Error("Lane too large to renumber");
       for (const id of orders?.keys() ?? [])
         if (!issueIds.includes(id)) row.issues.push({ issueId: id, outcome: "pending" });
@@ -157,13 +171,17 @@ async function run(context: CommandContext, row: Batch) {
         }
         item.expected = before.updatedAt;
         item.sortOrder = orders?.get(item.issueId);
+        if (!issueIds.includes(item.issueId) && before.sortOrder !== undefined)
+          item.from = before.sortOrder;
       }
       if (anchor !== undefined) row.neighbours = neighbours();
       row.planned = true;
       row.stage = "moving";
       update(context, row);
     }
-    const shifted = row.neighbours !== undefined && row.neighbours !== neighbours();
+    const shifted =
+      anchor !== undefined &&
+      ((row.neighbours !== undefined && row.neighbours !== neighbours()) || !arranged());
     // One active batch per backend. Serial writes avoid racing a provider cooldown
     // and make the single in-flight issue unambiguous across process death.
     for (const item of row.issues) {
@@ -267,7 +285,7 @@ function launch(context: CommandContext, row: Batch) {
 function validate({ issueIds, stateId, anchor }: MoveIntent) {
   if (
     !issueIds.length ||
-    issueIds.length > LINEAR_MOVE_BATCH_LIMIT ||
+    issueIds.length > LINEAR_MOVE_LIMIT ||
     new Set(issueIds).size !== issueIds.length ||
     [...issueIds, stateId, ...(anchor ? [anchor.issueId] : [])].some(
       (id) => !id.trim() || id.length > 128,

@@ -32,7 +32,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function setup(options: { ignoresLabels?: boolean } = {}) {
+async function setup(options: { ignoresLabels?: boolean; secondController?: boolean } = {}) {
   const world = await MailWorld.create({ statusWakes: { coalesceMs: 0 } });
   cleanups.push(() => world.close());
   await world.storage.updateProject(world.projectId, { gitUrl: REPO });
@@ -87,7 +87,12 @@ async function setup(options: { ignoresLabels?: boolean } = {}) {
     leafCommands.set(name, scratch.get(name)!);
   const leafContext = {
     storage: leaf,
-    nodes: { listControllers: () => [{ controllerId: commandId, displayName: "Command" }] },
+    nodes: {
+      listControllers: () => [
+        { controllerId: commandId, displayName: "Command" },
+        ...(options.secondController ? [{ controllerId: "other", displayName: "Other" }] : []),
+      ],
+    },
     buildPipelines: {
       start: async (input: Record<string, unknown>, coordinatorLaunchId?: string) => {
         started.push(input);
@@ -330,6 +335,20 @@ describe("tickets on a leaf", () => {
     await f.build("build-online", id);
     expect(f.started).toHaveLength(1);
   });
+});
+
+test("a coordinator build on a leaf attached to two command nodes is refused before anything starts", async () => {
+  const f = await setup({ secondController: true });
+  const created = await f.ticketOnNode("create", { requestId: "two", title: "Shared" });
+  const id = (created.ticket as { id: string }).id;
+  await expect(f.build("build-two", id)).rejects.toThrow("more than one command node");
+  expect(f.started).toEqual([]);
+  // A definite refusal: no pending association is left to block a retry.
+  const associations = await f.world.storage.coordinators.listAllCoordinatorWorkflowAssociations();
+  expect(associations.filter((item) => item.pending)).toEqual([]);
+  // The admission settled as never started, so nothing holds the ticket.
+  const admissions = await f.world.storage.publicOperations.ticketOperations("ticket-admissions");
+  expect(admissions.map((row) => [row.state, row.stage])).toEqual([["failed", "rejected"]]);
 });
 
 describe("labels with nodeId", () => {

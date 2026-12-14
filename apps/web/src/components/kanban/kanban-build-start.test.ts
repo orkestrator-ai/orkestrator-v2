@@ -65,19 +65,19 @@ describe("kanbanBuildStartOptions", () => {
 
 describe("launchesAfterSave", () => {
   test("launches a build on another machine after the ticket is saved", () => {
-    expect(launchesAfterSave(selection({ machine: builder }), "command")).toBe(true);
+    expect(launchesAfterSave(selection({ machine: builder }), false)).toBe(true);
   });
 
-  test("launches every build from a leaf after saving, so the command node admits it", () => {
-    expect(launchesAfterSave(selection(), "leaf")).toBe(true);
+  test("launches every build on a leaf after saving, so the command node admits it", () => {
+    expect(launchesAfterSave(selection(), true)).toBe(true);
   });
 
   test("builds with the save on the command node's own machine", () => {
-    expect(launchesAfterSave(selection(), "command")).toBe(false);
+    expect(launchesAfterSave(selection(), false)).toBe(false);
   });
 
   test("launches nothing when no build was chosen", () => {
-    expect(launchesAfterSave(undefined, "leaf")).toBe(false);
+    expect(launchesAfterSave(undefined, true)).toBe(false);
   });
 });
 

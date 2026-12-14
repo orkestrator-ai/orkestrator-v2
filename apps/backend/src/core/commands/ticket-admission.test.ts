@@ -171,12 +171,10 @@ test("the destination resolves an admitted launch at its revision and keeps the 
   expect(a.started).toBe(1);
 });
 
-test("a leaf refuses a direct board launch, and only a revision-bound launch is dispatched", async () => {
-  const { home, leaves, request } = await fleet(1);
+// A leaf's own launch is relayed to its command node: ticket-launch-relay.test.ts.
+test("only a revision-bound launch is dispatched to another machine", async () => {
+  const { home, leaves } = await fleet(1);
   const [a] = leaves as [(typeof leaves)[0]];
-  await expect(invoke(a.h, "launch_ticket_build", { ...request(a), nodeId: null })).rejects.toThrow(
-    "through the command node",
-  );
   const refused = await admitTicket(
     home.h.context,
     ticketInput(a.project.id),

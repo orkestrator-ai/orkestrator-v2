@@ -47,6 +47,7 @@ import {
 import { launchWorkerPr, launchWorkerResolve } from "../coordinator/pr.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { openMultiReviewTab } from "../review/index.js";
+import { MULTIPLE_CONTROLLERS } from "../ticket-operations.js";
 import {
   editWorkerTabWithTeardown,
   launchWorkerTerminal,
@@ -252,6 +253,19 @@ export function registerControllerWorkflowCommands(
     const projectId = args.input.projectId;
     if (!(await context.storage.getProject(projectId))) {
       throw new Error("That project does not exist on this node.");
+    }
+    // A ticket build here is admitted by the command node asking. Two command
+    // nodes each see only their own admissions, so neither can guarantee one
+    // build per ticket attempt: refuse before anything starts, as
+    // execute_ticket_build does, with the code the caller reads as "not started".
+    if (
+      typeof args.input.taskId === "string" &&
+      args.input.taskId.trim() &&
+      (context.nodes?.listControllers().length ?? 0) > 1
+    ) {
+      throw Object.assign(new Error(MULTIPLE_CONTROLLERS), {
+        code: "coordinator-build-ticket-required",
+      });
     }
     // Choices the coordinator left out run this node's Build button defaults.
     const input = buildPipelineInputWithDefaults(

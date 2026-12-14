@@ -366,6 +366,44 @@ export const fenceTicketBuildCommand = defineCommand({
   result: Schema.Struct({ fenced: Schema.Boolean }),
   critical: ["controllerId", "ownerId", "operationId", "pipelineId", "release"],
 });
+/**
+ * A leaf's board launches waiting for its one command node to admit them
+ * (`apps/backend/src/core/ticket-launch-relay.ts`): the command node collects
+ * them when the leaf announces one (`node-ticket-launch-requested`) and on
+ * every reconnect. Collecting marks each one taken; a taken one is returned
+ * again until it is answered, so a command node that restarted admits it
+ * again under the same request key.
+ */
+export const collectTicketLaunchRequestsCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "collect_ticket_launch_requests",
+  since: 3,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ controllerId: Schema.String }),
+  result: Schema.Struct({ launches: Schema.Array(TicketLaunchSchema) }),
+  critical: ["controllerId"],
+});
+/**
+ * The command node's admission of a leaf's relayed launch: the pipeline it
+ * started on the leaf, or why it refused. `notStarted` says nothing ran.
+ */
+export const answerTicketLaunchRequestCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "answer_ticket_launch_request",
+  since: 3,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    controllerId: Schema.String,
+    requestId: Schema.String,
+    pipelineId: Schema.NullOr(Schema.String),
+    error: Schema.NullOr(Schema.String),
+    notStarted: Schema.Boolean,
+  }),
+  result: Schema.Struct({ answered: Schema.Boolean }),
+  critical: ["controllerId", "requestId", "pipelineId", "error", "notStarted"],
+});
 
 export const launchBuildPipelineCommand = defineCommand({
   domain: pipelinesDomain,
@@ -711,6 +749,8 @@ export const PIPELINES_COMMANDS = [
   executeTicketBuildCommand,
   findTicketBuildCommand,
   fenceTicketBuildCommand,
+  collectTicketLaunchRequestsCommand,
+  answerTicketLaunchRequestCommand,
   launchBuildPipelineCommand,
   launchTicketBuildCommand,
   createCompleteTicketCommand,

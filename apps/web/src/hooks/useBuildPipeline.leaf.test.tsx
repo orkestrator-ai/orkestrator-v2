@@ -101,3 +101,35 @@ test("a GitHub build from a leaf's workspace goes straight to the leaf", async (
   const [launch] = leaf.calls("launch_ticket_build");
   expect(launch!.args.nodeId).toBeUndefined();
 });
+
+test("a Kanban build from a window connected directly to a leaf goes to the leaf, which relays it to its command node", async () => {
+  // The window's own node is the leaf: there is no command node client in it.
+  // The leaf relays the launch to its one command node, which admits it for
+  // this leaf and runs it here (backend: ticket-launch-relay.test.ts).
+  const leaf = new FakeNodeClient({ nodeId: LEAF, invoke: { launch_ticket_build: started } });
+  let hook: ReturnType<typeof useBuildPipeline> | undefined;
+  function Probe() {
+    hook = useBuildPipeline();
+    return null;
+  }
+  const { windowScope } = renderInNodeScope(<Probe />, { role: "command", client: leaf });
+  expect(windowScope.commandScope().nodeId).toBe(LEAF);
+
+  let pipelineId: string | undefined;
+  await act(async () => {
+    pipelineId = await hook!.startBuild(task, "local", undefined, { openEnvironment: false });
+  });
+
+  expect(pipelineId).toBe("pipeline-leaf");
+  const launches = leaf.calls("launch_ticket_build");
+  expect(launches).toHaveLength(1);
+  // The leaf's own launch: no other machine named, the ticket at the revision shown.
+  expect(launches[0]!.args.nodeId).toBeUndefined();
+  expect(launches[0]!.args).toMatchObject({
+    projectId: "project-leaf",
+    taskId: "task-1",
+    revision: task.createdAt,
+    source: { type: "kanban", taskId: "task-1" },
+  });
+  expect(typeof launches[0]!.args.requestId).toBe("string");
+});

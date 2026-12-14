@@ -45,3 +45,23 @@ test("Retry-After is read as seconds or as an HTTP date", async () => {
   );
   expect((await refusal()).until).toBeGreaterThanOrEqual(now + 1000);
 });
+
+test("an extreme Retry-After is capped at one hour", async () => {
+  const hour = 60 * 60 * 1000;
+  let before = Date.now();
+  answer(() => new Response(null, { status: 429, headers: { "retry-after": "999999999" } }));
+  let until = (await refusal()).until;
+  expect(until).toBeGreaterThanOrEqual(before + hour);
+  expect(until).toBeLessThanOrEqual(Date.now() + hour);
+  before = Date.now();
+  answer(
+    () =>
+      new Response(null, {
+        status: 429,
+        headers: { "retry-after": new Date("9999-12-31T00:00:00Z").toUTCString() },
+      }),
+  );
+  until = (await refusal()).until;
+  expect(until).toBeGreaterThanOrEqual(before + hour);
+  expect(until).toBeLessThanOrEqual(Date.now() + hour);
+});

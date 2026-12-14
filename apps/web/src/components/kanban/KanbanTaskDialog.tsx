@@ -72,6 +72,7 @@ import { toast } from "sonner";
 import type { KanbanTask, KanbanStatus } from "@/stores/kanbanStore";
 import { kanbanStore, useKanbanStore } from "@/stores/kanbanStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
+import { scopeNodeIsLeaf } from "@/lib/federation/leaf-node";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
@@ -256,7 +257,7 @@ export function KanbanTaskDialog({
   const scope = useNodeScope();
   const kanban = scope.store(kanbanStore);
   const launchesAfterSave = (selection: BuildLaunchSelection | undefined) =>
-    launchesAfterSaveFor(selection, scope.role);
+    launchesAfterSaveFor(selection, scopeNodeIsLeaf(scope));
 
   const updateTaskContent = useKanbanStore((s) => s.updateTaskContent);
   const deleteTask = useKanbanStore((s) => s.deleteTask);

@@ -9,9 +9,10 @@ import {
   type TicketLaunch,
 } from "@orkestrator/protocol/contract/domains/pipelines";
 import { intentFingerprint, requestKey } from "./public-api/operation-ledger.js";
-import { type Admission, newTicketOperation } from "./ticket-operations.js";
+import { type Admission, MULTIPLE_CONTROLLERS, newTicketOperation } from "./ticket-operations.js";
 import { isRecordedProcessAlive } from "./process-identity.js";
 import { launchBuildPipeline } from "./build-pipeline/launch.js";
+import { relayLeafTicketLaunch } from "./ticket-launch-relay.js";
 import { applyTicketFence } from "./ticket-fences.js";
 import {
   attemptKey,
@@ -20,6 +21,7 @@ import {
   isNotStarted,
   link,
   notStarted,
+  noteDispatchedCopy,
   sourceIdentity,
   ticket,
   unavailable,
@@ -36,7 +38,11 @@ const store = "ticket-admissions";
  * request: far past any link call's timeout, so the request cannot still land.
  */
 export const DISPATCH_SETTLE_MS = 10 * 60 * 1000;
-/** Requests this process is handing to a destination now. */
+/**
+ * Admissions this process holds from before their row is saved until their
+ * dispatch has an answer: fencing copies, then handing the build over. Recovery
+ * never settles one of these as "not started", whatever its owner says.
+ */
 const dispatching = new Set<string>();
 
 async function identity(context: RecoveryContext) {
@@ -81,8 +87,9 @@ function record(
   context: RecoveryContext,
   row: Admission,
   pipeline: Pick<BuildPipeline, "id" | "phase"> | null,
-  rejected: false | "rejected" | "absent" = false,
+  rejected: false | "rejected" | "absent" | "abandoned" = false,
 ) {
+  if (pipeline) noteDispatchedCopy(context, row, pipeline);
   return context.storage.publicOperations.editTicketOperations(store, (rows) => {
     const current = rows.find((item) => item.operationId === row.operationId);
     if (!current) return row;
@@ -181,9 +188,25 @@ async function reconcile(context: RecoveryContext, row: Admission) {
   } catch {
     /* Unknown is a fence, never permission to re-dispatch. */
   }
+  // Still being fenced or sent by this process: its sender records the outcome.
+  if (!pipeline && dispatching.has(row.operationId)) return { row, pipeline };
   if (!pipeline && answered && provenAbsent(row))
     return { row: await settleNotStarted(context, row, "absent"), pipeline };
+  if (!pipeline && !answered && (await forgotten(context, row)))
+    return { row: record(context, row, null, "abandoned"), pipeline };
   return { row: record(context, row, pipeline), pipeline };
+}
+/**
+ * Whether the operator removed the admission's machine from this command
+ * node (forgot it, or it was paired again under a new id). Nothing here can
+ * ever read its outcome, so the reservation is abandoned rather than held for
+ * good. Abandoned is not "never ran": the fences it set stay, and the machine's
+ * copies count again through the copy scan if it is attached again.
+ */
+async function forgotten(context: RecoveryContext, row: Admission) {
+  if (row.nodeId === row.installationId || context.nodes?.mode() !== "command") return false;
+  const registered = await context.nodes.registeredNodeIds?.().catch(() => null);
+  return !!registered && !registered.has(row.nodeId);
 }
 const held = (row: Admission) => row.state === "running" || row.state === "unknown";
 
@@ -215,8 +238,12 @@ async function reserve(
   const attempt = attemptKey(input, nodeId);
   const matches = (row: Admission) =>
     row.installationId === self && row.source === source && row.attempt === attempt && held(row);
+  // A key whose only admission provably never ran is taken again: retrying
+  // under the same key is how a caller recovers from a definite refusal.
+  const reclaimable = (row: Admission) =>
+    row.key === key && row.fingerprint === fingerprint && neverRan(row) && !row.fenced?.length;
   const replay = rows.find((r) => r.key === key);
-  if (replay) return { row: replay, created: false };
+  if (replay && !reclaimable(replay)) return { row: replay, created: false };
   const previous = rows.find(matches);
   if (previous) {
     const current = await reconcile(context, previous);
@@ -238,24 +265,47 @@ async function reserve(
   } catch (error) {
     throw notStarted(error);
   }
+  const { kind, id } = ticket(input);
   const candidate: Admission = {
     ...newTicketOperation(self, projectId, requestId, key, fingerprint),
     source,
     attempt,
+    kind,
+    ticketId: id,
     nodeId,
     pipelineId: null,
     dispatchedAt: Date.now(),
     ...(fenced.length ? { fenced } : {}),
     ...(associationId ? { operationId: associationId } : {}),
   };
-  const { row, created } = ledger.editTicketOperations(store, (all) => {
-    const existing = all.find((item) => item.key === key) ?? all.find(matches);
-    if (existing) return { row: existing, created: false };
-    all.push(candidate);
-    return { row: candidate, created: true };
-  });
-  if (!created) return { row, created };
-  // Fence failed copies only once this admission holds the source. A copy
+  // Marked before the row is visible, so a recovery sweep or a second launch
+  // cannot settle it "not started" while it fences copies or dispatches.
+  dispatching.add(candidate.operationId);
+  let reserved: { row: Admission; created: boolean };
+  try {
+    reserved = ledger.editTicketOperations(store, (all) => {
+      const keyed = all.findIndex((item) => item.key === key);
+      if (keyed !== -1 && reclaimable(all[keyed]!)) all.splice(keyed, 1);
+      const existing = all.find((item) => item.key === key) ?? all.find(matches);
+      if (existing) return { row: existing, created: false };
+      all.push(candidate);
+      return { row: candidate, created: true };
+    });
+  } catch (error) {
+    dispatching.delete(candidate.operationId);
+    throw error;
+  }
+  const { row, created } = reserved;
+  if (!created) {
+    dispatching.delete(candidate.operationId);
+    return { row, created };
+  }
+  const refuse = async (error: Error) => {
+    dispatching.delete(row.operationId);
+    await settleNotStarted(context, row, "rejected");
+    throw notStarted(error);
+  };
+  // Fence terminal copies only once this admission holds the source. A copy
   // restarted meanwhile is active again, so this admission must not run.
   for (const copy of fenced) {
     let ok = false;
@@ -264,17 +314,25 @@ async function reserve(
     } catch {
       ok = false;
     }
-    if (!ok) {
-      await settleNotStarted(context, row, "rejected");
-      throw notStarted(
+    if (!ok)
+      await refuse(
         new Error(`Build already reserved on ${copy.nodeId} (${copy.pipelineId}) or unavailable`),
       );
-    }
   }
+  // Still this admission's to send: nothing settled it meanwhile.
+  const current = (await ledger.ticketOperations(store)).find(
+    (item) => item.operationId === row.operationId,
+  );
+  if (!current || current.revision !== row.revision || current.state !== "running")
+    await refuse(new Error("Build reservation was settled before it was sent"));
   return { row, created };
 }
 
-/** Runs one dispatch with this process marked as its sender. */
+/**
+ * Runs one dispatch of an admission `reserve` created, which already marked
+ * this process as its sender. The mark is lifted once the send has an answer,
+ * so the caller's own reconciliation can then judge the outcome.
+ */
 async function sending<T>(operationId: string, send: () => Promise<T>) {
   dispatching.add(operationId);
   try {
@@ -401,8 +459,9 @@ export async function admitTicket(
   localExecute?: (operationId: string) => Promise<BuildPipeline>,
   launch?: TicketLaunch,
 ) {
-  if (context.nodes?.mode() === "leaf")
-    throw new Error("Start ticket builds through the command node");
+  // A leaf's own board launch is admitted by its one command node, which runs
+  // it here (`ticket-launch-relay.ts`); a leaf never admits one itself.
+  if (context.nodes?.mode() === "leaf") return relayLeafTicketLaunch(context, requestId, launch);
   const self = await identity(context);
   const nodeId = destination ?? self;
   if (nodeId !== self && !launch)
@@ -417,14 +476,24 @@ export async function admitTicket(
     const { row: current, pipeline } = await reconcile(context, row);
     if (!pipeline)
       throw new Error(
-        current.stage === "rejected" || current.stage === "absent" ? "Build rejected" : unavailable,
+        current.stage === "rejected" || current.stage === "absent"
+          ? "Build rejected"
+          : current.stage === "abandoned"
+            ? "The machine that held this build was removed. Start the ticket again."
+            : unavailable,
       );
     if (pipeline.phase === "failed") throw new Error(pipeline.error ?? "Build failed to start");
     return pipeline;
   };
   const rows = await ledger.ticketOperations(store);
-  const prior = rows.find((row) => row.key === key);
-  if (prior) return replay(prior);
+  let prior = rows.find((row) => row.key === key);
+  if (prior && neverRan(prior) && prior.fingerprint === fingerprint && prior.fenced?.length) {
+    // Lift what the refused attempt fenced before taking its key again.
+    await releaseFences(context, prior).catch(() => undefined);
+    prior = (await ledger.ticketOperations(store)).find((row) => row.key === key);
+  }
+  if (prior && !(neverRan(prior) && prior.fingerprint === fingerprint && !prior.fenced?.length))
+    return replay(prior);
   const source = await sourceKey(context, self, nodeId, projectId, kind, id);
   const { created, row } = await reserve(context, input, {
     nodeId,
@@ -449,6 +518,7 @@ export async function admitTicket(
       target = link(context, nodeId);
     } catch (error) {
       // Nothing left this process: the reservation is released.
+      dispatching.delete(row.operationId);
       await settleNotStarted(context, row, "rejected");
       throw error;
     }
@@ -504,9 +574,6 @@ export async function admitTicket(
   if (result.phase === "failed") throw new Error(result.error ?? "Build failed to start");
   return result;
 }
-
-const MULTIPLE_CONTROLLERS =
-  "This machine is attached to more than one command node, so no single command node can guarantee one build per ticket. Detach the other command node, or start the build from a machine attached to only one.";
 
 /** Runs an admitted launch on this machine, as `launch_ticket_build` would, stamped with the admission. */
 export type OwnerTicketLaunch = (

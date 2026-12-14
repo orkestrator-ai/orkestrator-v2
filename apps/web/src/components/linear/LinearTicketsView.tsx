@@ -1,6 +1,7 @@
 import { LinearMoveStatus } from "./LinearMoveStatus";
 import { useLinearMoveObserver } from "./useLinearMoveObserver";
 import type { MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
+import { LINEAR_MOVE_LIMIT } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import { linearFileReferences } from "@orkestrator/protocol/linear-files";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -609,8 +610,8 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
    * load that lands meanwhile read Linear after the move began, so it wins
    * over the rollback (the move may have been applied even though its answer
    * failed). Linear's answer to a successful move is applied unless the issue
-   * has since been read with a newer `updatedAt`. One batch is sent
-   * with the carried ids and drop anchor.
+   * has since been read with a newer `updatedAt`. The whole drop is sent as
+   * one batch with the carried ids and drop anchor.
    */
   const { observeMove, progress, retryMove } = useLinearMoveObserver(
     nodeBackend,
@@ -631,6 +632,11 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
         }))
         .filter((move) => move.changesLane || move.sortOrder !== undefined);
       if (moves.length === 0) return;
+      // A drop is one backend batch; a larger one is refused before any card moves.
+      if (issueIds.length > LINEAR_MOVE_LIMIT) {
+        toast.error(`Move at most ${LINEAR_MOVE_LIMIT} issues at once`);
+        return;
+      }
 
       const setMoving = (issueId: string, moving: boolean) => {
         if (moving) movingIssuesRef.current.add(issueId);

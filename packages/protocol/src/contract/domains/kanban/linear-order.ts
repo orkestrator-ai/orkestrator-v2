@@ -1,6 +1,12 @@
 type Card = { id: string; sortOrder?: number };
-/** Issues one `start_linear_move` batch carries; a larger drop is sent in order as several. */
-export const LINEAR_MOVE_BATCH_LIMIT = 100;
+/**
+ * Issues one `start_linear_move` carries, and the most one batch writes
+ * including the neighbours a drop renumbers. A whole drop is always one batch,
+ * so the backend owns all of it; the board refuses a larger drop before
+ * sending anything. Each write costs a few Linear requests, so a batch this
+ * size already approaches Linear's hourly request budget.
+ */
+export const LINEAR_MOVE_LIMIT = 500;
 /**
  * Where a drop lands in a lane: before or after one of its cards, or (`null`)
  * after its last card.

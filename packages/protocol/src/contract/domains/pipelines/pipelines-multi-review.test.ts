@@ -46,13 +46,15 @@ const INTERNAL = new Set([
   "execute_ticket_build",
   "get_ticket_build_outcome",
   "fence_ticket_build",
+  "collect_ticket_launch_requests",
+  "answer_ticket_launch_request",
   "start_review_validation",
   "status_review_validation",
   "cancel_review_validation",
 ]);
 
 const DOMAINS = [
-  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 46, version: 3 },
+  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 48, version: 3 },
   { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 32, version: 1 },
 ] as const;
 
@@ -75,6 +77,8 @@ describe("pipelines and multi-review definitions", () => {
             "execute_ticket_build",
             "get_ticket_build_outcome",
             "fence_ticket_build",
+            "collect_ticket_launch_requests",
+            "answer_ticket_launch_request",
           ].includes(def.name)
             ? 3
             : 1,

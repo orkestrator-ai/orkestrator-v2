@@ -142,6 +142,8 @@ export async function setPhase(owner: Machine, pipeline: BuildPipeline, phase: s
 
 export interface Leaf extends Machine {
   online: boolean;
+  /** Removed from the command node (forgotten): no longer registered or listed. */
+  forgotten: boolean;
   /** Drops `execute_ticket_build` before it reaches the machine. */
   drop: boolean;
   controllers: string[];
@@ -162,6 +164,7 @@ export async function fleet(count: number) {
     leaves.push({
       ...(await machine()),
       online: true,
+      forgotten: false,
       drop: false,
       controllers: [],
       started: 0,
@@ -170,9 +173,11 @@ export async function fleet(count: number) {
   const calls: string[] = [];
   const nodes = {
     mode: () => "command",
+    registeredNodeIds: async () =>
+      new Set(leaves.filter((leaf) => !leaf.forgotten).map((leaf) => leaf.nodeId)),
     link: (id: string) => {
       const leaf = leaves.find((d) => d.nodeId === id);
-      if (!leaf || !leaf.online) return null;
+      if (!leaf || !leaf.online || leaf.forgotten) return null;
       return {
         invokeCommand: async ({ name }: { name: string }, args: Record<string, unknown>) => {
           calls.push(name);
@@ -185,11 +190,13 @@ export async function fleet(count: number) {
   const nodePortal = {
     summaries: async () => ({
       selfId: home.nodeId,
-      nodes: leaves.map((leaf) => ({
-        nodeId: leaf.nodeId,
-        projects: leaf.summaryProjects,
-        truncated: false,
-      })),
+      nodes: leaves
+        .filter((leaf) => !leaf.forgotten)
+        .map((leaf) => ({
+          nodeId: leaf.nodeId,
+          projects: leaf.summaryProjects,
+          truncated: false,
+        })),
     }),
   };
   const attach = (h: PublicApiHarness) => {

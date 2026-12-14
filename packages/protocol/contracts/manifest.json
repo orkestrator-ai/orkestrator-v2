@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1147,
-    "defined": 1147,
+    "commands": 1149,
+    "defined": 1149,
     "untyped": 0,
-    "events": 48
+    "events": 49
   },
   "untypedByDomain": {},
   "domains": {
@@ -368,6 +368,15 @@
       "critical": ["revision"],
       "argsDigest": "sha256:1b32230ccf0cd6143e8a2713916b66323f2e52c6cfe36123f6ef2ee71dc6584f",
       "resultDigest": "sha256:32387efd83d7dc41aa1d55fe86b8a32289fab5546c00e4f5d51a6b852c1da774"
+    },
+    "answer_ticket_launch_request": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId", "error", "notStarted", "pipelineId", "requestId"],
+      "argsDigest": "sha256:e21175baf72f719ab36ae593db379358940a23b28009accae4084ddbaae73060",
+      "resultDigest": "sha256:76121a8961b2b4d003f5e907aff6550a7483bbf54ee7d16804fcafe2dcc2ad23"
     },
     "append_feature_plan_message": {
       "domain": "kanban",
@@ -1520,6 +1529,15 @@
       "critical": [],
       "argsDigest": "sha256:57167a617095ad9edc9b86373fd2697e81cb22d9c9d7ee658f72e5db55f64fd1",
       "resultDigest": "sha256:d1ee87373b868f9d158c00a01b521e830debf5ec122bdb8350671b643fe2fba3"
+    },
+    "collect_ticket_launch_requests": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId"],
+      "argsDigest": "sha256:176f4b03603de235644a2b38caaf3fa0a7b22226d4da23a5f11d28e6fa5fbff3",
+      "resultDigest": "sha256:e6552a2466929bd5098fd3164c91a12463173916a99c5e31d8fe835ce152f327"
     },
     "collect_ticket_sync_outbox": {
       "domain": "ticket-sync",
@@ -10679,6 +10697,10 @@
     "node-summary-changed": {
       "domain": "nodes",
       "payloadDigest": "sha256:1e9595b1ff6dd9e27fc9d4e24cbebce7bb1273b377c3192a115206b1582678f0"
+    },
+    "node-ticket-launch-requested": {
+      "domain": "pipelines",
+      "payloadDigest": "sha256:176f4b03603de235644a2b38caaf3fa0a7b22226d4da23a5f11d28e6fa5fbff3"
     },
     "nodes-changed": {
       "domain": "nodes",

@@ -163,15 +163,24 @@ export class LinearRateLimit extends Error {
     super("Linear rate limit reached");
   }
 }
+/**
+ * The longest cooldown one `Retry-After` can impose. The cooldown is shared by
+ * every Linear move on this backend and survives restarts, so an extreme or
+ * malformed header must not block moves indefinitely.
+ */
+const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
 function rateLimit(response: Response) {
+  const now = Date.now();
   const value = response.headers.get("retry-after");
   const until = value
     ? Number.isFinite(Number(value))
-      ? Date.now() + Number(value) * 1000
+      ? now + Number(value) * 1000
       : Date.parse(value)
     : NaN;
   return new LinearRateLimit(
-    Number.isFinite(until) ? Math.max(Date.now() + 1000, until) : Date.now() + 60000,
+    Number.isFinite(until)
+      ? Math.min(now + MAX_RETRY_AFTER_MS, Math.max(now + 1000, until))
+      : now + 60000,
   );
 }
 export async function linearGraphql<T>(

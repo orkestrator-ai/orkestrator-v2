@@ -15,7 +15,10 @@ export interface TicketOperation extends Status {
   /** Epoch ms. Terminal rows expire after {@link TICKET_OPERATION_RETENTION_MS}. */
   createdAt?: number;
 }
-/** A failed copy of the same ticket attempt, fenced so it cannot be restarted. */
+/**
+ * A failed or complete copy of the same ticket attempt, fenced so it cannot
+ * be restarted.
+ */
 export interface FencedCopy {
   nodeId: string;
   projectId: string;
@@ -25,15 +28,19 @@ export interface Admission extends TicketOperation {
   nodeId: string;
   source: string;
   attempt: string;
+  /** The ticket, so a recorded build can be kept as evidence of its machine's copies. */
+  kind?: string;
+  ticketId?: string;
   pipelineId: string | null;
   /** When work was last handed to the destination (epoch ms). */
   dispatchedAt?: number;
-  /** Failed copies this admission fenced; released if the admission never ran. */
+  /** Terminal copies this admission fenced; released if the admission never ran. */
   fenced?: FencedCopy[];
 }
 /**
- * Kept by the machine that owns a failed pipeline: a newer admission of the
- * same ticket attempt exists, so restarting this one would run it twice.
+ * Kept by the machine that owns a failed or complete pipeline: a newer
+ * admission of the same ticket attempt exists, so restarting this one would
+ * run it twice. Never evicted: a full store refuses new fences instead.
  */
 export interface Fence {
   /** `pipelineId` and `operationId`. */
@@ -57,7 +64,15 @@ export interface CopyEvidence {
   hint?: string;
   readAt: number;
   truncated: boolean;
-  copies: Array<{ kind: string; id: string; attempt: string; pipelineId: string; active: boolean }>;
+  copies: Array<{
+    kind: string;
+    id: string;
+    attempt: string;
+    pipelineId: string;
+    active: boolean;
+    /** The copy's build admission key, which the owner's build service deduplicates on. */
+    admissionKey?: string;
+  }>;
 }
 export interface Batch extends TicketOperation {
   intent: MoveIntent;
@@ -75,6 +90,11 @@ export interface Batch extends TicketOperation {
     sortOrder?: number;
     updatedAt?: string;
     expected?: string;
+    /**
+     * A renumbered neighbour's position when the drop was planned. Until its
+     * write is confirmed it must be here or at its planned `sortOrder`.
+     */
+    from?: number;
   }>;
 }
 export interface TicketStores {
@@ -83,56 +103,94 @@ export interface TicketStores {
   "ticket-fences": Fence;
   "ticket-evidence": CopyEvidence;
 }
+/**
+ * Refusal from a machine attached to more than one command node: each sees
+ * only its own admissions, so neither can guarantee one build per ticket.
+ */
+export const MULTIPLE_CONTROLLERS =
+  "This machine is attached to more than one command node, so no single command node can guarantee one build per ticket. Detach the other command node, or start the build from a machine attached to only one.";
 /** A request id older than this may be reused: its receipt is gone. */
 export const TICKET_OPERATION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const SOFT_LIMIT = 2000;
 const SIDE_LIMIT = 5000;
+/** Rows a ticket store may hold. Growth past this is refused. */
+export const TICKET_STORE_MAX_ROWS = 10_000;
+/**
+ * Bytes a ticket store may reach by growing. Updates to rows it already holds
+ * (a planned move's expected versions and results, an admission's outcome)
+ * are never refused, so the megabyte above this, to the nominal 15 MiB, is
+ * reserved for them.
+ */
+export const TICKET_STORE_ADMIT_BYTES = 14 * 1024 * 1024;
+/** Fences one machine keeps. A full store refuses a new fence (and so the admission). */
+export const TICKET_FENCE_LIMIT = SIDE_LIMIT;
+
+const rowBytes = (row: unknown) => Buffer.byteLength(JSON.stringify(row));
 
 /**
- * Bounded retention, run whenever a store grows. Held or uncertain work, an
- * active provider cooldown and an admission whose fences still need releasing
- * are never dropped. Other terminal receipts expire after the retention
- * window, and past the soft limit the oldest go first. A dropped receipt
- * only loses history: admission conflicts come from held rows alone.
+ * Bounded retention, run whenever a store grows; returns the store's encoded
+ * size. Held or uncertain work, an active provider cooldown and an admission
+ * whose fences still need releasing are never dropped, and nor is a fence.
+ * Every other terminal receipt is dropped once it is older than the
+ * retention window, on any write that grows the store. Past the soft limit
+ * (2,000 rows) or {@link TICKET_STORE_ADMIT_BYTES}, the oldest go first even
+ * inside the window, so request-key replay within the window is best-effort
+ * on a large store. A dropped receipt only loses history: admission conflicts
+ * come from held rows alone.
  */
 export function retainTicketRows<K extends keyof TicketStores>(
   store: K,
   rows: TicketStores[K][],
   now = Date.now(),
-) {
-  const drop = (keep: (row: TicketStores[K]) => boolean, limit: number) => {
-    let excess = rows.length - limit;
-    for (let i = 0; i < rows.length && excess > 0;) {
-      if (keep(rows[i]!)) i++;
-      else {
-        rows.splice(i, 1);
-        excess--;
-      }
-    }
+  maxBytes = TICKET_STORE_ADMIT_BYTES,
+): number {
+  if (store === "ticket-fences") return rowBytes(rows);
+  const at = (row: TicketStores[K]) =>
+    "readAt" in row ? row.readAt : ((row as Admission | Batch).createdAt ?? 0);
+  const protectedRow = (row: TicketStores[K]) => {
+    if (store === "ticket-evidence") return false;
+    const op = row as Admission | Batch;
+    return (
+      op.state === "running" ||
+      op.state === "unknown" ||
+      ("retryAfter" in op && (op.retryAfter ?? 0) > now) ||
+      // Fences an admission that never ran still has to release.
+      ("fenced" in op &&
+        !!op.fenced?.length &&
+        op.state === "failed" &&
+        (op.stage === "rejected" || op.stage === "absent"))
+    );
   };
-  if (store === "ticket-fences" || store === "ticket-evidence") {
-    // Oldest first: fences are appended and evidence is replaced in place.
-    if (rows.length > SIDE_LIMIT) {
-      const at = (row: TicketStores[K]) =>
-        "readAt" in row ? row.readAt : (row as Fence).createdAt;
-      const sorted = [...rows].sort((a, b) => at(a) - at(b));
-      rows.splice(0, rows.length, ...sorted.slice(rows.length - SIDE_LIMIT));
-    }
-    return;
+  // Oldest first: evidence is replaced in place and receipts are appended,
+  // but an edit may have reordered them.
+  const order = rows
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => !protectedRow(row))
+    .sort((a, b) => at(a.row) - at(b.row) || a.index - b.index);
+  const doomed = new Set<TicketStores[K]>();
+  const limit = store === "ticket-evidence" ? SIDE_LIMIT : SOFT_LIMIT;
+  let count = rows.length;
+  for (const { row } of order) {
+    const expired = store !== "ticket-evidence" && now - at(row) > TICKET_OPERATION_RETENTION_MS;
+    if (!expired && count <= limit) continue;
+    doomed.add(row);
+    count--;
   }
-  const protectedRow = (row: Admission | Batch) =>
-    row.state === "running" ||
-    row.state === "unknown" ||
-    ("retryAfter" in row && (row.retryAfter ?? 0) > now) ||
-    // Fences an admission that never ran still has to release.
-    ("fenced" in row &&
-      !!row.fenced?.length &&
-      row.state === "failed" &&
-      (row.stage === "rejected" || row.stage === "absent"));
-  const expired = (row: Admission | Batch) =>
-    now - (row.createdAt ?? 0) > TICKET_OPERATION_RETENTION_MS;
-  drop((row) => protectedRow(row as Admission | Batch) || !expired(row as Admission | Batch), 0);
-  drop((row) => protectedRow(row as Admission | Batch), SOFT_LIMIT);
+  // Byte pressure reclaims further terminal receipts, oldest first, before
+  // the caller refuses growth.
+  const sizes = new Map(rows.map((row) => [row, rowBytes(row)]));
+  let bytes = 2 + rows.reduce((sum, row) => (doomed.has(row) ? sum : sum + sizes.get(row)! + 1), 0);
+  for (const { row } of order) {
+    if (bytes <= maxBytes) break;
+    if (doomed.has(row)) continue;
+    doomed.add(row);
+    bytes -= sizes.get(row)! + 1;
+  }
+  if (doomed.size) {
+    const kept = rows.filter((row) => !doomed.has(row));
+    rows.splice(0, rows.length, ...kept);
+  }
+  return bytes;
 }
 let startIdentity: string | null | undefined;
 export function executor() {

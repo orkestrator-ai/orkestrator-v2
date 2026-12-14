@@ -1,4 +1,9 @@
-import { retainTicketRows, type TicketStores } from "../ticket-operations.js";
+import {
+  retainTicketRows,
+  TICKET_STORE_ADMIT_BYTES,
+  TICKET_STORE_MAX_ROWS,
+  type TicketStores,
+} from "../ticket-operations.js";
 import { createHash } from "node:crypto";
 import {
   AgentVoiceChatError,
@@ -131,14 +136,14 @@ export class PublicOperationsRepository {
       (rows) => {
         const length = rows.length;
         const result = edit(rows);
-        // Growth expires old terminal receipts first; only held work counts
-        // against the cap. Updates to existing rows always fit.
-        if (rows.length > length) retainTicketRows(store, rows);
-        if (
-          rows.length > length &&
-          (rows.length > 10000 || Buffer.byteLength(JSON.stringify(rows)) > 15 * 1024 * 1024)
-        )
-          throw new Error("Ticket operation capacity reached");
+        // Growth reclaims old terminal receipts first, by count, age and
+        // bytes; only held work counts against the caps. Updates to existing
+        // rows always fit: growth leaves room for them below the ceiling.
+        if (rows.length > length) {
+          const bytes = retainTicketRows(store, rows);
+          if (rows.length > TICKET_STORE_MAX_ROWS || bytes > TICKET_STORE_ADMIT_BYTES)
+            throw new Error("Ticket operation capacity reached");
+        }
         return structuredClone(result);
       },
     );

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { MoveIntent, MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
+import { LINEAR_MOVE_LIMIT } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import { mockToastError } from "../../../../../tests/mocks/sonner";
+import { LinearMoveStatus } from "./LinearMoveStatus";
 import { useLinearMoveObserver } from "./useLinearMoveObserver";
 
 /** The board's observation of backend-owned Linear moves (`start_linear_move`). */
@@ -122,54 +124,129 @@ test("unlinking mid-move returns the running batch instead of waiting for it", a
   expect(await pending).toMatchObject({ state: "running" });
 });
 
-test("a drop larger than one batch is sent as consecutive batches after each other", async () => {
+/**
+ * A backend that owns each drop: `start_linear_move` saves every card before
+ * answering, and the batch settles later whether or not a board is watching.
+ */
+function owningBackend() {
   const backend = api();
-  const started: MoveIntent[] = [];
+  const rows = new Map<string, MoveSnapshot>();
+  let latest = "";
   backend.startLinearMove.mockImplementation(async (next: MoveIntent) => {
-    started.push(next);
-    return snapshot({
+    latest = next.requestId;
+    const row = running({
       requestId: next.requestId,
-      operationId: next.requestId,
-      issues: next.issueIds.map((issueId) => ({ issueId, outcome: "moved" as const })),
+      operationId: `op-${next.requestId}`,
+      revision: 1,
+      issues: next.issueIds.map((issueId) => ({ issueId, outcome: "pending" as const })),
     });
+    rows.set(latest, row);
+    return row;
   });
+  backend.getLinearMove.mockImplementation(
+    async (_project, request) => rows.get(request ?? latest) ?? null,
+  );
+  /** Settles the batch with every card moved except `unresolved`. */
+  const settle = (requestId: string, unresolved: Record<string, "unknown" | "failed"> = {}) => {
+    const row = rows.get(requestId)!;
+    const issues = row.issues.map(({ issueId }) => ({
+      issueId,
+      outcome: unresolved[issueId] ?? ("moved" as const),
+    }));
+    const done = issues.every((i) => i.outcome === "moved");
+    const state = done ? "succeeded" : "unknown";
+    rows.set(requestId, {
+      ...row,
+      revision: 7,
+      state,
+      stage: state,
+      actions: done ? [] : ["retry", "review"],
+      issues,
+    });
+  };
+  return { backend, settle };
+}
+const ids = (count: number) => Array.from({ length: count }, (_, n) => `i${n}`);
+
+test("closing the board mid-drop still gives every card of a large drop a durable outcome", async () => {
+  const { backend, settle } = owningBackend();
+  const first = renderHook(() => useLinearMoveObserver(backend, "project", true, () => undefined));
+  await waitFor(() => expect(backend.getLinearMove).toHaveBeenCalled());
+  let pending!: Promise<MoveSnapshot>;
+  act(() => {
+    pending = first.result.current.observeMove(intent(ids(101), { issueId: "x", before: false }));
+  });
+  await waitFor(() => expect(backend.startLinearMove).toHaveBeenCalled());
+  // The whole drop, card 101 included, reached the backend as one batch.
+  expect(backend.startLinearMove).toHaveBeenCalledTimes(1);
+  expect(backend.startLinearMove.mock.calls[0]![0].issueIds).toEqual(ids(101));
+  first.unmount();
+  expect(await pending).toMatchObject({ state: "running" });
+  // The backend finishes without a board watching.
+  settle("request", { i100: "unknown" });
+  const reopened = renderHook(() =>
+    useLinearMoveObserver(backend, "project", true, () => undefined),
+  );
+  await waitFor(() => expect(reopened.result.current.progress?.state).toBe("unknown"));
+  const progress = reopened.result.current.progress!;
+  expect(progress.issues.map((i) => i.issueId)).toEqual(ids(101));
+  expect(progress.issues.filter((i) => i.outcome !== "moved")).toEqual([
+    { issueId: "i100", outcome: "unknown" },
+  ]);
+  expect(progress.actions).toContain("retry");
+  expect(backend.startLinearMove).toHaveBeenCalledTimes(1);
+});
+
+test("an unresolved early card stays visible and retryable after the drop's later cards succeed", async () => {
+  const { backend, settle } = owningBackend();
+  const published: MoveSnapshot[] = [];
+  const { result } = renderHook(() => {
+    const observer = useLinearMoveObserver(backend, "project", true, () => undefined);
+    if (observer.progress && published.at(-1) !== observer.progress)
+      published.push(observer.progress);
+    return observer;
+  });
+  await waitFor(() => expect(backend.getLinearMove).toHaveBeenCalled());
+  let pending!: Promise<MoveSnapshot>;
+  act(() => {
+    pending = result.current.observeMove(intent(ids(101), null));
+  });
+  await waitFor(() => expect(backend.startLinearMove).toHaveBeenCalled());
+  // The first card is unconfirmed; every later one, card 101 included, moved.
+  settle("request", { i0: "unknown" });
+  let moved!: MoveSnapshot;
+  await act(async () => {
+    moved = await pending;
+  });
+  expect(moved).toMatchObject({ state: "unknown", operationId: "op-request", revision: 7 });
+  // Every publication covers the whole drop under one operation.
+  expect(published.map((row) => row.state)).toEqual(["running", "unknown"]);
+  for (const row of published) {
+    expect(row.operationId).toBe("op-request");
+    expect(row.issues).toHaveLength(101);
+  }
+  const progress = result.current.progress!;
+  render(<LinearMoveStatus move={progress} issues={[]} onRetry={() => undefined} />);
+  expect(screen.getByText("Move incomplete · 100 of 101 moved")).toBeTruthy();
+  expect(screen.getByText("Unconfirmed · i0")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check and retry" })).toBeTruthy();
+  await act(async () => {
+    await result.current.retryMove();
+  });
+  // The retry addresses the drop's single operation at its settled revision.
+  expect(backend.retryLinearMove).toHaveBeenCalledWith("project", "op-request", 7);
+});
+
+test("a drop over the batch limit is refused before anything is sent", async () => {
+  const backend = api();
   const { result } = renderHook(() =>
     useLinearMoveObserver(backend, "project", true, () => undefined),
   );
   await waitFor(() => expect(backend.getLinearMove).toHaveBeenCalled());
-  const ids = Array.from({ length: 150 }, (_, n) => `i${n}`);
-  let moved: MoveSnapshot | undefined;
-  await act(async () => {
-    moved = await result.current.observeMove(intent(ids, { issueId: "x", before: false }));
-  });
-  expect(started.map((part) => part.issueIds.length)).toEqual([100, 50]);
-  expect(started.map((part) => part.anchor)).toEqual([
-    { issueId: "x", before: false },
-    { issueId: "i99", before: false },
-  ]);
-  expect(new Set(started.map((part) => part.requestId)).size).toBe(2);
-  expect(moved).toMatchObject({ state: "succeeded" });
-  expect(moved!.issues).toHaveLength(150);
-
-  // A later batch that cannot start leaves its issues failed, earlier ones moved.
-  started.length = 0;
-  backend.startLinearMove.mockImplementation(async (next: MoveIntent) => {
-    started.push(next);
-    if (started.length > 1) throw new Error("rate limited");
-    return snapshot({
-      requestId: next.requestId,
-      issues: next.issueIds.map((issueId) => ({ issueId, outcome: "moved" as const })),
-    });
-  });
-  await act(async () => {
-    moved = await result.current.observeMove({
-      ...intent(ids, null),
-      requestId: "second",
-    });
-  });
-  expect(started.map((part) => part.anchor)).toEqual([null, null]);
-  expect(moved).toMatchObject({ state: "partial" });
-  expect(moved!.issues.filter((i) => i.outcome === "failed")).toHaveLength(50);
+  await expect(result.current.observeMove(intent(ids(LINEAR_MOVE_LIMIT + 1)))).rejects.toThrow(
+    `Move at most ${LINEAR_MOVE_LIMIT} issues at once`,
+  );
+  expect(backend.startLinearMove).not.toHaveBeenCalled();
 });
 
 test("a refused retry is reported and the move is read again", async () => {

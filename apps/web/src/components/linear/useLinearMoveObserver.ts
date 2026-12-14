@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { MoveIntent, MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
-import { LINEAR_MOVE_BATCH_LIMIT } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
+import { LINEAR_MOVE_LIMIT } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import type { ScopeBackend } from "@/lib/backend/scope-backend";
 
 type MoveApi = Pick<ScopeBackend, "getLinearMove" | "startLinearMove" | "retryLinearMove">;
@@ -18,46 +18,6 @@ function pause(signal: AbortSignal) {
   });
 }
 const token = (row: MoveSnapshot) => `${row.installationId}\0${row.operationId}\0${row.revision}`;
-
-/**
- * A drop larger than one batch is sent as consecutive batches. A drop after a
- * card continues after the previous batch's last card; before a card or at the
- * lane's end, the same anchor already follows it.
- */
-function chunks(intent: MoveIntent): MoveIntent[] {
-  if (intent.issueIds.length <= LINEAR_MOVE_BATCH_LIMIT) return [intent];
-  const parts: MoveIntent[] = [];
-  let anchor = intent.anchor;
-  for (let at = 0; at < intent.issueIds.length; at += LINEAR_MOVE_BATCH_LIMIT) {
-    const issueIds = intent.issueIds.slice(at, at + LINEAR_MOVE_BATCH_LIMIT);
-    parts.push({
-      ...intent,
-      requestId: at ? `${intent.requestId}:${at / LINEAR_MOVE_BATCH_LIMIT}` : intent.requestId,
-      issueIds,
-      ...(anchor !== undefined ? { anchor } : {}),
-    });
-    if (anchor && !anchor.before) anchor = { issueId: issueIds.at(-1)!, before: false };
-  }
-  return parts;
-}
-/** One result for a chunked drop; issues of batches never started failed. */
-function merge(rows: MoveSnapshot[], unsent: string[]): MoveSnapshot {
-  const last = rows.at(-1)!;
-  const issues = [
-    ...rows.flatMap((row) => row.issues),
-    ...unsent.map((issueId) => ({ issueId, outcome: "failed" as const })),
-  ];
-  const moved = issues.filter((i) => i.outcome === "moved").length;
-  const state =
-    moved === issues.length
-      ? "succeeded"
-      : issues.some((i) => i.outcome === "unknown")
-        ? "unknown"
-        : moved
-          ? "partial"
-          : "failed";
-  return { ...last, issues, state, stage: state };
-}
 
 /** Only observation belongs to the mounted board. A lost response is a read by key. */
 export function useLinearMoveObserver(
@@ -158,49 +118,34 @@ export function useLinearMoveObserver(
       window.removeEventListener("focus", recover);
     };
   }, [api, projectId, linked, follow]);
-  const observeOne = useCallback(
-    async (intent: MoveIntent, signal: AbortSignal) => {
-      let first;
-      try {
-        first = await api.startLinearMove(intent);
-      } catch (error) {
-        first = await api.getLinearMove(projectId, intent.requestId).catch(() => null);
-        if (!first) throw error;
-      }
-      return follow(first, signal);
-    },
-    [api, projectId, follow],
-  );
+  /**
+   * A whole drop is one backend batch: the backend saves every card before
+   * this resolves and moves them all whether or not the board stays open, so
+   * its progress and its retry always cover the entire drop.
+   */
   const observeMove = useCallback(
     async (intent: MoveIntent) => {
       const signal = lifetime.current?.signal;
       if (!signal || signal.aborted) throw new Error("Board is unavailable");
+      if (intent.issueIds.length > LINEAR_MOVE_LIMIT)
+        throw new Error(`Move at most ${LINEAR_MOVE_LIMIT} issues at once`);
       sequence.current++;
       local.current.add(intent.requestId);
       try {
-        const parts = chunks(intent);
-        const rows: MoveSnapshot[] = [];
-        for (const [index, part] of parts.entries()) {
-          let row: MoveSnapshot;
-          try {
-            row = await observeOne(part, signal);
-          } catch (error) {
-            if (!rows.length) throw error;
-            return merge(
-              rows,
-              parts.slice(index).flatMap((rest) => rest.issueIds),
-            );
-          }
-          // Interrupted: the batches keep running in the backend.
-          if (row.actions.includes("refresh")) return row;
-          rows.push(row);
+        let first;
+        try {
+          first = await api.startLinearMove(intent);
+        } catch (error) {
+          first = await api.getLinearMove(projectId, intent.requestId).catch(() => null);
+          if (!first) throw error;
         }
-        return rows.length === 1 ? rows[0]! : merge(rows, []);
+        // Interrupted observation returns the running batch; it carries on in the backend.
+        return await follow(first, signal);
       } finally {
         local.current.delete(intent.requestId);
       }
     },
-    [observeOne],
+    [api, projectId, follow],
   );
   const retryMove = async () => {
     const signal = lifetime.current?.signal;

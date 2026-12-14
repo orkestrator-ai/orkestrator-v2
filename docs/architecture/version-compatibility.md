@@ -1198,13 +1198,16 @@ export const nodeMailClient = domainClient(nodeMail, {
   text rows are renderer or bridge paths and are unaffected.
 - **Build pipelines, graphs and Multi Review**
   (plan item 7007):
-  `pipelines` (43 commands: complete tickets, operation status, build launches, controls, reads, the unread
+  `pipelines` (48 commands: complete tickets, operation status, build launches, ticket build admission, controls, reads, the unread
   badge and the workflow result metrics and rollout read), `graphs` (40: draft recovery, reusable structures, the
   template library, sharing, describe jobs, launches, runs and mock runs) and
   `multi-review` (32: workflows and review validation runs). `pipelines` v3 adds
-  `create_complete_ticket`, `get_ticket_operation` and `launch_ticket_build`.
-  The v2 adapter keeps existing calls and refuses the three new commands
-  before dispatch. `graphs` is at version 2 and `multi-review` at version 1 (all min 1). Model records are `modelRecord`s typed as the protocol's own
+  `create_complete_ticket`, `get_ticket_operation` and `launch_ticket_build`,
+  and the internal admission commands between nodes (`execute_ticket_build`,
+  `get_ticket_build_outcome`, `fence_ticket_build`,
+  `collect_ticket_launch_requests` and `answer_ticket_launch_request`).
+  The v2 adapter keeps existing calls and refuses the new commands before
+  dispatch. `graphs` is at version 2 and `multi-review` at version 1 (all min 1). Model records are `modelRecord`s typed as the protocol's own
   interfaces. **The graph guards are reused, not duplicated:** a graph
   template's and a run's result schema is refined by `validateGraphTemplate`
   and `validateGraphRun` (`guardedRecord`, `domains/graphs/schemas.ts`),

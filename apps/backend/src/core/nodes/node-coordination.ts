@@ -69,6 +69,7 @@ import { NodeFileSync } from "./node-file-sync.js";
 import { NodeProjectCopies } from "./node-project-copy.js";
 import type { ProjectCopyRecord } from "@orkestrator/protocol/project-copy";
 import type { NodeService } from "./node-service.js";
+import { createTicketAdmissionSweep } from "./ticket-admission-sweep.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("nodes");
@@ -211,7 +212,14 @@ export class NodeCoordination {
   private outboxSendTail: Promise<void> = Promise.resolve();
   private recoveryStarted = false;
   private sweepingAttachments = false;
-  private reconcilingBuilds = false;
+  /** Ticket admissions this command node holds, settled against their owners. */
+  private readonly reconcileAdmissions = createTicketAdmissionSweep(
+    () => this.options.nodes.mode(),
+    async () => {
+      const { reconcileTicketAdmissions } = await import("../ticket-admission.js");
+      await reconcileTicketAdmissions(this.options, () => this.recoveryStarted);
+    },
+  );
   private recoveryTimer: ReturnType<typeof setInterval> | undefined;
   private unsubscribeNodes: (() => void) | undefined;
   private unsubscribeKanban: (() => void) | undefined;
@@ -344,17 +352,7 @@ export class NodeCoordination {
 
   private resumeActions(): void {
     if (!this.recoveryStarted) return;
-    if (!this.reconcilingBuilds && this.options.nodes.mode() !== "leaf") {
-      this.reconcilingBuilds = true;
-      void import("../ticket-admission.js")
-        .then(({ reconcileTicketAdmissions }) =>
-          reconcileTicketAdmissions(this.options, () => this.recoveryStarted),
-        )
-        .catch(() => undefined)
-        .finally(() => {
-          this.reconcilingBuilds = false;
-        });
-    }
+    this.reconcileAdmissions();
     if (!this.sweepingAttachments) {
       this.sweepingAttachments = true;
       void this.files

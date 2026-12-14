@@ -1,5 +1,6 @@
 import { attachedController } from "./registry-ticket-sync.js";
 import { registerTicketAdmission, admitTicket, isBoardLaunch } from "../ticket-admission.js";
+import { registerTicketLaunchRelay } from "../ticket-launch-relay.js";
 import { launchTicketOnOwner } from "../public-api/index.js";
 import type { CommandContext } from "./context.js";
 import type { AutoPipelineService } from "../auto-pipeline.js";
@@ -103,6 +104,7 @@ export function registerBuildPipelineCommands(
   registerTicketAdmission(register, attachedController, (launch, ticketOperationId, context) =>
     launchTicketOnOwner(context, dependencies, launch, ticketOperationId),
   );
+  registerTicketLaunchRelay(register, attachedController);
   register(autoPipelineSourcesCommand, ({ environmentId }, context) =>
     auto(context).sources(environmentId),
   );

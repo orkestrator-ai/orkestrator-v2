@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { MoveSnapshot } from "@orkestrator/protocol/contract/domains/kanban";
+import { LINEAR_MOVE_LIMIT } from "@orkestrator/protocol/contract/domains/kanban/linear-order";
 import {
   cleanupMachines,
   fakeLinear,
@@ -7,6 +8,7 @@ import {
   linearMachine,
   REVIEW,
   settledMove,
+  TODO,
 } from "./ticket-operations-test-support.js";
 
 const original = globalThis.fetch;
@@ -173,7 +175,91 @@ test("another board's moves are not shown or retried after relinking, and large 
       projectId,
       requestId: "big",
       stateId: REVIEW.id,
-      issueIds: Array.from({ length: 101 }, (_, n) => `i${n}`),
+      issueIds: Array.from({ length: LINEAR_MOVE_LIMIT + 1 }, (_, n) => `i${n}`),
     }),
   ).rejects.toThrow("Invalid Linear move");
+});
+
+/** A lane whose cards tie at one position, so a drop into it renumbers the whole lane. */
+function tiedLane() {
+  const linear = fakeLinear(["a", "anchor", "n1", "n2"]);
+  for (const id of ["anchor", "n1", "n2"])
+    Object.assign(linear.card(id), { state: REVIEW, sortOrder: 5 });
+  return linear;
+}
+async function dropAfterAnchor(h: Parameters<typeof invoke>[0], projectId: string) {
+  await start(h, {
+    projectId,
+    requestId: "one",
+    stateId: REVIEW.id,
+    issueIds: ["a"],
+    anchor: { issueId: "anchor", before: false },
+  });
+  const first = await settledMove(h, projectId);
+  expect(first.actions).toContain("retry");
+  h.storage.publicOperations.editTicketOperations("linear-moves", (rows) => {
+    rows[0]!.retryAfter = 0;
+  });
+  return first;
+}
+const rateLimitOnce = (linear: ReturnType<typeof fakeLinear>, at: number) => {
+  linear.write = async () =>
+    linear.writes.length === at
+      ? new Response(null, { status: 429, headers: { "retry-after": "1" } })
+      : undefined;
+};
+
+test("a retry of a renumbered lane writes nothing once the anchor has left it", async () => {
+  const { h, project } = await linearMachine();
+  const linear = tiedLane();
+  rateLimitOnce(linear, 1);
+  const projectId = project.id;
+  const first = await dropAfterAnchor(h, projectId);
+  // The tie renumbers the whole lane: the anchor and its neighbours join the batch.
+  expect(first.issues.map((i) => i.issueId)).toEqual(["a", "anchor", "n1", "n2"]);
+  expect(outcomes(first)).toEqual(["failed", "failed", "failed", "failed"]);
+  Object.assign(linear.card("anchor"), { state: TODO, updatedAt: "moved away" });
+  await invoke(h, "retry_linear_move", {
+    projectId,
+    operationId: first.operationId,
+    revision: first.revision,
+  });
+  const settled = await settledMove(h, projectId);
+  expect(outcomes(settled)).toEqual(["changed", "changed", "changed", "changed"]);
+  // Only the rate-limited first attempt was ever sent; no stale position landed.
+  expect(linear.writes).toEqual(["a"]);
+  expect(linear.card("a").state).toEqual(TODO);
+  expect(["n1", "n2"].map((id) => linear.card(id).sortOrder)).toEqual([5, 5]);
+});
+
+test("a retry of a renumbered lane counts confirmed writes as in place", async () => {
+  const { h, project } = await linearMachine();
+  const linear = tiedLane();
+  rateLimitOnce(linear, 2);
+  const projectId = project.id;
+  const first = await dropAfterAnchor(h, projectId);
+  expect(outcomes(first)).toEqual(["moved", "failed", "failed", "failed"]);
+  await invoke(h, "retry_linear_move", {
+    projectId,
+    operationId: first.operationId,
+    revision: first.revision,
+  });
+  const settled = await settledMove(h, projectId);
+  expect(outcomes(settled)).toEqual(["moved", "moved", "moved", "moved"]);
+  expect(["anchor", "a", "n1", "n2"].map((id) => linear.card(id).sortOrder)).toEqual([1, 2, 3, 4]);
+
+  // A neighbour reordered elsewhere after the plan also stops the retry.
+  const again = await linearMachine();
+  const other = tiedLane();
+  rateLimitOnce(other, 2);
+  const stalled = await dropAfterAnchor(again.h, again.project.id);
+  Object.assign(other.card("n2"), { sortOrder: 0, updatedAt: "reordered" });
+  await invoke(again.h, "retry_linear_move", {
+    projectId: again.project.id,
+    operationId: stalled.operationId,
+    revision: stalled.revision,
+  });
+  const refused = await settledMove(again.h, again.project.id);
+  expect(outcomes(refused)).toEqual(["moved", "changed", "changed", "changed"]);
+  expect(other.writes).toEqual(["a", "anchor"]);
 });

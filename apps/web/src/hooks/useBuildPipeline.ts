@@ -293,7 +293,10 @@ export function useBuildPipeline() {
         // A Kanban or Linear build on another machine, or from a leaf's
         // workspace, is admitted by the window's command node, which runs it
         // on that machine: one build per ticket attempt across the fleet.
-        // Any other launch goes to its owner, which admits it itself.
+        // Any other launch goes to its owner. A window connected directly to
+        // a leaf has no command node in it, so its own launch goes to the
+        // leaf, which relays it to its one command node for admission
+        // (`ticket-launch-relay.ts`); every other owner admits it itself.
         const routed = ticket.source.type !== "github" && (!!target || scope.role === "leaf");
         const launch = (input: Parameters<LaunchesApi["launchBuildPipeline"]>[0]) =>
           routed

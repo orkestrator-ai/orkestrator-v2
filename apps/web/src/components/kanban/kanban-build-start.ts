@@ -40,15 +40,16 @@ export function kanbanBuildStartOptions(selection: BuildLaunchSelection) {
 
 /**
  * Whether Create & Build launches the build after the ticket is saved rather
- * than with it: on another machine, or from a leaf, whose Kanban builds the
- * command node admits (docs/architecture/backend-operations.md, "Ticket build
- * admission"). A leaf refuses a build in `create_complete_ticket`.
+ * than with it: on another machine, or on a leaf (an in-tree leaf scope, or a
+ * window connected directly to a leaf: `scopeNodeIsLeaf`), whose Kanban
+ * builds the command node admits (docs/architecture/backend-operations.md,
+ * "Ticket build admission"). A leaf refuses a build in `create_complete_ticket`.
  */
 export function launchesAfterSave(
   selection: BuildLaunchSelection | undefined,
-  role: NodeScope["role"],
+  onLeaf: boolean,
 ): boolean {
-  return !!selection && (!!selection.machine || role === "leaf");
+  return !!selection && (!!selection.machine || onLeaf);
 }
 
 /** The phases in which a pipeline is still creating, starting or setting up its environment. */

@@ -976,6 +976,12 @@ export interface CoordinatorRepositoryContextEvent {
 }
 
 export interface CoordinatorWorkspace {
+  lastMessageSync?: {
+    outcome:
+      import("./coordinator-upstream-merge.js").CoordinatorUpstreamMergeSkipReason | "failed";
+    fetch: "skipped" | "failed" | "timed-out" | "fetched";
+    checkedAt: string;
+  };
   version: typeof COORDINATOR_WORKSPACE_VERSION;
   id: string;
   projectId: string;
@@ -1008,6 +1014,7 @@ export interface CoordinatorWorkspace {
 }
 
 export interface CoordinatorSnapshot {
+  backendMessageSync?: boolean;
   workspace: CoordinatorWorkspace;
   projectPath: string;
   providerAvailability: Partial<Record<AgentPlatform, CoordinatorProviderQualification>>;

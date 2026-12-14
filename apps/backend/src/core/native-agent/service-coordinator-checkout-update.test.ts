@@ -22,6 +22,7 @@ import {
   refusingInvoke,
 } from "./service-projection-test-support.js";
 import { ProjectGitService, type CheckoutChanges } from "../project-git-service.js";
+import { syncBeforeCoordinatorMessage } from "../coordinator/message-upstream.js";
 import { fastForwardBeforeCoordinatorMail } from "../coordinator/mail-upstream.js";
 import type { NativeAgentServiceOptions } from "./service-shared.js";
 import { createProject } from "../storage/service.js";
@@ -31,6 +32,8 @@ const after = "a".repeat(40);
 
 async function withCoordinator(
   setup: {
+    typed?: boolean;
+    side?: boolean;
     acknowledged?: number;
     events?: CoordinatorRepositoryContextEvent[];
     configure?: (
@@ -60,7 +63,7 @@ async function withCoordinator(
     title: "Coordinator",
     createdAt: now,
     mailboxIncarnationId: "incarnation-1",
-    role: "main",
+    role: setup.side ? "side" : "main",
     ...(setup.acknowledged === undefined
       ? {}
       : { repositoryContextRevisionAcknowledged: setup.acknowledged }),
@@ -71,7 +74,18 @@ async function withCoordinator(
     projectId: project.id,
     executionPolicy: COORDINATOR_EXECUTION_POLICY,
     lifecycleState: "ready",
-    conversations: [conversation],
+    conversations: setup.side
+      ? [
+          {
+            ...conversation,
+            id: "main",
+            tabId: "main-tab",
+            role: "main",
+            logicalSessionKey: "coordinator-coordinator-1:main",
+          },
+          conversation,
+        ]
+      : [conversation],
     selectedConversationId: "conversation-1",
     repositoryContextRevision: 3,
     ...(setup.events ? { repositoryContextEvents: setup.events } : {}),
@@ -124,9 +138,11 @@ async function withCoordinator(
       send: provider.send,
       changes,
       dispatch: (requestId) =>
-        (setup.configure
-          ? service.dispatchMailInject.bind(service)
-          : service.dispatchPrompt.bind(service))({
+        (setup.typed
+          ? service.dispatchIntent.bind(service)
+          : setup.configure
+            ? service.dispatchMailInject.bind(service)
+            : service.dispatchPrompt.bind(service))({
           environmentId: runtimeId,
           agent: "codex",
           logicalSessionKey: "coordinator-coordinator-1:conversation-1",
@@ -193,6 +209,134 @@ describe("coordinator checkout-update notice", () => {
 
         await dispatch("request-2");
         expect(send.mock.calls[1]![1]).not.toContain("Checkout update:");
+      },
+    );
+  });
+
+  test("a typed side message leaves the checkout alone", async () => {
+    const check = mock(async () => undefined);
+    await withCoordinator(
+      { typed: true, side: true, configure: () => ({ beforeCoordinatorMessage: check }) },
+      async ({ dispatch, send }) => {
+        expect(await dispatch("side-message")).toMatchObject({ outcome: "accepted" });
+        expect(check).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+  test.each(["fresh", "slow", "failure", "busy", "dirty"] as const)(
+    "first typed prompt checks before context and sends exactly once (%s)",
+    async (scenario) => {
+      let finish!: (value: ProjectGitStatus) => void;
+      let moves = 0;
+      let checks = 0;
+      let result!: Awaited<ReturnType<typeof syncBeforeCoordinatorMessage>>;
+      let behind!: ProjectGitStatus;
+      await withCoordinator(
+        {
+          typed: true,
+          configure: (storage, projectId) => ({
+            beforeCoordinatorMessage: async () => {
+              checks++;
+              const current = (await storage.coordinators.getCoordinatorWorkspace(projectId))!;
+              behind = {
+                ...current.repositoryStatus!,
+                behind: 1,
+                trackedChanges: scenario === "dirty" ? 1 : 0,
+              };
+              result = await syncBeforeCoordinatorMessage(
+                {
+                  isCheckoutBusy: async () => scenario === "busy",
+                  fetch: async () =>
+                    scenario === "slow"
+                      ? new Promise<ProjectGitStatus>((resolve) => {
+                          finish = resolve;
+                        })
+                      : behind,
+                  fastForwardToFetchedUpstream: async () => {
+                    moves++;
+                    if (scenario === "failure") throw new Error("refused");
+                    const status = { ...behind, behind: 0, headCommit: after };
+                    await storage.coordinators.mutateCoordinatorWorkspace(projectId, (item) => ({
+                      ...item!,
+                      repositoryContextRevision: 4,
+                      repositoryStatus: status,
+                    }));
+                    return { outcome: "fast-forwarded", status };
+                  },
+                },
+                projectId,
+                5,
+              );
+              return result;
+            },
+          }),
+        },
+        async ({ send, dispatch }) => {
+          expect(await dispatch("first-typed")).toMatchObject({ outcome: "accepted" });
+          expect(checks).toBe(1);
+          expect(result.outcome).toBe(
+            (
+              {
+                busy: "turn-running",
+                dirty: "blocked",
+                failure: "failed",
+                fresh: "fast-forwarded",
+                slow: "fast-forwarded",
+              } as const
+            )[scenario],
+          );
+          if (scenario === "slow") {
+            expect(result.fetch).toBe("timed-out");
+            finish(behind);
+            await Promise.resolve();
+          }
+          expect(moves).toBe(scenario === "busy" || scenario === "dirty" ? 0 : 1);
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(send.mock.calls[0]![1]).toContain(
+            "Commit: " + (scenario === "fresh" || scenario === "slow" ? after : before),
+          );
+        },
+      );
+    },
+  );
+  test("a typed main message persists its sync outcome on the workspace, and mail does not", async () => {
+    const sync = {
+      outcome: "fast-forwarded" as const,
+      fetch: "timed-out" as const,
+      checkedAt: new Date(5).toISOString(),
+    };
+    let read!: () => Promise<unknown>;
+    await withCoordinator(
+      {
+        typed: true,
+        configure: (storage, projectId) => {
+          read = async () =>
+            (await storage.coordinators.getCoordinatorWorkspace(projectId))?.lastMessageSync;
+          return { beforeCoordinatorMessage: async () => sync };
+        },
+      },
+      async ({ dispatch, send }) => {
+        expect(await read()).toBeUndefined();
+        expect(await dispatch("persisted")).toMatchObject({ outcome: "accepted" });
+        // A later read (the coordinator snapshot's source) sees the outcome.
+        expect(await read()).toEqual(sync);
+        expect(send).toHaveBeenCalledTimes(1);
+      },
+    );
+    const check = mock(async () => sync);
+    await withCoordinator(
+      {
+        configure: (storage, projectId) => {
+          read = async () =>
+            (await storage.coordinators.getCoordinatorWorkspace(projectId))?.lastMessageSync;
+          return { beforeCoordinatorMessage: check };
+        },
+      },
+      async ({ dispatch }) => {
+        await dispatch("mail");
+        expect(check).not.toHaveBeenCalled();
+        expect(await read()).toBeUndefined();
       },
     );
   });

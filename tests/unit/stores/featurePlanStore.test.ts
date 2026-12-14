@@ -484,6 +484,9 @@ describe("featurePlanStore", () => {
     expect(state.currentProjectId).toBe("project-1");
     expect(state.isLoading).toBe(false);
     expect(state.features).toEqual([existing]);
+    expect(state.loadFailed).toBe(true);
+    await appCommandStore(featurePlanStore).getState().loadFeatures("project-1");
+    expect(appCommandStore(featurePlanStore).getState().loadFailed).toBe(false);
   });
 
   test("ignores a stale successful load after a newer project load starts", async () => {
@@ -501,6 +504,7 @@ describe("featurePlanStore", () => {
     expect(appCommandStore(featurePlanStore).getState()).toMatchObject({
       currentProjectId: "project-2",
       isLoading: true,
+      loadFailed: false,
       features: [],
     });
 
@@ -535,6 +539,7 @@ describe("featurePlanStore", () => {
     expect(appCommandStore(featurePlanStore).getState()).toMatchObject({
       currentProjectId: "project-2",
       isLoading: true,
+      loadFailed: false,
       features: [existing],
     });
 

@@ -16,7 +16,7 @@ export interface CoordinatorLaunchOptions {
 export interface PendingCoordinatorLaunch
   extends CoordinatorLaunchOptions, CoordinatorOpeningPrompt {
   /**
-   * The upstream check is over and the agent is bound, so the tab may send it.
+   * The agent is bound and any legacy panel check has ended, so the tab may send.
    * Until then the prompt is only drawn, whatever binds the conversation.
    */
   ready: boolean;

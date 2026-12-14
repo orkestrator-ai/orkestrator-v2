@@ -552,9 +552,14 @@ side.
 A ticket opened from the Review column with Notes opens on the Notes tab;
 every other ticket opens on Ticket (`defaultTicketViewTab`).
 
-Cards keep Open and Build visible. A linked story in Features opens the same
-ticket launcher from its list or refinement tab. See the [shared controls and
-browser examples](../development/ticket-views.md).
+Cards keep Open and Build visible. Card Build, the card menu's Build… and the
+ticket view's Build… all read the whole ticket first: a board row carries no
+description, criteria or comments (`bodyOmitted`), so the card launcher reads
+the ticket and checks again that it exists and is not already building before
+it starts; a failed read starts nothing. Features lists a built plan's one
+ticket (`buildTaskId`) and opens it in the ticket view; its build stays the
+plan-level Build. See the [shared controls and browser
+examples](../development/ticket-views.md).
 
 **A card's right-click menu** (`TicketContextMenu`, shared with the Linear
 tab) has Open (the ticket view), Build…, Run graph… (when graphs are on),

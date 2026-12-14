@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { ReactNode } from "react";
 import * as realVirtualizedMessageList from "@/components/chat/VirtualizedMessageList";
@@ -667,6 +667,85 @@ describe("FeaturesView message drafts", () => {
       cleanup();
       draftSave.restore();
     }
+  });
+
+  test("a Retry after a failed plan read merges saved drafts before any save", async () => {
+    loadFeaturesMock.mockResolvedValueOnce(false);
+    getComposeDraftMock.mockResolvedValueOnce({
+      draftKey: "feature-chat:project-1:all",
+      ownerType: "project",
+      ownerId: "project-1",
+      value: {
+        "feature:feature-1": "First saved draft",
+        "feature:feature-2": "Second saved draft",
+      },
+      revision: 2,
+      updatedAt: NOW,
+    });
+    seedStores([chatFeature(), chatFeature({ id: "feature-2", title: "Second", order: 1 })]);
+    appCommandStore(featurePlanStore).setState({ loadFailed: true });
+    const view = renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    await settleDraftRestore();
+    // The failed read shows its alert and hides the empty-state copy.
+    expect(screen.getByRole("alert").textContent).toContain("Could not refresh features");
+    expect(screen.queryByText("Create a feature to start discovery.") === null).toBe(true);
+    const composer = () =>
+      screen.getByPlaceholderText("Describe the feature or answer Codex...") as HTMLTextAreaElement;
+    fireEvent.change(composer(), { target: { value: "Edited after the failure" } });
+
+    appCommandStore(featurePlanStore).setState({ loadFailed: false });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(loadFeaturesMock).toHaveBeenCalledTimes(2));
+    await settleDraftRestore();
+    // The edit made here wins; the other conversation's saved draft is kept.
+    expect(composer().value).toBe("Edited after the failure");
+    expect(appCommandStore(featurePlanStore).getState().chatDrafts.get("feature:feature-2")).toBe(
+      "Second saved draft",
+    );
+    view.unmount();
+    await waitFor(() => expect(saveComposeDraftMock).toHaveBeenCalled());
+    expect(saveComposeDraftMock.mock.calls.at(-1)![3]).toEqual({
+      "feature:feature-1": "Edited after the failure",
+      "feature:feature-2": "Second saved draft",
+    });
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
+  });
+
+  test("leaving before the plans load lays edits over the saved record", async () => {
+    loadFeaturesMock.mockResolvedValueOnce(false);
+    getComposeDraftMock.mockResolvedValueOnce({
+      draftKey: "feature-chat:project-1:all",
+      ownerType: "project",
+      ownerId: "project-1",
+      value: { "feature:feature-2": "Other conversation" },
+      revision: 2,
+      updatedAt: NOW,
+    });
+    seedStores(chatFeature());
+    const view = renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    fireEvent.change(screen.getByPlaceholderText("Describe the feature or answer Codex..."), {
+      target: { value: "Unsaved edit" },
+    });
+    view.unmount();
+    await waitFor(() => expect(saveComposeDraftMock).toHaveBeenCalled());
+    expect(saveComposeDraftMock.mock.calls.at(-1)![3]).toEqual({
+      "feature:feature-1": "Unsaved edit",
+      "feature:feature-2": "Other conversation",
+    });
+  });
+
+  test("a failed draft read never writes the record", async () => {
+    getComposeDraftMock.mockRejectedValueOnce(new Error("draft store offline"));
+    seedStores(chatFeature());
+    const view = renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    await settleDraftRestore();
+    fireEvent.change(screen.getByPlaceholderText("Describe the feature or answer Codex..."), {
+      target: { value: "Kept in memory" },
+    });
+    view.unmount();
+    await settleDraftRestore();
+    expect(saveComposeDraftMock).not.toHaveBeenCalled();
+    expect(deleteComposeDraftMock).not.toHaveBeenCalled();
   });
 
   test("waits for feature loading before restoring and persisting backend drafts", async () => {
@@ -1682,21 +1761,35 @@ describe("FeaturesView build action", () => {
     startFeaturePlanBuildMock.mockImplementation(unknownFeaturePlanBuild);
   });
 
-  test("only a linked ticket on this project opens the ticket launcher", () => {
-    seedStores(featureWithStories({ stories: [makeStory({ ticketId: "task-1" })] }));
-    const onBuild = mock((_task: KanbanTask) => {});
-    const ticket = makeTask({ status: "review" });
+  test("a built plan lists its one ticket and keeps the plan-level build", () => {
+    seedStores(featureWithStories({ buildTaskId: "task-1" }));
+    const onOpenTicket = mock((_task: KanbanTask) => {});
+    const ticket = makeTask({ title: "Plan ticket", status: "review" });
     const store = appCommandStore(kanbanStore);
     store.setState({ tasks: [ticket], currentProjectId: "project-1", tasksSource: "backend" });
-    renderInAppCommandScope(<FeaturesView projectId="project-1" onBuild={onBuild} />);
-    expect(screen.getByText("Review")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Build Task" }));
-    expect(onBuild).toHaveBeenCalledWith(ticket);
-    expect(startFeaturePlanBuildMock).not.toHaveBeenCalled();
+    renderInAppCommandScope(<FeaturesView projectId="project-1" onOpenTicket={onOpenTicket} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Stories" }));
+    const built = screen.getByRole("region", { name: "Build ticket" });
+    expect(within(built).getByText("Review")).toBeTruthy();
+    // The story shares the ticket's state and offers no build of its own.
+    const story = within(screen.getByRole("list", { name: "Stories" })).getByRole("article");
+    expect(within(story).getByText("Review")).toBeTruthy();
+    expect(within(story).queryByRole("button", { name: /^Build/ }) === null).toBe(true);
+    expect(screen.getByRole("button", { name: "Resume build" })).toBeTruthy();
+    fireEvent.click(within(built).getByRole("button", { name: /^Plan ticket/ }));
+    expect(onOpenTicket).toHaveBeenCalledWith(ticket);
 
     act(() => store.setState({ tasks: [{ ...ticket, projectId: "project-2" }] }));
-    expect(screen.getByText("Ticket unavailable")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Build/ }) === null).toBe(true);
+    expect(within(built).getByText("Ticket unavailable")).toBeTruthy();
+  });
+
+  test("an unbuilt plan's stories are drafts", () => {
+    seedStores(featureWithStories());
+    renderInAppCommandScope(<FeaturesView projectId="project-1" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Stories" }));
+    expect(screen.queryByRole("region", { name: "Build ticket" }) === null).toBe(true);
+    expect(screen.getByText("Draft")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Build" })).toBeTruthy();
   });
 
   describe("through the backend's one-request launch", () => {

@@ -642,7 +642,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
           value="features"
           className="m-0 h-full min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=active]:flex-col"
         >
-          <FeaturesView projectId={projectId} onBuild={openBuildLauncher} />
+          <FeaturesView projectId={projectId} onOpenTicket={handleClickTask} />
         </TabsContent>
 
         <TabsContent

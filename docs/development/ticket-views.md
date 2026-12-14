@@ -14,15 +14,16 @@ Open the printed local address with one of these paths. Resize the browser or it
 
 | Path | What to try |
 | --- | --- |
-| `/ticket-views` | Select a feature, open a story, refine it or open its Build dialog. |
-| `/ticket-views?drafts` | Compare stories without ticket links and the plan-level Build action. |
-| `/ticket-views?long&updates` | Press **Simulate build start**. The first row changes to In progress and its Build button becomes disabled. |
+| `/ticket-views` | Select a feature, open a story and refine it. The plan's build ticket is listed once above the stories. |
+| `/ticket-views?drafts` | Compare an unbuilt plan: draft stories and the plan-level Build action. |
+| `/ticket-views?long&updates` | Press **Simulate build start**. The build ticket and every story change to In progress. |
+| `/ticket-views?board-error` | Check the stale-board alert under loaded plans, then Retry. |
 | `/ticket-views?view=kanban` | Compare the same tickets as cards. In a compact pane, swipe or use **Jump to column**. |
 | `/ticket-views?view=kanban&state=empty` | Check the drop targets. |
 | `/ticket-views?state=loading` | Inspect the labelled skeletons. |
 | `/ticket-views?state=error` | Check the alert and Retry button. |
 
-Both views accept `state=empty`, `state=loading` and `state=error`. The fixture keeps returning the requested state. The [browser checks](../../e2e/TicketViews.spec.ts) clear the error before pressing Retry. The [fixture](../../e2e/fixture/TicketViewsFixture.tsx) supplies linked tickets locally and runs no builds or agents.
+Both views accept `state=empty`, `state=loading` and `state=error`. The fixture keeps returning the requested state. The [browser checks](../../e2e/TicketViews.spec.ts) clear the error before pressing Retry. The [fixture](../../e2e/fixture/TicketViewsFixture.tsx) supplies the tickets and a plan built as one of them locally, and runs no builds or agents.
 
 ```sh
 mise run test:logged -- --name ticket-views -- bunx playwright test --config e2e/playwright.config.ts TicketViews.spec.ts
@@ -76,4 +77,4 @@ import { TicketBuildButton } from "@/components/tickets/TicketBuildButton";
 - [TicketList](../../apps/web/src/components/tickets/TicketList.tsx) keys items by stable id. Use `cards` for spaced draggable cards or the default divided rows. Supply a loading label, or `true` when one labelled region covers all columns. Keep the last snapshot during a refresh. Show an alert alongside stale rows on failure and supply empty content only after a successful read.
 - [TicketRow](../../apps/web/src/components/tickets/TicketList.tsx) keeps its title button, optional metadata controls and trailing actions separate. The [Build button](../../apps/web/src/components/tickets/TicketBuildButton.tsx) calls the supplied launcher. It consumes the busy state and never dispatches a build on its own.
 
-[Features](../../apps/web/src/components/kanban/FeatureStoriesPanel.tsx) reads each explicit story link against the current project's board. A missing linked ticket has no Build action. For plans without story links, Features retains the plan-level Build or Resume build control. [Kanban](../../apps/web/src/components/kanban/KanbanBoard.tsx) owns the shared ticket launcher, drag targets and board reads.
+[Features](../../apps/web/src/components/kanban/FeatureStoriesPanel.tsx) shows the stories as planned and refined, because that is what the plan's Build sends. A plan's build creates one ticket for the whole plan and records it on the plan (`buildTaskId`); stories have no ticket of their own. Features lists that ticket once, reads its state from the current project's board, and gives every story the same state, or Draft before any build. The only build action is the plan-level Build or Resume build control. Refining a story after the build changes the plan, not the ticket, and the ticket row says so. [Kanban](../../apps/web/src/components/kanban/KanbanBoard.tsx) owns the shared ticket launcher, drag targets and board reads.

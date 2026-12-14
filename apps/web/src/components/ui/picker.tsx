@@ -61,7 +61,7 @@ export function Picker<T extends string>({
             value={option.value}
             textValue={option.label}
             disabled={option.disabled}
-            className="text-[13px] [overflow-wrap:anywhere] focus:bg-hover focus:ring-1 focus:ring-ring focus:ring-inset data-[state=checked]:font-semibold"
+            className="text-[13px] [overflow-wrap:anywhere] focus:bg-hover focus-hairline data-[state=checked]:font-semibold"
           >
             {option.icon}
             {option.label}

@@ -24,7 +24,7 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/ui/page-header";
 import { Picker } from "@/components/ui/picker";
 import { TicketListError, TicketListSkeleton } from "@/components/tickets/TicketList";
-import { FeatureStoriesPanel, StoryBuildButton } from "./FeatureStoriesPanel";
+import { FeatureStoriesPanel } from "./FeatureStoriesPanel";
 import { useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import { Button } from "@/components/ui/button";
 import {
@@ -185,7 +185,8 @@ function latestUserMessageTime(feature: FeaturePlan): number {
 }
 
 interface FeaturesViewProps {
-  onBuild?: (task: KanbanTask) => void;
+  /** Opens a board ticket, such as the ticket a plan was built as. */
+  onOpenTicket?: (task: KanbanTask) => void;
   projectId: string;
 }
 
@@ -203,7 +204,7 @@ function featureBuildIsLocked(feature: FeaturePlan): boolean {
   return feature.status === "building" || !!feature.buildPipelineId;
 }
 
-export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
+export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
   const nodeBackend = useScopeBackend();
   const { scope } = useScopesWithCommandFallback();
   const features = useFeaturePlanStore((state) => state.features);
@@ -231,15 +232,26 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
   const [openStoryTabs, setOpenStoryTabs] = useState<string[]>([]);
   const [buildingFeatureId, setBuildingFeatureId] = useState<string | null>(null);
   const featureTabsRef = useRef<HTMLDivElement>(null);
+  // The draft-restoring effect's hook for a plan read this view started.
+  const planLoadListenerRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    // The project's feature-chat drafts are one persisted record, so every
+    // write replaces the whole of it. Nothing is written until that record
+    // has been read and merged into the drafts held here (`restored`), and the
+    // merge waits for a successful plan read, which may come from a Retry.
+    // Before then a local edit stays in memory and is merged later.
     let disposed = false;
-    let hydrated = false;
-    let draftReadSucceeded = false;
+    let restored = false;
+    let restoring = false;
     let draftsChanged = false;
+    let plansRead = false;
+    let draftRead: "reading" | "failed" | { value: Record<string, string> | null } = "reading";
+    let draftReadDone: Promise<void> = Promise.resolve();
+    // Keys edited here before the merge: the merge never overwrites them.
+    const touchedBeforeRestore = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const draftKey = composeDraftKey("feature-chat", projectId, "all");
-    const featureLoadPromise = loadFeatures(projectId);
     const featurePlans = scope.store(featurePlanStore);
 
     const projectDrafts = () => {
@@ -257,8 +269,7 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
       );
     };
 
-    const persistCurrentDrafts = () => {
-      const drafts = projectDrafts();
+    const writeRecord = (drafts: Record<string, string>) => {
       const operation =
         Object.keys(drafts).length === 0
           ? discardComposeDraft(draftKey)
@@ -269,8 +280,12 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
       });
     };
 
+    const persistCurrentDrafts = () => {
+      if (restored) writeRecord(projectDrafts());
+    };
+
     const schedule = () => {
-      if (!hydrated || disposed) return;
+      if (!restored || disposed) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = undefined;
@@ -278,52 +293,115 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
       }, FEATURE_CHAT_DRAFT_SAVE_DELAY_MS);
     };
 
+    const readDrafts = () => {
+      draftRead = "reading";
+      draftReadDone = loadComposeDraft<Record<string, string>>(draftKey).then(
+        (persisted) => {
+          const value = persisted?.value;
+          draftRead = {
+            value:
+              value && typeof value === "object" && !Array.isArray(value)
+                ? (value as Record<string, string>)
+                : null,
+          };
+          restore();
+        },
+        (error) => {
+          draftRead = "failed";
+          log.warn("drafts.restore-failed", { projectId, error: formatLogError(error) });
+        },
+      );
+    };
+
+    /** Merges the persisted record into the drafts held here, once plans and record are both read. */
+    function restore() {
+      if (disposed || restored || typeof draftRead !== "object" || !plansRead) return;
+      const persisted = draftRead.value ?? {};
+      restoring = true;
+      try {
+        for (const [key, value] of Object.entries(persisted)) {
+          if (
+            typeof value === "string" &&
+            !touchedBeforeRestore.has(key) &&
+            !featurePlans.getState().chatDrafts.has(key)
+          ) {
+            featurePlans.getState().setChatDraft(key, value);
+          }
+        }
+      } finally {
+        restoring = false;
+      }
+      restored = true;
+      touchedBeforeRestore.clear();
+      // Save the merged record, which includes any edits made before it.
+      schedule();
+    }
+
     const unsubscribe = featurePlans.subscribe((state, previous) => {
-      if (state.chatDrafts !== previous.chatDrafts) {
+      if (state.chatDrafts !== previous.chatDrafts && !restoring) {
         draftsChanged = true;
+        if (!restored) {
+          for (const key of new Set([...state.chatDrafts.keys(), ...previous.chatDrafts.keys()])) {
+            if (state.chatDrafts.get(key) !== previous.chatDrafts.get(key)) {
+              touchedBeforeRestore.add(key);
+            }
+          }
+        }
+      }
+      if (
+        previous.isLoading &&
+        !state.isLoading &&
+        !state.loadFailed &&
+        state.currentProjectId === projectId
+      ) {
+        plansLoadedOk();
       }
       if (state.chatDrafts !== previous.chatDrafts || state.features !== previous.features) {
         schedule();
       }
     });
 
-    void loadComposeDraft<Record<string, string>>(draftKey)
-      .then(async (persisted) => {
-        draftReadSucceeded = true;
-        const featureLoadSucceeded = await featureLoadPromise;
-        if (
-          disposed ||
-          !featureLoadSucceeded ||
-          draftsChanged ||
-          !persisted ||
-          typeof persisted.value !== "object" ||
-          !persisted.value
-        ) {
-          return;
-        }
-        for (const [key, value] of Object.entries(persisted.value)) {
-          if (typeof value === "string" && !featurePlans.getState().chatDrafts.has(key)) {
-            featurePlans.getState().setChatDraft(key, value);
-          }
-        }
-      })
-      .catch((error) => {
-        log.warn("drafts.restore-failed", { projectId, error: formatLogError(error) });
-      })
-      .finally(async () => {
-        const featureLoadSucceeded = await featureLoadPromise;
-        if (disposed || !featureLoadSucceeded) return;
-        if (draftReadSucceeded || draftsChanged) {
-          hydrated = true;
-          schedule();
-        }
-      });
+    /** A plan read succeeded (the first one, a Retry or a refresh). */
+    function plansLoadedOk() {
+      if (disposed || restored) return;
+      plansRead = true;
+      // An earlier record read failed: read it again before merging.
+      if (draftRead === "failed") readDrafts();
+      else restore();
+    }
+    planLoadListenerRef.current = plansLoadedOk;
+
+    readDrafts();
+    void loadFeatures(projectId).then((loaded) => {
+      if (loaded) plansLoadedOk();
+    });
 
     return () => {
       disposed = true;
+      if (planLoadListenerRef.current === plansLoadedOk) planLoadListenerRef.current = null;
       if (timer) clearTimeout(timer);
       unsubscribe();
-      if (draftsChanged) persistCurrentDrafts();
+      if (!draftsChanged) return;
+      if (restored) {
+        persistCurrentDrafts();
+        return;
+      }
+      // Left before the merge: write the persisted record with this view's
+      // edits laid over it, never the edits alone, which would drop every
+      // other conversation's draft. A record that could not be read is not
+      // written; the edits stay in memory for the next mount.
+      const touched = Array.from(touchedBeforeRestore);
+      const chatDrafts = featurePlans.getState().chatDrafts;
+      const edits = touched.map((key) => [key, chatDrafts.get(key)] as const);
+      void draftReadDone.then(() => {
+        if (typeof draftRead !== "object") return;
+        const merged: Record<string, string> = { ...draftRead.value };
+        for (const [key, value] of edits) {
+          if (value) merged[key] = value;
+          else delete merged[key];
+        }
+        writeRecord(merged);
+      });
     };
   }, [loadFeatures, projectId, scope]);
 
@@ -491,6 +569,13 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
     [hasBlockingConversation, selectedFeature, setChatDraft, startPlanning],
   );
 
+  /** Reads the plans again; a successful read lets drafts left unrestored merge. */
+  const reloadFeatures = useCallback(async () => {
+    const loaded = await loadFeatures(projectId);
+    if (loaded) planLoadListenerRef.current?.();
+    return loaded;
+  }, [loadFeatures, projectId]);
+
   /**
    * Re-read the authoritative snapshot.
    *
@@ -498,13 +583,13 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
    * refetch. The backend is already advancing whatever is in flight.
    */
   const refreshFeatures = useCallback(async () => {
-    const refreshed = await loadFeatures(projectId);
+    const refreshed = await reloadFeatures();
     if (!refreshed) {
       toast.error("Failed to refresh feature planning", {
         description: "The latest backend state could not be loaded.",
       });
     }
-  }, [loadFeatures, projectId]);
+  }, [reloadFeatures]);
 
   const retryFailedPlanning = useCallback(
     async (record: FeaturePlanningRecord) => {
@@ -597,8 +682,6 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
     [buildingFeatureId, hasBlockingConversation, loadFeatures, projectId, scope, nodeBackend],
   );
 
-  const selectedTask = selectedStory?.ticketId ? board.get(selectedStory.ticketId) : undefined;
-  const linkedStories = selectedFeature?.stories.some((story) => story.ticketId);
   return (
     <div className="@container flex h-full min-h-0 flex-1 overflow-hidden">
       <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-muted/15 @3xl:flex">
@@ -670,7 +753,7 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
                 ? "Could not refresh features. These plans may be out of date."
                 : "Could not load features."
             }
-            onRetry={() => void loadFeatures(projectId)}
+            onRetry={() => void reloadFeatures()}
           />
         )}
         {!selectedFeature ? (
@@ -738,10 +821,7 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
                   );
                 })}
               </TabsList>
-              {selectedTask && onBuild && (
-                <StoryBuildButton task={selectedTask} onBuild={onBuild} />
-              )}
-              {selectedFeature.stories.length > 0 && !linkedStories && (
+              {selectedFeature.stories.length > 0 && (
                 <Button
                   size="sm"
                   className="ml-auto shrink-0 gap-1.5"
@@ -786,7 +866,7 @@ export function FeaturesView({ projectId, onBuild }: FeaturesViewProps) {
             <TabsContent value="stories" className={RIGHT_PANE_CONTENT_CLASS}>
               <FeatureStoriesPanel
                 board={board}
-                onBuild={onBuild}
+                onOpenTicket={onOpenTicket}
                 feature={selectedFeature}
                 onOpenStory={openStory}
               />

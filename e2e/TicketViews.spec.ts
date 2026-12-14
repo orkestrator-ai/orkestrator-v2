@@ -26,37 +26,37 @@ for (const view of ["features", "kanban"]) {
     await expect(loading).toHaveCount(0);
     await page.evaluate((url) => history.replaceState(null, "", url), path);
     await page.getByRole("button", { name: "Retry" }).click();
-    await expect(page.getByText(/^Save a custom/)).toBeVisible();
+    await expect(page.getByText(/^Save a custom/).first()).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
 }
 
-test("long tickets leave Build and refinement reachable on the list and detail", async ({
+test("long titles leave the plan's Build and refinement reachable on the list and detail", async ({
   page,
   viewport,
 }) => {
   await page.goto("/ticket-views?long&updates");
-  const row = page.getByRole("article").first();
-  const build = page.getByRole("button", { name: /^Build Save a custom/ });
+  const ticket = page.getByRole("region", { name: "Build ticket" });
+  const row = page.getByRole("list", { name: "Stories" }).getByRole("article").first();
+  // A built plan shows its one build ticket, and every story shares its state.
+  await expect(ticket).toContainText("Backlog");
+  await expect(ticket).toContainText("Save a custom dashboard layout");
   await expect(row).toContainText("Backlog");
-  await expect(page.getByText("1 of 4 done")).toBeVisible();
+  // Stories have no build of their own: the plan's action builds them together.
+  await expect(row.getByRole("button", { name: /^Build/ })).toHaveCount(0);
+  const build = page.getByRole("button", { name: "Resume build", exact: true });
   await fullyVisible(build);
   await fullyVisible(
     page.getByRole("button", { name: viewport!.width < 768 ? "New" : "New feature", exact: true }),
   );
-  await build.click();
-  await expect(page.getByRole("dialog", { name: "Configure build" })).toBeVisible();
-  await page.keyboard.press("Escape");
   await row.getByRole("button", { name: "Refine" }).click();
   await expect(page.getByPlaceholder(/^Refine the story/)).toBeInViewport();
   await fullyVisible(build);
   await page.reload();
   await expect(row).toContainText("Backlog");
   await page.getByRole("button", { name: "Simulate build start" }).click();
+  await expect(ticket).toContainText("In progress");
   await expect(row).toContainText("In progress");
-  const busy = row.getByRole("button", { name: /^Building Save a custom/ });
-  await expect(busy).toBeDisabled();
-  await expect(busy).toBeInViewport({ ratio: 1 });
   await fullyVisible(row.getByRole("button", { name: "Refine" }));
 });
 
@@ -148,14 +148,58 @@ test("a compact picker and its menu use the active border colour", async ({ page
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
-test("plans without ticket links keep the plan action while refining a draft", async ({ page }) => {
+test("an unbuilt plan shows draft stories and the plan action while refining", async ({ page }) => {
   await page.goto("/ticket-views?drafts");
   const row = page.getByRole("article").first();
   await expect(row).toContainText("Draft");
+  await expect(page.getByRole("region", { name: "Build ticket" })).toHaveCount(0);
   await expect(row.getByRole("button", { name: /^Build/ })).toHaveCount(0);
   const build = page.getByRole("button", { name: "Build", exact: true });
   await fullyVisible(build);
   await row.getByRole("button", { name: "Refine" }).click();
   await expect(page.getByPlaceholder(/^Refine the story/)).toBeInViewport();
   await fullyVisible(build);
+});
+
+test("a failed board read under loaded plans keeps the stories and retries the board", async ({
+  page,
+}) => {
+  await page.goto("/ticket-views?board-error");
+  const ticket = page.getByRole("region", { name: "Build ticket" });
+  const row = page.getByRole("list", { name: "Stories" }).getByRole("article").first();
+  // The plans arrived: their stories stay listed while the board is missing.
+  await expect(row).toContainText(/^Save a custom/);
+  await expect(page.getByRole("alert")).toContainText("Could not refresh Kanban");
+  await expect(ticket).toContainText("Ticket unavailable");
+  await page.evaluate(() => history.replaceState(null, "", "/ticket-views"));
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(ticket).toContainText("Backlog");
+  await expect(row).toContainText("Backlog");
+});
+
+test("dragging a wrapped card with actions keeps its place and opens nothing", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(viewport!.width < 640, "Columns sit side by side only in a wide pane");
+  await page.goto("/ticket-views?view=kanban");
+  const backlog = page.getByRole("list", { name: "Backlog tickets" });
+  const review = page.getByRole("list", { name: "Review tickets" });
+  const title = backlog.getByRole("heading", { name: /^Save a custom/ });
+  await expect(title).toBeVisible();
+  const before = (await backlog.boundingBox())!;
+  const from = (await title.boundingBox())!;
+  const to = (await review.boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 10, from.y + from.height / 2, { steps: 4 });
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+  // The inert placeholder keeps the wrapped card's height while it is dragged.
+  expect((await backlog.boundingBox())!.height).toBeCloseTo(before.height, 0);
+  await page.mouse.up();
+  await expect(review.getByRole("heading", { name: /^Save a custom/ })).toBeVisible();
+  await expect(backlog.getByRole("heading", { name: /^Save a custom/ })).toHaveCount(0);
+  // Neither the card's Open nor its Build fired on the drop.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

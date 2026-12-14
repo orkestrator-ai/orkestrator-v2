@@ -31,9 +31,10 @@ const tasks: KanbanTask[] = examples.map(([status, title, summary], order) => ({
   images: [],
   createdAt,
 }));
+// Stories carry no ticket of their own: a plan's build creates one ticket for
+// the whole plan and records it as `buildTaskId`, as the planning service does.
 const stories = tasks.map((task) => ({
   id: "story-" + task.id,
-  ticketId: task.id,
   title: task.title,
   description: task.description,
   acceptanceCriteria: ["The saved view survives a reload."],
@@ -49,6 +50,7 @@ const feature: FeaturePlan = {
   status: "stories",
   summary: "Let each team member organise reports around their daily work.",
   stories,
+  buildTaskId: "0",
   messages: [],
   createdAt,
   updatedAt: createdAt,
@@ -71,18 +73,24 @@ export function installTicketViewsFixture() {
     },
   ];
   if (params.has("drafts")) {
-    features[0] = {
-      ...feature,
-      stories: stories.map((story) => ({ ...story, ticketId: undefined })),
-    };
+    features[0] = { ...feature, buildTaskId: undefined };
   }
   if (params.has("long")) {
     features[0] = { ...feature, title: "Personal dashboards " + "internationalisation".repeat(8) };
   }
   window.orkestrator = {
-    invoke: async (command: string) => {
+    invoke: async (command: string, args: Record<string, unknown> = {}) => {
+      // A card dragged to another column: answer the move with the ticket in it.
+      if (command === "update_kanban_task") {
+        const task = tasks.find((candidate) => candidate.id === args.taskId);
+        return task && { ...task, status: (args.status as KanbanTask["status"]) ?? task.status };
+      }
       const plans = command === "get_feature_plans";
       if (!plans && command !== "get_kanban_tasks") return null;
+      // Features reads plans and the board apart: fail only the board read.
+      if (!plans && new URLSearchParams(location.search).has("board-error")) {
+        throw new Error("Fixture board unavailable");
+      }
       if (board !== plans) {
         const state = new URLSearchParams(location.search).get("state");
         if (state === "loading") return new Promise(() => {});

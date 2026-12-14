@@ -60,6 +60,8 @@ const ON_DEMAND_MODULES = [
   // The goal loop's rules; startup reads only `native-agent-goal-platforms.ts`.
   "../../../packages/protocol/src/native-agent-goal.ts",
   "lib/chat/native-message-adapters.ts",
+  // Rehydrates owner-recorded environment work once a list has arrived.
+  "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",
   // Shell code imports stores and hooks by path: each barrel holds feature
   // stores (the graph designer, pull requests) and hooks the shell never uses.
@@ -114,7 +116,9 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `native-agent-goal.ts` grew in the releases it was rebased onto). Moving
  * `GOAL_QUALIFIED_PLATFORMS` into `native-agent-goal-platforms.ts` took the
  * 47 KB goal module off the startup path: 898 modules and 7,728,069 bytes,
- * under the unchanged budget.
+ * under the unchanged budget. Main at f28007861 (owner-managed environment
+ * work) measured 904 modules; loading its rehydration observer on demand
+ * left 903 modules and 7,757,074 bytes, again under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
 

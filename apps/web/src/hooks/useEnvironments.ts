@@ -1,6 +1,5 @@
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
-import { observeEnvironmentWork } from "@/lib/portal/environment-work-observer";
 // Hook for managing environment operations with Electron backend
 import { useCallback, useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -1079,7 +1078,13 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
           reconcileNodeLifecycleErrors(node);
           // After a reload or reconnect, show what the owner recorded for
           // work this window did not watch (a failed launch, stop or restart).
-          void observeEnvironmentWork(api, next);
+          // Loaded on first use, off the startup graph (startup-closure.test.ts):
+          // it reads the owner after the list, so first paint never needs it. A
+          // failed load is retried with the next list, as a failed read is.
+          void import("@/lib/portal/environment-work-observer").then(
+            ({ observeEnvironmentWork }) => observeEnvironmentWork(api, next),
+            () => undefined,
+          );
         }
       } catch (err) {
         if (!scope.disposed && request > reads.applied && request === reads.issued) {

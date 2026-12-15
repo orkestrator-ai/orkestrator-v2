@@ -1066,7 +1066,9 @@ exit 1
       { environmentId: environment.id },
       context,
     );
-    expect(detail).toBe(environment);
+    // The detail read strips the launch request into a new object, so compare
+    // content: every backend-only field is still there, unprojected.
+    expect(detail).toEqual(environment);
     expect(detail).toHaveProperty("initialPromptAttachments");
     expect(detail).toHaveProperty("pendingRenamePrompt");
 
@@ -3809,7 +3811,7 @@ printf '%s' ${JSON.stringify(
     ).toEqual({ id: session.sessionId, running: true, bootstrapped: false });
     await expect(
       commands.get("get_environment")?.({ environmentId: environment.id }, context),
-    ).resolves.toBe(environment);
+    ).resolves.toEqual(environment);
     commands.get("close_local_terminal_session")?.({ sessionId: session.sessionId }, context);
   });
 

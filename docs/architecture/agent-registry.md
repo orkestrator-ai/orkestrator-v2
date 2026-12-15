@@ -32,6 +32,14 @@ also carries per-environment counts.
 An unanswered inline question shows `waiting` even while the turn continues.
 The backend matches the provider's recent question IDs against submitted and
 queued answers. It keeps the provider's turn state for scheduling and mail.
+The environment's persisted aggregate (`agentActivityState`) also keeps the
+turn state, because environment moves, capability holds and restart
+completion recovery read it as work in flight; the question reaches the
+environment as `hasWaitingNativeTab`, which the sidebar and remote summaries
+show as waiting. A rewound card is withdrawn by the bridge, and a card pushed
+out of a full provider history keeps asking until it is answered. Public
+`session.get`/`session.list` show the same `waiting`, and `attention.list`
+lists the questions as one non-blocking item per session.
 With `includePending`, a blocking request takes priority over inline questions
 and the count includes both. The inline summary links to the first unanswered
 card and measures its wait from the observer's first sighting.

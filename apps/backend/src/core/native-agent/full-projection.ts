@@ -727,6 +727,7 @@ export class NativeAgentFullProjection {
             resolved.session.key,
             attentionItemIds,
             resolved.session.logicalSessionKey,
+            resolved.session.agent,
           );
         } catch (error) {
           // Attention is auxiliary projection metadata. A deleted environment

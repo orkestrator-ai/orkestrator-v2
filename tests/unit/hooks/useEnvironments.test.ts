@@ -3075,6 +3075,86 @@ describe("useEnvironments", () => {
     });
   });
 
+  test("names the asking agent from the event without a loaded tab", async () => {
+    let callback: ((event: { payload: unknown }) => void) | undefined;
+    mockListen.mockImplementation((eventName: string, listener: (event: never) => void) => {
+      if (eventName === "native-agent-async-question") {
+        callback = listener as (event: { payload: unknown }) => void;
+      }
+      return Promise.resolve(() => {});
+    });
+    const environment = createMockEnvironment({
+      id: "env-claude-question",
+      projectId: "project-1",
+      name: "Claude work",
+    });
+    appCommandStore(environmentStore).setState({ environments: [environment] });
+    appCommandStore(uiStore).setState({ selectedEnvironmentId: "env-active" });
+    renderHookInAppCommandScope(() => useEnvironmentLifecycleService());
+    await waitFor(() => expect(callback).toBeDefined());
+
+    act(() => {
+      callback?.({
+        payload: {
+          environment_id: environment.id,
+          session_key: "env-env-claude-question:closed-tab",
+          agent: "claude",
+        },
+      });
+    });
+
+    expect(mockToastInfo).toHaveBeenCalledWith("Claude Code has a question", {
+      description: "Open Claude work to answer it.",
+    });
+  });
+
+  test("falls back to the owning tab, then a generic name, for an unknown agent", async () => {
+    let callback: ((event: { payload: unknown }) => void) | undefined;
+    mockListen.mockImplementation((eventName: string, listener: (event: never) => void) => {
+      if (eventName === "native-agent-async-question") {
+        callback = listener as (event: { payload: unknown }) => void;
+      }
+      return Promise.resolve(() => {});
+    });
+    appCommandStore(uiStore).setState({ selectedEnvironmentId: "env-active" });
+    appCommandStore(paneLayoutStore).getState().initialize(null, "env-other");
+    appCommandStore(paneLayoutStore)
+      .getState()
+      .addTab(
+        "default",
+        {
+          id: "pi-tab",
+          type: "agent-native",
+          nativeAgentData: { environmentId: "env-other", platform: "pi" },
+        },
+        "env-other",
+      );
+    renderHookInAppCommandScope(() => useEnvironmentLifecycleService());
+    await waitFor(() => expect(callback).toBeDefined());
+
+    act(() => {
+      callback?.({
+        payload: {
+          environment_id: "env-other",
+          session_key: "env-env-other:pi-tab",
+          agent: "future-agent",
+        },
+      });
+      callback?.({
+        payload: {
+          environment_id: "env-other",
+          session_key: "env-env-other:missing-tab",
+          agent: "future-agent",
+        },
+      });
+    });
+
+    expect(mockToastInfo.mock.calls.map(([title]) => title)).toEqual([
+      "Pi has a question",
+      "Agent has a question",
+    ]);
+  });
+
   test("disposes listeners that finish registering after unmount", async () => {
     const resolvers: Array<(unlisten: () => void) => void> = [];
     const unlisteners = [

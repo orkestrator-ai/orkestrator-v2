@@ -17,6 +17,10 @@ import {
   StorageService,
 } from "./service.js";
 import { createNativeAgentDisplayTail } from "../native-agent/display-tails.js";
+import {
+  MAX_RETAINED_ASYNC_QUESTION_ANSWERS,
+  retainedDispatchHistory,
+} from "./native-deliveries.js";
 import { sessionIncompleteTurnNotice } from "../models.js";
 import { STORAGE_DATABASE_FILE } from "./database.js";
 import {
@@ -897,6 +901,37 @@ describe("StorageService native agent sessions", () => {
     });
   });
 
+  test("keeps inline-question answers after they leave the dispatch window", () => {
+    const ids = Array.from({ length: 999 }, (_, index) => `request-${index}`);
+    ids[0] = "async-question:oldest";
+    ids[3] = "async-question:older";
+    const previous = [...ids, "request-new-1", "request-new-2"];
+    const retained = retainedDispatchHistory(previous);
+    expect(retained).toHaveLength(999);
+    // Both answers survive ahead of the window, in their original order.
+    expect(retained.slice(0, 2)).toEqual(["async-question:oldest", "async-question:older"]);
+    expect(retained.at(-1)).toBe("request-new-2");
+    // Ordinary ids give up their slots instead.
+    expect(retained).not.toContain("request-1");
+    expect(retained).not.toContain("request-2");
+    expect(retained).toContain("request-4");
+
+    const answers = Array.from(
+      { length: MAX_RETAINED_ASYNC_QUESTION_ANSWERS + 1 },
+      (_, index) => `async-question:a${index}`,
+    );
+    const crowded = retainedDispatchHistory([
+      ...answers,
+      ...Array.from({ length: 999 }, (_, index) => `request-${index}`),
+    ]);
+    expect(crowded).toHaveLength(999);
+    expect(crowded).not.toContain("async-question:a0");
+    expect(crowded.filter((id) => id.startsWith("async-question:"))).toHaveLength(
+      MAX_RETAINED_ASYNC_QUESTION_ANSWERS,
+    );
+    expect(crowded.at(-1)).toBe("request-998");
+  });
+
   test("prunes only the expired question's choice at the 1,000-request boundary", async () => {
     await withStorage(async (first) => {
       await first.getOrCreateNativeAgentSession(
@@ -907,6 +942,9 @@ describe("StorageService native agent sessions", () => {
       const ids = Array.from({ length: 1000 }, (_, index) => `request-${index}`);
       ids[0] = "async-question:expiring";
       ids[1] = "async-question:kept";
+      // 64 newer answers fill the retained-answer budget, so the oldest
+      // answer ages out with the dispatch window as before.
+      for (let index = 2; index < 64; index += 1) ids[index] = `async-question:filler-${index}`;
       ids[500] = "async-question:middle";
       await storageInternals(first).repos.nativeAgentSessions.saveNativeAgentSession(input.key, {
         ...session,

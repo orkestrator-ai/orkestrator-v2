@@ -611,7 +611,12 @@ export interface NativeAgentServiceOptions {
    */
   environmentFence?: Pick<EnvironmentMutationFence, "beginAgentWork" | "assertAcceptsAgentWork">;
   /** Reports newly persisted, content-free background questions to the shell. */
-  onAsyncQuestionAttention?: (event: { environmentId: string; sessionKey: string }) => void;
+  onAsyncQuestionAttention?: (event: {
+    environmentId: string;
+    sessionKey: string;
+    /** The asking agent; the renderer names it in the notification. */
+    agent?: BuildPipelineAgent;
+  }) => void;
   /** Atomically admits a coordinator prompt against checkout mutations. */
   beginCoordinatorTurn?: (projectId: string) => (() => void) | Promise<() => void>;
   waitForMergeSync?: (projectId: string) => Promise<void>;

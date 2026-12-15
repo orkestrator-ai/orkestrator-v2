@@ -486,6 +486,36 @@ export class ThreadRegistry {
     return true;
   }
 
+  /**
+   * Withdraws the question cards of transcript rows a rewind removed, so the
+   * backend stops asking for answers nobody can send. A card still present in
+   * a surviving row keeps its ID. Returns whether any list changed.
+   */
+  forgetAsyncQuestionMessages(
+    context: ThreadContext,
+    removed: readonly NormalizedMessage[],
+  ): boolean {
+    const removedIds: string[] = [];
+    appendAsyncQuestionItemIds(removedIds, removed);
+    if (removedIds.length === 0) return false;
+    const surviving: string[] = [];
+    appendAsyncQuestionItemIds(surviving, context.messages);
+    const withdrawn = new Set(removedIds.filter((id) => !surviving.includes(id)));
+    if (withdrawn.size === 0) return false;
+    const prune = (target: string[]): boolean => {
+      const kept = target.filter((id) => !withdrawn.has(id));
+      if (kept.length === target.length) return false;
+      target.splice(0, target.length, ...kept);
+      return true;
+    };
+    let changed = prune(context.asyncQuestionItemIds);
+    for (const sessionId of context.bridgeSessionIds) {
+      const session = this.sessions.get(sessionId);
+      if (session && prune(session.asyncQuestionItemIds)) changed = true;
+    }
+    return changed;
+  }
+
   /** One-time hydration cost; subsequent activity reads use the bounded index. */
   indexHydratedAsyncQuestions(context: ThreadContext): boolean {
     return this.recordAsyncQuestionMessages(context, ...context.messages);

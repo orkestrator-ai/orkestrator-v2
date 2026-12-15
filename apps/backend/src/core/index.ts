@@ -52,7 +52,6 @@ import type { InstalledApplicationLogging } from "@orkestrator/protocol/node/app
 import { listRunningBridgeTargets } from "./log-policy-bridges.js";
 import { startLogPolicyService } from "./log-policy-service.js";
 import { goalStatusSummary, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
-import { summarizePendingInteractions } from "@orkestrator/protocol/agent-registry";
 import { goalWorkspaceFingerprint, runGoalCheck } from "./native-agent/goal-check.js";
 import { NativeAgentGoalVerifier } from "./native-agent/goal-verifier.js";
 import { NativeAgentSuborkService } from "./native-agent/suborks.js";
@@ -282,7 +281,7 @@ import {
 } from "./native-agent/service.js";
 import { openCode2EnvironmentServer } from "./opencode2/container-server-lifecycle.js";
 import { openCode2WorkerMailbox } from "./opencode2/index.js";
-import { openCodeWorkflowDependencies } from "./native-agent/index.js";
+import { nativeRegistryPending, openCodeWorkflowDependencies } from "./native-agent/index.js";
 import {
   authenticatePipelineWorkerMailCapability,
   BuildPipelineActivity,
@@ -1563,6 +1562,7 @@ export class OrkestratorBackend {
           emit(nativeAgentAsyncQuestionEvent, {
             environment_id: event.environmentId,
             session_key: event.sessionKey,
+            ...(event.agent ? { agent: event.agent } : {}),
           });
         },
         userCommandContext: {
@@ -1654,27 +1654,8 @@ export class OrkestratorBackend {
         const goal = session ? sessionGoal(session) : undefined;
         return goal ? goalStatusSummary(goal) : undefined;
       },
-      pending: async (environmentId, agent, logicalSessionKey) => {
-        const inline = this.nativeAgents.sessionInlineQuestion(
-          environmentId,
-          agent,
-          logicalSessionKey,
-        );
-        // Inline questions have no parked interaction or approval to fetch.
-        if (
-          this.nativeAgents.sessionTurnActivitySnapshot(environmentId, agent, logicalSessionKey) !==
-          "waiting"
-        )
-          return inline;
-        const requests = await this.nativeAgents.sessionPendingInteractions({
-          environmentId,
-          agent,
-          logicalSessionKey,
-        });
-        const blocking = requests && summarizePendingInteractions(requests);
-        if (!blocking) return inline;
-        return inline ? { ...blocking, count: blocking.count + inline.count } : blocking;
-      },
+      pending: (environmentId, agent, logicalSessionKey) =>
+        nativeRegistryPending(this.nativeAgents, environmentId, agent, logicalSessionKey),
     });
     context.mcpManagement = new McpManagementService({
       dataDir: options.dataDir,

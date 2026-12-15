@@ -37,7 +37,74 @@ async function twoTurns(surviving: {
   return { h, sessionId };
 }
 
+/** Adds an inline question card to the given turn, as a rendered row would. */
+function addQuestion(h: Awaited<ReturnType<typeof twoTurns>>["h"], turnId: string, itemId: string) {
+  const context = h.runtime.getRegistry().getThread("thread-1")!;
+  const message = {
+    id: `assistant-${itemId}`,
+    role: "assistant" as const,
+    turnId,
+    content: "Which target?",
+    parts: [
+      {
+        type: "async-question" as const,
+        content: "Which target?",
+        asyncQuestion: {
+          itemId,
+          questions: [{ id: `${itemId}:0`, title: "Which target?", options: ["Staging"] }],
+        },
+      },
+    ],
+    createdAt: "2026-12-15T10:00:00.000Z",
+  };
+  // Keep the card inside its turn so a rewind removes it with that turn.
+  const after = context.messages.findLastIndex((entry) => entry.turnId === turnId);
+  context.messages.splice(after + 1, 0, message);
+  h.runtime.getRegistry().recordAsyncQuestionMessages(context, message);
+}
+
 describe("Codex rewinds", () => {
+  test("our own rewind withdraws only the removed turns' question cards", async () => {
+    const surviving = { turns: ["turn-1", "turn-2"] };
+    const { h, sessionId } = await twoTurns(surviving);
+    addQuestion(h, "turn-1", "question-kept");
+    addQuestion(h, "turn-2", "question-rewound");
+    expect(h.runtime.getActivitySnapshot(sessionId).asyncQuestionItemIds).toEqual([
+      "question-kept",
+      "question-rewound",
+    ]);
+    const second = h.runtime
+      .getRegistry()
+      .getThreadForSession(sessionId)!
+      .messages.find((message) => message.role === "user" && message.content === "second prompt");
+
+    expect(await h.runtime.rewindMessages(sessionId, second!.id)).toBe("rewound");
+
+    expect(h.runtime.getActivitySnapshot(sessionId).asyncQuestionItemIds).toEqual([
+      "question-kept",
+    ]);
+    expect(h.runtime.getRegistry().getSession(sessionId)?.asyncQuestionItemIds).toEqual([
+      "question-kept",
+    ]);
+  });
+
+  test("another client's rewind withdraws the removed turns' question cards", async () => {
+    const surviving = { turns: ["turn-1", "turn-2"] };
+    const { h, sessionId } = await twoTurns(surviving);
+    addQuestion(h, "turn-1", "question-kept");
+    addQuestion(h, "turn-2", "question-rewound");
+
+    surviving.turns = ["turn-1"];
+    h.child().notify("thread/reverted", { threadId: "thread-1" });
+    await waitUntil(
+      () => h.runtime.getActivitySnapshot(sessionId).asyncQuestionItemIds?.length === 1,
+      "the revert did not withdraw the question",
+    );
+    expect(h.runtime.getActivitySnapshot(sessionId).asyncQuestionItemIds).toEqual([
+      "question-kept",
+    ]);
+  });
+
   test("discards a read predating a turn that starts and finishes while the read waits", async () => {
     const surviving: { turns: string[]; pendingRead?: Promise<void> } = { turns: ["turn-1"] };
     const { h, sessionId } = await twoTurns(surviving);

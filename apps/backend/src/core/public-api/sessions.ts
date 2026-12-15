@@ -154,6 +154,12 @@ export async function resolveSession(
   };
 }
 
+/**
+ * A session's activity. `runtime` (the default) is the turn state that
+ * command admission and waits act on. `indicator` is what a person is shown:
+ * `waiting` while an inline question is unanswered, even though the turn
+ * keeps running or has ended.
+ */
 export function sessionActivity(
   context: Pick<PublicActionContext, "command">,
   session: {
@@ -161,6 +167,7 @@ export function sessionActivity(
     agent: AgentPlatform;
     logicalSessionKey: string;
   },
+  view: "runtime" | "indicator" = "runtime",
 ): PublicSessionActivity {
   const native = context.command.nativeAgents;
   if (!native) return "unknown";
@@ -168,24 +175,27 @@ export function sessionActivity(
     session.environmentId,
     session.agent,
     session.logicalSessionKey,
+    view,
   );
 }
 
+/** Parked interactions plus unanswered inline questions; `null` when neither is known. */
 function cachedInteractionCount(
   context: PublicActionContext,
   environmentId: string,
   agent: AgentPlatform,
   logicalSessionKey: string,
 ): number | null {
-  const projection = context.command.nativeAgents?.cachedProjectionSnapshot(
-    environmentId,
-    agent,
-    logicalSessionKey,
+  const native = context.command.nativeAgents;
+  const projection = native?.cachedProjectionSnapshot(environmentId, agent, logicalSessionKey);
+  const inline =
+    native?.sessionInlineQuestion?.(environmentId, agent, logicalSessionKey)?.count ?? 0;
+  if (!projection) return inline > 0 ? inline : null;
+  return (
+    projection.interactions.filter(
+      (interaction) => interaction.state === "pending" || interaction.state === "answering",
+    ).length + inline
   );
-  if (!projection) return null;
-  return projection.interactions.filter(
-    (interaction) => interaction.state === "pending" || interaction.state === "answering",
-  ).length;
 }
 
 export async function loadSessionSummary(
@@ -197,11 +207,15 @@ export async function loadSessionSummary(
     session.environment.id,
     session.tab,
     session.record,
-    sessionActivity(context, {
-      environmentId: session.environment.id,
-      agent: session.agent,
-      logicalSessionKey: session.logicalSessionKey,
-    }),
+    sessionActivity(
+      context,
+      {
+        environmentId: session.environment.id,
+        agent: session.agent,
+        logicalSessionKey: session.logicalSessionKey,
+      },
+      "indicator",
+    ),
     cachedInteractionCount(
       context,
       session.environment.id,
@@ -230,7 +244,11 @@ export async function listSessionSummaries(
         environmentId,
         tab,
         record && record.environmentId === environmentId ? record : null,
-        sessionActivity(context, { environmentId, agent: tab.agent, logicalSessionKey }),
+        sessionActivity(
+          context,
+          { environmentId, agent: tab.agent, logicalSessionKey },
+          "indicator",
+        ),
         cachedInteractionCount(context, environmentId, tab.agent, logicalSessionKey),
       ),
     );

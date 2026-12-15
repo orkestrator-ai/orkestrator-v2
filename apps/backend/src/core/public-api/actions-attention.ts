@@ -17,7 +17,8 @@ import type { PublicActionContext, PublicActionHandler, ReadActionHandler } from
  * hear about now, in one bounded, metadata-only read.
  *
  * - Pending questions and approvals, always listed while they are pending,
- *   for sessions the backend has observed waiting (see below).
+ *   for sessions the backend has observed waiting (see below), and one
+ *   non-blocking item per session with unanswered inline questions.
  * - The caller's own runs whose record changed since the cursor and that are
  *   settled or have an unknown outcome. Another authority's runs never appear,
  *   the same rule `run.get` applies.
@@ -79,6 +80,28 @@ async function pendingInteractions(
       ?.interactions.some(
         (request) => request.state === "pending" || request.state === "answering",
       );
+    // An unanswered inline question never parks the turn, so it is listed
+    // from the activity observer's summary: non-blocking, one item per
+    // session, its revision the number of questions still open.
+    const inline = native.sessionInlineQuestion?.(environment.id, tab.agent, logicalSessionKey);
+    if (inline) {
+      items.push({
+        kind: "interaction",
+        at: new Date(inline.since).toISOString(),
+        sessionId: encodePublicSessionId(environment.id, tab.tabId),
+        environmentId: environment.id,
+        environmentName: environment.name.slice(0, 200),
+        agent: tab.agent,
+        interactionId: inline.interactionId,
+        interactionKind: inline.kind,
+        revision: inline.count,
+        blocking: false,
+        title: (inline.count > 1 ? `${inline.count} questions for you` : inline.label).slice(
+          0,
+          200,
+        ),
+      });
+    }
     if (!cached && sessionActivity(context, identity) !== "waiting") continue;
     const requests = (await native.sessionPendingInteractions(identity).catch(() => null)) ?? [];
     for (const request of requests) {

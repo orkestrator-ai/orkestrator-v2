@@ -136,13 +136,31 @@ export function setActivity(
   providerSessionId: string,
   state: "idle" | "working" | "waiting",
   environmentId = "env-1",
+  /** Unanswered inline question IDs, as the activity sweep would retain them. */
+  inlineQuestionIds: readonly string[] = [],
 ) {
+  const firstId = inlineQuestionIds[0];
   launchInternals(service).observedSessionActivity.set(
     nativeAgentSessionStorageKey(
       environmentId,
       agent,
       nativeTabLogicalSessionKey(environmentId, tabId),
     ),
-    { providerSessionId, state },
+    {
+      providerSessionId,
+      state,
+      ...(firstId
+        ? {
+            inlineQuestion: {
+              interactionId: `async-question:${firstId}`,
+              kind: "question" as const,
+              label: "Question for you",
+              count: inlineQuestionIds.length,
+              since: Date.now() - 1_000,
+            },
+            inlineQuestionIds,
+          }
+        : {}),
+    },
   );
 }

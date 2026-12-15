@@ -133,3 +133,24 @@ test("answered history skips the queue and another environment's reservation nev
     })),
   ).toEqual([]);
 });
+
+test("a failed answer closes its card's attention until the queue retries or discards it", async () => {
+  // The card shows the failure with no form to answer again, so attention
+  // follows it; the queue's retry or discard owns recovery. Discarding removes
+  // the failure record and the card asks again.
+  const record = session({ environmentId: "a" });
+  const failedAnswer = "async-question:item-failed";
+  const withFailure = queue({
+    environmentId: "a",
+    messages: [],
+    dispatchError: { messageId: failedAnswer } as PersistedPromptQueue["dispatchError"],
+  });
+  expect(
+    await pendingAsyncQuestionIds(["item-failed", "item-open"], record, async () => withFailure),
+  ).toEqual(["item-open"]);
+  expect(
+    await pendingAsyncQuestionIds(["item-failed"], record, async () =>
+      queue({ environmentId: "a", messages: [] }),
+    ),
+  ).toEqual(["item-failed"]);
+});

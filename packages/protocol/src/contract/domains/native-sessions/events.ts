@@ -28,13 +28,17 @@ export const nativeAgentSessionActivityEvent = defineEvent({
   }),
 });
 
-/** A session asked a question while no turn was waiting on it. */
+/**
+ * A session asked a question while no turn was waiting on it. `agent` names
+ * the asking platform; older backends omit it (they only sent Codex's).
+ */
 export const nativeAgentAsyncQuestionEvent = defineEvent({
   domain: nativeSessionsDomain,
   name: "native-agent-async-question",
   payload: Schema.Struct({
     environment_id: Schema.String,
     session_key: Schema.String,
+    agent: Schema.optional(Schema.String),
   }),
 });
 

@@ -677,8 +677,20 @@ export class NativeAgentService {
       // moments ago is reused rather than started again.
       resolveProjectionSession: (input) => this.resolveProjectionSession(input, false, "read"),
       provider: (input) => this.provider(input, "read"),
-      recordAsyncQuestionAttention: (environmentId, sessionKey, itemIds, logicalSessionKey) =>
-        this.recordAsyncQuestionAttention(environmentId, sessionKey, itemIds, logicalSessionKey),
+      recordAsyncQuestionAttention: (
+        environmentId,
+        sessionKey,
+        itemIds,
+        logicalSessionKey,
+        agent,
+      ) =>
+        this.recordAsyncQuestionAttention(
+          environmentId,
+          sessionKey,
+          itemIds,
+          logicalSessionKey,
+          agent,
+        ),
       scheduleAmbiguousDispatchSettle: (input, key, requestId, provider) =>
         this.promptQueues.scheduleAmbiguousDispatchSettle(input, key, requestId, provider),
       scheduleAmbiguousSteerSettle: (input, key, requestId, provider) =>
@@ -721,8 +733,20 @@ export class NativeAgentService {
       isStopped: () => this.stopped,
       observeProvider: (input) => this.observeProvider(input),
       trackScan: (task) => this.trackScan(task),
-      recordAsyncQuestionAttention: (environmentId, sessionKey, itemIds, logicalSessionKey) =>
-        this.recordAsyncQuestionAttention(environmentId, sessionKey, itemIds, logicalSessionKey),
+      recordAsyncQuestionAttention: (
+        environmentId,
+        sessionKey,
+        itemIds,
+        logicalSessionKey,
+        agent,
+      ) =>
+        this.recordAsyncQuestionAttention(
+          environmentId,
+          sessionKey,
+          itemIds,
+          logicalSessionKey,
+          agent,
+        ),
       recordRevisedUsage: (session, provider) =>
         this.settledTurnUsage.record(
           session,
@@ -2470,6 +2494,7 @@ export class NativeAgentService {
     sessionKey: string,
     itemIds: readonly string[],
     logicalSessionKey?: string,
+    agent?: BuildPipelineAgent,
   ): Promise<void> {
     const attentionKeys = itemIds.slice(-64).map((itemId) => {
       const digest = createHash("sha256")
@@ -2491,6 +2516,7 @@ export class NativeAgentService {
       this.options.onAsyncQuestionAttention?.({
         environmentId,
         sessionKey: logicalSessionKey ?? sessionKey,
+        ...(agent ? { agent } : {}),
       });
     }
   }

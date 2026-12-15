@@ -1,4 +1,4 @@
-import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
+import { AGENT_PLATFORM_LABELS, isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
 // Hook for managing environment operations with Electron backend
@@ -715,6 +715,29 @@ export function applyEnvironmentSetupComplete(
  * duplicate handlers. All handlers write to global Zustand stores, so a single
  * registration serves every consumer.
  */
+/**
+ * The agent a question toast names. The backend sends the asking agent; a
+ * backend that predates the field only sent Codex's questions. The owning tab
+ * is a fallback for an agent this renderer does not know.
+ */
+export function asyncQuestionAgentLabel(
+  scope: NodeScope,
+  payload: { environment_id: string; session_key: string; agent?: string },
+): string {
+  if (payload.agent === undefined) return AGENT_PLATFORM_LABELS.codex;
+  if (isAgentPlatform(payload.agent)) return AGENT_PLATFORM_LABELS[payload.agent];
+  const tab = scope
+    .store(paneLayoutStore)
+    .getState()
+    .getAllTabs(payload.environment_id)
+    .find(
+      (candidate) =>
+        createNativeSessionKey(payload.environment_id, candidate.id) === payload.session_key,
+    );
+  const platform = tab && getNativeAgentData(tab)?.platform;
+  return platform ? AGENT_PLATFORM_LABELS[platform] : "Agent";
+}
+
 export function useEnvironmentLifecycleService(): void {
   // The node this service keeps current: the nearest node scope (the command
   // scope where App mounts it).
@@ -803,16 +826,7 @@ export function useEnvironmentLifecycleService(): void {
       const environment = environmentNode(scope)
         .environments.getState()
         .getEnvironmentById(payload.environment_id);
-      const tab = scope
-        .store(paneLayoutStore)
-        .getState()
-        .getAllTabs(payload.environment_id)
-        .find(
-          (candidate) =>
-            createNativeSessionKey(payload.environment_id, candidate.id) === payload.session_key,
-        );
-      const platform = tab && getNativeAgentData(tab)?.platform;
-      toast.info(`${platform ? AGENT_PLATFORM_LABELS[platform] : "Agent"} has a question`, {
+      toast.info(`${asyncQuestionAgentLabel(scope, payload)} has a question`, {
         description: environment
           ? `Open ${environment.name} to answer it.`
           : "Open the agent session to answer it.",

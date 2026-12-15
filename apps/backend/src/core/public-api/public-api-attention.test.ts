@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { AgentInteractionRequest } from "@orkestrator/protocol/agent-interactions";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
-import type { PublicAttentionPage } from "@orkestrator/protocol/public-api-resources";
+import {
+  nativeTabLogicalSessionKey,
+  type PublicAttentionPage,
+  type PublicSessionSummary,
+} from "@orkestrator/protocol/public-api-resources";
 import { decodeAttentionCursor, encodeAttentionCursor } from "./actions-attention.js";
 import { requestKey } from "./operation-ledger.js";
 import type { PublicApiHarness } from "./test-support.js";
@@ -103,6 +107,86 @@ describe("attention.list", () => {
     const limited = await readAttention(harness, { cursor, limit: 1 });
     expect(limited.ok && limited.result.items).toHaveLength(1);
     expect(limited.ok && limited.result.more).toBeGreaterThan(0);
+  });
+
+  test("lists unanswered inline questions as non-blocking and shows them in session summaries", async () => {
+    const { harness, service, stub } = await setup();
+    const started = await harness.call<{ sessionId: string; tabId: string; runId: string }>(
+      "session.start",
+      { environmentId: "env-1", agent: "claude", prompt: "work" },
+      { requestId: "inline-question-run" },
+    );
+    if (!started.ok) throw new Error(started.error.message);
+    const providerSessionId = stub.sends[0]!.sessionId;
+    const { sessionId, tabId } = started.result;
+    const summary = async () => {
+      const got = await harness.call<PublicSessionSummary>("session.get", { sessionId });
+      if (!got.ok) throw new Error(got.error.message);
+      const listed = await harness.call<{ items: PublicSessionSummary[] }>("session.list", {
+        environmentId: "env-1",
+      });
+      if (!listed.ok) throw new Error(listed.error.message);
+      expect(listed.result.items.find((item) => item.id === sessionId)?.activity).toBe(
+        got.result.activity,
+      );
+      return got.result;
+    };
+
+    // Two open questions while the turn keeps working.
+    setActivity(service, "claude", tabId, providerSessionId, "working", "env-1", ["q-1", "q-2"]);
+    const asked = await readAttention(harness, {});
+    if (!asked.ok) throw new Error(asked.error.message);
+    expect(asked.result.items).toContainEqual({
+      kind: "interaction",
+      at: expect.any(String),
+      sessionId,
+      environmentId: "env-1",
+      environmentName: "sessions",
+      agent: "claude",
+      interactionId: "async-question:q-1",
+      interactionKind: "question",
+      revision: 2,
+      blocking: false,
+      title: "2 questions for you",
+    });
+    expect(await summary()).toMatchObject({ activity: "waiting", pendingInteractionCount: 2 });
+    // Command admission still reads the running turn.
+    expect(
+      service.sessionTurnActivitySnapshot(
+        "env-1",
+        "claude",
+        nativeTabLogicalSessionKey("env-1", tabId),
+      ),
+    ).toBe("working");
+
+    // One answered: the other still asks, under the remaining card.
+    setActivity(service, "claude", tabId, providerSessionId, "idle", "env-1", ["q-2"]);
+    const one = await readAttention(harness, {});
+    expect(one.ok && one.result.items).toContainEqual(
+      expect.objectContaining({
+        interactionId: "async-question:q-2",
+        revision: 1,
+        blocking: false,
+        title: "Question for you",
+      }),
+    );
+    expect(await summary()).toMatchObject({ activity: "waiting", pendingInteractionCount: 1 });
+
+    // Both answered, and a parked approval is still listed alongside nothing else.
+    stub.pending.push(approval(providerSessionId));
+    setActivity(service, "claude", tabId, providerSessionId, "waiting");
+    const parked = await readAttention(harness, {});
+    if (!parked.ok) throw new Error(parked.error.message);
+    expect(
+      parked.result.items
+        .filter((item) => item.kind === "interaction")
+        .map((item) => item.kind === "interaction" && item.interactionId),
+    ).toEqual(["approval-1"]);
+
+    setActivity(service, "claude", tabId, providerSessionId, "idle");
+    const none = await readAttention(harness, {});
+    expect(none.ok && none.result.counts.interactions).toBe(0);
+    expect((await summary()).activity).toBe("idle");
   });
 
   test("continuations deliver equal-time events despite a persistent blocking interaction", async () => {

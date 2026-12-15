@@ -123,6 +123,23 @@ export const defaultAdoptNativeAgentSession = async (input: {
   agent: input.agent,
 });
 export const adoptNativeAgentSessionMock = mock(defaultAdoptNativeAgentSession);
+type TabActions = ReturnType<typeof realBackend.tabActions>;
+const actionOwner = { installationId: "node", namespace: "test" };
+const actionSuccess = {
+  ...actionOwner,
+  operation: {
+    operationId: "operation",
+    stage: "submitted",
+    state: "succeeded" as const,
+    actions: [],
+    revision: 3,
+    tabId: "fork-tab",
+  },
+};
+export const reviewedPromptMock = mock<TabActions["start_reviewed_prompt"]>(
+  async () => actionSuccess,
+);
+export const startForkMock = mock<TabActions["start_session_fork"]>(async () => actionSuccess);
 export const forkNativeAgentSessionMock = mock<typeof realBackend.forkNativeAgentSession>(
   async () => ({
     sessionId: "fork-session",
@@ -905,6 +922,11 @@ export async function installAgentNativeTabFixture() {
     getAgentModelCatalogCache: getAgentModelCatalogCacheMock,
     awaitBridgeReady: awaitBridgeReadyMock,
     adoptNativeAgentSession: adoptNativeAgentSessionMock,
+    tabActions: () => ({
+      get_tab_action: async () => ({ ...actionOwner, operation: null }),
+      start_reviewed_prompt: reviewedPromptMock,
+      start_session_fork: startForkMock,
+    }),
     forkNativeAgentSession: forkNativeAgentSessionMock,
     beginNativeAgentSignIn: beginNativeAgentSignInMock,
     cancelNativeAgentSignIn: cancelNativeAgentSignInMock,
@@ -1058,6 +1080,8 @@ export async function installAgentNativeTabFixture() {
       authToken: "token",
     }));
     adoptNativeAgentSessionMock.mockClear();
+    reviewedPromptMock.mockClear();
+    startForkMock.mockClear();
     forkNativeAgentSessionMock.mockReset();
     forkNativeAgentSessionMock.mockImplementation(async () => ({ sessionId: "fork-session" }));
     beginNativeAgentSignInMock.mockClear();

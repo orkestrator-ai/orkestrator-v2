@@ -925,7 +925,7 @@ describe("ClaudeTmuxChatTab", () => {
     expect(screen.queryByText("claude-sonnet-5") === null).toBe(true);
   });
 
-  test("passes the Default model through initial-prompt auto-start", async () => {
+  test("passes the Default model through an explicit Start fresh", async () => {
     appCommandStore(configStore).setState((state) => ({
       ...state,
       config: {
@@ -942,18 +942,17 @@ describe("ClaudeTmuxChatTab", () => {
         tabId="tab-1"
         data={{ environmentId: "env-1", containerId: "container-1" }}
         isActive
-        initialPrompt="Run the audit"
       />,
     );
 
+    fireEvent.click(await screen.findByRole("button", { name: "Start fresh" }));
     await waitFor(() => {
       expect(startSessionMock).toHaveBeenCalledWith("tab-1", "env-1", {
-        initialPrompt: "Run the audit",
         model: "default",
         effort: "high",
         fastMode: false,
         resumeSessionId: undefined,
-        replaceExisting: false,
+        replaceExisting: true,
       });
     });
   });

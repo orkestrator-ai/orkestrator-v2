@@ -1,3 +1,4 @@
+import { APPROVE_PLAN_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { focusedVisitTrace } from "@/lib/focused-visit-trace";
 import { useRenderedUnreadResult } from "@/lib/unread-result-view";
 import { useCoordinatorActionHistory } from "@/components/projects/useCoordinatorActionHistory";
@@ -144,7 +145,7 @@ import { buildInitialPromptWithAttachmentReferences } from "@/lib/initial-prompt
 import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { beginTabInitialPromptFallback, tabInitialPromptRequestId } from "@/lib/tab-initial-prompt";
 import { STARTUP_AGENT_TAB_ID } from "@/lib/startup-agent-handoff";
-import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
+import { forkTab, reviewedPrompt } from "@/lib/tab-actions";
 import { attachAddressFindingsPromptEvidence } from "@/lib/chat/address-findings-prompt-evidence";
 import { findMultiReviewAddressFindingsReport } from "@/lib/multi-review-address-findings-tab";
 import { normalizeNativeMessages } from "@/lib/chat/native-message-adapters";
@@ -642,7 +643,6 @@ export function SharedNativeAgentController({
     listResumable,
     setResumableArchived,
     resume,
-    fork,
     performAction,
     refreshModels,
     refreshCommands,
@@ -3469,25 +3469,21 @@ export function SharedNativeAgentController({
         if (!planned || planned.kind !== kind) {
           throw new Error("The selected message is no longer in this session");
         }
-        const outcome =
-          planned.boundary.type === "session-start"
-            ? null
-            : await fork(
+        const fresh = planned.boundary.type === "session-start";
+        const forked = fresh
+          ? { tabId: crypto.randomUUID(), draft: undefined }
+          : await forkTab(composeScope, {
+              environmentId: data.environmentId,
+              tabId,
+              agent: platform,
+              sessionId: forkSourceSessionId,
+              messageId:
                 planned.boundary.type === "message" ? planned.boundary.messageId : undefined,
-              );
-        const forkTabId = crypto.randomUUID();
+            });
+        const forkTabId = forked.tabId;
         const forkSessionKey = createSessionKey(data.environmentId, forkTabId);
-        if (outcome) {
-          await backendForScope(composeScope).adoptNativeAgentSession({
-            environmentId: data.environmentId,
-            agent: platform,
-            logicalSessionKey: forkSessionKey,
-            providerSessionId: outcome.sessionId,
-            controls: outcome.controls,
-          });
-        }
         if (planned.kind === "prompt") {
-          const restoredDraft = reconcileForkPromptDraft(planned, outcome?.draft);
+          const restoredDraft = reconcileForkPromptDraft(planned, forked.draft);
           updateDraft(forkSessionKey, {
             text: restoredDraft.text,
             mentions: [],
@@ -3496,20 +3492,21 @@ export function SharedNativeAgentController({
           });
         }
         const panes = paneLayouts.getState();
-        panes.addTab(
-          panes.getActivePaneId(data.environmentId),
-          {
-            id: forkTabId,
-            type: "agent-native",
-            displayTitle: outcome?.title ?? `${forkSourceTitle ?? label} (fork)`,
-            nativeAgentData: {
-              ...data,
-              platform,
-              ...(outcome ? { sessionId: outcome.sessionId } : { sessionId: undefined }),
+        if (fresh)
+          panes.addTab(
+            panes.getActivePaneId(data.environmentId),
+            {
+              id: forkTabId,
+              type: "agent-native",
+              displayTitle: `${forkSourceTitle ?? label} (fork)`,
+              nativeAgentData: {
+                ...data,
+                platform,
+                sessionId: undefined,
+              },
             },
-          },
-          data.environmentId,
-        );
+            data.environmentId,
+          );
         const attachmentNotice = forkAttachmentNotice(planned.droppedAttachmentCount);
         if (attachmentNotice) toast.warning(attachmentNotice);
       } catch (error) {
@@ -3522,9 +3519,9 @@ export function SharedNativeAgentController({
     [
       composeScope,
       data,
-      fork,
       forkSourceSessionId,
       forkSourceTitle,
+      tabId,
       label,
       platform,
       updateDraft,
@@ -3613,46 +3610,46 @@ export function SharedNativeAgentController({
     latestAssistantMessage.id !== dismissedPlanReviewId;
   const latestAssistantMessageId = latestAssistantMessage?.id;
   const applyControlsInOrder = optimisticControls.applyStrict;
-  const composerModelId = composer?.selectedModelId;
-  const composerReasoningId = composer?.selectedReasoningId;
-  const composerFastModeEnabled = composer?.fastModeEnabled;
-  // With a prompt, asks the agent to implement; without one, only leaves plan mode.
   const switchPlanToBuild = useCallback(
-    async (implementPrompt?: string) => {
+    async (implementPrompt?: string, address = false) => {
       if (planTransitionPending) return;
       setPlanTransitionPending(true);
       try {
-        // Ordered after any picker change still in flight, so its answer
-        // carries every confirmed selection the prompt should run on.
-        const updated = await applyControlsInOrder({ mode: "build" });
-        const confirmed = updated?.composer;
-        setDismissedPlanReviewId(latestAssistantMessageId ?? null);
-        if (implementPrompt) {
-          const outcome = await send(implementPrompt, {
-            model: confirmed ? confirmed.selectedModelId : composerModelId,
-            reasoningEffort: confirmed ? confirmed.selectedReasoningId : composerReasoningId,
-            mode: "build",
-            fastMode:
-              (confirmed ? confirmed.fastModeEnabled : composerFastModeEnabled) ?? undefined,
+        if (implementPrompt || address) {
+          const message = projection?.messages.findLast(
+            (row) => row.role === "assistant" || row.role === "user",
+          );
+          if (!projection?.sessionId || message?.role !== "assistant" || !(await controlsSettled()))
+            throw new Error("Review the current message and settings before submitting.");
+          await reviewedPrompt(composeScope, {
+            environmentId: data.environmentId,
+            tabId,
+            sessionId: projection.sessionId,
+            agent: platform,
+            message,
+            kind: address ? "address" : "implement",
+            implementation: implementPrompt,
           });
-          if (outcome.outcome !== "accepted") {
-            throw new Error(outcome.error ?? "Plan implementation dispatch was not confirmed");
-          }
-        }
+        } else await applyControlsInOrder({ mode: "build" });
+        setDismissedPlanReviewId(latestAssistantMessageId ?? null);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Failed to leave plan mode");
       } finally {
         setPlanTransitionPending(false);
+        void refresh().catch(() => undefined);
       }
     },
     [
-      composerFastModeEnabled,
-      composerModelId,
-      composerReasoningId,
-      latestAssistantMessageId,
       planTransitionPending,
-      send,
+      projection,
+      composeScope,
+      data.environmentId,
+      tabId,
+      platform,
+      controlsSettled,
       applyControlsInOrder,
+      latestAssistantMessageId,
+      refresh,
     ],
   );
   const planCards = useAgentPlanCardScope({
@@ -4421,9 +4418,7 @@ export function SharedNativeAgentController({
         key="plan-review"
         className="mx-0 my-0"
         isSubmitting={planTransitionPending}
-        onApproveAndBuild={() =>
-          switchPlanToBuild("The plan is approved. Exit plan mode and implement it.")
-        }
+        onApproveAndBuild={() => switchPlanToBuild(APPROVE_PLAN_PROMPT)}
         onReviewPlan={
           reviewPlan
             ? () => {
@@ -5278,13 +5273,7 @@ export function SharedNativeAgentController({
           showAddressAll={Boolean(
             isReviewTab && !isPipelineReview && projection && !isTurnActive && messages.length > 0,
           )}
-          onAddressAll={async () => {
-            if (composer?.selectedModeId === "plan") {
-              const updated = await updateControlsSafely({ mode: "build" });
-              if (updated === null) return;
-            }
-            await submit(ADDRESS_ALL_REVIEW_PROMPT, undefined, false, "build");
-          }}
+          onAddressAll={() => switchPlanToBuild(undefined, true)}
           queue={
             projection?.queue || queuedPromptEditing.editor || provisionalQueueRows.length > 0
               ? {

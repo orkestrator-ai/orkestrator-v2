@@ -1,3 +1,4 @@
+import { forkTab } from "@/lib/tab-actions";
 import { AgentInfoPermissionRules } from "./AgentInfoPermissionRules";
 import { useAccountPlanUsage } from "./useAccountPlanUsage";
 import {
@@ -834,48 +835,6 @@ export function AgentInfoPopover({
     scope: nodeScope,
   });
 
-  const openForkTab = async (
-    sessionId: string,
-    title: string | undefined,
-    closeCurrentPanel: boolean,
-    controls?: NativeAgentControlUpdate,
-  ) => {
-    if (!activeTab || !activeSession) return;
-    const id = createUuid();
-    await backendForScope(nodeScope).adoptNativeAgentSession({
-      environmentId: activeSession.environmentId,
-      agent: activeSession.provider,
-      logicalSessionKey: createSessionKey(activeSession.environmentId, id),
-      providerSessionId: sessionId,
-      controls,
-    });
-    /*
-     * Built field by field, never by spreading the source tab. `TabInfo`
-     * carries one-shot bootstrap fields (`initialPrompt`, `initialCommands`,
-     * `initialAgentModel`, `initialReasoningEffort`) that are cleared only once
-     * consumed; forking a tab whose initial prompt had not run yet produced a
-     * fork that immediately auto-submitted it. The three in-tab fork handlers
-     * construct their tabs the same way.
-     */
-    const tab: TabInfo = {
-      id,
-      type: "agent-native",
-      displayTitle: title ?? `${activeSession.providerLabel} fork`,
-      nativeAgentData: {
-        ...getNativeAgentData(activeTab)!,
-        platform: activeSession.provider,
-        sessionId,
-      },
-    };
-    const panes = nodeScope.store(paneLayoutStore).getState();
-    panes.addTab(
-      panes.getActivePaneId(activeSession.environmentId),
-      tab,
-      activeSession.environmentId,
-    );
-    if (closeCurrentPanel) closePanel();
-  };
-
   const openHandoffTab = (source: AgentProvider, destination: AgentProvider, handoffId: string) => {
     if (!activeTab || !activeSession) return;
     const sourceData = getNativeAgentData(activeTab);
@@ -930,12 +889,14 @@ export function AgentInfoPopover({
   const forkCurrent = () =>
     runAction("fork", async ({ isCurrent }) => {
       if (!activeSession || !currentSessionId) return;
-      const fork = await backendForScope(nodeScope).forkNativeAgentSession({
+      if (!activeTab) return;
+      await forkTab(nodeScope, {
         environmentId: activeSession.environmentId,
+        tabId: activeTab.id,
         agent: activeSession.provider,
-        logicalSessionKey: activeSession.sessionKey,
+        sessionId: currentSessionId,
       });
-      await openForkTab(fork.sessionId, fork.title, isCurrent(), fork.controls);
+      if (isCurrent()) closePanel();
     });
 
   const continueIn = (

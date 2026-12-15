@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:63ba29867d4ef87acc8a00c8af30440483d4e3f0c12c8b052cb75e9815ec6937",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "installationId", "operationId", "tabId"],
+      "type": "object"
+    }
+  }
+}

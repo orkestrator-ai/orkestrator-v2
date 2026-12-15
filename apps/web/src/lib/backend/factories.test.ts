@@ -46,6 +46,15 @@ const ALSO_COMMAND_NODE = new Set([
  */
 const ANSWERED_LOCALLY = new Set(["getNativeAgentSyncCapabilities"]);
 
+/**
+ * Accessors that return a domain client rather than send a command. Their
+ * client is checked by calling one of its commands instead.
+ */
+const DOMAIN_CLIENTS: Record<string, (domain: Record<string, unknown>) => unknown> = {
+  tabActions: (domain) =>
+    (domain.list_tab_actions as (input: unknown) => unknown)({ environmentId: "value" }),
+};
+
 function factoryName(file: string): string {
   const base = file.replace(/\.ts$/, "");
   return `create${base
@@ -90,6 +99,17 @@ describe("lib/backend factories", () => {
       for (const [fnName, fn] of functions) {
         // The command-bound named export is the same function over the command scope.
         expect(typeof module[fnName], `${file} keeps ${fnName} as a named export`).toBe("function");
+        const domainCall = DOMAIN_CLIENTS[fnName];
+        if (domainCall) {
+          invokeRaw.mockClear();
+          commandInvoke.mockClear();
+          await call(() => domainCall(fn() as Record<string, unknown>), []);
+          expect(invokeRaw.mock.calls.length, `${fnName} reaches the given client`).toBeGreaterThan(
+            0,
+          );
+          expect(commandInvoke.mock.calls, `${fnName} leaves the command scope alone`).toEqual([]);
+          continue;
+        }
         if (ANSWERED_LOCALLY.has(fnName)) {
           invokeRaw.mockClear();
           await call(fn, []);

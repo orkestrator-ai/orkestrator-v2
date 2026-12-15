@@ -79,6 +79,7 @@ export type BackendRuntimeOptions = {
  * load would freeze one instance's state into every later caller.
  */
 export class BackendRuntime {
+  readonly tabLaunchShutdown = new AbortController();
   /** The `gh` this backend runs: its toolchain's pin, or the latest channel's release. */
   readonly gitHubCli = new GitHubCliSelection();
   readonly diffStats: DiffStatsTracking;
@@ -195,6 +196,7 @@ export class BackendRuntime {
    * touches a container.
    */
   shutdown(): void {
+    this.tabLaunchShutdown.abort();
     this.diffStats.shutdown();
     this.changeTracking?.shutdown();
     this.terminals.shutdown();

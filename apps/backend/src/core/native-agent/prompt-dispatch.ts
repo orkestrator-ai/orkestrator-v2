@@ -793,6 +793,15 @@ export class NativeAgentPromptDispatch {
         // The same resolved intent, never re-derived from the text: a retry of
         // a command must run that command or fail, not become a prompt.
         ...(pending.command ? { command: pending.command } : {}),
+        // A reviewed prompt is still bound to the conversation, review
+        // boundary and mode it was admitted under. The lease rechecks them.
+        ...(pending.requireProviderSessionId
+          ? { requireProviderSessionId: pending.requireProviderSessionId }
+          : {}),
+        ...(pending.requireSessionMode ? { requireSessionMode: pending.requireSessionMode } : {}),
+        ...(pending.reviewedAfterRequestId !== undefined
+          ? { reviewedAfterRequestId: pending.reviewedAfterRequestId }
+          : {}),
       },
       true,
     );
@@ -1670,7 +1679,16 @@ export class NativeAgentPromptDispatch {
             if (!preparation.dispatch) return undefined;
             // The storage session lease also serializes durable control updates.
             // Recheck after provider preparation, immediately before delivery.
+            if (
+              input.reviewedAfterRequestId !== undefined &&
+              (reviewTurn ||
+                (durable.dispatchedRequestIds?.at(-1) ?? null) !== input.reviewedAfterRequestId)
+            ) {
+              throw new PromptRejectedError("The reviewed conversation changed.");
+            }
             if (input.requireSessionMode && durable.controls?.mode !== input.requireSessionMode) {
+              if (input.requireSessionMode === "build")
+                throw new PromptRejectedError("The conversation is no longer in Build mode.");
               throw new PromptRejectedError(
                 "The session is no longer in Plan mode, so this read-only prompt was not sent. Switch the session back to Plan and retry, or cancel it.",
               );
@@ -1932,6 +1950,15 @@ export class NativeAgentPromptDispatch {
       model: input.model,
       reasoningEffort: input.reasoningEffort,
       ...(input.command ? { command: input.command } : {}),
+      // A reviewed submission's guards travel with it, so a parked retry is
+      // refused under the same conditions as the original attempt.
+      ...(input.requireProviderSessionId
+        ? { requireProviderSessionId: input.requireProviderSessionId }
+        : {}),
+      ...(input.requireSessionMode ? { requireSessionMode: input.requireSessionMode } : {}),
+      ...(input.reviewedAfterRequestId !== undefined
+        ? { reviewedAfterRequestId: input.reviewedAfterRequestId }
+        : {}),
       createdAt: new Date(this.host.now()).toISOString(),
     };
   }

@@ -572,7 +572,8 @@ function preserveRendererLocalTabFields(
   authoritative: TabInfo,
   current: TabInfo | undefined,
 ): TabInfo {
-  if (!current || current.type !== authoritative.type) return authoritative;
+  if (!current || current.type !== authoritative.type || authoritative.backendManagedTerminal)
+    return authoritative;
   const preserved: TabInfo = {
     ...authoritative,
     ...(current.initialPrompt !== undefined ? { initialPrompt: current.initialPrompt } : {}),

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { reviewTailLine } from "./review-tail.js";
 import {
   localEnvironmentIsolationEnv,
   environmentIsolationShellPrefix,
@@ -146,6 +148,9 @@ export type TmuxSessionTimingOptions = {
 
 const log = createLogger("tmux");
 
+/** Upper bound on stop() waiting for input already in flight. */
+const INPUT_DRAIN_TIMEOUT_MS = 10_000;
+
 export class TmuxSession {
   private readonly pollLogScope: string;
   readonly sessionId: string;
@@ -195,6 +200,15 @@ export class TmuxSession {
   private forceNextObservation = false;
   private observationInFlight: Promise<void> | undefined;
   private readonly inputMutex = new AsyncMutex();
+  /**
+   * Set when this object stops owning its tab's tmux session. The tmux name is
+   * derived from environment and tab only, so a replacement session reuses it;
+   * every input path checks this flag so a retired object cannot type into
+   * the replacement.
+   */
+  private retired = false;
+  /** stop() is in progress; cleared again when the kill fails. */
+  private stopping = false;
   /**
    * The backend's terminal runtime that recorded this session's account home
    * at launch. `stop()` has no command context, so the session keeps the owner
@@ -342,6 +356,14 @@ export class TmuxSession {
     return listPendingBlocking(this.backend, this.sessionHookPaths);
   }
 
+  private openingPrompt?: Promise<boolean>;
+
+  private openingDigest?: string;
+  async openingPromptSubmitted(prompt: string): Promise<boolean> {
+    if (this.openingDigest !== createHash("sha256").update(prompt).digest("hex")) return false;
+    return (await this.openingPrompt) === true;
+  }
+
   async startAfterHooksInstalled(
     context: CommandContext,
     initialPrompt: string | undefined,
@@ -349,6 +371,10 @@ export class TmuxSession {
     effort: string | undefined,
     fastMode: boolean | undefined,
   ): Promise<void> {
+    // Opening-prompt evidence belongs to one start. A later start on this
+    // object that does not launch tmux must not inherit an earlier delivery.
+    this.openingDigest = undefined;
+    this.openingPrompt = undefined;
     await ensureSessionDirs(this.backend, this.sessionHookPaths);
 
     const tmuxProbe = await this.backend.exec(["which", this.tmuxCommand]);
@@ -517,7 +543,8 @@ export class TmuxSession {
     // A second client attaching to this stable tab must not submit the
     // bootstrap again. The backend call that actually launched tmux owns it.
     if (launchedNew && initialPrompt?.trim()) {
-      void this.sendInitialPromptWhenReady(initialPrompt, launchedNew)
+      this.openingDigest = createHash("sha256").update(initialPrompt).digest("hex");
+      this.openingPrompt = this.sendInitialPromptWhenReady(initialPrompt, launchedNew)
         .then(() => {
           context.emit(claudeTmuxEvent, {
             kind: "initial-prompt-sent",
@@ -525,6 +552,7 @@ export class TmuxSession {
             environment_id: this.environmentId,
             session_id: this.sessionId,
           });
+          return true;
         })
         .catch((error) => {
           context.emit(claudeTmuxEvent, {
@@ -533,6 +561,7 @@ export class TmuxSession {
             environment_id: this.environmentId,
             message: `Failed to send initial prompt: ${error instanceof Error ? error.message : String(error)}`,
           });
+          return false;
         });
     }
   }
@@ -595,6 +624,8 @@ export class TmuxSession {
   private async sendInitialPromptWhenReady(prompt: string, launchedNew: boolean): Promise<void> {
     if (launchedNew) await this.sleep(800);
     await this.waitForTuiInputReady();
+    // submit() refuses once this object is retired, so a session replaced
+    // while Claude was starting never receives the old opening prompt.
     await this.submit(prompt);
     // Hooks fire asynchronously; set busy immediately so status() is accurate before the hook lands.
     this.setBusyState(true);
@@ -1227,6 +1258,7 @@ export class TmuxSession {
 
   private async sendTextUnlocked(text: string): Promise<void> {
     if (!text) return;
+    this.assertOwner();
     const bufferName = `claude-tmux-input-${this.tmuxSession}`;
     const load = await this.backend.exec(
       [this.tmuxCommand, "load-buffer", "-b", bufferName, "-"],
@@ -1263,6 +1295,7 @@ export class TmuxSession {
   }
 
   private async sendLiteralUnlocked(text: string): Promise<void> {
+    this.assertOwner();
     if (!text) return;
     const out = await this.backend.exec([
       this.tmuxCommand,
@@ -1280,6 +1313,7 @@ export class TmuxSession {
   }
 
   private async sendKeysUnlocked(keys: string[]): Promise<void> {
+    this.assertOwner();
     const out = await this.backend.exec([
       this.tmuxCommand,
       "send-keys",
@@ -1507,31 +1541,84 @@ export class TmuxSession {
   }
 
   async switchPlanMode(planMode: boolean, context: CommandContext): Promise<string> {
-    return await this.inputMutex.runExclusive(async () => {
-      if (this.busy) throw new Error("Cannot switch Claude mode while a turn is running");
-      const targetMode = planMode ? "plan" : "bypassPermissions";
-      let observedMode = await this.capturePanePermissionMode();
-      if (observedMode) this.setPermissionMode(observedMode, context);
-      if (observedMode === targetMode) return targetMode;
+    return this.inputMutex.runExclusive(() => this.switchPlanModeUnlocked(planMode, context));
+  }
 
-      // `/plan` enters Plan Mode directly. This avoids cycling forward from
-      // bypassPermissions into Auto Mode, which can open a first-use opt-in
-      // prompt and leave the backend unable to complete the transition.
-      if (observedMode !== "plan") {
-        await this.submitUnlocked("/plan");
-        observedMode = await this.waitForPanePermissionMode("plan");
-        this.setPermissionMode(observedMode, context);
-      }
-
-      if (targetMode === "plan") return targetMode;
-
-      // Bypass is the first optional mode after Plan in Claude's documented
-      // Shift+Tab cycle because tmux sessions launch with bypass enabled.
-      await this.sendKeysUnlocked(["BTab"]);
-      observedMode = await this.waitForPanePermissionMode("bypassPermissions");
-      this.setPermissionMode(observedMode, context);
-      return targetMode;
+  async submitReviewed(
+    context: CommandContext,
+    messageId: string,
+    prompt: string,
+    beforeSend: () => Promise<void>,
+  ) {
+    const reviewedSession = this.sessionId;
+    return this.inputMutex.runExclusive(async () => {
+      const check = async () => {
+        const page = await this.transcriptPage(context);
+        // The renderer hides slash-command and tool-result-only user lines, so
+        // the tail the user reviewed skips them here too.
+        const last = reviewTailLine(page.lines);
+        if (
+          this.retired ||
+          this.stopping ||
+          last?.type !== "assistant" ||
+          last.id !== messageId ||
+          (await this.pendingHooks()).length > 0 ||
+          this.sessionId !== reviewedSession ||
+          this.busy ||
+          this.observation.prompt ||
+          context.runtime.tmux.sessions.get(this.environmentId, this.tabId) !== this
+        )
+          throw new Error("The review changed");
+      };
+      await check();
+      const mode = await this.capturePanePermissionMode();
+      if (mode === "plan") await this.switchPlanModeUnlocked(false, context);
+      else if (mode !== "bypassPermissions") throw new Error("Cannot confirm Claude mode");
+      await check();
+      if ((await this.capturePanePermissionMode()) !== "bypassPermissions")
+        throw new Error("Claude mode changed");
+      await beforeSend();
+      // The ledger write above awaited storage. A stop or replacement in that
+      // window retires this object; the send paths refuse it as well.
+      if (
+        this.retired ||
+        this.stopping ||
+        this.sessionId !== reviewedSession ||
+        context.runtime.tmux.sessions.get(this.environmentId, this.tabId) !== this
+      )
+        throw new Error("The review changed");
+      await this.submitUnlocked(prompt);
+      this.setBusyState(true);
     });
+  }
+
+  private async switchPlanModeUnlocked(
+    planMode: boolean,
+    context: CommandContext,
+  ): Promise<string> {
+    if (this.busy) throw new Error("Cannot switch Claude mode while a turn is running");
+    const targetMode = planMode ? "plan" : "bypassPermissions";
+    let observedMode = await this.capturePanePermissionMode();
+    if (observedMode) this.setPermissionMode(observedMode, context);
+    if (observedMode === targetMode) return targetMode;
+
+    // `/plan` enters Plan Mode directly. This avoids cycling forward from
+    // bypassPermissions into Auto Mode, which can open a first-use opt-in
+    // prompt and leave the backend unable to complete the transition.
+    if (observedMode !== "plan") {
+      await this.submitUnlocked("/plan");
+      observedMode = await this.waitForPanePermissionMode("plan");
+      this.setPermissionMode(observedMode, context);
+    }
+
+    if (targetMode === "plan") return targetMode;
+
+    // Bypass is the first optional mode after Plan in Claude's documented
+    // Shift+Tab cycle because tmux sessions launch with bypass enabled.
+    await this.sendKeysUnlocked(["BTab"]);
+    observedMode = await this.waitForPanePermissionMode("bypassPermissions");
+    this.setPermissionMode(observedMode, context);
+    return targetMode;
   }
 
   private async capturePanePermissionMode(): Promise<string | undefined> {
@@ -1548,6 +1635,7 @@ export class TmuxSession {
     const deadline = this.now() + PERMISSION_MODE_SWITCH_TIMEOUT_MS;
     let lastObservedMode: string | undefined;
     while (this.now() < deadline) {
+      this.assertOwner();
       const observedMode = await this.capturePanePermissionMode();
       if (observedMode) {
         lastObservedMode = observedMode;
@@ -1660,7 +1748,21 @@ export class TmuxSession {
     return `tmux:${this.environmentId}:${this.tabId}`;
   }
 
+  private assertOwner(): void {
+    if (this.retired || this.stopping)
+      throw new Error("This Claude tmux session was stopped or replaced");
+  }
+
+  /** This object no longer owns its tab: a replacement is being installed. */
+  retire(): void {
+    this.retired = true;
+  }
+
   async stop(): Promise<boolean> {
+    // Refuse new input first, synchronously. Then wait below for input already
+    // in flight, so a replacement created after stop() resolves can never
+    // receive this object's keystrokes.
+    this.stopping = true;
     const result = await this.backend
       .exec([this.tmuxCommand, "kill-session", "-t", this.tmuxSession])
       .catch(() => null);
@@ -1669,12 +1771,36 @@ export class TmuxSession {
       (result.status === 0 ||
         (await confirmTmuxSessionGone(result.stderr, (args) => this.backend.exec(args)))),
     );
-    if (!stopped) return false;
+    if (!stopped) {
+      // The session is still alive and may stay registered; give input back
+      // unless the caller has retired this object for a replacement.
+      this.stopping = false;
+      return false;
+    }
+    this.retired = true;
     this.accountHomeOwner?.forgetAccountHome(this.accountHomeKey());
     this.stopRequested = true;
     this.wakePollLoop();
+    await this.drainInput();
     await this.backend.removeDir(this.sessionHookPaths.sessionDir).catch(() => undefined);
     return true;
+  }
+
+  /**
+   * Wait for the input holder, if any, to finish. Every send it attempts now
+   * fails, and the tmux session is gone, so it ends promptly; the bound only
+   * keeps a wedged exec from holding stop() forever.
+   */
+  private async drainInput(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.inputMutex.runExclusive(async () => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, INPUT_DRAIN_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
   }
 }
 

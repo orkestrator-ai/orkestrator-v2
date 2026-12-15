@@ -205,8 +205,7 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
             isActive={isActive}
             isFocused={isFocused}
             isFirstTab={tabId === "default" && paneId === "default"}
-            initialPrompt={tab.initialPrompt}
-            initialCommands={tab.initialCommands}
+            initialCommands={tab.isSetupTab ? tab.initialCommands : undefined}
             isReviewTab={tab.isReviewTab}
             initialAgentModel={tab.initialAgentModel}
             initialReasoningEffort={tab.initialReasoningEffort}

@@ -641,7 +641,7 @@ describe("useBuildPipeline", () => {
       await result.current.startBuild(task, "local");
     });
     expect(toastErrorMock).toHaveBeenCalledWith("Failed to start build pipeline", {
-      description: "Unknown error",
+      description: "plain string failure",
     });
   });
 

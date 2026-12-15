@@ -299,7 +299,12 @@ of individual ticket edits.
   identifiers, the revision and a digest of the choices, at most 32 entries)
   until it sees the outcome. The next launch of that ticket reconciles the
   key first, so losing both the reply and the status read, or reloading,
-  never sends a second key for the same launch.
+  never sends a second key for the same launch. A known pre-v3 pipelines
+  backend is refused before saving a key. If the status read fails, Build
+  shows the error and offers a retry with the original key. A subsequent
+  click checks status again before replaying. Replay requires the same
+  revision and choices, a request within receipt retention and no earlier
+  confirmation that the build was starting.
 - `get_ticket_operation` reads by project and optional request key. Supply a
   ticket ID to find its creation or launch. The owner reconciles the receipt
   with its pipeline and environment, including setup approval and failure.

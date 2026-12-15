@@ -1938,11 +1938,26 @@ describe("FeaturesView ticket actions", () => {
     );
   });
 
-  test("a story's Build opens the launcher for that story's ticket", async () => {
+  test("a story's Build submits the linked Kanban ticket, not the story id", async () => {
     seedStores(featureWithStories({ stories: [makeStory({ ticketId: "task-1" })] }));
+    appCommandStore(projectStore).setState(({ projects }) => ({
+      projects: projects.map((project) => ({ ...project, localPath: "/fixture" })),
+    }));
     renderInAppCommandScope(<FeaturesView projectId="project-1" />);
     fireEvent.click(screen.getByRole("button", { name: "Build Task" }));
     expect(await screen.findByRole("dialog", { name: "Configure build" })).toBeTruthy();
     expect(startBuildMock).not.toHaveBeenCalled();
+    const dialog = within(screen.getByRole("dialog", { name: "Configure build" }));
+    fireEvent.click(dialog.getByRole("radio", { name: /Local/ }));
+    fireEvent.click(dialog.getByRole("button", { name: "Start build" }));
+    await waitFor(() =>
+      expect(startBuildMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "task-1", projectId: "project-1", createdAt: NOW }),
+        "local",
+        expect.any(String),
+        expect.objectContaining({ openEnvironment: false }),
+      ),
+    );
+    expect(startFeaturePlanBuildMock).not.toHaveBeenCalled();
   });
 });

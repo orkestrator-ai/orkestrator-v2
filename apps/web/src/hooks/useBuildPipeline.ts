@@ -21,7 +21,10 @@ import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activati
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import type { TicketOperationSnapshot } from "@orkestrator/protocol/contract/domains/pipelines";
-import { isTerminalPublicOperationState } from "@orkestrator/protocol/public-api";
+import {
+  isTerminalPublicOperationState,
+  PUBLIC_OPERATION_RETENTION,
+} from "@orkestrator/protocol/public-api";
 import type { DefaultAgent, EnvironmentType, NetworkAccessMode } from "@/types";
 import type { KanbanTask } from "@/lib/backend";
 import type { PaneNode } from "@/types/paneLayout";
@@ -96,6 +99,8 @@ interface PendingLaunch {
   /** A digest of everything else the launch sent. */
   fingerprint: string;
   savedAt: number;
+  /** The user was offered a same-key retry after an unavailable status read. */
+  retryOffered?: boolean;
 }
 
 const PENDING_LAUNCHES_KEY = "orkestrator.pending-build-launches.v1";
@@ -103,6 +108,19 @@ const PENDING_LAUNCHES_KEY = "orkestrator.pending-build-launches.v1";
 export const MAX_PENDING_LAUNCHES = 32;
 /** Used only when the browser refuses storage. */
 let unstoredPendingLaunches: PendingLaunch[] = [];
+
+function buildErrorMessage(error: unknown): string {
+  return error instanceof Error
+    ? error.message
+    : typeof error === "string"
+      ? error
+      : "Unknown error";
+}
+
+function buildErrorSentence(error: unknown): string {
+  const message = buildErrorMessage(error).trim();
+  return /[.!?]$/.test(message) ? message : `${message}.`;
+}
 
 function launchStorage(): Storage | null {
   try {
@@ -122,6 +140,7 @@ function isPendingLaunch(value: unknown): value is PendingLaunch {
     typeof entry.revision === "string" &&
     typeof entry.fingerprint === "string" &&
     typeof entry.savedAt === "number" &&
+    (entry.retryOffered === undefined || typeof entry.retryOffered === "boolean") &&
     (entry.installationId === undefined || typeof entry.installationId === "string") &&
     (entry.namespace === undefined || typeof entry.namespace === "string")
   );
@@ -170,6 +189,32 @@ function dropPendingLaunch(key: string, requestId: string) {
   const entries = readPendingLaunches();
   const kept = entries.filter((entry) => entry.key !== key || entry.requestId !== requestId);
   if (kept.length !== entries.length) writePendingLaunches(kept);
+}
+
+/** A failed read never authorizes a fresh request or a replay outside receipt retention. */
+function checkBuildRetry(previous: PendingLaunch, sameLaunch: boolean, error: unknown): string {
+  const reason = `Could not check the previous build. ${buildErrorSentence(error)}`;
+  if (readPendingLaunch(previous.key)?.requestId !== previous.requestId) throw new Error(reason);
+  if (previous.installationId)
+    throw new Error(
+      `${reason} The build was already starting. Reconnect and press Build to check again.`,
+    );
+  if (!sameLaunch)
+    throw new Error(
+      `${reason} The ticket or build settings changed. Check the original build before trying again.`,
+    );
+  const age = Date.now() - previous.savedAt;
+  if (age < 0 || age >= PUBLIC_OPERATION_RETENTION.retentionMs)
+    throw new Error(
+      `${reason} The original request may have expired. Reconnect to check its status before starting again.`,
+    );
+  if (!previous.retryOffered) {
+    savePendingLaunch({ ...previous, retryOffered: true });
+    throw new Error(
+      `${reason} Press Build again with the same settings to retry the original request.`,
+    );
+  }
+  return reason;
 }
 
 function pendingLaunchKey(
@@ -298,9 +343,18 @@ export function useBuildPipeline() {
         // leaf, which relays it to its one command node for admission
         // (`ticket-launch-relay.ts`); every other owner admits it itself.
         const routed = ticket.source.type !== "github" && (!!target || scope.role === "leaf");
+        // Both ticket commands arrived in pipelines v3. A negotiated refusal
+        // happens before dispatch, so it must never create a pending request.
+        const launcher = routed ? windowScope.commandScope() : scope;
+        const domains = target && !routed ? null : launcher.client.domains.get();
+        if (domains && (!domains.pipelines || domains.pipelines.max < 3)) {
+          throw new Error(
+            `Ticket builds require pipelines v3. This node advertises ${domains.pipelines ? "v" + domains.pipelines.max : "no pipelines support"}. Update the backend and reconnect, then press Build again.`,
+          );
+        }
         const launch = (input: Parameters<LaunchesApi["launchBuildPipeline"]>[0]) =>
           routed
-            ? backendForScope(windowScope.commandScope()).launchBuildPipeline({
+            ? backendForScope(launcher).launchBuildPipeline({
                 ...input,
                 nodeId: target ? (target.machine ?? null) : scope.nodeId,
               })
@@ -331,10 +385,23 @@ export function useBuildPipeline() {
         let authoritative: { id: string; environmentId?: string | null } | undefined;
         const previous = pendingKey ? readPendingLaunch(pendingKey) : undefined;
         if (pendingKey && previous) {
-          const answer = await status(previous.requestId).catch(() => {
-            throw new Error("Could not confirm this ticket's previous build request. Try again.");
-          });
-          const outcome = launchOutcome(answer, previous.installationId);
+          const sameLaunch =
+            previous.revision === choices.revision && previous.fingerprint === fingerprint;
+          const outcome = await status(previous.requestId).then(
+            (answer) => launchOutcome(answer, previous.installationId),
+            async (error: unknown) => {
+              const reason = checkBuildRetry(previous, sameLaunch, error);
+              // Only an explicit repeat with identical intent may replay a lost
+              // request. Both admission and the owner deduplicate by this id.
+              const pipeline = await launch({ requestId: previous.requestId, ...choices }).catch(
+                (retryError) => {
+                  throw new Error(`${reason} Retry failed. ${buildErrorMessage(retryError)}`);
+                },
+              );
+              return { kind: "replayed", pipeline } as const;
+            },
+          );
+          if (outcome.kind === "replayed") authoritative = outcome.pipeline;
           if (outcome.kind === "active")
             throw new Error("This ticket's previous build request is still starting.");
           dropPendingLaunch(pendingKey, previous.requestId);
@@ -343,11 +410,7 @@ export function useBuildPipeline() {
               "The backend changed since this ticket's last build request. Check the board before starting again.",
             );
           // The same launch already started: open it instead of starting another.
-          if (
-            outcome.kind === "started" &&
-            previous.revision === choices.revision &&
-            previous.fingerprint === fingerprint
-          )
+          if (outcome.kind === "started" && sameLaunch)
             authoritative = await admittedBuild(
               outcome,
               new Error("The build started but could not be loaded. Check the board."),
@@ -369,9 +432,11 @@ export function useBuildPipeline() {
           authoritative = await launch({ requestId, ...options.destination, ...choices }).catch(
             async (error) => {
               // A lost launch response does not authorize a second start.
-              const answer = await status(requestId).catch(() => {
+              const answer = await status(requestId).catch((statusError) => {
                 // Unknown outcome: the key stays for the next attempt.
-                throw error;
+                throw new Error(
+                  `${buildErrorSentence(error)} Could not check build status. ${buildErrorSentence(statusError)}`,
+                );
               });
               const outcome = launchOutcome(answer, options.destination?.installationId);
               if (outcome.kind === "active") {
@@ -431,7 +496,7 @@ export function useBuildPipeline() {
           projectId: ticket.projectId,
           error: formatLogError(error),
         });
-        const message = error instanceof Error ? error.message : "Unknown error";
+        const message = buildErrorMessage(error);
         toast.error(
           options.openEnvironment === false
             ? `Failed to start the build of "${ticket.title}"`

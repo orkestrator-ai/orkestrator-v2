@@ -41,7 +41,14 @@ async function withProjectCreation<T>(
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-project-create-"));
   const storage = new StorageService(path.join(root, "data"));
   await storage.init();
-  const commands = createCommandRegistry({ projectCreation: { runCommand } });
+  const commands = createCommandRegistry({
+    projectCreation: {
+      runCommand: (command, args, options) =>
+        command === "gh" && args?.[0] === "auth"
+          ? Promise.resolve({ stdout: "", stderr: "" })
+          : runCommand(command, args, options),
+    },
+  });
   const context = {
     storage,
     appRoot: "",
@@ -68,6 +75,7 @@ async function withProjectCreation<T>(
       invokeCommand,
     );
   } finally {
+    storage.close();
     await fs.rm(root, { recursive: true, force: true });
   }
 }

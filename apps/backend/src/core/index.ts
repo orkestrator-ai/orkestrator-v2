@@ -846,6 +846,7 @@ export class OrkestratorBackend {
       options.runtime ??
       new BackendRuntime({
         emit,
+        gitHubConfig: storage,
         ...(timing
           ? {
               containerTreeMaxAgeMs: () =>
@@ -1746,6 +1747,7 @@ export class OrkestratorBackend {
           nativeAgents: this.nativeAgents,
           confirmWithProjections: true,
         })) !== null,
+      { storage, gitHubCli: context.runtime.gitHubCli },
     );
     context.projectGit = this.projectGit;
     // D3 across engines: graph runs and Build Pipelines consult one projection

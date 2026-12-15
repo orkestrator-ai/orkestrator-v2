@@ -159,7 +159,7 @@ export function registerProjectCopyCommands(
     return listProjectCopyFiles(project.localPath, args.paths as string[]);
   });
 
-  register(startProjectCloneCommand, async (args, { storage }) => {
+  register(startProjectCloneCommand, async (args, { storage, runtime }) => {
     const { requestKey, gitUrl, localPath } = args;
     if (typeof requestKey !== "string" || !requestKey || requestKey.length > 200) {
       throw new Error("Expected requestKey.");
@@ -189,14 +189,10 @@ export function registerProjectCopyCommands(
       startedAt: new Date().toISOString(),
     };
     jobs.set(requestKey, job);
-    void addExistingProject(
-      gitUrl,
-      localPath,
-      storage,
-      dependencies.runProjectCreationCommand,
-      undefined,
-      true,
-    )
+    void addExistingProject(gitUrl, localPath, storage, dependencies.runProjectCreationCommand, {
+      cloneOnly: true,
+      gitHubCliSelection: runtime?.gitHubCli,
+    })
       .then(
         (project) => {
           job.state = "completed";

@@ -4,7 +4,12 @@ import {
   type EnvironmentDiffBaseline,
 } from "@orkestrator/protocol/diff-stats";
 import { stat } from "node:fs/promises";
-import { gitDockerScanPool, GitFetchScheduler, runRemoteGit } from "./git/index.js";
+import {
+  gitDockerScanPool,
+  GitFetchScheduler,
+  type GitHubTransferContext,
+  runRemoteGit,
+} from "./git/index.js";
 import { runCommand } from "./shell.js";
 import {
   CONTAINER_TREE_MAX_AGE_MS,
@@ -96,12 +101,13 @@ export async function diffTargetPresent(target: DiffStatsTarget): Promise<boolea
 }
 
 /** The worktree fetch scheduler as the backend runs it: real `git fetch`, shared per repository. */
-export function createGitFetchScheduler(): GitFetchScheduler {
+export function createGitFetchScheduler(github?: GitHubTransferContext): GitFetchScheduler {
   return new GitFetchScheduler({
     run: (args, timeoutMs) =>
       args[2] === "fetch"
         ? runRemoteGit("fetch", args.slice(3), {
             cwd: args[1],
+            github,
             // The retry classifier reads Git's local diagnostics in English.
             env: { ...process.env, LC_ALL: "C" },
             timeoutMs,
@@ -113,6 +119,7 @@ export function createGitFetchScheduler(): GitFetchScheduler {
 }
 
 export type DiffStatsTrackingOptions = {
+  github?: GitHubTransferContext;
   emit: BackendEmit;
   /** Every settled scan, for the change-tracking environment projector. */
   onScanEvent?: (event: DiffScanEvent) => void;
@@ -215,7 +222,7 @@ export class DiffStatsTracking {
   private baselineStorage: Pick<CommandContext, "storage"> | null = null;
 
   constructor(options: DiffStatsTrackingOptions) {
-    this.gitFetchScheduler = createGitFetchScheduler();
+    this.gitFetchScheduler = createGitFetchScheduler(options.github);
     this.containerGitFetchPolicy = new ContainerGitFetchPolicy({
       admission: gitDockerScanPool,
       runFetch: (containerId, ref, timeoutMs) =>

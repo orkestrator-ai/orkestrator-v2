@@ -5,19 +5,18 @@ import type { AppConfig } from "../models.js";
 export type GitHubCredentialSource = "host-cli" | "pat";
 export type ContainerGitHubCredentialSource = GitHubCredentialSource | "none";
 
+export const HOST_GITHUB_TOKEN_ARGS = ["auth", "token", "--hostname", "github.com"] as const;
+
 /** The host's `gh auth login` token, read with the backend's `gh`. */
 export async function getHostGitHubToken(
   gitHubCliSelection: GitHubCliSelection | undefined,
+  run: typeof runCommand = runCommand,
 ): Promise<string | undefined> {
   try {
-    const { stdout } = await runCommand(
-      gitHubCli(gitHubCliSelection),
-      ["auth", "token", "--hostname", "github.com"],
-      {
-        timeoutMs: 10_000,
-        env: hostGitHubCliEnv(),
-      },
-    );
+    const { stdout } = await run(gitHubCli(gitHubCliSelection), [...HOST_GITHUB_TOKEN_ARGS], {
+      timeoutMs: 10_000,
+      env: hostGitHubCliEnv(),
+    });
     return stdout.trim() || undefined;
   } catch {
     return undefined;

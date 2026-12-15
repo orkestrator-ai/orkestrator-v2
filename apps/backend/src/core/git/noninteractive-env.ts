@@ -1,3 +1,7 @@
+import {
+  hostGitHubCredentialOptions,
+  type GitHubTransferContext,
+} from "./github-git-credentials.js";
 import path from "node:path";
 import { CommandFailedError, runCommand } from "../shell.js";
 
@@ -111,6 +115,8 @@ export async function nonInteractiveGitEnv(
 type RemoteGitCommand = "fetch" | "pull" | "push" | "clone" | "ls-remote";
 type RemoteGitOptions = NonNullable<Parameters<typeof runCommand>[2]> & {
   gitOptions?: string[];
+  missingGitHubLogin?: boolean;
+  github?: GitHubTransferContext;
 };
 
 /**
@@ -122,25 +128,48 @@ type RemoteGitOptions = NonNullable<Parameters<typeof runCommand>[2]> & {
 export async function runRemoteGit(
   command: RemoteGitCommand,
   args: string[],
-  { gitOptions = [], ...options }: RemoteGitOptions = {},
+  { gitOptions = [], missingGitHubLogin, github, ...options }: RemoteGitOptions = {},
   run: typeof runCommand = runCommand,
 ) {
-  return run(
-    "git",
-    [
-      ...gitOptions,
-      command,
-      ...(command === "fetch" || command === "pull" ? ["--no-recurse-submodules"] : []),
-      ...args,
-    ],
-    {
-      ...options,
-      env: await nonInteractiveGitEnv(
-        options.cwd,
-        options.env ?? process.env,
-        runCommand,
-        options.signal,
-      ),
-    },
-  );
+  const hostOptions = github ? await hostGitHubCredentialOptions(github) : [];
+  const token = options.env?.ORKESTRATOR_GITHUB_TOKEN;
+  try {
+    return await run(
+      "git",
+      [
+        ...gitOptions,
+        ...hostOptions,
+        command,
+        ...(command === "fetch" || command === "pull" ? ["--no-recurse-submodules"] : []),
+        ...args,
+      ],
+      {
+        ...options,
+        ...(token ? { redactValues: [...(options.redactValues ?? []), token] } : {}),
+        env: await nonInteractiveGitEnv(
+          options.cwd,
+          options.env ?? process.env,
+          runCommand,
+          options.signal,
+        ),
+      },
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      ((missingGitHubLogin &&
+        /could not read (?:username|password)|authentication failed|terminal prompts disabled/i.test(
+          error.message,
+        )) ||
+        (hostOptions.length &&
+          /could not read (?:username|password) for 'https:\/\/(?:[^@'\s]+@)?github\.com[\/']/i.test(
+            error.message,
+          )))
+    ) {
+      throw new Error(
+        "No usable GitHub credential is available on this machine. Run `gh auth login` here or configure a personal access token in Settings under GitHub authentication, then retry.",
+      );
+    }
+    throw error;
+  }
 }

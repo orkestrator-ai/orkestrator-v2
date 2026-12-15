@@ -98,6 +98,7 @@ export function defaultAgentsMdPrDependencies(
     remoteGit: async (command, args, { cwd, timeoutMs = 120_000 }) =>
       (
         await runRemoteGit(command, args, {
+          github: gitHubConfig && { storage: gitHubConfig, gitHubCli: gitHubCliSelection },
           cwd,
           timeoutMs,
           gitOptions: ["-c", "core.hooksPath=/dev/null"],

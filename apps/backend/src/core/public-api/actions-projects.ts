@@ -88,7 +88,9 @@ const projectAdd: MutationActionHandler<{ remote?: string; path?: string }> = {
       resources: { remote: gitUrl, ...(input.path ? { path: input.path } : {}) },
       async execute(operation) {
         await operation.update({ stage: input.path ? "attaching-or-cloning" : "registering" });
-        const project = await addExistingProject(gitUrl, input.path, context.command.storage, run);
+        const project = await addExistingProject(gitUrl, input.path, context.command.storage, run, {
+          gitHubCliSelection: context.command.runtime.gitHubCli,
+        });
         return {
           state: "succeeded",
           result: { project: publicProjectSummary(project, 0) },

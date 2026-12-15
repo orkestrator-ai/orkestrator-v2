@@ -113,17 +113,23 @@ reviews, merges and branch deletion). Containers have their own setting; see
   operations fail with a Settings action before invoking `gh`; there is no host
   account fallback. API resolution likewise reports the selected token as
   unavailable.
-- **Project clone and initial push** also use the selected PAT. Their temporary
+- **Project clone and initial push** use the selected host login or PAT. Their temporary
   Git configuration clears host credential helpers and installs an HTTPS helper
   that only supplies credentials for `https://github.com`. An exact per-transfer
   URL rewrite supports SSH remotes chosen by the host's `gh` configuration.
   The token is passed through the subprocess environment, never command arguments
   or a saved remote URL. The helper ignores store/erase requests, so host
-  credential stores are not modified. Host mode keeps normal host Git credentials;
-  non-GitHub transfers keep their existing authentication.
+  credential stores are not modified. Without a host login, Git can still clone
+  public repositories or use working SSH keys or Git helpers. If Git cannot
+  get HTTPS credentials, the error points to sign-in and the PAT setting.
+- **Existing checkouts** can fetch from several remotes in one command. In host
+  mode the backend installs a temporary helper scoped to `https://github.com`
+  that reads the login with the selected `gh auth token` only when Git requests
+  credentials. Other hosts and SSH keep their own authentication. The token
+  stays out of the parent Git process and repository hooks.
 
 `git/github-credentials.ts` owns credential selection, host token lookup and the
-host `gh` environment. `git/github-git-credentials.ts` adapts the PAT for project
+host `gh` environment. `git/github-git-credentials.ts` adapts these credentials for project
 Git transfers. `get_container_github_credential_status` reports the containers'
 source and whether it has a token. The in-app sign-in only writes the host `gh`
 login; signing in does not replace a PAT or change the selected mode.

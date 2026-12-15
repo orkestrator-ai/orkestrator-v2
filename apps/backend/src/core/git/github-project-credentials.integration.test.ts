@@ -8,6 +8,7 @@ import { GitHubCliSelection } from "./github-cli-binary.js";
 import { gitHubGitCredentials } from "./github-git-credentials.js";
 import type { GitHubCloneRepositoryList } from "@orkestrator/protocol/github-clone";
 import type { Project } from "../models.js";
+import { runRemoteGit } from "./noninteractive-env.js";
 import { runCommand } from "../shell.js";
 import { StorageService } from "../storage/service.js";
 
@@ -15,7 +16,18 @@ let root: string;
 let storage: StorageService;
 let saved: NodeJS.ProcessEnv;
 let gitHubCli: GitHubCliSelection;
-const keys = ["GIT_EXEC_PATH", "GH_TOKEN", "GITHUB_TOKEN", "FAKE_GIT_REMOTE", "FAKE_GH_LOG"];
+let registry: ReturnType<typeof createCommandRegistry>;
+const keys = [
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_NOSYSTEM",
+  "FAKE_HOST_LOGIN",
+  "GIT_ASKPASS",
+  "GIT_EXEC_PATH",
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "FAKE_GIT_REMOTE",
+  "FAKE_GH_LOG",
+];
 const pat = "selected_pat";
 
 /** Selects a PAT in Settings as this backend's storage reports it. */
@@ -31,8 +43,13 @@ function selectPat(githubToken: string | undefined): void {
 }
 
 beforeEach(async () => {
+  registry = createCommandRegistry();
   saved = { ...process.env };
   root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-github-transfer-"));
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_ASKPASS = "/usr/bin/false";
+  delete process.env.FAKE_HOST_LOGIN;
   storage = new StorageService(path.join(root, "data"));
   await storage.init();
   const remote = path.join(root, "remote.git");
@@ -46,8 +63,10 @@ beforeEach(async () => {
     `#!/bin/sh
 set -eu
 case "$2" in https://github.com/pat-owner/*.git) ;; *) exit 21 ;; esac
-credential=$(printf 'url=%s\\n\\n' "$2" | git credential fill)
-printf '%s\\n' "$credential" | grep -qx 'password=selected_pat' || exit 22
+if test "$2" != https://github.com/pat-owner/public.git; then
+  credential=$(printf 'url=%s\\n\\n' "$2" | git credential fill)
+  printf '%s\\n' "$credential" | grep -qx "password=\${FAKE_HOST_LOGIN:-selected_pat}" || exit 22
+fi
 while IFS= read -r request; do
   case "$request" in
     capabilities) printf 'connect\\n\\n' ;;
@@ -59,16 +78,20 @@ done
 `,
     { mode: 0o755 },
   );
-  const gh = path.join(bin, "gh");
+  const gh = path.join(bin, "managed gh's executable");
   await fs.writeFile(
     gh,
     `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
 # Host login exists but cannot access repositories owned by the PAT account.
-if test "$*" = 'auth token --hostname github.com'; then echo host_token; exit; fi
+if test "$*" = 'auth token --hostname github.com'; then
+  test -z "\${GH_TOKEN:-}\${GITHUB_TOKEN:-}" || exit 26
+  test "\${FAKE_HOST_LOGIN:-}" != missing || exit 27
+  echo host_token; exit
+fi
 if test "$1 $2" = 'config get'; then echo ssh; exit; fi
-test "$GH_TOKEN" = selected_pat || exit 24
+if test -z "\${FAKE_HOST_LOGIN:-}"; then test "$GH_TOKEN" = selected_pat || exit 24; fi
 case "$1 $2" in
   'repo create')
     for arg in "$@"; do case "$arg" in --source=*) source=\${arg#--source=} ;; esac; done
@@ -99,11 +122,11 @@ afterEach(async () => {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
   }
+  storage.close();
   await fs.rm(root, { recursive: true, force: true });
 });
 
-function invoke(name: string, args: Record<string, unknown>) {
-  const registry = createCommandRegistry();
+async function invoke(name: string, args: Record<string, unknown>) {
   const handler = registry.get(name);
   if (!handler) throw new Error(`Unknown command: ${name}`);
   return handler(args, { storage, runtime: { gitHubCli } } as unknown as CommandContext);
@@ -189,4 +212,89 @@ test("the real credential helper overrides host helpers, rejects other hosts/pro
   expect(await gitHubGitCredentials(storage, "https://example.com/repo.git")).toEqual({
     gitOptions: [],
   });
+});
+
+function selectHost(login: "host_token" | "missing") {
+  storage.loadConfig = StorageService.prototype.loadConfig.bind(storage);
+  process.env.FAKE_HOST_LOGIN = login;
+}
+
+test("host login pushes an SSH origin and copies a private HTTPS project without a Git helper", async () => {
+  selectHost("host_token");
+  const scratch = path.join(root, "scratch");
+  await invoke("create_project_from_scratch", { localPath: scratch });
+  const clone = path.join(root, "copy");
+  const gitUrl = "https://github.com/pat-owner/private.git";
+  const requestKey = crypto.randomUUID();
+  await invoke("start_project_clone", { gitUrl, localPath: clone, requestKey });
+  const deadline = Date.now() + 15_000;
+  let job;
+  do {
+    await Bun.sleep(20);
+    job = (await invoke("get_project_clone", { requestKey })) as { state: string };
+  } while (job.state === "running" && Date.now() < deadline);
+  expect(job).toMatchObject({ state: "completed" });
+  expect((await runCommand("git", ["-C", clone, "rev-parse", "HEAD"])).stdout).toBe(
+    (await runCommand("git", ["-C", scratch, "rev-parse", "HEAD"])).stdout,
+  );
+  const config = await fs.readFile(path.join(clone, ".git", "config"), "utf8");
+  expect(config).toContain(gitUrl);
+  expect(config).not.toContain("host_token");
+  expect(config).not.toContain("credential");
+  expect(
+    (await fs.readFile(process.env.FAKE_GH_LOG!, "utf8")).match(
+      /auth token --hostname github.com/g,
+    ),
+  ).toHaveLength(2);
+
+  // A later fetch uses the checkout's own origin. No token in the Git
+  // process, even if the checkout has other remotes and local hooks.
+  await runRemoteGit(
+    "fetch",
+    ["origin"],
+    { cwd: clone, github: { storage, gitHubCli } },
+    async (command, args, options) => {
+      expect(options?.env?.ORKESTRATOR_GITHUB_TOKEN).toBeUndefined();
+      expect(args?.join(" ")).not.toContain("host_token");
+      return runCommand(command, args, options);
+    },
+  );
+  selectHost("missing");
+  await expect(
+    runRemoteGit("fetch", ["origin"], { cwd: clone, github: { storage, gitHubCli } }),
+  ).rejects.toThrow("gh auth login");
+}, 30_000);
+
+test("a signed-out private clone explains how to supply credentials", async () => {
+  selectHost("missing");
+  await expect(
+    invoke("add_project", {
+      gitUrl: "https://github.com/pat-owner/private.git",
+      localPath: path.join(root, "copy"),
+    }),
+  ).rejects.toThrow(/No usable GitHub credential.*gh auth login.*Settings/);
+  expect(await storage.loadProjects()).toHaveLength(0);
+  await invoke("add_project", {
+    gitUrl: "https://github.com/pat-owner/public.git",
+    localPath: path.join(root, "public"),
+  });
+  expect(await storage.loadProjects()).toHaveLength(1);
+});
+
+test("clone credentials are redacted even when the transport prints the token on failure", async () => {
+  selectHost("host_token");
+  const url = "https://github.com/pat-owner/private.git";
+  const credentials = await gitHubGitCredentials(storage, url, gitHubCli);
+  expect(credentials.gitOptions.join(" ")).not.toContain("host_token");
+  await fs.writeFile(
+    path.join(root, "bin", "git-remote-https"),
+    '#!/bin/sh\necho "refused $ORKESTRATOR_GITHUB_TOKEN" >&2\nexit 1\n',
+  );
+  const error = await invoke("add_project", {
+    gitUrl: url,
+    localPath: path.join(root, "copy"),
+  }).catch((failure: Error) => failure);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).toContain("refused");
+  expect((error as Error).message).not.toContain("host_token");
 });

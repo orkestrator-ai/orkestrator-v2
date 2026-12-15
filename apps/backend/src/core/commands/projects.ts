@@ -354,7 +354,9 @@ export const PROJECT_CREATION_PATH_LOCK_TIMEOUT_MS = 660_000;
 export const PROJECT_CREATION_URL_LOCK_TIMEOUT_MS =
   PROJECT_CREATION_PATH_LOCK_TIMEOUT_MS + PROJECT_CLONE_TIMEOUT_MS + 60_000;
 
-export type AddExistingProjectLockTimeouts = {
+type AddExistingProjectOptions = {
+  gitHubCliSelection?: GitHubCliSelection;
+  cloneOnly?: boolean;
   urlLockTimeoutMs?: number;
   pathLockTimeoutMs?: number;
 };
@@ -502,8 +504,7 @@ export async function addExistingProject(
   requestedPath: string | undefined,
   storage: StorageService,
   run: typeof runCommand,
-  lockTimeouts?: AddExistingProjectLockTimeouts,
-  cloneOnly = false,
+  { cloneOnly = false, gitHubCliSelection, ...lockTimeouts }: AddExistingProjectOptions = {},
 ): Promise<Project> {
   const urlLockTimeoutMs = lockTimeouts?.urlLockTimeoutMs ?? PROJECT_CREATION_URL_LOCK_TIMEOUT_MS;
   const pathLockTimeoutMs =
@@ -574,6 +575,12 @@ export async function addExistingProject(
           }
 
           try {
+            const credentials = await gitHubGitCredentials(
+              storage,
+              gitUrl,
+              gitHubCliSelection,
+              run,
+            );
             await runRemoteGit(
               "clone",
               ["--", gitUrl, "."],
@@ -581,7 +588,7 @@ export async function addExistingProject(
                 cwd: temporaryPath,
                 timeoutMs: PROJECT_CLONE_TIMEOUT_MS,
                 redactValues: [gitUrl],
-                ...(await gitHubGitCredentials(storage, gitUrl)),
+                ...credentials,
               },
               run,
             );
@@ -840,7 +847,7 @@ export async function createProjectFromScratch(
       const gitUrl = await readOriginUrl(projectPath, run);
       if (!gitUrl) throw new Error("Could not verify the origin remote");
 
-      const gitCredentials = await gitHubGitCredentials(storage, gitUrl);
+      const gitCredentials = await gitHubGitCredentials(storage, gitUrl, gitHubCliSelection, run);
       await runRemoteGit(
         "push",
         ["--set-upstream", "origin", "main"],

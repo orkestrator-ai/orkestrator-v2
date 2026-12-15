@@ -65,7 +65,11 @@ export {
   type GitHubCliConfigSource,
   type GitHubCredentialSource,
 } from "./github-credentials.js";
-export { gitHubGitCredentials, gitHubTokenCredentialOptions } from "./github-git-credentials.js";
+export {
+  type GitHubTransferContext,
+  gitHubGitCredentials,
+  gitHubTokenCredentialOptions,
+} from "./github-git-credentials.js";
 export {
   addGitHubPullRequestComment,
   addGitHubPullRequestReviewComment,

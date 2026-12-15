@@ -20,7 +20,7 @@ import { CoordinatorRequestFlights } from "./coordinator/index.js";
 import { DiffStatsTracking } from "./diff-stats-tracking.js";
 import { EnvironmentOperations } from "./environments/index.js";
 import { FeatureBuildTasks } from "./features/index.js";
-import { GitHubCliSelection } from "./git/index.js";
+import { GitHubCliSelection, type GitHubCliConfigSource } from "./git/index.js";
 import { PrMonitorRuntime, type PrMonitorRuntimeOptions } from "./git/pr-monitor-runtime.js";
 import { IntegrationLocks } from "./integration-locks.js";
 import { GitHubCompletionComments } from "./github-completion-comments.js";
@@ -38,6 +38,7 @@ import type { ChangeTrackingService } from "./change-tracking/index.js";
 import type { BackendEmit } from "./backend-emit.js";
 
 export type BackendRuntimeOptions = {
+  gitHubConfig?: GitHubCliConfigSource;
   /** Read at emit time, so a caller may pass a closure over a gateway that does not exist yet. */
   emit: BackendEmit;
   /** Docker-backed container worktree signal; absent in fixtures. */
@@ -132,6 +133,7 @@ export class BackendRuntime {
 
   constructor(options: BackendRuntimeOptions) {
     this.diffStats = new DiffStatsTracking({
+      github: options.gitHubConfig && { storage: options.gitHubConfig, gitHubCli: this.gitHubCli },
       emit: options.emit,
       onScanEvent: (event) => this.changeTracking?.onDiffScanEvent(event),
       worktreeSignal: options.worktreeSignal,

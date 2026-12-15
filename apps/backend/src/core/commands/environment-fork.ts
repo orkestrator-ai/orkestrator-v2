@@ -16,7 +16,7 @@ import {
 } from "./agent-support.js";
 import type { CommandContext } from "./context.js";
 import { toClientEnvironment } from "./terminal.js";
-import { runRemoteGit } from "../git/index.js";
+import { runRemoteGit, type GitHubTransferContext } from "../git/index.js";
 import { environmentHasDeletionTombstone } from "@orkestrator/protocol/node-summaries";
 
 const GIT_REMOTE_QUERY_TIMEOUT_MS = 30_000;
@@ -137,23 +137,33 @@ function remoteRefsContainCommit(stdout: string): boolean {
   return stdout.split("\n").some((ref) => ref && !ref.endsWith("/HEAD"));
 }
 
-async function lsRemoteCommitTips(remoteUrl: string): Promise<string> {
+async function lsRemoteCommitTips(
+  remoteUrl: string,
+  github?: GitHubTransferContext,
+): Promise<string> {
   const { stdout } = await runRemoteGit("ls-remote", ["--", remoteUrl], {
+    github,
     timeoutMs: GIT_REMOTE_QUERY_TIMEOUT_MS,
   });
   return stdout;
 }
 
-async function fetchProjectRemotes(localPath: string, remoteUrl?: string): Promise<void> {
+async function fetchProjectRemotes(
+  localPath: string,
+  remoteUrl?: string,
+  github?: GitHubTransferContext,
+): Promise<void> {
   try {
     await runRemoteGit("fetch", ["--prune", "origin"], {
       cwd: localPath,
+      github,
       timeoutMs: GIT_FETCH_TIMEOUT_MS,
     });
   } catch (error) {
     if (!remoteUrl) throw error;
     await runRemoteGit("fetch", ["--prune", "--", remoteUrl], {
       cwd: localPath,
+      github,
       timeoutMs: GIT_FETCH_TIMEOUT_MS,
     });
   }
@@ -179,11 +189,12 @@ async function localRemotesContainCommit(localPath: string, commit: string): Pro
 async function assertCommitPublishedToRemote(
   project: Pick<Project, "localPath" | "gitUrl">,
   commit: string,
+  github?: GitHubTransferContext,
 ): Promise<void> {
   const remoteUrl = project.gitUrl?.trim() || undefined;
   if (remoteUrl) {
     try {
-      if (lsRemoteHasCommit(await lsRemoteCommitTips(remoteUrl), commit)) return;
+      if (lsRemoteHasCommit(await lsRemoteCommitTips(remoteUrl, github), commit)) return;
     } catch {
       if (!project.localPath) {
         throw couldNotVerifyPublishedError("Check the project's remote URL and try again.");
@@ -198,7 +209,7 @@ async function assertCommitPublishedToRemote(
   if (!project.localPath) throw unpublishedContainerForkError();
 
   try {
-    await fetchProjectRemotes(project.localPath, remoteUrl);
+    await fetchProjectRemotes(project.localPath, remoteUrl, github);
   } catch {
     throw couldNotVerifyPublishedError("Fetch the project checkout and try again.");
   }
@@ -211,13 +222,14 @@ export async function assertForkCommitUsable(
   project: Pick<Project, "localPath" | "gitUrl">,
   commit: string,
   environmentType: EnvironmentType,
+  github?: GitHubTransferContext,
 ): Promise<void> {
   if (!FULL_COMMIT_RE.test(commit)) {
     throw new Error("Cannot determine this environment's current commit");
   }
 
   if (environmentType !== "local") {
-    await assertCommitPublishedToRemote(project, commit);
+    await assertCommitPublishedToRemote(project, commit, github);
     return;
   }
 
@@ -227,7 +239,7 @@ export async function assertForkCommitUsable(
   if (await gitRefExists(project.localPath, commit)) return;
 
   try {
-    await fetchProjectRemotes(project.localPath, project.gitUrl?.trim() || undefined);
+    await fetchProjectRemotes(project.localPath, project.gitUrl?.trim() || undefined, github);
   } catch {
     throw new Error(
       "Could not verify this environment's current commit in the project checkout. Fetch the project checkout and try again.",
@@ -269,7 +281,8 @@ export async function forkEnvironmentRecord(
   }
 
   const base = options.base ?? (await resolveEnvironmentForkBase(source, project));
-  await assertForkCommitUsable(project, base.commit, environmentType);
+  const github = { storage, gitHubCli: context.runtime?.gitHubCli };
+  await assertForkCommitUsable(project, base.commit, environmentType, github);
 
   const repoConfig = await storage.getRepositoryConfig(project.id);
   const existingEnvironments = await storage.getEnvironmentsByProject(project.id);
@@ -288,6 +301,7 @@ export async function forkEnvironmentRecord(
   if (source.allowedDomains) env.allowedDomains = [...source.allowedDomains];
   if (source.agentSettings) env.agentSettings = { ...source.agentSettings };
   env.branch = await allocateEnvironmentBranchName({
+    github,
     name: env.name,
     environmentId: env.id,
     siblingEnvironments: existingEnvironments,

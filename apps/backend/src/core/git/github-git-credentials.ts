@@ -74,22 +74,41 @@ export interface GitHubTransferContext {
   gitHubCli?: GitHubCliSelection;
 }
 
-// An existing checkout may fetch several remotes at once and run repository
-// hooks. Resolve the login only inside Git's github.com credential request,
-// keeping the token out of the parent Git environment and all other helpers.
+/**
+ * Host-mode authentication for a transfer from an existing checkout, or
+ * `undefined` when Settings selects a PAT (existing checkouts then keep the
+ * host's own Git authentication).
+ *
+ * An existing checkout may fetch several remotes at once and run repository
+ * hooks, so the token never enters the Git process environment: the helper
+ * reads it with the selected `gh` only inside Git's github.com credential
+ * request. The login is checked once up front, and host github.com helpers
+ * (keychain, credential manager, store) are replaced only while it exists.
+ * Signed out, they stay in charge, so a working host login keeps working.
+ * Signed in, they are cleared for github.com, so none of them is asked first
+ * or receives the gh token to store. Other hosts and SSH remotes keep their
+ * own authentication either way.
+ */
 export async function hostGitHubCredentialOptions(
   context: GitHubTransferContext,
-): Promise<string[]> {
+  run?: typeof runCommand,
+): Promise<{ gitOptions: string[]; missingGitHubLogin: boolean } | undefined> {
   const { global } = await context.storage.loadConfig();
-  if (gitHubCredentialSource(global) !== "host-cli") return [];
+  if (gitHubCredentialSource(global) !== "host-cli") return undefined;
+  if (!(await getHostGitHubToken(context.gitHubCli, run))) {
+    return { gitOptions: [], missingGitHubLogin: true };
+  }
   const executable = gitHubCli(context.gitHubCli).replaceAll("'", "'\\''");
   const helper = tokenHelper(`unset GH_TOKEN GITHUB_TOKEN
     ORKESTRATOR_GITHUB_TOKEN=$('${executable}' ${HOST_GITHUB_TOKEN_ARGS.join(" ")} 2>/dev/null) || return 0
     test -n "$ORKESTRATOR_GITHUB_TOKEN" || return 0`);
-  return [
-    "-c",
-    "credential.https://github.com.helper=",
-    "-c",
-    `credential.https://github.com.helper=${helper}`,
-  ];
+  return {
+    gitOptions: [
+      "-c",
+      "credential.https://github.com.helper=",
+      "-c",
+      `credential.https://github.com.helper=${helper}`,
+    ],
+    missingGitHubLogin: false,
+  };
 }

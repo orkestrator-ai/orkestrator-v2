@@ -112,6 +112,10 @@ export async function nonInteractiveGitEnv(
   return result;
 }
 
+/** Git could not get a username or password for an HTTPS github.com remote. */
+const GITHUB_HTTPS_CREDENTIAL_FAILURE =
+  /could not read (?:username|password) for 'https:\/\/(?:[^@'\s]+@)?github\.com[/']/i;
+
 type RemoteGitCommand = "fetch" | "pull" | "push" | "clone" | "ls-remote";
 type RemoteGitOptions = NonNullable<Parameters<typeof runCommand>[2]> & {
   gitOptions?: string[];
@@ -131,7 +135,8 @@ export async function runRemoteGit(
   { gitOptions = [], missingGitHubLogin, github, ...options }: RemoteGitOptions = {},
   run: typeof runCommand = runCommand,
 ) {
-  const hostOptions = github ? await hostGitHubCredentialOptions(github) : [];
+  const host = github ? await hostGitHubCredentialOptions(github) : undefined;
+  const hostOptions = host?.gitOptions ?? [];
   const token = options.env?.ORKESTRATOR_GITHUB_TOKEN;
   try {
     return await run(
@@ -155,19 +160,23 @@ export async function runRemoteGit(
       },
     );
   } catch (error) {
+    if (!(error instanceof Error)) throw error;
     if (
-      error instanceof Error &&
-      ((missingGitHubLogin &&
-        /could not read (?:username|password)|authentication failed|terminal prompts disabled/i.test(
-          error.message,
-        )) ||
-        (hostOptions.length &&
-          /could not read (?:username|password) for 'https:\/\/(?:[^@'\s]+@)?github\.com[\/']/i.test(
-            error.message,
-          )))
+      missingGitHubLogin &&
+      /could not read (?:username|password)|authentication failed|terminal prompts disabled/i.test(
+        error.message,
+      )
     ) {
       throw new Error(
         "No usable GitHub credential is available on this machine. Run `gh auth login` here or configure a personal access token in Settings under GitHub authentication, then retry.",
+      );
+    }
+    // Existing checkouts never use the PAT, so only suggest what they can use.
+    if (host && GITHUB_HTTPS_CREDENTIAL_FAILURE.test(error.message)) {
+      throw new Error(
+        host.missingGitHubLogin
+          ? "No GitHub credential is available for this checkout's github.com remote. Run `gh auth login` on this machine with the GitHub CLI Orkestrator uses, or set up a Git credential helper for github.com, then retry."
+          : "The GitHub CLI login on this machine could not authenticate this checkout's github.com remote. Check `gh auth status` and sign in again with `gh auth login`, then retry.",
       );
     }
     throw error;

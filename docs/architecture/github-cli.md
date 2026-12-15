@@ -123,10 +123,20 @@ reviews, merges and branch deletion). Containers have their own setting; see
   public repositories or use working SSH keys or Git helpers. If Git cannot
   get HTTPS credentials, the error points to sign-in and the PAT setting.
 - **Existing checkouts** can fetch from several remotes in one command. In host
-  mode the backend installs a temporary helper scoped to `https://github.com`
-  that reads the login with the selected `gh auth token` only when Git requests
-  credentials. Other hosts and SSH keep their own authentication. The token
-  stays out of the parent Git process and repository hooks.
+  mode the backend first checks that the selected `gh` has a login. If it does,
+  the transfer replaces the host's `https://github.com` credential helpers with
+  a temporary one that reads the login with `gh auth token` only when Git
+  requests credentials. No host helper is asked first or receives the token to
+  store, and the token stays out of the parent Git process and repository
+  hooks. If `gh` is signed out, the host's own helpers (keychain, credential
+  manager, store) stay in charge, so a working Git login for github.com keeps
+  working. Other hosts and SSH remotes always keep their own authentication: an
+  SSH origin, including one `gh repo create` or an SSH clone URL recorded during
+  project setup, still needs a working SSH key for later fetches. Existing
+  checkouts never use the PAT: in PAT mode they use only the host's Git
+  authentication and report Git's own error, and in host mode a github.com
+  sign-in failure suggests `gh auth login` or a Git credential helper, never
+  the PAT setting.
 
 `git/github-credentials.ts` owns credential selection, host token lookup and the
 host `gh` environment. `git/github-git-credentials.ts` adapts these credentials for project

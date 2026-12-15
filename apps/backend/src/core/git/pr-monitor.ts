@@ -335,6 +335,8 @@ interface PrMonitorEntry {
   /** Latest successfully observed PR identity, including failed persist attempts. */
   observedPr: { url: string; state: PrState } | null;
   baseSha?: string | null;
+  /** Head the latest detection reported, with or without its rollup. */
+  detectedHeadSha?: string | null;
   /** Head confirmed by the separately fetched check rollup. */
   headSha: string | null;
   lastSuccessfulCheckStartedAt: string | null;
@@ -1683,6 +1685,7 @@ export class PrMonitorService {
       entry.autoMergeRequested = detection.autoMergeRequested;
     }
     entry.baseSha = detection.baseSha ?? null;
+    entry.detectedHeadSha = detection.headSha ?? null;
     // Only a head with checks read for that head can authorize unattended merge.
     entry.headSha =
       detection.checkSummaryStatus === "succeeded" ? (detection.headSha ?? null) : null;
@@ -1943,6 +1946,7 @@ export class PrMonitorService {
       viewerCanMerge: entry.viewerCanMerge,
       mergeability: entry.target.prMergeability ?? null,
       baseSha: entry.baseSha,
+      detectedHeadSha: entry.detectedHeadSha,
       headSha: entry.headSha,
       lastSuccessfulCheckStartedAt: entry.lastSuccessfulCheckStartedAt,
     };
@@ -1965,6 +1969,7 @@ export class PrMonitorService {
     }
     if (shouldClearSummary) {
       entry.baseSha = null;
+      entry.detectedHeadSha = null;
       entry.headSha = null;
       entry.lastSuccessfulCheckStartedAt = null;
       entry.checkSummary = null;
@@ -2122,6 +2127,7 @@ function isSameObservableState(
 ): boolean {
   return (
     a.baseSha === b.baseSha &&
+    a.detectedHeadSha === b.detectedHeadSha &&
     a.headSha === b.headSha &&
     a.mergeability === b.mergeability &&
     a.lastSuccessfulCheckStartedAt === b.lastSuccessfulCheckStartedAt &&

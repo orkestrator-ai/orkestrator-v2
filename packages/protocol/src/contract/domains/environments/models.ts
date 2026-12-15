@@ -382,7 +382,14 @@ export const clientEnvironmentFields = {
   /** Remote commits observed at the start of the current Resolve. */
   autoMergeResolveBaseSha: optionalString,
   autoMergeResolveRetryReason: optionalString,
-  manualResolveRequestId: optionalString,
+  /**
+   * Request whose turn outcome decides the armed re-check token, manual or
+   * automatic. Unlike `autoMergeResolveRequestId` it survives turning
+   * auto-merge off, and lives until the token is consumed or replaced.
+   */
+  resolveOutcomeRequestId: optionalString,
+  /** Outcome request of the last consumed Resolve episode, for retry continuity. */
+  autoMergeResolveLastRequestId: optionalString,
   autoMergeResolveHeadSha: optionalString,
   autoMergeResolveAttempts: optionalNumber,
   autoMergeResolveEpisodes: optionalNumber,

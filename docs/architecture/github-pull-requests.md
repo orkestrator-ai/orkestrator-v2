@@ -532,15 +532,33 @@ to a minute for the next throttled read. `decideAutoMerge` uses
   `git/pr-auto-merge-resolve-settled.ts`: nothing queued, in flight, unconfirmed
   or still running). Work resuming in a Resolve tab restarts the settle window.
   A conflict reading must start at least 30 seconds after completion. Before
-  retrying, the controller checks the request's durable outcome, including
-  Stop markers, and independently reads the open PR again. An interrupted,
-  failed or unconfirmed turn turns auto-merge off with an explanation. A
-  pending question holds the turn open. If the fresh read disagrees on
-  conflicts, the PR, the base branch or either commit, the controller waits
-  for a new monitor reading without consuming the attempt.
+  retrying, the controller checks the outcome of the turn the token waits on
+  (`resolveOutcomeRequestId`, set by every claim and kept when auto-merge is
+  turned off and on, until the token is consumed or replaced), including Stop
+  markers. A usage-limit resend carries the same work, so the latest request
+  of that lineage answers. Without a recorded outcome, one provider status
+  read settles it (`NativeAgentService.sessionTurnOutcome`) and records it; a
+  read still in progress waits for the next reading. An interrupted, failed
+  or unconfirmed turn turns auto-merge off with an explanation. A token armed
+  without a request, by an older client, is judged by its settled tabs alone.
+  A pending question holds the turn open. The controller then independently
+  reads the open PR again. It compares the head and base commits the monitor's
+  PR detection reported (`detectedHeadSha`, `baseSha`), which a throttled or
+  failed check-rollup read does not withhold; while either is missing it says
+  so in the auto-merge error rather than waiting silently. If the fresh read
+  disagrees on conflicts, the PR, the base branch or either commit, or the
+  monitor publishes a newer reading before the token is consumed, the
+  controller waits for a new monitor reading without consuming the attempt.
 
-  The open tab receives a numbered follow-up explaining which remote commits
-  changed. A new tab gets the complete instructions. Two consecutive attempts
+  A Resolve launch that fails before dispatch rolls back the token and puts
+  back the request identity its claim replaced, so the Resolve that owned the
+  earlier token still answers for it.
+
+  The conversation that ran the previous attempt
+  (`autoMergeResolveLastRequestId`) receives a numbered follow-up explaining
+  which remote commits changed, and is preferred over other open Resolve
+  tabs. Any other conversation, or a new tab, gets the complete instructions.
+  Two consecutive attempts
   that each leave both commits unchanged stop the loop. The three-attempt
   counter resets when both commits move. For older records missing a starting
   base, a changed head still resets it. Ten consecutive conflicting episodes

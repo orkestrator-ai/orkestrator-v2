@@ -156,7 +156,14 @@ export interface PrMonitorEnvironmentState {
   lastSuccessfulCheckAt?: string | null;
   /** Head whose readiness was observed; absent on older backends. */
   headSha?: string | null;
+  /** Base commit the latest PR detection reported. */
   baseSha?: string | null;
+  /**
+   * Head commit the latest PR detection reported, read together with
+   * `baseSha`. Unlike `headSha` it does not wait for the check rollup, so a
+   * throttled or failed rollup read leaves it set.
+   */
+  detectedHeadSha?: string | null;
   mergeability?: GitHubPullRequestMergeability | null;
   /** Start of the answered observation, used to fence pre-opt-in readings. */
   lastSuccessfulCheckStartedAt?: string | null;

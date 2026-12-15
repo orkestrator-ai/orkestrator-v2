@@ -2050,8 +2050,12 @@ export class OrkestratorBackend {
       subscribe: (listener) => context.runtime.prMonitor.onEvent(listener),
       monitorState: (environmentId) =>
         context.runtime.prMonitor.announcedStates().get(environmentId) ?? null,
+      // A turn whose outcome nothing recorded yet (most providers record none
+      // at turn end) is settled by one provider status read, recorded durably.
       resolveOutcome: async (id, requestId) =>
-        resolveOutcome(await storage.listNativeAgentSessions(), id, requestId),
+        resolveOutcome(await storage.listNativeAgentSessions(), id, requestId, (input) =>
+          this.nativeAgents.sessionTurnOutcome(input),
+        ),
       confirmConflict: (environment) =>
         detectEnvironmentPullRequest(environmentToPrMonitorTarget(environment), {
           storage,

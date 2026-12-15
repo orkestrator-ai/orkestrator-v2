@@ -21,6 +21,8 @@ import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failu
 const log = createLogger("pull-request");
 const DESTINATION_HOLD =
   "Pull request destination changed. Review the branch, then turn auto-merge off and on to confirm it again.";
+const AWAITING_PR_COMMITS =
+  "Waiting for GitHub to report the pull request's head and base commits before retrying Resolve.";
 
 /**
  * Auto-merge: the backend merges an environment's open pull request as soon
@@ -40,9 +42,13 @@ const DESTINATION_HOLD =
  * A Resolve, automatic or pressed by hand, holds the armed re-check token
  * while it works. Once every Resolve tab has settled, a conflict reading that
  * started at least 30 seconds later (`PR_AUTO_MERGE_RESOLVE_SETTLE_MS`)
- * must be confirmed against both remote commits. Interrupted, failed or
- * unconfirmed turns stop automatic retries. Two unchanged pairs, three
- * attempts without progress or ten conflicting episodes stop the loop.
+ * must be confirmed against both remote commits. The armed turn's outcome is
+ * read from its request (`resolveOutcomeRequestId`), following a usage-limit
+ * resend to the request that carried the work on: interrupted, failed or
+ * unconfirmed turns stop automatic retries, and one still being read waits.
+ * Two unchanged pairs, three attempts without progress or ten conflicting
+ * episodes stop the loop. A retry reuses the short follow-up prompt only in
+ * the conversation that ran the previous attempt.
  *
  * A merge GitHub refuses because a branch moved under it ("Base branch was
  * modified") is a race, not a failure: it is retried from the next reading,
@@ -88,6 +94,28 @@ export type PrAutoMergeDecision =
 /** A full commit SHA, as the PR monitor reports a head. */
 function isCommitSha(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{40}$/i.test(value);
+}
+
+/**
+ * The head a Resolve is measured against: the one PR detection reported with
+ * the base, which a throttled or failed check-rollup read does not withhold.
+ * Older monitors report only the rollup-confirmed head.
+ */
+function pairHead(reading: PrMonitorEnvironmentState | null | undefined): string | null {
+  return reading?.detectedHeadSha ?? reading?.headSha ?? null;
+}
+
+/** Whether the monitor still holds the reading a Resolve decision was made from. */
+function samePairReading(
+  latest: PrMonitorEnvironmentState | null | undefined,
+  reading: PrMonitorEnvironmentState | null | undefined,
+): boolean {
+  return (
+    pairHead(latest) === pairHead(reading) &&
+    (latest?.baseSha ?? null) === (reading?.baseSha ?? null) &&
+    (latest?.lastSuccessfulCheckStartedAt ?? null) ===
+      (reading?.lastSuccessfulCheckStartedAt ?? null)
+  );
 }
 
 /**
@@ -387,17 +415,18 @@ export class PrAutoMergeController {
       current.autoMergeResolveCompletedAt === environment.autoMergeResolveCompletedAt &&
       current.autoMergeResolveBaseSha === environment.autoMergeResolveBaseSha &&
       current.autoMergeResolveRequestId === environment.autoMergeResolveRequestId &&
-      current.manualResolveRequestId === environment.manualResolveRequestId &&
+      current.resolveOutcomeRequestId === environment.resolveOutcomeRequestId &&
       current.autoMergeResolveHeadSha === environment.autoMergeResolveHeadSha &&
       (current.autoMergeResolveEpisodes ?? 0) === (environment.autoMergeResolveEpisodes ?? 0) &&
       (current.autoMergeResolveAttempts ?? 0) === (environment.autoMergeResolveAttempts ?? 0);
     // A Resolve still working has not pushed yet, so the head now is the one
     // its progress is measured from. An automatic launch records it at launch.
+    const readingHead = pairHead(reading);
     const startHead =
-      settled !== true && !environment.autoMergeResolveHeadSha && isCommitSha(reading?.headSha)
+      settled !== true && !environment.autoMergeResolveHeadSha && isCommitSha(readingHead)
         ? {
-            autoMergeResolveHeadSha: reading.headSha,
-            autoMergeResolveBaseSha: reading.baseSha ?? undefined,
+            autoMergeResolveHeadSha: readingHead,
+            autoMergeResolveBaseSha: reading?.baseSha ?? undefined,
           }
         : {};
     if (!Number.isFinite(completedAt)) {
@@ -424,12 +453,16 @@ export class PrAutoMergeController {
     }
     const checkedAt = Date.parse(reading?.lastSuccessfulCheckStartedAt ?? "");
     if (!(checkedAt >= completedAt + PR_AUTO_MERGE_RESOLVE_SETTLE_MS)) return;
-    const requestId = environment.autoMergeResolveRequestId ?? environment.manualResolveRequestId;
-    if (this.options.resolveOutcome) {
-      const outcome = requestId
-        ? await this.options.resolveOutcome(environmentId, requestId)
-        : "unknown";
+    // The armed turn's own request answers for it, even across an auto-merge
+    // toggle. A token armed without one (an older client) has no outcome to
+    // read, so its settled tabs alone decide, as they always did.
+    const requestId = environment.resolveOutcomeRequestId ?? environment.autoMergeResolveRequestId;
+    if (this.options.resolveOutcome && requestId) {
+      const outcome = await this.options.resolveOutcome(environmentId, requestId);
       if (this.closed) return;
+      // Not known yet: the provider is still being asked. The next reading
+      // asks again, and keeps the token meanwhile.
+      if (outcome === "pending") return;
       if (outcome !== "completed") {
         const reason =
           outcome === "interrupted"
@@ -452,36 +485,42 @@ export class PrAutoMergeController {
     // A monitor reading may still describe an earlier push. Confirm both refs
     // in an independent, uncached PR read before spending another turn.
     if (this.options.confirmConflict) {
-      if (!isCommitSha(reading?.headSha) || !isCommitSha(reading?.baseSha)) return;
+      if (!isCommitSha(readingHead) || !isCommitSha(reading?.baseSha)) {
+        // Say why nothing happens rather than holding the token silently.
+        if (environment.autoMergeError !== AWAITING_PR_COMMITS) {
+          await this.options.storage.updateEnvironment(
+            environmentId,
+            { autoMergeError: AWAITING_PR_COMMITS },
+            unchanged,
+          );
+        }
+        return;
+      }
       const remote = await this.options.confirmConflict(environment);
       if (
         this.closed ||
         remote?.state !== "open" ||
         remote.url !== environment.prUrl ||
         remote.hasMergeConflicts !== true ||
-        remote.headSha !== reading.headSha ||
-        remote.baseSha !== reading.baseSha ||
+        remote.headSha !== readingHead ||
+        remote.baseSha !== reading?.baseSha ||
         remote.baseBranch !== environment.prBaseBranch
       )
         return;
-      const latest = this.options.monitorState(environmentId);
       if (
-        latest?.headSha !== reading.headSha ||
-        latest.baseSha !== reading.baseSha ||
-        latest.lastSuccessfulCheckStartedAt !== reading.lastSuccessfulCheckStartedAt ||
+        !samePairReading(this.options.monitorState(environmentId), reading) ||
         (await this.options.resolveSettled?.(environmentId)) === false
       )
         return;
     }
     const startedAt = environment.autoMergeResolveHeadSha;
     const headMoved =
-      isCommitSha(startedAt) && isCommitSha(reading?.headSha) && reading.headSha !== startedAt;
+      isCommitSha(startedAt) && isCommitSha(readingHead) && readingHead !== startedAt;
     const episodes = (environment.autoMergeResolveEpisodes ?? 0) + 1;
     const knownBase =
       isCommitSha(environment.autoMergeResolveBaseSha) && isCommitSha(reading?.baseSha);
     const baseMoved = knownBase && environment.autoMergeResolveBaseSha !== reading?.baseSha;
-    const samePair =
-      knownBase && !baseMoved && isCommitSha(startedAt) && startedAt === reading?.headSha;
+    const samePair = knownBase && !baseMoved && isCommitSha(startedAt) && startedAt === readingHead;
     const reason = baseMoved
       ? "base"
       : samePair
@@ -514,9 +553,14 @@ export class PrAutoMergeController {
         autoMergeResolveHeadSha: undefined,
         autoMergeResolveBaseSha: undefined,
         autoMergeResolveRetryReason: reason,
+        ...(requestId ? { autoMergeResolveLastRequestId: requestId } : {}),
+        ...(environment.autoMergeError === AWAITING_PR_COMMITS ? { autoMergeError: null } : {}),
         prRecheckAfterAgentCompletionArmedAt: undefined,
       },
-      unchanged,
+      // Consume only for the pair just confirmed: a newer reading that landed
+      // during the awaits above needs its own confirmation first.
+      (current) =>
+        unchanged(current) && samePairReading(this.options.monitorState(environmentId), reading),
     );
     if (this.closed) return;
     // The finished launch's hold must not delay the next one; the follow-up
@@ -619,7 +663,7 @@ export class PrAutoMergeController {
     if (!configured || this.closed) return false;
     // Read before the launch: by the time it returns, the Resolve may have pushed.
     const reading = this.options.monitorState(environment.id);
-    const headSha = reading?.headSha;
+    const headSha = pairHead(reading);
     const targetBranch = current.prBaseBranch?.trim() || current.autoMergeBaseRef || configured;
     const result = await this.options.invoke<{ status?: unknown; error?: unknown }>(
       "launch_native_agent_job",

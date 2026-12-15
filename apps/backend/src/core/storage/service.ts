@@ -97,7 +97,7 @@ import type { PendingAgentMailInject } from "./agent-mail-injects.js";
 import type { AgentMailSender } from "./agent-mail-store.js";
 import type { AgentMailRepository } from "./agent-mail.js";
 import type { ConfigRepository } from "./config.js";
-import type { ProjectsRepository } from "./projects.js";
+import type { PrResolveIdentity, ProjectsRepository } from "./projects.js";
 import type {
   AgentActivitySource,
   AgentActivityState,
@@ -594,7 +594,12 @@ export class StorageService {
       autoMergeEnabledAt?: string;
       requestId?: string;
     },
-  ): Promise<{ environment: Environment; armedAt: string | null; previousArmedAt?: string }> {
+  ): Promise<{
+    environment: Environment;
+    armedAt: string | null;
+    previousArmedAt?: string;
+    previousResolve?: PrResolveIdentity;
+  }> {
     return this.repos.projects.armPrRecheckAfterAgentCompletion(environmentId, claim);
   }
 
@@ -602,11 +607,13 @@ export class StorageService {
     environmentId: string,
     armedAt: string,
     previousArmedAt?: string,
+    previousResolve?: PrResolveIdentity,
   ): Promise<Environment> {
     return this.repos.projects.disarmPrRecheckAfterAgentCompletion(
       environmentId,
       armedAt,
       previousArmedAt,
+      previousResolve,
     );
   }
 

@@ -1,17 +1,54 @@
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { Environment, PersistedNativeAgentSession } from "../models.js";
+import { latestRequestOf } from "../native-agent/index.js";
 
-export type ResolveOutcome = "completed" | "failed" | "interrupted" | "unknown";
+/**
+ * How the turn behind an armed Resolve ended. `pending` means ask again on a
+ * later reading; `unknown` means the outcome cannot be established.
+ */
+export type ResolveOutcome = "completed" | "failed" | "interrupted" | "pending" | "unknown";
 
-export function resolveOutcome(
+/** A provider-backed outcome read for one turn, such as `NativeAgentService.sessionTurnOutcome`. */
+export type ResolveTurnOutcomeReader = (input: {
+  environmentId: string;
+  agent: AgentPlatform;
+  logicalSessionKey: string;
+  requestId: string;
+}) => Promise<{ outcome: "completed" | "failed" | "pending" | "unknown" }>;
+
+/**
+ * The outcome of the Resolve that `requestId` started. A usage-limit resend
+ * carries the same work under a derived ID, so the latest request of that
+ * lineage answers: a stopped turn the resend then finished has completed.
+ * Without a recorded outcome, `readTurn` asks the provider once the turn has
+ * settled and records the answer durably.
+ */
+export async function resolveOutcome(
   sessions: readonly PersistedNativeAgentSession[],
   environmentId: string,
   requestId: string,
-): ResolveOutcome {
+  readTurn?: ResolveTurnOutcomeReader,
+): Promise<ResolveOutcome> {
   for (const session of sessions) {
     if (session.environmentId !== environmentId) continue;
-    if (session.interruptedRequestIds?.includes(requestId)) return "interrupted";
-    const result = session.turnOutcomes?.find((turn) => turn.requestId === requestId);
-    if (result) return result.outcome;
+    const latest = latestRequestOf(session, requestId);
+    if (!latest) continue;
+    if (session.interruptedRequestIds?.includes(latest)) return "interrupted";
+    const recorded = session.turnOutcomes?.find((turn) => turn.requestId === latest);
+    if (recorded) return recorded.outcome;
+    if (!readTurn) return "unknown";
+    try {
+      return (
+        await readTurn({
+          environmentId,
+          agent: session.agent,
+          logicalSessionKey: session.logicalSessionKey,
+          requestId: latest,
+        })
+      ).outcome;
+    } catch {
+      return "pending";
+    }
   }
   return "unknown";
 }

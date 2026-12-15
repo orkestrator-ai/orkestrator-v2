@@ -503,6 +503,31 @@ export class ControlRequestConflictError extends Error {
   }
 }
 
+/**
+ * The Resolve request identity a re-check claim can replace. A launch that
+ * fails before dispatch puts these back with the token it rolls back.
+ */
+export type PrResolveIdentity = Pick<
+  Environment,
+  | "autoMergeResolveRequestId"
+  | "autoMergeResolveCompletedAt"
+  | "autoMergeResolveHeadSha"
+  | "autoMergeResolveBaseSha"
+  | "autoMergeResolveRetryReason"
+  | "resolveOutcomeRequestId"
+>;
+
+function prResolveIdentity(environment: Environment): PrResolveIdentity {
+  return {
+    autoMergeResolveRequestId: environment.autoMergeResolveRequestId,
+    autoMergeResolveCompletedAt: environment.autoMergeResolveCompletedAt,
+    autoMergeResolveHeadSha: environment.autoMergeResolveHeadSha,
+    autoMergeResolveBaseSha: environment.autoMergeResolveBaseSha,
+    autoMergeResolveRetryReason: environment.autoMergeResolveRetryReason,
+    resolveOutcomeRequestId: environment.resolveOutcomeRequestId,
+  };
+}
+
 export class ProjectsRepository {
   private readonly environmentsSnapshot: FrozenStoreSnapshot<Environment[]>;
 
@@ -1317,7 +1342,8 @@ export class ProjectsRepository {
         "autoMergeResolveHeadSha",
         "autoMergeResolveBaseSha",
         "autoMergeResolveRetryReason",
-        "manualResolveRequestId",
+        "resolveOutcomeRequestId",
+        "autoMergeResolveLastRequestId",
         "lifecycleOperationStartedAt",
         "setupSessionId",
         "setupStartedAt",
@@ -1587,6 +1613,7 @@ export class ProjectsRepository {
         environment.autoMergeResolveHeadSha = undefined;
         environment.autoMergeResolveBaseSha = undefined;
         environment.autoMergeResolveRetryReason = undefined;
+        environment.autoMergeResolveLastRequestId = undefined;
         // Off is an explicit `false`, like lifecycleError's `null`: renderers
         // merge snapshots field-by-field, so a dropped key would leave it on.
         environment.autoMerge =
@@ -1637,7 +1664,7 @@ export class ProjectsRepository {
         !environment.prRecheckAfterAgentCompletionArmedAt
       ) {
         environment.autoMergeResolveRequestId = undefined;
-        environment.manualResolveRequestId = undefined;
+        environment.resolveOutcomeRequestId = undefined;
       }
       if (environment.hasMergeConflicts === false) {
         environment.autoMergeResolveAttempts = 0;
@@ -1646,7 +1673,8 @@ export class ProjectsRepository {
         environment.autoMergeResolveHeadSha = undefined;
         environment.autoMergeResolveBaseSha = undefined;
         environment.autoMergeResolveRetryReason = undefined;
-        environment.manualResolveRequestId = undefined;
+        environment.autoMergeResolveLastRequestId = undefined;
+        environment.resolveOutcomeRequestId = undefined;
       }
       if ("tabTeardownIntents" in updates) {
         const intents = updates.tabTeardownIntents;
@@ -1914,7 +1942,12 @@ export class ProjectsRepository {
       autoMergeEnabledAt?: string;
       requestId?: string;
     },
-  ): Promise<{ environment: Environment; armedAt: string | null; previousArmedAt?: string }> {
+  ): Promise<{
+    environment: Environment;
+    armedAt: string | null;
+    previousArmedAt?: string;
+    previousResolve?: PrResolveIdentity;
+  }> {
     return this.enqueueEnvironmentMutation(async () => {
       const environment = await this.requireEnvironment(environmentId);
       if (
@@ -1939,6 +1972,13 @@ export class ProjectsRepository {
           !isEnvironmentReadyForAgents(environment))
       )
         return { environment, armedAt: null };
+      // A failed launch restores exactly what this claim replaced, so the
+      // request that owned the earlier token still answers for it.
+      // An automatic claim keeps its recoverable identity on purpose, so only
+      // the turn it pointed the token at goes back.
+      const previousResolve: PrResolveIdentity = claim?.autoMergePrUrl
+        ? { resolveOutcomeRequestId: environment.resolveOutcomeRequestId }
+        : prResolveIdentity(environment);
       // A manual Resolve owns its own completion; an older automatic outcome
       // must never release its armed token while that manual turn is running.
       if (!claim?.autoMergePrUrl) {
@@ -1948,9 +1988,13 @@ export class ProjectsRepository {
         environment.autoMergeResolveBaseSha = undefined;
         environment.autoMergeResolveRetryReason = undefined;
       }
-      environment.manualResolveRequestId = claim?.autoMergePrUrl ? undefined : claim?.requestId;
       if (claim?.autoMergePrUrl && !environment.autoMergeResolveRequestId)
         environment.autoMergeResolveRequestId = claim.requestId;
+      // The turn this token now waits on: a retried automatic launch keeps
+      // the identity it recovered, a manual one dispatches its own request.
+      environment.resolveOutcomeRequestId = claim?.autoMergePrUrl
+        ? environment.autoMergeResolveRequestId
+        : claim?.requestId;
       const previousArmedAt = environment.prRecheckAfterAgentCompletionArmedAt;
       const now = Date.now();
       const previous = environment.prRecheckAfterAgentCompletionArmedAt
@@ -1965,6 +2009,7 @@ export class ProjectsRepository {
         environment,
         armedAt: environment.prRecheckAfterAgentCompletionArmedAt,
         previousArmedAt,
+        previousResolve,
       };
     });
   }
@@ -1974,12 +2019,28 @@ export class ProjectsRepository {
     environmentId: string,
     armedAt: string,
     previousArmedAt?: string,
+    previousResolve?: PrResolveIdentity,
   ): Promise<Environment> {
     return this.enqueueEnvironmentMutation(async () => {
       const environment = await this.requireEnvironment(environmentId);
       if (environment.prRecheckAfterAgentCompletionArmedAt !== armedAt) return environment;
 
       environment.prRecheckAfterAgentCompletionArmedAt = previousArmedAt;
+      if (previousResolve) {
+        Object.assign(environment, previousResolve);
+        // What changed since the claim still wins: identities that ended
+        // with the opt-in or the conflict stay ended.
+        if (!environment.autoMerge || environment.hasMergeConflicts === false)
+          environment.autoMergeResolveRequestId = undefined;
+        if (environment.hasMergeConflicts === false || !previousArmedAt)
+          environment.resolveOutcomeRequestId = undefined;
+        if (environment.hasMergeConflicts === false) {
+          environment.autoMergeResolveCompletedAt = undefined;
+          environment.autoMergeResolveHeadSha = undefined;
+          environment.autoMergeResolveBaseSha = undefined;
+          environment.autoMergeResolveRetryReason = undefined;
+        }
+      }
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       return environment;

@@ -34,6 +34,7 @@ import {
 } from "../coordinator/index.js";
 import { createAgentModelCatalogReader, resolveFastMode } from "../build-pipeline/index.js";
 import { resolveFollowUp } from "../git/index.js";
+import type { PrResolveIdentity } from "../storage/index.js";
 import { assertValidPromptAttachments } from "../prompt-attachments.js";
 import {
   isNativeAgentJobTabReuse,
@@ -241,6 +242,7 @@ async function launchNativeAgentJobInternal(
 
   let armedAt: string | null = null;
   let previousArmedAt: string | undefined;
+  let previousResolve: PrResolveIdentity | undefined;
   const rollBackCompletionAction = async (): Promise<void> => {
     if (!armedAt) return;
     try {
@@ -248,13 +250,16 @@ async function launchNativeAgentJobInternal(
         environmentId,
         armedAt,
         previousArmedAt,
+        previousResolve,
       );
     } catch (error) {
       log.warn("job.pr-refresh-rollback-failed", { environmentId, error: formatLogError(error) });
     }
   };
 
-  let followUp: string | undefined;
+  // A retry's short prompt relies on the conversation that ran the previous
+  // attempt; any other conversation gets the full instructions.
+  let continuation: { prompt: string; afterRequestId: string } | undefined;
   if (autoMergePrUrl && !context.prAutoMerge?.isActive()) return { status: "skipped" };
   if (completionAction === "refresh-pr-after-agent-completion") {
     const armed = await context.storage.armPrRecheckAfterAgentCompletion(environmentId, {
@@ -264,12 +269,13 @@ async function launchNativeAgentJobInternal(
     });
     armedAt = armed.armedAt;
     previousArmedAt = armed.previousArmedAt;
+    previousResolve = armed.previousResolve;
     if (!armedAt && autoMergePrUrl) return { status: "skipped" };
-    if (autoMergePrUrl) {
-      const env = armed.environment;
-      const target = env.prBaseBranch || env.autoMergeBaseRef || env.autoMergeTargetBranch;
-      if (target) followUp = resolveFollowUp(env, target);
-    }
+    const env = armed.environment;
+    const target = env.prBaseBranch || env.autoMergeBaseRef || env.autoMergeTargetBranch;
+    const followUp = autoMergePrUrl && target ? resolveFollowUp(env, target) : undefined;
+    if (followUp && env.autoMergeResolveLastRequestId)
+      continuation = { prompt: followUp, afterRequestId: env.autoMergeResolveLastRequestId };
     if (autoMergePrUrl && armed.environment.autoMergeResolveRequestId)
       requestId = armed.environment.autoMergeResolveRequestId;
   }
@@ -339,7 +345,8 @@ async function launchNativeAgentJobInternal(
         tabReuse,
         agent,
         enabledAgents: enabled,
-        prompt: followUp ?? prompt,
+        prompt,
+        ...(continuation ? { continuation } : {}),
         mode: conversationMode,
         selection: {
           ...(explicitModel ? { model: explicitModel } : {}),
@@ -354,15 +361,15 @@ async function launchNativeAgentJobInternal(
           await rollBackCompletionAction();
           return { status: "skipped" };
         }
-        // A manual submission can join an identical earlier dispatch. Only
-        // the dispatch it follows will have a recorded turn outcome.
-        if (!autoMergePrUrl && armedAt && resent.dispatchRequestId) {
+        // A submission can join an identical earlier dispatch. Only the
+        // dispatch it follows will have a turn outcome to read.
+        if (armedAt && resent.dispatchRequestId) {
           await context.storage.updateEnvironment(
             environmentId,
-            { manualResolveRequestId: resent.dispatchRequestId },
+            { resolveOutcomeRequestId: resent.dispatchRequestId },
             (current) =>
               current.prRecheckAfterAgentCompletionArmedAt === armedAt &&
-              current.manualResolveRequestId === requestId,
+              current.resolveOutcomeRequestId === requestId,
           );
         }
         return { jobId, environmentId, ...resent, ...completionActionResult };

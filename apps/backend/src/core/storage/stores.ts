@@ -159,6 +159,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "github-delivery": { kind: "document" },
   "public-operations/index": { kind: "document" },
   "control-mcp-voice-interrupts": { kind: "document" },
+  "pending-session-forks": { kind: "record", owner: ownerField("namespace") },
   "environment-cleanup-ledger": { kind: "envelope", collections: ["entries"] },
   "environment-cleanup-sweeps": { kind: "document" },
   "workflow-results": { kind: "envelope", collections: ["entries"] },

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:6e44d74682e4e4f27497f1385c1e807c1199b588aa0aed236f14f786e9c118ef",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "fastMode": {
+          "type": "boolean"
+        },
+        "initialPrompt": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "isReviewTab": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "reasoningEffort": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "string"
+        },
+        "tabType": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "installationId", "namespace", "requestId", "tabId", "tabType"],
+      "type": "object"
+    }
+  }
+}

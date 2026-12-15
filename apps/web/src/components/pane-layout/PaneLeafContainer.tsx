@@ -555,7 +555,6 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
                         data={tab.claudeTmuxData}
                         isActive={isTabActive && isActive}
                         ownsGlobalShortcuts={isTabActive && isActive && isPaneFocused}
-                        initialPrompt={tab.initialPrompt}
                         isReviewTab={tab.isReviewTab}
                         initialAgentModel={tab.initialAgentModel}
                         initialReasoningEffort={tab.initialReasoningEffort}

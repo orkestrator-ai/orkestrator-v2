@@ -66,7 +66,40 @@ const mockOpenDialog = mock(async () => {
 });
 const realSelectSnapshot = { ...realSelect };
 
+const receipt = {
+  installationId: "node",
+  namespace: "ns",
+  operation: {
+    operationId: "op",
+    revision: 2,
+    state: "succeeded" as const,
+    stage: "saved",
+    actions: [],
+  },
+};
+let latest: unknown;
 mock.module("@/lib/backend", () => ({
+  getSettingsSave: async ({ requestId }: { requestId?: string }) =>
+    requestId ? { ...receipt, operation: null } : receipt,
+  saveWorkspaceSettings: async ({
+    targetId,
+    changes,
+  }: {
+    targetId: string;
+    changes: { field: string; after: unknown }[];
+  }) => {
+    const config = changes.filter(
+      (c) => !["name", "gitUrl", "localPath", "icon"].includes(c.field),
+    );
+    const result = await mockPatchRepositorySettings(
+      targetId,
+      Object.fromEntries(config.filter((c) => c.after !== null).map((c) => [c.field, c.after])),
+      config.filter((c) => c.after === null).map((c) => c.field),
+    );
+    latest = result.repositories["project-1"];
+    return receipt;
+  },
+  getRepositoryConfig: async () => latest,
   findProjectIcons: mockFindProjectIcons,
   readHostImageFile: mockReadHostImageFile,
   patchRepositorySettings: mockPatchRepositorySettings,
@@ -905,6 +938,31 @@ describe("RepositorySettings", () => {
       });
     }
 
+    test("a remote icon change releases Save while a local icon choice is kept", async () => {
+      const view = renderSettings({ section: "general" });
+      nextDialogResult = "/icons/logo.png";
+      fireEvent.click(screen.getByLabelText("Icon"));
+      await waitFor(() =>
+        expect(screen.getByTestId("project-icon").getAttribute("src")).toBe(PICKED_ICON),
+      );
+      const conversion = Promise.withResolvers<string>();
+      mockProjectIconFromFile.mockImplementationOnce(() => conversion.promise);
+      fireEvent.click(screen.getByRole("button", { name: "Icon" }));
+      await waitFor(() => expect(mockProjectIconFromFile).toHaveBeenCalledTimes(2));
+      expect(getSaveButton().hasAttribute("disabled")).toBe(true);
+      // Another client replaces the project icon while the conversion runs.
+      view.rerender(
+        <RepositorySettings
+          project={{ ...view.project, icon: "data:image/webp;base64,YQ==" }}
+          open
+          onOpenChange={view.onOpenChange}
+        />,
+      );
+      await act(async () => conversion.resolve("data:image/png;base64,Yg=="));
+      expect(getSaveButton().hasAttribute("disabled")).toBe(false);
+      expect(screen.getByTestId("project-icon").getAttribute("src")).toBe(PICKED_ICON);
+    });
+
     test("Save waits until conversion settles and then saves the converted icon", async () => {
       const conversion = Promise.withResolvers<string>();
       mockProjectIconFromFile.mockImplementationOnce(() => conversion.promise);
@@ -1171,6 +1229,25 @@ describe("RepositorySettings", () => {
       expect(savedConfig.prBaseBranch).toBe("release");
     });
 
+    test("an invalid branch name is reported before any save and can be corrected", async () => {
+      renderSettings({ section: "branches" });
+      fireEvent.change(screen.getByLabelText("Default branch"), {
+        target: { value: "bad branch" },
+      });
+      fireEvent.click(getSaveButton());
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith(
+          "Invalid default branch",
+          expect.objectContaining({ description: '"bad branch" is not a valid branch name.' }),
+        ),
+      );
+      expect(mockPatchRepositorySettings).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("Default branch"), { target: { value: "develop" } });
+      fireEvent.click(getSaveButton());
+      await waitFor(() => expect(mockPatchRepositorySettings).toHaveBeenCalledTimes(1));
+      expect(getSavedConfig().defaultBranch).toBe("develop");
+    });
+
     test("uses the authoritative response to preserve backend-owned environment state", async () => {
       updateRepositoryConfigImpl = (_projectId: string, repoConfig: unknown) =>
         Promise.resolve({
@@ -1280,7 +1357,7 @@ describe("RepositorySettings", () => {
       expect((getSaveButton() as HTMLButtonElement).disabled).toBe(true);
     });
 
-    test("omits an out-of-range entry port on save", async () => {
+    test("rejects an out-of-range entry port before saving", async () => {
       renderSettings({ section: "ports" });
 
       fireEvent.change(screen.getByLabelText("Container entry port"), {
@@ -1288,8 +1365,8 @@ describe("RepositorySettings", () => {
       });
       fireEvent.click(getSaveButton());
 
-      await waitFor(() => expect(mockPatchRepositorySettings).toHaveBeenCalledTimes(1));
-      expect(getSavedConfig().entryPort).toBeUndefined();
+      expect(mockToastError).toHaveBeenCalledWith("Entry port must be between 1 and 65535");
+      expect(mockPatchRepositorySettings).not.toHaveBeenCalled();
     });
   });
 
@@ -1533,7 +1610,8 @@ describe("RepositorySettings", () => {
         nodeId: LEAF_ID,
         invoke: {
           get_git_remote_url: "git@github.com:me/vulkanglass.git",
-          patch_repository_settings: () => makeConfig(),
+          get_settings_save: receipt,
+          save_workspace_settings: receipt,
           get_opencode_model_catalog_cache: null,
         },
       });
@@ -1546,9 +1624,17 @@ describe("RepositorySettings", () => {
       expect(mockGetGitRemoteUrl).not.toHaveBeenCalled();
 
       fireEvent.click(getSaveButton());
-      await waitFor(() => expect(client.calls("patch_repository_settings")).toHaveLength(1));
-      expect(client.calls("patch_repository_settings")[0]?.args).toEqual(
-        expect.objectContaining({ projectId: "project-1" }),
+      await waitFor(() => expect(client.calls("save_workspace_settings")).toHaveLength(1));
+      expect(client.calls("save_workspace_settings")[0]?.args).toEqual(
+        expect.objectContaining({
+          targetId: "project-1",
+          changes: [
+            expect.objectContaining({
+              field: "gitUrl",
+              after: "git@github.com:me/vulkanglass.git",
+            }),
+          ],
+        }),
       );
       expect(mockPatchRepositorySettings).not.toHaveBeenCalled();
     });

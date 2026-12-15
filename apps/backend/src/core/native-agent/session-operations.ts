@@ -536,13 +536,15 @@ export class NativeAgentSessionOperations {
   }
 
   async forkProjectionSession(
-    input: NativeAgentProjectionInput & { messageId?: string },
+    input: NativeAgentProjectionInput & { messageId?: string; expectedSessionId?: string },
   ): Promise<NativeAgentForkOutcome> {
     if (!nativeCapabilities(input.agent).fork) {
       throw new Error(`${input.agent} does not support session forks`);
     }
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) throw new Error("Native agent session was not found");
+    if (input.expectedSessionId && resolved.session.providerSessionId !== input.expectedSessionId)
+      throw new Error("Fork source changed");
     if (!resolved.provider.forkSession) {
       throw new Error(`${input.agent} does not support session forks`);
     }
@@ -730,10 +732,15 @@ export class NativeAgentSessionOperations {
     );
   }
   async updateProjectionControls(
-    input: NativeAgentProjectionInput & { update: NativeAgentControlUpdate },
+    input: NativeAgentProjectionInput & {
+      update: NativeAgentControlUpdate;
+      expectedSessionId?: string;
+    },
   ): Promise<NativeAgentSessionProjection | null> {
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) return null;
+    if (input.expectedSessionId && resolved.session.providerSessionId !== input.expectedSessionId)
+      throw new Error("Session changed before control update");
     // Prefer body-free state for validation (efficiency report T-3).
     const needsModelCatalog =
       input.update.modelId !== undefined ||

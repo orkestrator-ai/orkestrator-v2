@@ -134,6 +134,24 @@ mail benchmark or anything it imports. The runner's isolated rerun passed
 all 20 tests in 3.14 s (artifacts in `/tmp/orkestrator-test-run.2QP4mD`).
 `mise run flaky:recurrence -- 10254 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0` reported the case open.
 
+### Project sync integrity review fixes
+
+On 2026-12-13 the Address Findings stage of the project sync integrity
+pipeline merged `origin/main` (merge base
+`473c88c49c973db04add12bf1806e1939c03238e`) and reran
+`mise run test:logged -- --name review-default-tests -- mise run test`,
+which exited 1 after 861.9 s of test groups on a busy host (the
+contention-sensitive groups took over 800 s). Only the root Node group
+failed: 2,748 passed, one failed, one skipped across 221 files.
+`SIGINT unwinds configured fixtures and awaits cleanup before exit` in
+`tests/unit/tmux-mail-benchmark.test.ts:167` hit `ENOENT` opening the
+fixture's `events` file after 3,434.44 ms. The branch changes settings
+saves, project notes and a release packaging test, none of which the mail
+benchmark imports. The runner's isolated retry passed (3.3 s), and
+`mise run test:files -- ./tests/unit/tmux-mail-benchmark.test.ts` then
+passed all 20 tests. `mise run flaky:recurrence -- 10254 --base 473c88c49c973db04add12bf1806e1939c03238e`
+reported the case open.
+
 ### Backend diff reviews address findings, and the mail benchmark fix
 
 The Address Findings stage on branch `backend-diff-reviews-2340e43a6f2a-r1`

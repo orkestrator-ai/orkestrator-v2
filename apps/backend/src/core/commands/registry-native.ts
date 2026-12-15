@@ -1,3 +1,4 @@
+import { registerTabActions } from "./registry-tab-actions.js";
 import { parseToolOutputReadInput } from "@orkestrator/protocol/native-agent-tool-output";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import { withAsyncArgumentFailures } from "./registry-async-args.js";
@@ -96,10 +97,11 @@ function discoverySectionTokens(value: unknown): NativeAgentDiscoverySectionToke
 
 export function registerNativeAgentCommands(
   registerCommand: CommandRegistrar,
-  _dependencies: RegistryDependencies,
+  dependencies: RegistryDependencies,
 ): void {
   // `async` handlers keep rejecting on bad arguments (`registry-async-args.ts`).
   const register = withAsyncArgumentFailures(registerCommand);
+  registerTabActions(register, dependencies);
   register(ensureNativeAgentSessionCommand, async (args, context) => {
     if (!context.nativeAgents) {
       throw new Error("Native agent service is unavailable");

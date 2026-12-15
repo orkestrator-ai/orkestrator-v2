@@ -275,6 +275,14 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     });
   }
 
+  function getSettingsSave(args: Parameters<ReturnType<typeof projects>["get_settings_save"]>[0]) {
+    return projects().get_settings_save(args);
+  }
+  function saveWorkspaceSettings(
+    args: Parameters<ReturnType<typeof projects>["save_workspace_settings"]>[0],
+  ) {
+    return projects().save_workspace_settings(args);
+  }
   /**
    * Toolbar Git workflows are started by the backend. A node from before
    * those commands answers `unknown-command`; this becomes
@@ -816,6 +824,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     createProjectFromScratch,
     listGitHubCloneAccounts,
     listGitHubCloneRepositories,
+    getSettingsSave,
+    saveWorkspaceSettings,
     getGitWorkflow,
     startGitWorkflow,
     getProjectRemoval,
@@ -878,6 +888,8 @@ export const {
   createProjectFromScratch,
   listGitHubCloneAccounts,
   listGitHubCloneRepositories,
+  getSettingsSave,
+  saveWorkspaceSettings,
   getGitWorkflow,
   startGitWorkflow,
   getProjectRemoval,

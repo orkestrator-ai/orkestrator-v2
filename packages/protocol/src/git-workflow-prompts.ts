@@ -138,3 +138,51 @@ After completing all steps:
 
 Begin by running git status to understand the current state.`;
 }
+
+export const APPROVE_PLAN_PROMPT = "The plan is approved. Exit plan mode and implement it.";
+
+/**
+ * Recover the markdown body from a createPlan card.
+ *
+ * Newer transcripts keep the plan only in `toolOutput`. Older ones dumped it
+ * into `toolArgs.plan` or serialized `{ plan: "..." }` as the output, so those
+ * shapes are unwrapped rather than shown as escaped JSON.
+ */
+export function extractPlanMarkdown(
+  toolArgs?: Record<string, unknown>,
+  toolOutput?: string,
+): string {
+  if (typeof toolArgs?.plan === "string" && toolArgs.plan.trim()) return toolArgs.plan;
+  if (!toolOutput) return "";
+  const unwrapped = unwrapPlanJson(toolOutput);
+  return unwrapped ?? toolOutput;
+}
+
+function unwrapPlanJson(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof (parsed as { plan?: unknown }).plan === "string"
+    ) {
+      return (parsed as { plan: string }).plan;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Send the exact reviewed body. Cursor does not resolve renderer revision keys. */
+export function implementPlanPrompt(
+  revision: { key: string; revision?: number },
+  markdown: string,
+): string {
+  const target =
+    revision.revision === undefined ? "this plan" : `plan revision ${revision.revision}`;
+  return `Exit plan mode and implement ${target} (reference ${JSON.stringify(revision.key)}). Use the reviewed Markdown between the markers.\n\n<<< BEGIN PLAN >>>\n${markdown}\n<<< END PLAN >>>`;
+}

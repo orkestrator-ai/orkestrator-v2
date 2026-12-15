@@ -865,6 +865,20 @@ mock.module("@/lib/backend", () => ({
   },
   launchNativeAgentJob: launchNativeAgentJobMock,
   launchTerminalJob: launchTerminalJobMock,
+  tabActions: () => ({
+    get_tab_action: async () => ({ installationId: "node", namespace: "ns", operation: null }),
+    start_tab_launch: async (input: Record<string, unknown>) => {
+      const { tabId } = await launchTerminalJobMock({
+        ...input,
+        data: String(input.command) + "\n",
+      });
+      return {
+        installationId: "node",
+        namespace: "ns",
+        operation: { state: "succeeded", actions: [], tabId },
+      };
+    },
+  }),
   teardownTab: teardownTabMock,
   mergeEnvironmentPr: mergeEnvironmentPrMock,
   mergePr: mergePrMock,

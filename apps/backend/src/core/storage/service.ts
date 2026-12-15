@@ -466,8 +466,9 @@ export class StorageService {
   updateProject(
     projectId: string,
     updates: Partial<Pick<Project, "name" | "gitUrl" | "localPath" | "folder" | "icon">>,
+    settings?: Parameters<typeof this.repos.projects.updateProject>[2],
   ): Promise<Project> {
-    return this.repos.projects.updateProject(projectId, updates);
+    return this.repos.projects.updateProject(projectId, updates, settings);
   }
 
   reorderProjects(projectIds: string[]): Promise<Project[]> {
@@ -1040,6 +1041,7 @@ export class StorageService {
   }
 
   ensureTerminalJobTab(input: {
+    isReviewTab?: boolean;
     environmentId: string;
     tabId: string;
     type: BuildPipelineAgent | "plain" | "claude-tmux";
@@ -1048,6 +1050,9 @@ export class StorageService {
     terminalSessionId?: string | null;
     existingOnly?: boolean;
     requireExistingTab?: boolean;
+    initialAgentModel?: string;
+    initialReasoningEffort?: string;
+    initialFastMode?: boolean;
   }): Promise<PersistedPaneLayout> {
     return this.repos.sessions.ensureTerminalJobTab(input);
   }

@@ -1881,17 +1881,23 @@ export class NativeAgentLaunchActivityReconciler {
       return;
     }
 
+    const launchGeneration = environment.startupLaunchGeneration ?? 0;
+    const stillPending = (current: Environment) =>
+      current.pendingAgentLaunch === true &&
+      (current.startupLaunchGeneration ?? 0) === launchGeneration;
     if (!nativeProviderLaunch) {
       try {
+        const startupSession = environment.startupAgentSession;
         await this.storage.ensureTerminalJobTab({
           environmentId: environment.id,
           tabId: STARTUP_AGENT_TAB_ID,
           type: agent === "claude" && claudeNativeBackend === "tmux" ? "claude-tmux" : agent,
           // A restored renderer must not attach to a PTY identity left by a
           // previous backend generation while this launch is still pending.
-          terminalSessionId: null,
+          ...(startupSession?.status === "starting" && startupSession.style === "terminal"
+            ? {}
+            : { terminalSessionId: null }),
         });
-        const startupSession = environment.startupAgentSession;
         if (
           !startupSession ||
           startupSession.tabId !== STARTUP_AGENT_TAB_ID ||
@@ -1901,16 +1907,20 @@ export class NativeAgentLaunchActivityReconciler {
           startupSession.reasoningEffort !== reasoningEffort ||
           startupSession.status !== "starting"
         ) {
-          await this.storage.updateEnvironment(environment.id, {
-            startupAgentSession: {
-              tabId: STARTUP_AGENT_TAB_ID,
-              agent,
-              style: "terminal",
-              model,
-              reasoningEffort,
-              status: "starting",
+          await this.storage.updateEnvironment(
+            environment.id,
+            {
+              startupAgentSession: {
+                tabId: STARTUP_AGENT_TAB_ID,
+                agent,
+                style: "terminal",
+                model,
+                reasoningEffort,
+                status: "starting",
+              },
             },
-          });
+            stillPending,
+          );
         }
         if (!isEnvironmentReadyForAgents(environment)) return;
 
@@ -1932,10 +1942,14 @@ export class NativeAgentLaunchActivityReconciler {
           // Staging is a durable step of this launch. Persist the rewritten
           // prompt and consume the bodies before starting the PTY so a retry
           // reuses the same workspace files instead of creating another batch.
-          await this.storage.updateEnvironment(environment.id, {
-            initialPrompt: prompt,
-            initialPromptAttachments: undefined,
-          });
+          await this.storage.updateEnvironment(
+            environment.id,
+            {
+              initialPrompt: prompt,
+              initialPromptAttachments: undefined,
+            },
+            stillPending,
+          );
         }
 
         // The interaction mode is told to the agent, never saved into the
@@ -1943,7 +1957,7 @@ export class NativeAgentLaunchActivityReconciler {
         prompt = withEnvironmentInteraction(prompt, environment.interactionMode);
         if (agent === "claude" && claudeNativeBackend === "tmux") {
           await this.invoke("launch_terminal_job", {
-            requestId: tabInitialPromptRequestId(environment.id, STARTUP_AGENT_TAB_ID),
+            requestId: "startup-" + launchGeneration,
             environmentId: environment.id,
             tabId: STARTUP_AGENT_TAB_ID,
             tabType: "claude-tmux",
@@ -1963,7 +1977,7 @@ export class NativeAgentLaunchActivityReconciler {
           });
           if (!command) throw new Error(`${agent} does not support terminal launch`);
           await this.invoke("launch_terminal_job", {
-            requestId: tabInitialPromptRequestId(environment.id, STARTUP_AGENT_TAB_ID),
+            requestId: "startup-" + launchGeneration,
             environmentId: environment.id,
             tabId: STARTUP_AGENT_TAB_ID,
             tabType: agent,
@@ -1972,39 +1986,52 @@ export class NativeAgentLaunchActivityReconciler {
           });
         }
 
-        await this.storage.updateEnvironment(environment.id, {
-          ...(prompt && environment.interactionMode && !environment.openingInteraction
-            ? {
-                openingInteraction: {
-                  requestId: tabInitialPromptRequestId(environment.id, STARTUP_AGENT_TAB_ID),
-                  mode: environment.interactionMode,
-                },
-              }
-            : {}),
-          pendingAgentLaunch: false,
-          initialAgentPlatform: undefined,
-          initialAgentModel: undefined,
-          initialReasoningEffort: undefined,
-          initialFastMode: undefined,
-          initialConversationMode: undefined,
-          initialPromptAttachments: undefined,
-          initialPromptPresentation: undefined,
-          startupAgentSession: undefined,
-        });
+        await this.storage.updateEnvironment(
+          environment.id,
+          {
+            ...(prompt && environment.interactionMode && !environment.openingInteraction
+              ? {
+                  openingInteraction: {
+                    requestId: tabInitialPromptRequestId(environment.id, STARTUP_AGENT_TAB_ID),
+                    mode: environment.interactionMode,
+                  },
+                }
+              : {}),
+            pendingAgentLaunch: false,
+            initialAgentPlatform: undefined,
+            initialAgentModel: undefined,
+            initialReasoningEffort: undefined,
+            initialFastMode: undefined,
+            initialConversationMode: undefined,
+            initialPromptAttachments: undefined,
+            initialPromptPresentation: undefined,
+            startupAgentSession: undefined,
+          },
+          stillPending,
+        );
         this.launchRetryAt.delete(environment.id);
       } catch (error) {
-        this.launchRetryAt.set(environment.id, Date.now() + LAUNCH_RETRY_MS);
-        await this.storage.updateEnvironment(environment.id, {
-          startupAgentSession: {
-            tabId: STARTUP_AGENT_TAB_ID,
-            agent,
-            style: "terminal",
-            model,
-            reasoningEffort,
-            status: "error",
-            error: "Agent launch failed; the backend will retry.",
+        const uncertain = error instanceof PromptRejectedError;
+        if (uncertain) this.launchRetryAt.delete(environment.id);
+        else this.launchRetryAt.set(environment.id, Date.now() + LAUNCH_RETRY_MS);
+        await this.storage.updateEnvironment(
+          environment.id,
+          {
+            ...(uncertain ? { pendingAgentLaunch: false } : {}),
+            startupAgentSession: {
+              tabId: STARTUP_AGENT_TAB_ID,
+              agent,
+              style: "terminal",
+              model,
+              reasoningEffort,
+              status: "error",
+              error: uncertain
+                ? "Inspect the startup tab before sending any more work."
+                : "Agent launch failed; the backend will retry.",
+            },
           },
-        });
+          stillPending,
+        );
         throw error;
       }
       return;
@@ -2015,10 +2042,6 @@ export class NativeAgentLaunchActivityReconciler {
     // otherwise escape before the catch below records the durable error and
     // arms `launchRetryAt`, leaving the two-second sweep retrying forever with
     // no backoff and nothing for the renderer to surface.
-    const launchGeneration = environment.startupLaunchGeneration ?? 0;
-    const stillPending = (current: Environment) =>
-      current.pendingAgentLaunch === true &&
-      (current.startupLaunchGeneration ?? 0) === launchGeneration;
     try {
       const ready = isEnvironmentReadyForAgents(environment);
       const preselectOptions = hasInitialWork

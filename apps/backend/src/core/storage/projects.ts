@@ -768,10 +768,12 @@ export class ProjectsRepository {
   async updateProject(
     projectId: string,
     updates: Partial<Pick<Project, "name" | "gitUrl" | "localPath" | "folder" | "icon">>,
+    settings?: { check: (current: Project) => void; commitConfig: () => Promise<void> },
   ): Promise<Project> {
     const project = await this.enqueueProjectMutation(async () => {
       const project = await this.getProject(projectId);
       if (!project) throw new Error(`Project not found: ${projectId}`);
+      settings?.check(project);
       await this.assertProjectEditable(projectId);
       if (typeof updates.gitUrl === "string") {
         // A repository that moved keeps its project: settings, environments,
@@ -793,6 +795,9 @@ export class ProjectsRepository {
       if ("localPath" in updates) project.localPath = updates.localPath ?? null;
       if ("folder" in updates) applyProjectFolder(project, updates.folder);
       if ("icon" in updates) applyProjectIcon(project, updates.icon);
+      // The project lease spans config validation and publication. All project
+      // validation precedes the first write to either store.
+      if (settings) await settings.commitConfig();
       this.saveProject(project);
       return project;
     });

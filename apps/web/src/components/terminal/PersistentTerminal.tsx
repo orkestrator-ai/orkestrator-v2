@@ -523,10 +523,6 @@ export function PersistentTerminal({
     [isLocalEnvironment, terminal],
   );
 
-  const handleAddressAll = useCallback(() => {
-    void handleComposeSend([], ADDRESS_ALL_REVIEW_PROMPT);
-  }, [handleComposeSend]);
-
   // Track mount lifecycle - reset restoration flag on mount
   useEffect(() => {
     initialRestorationCompleteRef.current = false;
@@ -924,6 +920,19 @@ export function PersistentTerminal({
         ? requestLaunchedShellReconnect
         : undefined,
   });
+  // A raw PTY cannot prove its agent is at an idle prompt in Build mode: an
+  // approval, a selection menu or Plan mode look the same from here. So Address
+  // all only fills the editable compose draft; the user sends it explicitly.
+  const handleAddressAll = useCallback(() => {
+    const store = terminalSessions.getState();
+    const current = store.getComposeDraftText(sessionKey).trim();
+    if (current.includes(ADDRESS_ALL_REVIEW_PROMPT)) return;
+    store.setComposeDraftText(
+      sessionKey,
+      current ? `${current}\n\n${ADDRESS_ALL_REVIEW_PROMPT}` : ADDRESS_ALL_REVIEW_PROMPT,
+    );
+    toast.info("Check the agent is ready for work, then send the Address all prompt.");
+  }, [terminalSessions, sessionKey]);
 
   // Keep connect ref up to date to avoid stale closures in effects
   const connectRef = useRef(connect);

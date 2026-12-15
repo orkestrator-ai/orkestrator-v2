@@ -1,4 +1,7 @@
-import { isRecordedProcessAlive } from "../process-identity.js";
+import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-resources";
+import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
+import { isRecordedProcessAlive, processStartIdentity } from "../process-identity.js";
 import type { OperationName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
 import { isSetupReady } from "./actions-environments.js";
@@ -248,6 +251,77 @@ for (const action of [
   registerReconciler(action, reconcileGenericInFlight);
 }
 
+/**
+ * Request keys of settings saves this process has admitted (or is admitting)
+ * and is still executing. Registered before admission, so a reader can never
+ * see an admitted row of this process that is missing from the set while its
+ * execution is still to come.
+ */
+const liveSettingsRequests = new Map<string, number>();
+
+/** Mark a settings request as executing here; call the returned release when it settles. */
+export function holdSettingsRequest(requestKey: string): () => void {
+  liveSettingsRequests.set(requestKey, (liveSettingsRequests.get(requestKey) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const count = (liveSettingsRequests.get(requestKey) ?? 1) - 1;
+    if (count > 0) liveSettingsRequests.set(requestKey, count);
+    else liveSettingsRequests.delete(requestKey);
+  };
+}
+
+/**
+ * A settings save this very process owns but no longer executes: its
+ * progress write or its settlement failed. Nothing will settle it, and an
+ * active row keeps its target busy, so settle it here.
+ */
+function abandonedSettingsSave(record: PublicOperationRecord): boolean {
+  if (!record.scope.startsWith("settings:")) return false;
+  const { ownerPid, ownerStart } = record.resolved ?? {};
+  return (
+    ownerPid === process.pid &&
+    ownerStart === processStartIdentity(process.pid) &&
+    !liveSettingsRequests.has(record.requestKey)
+  );
+}
+
+async function settleAbandonedSettingsSave(
+  record: PublicOperationRecord,
+  context: PublicActionContext,
+): Promise<PublicOperationRecord> {
+  const updated = await context.command.storage.publicOperations.updatePublicOperation(
+    record.operationId,
+    (current) => {
+      if (!["admitted", "running", "unknown"].includes(current.state)) return null;
+      // An admitted row never started. A running one may have written its
+      // fields, so its outcome is not established either way.
+      return {
+        ...current,
+        ...(current.state === "admitted"
+          ? {
+              state: "failed",
+              stage: "rejected",
+              error: {
+                code: "run-interrupted",
+                message: "Admitted but never started; nothing was saved",
+              },
+            }
+          : {
+              state: "interrupted",
+              error: {
+                code: "run-interrupted",
+                message: "The save stopped before its outcome was recorded; review saved values",
+              },
+            }),
+        completedAt: new Date(context.now()).toISOString(),
+      };
+    },
+  );
+  return updated ?? record;
+}
+
 // Never infer that a previous owner's in-flight start or prompt is safe to repeat.
 const reconcileWorkspaceLifecycle: ReconcileFunction = async (record, context) => {
   const previous = fromPreviousGeneration(record, context);
@@ -324,8 +398,60 @@ export async function reconcileOperation(
     context.command.fleetUpdate?.wake();
     return record;
   }
+  if (abandonedSettingsSave(record)) return settleAbandonedSettingsSave(record, context);
+  // These workspace adapters finish at dispatch, before any subsequent turn.
+  // Never reconcile them as a CLI run, or retry an uncertain external effect.
+  if (record.scope.startsWith("workspace-tab:")) {
+    if (!fromPreviousGeneration(record, context) || record.state === "unknown") return record;
+    const { ownerPid, ownerStart } = record.resolved ?? {};
+    if (
+      typeof ownerPid === "number" &&
+      isRecordedProcessAlive(ownerPid, typeof ownerStart === "string" ? ownerStart : null)
+    )
+      return record;
+    const ledger = context.command.storage.publicOperations;
+    const { environmentId, tabId } = record.resources;
+    const agent = record.resolved?.agent;
+    const session =
+      environmentId &&
+      tabId &&
+      isAgentPlatform(agent) &&
+      record.action === "session.prompt" &&
+      record.resolved?.kind !== "tmux-address"
+        ? await context.command.storage.getNativeAgentSession(
+            nativeAgentSessionStorageKey(
+              environmentId,
+              agent,
+              nativeTabLogicalSessionKey(environmentId, tabId),
+            ),
+          )
+        : null;
+    const submitted = session?.dispatchedRequestIds?.includes(record.operationId);
+    return (
+      (await ledger.updatePublicOperation(record.operationId, (current) => {
+        if (current.revision !== record.revision || current.generation !== record.generation)
+          return null;
+        const pending =
+          current.action === "session.fork" && ledger.pendingFork(current.operationId);
+        return {
+          ...current,
+          state: submitted ? "succeeded" : "interrupted",
+          stage: submitted
+            ? "submitted"
+            : pending
+              ? "adoption-pending"
+              : ["admitted", "reclaimed", "preparing", "waiting-ready", "controls"].includes(
+                    current.stage,
+                  )
+                ? "not-submitted"
+                : "inspect-before-retrying",
+          completedAt: new Date(context.now()).toISOString(),
+        };
+      })) ?? record
+    );
+  }
   const workspace = record.resolved?.workspaceLifecycle;
-  // Owner-bound records (a removal, design launch or prompt transfer, any
+  // Owner-bound records (a removal, design launch or prompt transfer, a settings save, any
   // record that names the process which admitted it, or a workspace lifecycle
   // operation) are kept while that process lives and handled by their
   // reconciler or closed out once it is gone. The named actions also skip the
@@ -333,7 +459,8 @@ export async function reconcileOperation(
   const ownerBound =
     record.action === "project.remove" ||
     record.action === "design.launch" ||
-    record.action === "prompt.transfer";
+    record.action === "prompt.transfer" ||
+    record.scope.startsWith("settings:");
   const ownedByProcess = typeof record.resolved?.ownerPid === "number" && !record.dispatch;
   if ((workspace || ownerBound || ownedByProcess) && fromPreviousGeneration(record, context)) {
     const { ownerPid, ownerStart } = record.resolved ?? {};

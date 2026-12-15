@@ -799,3 +799,28 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
   burners did not reproduce the original lost start on this host, so this
   run shows the file stays green under contention, not that the loaded
   aggregate path is fixed; the shim run above covers that path.
+
+## Recurrence after the second fix (2026-12-14): maintenance summary test branch
+
+- **Base:** `f28007861fe5367255b93385151b6bc28e7f0b17`, which contains the
+  second fix (`b509c4a92`); `mise run flaky:recurrence -- 1253 --base f28007861fe5367255b93385151b6bc28e7f0b17`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's
+  `mise run test:logged -- --name review-default-tests -- mise run test` at
+  `60e9066df`, review package `review-validation-b51c2c83-b808-4c58-b9da-00d6e88dc879`
+  (`validation-05.stderr.txt`). The branch changed one web test only.
+- **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon`
+  failed after 41,369 ms with `fsmonitor daemon not watching 30 s after status;
+  Initial porcelain status timed out after 10000 ms and retried with fsmonitor off;
+  an enabled read without the service deadline then failed (timed out)`.
+  Status reads: `[{false,timedOut:true},{true,false},{false,timedOut:true}]`.
+  The aggregate's single-file rerun also failed (`FAILED ALONE`, 44.1 s), so
+  the second fix's unbounded enabled read itself outlived the test's 30 s
+  window on that loaded host.
+- **Isolated rerun:** later in the same worktree (external APFS volume; the
+  test's repository is under `os.tmpdir()`), the unchanged complete owner
+  passed alone (exit 0, 9.0 s):
+  `mise run test:logged -- --name fsmonitor -- mise run test:files -- ./apps/backend/src/core/git/fsmonitor.test.ts`.
+- **Status:** stays `open`. The service fallback behaved as designed; what the
+  test still needs is Git finishing one enabled `status` within 30 s, which
+  this host did not do under load. No fsmonitor code, test or budget changed.

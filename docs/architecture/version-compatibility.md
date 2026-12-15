@@ -809,6 +809,7 @@ each of a bounded kind: `text` (at most 64 characters), `range` (`min-max`) or
 | `pane-layout-revision-conflict` | `PaneLayoutRevisionConflictError` (`pane-layout-conflict.ts`): a pane layout save named a stale revision | none | `isPaneLayoutRevisionConflict` (the renderer's rebase-and-retry, worker and workflow tab actions) |
 | `design-revision-conflict` | `DesignError` (`design/errors.ts`) for a conflict led by `Design revision conflict:` | none | `toDesignFailure`, the web design client's `failureOf` |
 | `prompt-queue-message-conflict` | `PromptQueueMessageConflictError` (`storage/prompts.ts`): an idempotent enqueue reused an id for a different body | none | `isPromptQueueMessageConflict` (goal carriers, web annotation dispatch) |
+| `settings-save-rejected` | `SettingsSaveRejectedError` (`public-api/workspace-settings.ts`): `save_workspace_settings` refused a request before admission, so nothing was recorded; message keeps `Invalid settings change` | `reason` (a fixed word), `field` | `useSettingsSave` (frees the form for a corrected save under a new request ID) |
 | `unknown-node`, `node-admin-refused`, `node-scope-closed`, `node-unavailable` | Desktop main's `NodeRefusal` (`node-ipc.ts`), message `[code] text` | none | `nodeRefusalCode` (`contract/node-refusal.ts`) |
 
 Rules:

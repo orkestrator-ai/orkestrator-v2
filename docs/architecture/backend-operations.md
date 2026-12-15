@@ -99,6 +99,115 @@ Both deletion dialogs use the projects domain on the project's node.
   be updated and offers no deletion. It never falls back to deleting
   environments from the window.
 
+## Reviewed prompts, session forks and one-shot terminal launches
+
+The workspace commands in the native-sessions domain use the same ledger.
+They require the installation and namespace returned by `get_tab_action`.
+The node scope chooses the machine. The handler fixes the authority and action.
+A node without these commands cannot accept the action. A client that loses
+the response looks up its original key. `list_tab_actions` returns the latest
+operation per tab and kind in an environment, up to 50, prioritizing running
+work and unfinished adoptions. Reconnect, focus and remount read this snapshot.
+The renderer owns focus, draft edits and terminal dimensions.
+
+- `start_reviewed_prompt` checks the native session mapping and the last
+  assistant message before and after applying Build mode. A structured plan
+  must match the provider's current plan reference and Markdown. The dispatch
+  lease checks the conversation, previous dispatch and required mode again,
+  and a dispatch parked for retry keeps those guards. The review hash covers
+  each part's text, so an edited message invalidates the review. Implement
+  accepts a session already in Build, so a retry after a refused dispatch
+  works; a failure before anything was sent switches the session back to
+  Plan. A pending or failed plan card refuses Implement, and the generic
+  approval prompt is accepted only without a plan or with a finished one.
+  Address All uses the review tab's existing flag and a fixed follow-up.
+  Claude tmux serializes transcript and mode checks with input; the review
+  tail ignores slash commands, tool results and system lines, and a session
+  being stopped or replaced refuses the send. An agent PTY cannot prove the
+  agent is ready or in which mode, so a terminal's Address All only fills the
+  editable compose draft for the user to send.
+- `start_session_fork` saves the returned child and controls privately, then
+  adopts that child and publishes a new tab without the source opening prompt.
+  Only the call that performed the fork receives the source prompt's draft
+  text; a replay or receipt read never carries it. Collection keeps a
+  namespace while a recorded fork still waits for adoption.
+  `finish_session_fork` can complete a recorded adoption after a restart.
+  If the provider may have forked but the backend never recorded the child,
+  inspect provider history. Recovery never calls the provider's fork again.
+- `start_tab_launch` waits for setup, then uses the terminal job and bootstrap
+  services. Setup handoffs reserve one launch per startup generation; a
+  startup launch stopped before its effect is reclaimed under the same
+  request after a restart, and one that may have written is left for the
+  user to inspect. A launch refuses a PTY that is already bootstrapped or a
+  tmux session already running instead of reporting it as its own delivery.
+  Each launch is a new request, so a closed tab's id can be launched again.
+  A successful receipt confirms submission to the PTY or tmux. It says nothing
+  about the command's exit status or completion of a model turn. Reconnecting
+  a dead shell carries no command. Interactive sign-in and approvals still
+  require the person at the terminal.
+
+A restart checks the recorded owner and the native dispatch journal. Without
+proof of submission, a receipt that reached an external effect asks the user
+to inspect the tab. A request id the dispatch journal has retired is treated
+the same way: it may have run. A request stopped before submission can be reviewed
+again. An operation never stores the command, plan or provider session ID in
+the receipt.
+
+## Project notes and settings saves
+
+Project notes use a single SQLite compare and write. The editor sends the
+revision it edited to `commit_project_notes`. Missing notes start at zero and
+legacy notes at one. A stale write returns the current note and revision.
+Identical content acknowledges a lost reply without advancing the revision.
+The legacy command can create notes or acknowledge identical text. Replacing
+existing text requires the checked command. Only the editor reads recovery
+drafts. Agent prompts continue to read the saved note.
+
+The two settings dialogs use `save_workspace_settings` and discover progress
+with `get_settings_save` on the owning node. Reads select the latest operation
+for the operator and target or one request ID after a lost reply. A replay
+uses the original namespace, request ID and intent. Closing a dialog stops
+polling and leaves the backend responsible for the admitted work.
+
+- Each edited field carries its previous value. Lists and agent settings are
+  each compared as a unit. Under the project and configuration locks the
+  backend checks both groups before writing either. Repository configuration
+  lives in a file and project metadata in SQLite. A failure between writes
+  can leave only the repository settings saved. Review the recorded stage
+  and reopen to compare saved values before submitting another edit.
+- The environment lifecycle queue serializes a save with runtime changes.
+  One environment update records the name, branch result, domain list, ports
+  and agent settings. Ports wait for start or rebuild. The network service
+  checks effective policy and applies the latest saved configuration.
+  A failed live update can be retried separately. A branch retry requires
+  the original checkout binding and a confirmed source ref. Both retries
+  require the latest operation and matching runtime. If a backend dies
+  during a rename, inspect the checkout before making another change.
+- A request refused before admission (an invalid value, a busy or local
+  environment, a concurrent save, a stale retry) throws the typed
+  `settings-save-rejected` error and records nothing, so the dialog frees
+  the form for a corrected save under a new request ID. Only an uncertain
+  reply keeps the original request ID for a replay.
+- The save rechecks the admitted runtime inside the lifecycle queue, so a
+  rebuild queued ahead of it (including ahead of a network retry) refuses
+  the save as `runtime-changed` before any effect. The Git rename runs
+  there too, outside the shared environments lease; the record write then
+  rechecks the edited fields, runtime and rename identity, and marks the
+  branch for review if it cannot record a rename that already happened.
+- Outstanding outcomes (a failed network update, an unconfirmed or
+  interrupted rename) are carried from the predecessor read under the
+  admission lease, so a save that finished in between is never skipped.
+- Progress is tracked in memory as well as in the ledger. A ledger write
+  that fails after an effect reports a partial outcome at the stage reached,
+  never a rejection. A save whose first progress write fails is settled as
+  failed; if that fails too, the owning process settles the abandoned row on
+  its next read. Failed saves carry a fixed, content-free error code and
+  message; the cause of an unexpected one is logged.
+- A dialog advances its saved baseline only from a settled receipt of its
+  own submission, including one recovered after a lost reply, and only for
+  the fields the receipt proves were written. Environment names are compared
+  in their stored (slug) form.
+
 ## Environment work
 
 The environments domain at version 2 exposes four workspace commands for
@@ -442,6 +551,7 @@ hash of the target and fixed stages. Prompt content stays in the queue or draft.
   not start restores the prompt's queued settings once the session accepts
   settings changes, and says so when it cannot.
 
+
 ## Git workflows
 
 The toolbar uses the projects domain on the environment's node.
@@ -583,3 +693,4 @@ listed with an empty environment ID; its Docker ID is never shown.
   `get_github_delivery` after a token or source change. Only an
   unknown-command answer sends the older `propagate_github_token_to_containers`
   request, once; an uncertain answer is reported and never replayed.
+

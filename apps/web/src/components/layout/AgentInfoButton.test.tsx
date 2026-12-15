@@ -16,7 +16,6 @@ import {
   nativeAgentCapabilities,
   type NativeAgentAccountUsageWindow,
   type NativeAgentControlUpdate,
-  type NativeAgentForkOutcome,
   type NativeAgentSessionProjection,
 } from "@orkestrator/protocol/native-agent";
 import { invoke as nativeInvoke } from "@/lib/native/backend";
@@ -49,9 +48,22 @@ const mockNativeAction = mock<
     preview?: unknown;
   }>
 >(async () => ({ outcome: "applied" }));
-const mockNativeFork = mock<() => Promise<NativeAgentForkOutcome>>(async () => ({
-  sessionId: "opencode-fork",
-  title: "OpenCode fork title",
+/** Forks go through the backend's workspace tab action (`start_session_fork`). */
+const forkOwner = { installationId: "owner", namespace: "namespace" };
+function forkReceipt(overrides: Record<string, unknown> = {}) {
+  return {
+    operationId: "fork-op",
+    revision: 3,
+    stage: "adopted",
+    state: "succeeded",
+    actions: [] as string[],
+    tabId: "fork-tab",
+    ...overrides,
+  };
+}
+const mockSessionFork = mock<(input: Record<string, unknown>) => Promise<unknown>>(async () => ({
+  ...forkOwner,
+  operation: forkReceipt(),
 }));
 const mockNativeControls = mock<
   (update: NativeAgentControlUpdate) => Promise<NativeAgentSessionProjection | null>
@@ -131,7 +143,8 @@ function routeNativeCommands() {
     if (command === "perform_native_agent_session_action") {
       return mockNativeAction((args as { action: { kind: string; messageId?: string } }).action);
     }
-    if (command === "fork_native_agent_session") return mockNativeFork();
+    if (command === "get_tab_action") return { ...forkOwner, operation: null };
+    if (command === "start_session_fork") return mockSessionFork(args ?? {});
     if (command === "get_native_agent_projection") {
       return mockNativeProjectionRead(args as { refreshUsage?: boolean } | undefined);
     }
@@ -497,7 +510,7 @@ beforeEach(() => {
   });
 
   mockNativeAction.mockClear();
-  mockNativeFork.mockClear();
+  mockSessionFork.mockClear();
   mockNativeControls.mockClear();
   mockStopBackgroundTask.mockClear();
   mockNativeProjectionRead.mockClear();
@@ -507,10 +520,7 @@ beforeEach(() => {
       ? { outcome: "applied", shareUrl: "https://share.opencode.test/abc" }
       : { outcome: "applied" },
   );
-  mockNativeFork.mockImplementation(async () => ({
-    sessionId: "opencode-fork",
-    title: "OpenCode fork title",
-  }));
+  mockSessionFork.mockImplementation(async () => ({ ...forkOwner, operation: forkReceipt() }));
   mockNativeControls.mockImplementation(async () => null);
   mockStopBackgroundTask.mockImplementation(async () => undefined);
   resetAgentHandoffCache();
@@ -3702,12 +3712,13 @@ describe("AgentInfoButton session actions", () => {
   });
 
   test.each([["claude"], ["opencode"], ["codex"]] as const)(
-    "forks a %s session into a tab that carries no bootstrap fields",
+    "forks a %s session through the backend, which owns the new tab",
     async (provider) => {
       /*
-       * `TabInfo` carries one-shot bootstrap fields that are cleared only once
-       * consumed. Spreading the source tab produced a fork that immediately
-       * auto-submitted the prompt queued for the original.
+       * The backend forks, adopts the child with the source's controls and
+       * publishes a tab without the source's one-shot bootstrap fields
+       * (`start_session_fork`). The window only asks for it and focuses the
+       * tab the receipt names; it never forks, adopts or builds a tab itself.
        */
       const bootstrap = {
         initialPrompt: "do not replay me",
@@ -3716,10 +3727,6 @@ describe("AgentInfoButton session actions", () => {
       } as Partial<TabInfo>;
 
       seedNativeProjection(provider, `${provider}-session-1`);
-      mockNativeFork.mockImplementation(async () => ({
-        sessionId: `${provider}-fork`,
-        title: `${provider} fork title`,
-      }));
       const tab =
         provider === "claude"
           ? claudeTab(bootstrap)
@@ -3731,88 +3738,58 @@ describe("AgentInfoButton session actions", () => {
       open();
       fireEvent.click(screen.getByRole("button", { name: /Fork session/ }));
 
-      await waitFor(() =>
-        expect(appCommandStore(paneLayoutStore).getState().getAllTabs(ENVIRONMENT_ID).length).toBe(
-          2,
-        ),
+      await waitFor(() => expect(mockSessionFork).toHaveBeenCalledTimes(1));
+      const sent = mockSessionFork.mock.calls[0]![0];
+      expect(sent).toEqual(
+        expect.objectContaining({
+          ...forkOwner,
+          environmentId: ENVIRONMENT_ID,
+          tabId: TAB_ID,
+          agent: provider,
+          sessionId: `${provider}-session-1`,
+        }),
       );
-      expect(nativeInvokeMock).toHaveBeenCalledWith("fork_native_agent_session", {
-        environmentId: ENVIRONMENT_ID,
-        agent: provider,
-        logicalSessionKey: SESSION_KEY,
-      });
-      const forked = appCommandStore(paneLayoutStore)
-        .getState()
-        .getAllTabs(ENVIRONMENT_ID)
-        .find((entry) => entry.id !== TAB_ID)!;
-
-      expect(forked.initialPrompt).toBeUndefined();
-      expect(forked.initialCommands).toBeUndefined();
-      expect(forked.initialAgentModel).toBeUndefined();
-      expect(forked.initialReasoningEffort).toBeUndefined();
-      expect(forked.type).toBe(tab.type);
-      expect(forked.displayTitle).toMatch(/fork title$/);
-      const nativeData = forked.nativeAgentData;
-      expect(nativeData?.sessionId).toBe(`${provider}-fork`);
-      expect(nativeData?.environmentId).toBe(ENVIRONMENT_ID);
+      expect(typeof sent.requestId).toBe("string");
+      // The whole session is forked, not from one message.
+      expect(sent.messageId).toBeUndefined();
+      expect(nativeInvokeMock).not.toHaveBeenCalledWith(
+        "fork_native_agent_session",
+        expect.anything(),
+      );
+      expect(nativeInvokeMock).not.toHaveBeenCalledWith(
+        "adopt_native_agent_session",
+        expect.anything(),
+      );
       // A successful action closes the panel.
-      expect(isPopoverOpen()).toBe(false);
+      await waitFor(() => expect(isPopoverOpen()).toBe(false));
+      // The window adds no tab of its own; the backend's pane layout carries it.
+      expect(appCommandStore(paneLayoutStore).getState().getAllTabs(ENVIRONMENT_ID)).toHaveLength(
+        1,
+      );
     },
   );
 
-  test("Agent Info adopts an OpenCode fork with the source model and reasoning controls", async () => {
-    seedNativeProjection("opencode", "opencode-session-1");
-    const controls = {
-      modelId: "opencode-go/deepseek-v4-flash",
-      reasoningId: "high",
-      executionProfileId: "reviewer",
-    };
-    mockNativeFork.mockImplementation(async () => ({
-      sessionId: "opencode-fork",
-      title: "Fork",
-      controls,
-    }));
-    renderInAppCommandScope(<AgentInfoButton activeTab={openCodeTab()} />);
-    open();
-    fireEvent.click(screen.getByRole("button", { name: /Fork session/ }));
-    await waitFor(() =>
-      expect(appCommandStore(paneLayoutStore).getState().getAllTabs(ENVIRONMENT_ID)).toHaveLength(
-        2,
-      ),
-    );
-    const forked = appCommandStore(paneLayoutStore)
-      .getState()
-      .getAllTabs(ENVIRONMENT_ID)
-      .find((entry) => entry.id !== TAB_ID)!;
-    expect(nativeInvokeMock).toHaveBeenCalledWith("adopt_native_agent_session", {
-      environmentId: ENVIRONMENT_ID,
-      agent: "opencode",
-      logicalSessionKey: createSessionKey(ENVIRONMENT_ID, forked.id),
-      providerSessionId: "opencode-fork",
-      controls,
-    });
-    expect(forked.initialPrompt).toBeUndefined();
-  });
-
-  test("names the fork tab after the provider when the fork has no title", async () => {
+  test("a fork the backend cannot confirm asks the user to inspect and keeps the panel open", async () => {
     seedClaudeProjection();
-    mockNativeFork.mockImplementation(async () => ({ sessionId: "claude-fork" }));
+    mockSessionFork.mockImplementation(async () => ({
+      ...forkOwner,
+      operation: forkReceipt({ state: "interrupted", actions: ["inspect"] }),
+    }));
     renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
     open();
     fireEvent.click(screen.getByRole("button", { name: /Fork session/ }));
 
-    await waitFor(() => {
-      const forked = appCommandStore(paneLayoutStore)
-        .getState()
-        .getAllTabs(ENVIRONMENT_ID)
-        .find((entry) => entry.id !== TAB_ID);
-      expect(forked?.displayTitle).toBe("Claude Native fork");
-    });
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith(
+        "Submission could not be confirmed. Inspect the original tab before retrying.",
+      ),
+    );
+    expect(isPopoverOpen()).toBe(true);
   });
 
   test("surfaces the backend's fork refusal and opens no tab", async () => {
     seedCodexProjection();
-    mockNativeFork.mockImplementation(async () => {
+    mockSessionFork.mockImplementation(async () => {
       throw new Error("Codex session cannot be forked while it is running");
     });
     renderInAppCommandScope(<AgentInfoButton activeTab={codexTab()} />);
@@ -3831,23 +3808,25 @@ describe("AgentInfoButton session actions", () => {
 
   test("disables every action while one is running and re-enables afterwards", async () => {
     seedClaudeProjection();
-    let release: (value: { sessionId: string }) => void = () => {};
-    mockNativeFork.mockImplementation(
+    let release: () => void = () => {};
+    mockSessionFork.mockImplementation(
       () =>
         new Promise((resolve) => {
-          release = resolve;
+          release = () => resolve({ ...forkOwner, operation: forkReceipt() });
         }),
     );
     renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
     open();
     fireEvent.click(screen.getByRole("button", { name: /Fork session/ }));
 
+    await waitFor(() => expect(mockSessionFork).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /Compact/ }).hasAttribute("disabled")).toBe(true),
     );
     await act(async () => {
-      release({ sessionId: "claude-fork" });
+      release();
     });
+    await waitFor(() => expect(isPopoverOpen()).toBe(false));
     // The panel closed on success, so reopen to observe the busy flag clearing.
     reopen();
     expect(screen.getByRole("button", { name: /Compact/ }).hasAttribute("disabled")).toBe(false);
@@ -4037,12 +4016,15 @@ describe("AgentInfoButton session actions", () => {
 
     reopen();
     fireEvent.click(screen.getByRole("button", { name: /Fork session/ }));
-    await waitFor(() => expect(mockNativeFork).toHaveBeenCalledTimes(1));
-    expect(nativeInvokeMock).toHaveBeenCalledWith("fork_native_agent_session", {
-      environmentId: ENVIRONMENT_ID,
-      agent: "opencode",
-      logicalSessionKey: OPENCODE_KEY,
-    });
+    await waitFor(() => expect(mockSessionFork).toHaveBeenCalledTimes(1));
+    expect(mockSessionFork).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId: ENVIRONMENT_ID,
+        tabId: TAB_ID,
+        agent: "opencode",
+        sessionId: "opencode-session-1",
+      }),
+    );
   });
 
   test("stops a running background task through the backend and reports a refusal", async () => {

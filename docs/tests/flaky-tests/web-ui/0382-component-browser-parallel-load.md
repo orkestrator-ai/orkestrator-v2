@@ -1065,6 +1065,26 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 
 `mise run flaky:recurrence -- 0382 --base 132e3f1f8` reported the case open.
 
+### Project sync integrity review (2026-12-13)
+
+Review preparation for reviewed commit `0999ab8a559b388a593545b1867ce34dae18ec5a`
+(merge base `7b778826866dfece4c650a7f6c090b4ac4b19cc0`) ran
+`mise run test:logged -- --name browser -- mise run test:browser`, which exited
+1 after 1,148.9 s: 2,173 passed, 168 skipped and one failed. Desktop
+`e2e/TranscriptArrival.spec.ts:288` ("content updates and another append
+preserve an active entrance and following") sampled three animating frames at
+line 334 where it expects more than four, and failed its retry too. The
+triage labelled it `undetermined` (`not-import-traceable`); the branch changes
+settings saves and project notes, not the transcript. The Address Findings
+stage reran the complete owner with one worker:
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptArrival.spec.ts --workers=1
+```
+
+It passed on both projects in 101.8 s. `mise run flaky:recurrence -- 0382 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0`
+reported the case open.
+
 ### Recurrence 2026-12-13: queued-prompt transfer review fixes
 
 Branch `queued-prompt-recovery-6df3de2be639-r1`, base `7b7788268`.
@@ -1111,13 +1131,38 @@ its fixture; nothing a transcript renders.
 The first one-worker owner rerun failed the same assertion on mobile (23
 passed, one failed, 1.9 min). A second one-worker owner rerun passed all 24
 cases on both projects (82.2 s):
-
 ```sh
 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptArrival.spec.ts --workers=1
 ```
 
 `mise run flaky:recurrence -- 0382 --base 161227e2a` reported the case open.
 The animation sampling case still needs a case of its own.
+
+### Project sync integrity Address Findings rerun (2026-12-14)
+
+On branch `project-sync-integrity-a6059d12e8ee-r1` at `08c182b5f` (merge base
+`473c88c49`), the Address Findings stage reran
+`mise run test:logged -- --name browser -- mise run test:browser` while the
+host's 15-minute load average was about 40. The group hit the runner's
+1,800,000 ms deadline at test 2,073 of 2,348 and was terminated. Before
+that, three tests had failed: `e2e/NativeTranscriptAnnotations.spec.ts:42`
+("Enter in an annotation comment returns to the draft and the next Enter
+sends") on both projects, where the composer was still not empty 30 s after
+Enter (line 84), and its mobile "Escape" variant. The deadline also interrupted
+five tests that were running at that moment, in `SidebarActivitySort.spec.ts:52`
+and `SidebarActivityProbe.spec.ts`. Each failed with "Test was interrupted"
+or a closed page. A mobile AutoPipeline failure from the same run is recorded
+in case 10279.
+
+Once load had fallen to about 3, the four owners passed together with two
+workers (`PASS browser-owners`, 58.0 s):
+
+```sh
+bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/NativeTranscriptAnnotations.spec.ts e2e/AutoPipeline.spec.ts e2e/SidebarActivitySort.spec.ts e2e/SidebarActivityProbe.spec.ts --workers=2
+```
+
+The exact recorded command then passed in full (`PASS browser`, 1,164.8 s).
+`mise run flaky:recurrence -- 0382 --base 473c88c49` reported the case open.
 
 ### Environment lifecycle review fixes (2026-12-13)
 
@@ -1150,3 +1195,31 @@ above for another branch, they look like a failure shared with origin/main,
 but that was not checked here. They remain unresolved.
 `mise run flaky:recurrence -- 0382 --base 7b7788268 --registry-ref origin/main`
 reported the case open.
+
+### Recurrence 2026-12-14: durable backend sessions review fixes
+
+Observed on branch `durable-backend-sessions-2e83a7befd17-r1` (base
+`f7bfeb4b4`) while rerunning `mise run test:logged -- --name browser -- mise
+run test:browser` after the review fixes, with the host's load average
+around 30 to 50. Both mobile `e2e/NativeTranscriptAnnotations.spec.ts:42`
+cases failed again: after Enter the `Message Codex` composer still held the
+draft (`toBeEmpty` timed out after 30 s). The run then reached the runner's
+30-minute group deadline at 1,971 of 2,342 starts. The desktop
+`RemoteEnvironmentRows` and `ReadCoordinator` cases were in progress, and
+Playwright reported them as interrupted (`Target page, context or browser
+has been closed`). The branch changes tab actions, forks and terminal
+launches, not the annotation composer.
+
+The complete annotation owner then passed on both projects with one worker
+(13.7 s):
+
+```sh
+mise run test:logged -- --name annotations-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --output=output/agent-testing/addr-2e83/annotations --workers=1 e2e/NativeTranscriptAnnotations.spec.ts
+```
+
+The 62 desktop spec files that run from `ReadCoordinator` onward, which the
+deadline cut off, passed together on `desktop-chromium` with the default
+workers (174.4 s). The public-site suite also passed (23.7 s).
+
+`mise run flaky:recurrence -- 0382 --base f7bfeb4b4` reported the case open.
+

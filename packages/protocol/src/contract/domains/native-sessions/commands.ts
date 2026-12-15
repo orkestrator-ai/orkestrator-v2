@@ -1,3 +1,12 @@
+import {
+  listTabActionsCommand,
+  getTabActionCommand,
+  startTabLaunchCommand,
+  startSessionForkCommand,
+  finishSessionForkCommand,
+  startReviewedPromptCommand,
+} from "./tab-actions.js";
+export * from "./tab-actions.js";
 /**
  * Every `native-sessions` command (plan item 7001;
  * docs/architecture/version-compatibility.md): native agent sessions
@@ -16,6 +25,12 @@ export * from "./commands-sessions.js";
 export * from "./commands-prompts.js";
 
 export const NATIVE_SESSIONS_COMMANDS = [
+  listTabActionsCommand,
+  getTabActionCommand,
+  startTabLaunchCommand,
+  startSessionForkCommand,
+  finishSessionForkCommand,
+  startReviewedPromptCommand,
   ...NATIVE_AGENT_COMMANDS,
   ...SESSION_COMMANDS,
   ...PROMPT_COMMANDS,

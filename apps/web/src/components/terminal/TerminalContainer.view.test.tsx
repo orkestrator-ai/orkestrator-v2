@@ -378,8 +378,18 @@ mock.module("@/lib/setup-commands", () => ({
   markSetupScriptsComplete: markSetupScriptsCompleteMock,
 }));
 
+const launchOwner = { installationId: "owner", namespace: "ns" };
+const startTabLaunch = mock(async ({ tabId }: { tabId: string }) => ({
+  ...launchOwner,
+  operation: { state: "succeeded", actions: [], tabId },
+}));
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  tabActions: () => ({
+    get_tab_action: async () => ({ ...launchOwner, operation: null }),
+    list_tab_actions: async () => ({ installationId: "owner", operations: [] }),
+    start_tab_launch: startTabLaunch,
+  }),
   getSetupCommands: getSetupCommandsMock,
   ensureEnvironmentSetup: ensureEnvironmentSetupMock,
   runEnvironmentSetup: runEnvironmentSetupMock,
@@ -5839,6 +5849,66 @@ describe("TerminalContainer", () => {
         .find((t) => t.id === tab.id)?.pullRequestData,
     ).toMatchObject({ view: "timeline", openRequest: 1 });
     expect(results).toEqual([false, true, false, true]);
+  });
+
+  test("one-shot commands keep local focus but never enter pane state or require a terminal mount", async () => {
+    startTabLaunch.mockClear();
+    function Run() {
+      const { createTab } = useTerminalContext();
+      return (
+        <button
+          onClick={() =>
+            createTab?.("plain", { tabId: "run-once", initialCommands: ["one", "two"] })
+          }
+        >
+          Run once
+        </button>
+      );
+    }
+    try {
+      renderInAppCommandScope(
+        <TerminalProvider>
+          <TerminalContainer
+            environmentId="env-visible"
+            containerId="container-visible"
+            isContainerRunning
+            isActive
+          />
+          <Run />
+        </TerminalProvider>,
+      );
+      const panes = appCommandStore(paneLayoutStore);
+      await waitFor(() => expect(panes.getState().getAllTabs("env-visible").length).toBe(1));
+      act(() => screen.getByRole("button", { name: "Run once" }).click());
+      await waitFor(() =>
+        expect(startTabLaunch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ...launchOwner,
+            environmentId: "env-visible",
+            tabId: "run-once",
+            command: "one && two",
+            tabType: "plain",
+          }),
+        ),
+      );
+      expect(
+        appCommandStore(tabLaunchStore).getState().launches.get("env-visible")?.[0]?.focused,
+      ).toBe(true);
+      expect(
+        panes
+          .getState()
+          .getAllTabs("env-visible")
+          .some((tab) => tab.initialCommands || tab.id === "run-once"),
+      ).toBe(false);
+      expect(startTabLaunch).toHaveBeenCalledTimes(1);
+      // Each launch is its own request: keying it by the tab id would replay an
+      // earlier launch of a closed tab that reused the id.
+      const sent = (startTabLaunch.mock.calls[0] as unknown[])[0] as { requestId?: string };
+      expect(sent.requestId).toEqual(expect.any(String));
+      expect(sent.requestId).not.toBe("run-once");
+    } finally {
+      resetTabLaunches();
+    }
   });
 
   test("keeps the shared tab count synchronized as pane tabs change", async () => {

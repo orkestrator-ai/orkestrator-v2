@@ -64,5 +64,6 @@ export { stopSessionTurn } from "./session-turn-stop.js";
 export { resolveSession, sessionActivity, type ResolvedSession } from "./sessions.js";
 export { nativeTabsOfLayout, type NativeTabInfo } from "./summaries.js";
 export type { PublicActionContext, PublicActionHandler } from "./types.js";
+export { tabOperation, forkDestination, type Advance } from "./tab-operation.js";
 export { stopReconciler } from "./reconciler.js";
 export { registerDesignLaunch } from "./design-launch.js";

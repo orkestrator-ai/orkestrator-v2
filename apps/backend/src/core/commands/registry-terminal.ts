@@ -1,7 +1,5 @@
-import {
-  isLaunchableTerminalJobTabType,
-  parseTerminalOpenCodeLaunchCommand,
-} from "@orkestrator/protocol/terminal-agent-launch";
+import { launchTerminalJob } from "./terminal-job-launch.js";
+import { parseTerminalOpenCodeLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
 import { resolveManagedBinary } from "./agent-support.js";
 import {
   resolveOpenCode2TerminalCommand,
@@ -10,7 +8,6 @@ import {
 } from "../opencode2/index.js";
 import { canonicalWorktreePathAsync } from "@orkestrator/protocol/node/worktree-paths";
 import { findRegisteredLocalRoot } from "./registered-local-root.js";
-import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
 import {
   bootstrapTerminalSessionCommand,
   closeLocalTerminalSessionCommand,
@@ -424,159 +421,7 @@ export function registerTerminalCommands(
 ): void {
   register(
     launchTerminalJobCommand,
-    async (args, context) => {
-      const environmentId = asNonBlankString(args.environmentId, "environmentId");
-      const requestId = asNonBlankString(args.requestId, "requestId");
-      if (requestId.length > 256) throw new Error("requestId must be at most 256 characters");
-      const requestedTabId = asOptionalString(args.tabId)?.trim();
-      if (requestedTabId && requestedTabId.length > 256) {
-        throw new Error("tabId must be at most 256 characters");
-      }
-      const tabType = asNonBlankString(args.tabType, "tabType");
-      if (tabType !== "claude-tmux" && !isLaunchableTerminalJobTabType(tabType)) {
-        throw new Error("Terminal job tab type is invalid");
-      }
-      const title = asOptionalString(args.title)?.trim();
-      if (title && title.length > 200) throw new Error("title must be at most 200 characters");
-      // Omitting `data` opens a shell that runs nothing. Reconnect uses it to give
-      // an existing launched tab a new shell once the backend that owned its old
-      // one has restarted: the renderer must not create a PTY for these tabs
-      // itself, and running the original command again is not what was asked.
-      const data =
-        tabType === "claude-tmux" || args.data === undefined
-          ? undefined
-          : asString(args.data, "data");
-      if (data !== undefined && !data.trim()) throw new Error("data must not be blank");
-      if (tabType !== "claude-tmux" && data === undefined && !requestedTabId) {
-        throw new Error("data is required for a new terminal job");
-      }
-      if (data !== undefined && data.length > 500_000) {
-        throw new Error("data must be at most 500000 characters");
-      }
-      const environment = await context.storage.getEnvironment(environmentId);
-      if (!environment) throw new Error(`Environment not found: ${environmentId}`);
-      if (environment.deletionRequestedAt || environment.lifecycleOperation === "deleting") {
-        throw new Error("Environment is being deleted");
-      }
-      if (!isEnvironmentReadyForAgents(environment)) {
-        throw new Error("Environment is not running with setup complete");
-      }
-      if (
-        tabType !== "claude-tmux" &&
-        environment.environmentType !== "local" &&
-        !environment.containerId
-      ) {
-        throw new Error("Environment container is unavailable");
-      }
-
-      const jobId = createHash("sha256")
-        .update(environmentId)
-        .update("\0")
-        .update(requestId)
-        .digest("hex")
-        .slice(0, 24);
-      const tabId = requestedTabId || `terminal-job-${jobId}`;
-      await context.storage.ensureTerminalJobTab({
-        environmentId,
-        tabId,
-        type: tabType,
-        title,
-        activate:
-          args.activateTab === "setup-handoff" ? "setup-handoff" : args.activateTab === true,
-        // A shell-only restart is for a tab that is already open. Checking for
-        // it here, inside the serialized layout mutation and before any PTY is
-        // created, means a restart that raced the user closing the tab fails
-        // instead of putting the tab back.
-        ...(tabType !== "claude-tmux" && data === undefined ? { requireExistingTab: true } : {}),
-      });
-
-      const invoke = async <T>(
-        command: string,
-        commandArgs: Record<string, unknown>,
-      ): Promise<T> => {
-        const handler = dependencies.commands.get(command);
-        if (!handler) throw new Error(`Backend command is unavailable: ${command}`);
-        return (await handler(commandArgs, context)) as T;
-      };
-
-      if (tabType === "claude-tmux") {
-        const status = await invoke<{ running?: boolean } | null>("claude_tmux_status", {
-          tabId,
-          environmentId,
-        });
-        if (!status?.running) {
-          await invoke("claude_tmux_start", {
-            tabId,
-            environmentId,
-            initialPrompt: asOptionalString(args.initialPrompt),
-            model: asOptionalString(args.model),
-            effort: asOptionalString(args.reasoningEffort),
-            ...(typeof args.fastMode === "boolean" ? { fastMode: args.fastMode } : {}),
-          });
-        }
-        return { jobId, environmentId, tabId, tabType, status: "started" as const };
-      }
-
-      const trackEnvironmentActivity = tabType !== "plain";
-      let created: { sessionId: string; created?: boolean; bootstrapped?: boolean };
-      if (environment.environmentType === "local") {
-        created = await invoke("create_local_terminal_session", {
-          environmentId,
-          terminalKey: tabId,
-          cols: 80,
-          rows: 24,
-          trackEnvironmentActivity,
-        });
-        await invoke("start_local_terminal_session", { sessionId: created.sessionId });
-      } else {
-        created = await invoke("create_terminal_session", {
-          containerId: environment.containerId,
-          environmentId,
-          terminalKey: tabId,
-          cols: 80,
-          rows: 24,
-          trackEnvironmentActivity,
-        });
-        await invoke("start_terminal_session", { sessionId: created.sessionId });
-      }
-      if (data !== undefined) {
-        const bootstrap = await invoke<{
-          bootstrapped: boolean;
-          duplicate?: boolean;
-          matchesExisting?: boolean;
-        }>("bootstrap_terminal_session", {
-          sessionId: created.sessionId,
-          data,
-        });
-        if (!bootstrap.bootstrapped) throw new Error("Terminal job could not be started");
-        if (bootstrap.duplicate && bootstrap.matchesExisting !== true) {
-          throw new Error("Terminal job session was already bootstrapped by another owner");
-        }
-      }
-      // Publish the backend-owned PTY identity only after it is ready to attach.
-      // The renderer is intentionally forbidden from manufacturing a replacement
-      // for these tabs, so the durable pane snapshot must carry the exact session.
-      await context.storage.ensureTerminalJobTab({
-        environmentId,
-        tabId,
-        type: tabType,
-        title,
-        // The first publish already handled the requested selection. By the time
-        // bootstrap finishes the user may have moved elsewhere or closed this
-        // tab, and the identity update must not override either action.
-        activate: false,
-        terminalSessionId: created.sessionId,
-        existingOnly: true,
-      });
-      return {
-        jobId,
-        environmentId,
-        tabId,
-        tabType,
-        sessionId: created.sessionId,
-        status: "started" as const,
-      };
-    },
+    (args, context) => launchTerminalJob(args, context, dependencies),
     ASYNC_HANDLER,
   );
 

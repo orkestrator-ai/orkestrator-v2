@@ -1420,6 +1420,86 @@ describe("AgentNativeTab progressive controller", () => {
     }
   });
 
+  test("keeps the skeleton through an incomplete cold preview and unchanged polls until history arrives", async () => {
+    const preview = transcriptSnapshot("preview", [], {
+      freshness: "cached",
+      historyComplete: false,
+      messageWindow: { limit: 100, truncated: true, canLoadEarlier: false },
+    });
+    // The speculative read and the subsequent ordinary read both get the
+    // detached thread's preview. The backend loads its body in the background.
+    transcriptUpdates = [
+      async () => preview,
+      async () => preview,
+      async () => ({ viewVersion: 1, status: "unchanged", token: "preview", identity }),
+      async () => transcriptSnapshot("loaded", [message("m1", "Earlier answer")]),
+    ];
+    fallbackStateRead = async () => stateSnapshot("state-1");
+    const { clock } = installFakeReadCoordinator();
+    try {
+      renderTab();
+      await waitFor(() => expect(transcriptReads).toBe(2));
+      const expectLoading = () => {
+        expect(screen.getByRole("status", { name: "Loading conversation" })).toBeTruthy();
+        expect(screen.getByTestId("compose-dock").className).not.toContain("top-1/2");
+        expect(screen.queryByText(/Earlier messages in this conversation/) === null).toBe(true);
+      };
+      expectLoading();
+      await act(() => clock.advance(1_500));
+      await waitFor(() => expect(transcriptReads).toBe(3));
+      expectLoading();
+      await act(() => clock.advance(1_500));
+      await waitFor(() => expect(screen.getByText("Earlier answer")).toBeTruthy());
+      expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+    } finally {
+      cleanup();
+      resetReadCoordinatorForTests();
+    }
+  });
+
+  test("shows history loading when session state identifies the conversation before its rows arrive", async () => {
+    const transcript = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
+    transcriptUpdates = [() => transcript.promise];
+    stateUpdates = [async () => stateSnapshot("state-1")];
+    renderInAppCommandScope(
+      <AgentNativeTab
+        tabId="tab-progressive"
+        data={{ ...tabData(), sessionId: undefined }}
+        isActive
+      />,
+    );
+    await screen.findByTestId("compose-dock");
+    expect(screen.getByTestId("native-transcript-skeleton")).toBeTruthy();
+    await act(async () => transcript.resolve(transcriptSnapshot("empty", [])));
+    await waitFor(() => expect(screen.getByTestId("compose-dock").className).toContain("top-1/2"));
+    expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+  });
+
+  test("unread activity supersedes a previously empty transcript on return", async () => {
+    appCommandStore(nativeAgentProjectionStore)
+      .getState()
+      .setProjection(identity.logicalSessionKey, seedProjection([]));
+    seedTranscriptCache("empty");
+    appCommandStore(environmentStore).setState((state) => ({
+      environments: state.environments.map((env) => ({
+        ...env,
+        hasUnreadWork: true,
+        unreadSessionKeys: [identity.logicalSessionKey],
+      })),
+    }));
+    const transcript = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
+    transcriptUpdates = [() => transcript.promise];
+    stateUpdates = [async () => stateSnapshot("state-1")];
+    renderTab();
+    await waitFor(() => expect(transcriptReads).toBe(1));
+    expect(screen.getByTestId("native-transcript-skeleton")).toBeTruthy();
+    await act(async () =>
+      transcript.resolve(transcriptSnapshot("loaded", [message("m1", "New answer")])),
+    );
+    await screen.findByText("New answer");
+    expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+  });
+
   test("does not shimmer while session state connects over an authoritative empty transcript", async () => {
     appCommandStore(nativeAgentProjectionStore)
       .getState()

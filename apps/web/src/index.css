@@ -925,11 +925,13 @@ body[data-orkestrator-dev-profile]::before {
   }
 }
 
-.session-refresh-shimmer > div {
+.session-refresh-shimmer > div,
+.native-transcript-skeleton [data-slot="skeleton"] {
+  --text-shimmer-travel: 83.333%;
   background-image: linear-gradient(
     100deg,
     transparent 30%,
-    color-mix(in srgb, var(--color-muted-foreground) 18%, transparent) 50%,
+    color-mix(in srgb, var(--color-muted-foreground) 28%, transparent) 50%,
     transparent 70%
   );
   background-size: 250% 100%;
@@ -945,13 +947,15 @@ body[data-orkestrator-dev-profile]::before {
     transition: none;
   }
 
-  .session-refresh-shimmer > div {
+  .session-refresh-shimmer > div,
+  .native-transcript-skeleton [data-slot="skeleton"] {
     animation: none;
   }
 }
 
 @media (forced-colors: active) {
-  .session-refresh-shimmer > div {
+  .session-refresh-shimmer > div,
+  .native-transcript-skeleton [data-slot="skeleton"] {
     background: GrayText;
     forced-color-adjust: none;
     animation: none;

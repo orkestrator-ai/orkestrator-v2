@@ -614,6 +614,7 @@ export function SharedNativeAgentController({
     transcriptAvailability,
     transcriptRefreshing,
     transcriptError,
+    unreadResultPending,
     unreadRead,
     sessionStateAvailability,
     sessionStateRefreshing,
@@ -4101,6 +4102,17 @@ export function SharedNativeAgentController({
       transcriptInteractions,
     ],
   );
+  // Session state can identify a conversation before the tab knows its id.
+  // An empty cache also predates any unread result we are fetching on return.
+  const transcriptSettled =
+    transcriptAvailability === "current" ||
+    (transcriptAvailability === "empty" && !(unreadResultPending && transcriptRefreshing));
+  const transcriptLoading =
+    Boolean(requestedResumeSessionId || projection?.sessionId) &&
+    (!hasCompletedRead || transcriptRefreshing) &&
+    messages.length === 0 &&
+    connectionState !== "error" &&
+    !transcriptSettled;
   const messageWindow = projection?.messageWindow;
   const showBytesNotice =
     messageWindow?.truncated === true && messageWindow.truncationReason === "bytes";
@@ -4110,6 +4122,7 @@ export function SharedNativeAgentController({
   // back. Showing the remainder as if it were the whole conversation would
   // read as data loss.
   const showOmittedNotice =
+    !transcriptLoading &&
     messageWindow?.truncated === true &&
     !showLoadEarlier &&
     (!showBytesNotice || messageWindow.historyUnavailable === true);
@@ -4357,19 +4370,6 @@ export function SharedNativeAgentController({
     !sendingHeld &&
     !authenticationRequired &&
     connectionState !== "error";
-  /*
-   * A tab reopening a conversation that already exists has history on its
-   * way: drawing the empty centered layout until it lands would move the
-   * composer to the bottom a moment later. Such a tab starts in the bottom
-   * layout with a skeleton where the transcript goes (LZ-8a).
-   */
-  const transcriptLoading =
-    Boolean(requestedResumeSessionId) &&
-    !hasCompletedRead &&
-    messages.length === 0 &&
-    connectionState !== "error" &&
-    transcriptAvailability !== "current" &&
-    transcriptAvailability !== "empty";
   const composerCentered =
     (messages.length === 0 || onlyOptimisticFirstPrompt) &&
     !transcriptLoading &&
@@ -4852,7 +4852,7 @@ export function SharedNativeAgentController({
       pushRecovering={pushRecovering}
       sessionEstablished={hasEstablishedSession}
       transcriptRefreshing={transcriptRefreshing}
-      transcriptSettled={transcriptAvailability === "current" || transcriptAvailability === "empty"}
+      transcriptSettled={transcriptSettled}
       transcriptLoading={transcriptLoading}
       displayAvailable={
         Boolean(projection?.messages.length) ||

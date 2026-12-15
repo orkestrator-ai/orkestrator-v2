@@ -29,3 +29,25 @@ test("remounting a cached transcript keeps the visible shimmer until it settles"
   await expect(transcriptShimmer).toHaveAttribute("data-active", "false");
   await expect(shell.getByText("Refreshing Codex session…")).toHaveCount(0);
 });
+
+test("the refresh highlight moves across the bars unless motion is reduced", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/native-refresh-shimmer");
+  const bar = page
+    .getByTestId("session-refresh-shimmer-transcript")
+    .locator(".session-refresh-shimmer > div")
+    .first();
+  await expect(bar).toBeVisible();
+  // A missing CSS variable leaves the named animation running in place.
+  const positions = await bar.evaluate((element) => {
+    const animation = element.getAnimations()[0]!;
+    animation.pause();
+    return [0, 450].map((time) => {
+      animation.currentTime = time;
+      return getComputedStyle(element).backgroundPosition;
+    });
+  });
+  expect(positions[0]).not.toBe(positions[1]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(bar).toHaveCSS("animation-name", "none");
+});

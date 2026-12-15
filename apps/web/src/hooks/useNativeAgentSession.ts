@@ -413,6 +413,16 @@ function sameProgressiveIdentity(
   );
 }
 
+/** A detached thread can answer with a preview before its history is loaded. */
+function isPendingTranscriptPreview(view: NativeAgentTranscriptView | null): boolean {
+  return (
+    view?.freshness === "cached" &&
+    !view.historyComplete &&
+    !view.historyCursor &&
+    view.messages.length === 0
+  );
+}
+
 /**
  * A transcript token is only meaningful when this tab still holds the body it
  * describes. A state-only placeholder with `messages: []` is not that body
@@ -1753,9 +1763,15 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveHistoryEpochRef.current = value.historyEpoch;
       progressiveHistoryEvictionRef.current = evictionGeneration;
       progressiveIdentityRef.current = value.identity;
-      const availability = value.freshness === "empty" ? "empty" : "current";
+      // A held session can only show saved history. No live read will follow it.
+      const pendingPreview = !sendingHeld && isPendingTranscriptPreview(value);
+      const availability = pendingPreview
+        ? "cached"
+        : value.freshness === "empty"
+          ? "empty"
+          : "current";
       markTranscriptAvailability(availability);
-      setTranscriptRefreshing(false);
+      setTranscriptRefreshing(pendingPreview);
       setTranscriptError(null);
       applyProjection(next, {
         ...(syncTokenRef.current ? { token: syncTokenRef.current } : {}),
@@ -1780,7 +1796,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         },
         heldHistoryReconcileOwed,
         transcriptAvailability: availability,
-        transcriptRefreshing: false,
+        transcriptRefreshing: pendingPreview,
         transcriptError: undefined,
         ...(identityChanged
           ? {
@@ -1805,6 +1821,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       platform,
       markSessionStateAvailability,
       markTranscriptAvailability,
+      sendingHeld,
       sessionKey,
       setIsRefreshing,
       setSessionStateError,
@@ -2365,15 +2382,25 @@ export function useNativeAgentSession<TMessage = unknown>({
             if (readUnread && update.freshness !== undefined && update.freshness !== "cached") {
               unreadTranscriptIdentity = update.identity;
             }
-            const availability = previousAvailability === "empty" ? "empty" : "current";
+            // Unchanged can confirm the preview itself while the backend is
+            // still fetching its body. Only a settled view ends that wait.
+            const pendingPreview =
+              previousAvailability === "cached" &&
+              (update.freshness === undefined || update.freshness === "cached") &&
+              isPendingTranscriptPreview(lastTranscriptViewRef.current);
+            const availability = pendingPreview
+              ? "cached"
+              : previousAvailability === "empty" || update.freshness === "empty"
+                ? "empty"
+                : "current";
             markTranscriptAvailability(availability);
-            setTranscriptRefreshing(false);
+            setTranscriptRefreshing(pendingPreview);
             setTranscriptError(null);
             updateProgressiveCache({
               identity: update.identity,
               transcriptToken: update.token,
               transcriptAvailability: availability,
-              transcriptRefreshing: false,
+              transcriptRefreshing: pendingPreview,
               transcriptError: undefined,
             });
             return "applied";
@@ -4236,6 +4263,8 @@ export function useNativeAgentSession<TMessage = unknown>({
     transcriptAvailability,
     transcriptRefreshing,
     transcriptError,
+    unreadResultPending:
+      unreadActivityAt !== undefined && unreadRead?.activityAt !== unreadActivityAt,
     unreadRead,
     sessionStateAvailability,
     sessionStateRefreshing,

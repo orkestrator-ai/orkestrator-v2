@@ -5,6 +5,7 @@
  * and row types more than one read model names.
  */
 import type {
+  BuildPipelineAgent,
   NativeAgentComposerState,
   NativeAgentToolDetails,
   PersistedNativeAgentSession,
@@ -228,6 +229,8 @@ export interface NativeAgentTranscriptProjectionHost {
     itemIds: readonly string[],
     /** The session's logical key, which the unread badge is attributed to. */
     logicalSessionKey?: string,
+    /** The asking agent, which names it in the notification. */
+    agent?: BuildPipelineAgent,
   ): Promise<void>;
   /** Settle a parked prompt dispatch against its provider in the background. */
   scheduleAmbiguousDispatchSettle(

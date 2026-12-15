@@ -268,7 +268,7 @@ import { LaunchingAgentStatus } from "./FirstPromptPending";
 import { composerShowsContent, tabDraftView } from "./sent-prompt-composer";
 import { AgentNativeComposer } from "./AgentNativeComposer";
 import { launchPromptOwnsDraft } from "./launch-prompt-draft";
-import { NativeInteractionAnchor } from "./NativeInteractionAnchor";
+import { InlineQuestionLocation, NativeInteractionAnchor } from "./NativeInteractionAnchor";
 import { NativeAgentInteractionCard } from "./NativeAgentInteractionCard";
 import { CredentialRequestCard, pendingCredentialRequests } from "./CredentialRequestCard";
 import { useCredentialSnapshot } from "@/hooks/useCredentialSnapshot";
@@ -5480,7 +5480,15 @@ export function SharedNativeAgentController({
                   <div className="min-h-0 flex-1">
                     <PlanCardScopeContext.Provider value={planCards.scope}>
                       <ToolOutputTailContext.Provider value={toolOutputTail}>
-                        {chatShell}
+                        <InlineQuestionLocation.Provider
+                          value={{
+                            environmentId: data.environmentId,
+                            tabId,
+                            active: isActive && !hiddenByLayout,
+                          }}
+                        >
+                          {chatShell}
+                        </InlineQuestionLocation.Provider>
                       </ToolOutputTailContext.Provider>
                     </PlanCardScopeContext.Provider>
                   </div>

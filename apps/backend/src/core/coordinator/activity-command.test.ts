@@ -95,7 +95,12 @@ describe(COORDINATOR_ACTIVITY_COMMAND, () => {
     });
     expect(reads).toHaveLength(3);
     for (const project of [working, waiting, idle]) {
-      expect(reads).toContainEqual([project.runtimeId, project.agent, project.logicalSessionKey]);
+      expect(reads).toContainEqual([
+        project.runtimeId,
+        project.agent,
+        project.logicalSessionKey,
+        "indicator",
+      ]);
     }
   });
 

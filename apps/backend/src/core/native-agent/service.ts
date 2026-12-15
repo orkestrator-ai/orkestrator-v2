@@ -354,15 +354,16 @@ export class NativeAgentService {
     environmentId: string,
     agent: BuildPipelineAgent,
     logicalSessionKey: string,
+    view: "runtime" | "indicator" = "runtime",
   ): AgentActivityState | "unknown" {
-    return this.launches.sessionActivitySnapshot(environmentId, agent, logicalSessionKey);
+    return this.launches.sessionActivitySnapshot(environmentId, agent, logicalSessionKey, view);
   }
 
   /**
    * Activity as the *turn* consumers read it, with background work removed.
    *
-   * {@link sessionActivitySnapshot} answers what the environment indicator
-   * shows, and a bridge reports `working` there for as long as tasks the
+   * {@link sessionActivitySnapshot} defaults to provider activity. A bridge
+   * reports `working` there for as long as tasks the
    * session launched are alive — a backgrounded dev server or file watcher can
    * hold that for the rest of the session. The parent turn has still ended and
    * the composer is still free, which the bridge reports separately as
@@ -377,8 +378,9 @@ export class NativeAgentService {
     environmentId: string,
     agent: BuildPipelineAgent,
     logicalSessionKey: string,
+    view: "runtime" | "indicator" = "runtime",
   ): AgentActivityState | "unknown" {
-    return this.launches.sessionTurnActivitySnapshot(environmentId, agent, logicalSessionKey);
+    return this.launches.sessionTurnActivitySnapshot(environmentId, agent, logicalSessionKey, view);
   }
 
   /**
@@ -520,6 +522,16 @@ export class NativeAgentService {
    */
   private readonly turnRecovery: NativeAgentTurnRecovery;
   private readonly usageLimitResend: NativeAgentUsageLimitResend;
+
+  sessionInlineQuestion(
+    environmentId: string,
+    agent: BuildPipelineAgent,
+    logicalSessionKey: string,
+  ) {
+    return this.launches.observedActivity(
+      nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
+    )?.inlineQuestion;
+  }
 
   sessionPendingInteractions(
     input: NativeAgentProjectionInput,
@@ -665,8 +677,20 @@ export class NativeAgentService {
       // moments ago is reused rather than started again.
       resolveProjectionSession: (input) => this.resolveProjectionSession(input, false, "read"),
       provider: (input) => this.provider(input, "read"),
-      recordAsyncQuestionAttention: (environmentId, sessionKey, itemIds, logicalSessionKey) =>
-        this.recordAsyncQuestionAttention(environmentId, sessionKey, itemIds, logicalSessionKey),
+      recordAsyncQuestionAttention: (
+        environmentId,
+        sessionKey,
+        itemIds,
+        logicalSessionKey,
+        agent,
+      ) =>
+        this.recordAsyncQuestionAttention(
+          environmentId,
+          sessionKey,
+          itemIds,
+          logicalSessionKey,
+          agent,
+        ),
       scheduleAmbiguousDispatchSettle: (input, key, requestId, provider) =>
         this.promptQueues.scheduleAmbiguousDispatchSettle(input, key, requestId, provider),
       scheduleAmbiguousSteerSettle: (input, key, requestId, provider) =>
@@ -709,8 +733,20 @@ export class NativeAgentService {
       isStopped: () => this.stopped,
       observeProvider: (input) => this.observeProvider(input),
       trackScan: (task) => this.trackScan(task),
-      recordAsyncQuestionAttention: (environmentId, sessionKey, itemIds, logicalSessionKey) =>
-        this.recordAsyncQuestionAttention(environmentId, sessionKey, itemIds, logicalSessionKey),
+      recordAsyncQuestionAttention: (
+        environmentId,
+        sessionKey,
+        itemIds,
+        logicalSessionKey,
+        agent,
+      ) =>
+        this.recordAsyncQuestionAttention(
+          environmentId,
+          sessionKey,
+          itemIds,
+          logicalSessionKey,
+          agent,
+        ),
       recordRevisedUsage: (session, provider) =>
         this.settledTurnUsage.record(
           session,
@@ -2458,6 +2494,7 @@ export class NativeAgentService {
     sessionKey: string,
     itemIds: readonly string[],
     logicalSessionKey?: string,
+    agent?: BuildPipelineAgent,
   ): Promise<void> {
     const attentionKeys = itemIds.slice(-64).map((itemId) => {
       const digest = createHash("sha256")
@@ -2476,7 +2513,11 @@ export class NativeAgentService {
       logicalSessionKey,
     );
     if (attention.recorded) {
-      this.options.onAsyncQuestionAttention?.({ environmentId, sessionKey });
+      this.options.onAsyncQuestionAttention?.({
+        environmentId,
+        sessionKey: logicalSessionKey ?? sessionKey,
+        ...(agent ? { agent } : {}),
+      });
     }
   }
 
@@ -2491,7 +2532,7 @@ export class NativeAgentService {
       logicalSessionKey,
     );
     return {
-      presence: this.launches.sessionActivitySnapshot(environmentId, agent, logicalSessionKey),
+      presence: this.sessionActivitySnapshot(environmentId, agent, logicalSessionKey, "indicator"),
       ...(projection?.title ? { title: projection.title } : {}),
     };
   }

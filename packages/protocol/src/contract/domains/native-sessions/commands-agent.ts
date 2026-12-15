@@ -249,12 +249,13 @@ export const getNativeAgentSignInResendCommand = defineCommand({
 });
 
 /**
- * Which of one environment's native sessions have a turn in flight, keyed by
- * logical session key, for the tab strip's working tint. Reads only the
+ * Which of one environment's native sessions are working or awaiting input, keyed by
+ * logical session key, for the tab strip's indicator. Reads only the
  * activity observer's retained answers (turn activity, so a session kept
  * `working` only by background work it launched counts as idle): no provider
  * read, bridge start, attach or liveness touch, so a tab strip can re-read it
- * on every activity hint. An idle or never-observed session is absent.
+ * on every activity hint. Pending inline questions show waiting even after
+ * the turn ends. Otherwise idle or never-observed sessions are absent.
  */
 export const listNativeAgentSessionActivityCommand = defineCommand({
   domain: nativeSessionsDomain,

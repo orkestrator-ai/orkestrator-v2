@@ -1184,7 +1184,7 @@ export class CodexRuntimeSessions {
     await this.ctx.options.engine.revertThread(session.threadId, beforeTurnId);
     clearTranscriptPathCache();
     invalidateTranscriptCatalogCache();
-    context.messages.splice(index);
+    this.forgetRemovedQuestions(context, context.messages.splice(index));
     context.error = undefined;
     this.ctx.registry.setPhase(context, "idle");
     this.ctx.registry.bumpContentEpoch(session);
@@ -1193,6 +1193,22 @@ export class CodexRuntimeSessions {
       this.ctx.options.emit({ type: "session.reconcile-required", sessionId: id });
     }
     return "rewound";
+  }
+
+  /**
+   * A rewound question card can no longer be answered. Drop its ID from the
+   * activity history (in memory and on disk) so the backend stops showing it
+   * as waiting; cards in surviving turns keep theirs.
+   */
+  private forgetRemovedQuestions(
+    context: ThreadContext,
+    removed: readonly NormalizedMessage[],
+  ): void {
+    if (!this.ctx.registry.forgetAsyncQuestionMessages(context, removed)) return;
+    for (const sessionId of context.bridgeSessionIds) {
+      const session = this.ctx.registry.getSession(sessionId);
+      if (session) void this.ctx.callbacks.persistSession(session);
+    }
   }
 
   /**
@@ -1250,7 +1266,7 @@ export class CodexRuntimeSessions {
     }
     const cut = externalRevertCut(context.messages, survivingTurnIds, false);
     if (cut === undefined) return;
-    context.messages.splice(cut);
+    this.forgetRemovedQuestions(context, context.messages.splice(cut));
     for (const id of context.bridgeSessionIds) {
       const session = this.ctx.registry.getSession(id);
       if (session) this.ctx.registry.bumpContentEpoch(session);

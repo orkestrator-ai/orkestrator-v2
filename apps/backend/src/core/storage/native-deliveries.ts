@@ -42,6 +42,35 @@ import {
   withDeliveredAgentHandoffId,
 } from "./shared.js";
 
+/** Inline-question answers kept after they leave the dispatch window. */
+export const MAX_RETAINED_ASYNC_QUESTION_ANSWERS = 64;
+/** Room for the next dispatch within the persisted 1,000-id bound. */
+const DISPATCH_HISTORY_KEPT = 999;
+
+/**
+ * The dispatch ids kept before a new one is appended: the newest ids, plus up
+ * to {@link MAX_RETAINED_ASYNC_QUESTION_ANSWERS} inline-question answers that
+ * are older. An answer is the only record that its card was answered, so once
+ * it aged out the card and its waiting attention would reopen. Order is kept,
+ * so `at(-1)` still names the latest dispatch, and the result never exceeds
+ * {@link DISPATCH_HISTORY_KEPT} ids.
+ */
+export function retainedDispatchHistory(previous: readonly string[]): string[] {
+  if (previous.length <= DISPATCH_HISTORY_KEPT) return [...previous];
+  const answers = new Set(
+    previous
+      .filter((id) => nativeAsyncQuestionItemId(id) !== undefined)
+      .slice(-MAX_RETAINED_ASYNC_QUESTION_ANSWERS),
+  );
+  // Each older answer kept takes one slot from the window of newest ids.
+  let window = DISPATCH_HISTORY_KEPT;
+  const olderAnswers = (size: number) =>
+    previous.slice(0, previous.length - size).filter((id) => answers.has(id)).length;
+  while (window > 0 && window + olderAnswers(window) > DISPATCH_HISTORY_KEPT) window -= 1;
+  const start = previous.length - window;
+  return previous.filter((id, index) => index >= start || answers.has(id));
+}
+
 /**
  * Put a steer reservation's item back where it was queued: after the item that
  * was ahead of it when reserved, or at the head when it was the head or that
@@ -120,12 +149,14 @@ export class NativeAgentDeliveries {
    */
   private dispatchHistory(session: PersistedNativeAgentSession, requestId: string) {
     const previous = (session.dispatchedRequestIds ?? []).filter((id) => id !== requestId);
-    const dispatchedRequestIds = [...previous.slice(-999), requestId];
+    const retained = retainedDispatchHistory(previous);
+    const dispatchedRequestIds = [...retained, requestId];
     let selections = session.asyncQuestionSelections;
     let attempts = session.asyncQuestionAttempts;
-    // Every id before the kept window ages out, so an over-long legacy list
-    // cannot strand selections the window no longer reaches.
-    const expired = previous.slice(0, Math.max(0, previous.length - 999));
+    // Every id outside the kept history ages out, so an over-long legacy
+    // list cannot strand selections the history no longer reaches.
+    const kept = new Set(retained);
+    const expired = previous.filter((id) => !kept.has(id));
     if (selections && expired.some((id) => id in selections!)) {
       selections = { ...selections };
       for (const id of expired) delete selections[id];

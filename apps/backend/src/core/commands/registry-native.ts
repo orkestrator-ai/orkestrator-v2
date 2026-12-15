@@ -281,8 +281,8 @@ export function registerNativeAgentCommands(
     });
   });
 
-  // Which of an environment's sessions have a turn in flight, for the tab
-  // strip's working tint. Reads only the activity observer's retained answers
+  // Which of an environment's sessions are working or need input, for the tab
+  // strip's activity indicator. Reads only the activity observer's retained answers
   // and the session list: no provider read, bridge start, attach or liveness
   // touch, so the renderer can re-read it on every activity hint.
   register(listNativeAgentSessionActivityCommand, async (args, context) => {
@@ -296,6 +296,7 @@ export function registerNativeAgentCommands(
         environmentId,
         session.agent,
         session.logicalSessionKey,
+        "indicator",
       );
       if (state === "working" || state === "waiting") sessions[session.logicalSessionKey] = state;
     }

@@ -1,7 +1,13 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { createContext, useEffect, useRef, type ReactNode } from "react";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useScopedStore } from "@/lib/node-scope/scoped-store";
 import { interactionFocusStore } from "@/lib/native-interaction-navigation";
+
+export const InlineQuestionLocation = createContext<{
+  environmentId: string;
+  tabId: string;
+  active: boolean;
+} | null>(null);
 
 /** Reveals a linked card when the authoritative transcript or composer renders it. */
 export function NativeInteractionAnchor({

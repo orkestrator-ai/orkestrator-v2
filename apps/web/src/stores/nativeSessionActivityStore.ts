@@ -28,7 +28,7 @@ const NO_SESSIONS: SessionActivity = new Map();
 
 export interface NativeSessionActivityStoreState {
   /**
-   * Per environment, the sessions with a turn in flight, keyed by logical
+   * Per environment, the sessions working or awaiting input, keyed by logical
    * session key. An absent environment or session is idle (or not yet read).
    */
   environments: ReadonlyMap<string, SessionActivity>;
@@ -47,8 +47,8 @@ function sameSessions(a: SessionActivity | undefined, b: SessionActivity): boole
 }
 
 /**
- * Which native sessions in an environment have a turn in flight, as the tab
- * strip's working tint shows it, per node: an environment's sessions run on
+ * Which native sessions in an environment are working or awaiting input, as the tab
+ * strip's indicator shows it, per node: an environment's sessions run on
  * its node.
  *
  * Presentation only: the activity lives in the backend's activity observer
@@ -228,7 +228,7 @@ export const nativeSessionActivityStore = defineScopedStore<NativeSessionActivit
 export const useNativeSessionActivityStore = scopedStoreHook(nativeSessionActivityStore);
 
 /**
- * One environment's sessions with a turn in flight, keyed by logical session
+ * One environment's sessions working or awaiting input, keyed by logical session
  * key, kept current while the caller is mounted.
  */
 export function useNativeSessionActivity(

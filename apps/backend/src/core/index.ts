@@ -52,7 +52,6 @@ import type { InstalledApplicationLogging } from "@orkestrator/protocol/node/app
 import { listRunningBridgeTargets } from "./log-policy-bridges.js";
 import { startLogPolicyService } from "./log-policy-service.js";
 import { goalStatusSummary, sessionGoal } from "@orkestrator/protocol/native-agent-goal";
-import { summarizePendingInteractions } from "@orkestrator/protocol/agent-registry";
 import { goalWorkspaceFingerprint, runGoalCheck } from "./native-agent/goal-check.js";
 import { NativeAgentGoalVerifier } from "./native-agent/goal-verifier.js";
 import { NativeAgentSuborkService } from "./native-agent/suborks.js";
@@ -282,7 +281,7 @@ import {
 } from "./native-agent/service.js";
 import { openCode2EnvironmentServer } from "./opencode2/container-server-lifecycle.js";
 import { openCode2WorkerMailbox } from "./opencode2/index.js";
-import { openCodeWorkflowDependencies } from "./native-agent/index.js";
+import { nativeRegistryPending, openCodeWorkflowDependencies } from "./native-agent/index.js";
 import {
   authenticatePipelineWorkerMailCapability,
   BuildPipelineActivity,
@@ -1355,11 +1354,10 @@ export class OrkestratorBackend {
             });
           }
         },
-        // A view-only invalidation for an idle session whose content changed:
-        // same channel and stamp sequence as transitions, so a client re-reads
-        // that view (or every view after a gap). Deliberately nothing else
-        // hangs off it; it is not a turn edge.
+        // Content and inline attention can change without a turn edge.
+        // Refresh local views and the coordinator summary on remote nodes.
         onObservationInvalidation: (event) => {
+          if (event.owner === "coordinator") this.nodePortal?.readModel.invalidateSelf();
           nativeSessionInvalidationMetrics.record(event.cause, event.agent);
           emit(nativeAgentSessionActivityEvent, {
             environment_id: event.environmentId,
@@ -1564,6 +1562,7 @@ export class OrkestratorBackend {
           emit(nativeAgentAsyncQuestionEvent, {
             environment_id: event.environmentId,
             session_key: event.sessionKey,
+            ...(event.agent ? { agent: event.agent } : {}),
           });
         },
         userCommandContext: {
@@ -1640,7 +1639,12 @@ export class OrkestratorBackend {
     this.agentTools.setGoalToolHost?.(this.nativeAgents.goals);
     context.agentRegistry = new AgentRegistry(storage, {
       native: (environmentId, agent, logicalSessionKey) =>
-        this.nativeAgents.sessionTurnActivitySnapshot(environmentId, agent, logicalSessionKey),
+        this.nativeAgents.sessionTurnActivitySnapshot(
+          environmentId,
+          agent,
+          logicalSessionKey,
+          "indicator",
+        ),
       tmux: (environmentId, tabId) =>
         this.runtime.tmux.sessions.get(environmentId, tabId)?.activityState(),
       goal: async (environmentId, agent, logicalSessionKey) => {
@@ -1650,14 +1654,8 @@ export class OrkestratorBackend {
         const goal = session ? sessionGoal(session) : undefined;
         return goal ? goalStatusSummary(goal) : undefined;
       },
-      pending: async (environmentId, agent, logicalSessionKey) => {
-        const requests = await this.nativeAgents.sessionPendingInteractions({
-          environmentId,
-          agent,
-          logicalSessionKey,
-        });
-        return requests ? summarizePendingInteractions(requests) : undefined;
-      },
+      pending: (environmentId, agent, logicalSessionKey) =>
+        nativeRegistryPending(this.nativeAgents, environmentId, agent, logicalSessionKey),
     });
     context.mcpManagement = new McpManagementService({
       dataDir: options.dataDir,

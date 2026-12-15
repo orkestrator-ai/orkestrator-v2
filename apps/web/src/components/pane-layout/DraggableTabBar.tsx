@@ -397,6 +397,10 @@ export function DraggableTabBar({
       >
         <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
           {visibleTabs.map((tab, index) => {
+            const activity =
+              tab.type === "agent-native"
+                ? sessionActivity.get(createSessionKey(environmentId, tab.id))
+                : undefined;
             const isActive = tab.id === activeTabId && !placeholderHasFocus;
             return (
               <DraggableTab
@@ -407,10 +411,8 @@ export function DraggableTabBar({
                 index={index}
                 isActive={isActive}
                 isFocused={isActive && isPaneFocused}
-                isWorking={
-                  tab.type === "agent-native" &&
-                  sessionActivity.get(createSessionKey(environmentId, tab.id)) === "working"
-                }
+                isWorking={activity === "working"}
+                isWaiting={activity === "waiting"}
                 onSelect={() => onTabSelect(tab.id)}
                 onRefresh={
                   onTabRefresh && isRefreshableAgentTab(tab.type)

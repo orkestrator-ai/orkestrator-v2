@@ -13,7 +13,7 @@ Every agent tab in every environment, from the committed pane layouts:
 
 | Tab | `kind` | State from |
 | --- | --- | --- |
-| `agent-native` | `native` | The native activity observer, turn view (`sessionTurnActivitySnapshot`): a turn with only background work left reads idle |
+| `agent-native` | `native` | The native activity observer, turn view (`sessionTurnActivitySnapshot`): a turn with only background work left reads idle unless an inline question needs an answer |
 | `claude-tmux` | `tmux` | The tmux session's hook-driven `activityState()` |
 | Terminal agents (`claude`, `codex`, …) | `terminal` | None: a terminal CLI reports no per-tab activity, so `unknown` |
 
@@ -25,14 +25,29 @@ record.
 A native entry whose platform is chosen carries `sessionId`, the public session
 handle ([control-mcp.md](control-mcp.md#coordinator-conversations)).
 
-`state` is `working`, `waiting` (blocked on a person), `idle`, `stopped` (the
-environment, or the coordinator, is not running) or `unknown` (never observed).
-Each snapshot also carries per-environment counts.
+`state` is `working`, `waiting` (needs input), `idle`, `stopped` (the environment
+or coordinator is not running) or `unknown` (never observed). Each snapshot
+also carries per-environment counts.
+
+An unanswered inline question shows `waiting` even while the turn continues.
+The backend matches the provider's recent question IDs against submitted and
+queued answers. It keeps the provider's turn state for scheduling and mail.
+The environment's persisted aggregate (`agentActivityState`) also keeps the
+turn state, because environment moves, capability holds and restart
+completion recovery read it as work in flight; the question reaches the
+environment as `hasWaitingNativeTab`, which the sidebar and remote summaries
+show as waiting. A rewound card is withdrawn by the bridge, and a card pushed
+out of a full provider history keeps asking until it is answered. Public
+`session.get`/`session.list` show the same `waiting`, and `attention.list`
+lists the questions as one non-blocking item per session.
+With `includePending`, a blocking request takes priority over inline questions
+and the count includes both. The inline summary links to the first unanswered
+card and measures its wait from the observer's first sighting.
 
 A native tab with a goal also has `goal`: its status, reason, iterations, limit
-and whether it has a check, and never its text. `state` is about the current
-turn, so a tab between a goal's iterations reads `idle` while `goal.running` says
-it will continue. Read from the session record, so a snapshot still never waits
+and whether it has a check, and never its text. `state` reflects the current
+turn and pending input. Between iterations a tab without pending questions
+reads `idle` while `goal.running` says it will continue. Read from the session record, so a snapshot still never waits
 on a provider.
 
 ## Who reads it

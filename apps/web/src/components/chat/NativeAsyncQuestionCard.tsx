@@ -1,3 +1,7 @@
+import {
+  InlineQuestionLocation,
+  NativeInteractionAnchor,
+} from "@/components/native-agent/NativeInteractionAnchor";
 import { useContext, useEffect, useId, useMemo, useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
@@ -92,12 +96,23 @@ export function asyncQuestionCustomAnswerLabel(options: readonly string[]): stri
 }
 
 export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPart }) {
+  const location = useContext(InlineQuestionLocation);
   const { draftScope } = useContext(AsyncQuestionResponseContext);
   const draftKey = draftScope
     ? nativeAsyncQuestionDraftKey(draftScope, part.asyncQuestion.itemId)
     : undefined;
-  return (
+  const form = (
     <QuestionForm key={draftKey ?? part.asyncQuestion.itemId} part={part} draftKey={draftKey} />
+  );
+  return location ? (
+    <NativeInteractionAnchor
+      {...location}
+      interactionId={`async-question:${part.asyncQuestion.itemId}`}
+    >
+      {form}
+    </NativeInteractionAnchor>
+  ) : (
+    form
   );
 }
 

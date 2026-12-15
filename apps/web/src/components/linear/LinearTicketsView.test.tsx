@@ -1,3 +1,5 @@
+import { fakeMove } from "./move-test-support";
+import type { MoveIntent } from "@orkestrator/protocol/contract/domains/kanban";
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -160,7 +162,13 @@ mock.module("@/lib/backend", () => ({
   getLinearTeams: getLinearTeamsMock,
   getLinearBoardOptions: getLinearBoardOptionsMock,
   getLinearIssueFiles: getLinearIssueFilesMock,
-  updateLinearIssue: updateLinearIssueMock,
+  getLinearMove: async () => null,
+  startLinearMove: async (intent: MoveIntent) =>
+    fakeMove(
+      intent,
+      (await getLinearIssuesMock.mock.results[0]!.value) as LinearIssueListItem[],
+      updateLinearIssueMock,
+    ),
   getLinearNodeConnections: getLinearNodeConnectionsMock,
   copyLinearConnectionFromNode: copyLinearConnectionFromNodeMock,
   disconnectLinear: disconnectLinearMock,
@@ -2104,7 +2112,7 @@ describe("LinearTicketsView", () => {
 
       await waitFor(() =>
         expect(toastErrorMock).toHaveBeenCalledWith("Could not move ENG-123 to In Review", {
-          description: "Linear issue ENG-123 is not on this project's Linear board (ENG).",
+          description: "Refresh to check the move",
         }),
       );
       const todo = screen.getByRole("region", { name: "Todo lane" });

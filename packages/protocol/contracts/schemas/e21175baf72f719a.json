@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:e21175baf72f719ab36ae593db379358940a23b28009accae4084ddbaae73060",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notStarted": {
+          "type": "boolean"
+        },
+        "pipelineId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": ["controllerId", "error", "notStarted", "pipelineId", "requestId"],
+      "type": "object"
+    }
+  }
+}

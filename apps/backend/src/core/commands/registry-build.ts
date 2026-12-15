@@ -1,3 +1,7 @@
+import { attachedController } from "./registry-ticket-sync.js";
+import { registerTicketAdmission, admitTicket, isBoardLaunch } from "../ticket-admission.js";
+import { registerTicketLaunchRelay } from "../ticket-launch-relay.js";
+import { launchTicketOnOwner } from "../public-api/index.js";
 import type { CommandContext } from "./context.js";
 import type { AutoPipelineService } from "../auto-pipeline.js";
 import { createAutoPipelineService } from "../auto-pipeline-wiring.js";
@@ -97,6 +101,10 @@ export function registerBuildPipelineCommands(
     }
     return service;
   };
+  registerTicketAdmission(register, attachedController, (launch, ticketOperationId, context) =>
+    launchTicketOnOwner(context, dependencies, launch, ticketOperationId),
+  );
+  registerTicketLaunchRelay(register, attachedController);
   register(autoPipelineSourcesCommand, ({ environmentId }, context) =>
     auto(context).sources(environmentId),
   );
@@ -122,7 +130,14 @@ export function registerBuildPipelineCommands(
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
     }
-    return context.buildPipelines.start(input as StartBuildPipelineInput);
+    const start = input as StartBuildPipelineInput;
+    const service = context.buildPipelines;
+    // A complete request runs as sent, as in standalone mode: no saved defaults.
+    if (context.nodes && context.nodes.mode() !== "standalone" && isBoardLaunch(input.source))
+      return admitTicket(context, start, null, undefined, (operationId) =>
+        service.start(start, undefined, operationId),
+      );
+    return service.start(start);
   });
   /**
    * Creates the ticket and the build for it in one backend-owned step, so a
@@ -153,7 +168,11 @@ export function registerBuildPipelineCommands(
    * the same way the coordinator and the public `build.launch` fill them.
    * `start_build_pipeline` stays for callers that send a complete request.
    */
-  register(launchBuildPipelineCommand, (args, context) => launchBuildPipeline(args, context));
+  register(launchBuildPipelineCommand, (args, context) =>
+    context.nodes && context.nodes.mode() !== "standalone" && isBoardLaunch(args.source)
+      ? admitTicket(context, args, null)
+      : launchBuildPipeline(args, context),
+  );
   /** The Features view's Build: claim, ticket, pipeline and link, compensated here. */
   register(startFeaturePlanBuildCommand, (args, context) => startFeaturePlanBuild(args, context));
   register(pauseBuildPipelineCommand, ({ pipelineId }, context) => {

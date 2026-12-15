@@ -1,3 +1,4 @@
+import { pipelineSnapshot } from "../build-pipeline/pipeline-worker-mail-test-support.js";
 import path from "node:path";
 import { actionHash } from "../coordinator/action-scope.js";
 import { readStoredValue, seedStore, upgradedLaunchReceipt } from "../storage/test-support.js";
@@ -91,10 +92,15 @@ async function setup(
     coordinators: world.coordinator,
     runtime: { coordinatorRequests: new CoordinatorRequestFlights() },
     nodes: {
+      mode: () => "command",
       status: async () => ({ nodeId: "bk_cmd", mode: "command" }),
       link: (nodeId: string) =>
         nodeId === "bk_leaf"
           ? {
+              invokeCommand: async ({ name }: { name: string }, args: Record<string, unknown>) => {
+                const read = answers[name];
+                return typeof read === "function" ? read(args) : null;
+              },
               hello: {
                 capabilities: options.capabilities ?? {
                   "node-attachment": 1,
@@ -137,6 +143,10 @@ async function setup(
         routed.push(options?.envelope ? { ...input, envelope: options.envelope } : input);
         if (unknownOnce === input.command) {
           unknownOnce = null;
+          // The destination may already have committed before the reply was lost.
+          const lost = answers[input.command];
+          if (input.command === "start_controller_build_pipeline" && typeof lost === "function")
+            await lost(input.args);
           return { outcome: "unknown" };
         }
         const answer = answers[input.command];
@@ -865,7 +875,7 @@ describe("workflows on a node", () => {
   test("a reclaimed remote admission repairs its creation receipt after late provisioning", async () => {
     let environmentId = "";
     let coordinatorLaunchId: unknown;
-    const { run, world, scope, loseNext, associations } = await setup({
+    const { run, world, scope, loseNext, associations, routed } = await setup({
       answers: {
         start_controller_build_pipeline: (args: Record<string, unknown>) => {
           coordinatorLaunchId = args.coordinatorLaunchId;
@@ -876,6 +886,12 @@ describe("workflows on a node", () => {
             coordinatorLaunchId,
           };
         },
+        get_ticket_build_outcome: () =>
+          pipelineSnapshot(environmentId, "p-leaf", [], {
+            id: "pipeline-leaf",
+            phase: "creating-environment",
+            coordinatorLaunchId: String(coordinatorLaunchId),
+          }),
         get_build_pipeline: () => ({
           snapshot: {
             id: "pipeline-leaf",
@@ -908,6 +924,9 @@ describe("workflows on a node", () => {
     expect(await run("start_coordinator_node_build_pipeline", args)).toMatchObject({
       environmentId: "",
     });
+    expect(
+      routed.filter((item) => item.command === "start_controller_build_pipeline"),
+    ).toHaveLength(1);
     expect((await associations())[0]).toMatchObject({ pending: false, createsEnvironment: true });
     await expect(
       run("send_coordinator_node_mail", {

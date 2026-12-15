@@ -222,6 +222,25 @@ const ticketChoices = {
   deliveryPolicy: checked,
   includeComments: Schema.Boolean,
 };
+/**
+ * One revision-bound ticket launch as its owner runs it: the source, the
+ * revision it was shown at and only the choices the launcher made. The owner
+ * resolves the content and saved defaults itself.
+ */
+const ticketLaunch = {
+  ...ticketChoices,
+  projectId: Schema.String,
+  taskId: Schema.String,
+  requestId: Schema.String,
+  revision: Schema.String,
+  installationId: Schema.optionalKey(Schema.String),
+  namespace: Schema.optionalKey(Schema.String),
+  source: Schema.Unknown,
+  existingEnvironmentId: checked,
+  featurePlanId: checked,
+};
+const TicketLaunchSchema = Schema.Struct(ticketLaunch);
+export type TicketLaunch = typeof TicketLaunchSchema.Type;
 const ticketOperation = Schema.Struct({
   installationId: Schema.String,
   namespace: Schema.String,
@@ -273,6 +292,11 @@ export const createCompleteTicketCommand = defineCommand({
   result: ticketOperation,
   critical: ["requestId", "namespace", "installationId", "images", "acceptanceCriteria", "build"],
 });
+/**
+ * The Build button. On a command node a Kanban or Linear launch is admitted
+ * there first (one build per ticket attempt across the fleet), then run by
+ * `nodeId`'s owner, or by the command node itself when it is null or absent.
+ */
 export const launchTicketBuildCommand = defineCommand({
   domain: pipelinesDomain,
   name: "launch_ticket_build",
@@ -280,16 +304,8 @@ export const launchTicketBuildCommand = defineCommand({
   access: "workspace",
   read: false,
   args: Schema.Struct({
-    ...ticketChoices,
-    projectId: Schema.String,
-    taskId: Schema.String,
-    requestId: Schema.String,
-    revision: Schema.String,
-    installationId: Schema.optionalKey(Schema.String),
-    namespace: Schema.optionalKey(Schema.String),
-    source: Schema.Unknown,
-    existingEnvironmentId: checked,
-    featurePlanId: checked,
+    ...ticketLaunch,
+    nodeId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
   result: BuildPipelineSchema,
   critical: [
@@ -301,7 +317,92 @@ export const launchTicketBuildCommand = defineCommand({
     "includeComments",
     "existingEnvironmentId",
     "deliveryPolicy",
+    "nodeId",
   ],
+});
+const destination = {
+  controllerId: Schema.String,
+  ownerId: Schema.String,
+  operationId: Schema.String,
+  projectId: Schema.String,
+};
+/** A command node's admitted launch, run by its owner as `launch_ticket_build` would. */
+export const executeTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "execute_ticket_build",
+  since: 3,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ ...destination, source: Schema.String, launch: TicketLaunchSchema }),
+  result: Schema.NullOr(BuildPipelineSchema),
+  critical: ["controllerId", "ownerId", "operationId", "source", "launch"],
+});
+export const findTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "get_ticket_build_outcome",
+  since: 3,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ ...destination, pipelineId: Schema.NullOr(Schema.String) }),
+  result: Schema.NullOr(BuildPipelineSchema),
+  critical: [],
+});
+/**
+ * Fences a failed copy of a ticket attempt on its owner, so a newer admission
+ * cannot be joined by a restart of the old one; `release` lifts a fence whose
+ * admission never ran. `fenced: false` means the copy is no longer failed.
+ */
+export const fenceTicketBuildCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "fence_ticket_build",
+  since: 3,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    ...destination,
+    pipelineId: Schema.String,
+    release: Schema.Boolean,
+  }),
+  result: Schema.Struct({ fenced: Schema.Boolean }),
+  critical: ["controllerId", "ownerId", "operationId", "pipelineId", "release"],
+});
+/**
+ * A leaf's board launches waiting for its one command node to admit them
+ * (`apps/backend/src/core/ticket-launch-relay.ts`): the command node collects
+ * them when the leaf announces one (`node-ticket-launch-requested`) and on
+ * every reconnect. Collecting marks each one taken; a taken one is returned
+ * again until it is answered, so a command node that restarted admits it
+ * again under the same request key.
+ */
+export const collectTicketLaunchRequestsCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "collect_ticket_launch_requests",
+  since: 3,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ controllerId: Schema.String }),
+  result: Schema.Struct({ launches: Schema.Array(TicketLaunchSchema) }),
+  critical: ["controllerId"],
+});
+/**
+ * The command node's admission of a leaf's relayed launch: the pipeline it
+ * started on the leaf, or why it refused. `notStarted` says nothing ran.
+ */
+export const answerTicketLaunchRequestCommand = defineCommand({
+  domain: pipelinesDomain,
+  name: "answer_ticket_launch_request",
+  since: 3,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    controllerId: Schema.String,
+    requestId: Schema.String,
+    pipelineId: Schema.NullOr(Schema.String),
+    error: Schema.NullOr(Schema.String),
+    notStarted: Schema.Boolean,
+  }),
+  result: Schema.Struct({ answered: Schema.Boolean }),
+  critical: ["controllerId", "requestId", "pipelineId", "error", "notStarted"],
 });
 
 export const launchBuildPipelineCommand = defineCommand({
@@ -645,6 +746,11 @@ export const PIPELINES_COMMANDS = [
   startBuildPipelineCommand,
   createFeatureBuildCommand,
   createDebugBuildCommand,
+  executeTicketBuildCommand,
+  findTicketBuildCommand,
+  fenceTicketBuildCommand,
+  collectTicketLaunchRequestsCommand,
+  answerTicketLaunchRequestCommand,
   launchBuildPipelineCommand,
   launchTicketBuildCommand,
   createCompleteTicketCommand,

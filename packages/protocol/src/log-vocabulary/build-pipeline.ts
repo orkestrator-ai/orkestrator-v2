@@ -42,6 +42,8 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
       "completion-notes.publish-failed":
         "A finished pipeline's notes tab could not be added to the layout; the run stays complete.",
       "workspace.waiting": "A pipeline is waiting for its workspace; written once per reason.",
+      "ticket-launch-relay.answer-failed":
+        "A command node could not answer a leaf's relayed ticket launch; the leaf hands it out again on reconnect.",
       "rewind.pending": "A pipeline's code rewind has not finished; written once per reason.",
       "kanban.status-failed":
         "A restarted pipeline's Kanban status could not be set; it retries shortly.",

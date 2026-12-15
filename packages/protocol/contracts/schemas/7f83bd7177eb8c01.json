@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:429269d7ac323f1e0deaefb8e9a533d92702e5e4d128ae5b8d292dc0aa61b43f",
+  "digest": "sha256:7f83bd7177eb8c01d35bc0c2d970c095bb412a4e332a0df03cb90c598f2a1bf8",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -23,6 +23,16 @@
         },
         "namespace": {
           "type": "string"
+        },
+        "nodeId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "projectId": {
           "type": "string"

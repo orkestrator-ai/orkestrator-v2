@@ -60,6 +60,10 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "collect_node_outbox",
   "ack_node_outbox",
   "return_node_outbox_mail",
+  // Admission dispatch and recovery belong to the attached command node.
+  "execute_ticket_build",
+  "get_ticket_build_outcome",
+  "fence_ticket_build",
   // Kanban sync runs over the link between a command node and its leaf only.
   "apply_ticket_sync",
   "get_ticket_sync_cursor",

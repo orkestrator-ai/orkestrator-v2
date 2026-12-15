@@ -64,6 +64,7 @@ import {
   type BuildPipelineKeyInformationHost,
 } from "./key-information.js";
 import type { StorageService } from "../storage/index.js";
+import { guardReactivation } from "../ticket-fences.js";
 import {
   type KeyedWorkflowOwner,
   type WorkflowReconcileReport,
@@ -181,9 +182,16 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
   start(
     input: StartBuildPipelineInput,
     coordinatorLaunchId?: string,
+    ticketOperationId?: string,
     reservedId?: string,
   ): Promise<BuildPipeline> {
-    return this.lifecycle.start(input, coordinatorLaunchId, undefined, reservedId);
+    return this.lifecycle.start(
+      input,
+      coordinatorLaunchId,
+      undefined,
+      ticketOperationId,
+      reservedId,
+    );
   }
 
   /** Backend-only promotion entry point; ordinary launches always run Build. */
@@ -194,12 +202,17 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     return this.lifecycle.start(input, undefined, attempt);
   }
 
+  /** A newer admission of the same ticket attempt fences a failed copy. */
+  private reactivate<T>(pipelineId: string, run: () => Promise<T>): Promise<T> {
+    return guardReactivation(this.context.storage, pipelineId, run);
+  }
+
   pause(pipelineId: string): Promise<BuildPipeline> {
     return this.lifecycle.pause(pipelineId);
   }
 
   resume(pipelineId: string): Promise<BuildPipeline> {
-    return this.lifecycle.resume(pipelineId);
+    return this.reactivate(pipelineId, () => this.lifecycle.resume(pipelineId));
   }
 
   sendMessage(pipelineId: string, text: string): Promise<BuildPipeline> {
@@ -232,7 +245,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
   }
 
   retryReview(pipelineId: string): Promise<BuildPipeline> {
-    return this.lifecycle.retryReview(pipelineId);
+    return this.reactivate(pipelineId, () => this.lifecycle.retryReview(pipelineId));
   }
 
   restartStep(
@@ -240,7 +253,9 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     stageId: string,
     selection?: BuildPipelineRestartSelection,
   ): Promise<BuildPipeline> {
-    return this.lifecycle.restartStep(pipelineId, stageId, selection);
+    return this.reactivate(pipelineId, () =>
+      this.lifecycle.restartStep(pipelineId, stageId, selection),
+    );
   }
 
   previewCodeRewind(pipelineId: string, stageId: string): Promise<BuildPipelineCodeRewindPreview> {
@@ -248,15 +263,17 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
   }
 
   rewindCode(pipelineId: string, stageId: string, expectedHead: string): Promise<BuildPipeline> {
-    return this.lifecycle.rewindCode(pipelineId, stageId, expectedHead);
+    return this.reactivate(pipelineId, () =>
+      this.lifecycle.rewindCode(pipelineId, stageId, expectedHead),
+    );
   }
 
   skipStep(pipelineId: string, stageId: string): Promise<BuildPipeline> {
-    return this.lifecycle.skipStep(pipelineId, stageId);
+    return this.reactivate(pipelineId, () => this.lifecycle.skipStep(pipelineId, stageId));
   }
 
   restartCurrentStep(pipelineId: string): Promise<BuildPipeline> {
-    return this.lifecycle.restartCurrentStep(pipelineId);
+    return this.reactivate(pipelineId, () => this.lifecycle.restartCurrentStep(pipelineId));
   }
 
   /** The coordinator's restart: a named step, or the failed or current one. */
@@ -270,15 +287,17 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     step: CoordinatorRestartedStep;
     alreadyRestarted: boolean;
   }> {
-    return this.lifecycle.restartForCoordinator(pipelineId, stageId, selection, requestId);
+    return this.reactivate(pipelineId, () =>
+      this.lifecycle.restartForCoordinator(pipelineId, stageId, selection, requestId),
+    );
   }
 
   retryStage(pipelineId: string): Promise<BuildPipeline> {
-    return this.lifecycle.retryStage(pipelineId);
+    return this.reactivate(pipelineId, () => this.lifecycle.retryStage(pipelineId));
   }
 
   retryReviewer(pipelineId: string, reviewerId: string): Promise<BuildPipeline> {
-    return this.lifecycle.retryReviewer(pipelineId, reviewerId);
+    return this.reactivate(pipelineId, () => this.lifecycle.retryReviewer(pipelineId, reviewerId));
   }
 
   /** Where live reviewers' `report_finding` calls reach this pipeline's panels. */
@@ -287,7 +306,9 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
   }
 
   restartReviewer(pipelineId: string, reviewerId: string): Promise<BuildPipeline> {
-    return this.lifecycle.restartReviewer(pipelineId, reviewerId);
+    return this.reactivate(pipelineId, () =>
+      this.lifecycle.restartReviewer(pipelineId, reviewerId),
+    );
   }
 
   stopReviewer(pipelineId: string, reviewerId: string): Promise<BuildPipeline> {
@@ -295,7 +316,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
   }
 
   retryInteractionFailure(pipelineId: string): Promise<BuildPipeline> {
-    return this.lifecycle.retryInteractionFailure(pipelineId);
+    return this.reactivate(pipelineId, () => this.lifecycle.retryInteractionFailure(pipelineId));
   }
 
   cancel(pipelineId: string): Promise<BuildPipeline> {

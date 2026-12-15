@@ -48,6 +48,7 @@ async function setup(options: {
       getNode: async () => ({ displayName: "node" }),
       subscribe: () => () => undefined,
       listNodes: async () => ({ nodes: [] }),
+      mode: () => "command",
     } as never,
     portal:
       options.portal ??

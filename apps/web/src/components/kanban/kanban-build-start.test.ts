@@ -20,6 +20,7 @@ import {
   isEnvironmentSetupFailure,
   kanbanBuildStartOptions,
   kanbanEnvironmentError,
+  launchesAfterSave,
   MAX_WATCHED_SETUPS,
   pipelineSetupError,
   startKanbanBuildInBackground,
@@ -59,6 +60,24 @@ describe("kanbanBuildStartOptions", () => {
   test("carries the machine the launcher chose, and nothing for this machine", () => {
     expect(kanbanBuildStartOptions(selection({ machine: builder })).machine).toEqual(builder);
     expect(kanbanBuildStartOptions(selection()).machine).toBeUndefined();
+  });
+});
+
+describe("launchesAfterSave", () => {
+  test("launches a build on another machine after the ticket is saved", () => {
+    expect(launchesAfterSave(selection({ machine: builder }), false)).toBe(true);
+  });
+
+  test("launches every build on a leaf after saving, so the command node admits it", () => {
+    expect(launchesAfterSave(selection(), true)).toBe(true);
+  });
+
+  test("builds with the save on the command node's own machine", () => {
+    expect(launchesAfterSave(selection(), false)).toBe(false);
+  });
+
+  test("launches nothing when no build was chosen", () => {
+    expect(launchesAfterSave(undefined, true)).toBe(false);
   });
 });
 

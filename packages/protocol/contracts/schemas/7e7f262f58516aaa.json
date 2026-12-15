@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:7e7f262f58516aaa14cfef49834fd2dae17f826f4e8961a247b1fae1ccff520e",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "before": {
+                  "type": "boolean"
+                },
+                "issueId": {
+                  "type": "string"
+                }
+              },
+              "required": ["before", "issueId"],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issueIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "stateId": {
+          "type": "string"
+        }
+      },
+      "required": ["issueIds", "projectId", "requestId", "stateId"],
+      "type": "object"
+    }
+  }
+}

@@ -324,9 +324,186 @@ For a machine selection the source saves the complete ticket first. The
 destination owns the launch and status read under its own project. The
 current client pins the destination installation and admission window before
 saving, then hands off the key and saved revision. If disconnected before
-handoff, retry from the draft. Backend ownership 07 covers automatic
-cross-machine admission. A destination missing the selected revision refuses
-the launch.
+handoff, retry from the draft. A Kanban or Linear launch for another machine,
+or from a leaf's workspace, is sent to the window's command node, which admits
+it ([Ticket build admission](#ticket-build-admission)) and runs it on the
+destination. A window connected directly to a leaf has no command node in it:
+its launch goes to the leaf, which relays it to its command node
+([Leaf launches](#leaf-launches)). A leaf's Create & Build, in either window
+(`scopeNodeIsLeaf`), saves the ticket first and then launches it the same way,
+because a leaf refuses a build in `create_complete_ticket`. A destination
+missing the selected revision refuses the launch.
+
+## Ticket build admission
+
+The command node owns admission for a fleet. The destination owns the pipeline
+and its launch record. On a command node, `launch_ticket_build` for a Kanban or
+Linear ticket (and `create_complete_ticket`'s build, `start_build_pipeline`,
+`launch_build_pipeline` and the CLI's `build.launch`) is admitted first: the
+command node resolves the destination project (`nodeId`, or itself) and keys
+the reservation by repository identity, source kind and ticket or issue id.
+The destination then runs the launch exactly as its own `launch_ticket_build`
+would, under the caller's request key: it checks the revision and freezes the
+ticket content against its own copy (`execute_ticket_build` carries the
+revision-bound launch, never a snapshot). Only that launch is dispatched to
+another machine; the other entry points admit builds of the command node's own
+projects. GitHub builds are not admitted; they go straight to their owner.
+Projects without
+a remote stay local to their node and project. The existing checkout, feature
+plan and delegated base distinguish explicit attempts. Changing the selected
+machine alone does not create a new attempt.
+
+The admission and Linear move ledgers use the operation contract's request
+keys, intent fingerprints and revisioned status. Each has a typed SQLite store
+so summary trimming cannot remove an unresolved item. The synchronous
+transaction checks replay and conflicting owners together. Every write that
+grows a store drops its settled rows older than seven days. Past 2,000 rows,
+or past 14 MiB, the oldest settled rows go even inside those seven days, so a
+request key's replay is best-effort on a large store (`retainTicketRows`).
+Running and unknown rows, a Linear cooldown still in force and a refused
+admission whose fences are not yet released are never dropped. A store refuses
+new work at 10,000 entries or 14 MiB, which only unresolved rows can reach;
+updates to rows already held are never refused, and the megabyte above that
+(to 15 MiB) is reserved for them. Fences (`ticket-fences`) are never dropped
+to make room: see below.
+No prompts, ticket text, provider errors or credentials are saved in these rows.
+
+The destination saves the operation id with the first pipeline snapshot.
+A coordinator launch uses its existing association id. A lost answer triggers
+a read by that id, then by pipeline id once known. Node recovery checks on startup,
+reconnection and every 30 seconds. A new admission and a replay of the same
+request key also consult the owner. The client reads a launch's outcome from
+the destination (`get_ticket_operation`), which keeps the receipt under the
+same key. A reply lost before the dispatch reached the destination reads as
+no launch there; a later launch of the same attempt under a new key is then
+refused by the held reservation, never run twice.
+A missing or unreachable pipeline keeps the reservation unknown. Paused
+pipelines still hold it. A terminal result or definite refusal releases it.
+A destination that answers it has no pipeline for the operation releases it
+only ten minutes after dispatch (`DISPATCH_SETTLE_MS`), so a launch still in
+flight is not mistaken for one that never arrived. The process that saved a
+reservation marks it as its own before the row is visible and until its
+dispatch answers, so neither the recovery sweep nor a second launch settles it
+while it is still fencing copies or sending; it checks the row is still its
+own before sending. A reservation for a machine the operator removed from the
+command node (forgotten, or paired again under a new id) is abandoned
+(`stage: "abandoned"`) by the next recovery pass rather than held forever: no
+outcome can ever be read from it. Abandoned is not "never ran", so the fences
+it set stay, and if that machine is attached again its copies count through
+the scan below. A request key whose only admission provably never ran
+(`rejected` or `absent`, its fences released) can be retried: the retry with
+the same choices takes the key again, so Create & Build's saved ticket can be
+launched again under its original key after a definite refusal.
+A leaf never admits a board launch itself ([Leaf launches](#leaf-launches)), and an older destination that
+cannot answer the outcome probe cannot receive a new board launch.
+
+Every launch, the coordinator's included, runs the same checks before it
+reserves: the destination's outcome probe and a scan of every other copy of
+the repository (`ticket-admission-copies.ts`). The scan reads each node's
+projects and pipelines itself rather than trusting portal summaries, and
+records what it found per node and project (`ticket-evidence`). It fails
+closed when a node's project list is truncated or a pipeline record cannot be
+read. An offline node is judged from its last evidence: it blocks only the
+same ticket, and blocks everything only when it holds a matching project it
+has never been read for. A build this command node dispatched to that node
+after its last read (one that has failed or finished since, and could be
+restarted while offline) also counts, from the admission ledger and from the
+evidence it updates on each recorded outcome, until a newer read resolves it.
+A copy built from before the ledger counts like a ledger row. An active copy
+refuses the launch and names the machine, unless it is in the destination's
+own project under the launch's admission key, which the destination's build
+service returns instead of starting another. An explicit checkout is its own
+attempt on its own machine, so for one only the destination is read, for
+copies in that checkout.
+
+A failed or complete copy is fenced on its owner (`fence_ticket_build`, store
+`ticket-fences`). The build service refuses to resume, retry or restart a
+step of a fenced pipeline, so restarting an old build cannot run beside the
+newer one. Fences are released when the newer admission ends without running.
+They are never evicted: when a machine holds 5,000, fences whose pipeline was
+deleted are pruned, and a store still full refuses the new fence and so the
+admission. A leaf attached to more than one command node refuses
+`execute_ticket_build` and a coordinator's ticket build
+(`start_controller_build_pipeline`, with the code the coordinator reads as not
+started), because neither command node's ledger would see the other's
+builds.
+
+A coordinator launch fingerprints the node and the input it was given, not
+the saved defaults or the ticket's current text, so a replay after either
+changed returns the same operation. A launch refused before anything was
+dispatched answers `ticket-build-not-started`, and the coordinator releases
+its pending association for it. `start_build_pipeline` with a complete
+legacy configuration does not merge saved launch defaults.
+
+### Leaf launches
+
+A board launch made on a leaf itself (`launch_ticket_build` from its own
+window, CLI or agents) is admitted by its command node
+(`ticket-launch-relay.ts`). A leaf has no link to its command node, so it
+holds the launch in memory and announces it on its own event stream
+(`node-ticket-launch-requested`, under the `node-` prefix the command node
+already follows). The command node collects it
+(`collect_ticket_launch_requests`), admits it for that leaf under the
+launch's own request key exactly as a routed launch from its window
+(`execute_ticket_build` runs it on the leaf), and answers
+(`answer_ticket_launch_request`) with the pipeline or the refusal, which the
+leaf's caller receives. It also collects on every reconnect, and a collected
+launch is returned again until answered, so a lost answer or a restarted
+command node replays the same admission rather than starting a second build.
+The leaf refuses at once, with nothing started, when it is attached to no
+command node or to more than one, when its command node has missed three
+heartbeats, or when 32 launches are already waiting. A launch no command node
+takes within 20 seconds (say, one too old to collect it) is refused as not started;
+one taken but not answered within ten minutes reads as an unknown outcome,
+which the caller resolves from the leaf's receipt (`get_ticket_operation`).
+Launches that are not revision-bound (`start_build_pipeline`,
+`launch_build_pipeline`, the public `build.launch` and `ticket.create` with a
+build) are still refused on a leaf.
+
+## Linear board moves
+
+`start_linear_move` accepts a project, request id, ordered issue ids and
+destination state. An omitted anchor changes only the lane. A null anchor
+appends, and an issue anchor places cards before or after that issue.
+The backend validates the board and state, plans against the current list
+and saves each issue's original update time before the first write.
+It records the item in flight and checks the board, connection and current
+issue before writing. One batch runs per backend at a time; a second drop is
+queued (`stage: "queued"`) behind it rather than refused. A whole drop is one
+batch, saved with every card before the command answers, so the backend moves
+all of it whether or not the board stays open, and its progress and retry
+cover the entire drop. A batch holds at most 500 issues, renumbered
+neighbours included (`LINEAR_MOVE_LIMIT`); the board refuses a larger drop
+before moving any card.
+After each write the backend reads the issue back and reports a card that did
+not land where it was planned as unknown. HTTP 429 and GraphQL rate limits
+(including `RATELIMITED` errors on an HTTP 200, and `Retry-After` as an HTTP
+date) stop writes and persist a cooldown across clients and restarts. The
+cooldown is at least one second, a minute without `Retry-After`, and at most an
+hour however far the header points. If the
+ledger itself cannot be written, the batch is abandoned as unknown
+(`stage: "storage-error"`) so a retry can reconcile it.
+
+`get_linear_move` returns the latest batch for the project's current board
+binding (none after a relink) or an exact request. The board reads on mount,
+focus and reconnect and polls while observing. It refreshes once for a batch
+that settled between two reads, and a start whose answer was lost is read
+back by request id rather than sent again. When observation stops mid-batch
+(the board was unlinked) the cards are released and the batch continues in
+the backend. After process death the in-flight write becomes unknown and
+untouched work is marked failed.
+`retry_linear_move` checks the operation revision and board binding. Only a
+batch that was planned before it failed can be retried; one that failed
+earlier is reviewed and dropped again, so its plan is never re-made over later
+edits. A retry reads unknown writes without resending them, skips completed
+issues and protects newer edits and changed ordering, and a drop anchor that
+has left the lane leaves the remaining cards changed rather than blocking
+reconciliation. When equal or exhausted positions renumber the whole lane,
+the anchor and its neighbours join the batch, so a retry also requires the
+anchor to be in the lane and each renumbered neighbour (and each confirmed
+write) to sit where it was or where the plan put it; otherwise every unwritten
+card is marked changed rather than written at a stale position. A retry cannot
+replace a newer batch.
 
 ## Prompt transfers
 

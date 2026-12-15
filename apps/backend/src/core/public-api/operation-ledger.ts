@@ -182,7 +182,7 @@ export function namespaceStatus(index: PublicOperationIndex, namespace: string):
 
 export function requestKey(
   authority: PublicAuthority,
-  action: OperationName,
+  action: OperationName | "linear.move",
   scope: string,
   requestId: string,
 ): string {
@@ -197,7 +197,7 @@ export function requestKey(
     .digest("hex");
 }
 
-export function intentFingerprint(action: OperationName, intent: unknown): string {
+export function intentFingerprint(action: OperationName | "linear.move", intent: unknown): string {
   return createHash("sha256").update(canonicalJson({ action, intent })).digest("hex");
 }
 

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1150,
-    "defined": 1150,
+    "commands": 1158,
+    "defined": 1158,
     "untyped": 0,
-    "events": 48
+    "events": 49
   },
   "untypedByDomain": {},
   "domains": {
@@ -368,6 +368,15 @@
       "critical": ["revision"],
       "argsDigest": "sha256:1b32230ccf0cd6143e8a2713916b66323f2e52c6cfe36123f6ef2ee71dc6584f",
       "resultDigest": "sha256:32387efd83d7dc41aa1d55fe86b8a32289fab5546c00e4f5d51a6b852c1da774"
+    },
+    "answer_ticket_launch_request": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId", "error", "notStarted", "pipelineId", "requestId"],
+      "argsDigest": "sha256:e21175baf72f719ab36ae593db379358940a23b28009accae4084ddbaae73060",
+      "resultDigest": "sha256:76121a8961b2b4d003f5e907aff6550a7483bbf54ee7d16804fcafe2dcc2ad23"
     },
     "append_feature_plan_message": {
       "domain": "kanban",
@@ -1520,6 +1529,15 @@
       "critical": [],
       "argsDigest": "sha256:57167a617095ad9edc9b86373fd2697e81cb22d9c9d7ee658f72e5db55f64fd1",
       "resultDigest": "sha256:d1ee87373b868f9d158c00a01b521e830debf5ec122bdb8350671b643fe2fba3"
+    },
+    "collect_ticket_launch_requests": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId"],
+      "argsDigest": "sha256:176f4b03603de235644a2b38caaf3fa0a7b22226d4da23a5f11d28e6fa5fbff3",
+      "resultDigest": "sha256:e6552a2466929bd5098fd3164c91a12463173916a99c5e31d8fe835ce152f327"
     },
     "collect_ticket_sync_outbox": {
       "domain": "ticket-sync",
@@ -2814,6 +2832,15 @@
       "argsDigest": "sha256:a73d95bae8254dd5cd7f28963c13c672a25901c6b45aaf4d4592ad09f6cecbe1",
       "resultDigest": "sha256:38f28a68c8c13ce554de81c50fd05be60b598e99b42a3cc1c76cef77ce3c1fdb"
     },
+    "execute_ticket_build": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId", "launch", "operationId", "ownerId", "source"],
+      "argsDigest": "sha256:01f92cdca7ddb64acfb17c488cbf8dac94674826b60cfb6b12ce5ee80e3029bd",
+      "resultDigest": "sha256:85cf03bb0a640a949c9efd1ae32725872b7407af8e1458c0f10bb7db59bfdb7b"
+    },
     "export_capability_node_item": {
       "domain": "capabilities",
       "since": 1,
@@ -2840,6 +2867,15 @@
       "critical": [],
       "argsDigest": "sha256:57167a617095ad9edc9b86373fd2697e81cb22d9c9d7ee658f72e5db55f64fd1",
       "resultDigest": "sha256:6302105fe5078d31b374262eb2e6d771a1b8ae06da4af210d24644ba6673384a"
+    },
+    "fence_ticket_build": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "internal",
+      "read": false,
+      "critical": ["controllerId", "operationId", "ownerId", "pipelineId", "release"],
+      "argsDigest": "sha256:35c698cc25d8a4b5941ade4a8698700f6077a4589265c4182217ae3cd9729495",
+      "resultDigest": "sha256:668c656a726b5e2539657bc0188dc64a3e4ccff840ee5c370f9b2581a26aa10d"
     },
     "fetch_project_git": {
       "domain": "coordinator",
@@ -4128,6 +4164,15 @@
       "argsDigest": "sha256:7982596b88ea31d156d47c9dbdcd319a8c530de9aef473c193e330f29ebf15ac",
       "resultDigest": "sha256:e0e292e58fa18c26536d4480e1e4b38810e4cefc3cdf8db742a93ce3b1d73cdb"
     },
+    "get_linear_move": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:61c6dfe1febe177e1a65f49f1285210ee18c6223da9fec1ec740816e6485ecd5",
+      "resultDigest": "sha256:b37dc09fcacb47b7cb32da3e63987b12844a6f84313ddd901d2c809a9a41efd1"
+    },
     "get_linear_node_connections": {
       "domain": "kanban",
       "since": 2,
@@ -5028,6 +5073,15 @@
       "argsDigest": "sha256:4c5c5f0cce6b5fdb203fb5567bba286dcf9741637fff766157bc33b8819da007",
       "resultDigest": "sha256:34b47a682826672d8717711b04836ab30c0f73a1ae4c7789d9a39b2f6f16f478"
     },
+    "get_ticket_build_outcome": {
+      "domain": "pipelines",
+      "since": 3,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a07b9406eacfa42b2c4a254648623ae17eb71c634d1154ffb5d7e1bce2c164b5",
+      "resultDigest": "sha256:85cf03bb0a640a949c9efd1ae32725872b7407af8e1458c0f10bb7db59bfdb7b"
+    },
     "get_ticket_operation": {
       "domain": "pipelines",
       "since": 3,
@@ -5704,11 +5758,12 @@
         "includeComments",
         "installationId",
         "namespace",
+        "nodeId",
         "requestId",
         "revision",
         "source"
       ],
-      "argsDigest": "sha256:429269d7ac323f1e0deaefb8e9a533d92702e5e4d128ae5b8d292dc0aa61b43f",
+      "argsDigest": "sha256:7f83bd7177eb8c01d35bc0c2d970c095bb412a4e332a0df03cb90c598f2a1bf8",
       "resultDigest": "sha256:a07846e6c0c637d3c664ad1f1918dddc92004bc963da66f77bd3e7260bf058d8"
     },
     "list_agent_accounts": {
@@ -7906,6 +7961,15 @@
       "argsDigest": "sha256:cfc5e6d1d763deb286bad0b162a3f87a01cb166bc6861f59ad87508d9e399141",
       "resultDigest": "sha256:992382de6a55aad694e1773d69bb202f57e80f318b40fef69845b9e07abd94c8"
     },
+    "retry_linear_move": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["operationId", "revision"],
+      "argsDigest": "sha256:f173ddbc9e9694a0647a9123008dfa096ef67636b934b87049d2e8a0be1cacee",
+      "resultDigest": "sha256:fe701336d730c8b6cd0c651aada48c88e355999012ff53fa838396466d1289bc"
+    },
     "retry_multi_review": {
       "domain": "multi-review",
       "since": 1,
@@ -9028,6 +9092,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:7b5d1c1365f43a61a2bee31972e95e7aee5cd49e829fc35a073d1b89c40904b8"
+    },
+    "start_linear_move": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["anchor", "issueIds", "requestId", "stateId"],
+      "argsDigest": "sha256:7e7f262f58516aaa14cfef49834fd2dae17f826f4e8961a247b1fae1ccff520e",
+      "resultDigest": "sha256:fe701336d730c8b6cd0c651aada48c88e355999012ff53fa838396466d1289bc"
     },
     "start_local_antigravity_server_cmd": {
       "domain": "agent-servers",
@@ -10728,6 +10801,10 @@
     "node-summary-changed": {
       "domain": "nodes",
       "payloadDigest": "sha256:1e9595b1ff6dd9e27fc9d4e24cbebce7bb1273b377c3192a115206b1582678f0"
+    },
+    "node-ticket-launch-requested": {
+      "domain": "pipelines",
+      "payloadDigest": "sha256:176f4b03603de235644a2b38caaf3fa0a7b22226d4da23a5f11d28e6fa5fbff3"
     },
     "nodes-changed": {
       "domain": "nodes",

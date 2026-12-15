@@ -1,3 +1,4 @@
+import { registerLinearMoves } from "./linear-moves.js";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import {
   connectLinearCommand,
@@ -37,6 +38,7 @@ export function registerLinearCommands(
   register: CommandRegistrar,
   _dependencies: RegistryDependencies,
 ): void {
+  registerLinearMoves(register);
   register(
     getLinearConnectionCommand,
     async (_args, context) => {

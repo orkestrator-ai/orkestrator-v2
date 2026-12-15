@@ -10,6 +10,7 @@
  *
  * Browser-safe.
  */
+import { OperationStatusSchema } from "../../operation-status.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { mutableArray } from "../../model-schema.js";
@@ -146,13 +147,66 @@ export const createLinearIssueCommand = defineCommand({
   critical: ["requestKey"],
 });
 
-/**
- * Changes the named fields of an issue on the project's board. `assigneeId`
- * null unassigns; labels are added and removed by id. `sortOrder` is Linear's
- * manual board position (the board view's drag-to-reorder); an older backend
- * ignores it: lane changes restore the real order, while sortOrder-only
- * reorders fail with “Nothing to change” and roll back.
- */
+/** A board drop names the cards and anchor. Only the owner calculates write positions. */
+const moveSnapshot = Schema.Struct({
+  ...OperationStatusSchema.fields,
+  installationId: Schema.String,
+  requestId: Schema.String,
+  actions: mutableArray(Schema.Literals(["refresh", "retry", "review"])),
+  issues: mutableArray(
+    Schema.Struct({
+      issueId: Schema.String,
+      outcome: Schema.Literals(["pending", "writing", "moved", "failed", "unknown", "changed"]),
+      sortOrder: Schema.optionalKey(Schema.Finite),
+      updatedAt: optionalString,
+    }),
+  ),
+});
+export type MoveSnapshot = typeof moveSnapshot.Type;
+const moveIntent = Schema.Struct({
+  projectId: Schema.String,
+  requestId: Schema.String,
+  stateId: Schema.String,
+  issueIds: mutableArray(Schema.String),
+  anchor: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ issueId: Schema.String, before: Schema.Boolean })),
+  ),
+});
+export type MoveIntent = typeof moveIntent.Type;
+export const startLinearMoveCommand = defineCommand({
+  domain: kanbanDomain,
+  name: "start_linear_move",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: moveIntent,
+  result: moveSnapshot,
+  critical: ["requestId", "anchor", "issueIds", "stateId"],
+});
+export const retryLinearMoveCommand = defineCommand({
+  domain: kanbanDomain,
+  name: "retry_linear_move",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    operationId: Schema.String,
+    revision: Schema.Finite,
+  }),
+  result: moveSnapshot,
+  critical: ["operationId", "revision"],
+});
+export const getLinearMoveCommand = defineCommand({
+  domain: kanbanDomain,
+  name: "get_linear_move",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ projectId: Schema.String, requestId: optionalString }),
+  result: Schema.NullOr(moveSnapshot),
+  critical: [],
+});
 export const updateLinearIssueCommand = defineCommand({
   domain: kanbanDomain,
   name: "update_linear_issue",
@@ -236,6 +290,9 @@ export const LINEAR_BOARD_COMMANDS = [
   getLinearBoardOptionsCommand,
   getLinearIssueFilesCommand,
   createLinearIssueCommand,
+  startLinearMoveCommand,
+  retryLinearMoveCommand,
+  getLinearMoveCommand,
   updateLinearIssueCommand,
   deleteLinearIssueCommand,
   getLinearNodeConnectionsCommand,

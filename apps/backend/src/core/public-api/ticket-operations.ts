@@ -18,6 +18,7 @@ import {
   createCompleteTicketCommand,
   getTicketOperationCommand,
   launchTicketBuildCommand,
+  type TicketLaunch,
   type TicketOperationSnapshot,
 } from "@orkestrator/protocol/contract/domains/pipelines";
 import type { CommandContext, CommandRegistrar, RegistryDependencies } from "../commands/index.js";
@@ -30,6 +31,7 @@ import { buildAdmissionKey } from "../build-pipeline/index.js";
 import { resolveGitHubRepository } from "../git/index.js";
 import { listLinearIssueComments } from "../linear/index.js";
 import { assertValidPromptImages } from "../prompt-attachments.js";
+import { admitTicket, isBoardLaunch } from "../ticket-admission.js";
 import { linearBoardLinkKey, type KanbanTask } from "../storage/index.js";
 import { requireProject } from "./actions-discovery.js";
 import { createPublicActionContext, runMutation } from "./dispatch.js";
@@ -48,7 +50,7 @@ import type {
 } from "./types.js";
 
 type Create = ArgsOf<typeof createCompleteTicketCommand>;
-type Launch = ArgsOf<typeof launchTicketBuildCommand>;
+type Launch = TicketLaunch;
 type Operation = NonNullable<TicketOperationSnapshot["operation"]>;
 
 // Separate from the CLI scopes. Neither command accepts an action or authority.
@@ -349,15 +351,35 @@ async function activeBuildFor(ctx: PublicActionContext, start: StartBuildPipelin
   return undefined;
 }
 
+/** Starts under the pipeline id the operation reserved, stamped with its admission when it has one. */
 async function admit(
   ctx: PublicActionContext,
   operation: OperationHandle,
   start: StartBuildPipelineInput,
+  ticketOperationId?: string,
 ) {
   const service = ctx.command.buildPipelines;
   const id = operation.current().resolved?.pipelineId;
   if (!service || typeof id !== "string") throw new Error("Build supervisor unavailable");
-  return service.start(start, undefined, id);
+  return service.start(start, undefined, ticketOperationId, id);
+}
+
+const LEAF_BUILD = "Start ticket builds through the command node";
+
+/**
+ * Outside standalone mode a Kanban build is admitted by the command node
+ * first, so no other machine runs the same ticket attempt; a leaf refuses it.
+ */
+function admitCreatedBuild(
+  ctx: PublicActionContext,
+  operation: OperationHandle,
+  start: StartBuildPipelineInput,
+) {
+  const mode = ctx.command.nodes?.mode();
+  if (!mode || mode === "standalone") return admit(ctx, operation, start);
+  return admitTicket(ctx.command, start, null, operation.operationId, (ticketOperationId) =>
+    admit(ctx, operation, start, ticketOperationId),
+  );
 }
 
 const create: MutationActionHandler<Create> = {
@@ -377,6 +399,8 @@ const create: MutationActionHandler<Create> = {
   },
   async prepare(input, ctx) {
     const { projectId, title, description, acceptanceCriteria, images, build } = input;
+    // The ticket is saved here; its build is launched through the command node.
+    if (build && ctx.command.nodes?.mode() === "leaf") throw new Error(LEAF_BUILD);
     await requireProject(ctx, projectId);
     return {
       resources: { projectId },
@@ -400,7 +424,7 @@ const create: MutationActionHandler<Create> = {
           await operation.update({ stage: "starting-build", result: { ticketId } });
           const start = await kanbanStart(ctx, task, build);
           await persistPolicy(ctx, start, task.updatedAt ?? task.createdAt, build.includeComments);
-          return runWithContinuation(operation, admit(ctx, operation, start), {
+          return runWithContinuation(operation, admitCreatedBuild(ctx, operation, start), {
             runningStage: "starting-build",
             runningResult: { ticketId },
             onSuccess: (pipeline) => ({
@@ -500,17 +524,109 @@ async function repairedCreate(
   return repaired ?? row;
 }
 
+async function ownerContext(command: CommandContext, dependencies: RegistryDependencies) {
+  const identity = await command.storage.previewServices.getPreviewBackendIdentity();
+  return createPublicActionContext(command, dependencies, {
+    installationId: identity.instanceId,
+    generation: command.storage.getResourceGeneration(),
+  });
+}
+
+/** A launch acknowledgement without attachment bytes; the detail read hydrates them. */
+function withoutImages(pipeline: BuildPipeline): BuildPipeline & { detailOmitted?: true } {
+  return pipeline.taskSnapshot.images.length
+    ? { ...pipeline, detailOmitted: true, taskSnapshot: { ...pipeline.taskSnapshot, images: [] } }
+    : pipeline;
+}
+
+/**
+ * The owner's half of a ticket launch: check the revision, freeze the content
+ * and start, under the caller's request key. A command node's admission runs
+ * it with its operation id, which the pipeline keeps so the admission can find
+ * it after a lost answer.
+ */
+async function launchOnOwner(
+  ctx: PublicActionContext,
+  args: Launch,
+  ticketOperationId?: string,
+): Promise<BuildPipeline> {
+  if (
+    (args.installationId !== undefined || args.namespace !== undefined) &&
+    (args.installationId !== ctx.installationId || !args.namespace)
+  )
+    throw new Error("Build owner changed");
+  let admitted: BuildPipeline | undefined;
+  const handler: MutationActionHandler<Launch> = {
+    kind: "mutation",
+    action: "build.launch",
+    parse(raw) {
+      return { scope: target(args.projectId, args.taskId), intent: raw, value: args };
+    },
+    async prepare(input) {
+      const start = await resolveLaunch(ctx, input);
+      return {
+        resources: { projectId: input.projectId },
+        resolved: { pipelineId: randomUUID() },
+        async execute(operation) {
+          const reserved = operation.current().resolved?.pipelineId;
+          const refused = (message: string) =>
+            ({
+              state: "failed",
+              result: { ticketId: input.taskId },
+              error: { code: "operation-failed", message },
+            }) as const;
+          try {
+            // Checked before the launch writes its delivery choice to the ticket.
+            const active = await activeBuildFor(ctx, start);
+            if (active && incompatibleActiveBuild(active, start))
+              return refused(ACTIVE_BUILD_DIFFERS);
+            await persistPolicy(ctx, start, input.revision, input.includeComments);
+            admitted = await admit(ctx, operation, start, ticketOperationId);
+          } catch {
+            return refused("Build could not start. Check the ticket and environment setup.");
+          }
+          const reused = admitted.id !== reserved;
+          // Another launch admitted first, between the check and admission.
+          if (reused && incompatibleActiveBuild(admitted, start)) {
+            admitted = undefined;
+            return refused(ACTIVE_BUILD_DIFFERS);
+          }
+          return {
+            state: "succeeded",
+            result: {
+              pipelineId: admitted.id,
+              ticketId: input.taskId,
+              ...(reused ? { reused: true } : {}),
+            },
+          };
+        },
+      };
+    },
+  };
+  const response = await runMutation(handler, args, args, ctx);
+  if (!response.ok) throw new Error(response.error.message);
+  const id = (response.result as { pipelineId?: string }).pipelineId;
+  const pipeline =
+    admitted ?? (id ? (await ctx.command.storage.getBuildPipeline(id))?.snapshot : null);
+  if (!isBuildPipeline(pipeline)) throw new Error("Build not confirmed. Check ticket progress.");
+  return withoutImages(pipeline);
+}
+
+/** Runs a command node's admitted launch on this machine (`execute_ticket_build`). */
+export async function launchTicketOnOwner(
+  command: CommandContext,
+  dependencies: RegistryDependencies,
+  launch: Launch,
+  ticketOperationId: string,
+): Promise<BuildPipeline> {
+  return launchOnOwner(await ownerContext(command, dependencies), launch, ticketOperationId);
+}
+
 export function registerTicketOperations(
   register: CommandRegistrar,
   dependencies: RegistryDependencies,
 ) {
-  async function owner(command: CommandContext) {
-    const identity = await command.storage.previewServices.getPreviewBackendIdentity();
-    return createPublicActionContext(command, dependencies, {
-      installationId: identity.instanceId,
-      generation: command.storage.getResourceGeneration(),
-    });
-  }
+  const owner = (command: CommandContext) => ownerContext(command, dependencies);
   register(getTicketOperationCommand, async (args, command) =>
     snapshot(await owner(command), args),
   );
@@ -522,71 +638,25 @@ export function registerTicketOperations(
       throw new Error(response.error.message);
     return snapshot(ctx, args);
   });
-  register(launchTicketBuildCommand, async (args, command) => {
+  register(launchTicketBuildCommand, async ({ nodeId, ...launch }, command) => {
     const ctx = await owner(command);
-    if (
-      (args.installationId !== undefined || args.namespace !== undefined) &&
-      (args.installationId !== ctx.installationId || !args.namespace)
-    )
-      throw new Error("Build owner changed");
-    let admitted: BuildPipeline | undefined;
-    const handler: MutationActionHandler<Launch> = {
-      kind: "mutation",
-      action: "build.launch",
-      parse(raw) {
-        return { scope: target(args.projectId, args.taskId), intent: raw, value: args };
-      },
-      async prepare(input) {
-        const start = await resolveLaunch(ctx, input);
-        return {
-          resources: { projectId: input.projectId },
-          resolved: { pipelineId: randomUUID() },
-          async execute(operation) {
-            const reserved = operation.current().resolved?.pipelineId;
-            const refused = (message: string) =>
-              ({
-                state: "failed",
-                result: { ticketId: input.taskId },
-                error: { code: "operation-failed", message },
-              }) as const;
-            try {
-              // Checked before the launch writes its delivery choice to the ticket.
-              const active = await activeBuildFor(ctx, start);
-              if (active && incompatibleActiveBuild(active, start))
-                return refused(ACTIVE_BUILD_DIFFERS);
-              await persistPolicy(ctx, start, input.revision, input.includeComments);
-              admitted = await admit(ctx, operation, start);
-            } catch {
-              return refused("Build could not start. Check the ticket and environment setup.");
-            }
-            const reused = admitted.id !== reserved;
-            // Another launch admitted first, between the check and admission.
-            if (reused && incompatibleActiveBuild(admitted, start)) {
-              admitted = undefined;
-              return refused(ACTIVE_BUILD_DIFFERS);
-            }
-            return {
-              state: "succeeded",
-              result: {
-                pipelineId: admitted.id,
-                ticketId: input.taskId,
-                ...(reused ? { reused: true } : {}),
-              },
-            };
-          },
-        };
-      },
-    };
-    const response = await runMutation(handler, args, args, ctx);
-    if (!response.ok) throw new Error(response.error.message);
-    const id = (response.result as { pipelineId?: string }).pipelineId;
-    const pipeline =
-      admitted ?? (id ? (await command.storage.getBuildPipeline(id))?.snapshot : null);
-    if (!isBuildPipeline(pipeline)) throw new Error("Build not confirmed. Check ticket progress.");
-    // Do not echo attachment bytes in a launch acknowledgement. The normal
-    // detail read can hydrate the complete snapshot on demand.
-    return pipeline.taskSnapshot.images.length
-      ? { ...pipeline, detailOmitted: true, taskSnapshot: { ...pipeline.taskSnapshot, images: [] } }
-      : pipeline;
+    const mode = command.nodes?.mode();
+    if (isBoardLaunch(launch.source) && mode && mode !== "standalone") {
+      // The command node admits a Kanban or Linear build before any machine
+      // runs it (docs/architecture/backend-operations.md, "Ticket build
+      // admission"); a leaf refuses it. The owner still resolves the content.
+      const pipeline = await admitTicket(
+        command,
+        launch,
+        nodeId ?? null,
+        launch.requestId,
+        (ticketOperationId) => launchOnOwner(ctx, launch, ticketOperationId),
+        launch,
+      );
+      return withoutImages(pipeline);
+    }
+    if (nodeId != null && nodeId !== ctx.installationId)
+      throw new Error("Only a command node runs a build on another machine");
+    return launchOnOwner(ctx, launch);
   });
 }

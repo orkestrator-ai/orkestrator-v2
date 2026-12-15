@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:35c698cc25d8a4b5941ade4a8698700f6077a4589265c4182217ae3cd9729495",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {
+          "type": "string"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "ownerId": {
+          "type": "string"
+        },
+        "pipelineId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "release": {
+          "type": "boolean"
+        }
+      },
+      "required": ["controllerId", "operationId", "ownerId", "pipelineId", "projectId", "release"],
+      "type": "object"
+    }
+  }
+}

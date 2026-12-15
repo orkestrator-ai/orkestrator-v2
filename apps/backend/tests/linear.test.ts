@@ -74,7 +74,7 @@ describe("Linear backend API", () => {
       expect(request.query).toContain("sortOrder");
       expect(request.query).toContain("priority");
       expect(request.query).toContain("prioritySortOrder");
-      expect(request.query).toContain("state { name type position }");
+      expect(request.query).toContain("state { id name type position }");
       const pageIndex = request.variables.after
         ? Number(request.variables.after.replace("cursor-", ""))
         : 0;

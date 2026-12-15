@@ -1,3 +1,5 @@
+import type { AgentPendingInteractionSummary } from "@orkestrator/protocol/agent-registry";
+import { pendingAsyncQuestionIds } from "./async-question-responses.js";
 import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
 import {
   STARTUP_AGENT_TAB_ID,
@@ -89,6 +91,8 @@ const log = createLogger("native-agent");
 export const RUNTIME_STOP_REQUEST_WINDOW_MS = 2 * 60_000;
 
 type ObservedSessionActivity = {
+  /** Presentation only. Inline questions never park the provider turn. */
+  inlineQuestion?: AgentPendingInteractionSummary;
   providerSessionId: string;
   state: AgentActivityState;
   readyForInput?: boolean;
@@ -248,7 +252,13 @@ export class NativeAgentLaunchActivityReconciler {
     if (activity.state === "working") {
       for (const stop of this.runtimeStopRequests.values()) stop.requests.delete(sessionKey);
     }
-    this.observedSessionActivity.set(sessionKey, activity);
+    const previous = this.observedSessionActivity.get(sessionKey);
+    this.observedSessionActivity.set(
+      sessionKey,
+      previous?.providerSessionId === activity.providerSessionId && previous.inlineQuestion
+        ? { ...activity, inlineQuestion: previous.inlineQuestion }
+        : activity,
+    );
   }
 
   /**
@@ -395,18 +405,20 @@ export class NativeAgentLaunchActivityReconciler {
     environmentId: string,
     agent: BuildPipelineAgent,
     logicalSessionKey: string,
+    view: "runtime" | "indicator" = "runtime",
   ): AgentActivityState | "unknown" {
     const observed = this.observedSessionActivity.get(
       nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
     );
+    if (view === "indicator" && observed?.inlineQuestion) return "waiting";
     return observed?.state ?? "unknown";
   }
 
   /**
    * Activity as the *turn* consumers read it, with background work removed.
    *
-   * {@link sessionActivitySnapshot} answers what the environment indicator
-   * shows, and a bridge reports `working` there for as long as tasks the
+   * {@link sessionActivitySnapshot} defaults to provider activity. A bridge
+   * reports `working` there for as long as tasks the
    * session launched are alive — a backgrounded dev server or file watcher can
    * hold that for the rest of the session. The parent turn has still ended and
    * the composer is still free, which the bridge reports separately as
@@ -421,10 +433,12 @@ export class NativeAgentLaunchActivityReconciler {
     environmentId: string,
     agent: BuildPipelineAgent,
     logicalSessionKey: string,
+    view: "runtime" | "indicator" = "runtime",
   ): AgentActivityState | "unknown" {
     const observed = this.observedSessionActivity.get(
       nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey),
     );
+    if (view === "indicator" && observed?.inlineQuestion) return "waiting";
     if (!observed) return "unknown";
     return observed.state === "working" && observed.readyForInput === true
       ? "idle"
@@ -499,8 +513,10 @@ export class NativeAgentLaunchActivityReconciler {
       if (!observed || observed.providerSessionId !== session.providerSessionId) continue;
       // A retained record would still answer "waiting" to a fresh demand.
       this.observations.forget(session.key);
-      if (observed.state === "idle") continue;
-      const turnWasRunning = observed.state === "waiting" || observed.readyForInput !== true;
+      if (observed.state === "idle" && !observed.inlineQuestion) continue;
+      const turnWasRunning =
+        observed.state === "waiting" ||
+        (observed.state === "working" && observed.readyForInput !== true);
       if (turnWasRunning) {
         // Older/adopted busy sessions have no acceptance edge in this process.
         const requestId = observed.activeRequestId ?? session.dispatchedRequestIds?.at(-1);
@@ -887,7 +903,7 @@ export class NativeAgentLaunchActivityReconciler {
           group.map((session) => session.key),
         );
         let settledIdle = true;
-        let outcomeReadFailed = false;
+        let nonProviderReadFailed = false;
         let provider: NativeAgentRuntimeProvider | undefined;
         const applyObservation = async (
           session: PersistedNativeAgentSession,
@@ -895,7 +911,7 @@ export class NativeAgentLaunchActivityReconciler {
           details: {
             readyForInput?: boolean;
             completionPending?: boolean;
-            pendingInteraction?: boolean;
+            inlineQuestionIds?: readonly string[];
             contentRevision?: string;
             readTurnFailed?: () => Promise<boolean>;
             providerObserved?: boolean;
@@ -922,6 +938,7 @@ export class NativeAgentLaunchActivityReconciler {
             details.readTurnFailed,
             unwatchedWorking,
             details.providerObserved === true,
+            details.inlineQuestionIds,
           );
           if (recorded.completed) completionCandidates.add(session.environmentId);
           if (recorded.attentionRecorded) attentionRecordedEnvironments.add(session.environmentId);
@@ -952,9 +969,8 @@ export class NativeAgentLaunchActivityReconciler {
             ...(details.readyForInput !== undefined
               ? { readyForInput: details.readyForInput }
               : {}),
-            ...(details.pendingInteraction !== undefined
-              ? { pendingInteraction: details.pendingInteraction }
-              : {}),
+            pendingInteraction:
+              activity === "waiting" || Boolean(details.inlineQuestionIds?.length),
           });
           if (activity !== "idle") settledIdle = false;
         };
@@ -1047,19 +1063,25 @@ export class NativeAgentLaunchActivityReconciler {
                 settledIdle = false;
                 return;
               }
+              const pendingIds = observation?.asyncQuestionItemIds?.length
+                ? await pendingAsyncQuestionIds(observation.asyncQuestionItemIds, session, (key) =>
+                    this.storage.getPromptQueue(key),
+                  ).catch((error) => {
+                    nonProviderReadFailed = true;
+                    throw error;
+                  })
+                : [];
+              if (!runtimeStillCurrent() || !this.observations.accepts(ticket, session.key)) return;
               const taskInputDeclined =
-                (activity === "waiting" || Boolean(observation?.asyncQuestionItemIds?.length)) &&
+                (activity === "waiting" || pendingIds.length > 0) &&
                 (await this.declineOpeningTaskInput(session, groupProvider).catch(() => false));
-              if (
-                session.agent === "codex" &&
-                observation?.asyncQuestionItemIds?.length &&
-                !taskInputDeclined
-              ) {
+              const inlineQuestionPending = !taskInputDeclined && pendingIds.length > 0;
+              if (inlineQuestionPending && sessionOwner === "environment") {
                 try {
                   await this.host.recordAsyncQuestionAttention(
                     session.environmentId,
                     session.key,
-                    observation.asyncQuestionItemIds,
+                    pendingIds,
                     session.logicalSessionKey,
                   );
                 } catch (error) {
@@ -1095,9 +1117,7 @@ export class NativeAgentLaunchActivityReconciler {
                 ...(observation?.contentRevision !== undefined
                   ? { contentRevision: observation.contentRevision }
                   : {}),
-                pendingInteraction:
-                  observedActivity === "waiting" ||
-                  (!taskInputDeclined && (observation?.asyncQuestionItemIds?.length ?? 0) > 0),
+                inlineQuestionIds: inlineQuestionPending ? pendingIds : [],
                 readTurnFailed: async () => {
                   const outcome = session.turnOutcomes?.find(
                     (entry) => entry.requestId === latestRequestId(session),
@@ -1110,7 +1130,7 @@ export class NativeAgentLaunchActivityReconciler {
                       (await readTurnLost(groupProvider, session))
                     );
                   } catch (error) {
-                    outcomeReadFailed = true;
+                    nonProviderReadFailed = true;
                     throw error;
                   }
                 },
@@ -1144,9 +1164,9 @@ export class NativeAgentLaunchActivityReconciler {
           failedEnvironments.add(first.environmentId);
           this.observations.noteGroupFailed(groupKey);
           this.backOffActivityGroup(groupKey, error);
-          // An unsettled outcome is not a failed activity connection. Keep the
-          // provider that owns its pending dispatch evidence for the retry.
-          if (provider && !outcomeReadFailed) {
+          // A queue or outcome read failure need not evict the activity
+          // provider that owns pending dispatch evidence for the retry.
+          if (provider && !nonProviderReadFailed) {
             this.providerRegistry.evict(first, provider);
           }
           log.warn("activity.reconcile-failed", {
@@ -1272,7 +1292,10 @@ export class NativeAgentLaunchActivityReconciler {
     if (!observed || observed.providerSessionId !== session.providerSessionId) return false;
     if (owner === "environment") {
       const sources = activityByEnvironment.get(session.environmentId) ?? {};
-      sources[session.key] = { state: observed.state, updatedAt: "1970-01-01T00:00:00.000Z" };
+      sources[session.key] = {
+        state: observed.inlineQuestion ? "waiting" : observed.state,
+        updatedAt: "1970-01-01T00:00:00.000Z",
+      };
       activityByEnvironment.set(session.environmentId, sources);
     }
     return true;
@@ -1402,6 +1425,7 @@ export class NativeAgentLaunchActivityReconciler {
     readTurnFailed?: () => Promise<boolean>,
     unwatchedWorking = false,
     providerObserved = false,
+    inlineQuestionIds: readonly string[] = [],
   ): Promise<{ completed: boolean; attentionRecorded: boolean }> {
     const observed = this.observedSessionActivity.get(session.key);
     const currentObservation =
@@ -1499,9 +1523,24 @@ export class NativeAgentLaunchActivityReconciler {
         .get(`${session.environmentId}\0${session.agent}`)
         ?.requests.delete(session.key);
     }
+    const previousQuestion = currentObservation?.inlineQuestion;
+    const firstId = inlineQuestionIds[0];
+    const inlineQuestion: AgentPendingInteractionSummary | undefined = firstId
+      ? {
+          interactionId: `async-question:${firstId}`,
+          kind: "question",
+          label: "Question for you",
+          count: inlineQuestionIds.length,
+          since:
+            previousQuestion?.interactionId === `async-question:${firstId}`
+              ? previousQuestion.since
+              : this.host.now(),
+        }
+      : undefined;
     this.observedSessionActivity.set(session.key, {
       providerSessionId: session.providerSessionId,
       state,
+      ...(inlineQuestion ? { inlineQuestion } : {}),
       ...(readyForInput !== undefined ? { readyForInput } : {}),
       ...(completionPending !== undefined ? { completionPending } : {}),
       ...(contentRevision !== undefined ? { contentRevision } : {}),
@@ -1524,9 +1563,12 @@ export class NativeAgentLaunchActivityReconciler {
     }
     const changedQuietContent =
       contentChanged && (state === "idle" || readyForInput === true || state === "waiting");
-    if (previous === state && (resumedForegroundTurn || changedQuietContent)) {
+    const questionChanged =
+      previousQuestion?.interactionId !== inlineQuestion?.interactionId ||
+      previousQuestion?.count !== inlineQuestion?.count;
+    if (previous === state && (resumedForegroundTurn || changedQuietContent || questionChanged)) {
       /*
-       * The view of a session whose turn is over changed without a
+       * A question changed or the view of a quiet session changed without a
        * transition: a Claude background task reported, a Codex async question
        * or late command change landed. Announce it in the same stamp
        * sequence, so an idle view that reads less often is told to read and
@@ -1567,7 +1609,7 @@ export class NativeAgentLaunchActivityReconciler {
     if (owner === "environment") {
       const sources = activityByEnvironment.get(session.environmentId) ?? {};
       sources[session.key] = {
-        state,
+        state: inlineQuestion ? "waiting" : state,
         // Only the state matters for this in-memory aggregate. A real timestamp
         // is supplied once per committed environment.
         updatedAt: "1970-01-01T00:00:00.000Z",

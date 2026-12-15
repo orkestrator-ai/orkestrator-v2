@@ -1,3 +1,4 @@
+import { UnreadBellIcon } from "@/components/environments/UnreadBellIcon";
 import { detectShortcutPlatform } from "@/lib/keyboard-shortcuts";
 import { useCallback, useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { useSortable } from "@dnd-kit/sortable";
@@ -81,6 +82,7 @@ interface DraggableTabProps {
   isFocused?: boolean;
   /** The tab's agent has a turn in flight. */
   isWorking?: boolean;
+  isWaiting?: boolean;
   onSelect: () => void;
   /** Reload this tab from its authoritative server-side state. */
   onRefresh?: () => void;
@@ -107,6 +109,7 @@ export function DraggableTab({
   isActive,
   isFocused = false,
   isWorking: isNativeWorking = false,
+  isWaiting = false,
   onSelect,
   onRefresh,
   onClose,
@@ -441,7 +444,7 @@ export function DraggableTab({
       role="tab"
       tabIndex={0}
       aria-selected={isActive}
-      aria-label={`${title}${isWorking ? ", working" : ""}${isDirty ? ", unsaved changes" : ""}`}
+      aria-label={`${title}${isWaiting ? ", waiting for input" : isWorking ? ", working" : ""}${isDirty ? ", unsaved changes" : ""}`}
       aria-haspopup="menu"
       aria-keyshortcuts={canClose ? (isMac ? "Delete Backspace" : "Delete") : undefined}
       // Only the drag instructions: the rest of `attributes` names a button role
@@ -469,6 +472,7 @@ export function DraggableTab({
     >
       {icon}
       {titleElement}
+      {isWaiting && <UnreadBellIcon aria-hidden="true" className="size-3.5" />}
       {/* Only an agent tab can be a coordinator's worker; others never ask. A
           native tab can show before its platform is known, so its type is enough. */}
       {(mailAgent || tab.type === "agent-native") && owningEnvironmentId && (

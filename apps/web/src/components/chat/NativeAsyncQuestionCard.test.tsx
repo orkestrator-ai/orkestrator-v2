@@ -1,3 +1,5 @@
+import { InlineQuestionLocation } from "@/components/native-agent/NativeInteractionAnchor";
+import { interactionFocusStore } from "@/lib/native-interaction-navigation";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -30,6 +32,32 @@ const part: NativeAsyncQuestionPart = {
 };
 
 describe("NativeAsyncQuestionCard", () => {
+  test("the sidebar target focuses the inline card when its tab becomes active", async () => {
+    const focus = appCommandStore(interactionFocusStore);
+    const target = {
+      environmentId: "env",
+      tabId: "tab",
+      interactionId: "async-question:item-1",
+      expiresAt: Date.now() + 30000,
+    };
+    focus.setState({ target });
+    const card = (active: boolean) => (
+      <InlineQuestionLocation.Provider value={{ environmentId: "env", tabId: "tab", active }}>
+        <NativeAsyncQuestionCard part={part} />
+      </InlineQuestionLocation.Provider>
+    );
+    const view = renderInAppCommandScope(card(false));
+    const anchor = view.container.querySelector<HTMLElement>("[data-interaction-id]")!;
+    expect(anchor.dataset.interactionId).toBe(target.interactionId);
+    const scroll = mock(() => {});
+    anchor.scrollIntoView = scroll;
+    expect(focus.getState().target).toBe(target);
+    view.rerender(card(true));
+    await waitFor(() => expect(document.activeElement).toBe(anchor));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(focus.getState().target).toBeNull();
+  });
+
   test("normalizes the question title before suppressing repeated accompanying text", () => {
     renderInAppCommandScope(
       <AsyncQuestionResponseContext.Provider value={{ responses: [] }}>

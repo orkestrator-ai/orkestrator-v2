@@ -12,6 +12,7 @@ export function observedCoordinatorActivity(
       coordinatorRuntimeId(workspace.id, session.conversationId),
       session.agent,
       session.logicalSessionKey,
+      "indicator",
     ),
   );
 }

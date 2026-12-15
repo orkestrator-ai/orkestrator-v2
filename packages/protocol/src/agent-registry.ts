@@ -31,8 +31,8 @@ export interface AgentRegistryEntry {
   state: AgentTabState;
   coordinatorRole?: "main" | "side";
   /**
-   * The tab's goal, if it has one. `state` is about the current turn, so a tab
-   * between iterations reads `idle` while `goal.running` says it will continue.
+   * The tab's goal, if it has one. Between iterations a tab without pending
+   * questions reads `idle` while `goal.running` says it will continue.
    */
   goal?: NativeAgentGoalSummary;
   /**

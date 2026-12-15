@@ -89,3 +89,29 @@ export function projectedAsyncQuestionResponses(
   record(queue?.dispatchError?.messageId, "failed");
   return [...responses.values()];
 }
+
+/**
+ * Activity carries a bounded history of question cards, not just open ones.
+ * Avoid reading the queue every sweep for a thread with only sent answers.
+ * A queued answer closes the form until it is removed, including while its
+ * dispatch is reserved or awaiting recovery.
+ */
+export async function pendingAsyncQuestionIds(
+  itemIds: readonly string[],
+  session: PersistedNativeAgentSession,
+  readQueue: (key: string) => Promise<PersistedPromptQueue | null>,
+): Promise<string[]> {
+  const pending = new Set(itemIds);
+  for (const requestId of session.dispatchedRequestIds ?? []) {
+    const id = nativeAsyncQuestionItemId(requestId);
+    if (id) pending.delete(id);
+  }
+  if (!pending.size) return [];
+  const queue = await readQueue(`${session.agent}\0${session.logicalSessionKey}`);
+  if (queue?.environmentId === session.environmentId) {
+    for (const response of projectedAsyncQuestionResponses(session, queue)) {
+      pending.delete(response.itemId);
+    }
+  }
+  return Array.from(pending);
+}

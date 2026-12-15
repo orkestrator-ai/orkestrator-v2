@@ -1,3 +1,4 @@
+import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
 // Hook for managing environment operations with Electron backend
@@ -793,7 +794,7 @@ export function useEnvironmentLifecycleService(): void {
             embedded && host?.designCanvasData?.agentPanel?.open !== false ? embedded : host;
           const data = activeTab ? getNativeAgentData(activeTab) : null;
           return (
-            data?.platform === "codex" &&
+            data &&
             createNativeSessionKey(selectedEnvironmentId, activeTab!.id) === payload.session_key
           );
         });
@@ -802,7 +803,16 @@ export function useEnvironmentLifecycleService(): void {
       const environment = environmentNode(scope)
         .environments.getState()
         .getEnvironmentById(payload.environment_id);
-      toast.info("Codex has a question", {
+      const tab = scope
+        .store(paneLayoutStore)
+        .getState()
+        .getAllTabs(payload.environment_id)
+        .find(
+          (candidate) =>
+            createNativeSessionKey(payload.environment_id, candidate.id) === payload.session_key,
+        );
+      const platform = tab && getNativeAgentData(tab)?.platform;
+      toast.info(`${platform ? AGENT_PLATFORM_LABELS[platform] : "Agent"} has a question`, {
         description: environment
           ? `Open ${environment.name} to answer it.`
           : "Open the agent session to answer it.",

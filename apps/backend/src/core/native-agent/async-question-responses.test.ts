@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PersistedNativeAgentSession, PersistedPromptQueue } from "../models.js";
 import {
+  pendingAsyncQuestionIds,
   projectedAsyncQuestionResponses,
   queuedQuestionAttempt,
   queuedQuestionSelections,
@@ -109,4 +110,26 @@ describe("projectedAsyncQuestionResponses", () => {
       { itemId: "item-failed", requestId: failed, state: "failed" },
     ]);
   });
+});
+
+test("answered history skips the queue and another environment's reservation never answers a card", async () => {
+  const record = session({ environmentId: "a", dispatchedRequestIds: ["async-question:item%2F1"] });
+  expect(
+    await pendingAsyncQuestionIds(["item/1"], record, async () => {
+      throw new Error("unnecessary read");
+    }),
+  ).toEqual([]);
+  const reserved = queue({
+    environmentId: "b",
+    inFlight: { requestId: "async-question:item-2" } as PersistedPromptQueue["inFlight"],
+  });
+  expect(await pendingAsyncQuestionIds(["item/1", "item-2"], record, async () => reserved)).toEqual(
+    ["item-2"],
+  );
+  expect(
+    await pendingAsyncQuestionIds(["item-2"], record, async () => ({
+      ...reserved,
+      environmentId: "a",
+    })),
+  ).toEqual([]);
 });

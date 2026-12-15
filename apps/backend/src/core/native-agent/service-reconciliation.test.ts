@@ -1,3 +1,5 @@
+import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
+import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
 import { projectionInternals } from "./service-test-collaborators.js";
 import { launchSelectionReport } from "../control-shared-actions.js";
 import { describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
@@ -627,8 +629,10 @@ describe("NativeAgentService", () => {
         await service.reconcileAgentActivity();
         expect(observeActivity).toHaveBeenCalledWith("provider-1");
         expect(attention).toHaveBeenCalledTimes(1);
+        expect(attention).toHaveBeenCalledWith({ environmentId: "env-1", sessionKey: "tab-1" });
         expect(await storage.getEnvironment("env-1")).toMatchObject({
-          agentActivityState: "working",
+          agentActivityState: "waiting",
+          hasWaitingNativeTab: true,
           hasUnreadWork: true,
           unreadReason: "agent_question",
           unreadSessionKeys: ["tab-1"],
@@ -638,6 +642,138 @@ describe("NativeAgentService", () => {
         await service.reconcileAgentActivity();
         expect(attention).toHaveBeenCalledTimes(1);
         expect((await storage.getEnvironment("env-1"))?.hasUnreadWork).toBe(false);
+      },
+    );
+  });
+
+  test("inline attention survives reload, follows each answer and never parks the turn", async () => {
+    let ids = ["one", "two"];
+    let state: ProviderActivityState = "working";
+    const { provider } = createProviderStub("codex", {
+      observeActivity: async (id) =>
+        id === "first" ? { state, asyncQuestionItemIds: ids } : { state: "working" },
+    });
+    const invalidated = mock(() => undefined);
+    await withService(
+      {
+        prefix: "ork-inline-reload-",
+        provider: async () => provider,
+        onObservationInvalidation: invalidated,
+      },
+      async ({ storage, service }) => {
+        await addEnvironment(storage, { id: "env-2" });
+        const logicalSessionKey = "env-env-1:tab";
+        const key = nativeAgentSessionStorageKey("env-1", "codex", logicalSessionKey);
+        for (const environmentId of ["env-1", "env-2"]) {
+          const tab = `env-${environmentId}:tab`;
+          await storage.adoptNativeAgentSession({
+            key: nativeAgentSessionStorageKey(environmentId, "codex", tab),
+            environmentId,
+            agent: "codex",
+            logicalSessionKey: tab,
+            providerSessionId: environmentId === "env-1" ? "first" : "second",
+          });
+        }
+        const tabs = (nativeAgents: NativeAgentService) =>
+          createCommandRegistry().get("list_native_agent_session_activity")!(
+            { environmentId: "env-1" },
+            { storage, nativeAgents } as CommandContext,
+          );
+        await service.reconcileAgentActivity();
+        expect(await tabs(service)).toEqual({ sessions: { [logicalSessionKey]: "waiting" } });
+        expect(service.sessionTurnActivitySnapshot("env-1", "codex", logicalSessionKey)).toBe(
+          "working",
+        );
+        const remote = toNodeEnvironmentSummary("bk_test" as never, {
+          ...(await storage.getEnvironment("env-1")),
+        });
+        expect(remote).toMatchObject({ activity: "waiting", hasWaitingNativeTab: true });
+        expect(service.sessionInlineQuestion("env-1", "codex", logicalSessionKey)).toMatchObject({
+          interactionId: "async-question:one",
+          count: 2,
+        });
+        expect((await storage.getEnvironment("env-2"))?.agentActivityState).toBe("working");
+        expect((await storage.getEnvironment("env-2"))?.hasWaitingNativeTab).toBeUndefined();
+        await storage.dispatchNativeAgentPromptOnce(
+          key,
+          nativeAsyncQuestionRequestId("one"),
+          async () => {},
+        );
+        await service.reconcileAgentActivity();
+        expect(await tabs(service)).toEqual({ sessions: { [logicalSessionKey]: "waiting" } });
+        expect(service.sessionInlineQuestion("env-1", "codex", logicalSessionKey)).toMatchObject({
+          interactionId: "async-question:two",
+          count: 1,
+        });
+        const reloaded = new NativeAgentService(storage, refusingInvoke, {
+          provider: async () => provider,
+          onObservationInvalidation: invalidated,
+        });
+        try {
+          await reloaded.reconcileAgentActivity();
+          expect(await tabs(reloaded)).toEqual({ sessions: { [logicalSessionKey]: "waiting" } });
+          const queue = `codex\0${logicalSessionKey}`;
+          await storage.savePromptQueue(queue, "env-1", [
+            { id: nativeAsyncQuestionRequestId("two") },
+          ]);
+          invalidated.mockClear();
+          await reloaded.reconcileAgentActivity();
+          expect(invalidated).toHaveBeenCalledTimes(1);
+          expect(await tabs(reloaded)).toEqual({ sessions: { [logicalSessionKey]: "working" } });
+          expect((await storage.getEnvironment("env-1"))?.hasWaitingNativeTab).toBeUndefined();
+          expect((await storage.getEnvironment("env-1"))?.agentActivityState).toBe("working");
+          await storage.savePromptQueue(queue, "env-1", []);
+          await reloaded.reconcileAgentActivity();
+          expect((await storage.getEnvironment("env-1"))?.hasWaitingNativeTab).toBe(true);
+          state = "waiting";
+          ids = [];
+          await reloaded.reconcileAgentActivity();
+          expect(await tabs(reloaded)).toEqual({ sessions: { [logicalSessionKey]: "waiting" } });
+          state = "idle";
+          ids = ["one"];
+          await reloaded.reconcileAgentActivity();
+          expect(await tabs(reloaded)).toEqual({ sessions: {} });
+          expect((await storage.getEnvironment("env-1"))?.agentActivityState).toBe("idle");
+          ids = ["late"];
+          await reloaded.reconcileAgentActivity();
+          expect(await tabs(reloaded)).toEqual({ sessions: { [logicalSessionKey]: "waiting" } });
+          expect(reloaded.sessionTurnActivitySnapshot("env-1", "codex", logicalSessionKey)).toBe(
+            "idle",
+          );
+          await reloaded.environmentRuntimeStopped("env-1");
+          expect(await tabs(reloaded)).toEqual({ sessions: {} });
+        } finally {
+          await reloaded.shutdown();
+        }
+      },
+    );
+  });
+
+  test("any provider can withdraw a question without changing the turn", async () => {
+    let ids = ["open"];
+    const { provider } = createProviderStub("claude", {
+      observeActivity: async () => ({ state: "working", asyncQuestionItemIds: ids }),
+    });
+    await withService(
+      { prefix: "ork-inline-provider-", provider: async () => provider },
+      async ({ storage, service }) => {
+        await storage.adoptNativeAgentSession({
+          key: nativeAgentSessionStorageKey("env-1", "claude", "tab"),
+          environmentId: "env-1",
+          agent: "claude",
+          logicalSessionKey: "tab",
+          providerSessionId: "session",
+        });
+        await service.reconcileAgentActivity();
+        expect(service.sessionActivitySnapshot("env-1", "claude", "tab", "indicator")).toBe(
+          "waiting",
+        );
+        ids = [];
+        await service.reconcileAgentActivity();
+        expect(service.sessionActivitySnapshot("env-1", "claude", "tab", "indicator")).toBe(
+          "working",
+        );
+        expect((await storage.getEnvironment("env-1"))?.hasWaitingNativeTab).toBeUndefined();
       },
     );
   });
@@ -1037,7 +1173,7 @@ describe("NativeAgentService", () => {
 
         expect(observeActivity).toHaveBeenCalledTimes(2);
         expect(dispose).not.toHaveBeenCalled();
-        expect((await storage.getEnvironment("env-1"))?.agentActivityState).toBe("working");
+        expect((await storage.getEnvironment("env-1"))?.agentActivityState).toBe("waiting");
         expect(launchInternals(service).activityRetryAt.size).toBe(0);
       },
     );

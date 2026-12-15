@@ -636,7 +636,10 @@ describe("DraggableTabBar", () => {
     const busy = await screen.findByRole("tab", { name: "Codex 2, working" });
     expect(busy.hasAttribute("data-working")).toBe(true);
     expect(busy.querySelector("[data-tab-working]")).toBeTruthy();
-    for (const name of ["Claude 1", "Claude 3", "Terminal 4"]) {
+    const asking = screen.getByRole("tab", { name: "Claude 3, waiting for input" });
+    expect(asking.querySelector(".text-amber-400")).toBeTruthy();
+    expect(asking.hasAttribute("data-working")).toBe(false);
+    for (const name of ["Claude 1", "Terminal 4"]) {
       const tab = screen.getByRole("tab", { name });
       expect(tab.hasAttribute("data-working")).toBe(false);
     }

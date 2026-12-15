@@ -128,7 +128,7 @@ export interface EnvironmentRowModel {
 /**
  * A row's attention line before its pending interaction is known.
  *
- * `waiting`: the agent is blocked on the user now (amber). `unread`: work
+ * `waiting`: the agent needs input, even if it is still working (amber). `unread`: work
  * finished that nobody has opened. `failed`: a turn ended in an error nobody
  * has opened. `setup`: setup commands wait for approval.
  */

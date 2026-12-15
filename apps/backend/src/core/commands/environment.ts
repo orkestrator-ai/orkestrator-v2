@@ -110,6 +110,7 @@ import { CommandFailedError, pathExists, runCommand } from "../shell.js";
 import {
   type GitHubCliConfigSource,
   type GitHubCliSelection,
+  type GitHubTransferContext,
   retryGitWithoutFsmonitorOnTimeout,
   stopGitFsmonitorDaemon,
 } from "../git/index.js";
@@ -1789,6 +1790,7 @@ export async function startEnvironmentOnce(
         // `initLocalProject` records the checkout itself as a local-only project's remote.
         project.gitUrl === project.localPath,
         (await storage.loadConfig()).global.envFilePatterns,
+        { storage, gitHubCli: context.runtime.gitHubCli },
       );
       const durationMs = Math.round(performance.now() - worktreeStartedAt);
       rememberWorktreeSeedRefusals(environment.id, worktree.envFileRefusals);
@@ -2440,6 +2442,7 @@ export async function createLocalWorktree(
   localOnly = false,
   /** The "Environment Files" setting; omitted means the default `.env`, `.env.local`. */
   envFilePatterns?: readonly string[],
+  github?: GitHubTransferContext,
 ): Promise<{
   path: string;
   branch: string;
@@ -2472,7 +2475,7 @@ export async function createLocalWorktree(
   }
   const startPoint = pinned
     ? requestedBase
-    : await resolveRemoteWorktreeStartPoint(projectPath, requestedBase, { localOnly });
+    : await resolveRemoteWorktreeStartPoint(projectPath, requestedBase, { localOnly, github });
   const startPointResolveMs = Math.round(performance.now() - resolveStartedAt);
   const startPointSource: WorktreeStartPointSource = pinned
     ? "pinned-commit"
@@ -2481,6 +2484,7 @@ export async function createLocalWorktree(
       : "remote-fetch";
   const gitBranchExists = await createGitBranchCollisionChecker({
     baseBranch: baseSlug,
+    github,
     projectPath,
   });
   const finalBranch = await allocateGitBranchName(baseSlug, async (candidate) => {

@@ -466,6 +466,7 @@ export function registerEnvironmentCommands(
     const dialogWorktree = requestedEnvironmentType === "local" && worktreeBaseBranch !== undefined;
     const allocating = performance.now();
     env.branch = await allocateEnvironmentBranchName({
+      github: { storage, gitHubCli: context.runtime?.gitHubCli },
       name: env.name,
       environmentId: env.id,
       siblingEnvironments: existingEnvironments,

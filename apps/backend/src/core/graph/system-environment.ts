@@ -130,6 +130,7 @@ export function createGraphEnvironmentShell(
         environment.environmentType === "local"
           ? (
               await runRemoteGit(command, args, {
+                github: { storage: gitHubConfig, gitHubCli: gitHubCliSelection },
                 cwd: worktree(environment),
                 timeoutMs: options.timeoutMs ?? 120_000,
                 signal: options.signal,

@@ -552,16 +552,12 @@ export function registerProjectCommands(
       };
     });
   });
-  register(addProjectCommand, async ({ gitUrl, localPath, cloneOnly }, { storage }) => {
+  register(addProjectCommand, async ({ gitUrl, localPath, cloneOnly }, { storage, runtime }) => {
     const requestedLocalPath = asOptionalString(localPath);
-    return addExistingProject(
-      gitUrl,
-      requestedLocalPath,
-      storage,
-      runProjectCreationCommand,
-      undefined,
-      cloneOnly ?? false,
-    );
+    return addExistingProject(gitUrl, requestedLocalPath, storage, runProjectCreationCommand, {
+      cloneOnly: cloneOnly ?? false,
+      gitHubCliSelection: runtime?.gitHubCli,
+    });
   });
   register(createProjectFromScratchCommand, (args, { storage, runtime }) => {
     return createProjectFromScratch(

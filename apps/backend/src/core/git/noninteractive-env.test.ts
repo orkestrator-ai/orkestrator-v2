@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { nonInteractiveGitEnv } from "./noninteractive-env.js";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { nonInteractiveGitEnv, runRemoteGit } from "./noninteractive-env.js";
+import { GitHubCliSelection } from "./github-cli-binary.js";
+import type { GitHubTransferContext } from "./github-git-credentials.js";
 import { CommandFailedError, runCommand } from "../shell.js";
 
 import { createNonInteractiveGitFixture } from "./noninteractive-test-support.js";
@@ -177,4 +181,101 @@ describe("SSH resolver edge cases", () => {
       }
     },
   );
+});
+
+describe("runRemoteGit credential failure mapping", () => {
+  async function context(mode: "signed-in" | "signed-out" | "pat"): Promise<GitHubTransferContext> {
+    const gitHubCli = new GitHubCliSelection();
+    if (mode === "signed-in") {
+      const gh = path.join(fixture.root, "signed-in-gh");
+      await fs.writeFile(gh, "#!/bin/sh\necho host_token\n", { mode: 0o755 });
+      gitHubCli.pin(gh);
+    } else {
+      gitHubCli.pin(path.join(fixture.root, "missing-gh"));
+    }
+    return {
+      storage: {
+        loadConfig: async () => ({ global: { useHostGitHubCredentials: mode !== "pat" } }) as never,
+      },
+      gitHubCli,
+    };
+  }
+
+  async function failure(
+    github: GitHubTransferContext | undefined,
+    stderr: string,
+    extra: { missingGitHubLogin?: boolean } = {},
+  ) {
+    const original = new CommandFailedError(`Command failed: git fetch\n${stderr}`, {
+      stderr,
+      exitCode: 128,
+    });
+    let args: string[] | undefined;
+    const error = await runRemoteGit(
+      "fetch",
+      ["origin"],
+      { cwd: repo, env: isolatedEnv(), github, ...extra },
+      async (_command, runArgs) => {
+        args = runArgs;
+        throw original;
+      },
+    ).catch((caught: unknown) => caught);
+    return { original, error, args: args ?? [] };
+  }
+
+  const github =
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+
+  test("a signed-out host GitHub failure suggests what an existing checkout can use", async () => {
+    const { error, args } = await failure(await context("signed-out"), github);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("gh auth login");
+    expect((error as Error).message).toContain("Git credential helper");
+    expect((error as Error).message).not.toContain("personal access token");
+    // Signed out, host helpers stay in charge: nothing is cleared.
+    expect(args.join(" ")).not.toContain("credential.");
+  });
+
+  test("a signed-in host GitHub failure points at the gh login, never the PAT", async () => {
+    const { error, args } = await failure(await context("signed-in"), github);
+    expect((error as Error).message).toContain("gh auth status");
+    expect((error as Error).message).not.toContain("personal access token");
+    expect(args).toContain("credential.https://github.com.helper=");
+    expect(args.join(" ")).not.toContain("host_token");
+  });
+
+  test.each([
+    ["a non-auth failure", "fatal: couldn't find remote ref main"],
+    [
+      "another host's auth failure",
+      "fatal: could not read Username for 'https://example.com': terminal prompts disabled",
+    ],
+    [
+      "a look-alike host's auth failure",
+      "fatal: could not read Username for 'https://github.com.evil.test': terminal prompts disabled",
+    ],
+    ["an SSH failure", "git@github.com: Permission denied (publickey)."],
+  ])("%s keeps its original error in host mode", async (_name, stderr) => {
+    for (const mode of ["signed-in", "signed-out"] as const) {
+      const { original, error } = await failure(await context(mode), stderr);
+      expect(error).toBe(original);
+    }
+  });
+
+  test("PAT mode and transfers without a GitHub context keep Git's own error", async () => {
+    for (const github_ of [await context("pat"), undefined]) {
+      const { original, error, args } = await failure(github_, github);
+      expect(error).toBe(original);
+      expect(args.join(" ")).not.toContain("credential.");
+    }
+  });
+
+  test("a clone without a login maps only authentication failures", async () => {
+    const auth = await failure(undefined, github, { missingGitHubLogin: true });
+    expect((auth.error as Error).message).toContain("personal access token");
+    const other = await failure(undefined, "fatal: repository not found", {
+      missingGitHubLogin: true,
+    });
+    expect(other.error).toBe(other.original);
+  });
 });

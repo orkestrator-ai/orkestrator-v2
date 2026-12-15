@@ -18,6 +18,7 @@ import {
   NO_WRITE_FETCH_HEAD,
   runGitWithFsmonitorFallback,
   runRemoteGit,
+  type GitHubTransferContext,
 } from "./git/index.js";
 import { isProjectHomeEnvironment, projectHomeBranchUpdates } from "./project-home-environment.js";
 import type { StorageService } from "./storage/index.js";
@@ -212,6 +213,7 @@ export class ProjectGitService {
     private readonly hasActiveCoordinatorTurns: (
       projectId: string,
     ) => Promise<boolean> = async () => false,
+    private readonly github?: GitHubTransferContext,
   ) {}
 
   isMutationActive(projectId: string): boolean {
@@ -820,6 +822,7 @@ export class ProjectGitService {
             ["--prune", ...(prepared.remote ? ["--", prepared.remote] : ["--all"])],
             {
               cwd: root,
+              github: this.github,
               timeoutMs: FETCH_TIMEOUT_MS,
             },
           );
@@ -841,6 +844,7 @@ export class ProjectGitService {
                 [NO_WRITE_FETCH_HEAD, "--no-all", "--prune", "--", remote],
                 {
                   cwd: root,
+                  github: this.github,
                   timeoutMs: remaining,
                 },
               );
@@ -923,7 +927,7 @@ export class ProjectGitService {
           await runRemoteGit(
             "fetch",
             [NO_TAGS, NO_WRITE_FETCH_HEAD, "origin", backgroundBranchFetchRefspec(branch)],
-            { cwd: root, timeoutMs: FETCH_TIMEOUT_MS },
+            { cwd: root, github: this.github, timeoutMs: FETCH_TIMEOUT_MS },
           );
           const commit = await readCommit(root, remoteRef);
           success = commit ? { commit, at: new Date().toISOString() } : undefined;
@@ -1215,7 +1219,12 @@ export class ProjectGitService {
       await runRemoteGit(
         "pull",
         ["--ff-only", "--no-rebase", "--no-autostash", status.remote, remoteBranch],
-        { cwd: root, gitOptions: ["-c", "rebase.autoStash=false"], timeoutMs: 60_000 },
+        {
+          cwd: root,
+          github: this.github,
+          gitOptions: ["-c", "rebase.autoStash=false"],
+          timeoutMs: 60_000,
+        },
       );
     });
   }

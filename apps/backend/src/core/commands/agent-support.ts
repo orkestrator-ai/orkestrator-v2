@@ -19,7 +19,7 @@ import type { AcpLocalServerKind } from "../local-server-runtime.js";
 import { ACP_TOOLCHAIN_NAMES } from "../acp-provider-launch.js";
 import type { CommandContext } from "./context.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
-import { runRemoteGit } from "../git/index.js";
+import { runRemoteGit, type GitHubTransferContext } from "../git/index.js";
 import {
   environmentBranchNamespace,
   parseEnvironmentBranchNamespace,
@@ -254,12 +254,14 @@ async function remoteGitBranchesWithPrefix(options: {
   baseBranch: string;
   projectPath?: string | null;
   remoteUrl?: string | null;
+  github?: GitHubTransferContext;
 }): Promise<Set<string>> {
   const base = validateGitRefName(options.baseBranch, "environment branch");
   const remote = options.projectPath ? "origin" : options.remoteUrl?.trim();
   if (!remote) return new Set();
 
   const result = await runRemoteGit("ls-remote", ["--heads", "--", remote, `refs/heads/${base}*`], {
+    github: options.github,
     timeoutMs: GIT_REMOTE_BRANCH_LOOKUP_TIMEOUT_MS,
     cwd: options.projectPath ?? undefined,
   }).catch(() => null);
@@ -277,6 +279,7 @@ export async function createGitBranchCollisionChecker(options: {
   baseBranch: string;
   projectPath?: string | null;
   remoteUrl?: string | null;
+  github?: GitHubTransferContext;
 }): Promise<(candidate: string) => Promise<boolean>> {
   const remoteBranches = await remoteGitBranchesWithPrefix(options);
   return async (candidate) => {
@@ -292,6 +295,7 @@ export async function allocateEnvironmentBranchName(options: {
   siblingEnvironments: Environment[];
   projectPath?: string | null;
   remoteUrl?: string | null;
+  github?: GitHubTransferContext;
   currentBranch?: string;
 }): Promise<string> {
   const baseBranch = environmentBranchBase(
@@ -304,6 +308,7 @@ export async function allocateEnvironmentBranchName(options: {
     baseBranch,
     projectPath: options.projectPath,
     remoteUrl: options.remoteUrl,
+    github: options.github,
   });
   return allocateGitBranchName(baseBranch, async (candidate) => {
     if (reserved.has(candidate)) return true;
@@ -1045,6 +1050,7 @@ export async function environmentRenamePatch(
         projectPath: environment.environmentType === "local" ? projectPath : null,
         remoteUrl: knownRemoteUrl === undefined ? project?.gitUrl : knownRemoteUrl,
         currentBranch: oldBranch,
+        github: { storage: context.storage, gitHubCli: context.runtime?.gitHubCli },
       });
   const branchChanged = oldBranch !== newBranch;
 

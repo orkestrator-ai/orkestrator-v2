@@ -11,7 +11,6 @@ import {
   isEnvironmentHydrationBatch,
   type EnvironmentHydrationBatch,
 } from "@orkestrator/protocol/environment-hydration";
-import { hostTimeZone } from "@orkestrator/protocol/schedule-time";
 import type {
   PromptQueueEditBeginResult,
   PromptQueueEditFinish,
@@ -727,10 +726,14 @@ export function createWorkflowsApi(client: BackendClient) {
     /** Defaults to this device's zone; a coordinator reads its user's zone from it. */
     clientTimeZone?: string;
   }): Promise<NativeAgentDispatchOutcome> {
+    // The schedule-time rules (about 19 KB) stay off the startup graph; only
+    // the zone is needed here, and only once a prompt is sent.
+    const clientTimeZone =
+      input.clientTimeZone ?? (await import("@orkestrator/protocol/schedule-time")).hostTimeZone();
     return asWebModel<NativeAgentDispatchOutcome>(
       native().dispatch_native_agent_intent({
         ...input,
-        clientTimeZone: input.clientTimeZone ?? hostTimeZone(),
+        clientTimeZone,
         userInteraction: true,
       }),
     );

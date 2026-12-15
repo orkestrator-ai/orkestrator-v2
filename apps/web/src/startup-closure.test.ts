@@ -59,6 +59,8 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/agent-handoff.ts",
   // The goal loop's rules; startup reads only `native-agent-goal-platforms.ts`.
   "../../../packages/protocol/src/native-agent-goal.ts",
+  // Scheduled-job time rules; a prompt dispatch loads them for the zone (`hostTimeZone`).
+  "../../../packages/protocol/src/schedule-time.ts",
   "lib/chat/native-message-adapters.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
@@ -119,6 +121,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * under the unchanged budget. Main at f28007861 (owner-managed environment
  * work) measured 904 modules; loading its rehydration observer on demand
  * left 903 modules and 7,757,074 bytes, again under the unchanged budget.
+ * Main at ca0709c07 measured 904 modules and 7,776,742 bytes: reviewed-prompt
+ * tab actions put the native-sessions `tab-actions.ts` contract on the eager
+ * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
+ * prompt dispatch needs only for `hostTimeZone`, on first send left 903
+ * modules and 7,758,209 bytes under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
 

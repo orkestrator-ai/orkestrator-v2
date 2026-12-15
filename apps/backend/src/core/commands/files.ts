@@ -17,6 +17,7 @@ import {
   parseGitNumstat,
   removeLegacyWorktreeFsmonitor,
   runRemoteGit,
+  type GitHubTransferContext,
   splitNulTerminatedGitFields,
   withoutStatOnlyModifications,
 } from "../git/index.js";
@@ -1125,7 +1126,7 @@ async function hasOriginRemote(projectPath: string): Promise<boolean> {
 export async function resolveRemoteWorktreeStartPoint(
   projectPath: string,
   baseBranch: string,
-  options: { localOnly?: boolean } = {},
+  options: { localOnly?: boolean; github?: GitHubTransferContext } = {},
 ): Promise<string> {
   const branch = validateGitRefName(baseBranch, "base branch");
   // A local-only project (`project init`) has no remote at all: its own branch
@@ -1139,7 +1140,11 @@ export async function resolveRemoteWorktreeStartPoint(
     return localRef;
   }
   try {
-    await runRemoteGit("fetch", ["origin", branch], { cwd: projectPath, timeoutMs: 120_000 });
+    await runRemoteGit("fetch", ["origin", branch], {
+      github: options.github,
+      cwd: projectPath,
+      timeoutMs: 120_000,
+    });
   } catch (error) {
     if (error instanceof CommandFailedError && error.timedOut && !error.outputCloseTimedOut) {
       throw new GitRemoteTimeoutError(error.message, { signal: error.signal });

@@ -22,6 +22,7 @@ import { MCP_EVENTS } from "./mcp/events.js";
 import { NATIVE_SESSIONS_EVENTS } from "./native-sessions/events.js";
 import { NODE_MAIL_EVENTS } from "./node-mail/events.js";
 import { NODES_EVENTS } from "./nodes/events.js";
+import { PIPELINES_EVENTS } from "./pipelines/events.js";
 import { PREVIEWS_EVENTS } from "./previews/events.js";
 import { PULL_REQUESTS_EVENTS } from "./pull-requests/events.js";
 import { SYSTEM_EVENTS } from "./system/events.js";
@@ -42,6 +43,7 @@ export * from "./mcp/events.js";
 export * from "./native-sessions/events.js";
 export * from "./node-mail/events.js";
 export * from "./nodes/events.js";
+export * from "./pipelines/events.js";
 export * from "./previews/events.js";
 export * from "./pull-requests/events.js";
 export * from "./system/events.js";
@@ -67,6 +69,7 @@ export const BACKEND_EVENTS: readonly BackendEventDefinition[] = Object.freeze([
   ...NATIVE_SESSIONS_EVENTS,
   ...NODE_MAIL_EVENTS,
   ...NODES_EVENTS,
+  ...PIPELINES_EVENTS,
   ...PREVIEWS_EVENTS,
   ...PULL_REQUESTS_EVENTS,
   ...SYSTEM_EVENTS,

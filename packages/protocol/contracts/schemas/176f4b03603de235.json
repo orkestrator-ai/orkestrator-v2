@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:176f4b03603de235644a2b38caaf3fa0a7b22226d4da23a5f11d28e6fa5fbff3",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {
+          "type": "string"
+        }
+      },
+      "required": ["controllerId"],
+      "type": "object"
+    }
+  }
+}

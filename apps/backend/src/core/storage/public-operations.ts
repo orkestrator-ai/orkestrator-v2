@@ -1,3 +1,9 @@
+import {
+  retainTicketRows,
+  TICKET_STORE_ADMIT_BYTES,
+  TICKET_STORE_MAX_ROWS,
+  type TicketStores,
+} from "../ticket-operations.js";
 import { createHash } from "node:crypto";
 import {
   AgentVoiceChatError,
@@ -125,6 +131,34 @@ export type PublicOperationLookup =
  * section before any side effect runs.
  */
 export class PublicOperationsRepository {
+  // Domain receipts have larger, typed progress than public CLI summaries.
+  // Keep them separate so summary trimming can never erase an uncertain write.
+  ticketOperations<K extends keyof TicketStores>(store: K) {
+    return this.context.loadJson(this.files.file(store + ".json"), (): TicketStores[K][] => []);
+  }
+  editTicketOperations<K extends keyof TicketStores, T>(
+    store: K,
+    edit: (rows: TicketStores[K][]) => T,
+  ): T {
+    return this.context.updateStore(
+      this.files.file(store + ".json"),
+      (): TicketStores[K][] => [],
+      (rows) => {
+        const length = rows.length;
+        const result = edit(rows);
+        // Growth reclaims old terminal receipts first, by count, age and
+        // bytes; only held work counts against the caps. Updates to existing
+        // rows always fit: growth leaves room for them below the ceiling.
+        if (rows.length > length) {
+          const bytes = retainTicketRows(store, rows);
+          if (rows.length > TICKET_STORE_MAX_ROWS || bytes > TICKET_STORE_ADMIT_BYTES)
+            throw new Error("Ticket operation capacity reached");
+        }
+        return structuredClone(result);
+      },
+    );
+  }
+
   private pendingForksFile() {
     return this.files.file("pending-session-forks.json");
   }
@@ -1189,6 +1223,8 @@ export class PublicOperationsRepository {
  */
 export type PublicOperationsStorage = Pick<
   PublicOperationsRepository,
+  | "ticketOperations"
+  | "editTicketOperations"
   | "recentTabActions"
   | "savePendingFork"
   | "pendingFork"

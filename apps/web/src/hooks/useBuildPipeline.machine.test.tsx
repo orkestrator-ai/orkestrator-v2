@@ -14,8 +14,11 @@ import {
 import { appCommandStore } from "@/test/app-command-store";
 
 const realBackendSnapshot = { ...realBackend };
-const ownLaunchMock = mock(async (_input: unknown) =>
-  buildPipelineFixture({ id: "pipeline-own", environmentId: "env-own" }),
+// The window's command node: it admits ticket builds for every machine.
+const ownLaunchMock = mock(async (input: unknown) =>
+  (input as { nodeId?: unknown }).nodeId !== undefined
+    ? buildPipelineFixture({ id: "pipeline-remote", environmentId: "env-remote" })
+    : buildPipelineFixture({ id: "pipeline-own", environmentId: "env-own" }),
 );
 
 mock.module("@/lib/backend", () => ({
@@ -95,11 +98,11 @@ describe("useBuildPipeline on another machine", () => {
     });
 
     expect(pipelineId).toBe("pipeline-remote");
-    expect(ownLaunchMock).not.toHaveBeenCalled();
-    expect(routed).toHaveBeenCalledTimes(1);
-    const [nodeId, command, args] = routed.mock.calls[0]!;
-    expect(String(nodeId)).toBe("builder");
-    expect(command).toBe("launch_ticket_build");
+    // The command node admits the ticket build and runs it on the builder.
+    expect(routed).not.toHaveBeenCalled();
+    expect(ownLaunchMock).toHaveBeenCalledTimes(1);
+    const args = ownLaunchMock.mock.calls[0]![0] as Record<string, unknown>;
+    expect(args.nodeId).toBe("builder");
     expect(args).toMatchObject({
       taskId: "task-1",
       projectId: "project-builder",
@@ -151,10 +154,14 @@ describe("useBuildPipeline on another machine", () => {
     );
   });
 
-  test("reports a failed remote launch and starts nothing here", async () => {
-    routed.mockImplementation(async () => {
+  test("reports a failed remote launch, reads its outcome from the builder and starts nothing here", async () => {
+    ownLaunchMock.mockImplementationOnce(async () => {
       throw new Error("That node is not connected");
     });
+    routed.mockImplementation((async (_node: unknown, command: string) =>
+      command === "get_ticket_operation"
+        ? { installationId: "builder-install", namespace: "n", operation: null }
+        : undefined) as unknown as typeof portalStore.invokeOnNode);
     const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
 
     let pipelineId: string | undefined = "unset";
@@ -166,6 +173,45 @@ describe("useBuildPipeline on another machine", () => {
 
     expect(pipelineId).toBeUndefined();
     expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    // The builder owns the launch record, so the lost outcome is read there.
+    expect(routed).toHaveBeenCalledTimes(1);
+    const [nodeId, command] = routed.mock.calls[0]!;
+    expect(String(nodeId)).toBe("builder");
+    expect(command).toBe("get_ticket_operation");
+    expect(appCommandStore(buildPipelineStore).getState().pipelines.size).toBe(0);
+  });
+
+  test("a GitHub build on another machine goes straight to that machine", async () => {
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+
+    let pipelineId: string | undefined;
+    await act(async () => {
+      pipelineId = await result.current.startBuildFromGitHubIssue(
+        {
+          repositoryOwner: "org",
+          repositoryName: "repository",
+          number: 7,
+          url: "https://example.org/org/repository/issues/7",
+          title: "Issue",
+          body: "",
+          labels: [],
+          status: "open",
+          comments: [],
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+        "project-own",
+        "local",
+        undefined,
+        { machine: builder },
+      );
+    });
+
+    expect(pipelineId).toBe("pipeline-remote");
     expect(ownLaunchMock).not.toHaveBeenCalled();
+    expect(routed).toHaveBeenCalledTimes(1);
+    const [nodeId, command, args] = routed.mock.calls[0]!;
+    expect(String(nodeId)).toBe("builder");
+    expect(command).toBe("launch_ticket_build");
+    expect((args as Record<string, unknown>).nodeId).toBeUndefined();
   });
 });

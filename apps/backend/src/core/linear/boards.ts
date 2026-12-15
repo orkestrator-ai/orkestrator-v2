@@ -224,6 +224,7 @@ export async function getLinearTeam(apiKey: string, teamId: string): Promise<Lin
 export async function getLinearBoardOptions(
   apiKey: string,
   teamId: string,
+  signal?: AbortSignal,
 ): Promise<LinearBoardOptions> {
   const data = await linearGraphql<{ team?: unknown }>(
     apiKey,
@@ -236,6 +237,7 @@ export async function getLinearBoardOptions(
       }
     }`,
     { id: teamId },
+    signal,
   );
   const team = data.team;
   if (!isRecord(team)) throw new Error("That Linear team is not visible to this key.");
@@ -382,6 +384,7 @@ export async function requireLinearDeleteScope(
 export async function getLinearIssueWithIds(
   apiKey: string,
   issueId: string,
+  signal?: AbortSignal,
 ): Promise<LinearIssueDetail> {
   const data = await linearGraphql<{ issue?: unknown }>(
     apiKey,
@@ -390,6 +393,7 @@ export async function getLinearIssueWithIds(
       }
     }`,
     { id: issueId },
+    signal,
   );
   const issue = detailWithIds(data.issue);
   if (!issue) throw new Error(`Linear issue not found: ${issueId}`);
@@ -482,6 +486,7 @@ export async function updateLinearIssue(
   apiKey: string,
   issueId: string,
   input: LinearIssueUpdateInput,
+  signal?: AbortSignal,
 ): Promise<LinearIssueDetail> {
   const fields = linearIssueUpdateFields(input);
   if (Object.keys(fields).length === 0) throw new Error("Nothing to change on the Linear issue.");
@@ -496,6 +501,7 @@ export async function updateLinearIssue(
       }
     }`,
     { id: issueId, input: fields },
+    signal,
   );
   const issue = detailWithIds(data.issueUpdate?.issue);
   if (!data.issueUpdate?.success || !issue) {

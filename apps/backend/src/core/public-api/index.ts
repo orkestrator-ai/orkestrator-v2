@@ -54,6 +54,7 @@ export { PublicApiReconciliations } from "./reconciliations.js";
 export { registerEnvironmentWork } from "./environment-work.js";
 export { publicActionHandlers, registerPublicApiCommands } from "./registry.js";
 export { withRelayController } from "./relay-context.js";
+export { launchTicketOnOwner } from "./ticket-operations.js";
 export {
   environmentSettingsRevision,
   projectRevision,

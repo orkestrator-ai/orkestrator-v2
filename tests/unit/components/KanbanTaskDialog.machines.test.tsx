@@ -3,6 +3,7 @@ import { stopWatchingSetups } from "@/components/kanban/kanban-build-start";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { NodeSummary } from "@orkestrator/protocol/node-summaries";
+import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 import type { KanbanTask } from "@/stores/kanbanStore";
@@ -333,6 +334,45 @@ describe("KanbanTaskDialog machine choice", () => {
       expect(deleteComposeDraftMock).toHaveBeenCalledTimes(1);
     },
   );
+
+  test("create-and-build in a window connected directly to a leaf saves first, then launches through the leaf", async () => {
+    // The window's own node is a leaf: it refuses a build in
+    // `create_complete_ticket`, and relays the launch to its command node.
+    portalStore.store.setState({ status: { mode: "leaf" } as NodeStatus });
+    try {
+      renderInAppCommandScope(
+        <KanbanTaskDialog
+          task={null}
+          open
+          onOpenChange={() => {}}
+          createForProjectId="project-1"
+        />,
+      );
+      fireEvent.change(screen.getByPlaceholderText("Task title..."), {
+        target: { value: "New ticket" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Build…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Start build" }));
+
+      await waitFor(() => expect(startBuildMock).toHaveBeenCalled());
+      expect(createCompleteTicketMock).toHaveBeenCalledTimes(1);
+      const created = createCompleteTicketMock.mock.calls[0]![0] as {
+        build: unknown;
+        requestId: string;
+      };
+      expect(created.build).toBeNull();
+      const [startedTask, , , options] = startBuildMock.mock.calls[0]!;
+      expect(startedTask.id).toBe("task-created");
+      expect(options).toMatchObject({
+        requestId: created.requestId,
+        revision: "2026-12-13T00:00:00.000Z",
+        destination: { installationId: "owner", namespace: "current" },
+      });
+      expect(options?.machine).toBeUndefined();
+    } finally {
+      portalStore.store.setState({ status: initialPortal.status });
+    }
+  });
 
   test("a build on this machine carries no machine", async () => {
     const task = makeTask();

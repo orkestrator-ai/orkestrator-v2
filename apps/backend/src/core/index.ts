@@ -128,6 +128,8 @@ import {
   type NodeServiceOptions,
 } from "./nodes/index.js";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
+import { admitTicket } from "./ticket-admission.js";
+import { TicketLaunchAdmitter } from "./ticket-launch-relay.js";
 import {
   CAPABILITY_LAUNCH_REQUESTED_EVENT,
   CAPABILITY_LEAF_REQUESTED_EVENT,
@@ -1172,6 +1174,17 @@ export class OrkestratorBackend {
       if (event === CAPABILITY_LEAF_REQUESTED_EVENT)
         void context.capabilityEnvironments?.answerLeafRequest(nodeId, payload);
     });
+    // A leaf's own Kanban or Linear launch is admitted here, for that leaf.
+    const ticketLaunches = new TicketLaunchAdmitter({
+      selfId: () => this.nodes.selfIdentity(),
+      isCommandNode: () => this.nodes.mode() === "command",
+      link: (nodeId) => (isBackendId(nodeId) ? this.nodes.link(nodeId) : null),
+      admit: (launch, nodeId) =>
+        admitTicket(context, launch, nodeId, launch.requestId, undefined, launch),
+    });
+    this.nodePortal.readModel.onNodeEvent((event, payload, nodeId) =>
+      ticketLaunches.handleNodeEvent(event, payload, nodeId),
+    );
     this.nodePortal.readModel.onNodeEvent((event, payload) =>
       this.usageSync.handleNodeEvent(event, payload),
     );

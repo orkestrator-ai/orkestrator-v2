@@ -38,24 +38,29 @@ import {
   pipelinesDomain,
 } from "./index.js";
 
-/** Operational commands no client calls: the workflow result rollout. */
+/** Operator commands for workflow metrics. */
 const ADMIN = new Set(["get_workflow_result_metrics", "get_workflow_result_tools_rollout"]);
 
-/** Driven in-process by the supervisors (`invoke`), never by a client. */
+/** Supervisor and controller commands. */
 const INTERNAL = new Set([
+  "execute_ticket_build",
+  "get_ticket_build_outcome",
+  "fence_ticket_build",
+  "collect_ticket_launch_requests",
+  "answer_ticket_launch_request",
   "start_review_validation",
   "status_review_validation",
   "cancel_review_validation",
 ]);
 
 const DOMAINS = [
-  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 43, version: 3 },
+  { domain: pipelinesDomain, commands: PIPELINES_COMMANDS, count: 48, version: 3 },
   { domain: multiReviewDomain, commands: MULTI_REVIEW_COMMANDS, count: 32, version: 1 },
 ] as const;
 
 describe("pipelines and multi-review definitions", () => {
   it.each(DOMAINS)(
-    "defines $domain.name's $count commands once each at the supported version",
+    "defines $domain.name's $count commands once each, at their introduction version",
     (entry) => {
       const commands: readonly AnyCommandDef[] = entry.commands;
       const names = commands.map((def) => def.name);
@@ -65,9 +70,16 @@ describe("pipelines and multi-review definitions", () => {
       for (const def of commands) {
         expect(def.domain).toBe(entry.domain);
         expect(def.since).toBe(
-          ["get_ticket_operation", "launch_ticket_build", "create_complete_ticket"].includes(
-            def.name,
-          )
+          [
+            "get_ticket_operation",
+            "launch_ticket_build",
+            "create_complete_ticket",
+            "execute_ticket_build",
+            "get_ticket_build_outcome",
+            "fence_ticket_build",
+            "collect_ticket_launch_requests",
+            "answer_ticket_launch_request",
+          ].includes(def.name)
             ? 3
             : 1,
         );

@@ -43,7 +43,8 @@ import { coordinatorEnvironmentRefusals } from "./environment-refusals.js";
 // Real MCP dispatch and commands over real stores. Only the node link is
 // simulated. The world starts with the project's setting at its default, off.
 
-const LEAF = "bk_leaf";
+// The leaf's own backend identity, which it checks admission outcome reads against.
+let LEAF = "";
 const BASE = "a".repeat(40);
 
 let world: MailWorld;
@@ -70,6 +71,9 @@ beforeEach(async () => {
   });
   leaf = new StorageService(path.join(world.root, "leaf"));
   await leaf.init();
+  LEAF = (await leaf.previewServices.getPreviewBackendIdentity()).instanceId;
+  // Admission names the command node by its storage identity.
+  const commandId = (await world.storage.previewServices.getPreviewBackendIdentity()).instanceId;
   const leafProject = await leaf.addProject(
     createProject("https://github.com/acme/site.git", world.root),
   );
@@ -83,6 +87,7 @@ beforeEach(async () => {
 
   leafContext = {
     storage: leaf,
+    nodes: { mode: () => "leaf", listControllers: () => [{ controllerId: commandId }] },
     emit: () => undefined,
     appRoot: "",
     resourceRoot: "",
@@ -96,13 +101,19 @@ beforeEach(async () => {
     coordinators: world.coordinator,
     nodes: {
       status: async () => ({ nodeId: "bk_command", mode: "command" }),
-      link: () => ({
+      mode: () => "command",
+      link: (nodeId: string) => ({
         hello: {
           capabilities: {
             "node-coordinator-build-origin": 1,
             "node-coordinator-build-ticket": 1,
           },
           domains: { "node-mail": { min: 1, max: 1 } },
+        },
+        // Admission's reads of the leaf: its projects, pipelines and outcome probe.
+        invokeCommand: async ({ name }: { name: string }, args: Record<string, unknown>) => {
+          if (nodeId !== LEAF) throw new Error("That node is not connected.");
+          return commands.get(name)!(args, leafContext);
         },
       }),
     },

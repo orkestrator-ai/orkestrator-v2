@@ -72,6 +72,7 @@ import { toast } from "sonner";
 import type { KanbanTask, KanbanStatus } from "@/stores/kanbanStore";
 import { kanbanStore, useKanbanStore } from "@/stores/kanbanStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
+import { scopeNodeIsLeaf } from "@/lib/federation/leaf-node";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { isBuildPipelineDetailOmitted } from "@/lib/build-pipeline-persistence";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
@@ -79,6 +80,7 @@ import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import {
   startKanbanBuildInBackground,
   kanbanBuildStartOptions,
+  launchesAfterSave as launchesAfterSaveFor,
   watchEnvironmentSetup,
 } from "./kanban-build-start";
 import { useBuildLaunchOptions } from "@/hooks/useBuildLaunchOptions";
@@ -254,6 +256,8 @@ export function KanbanTaskDialog({
   const nodeBackend = useScopeBackend();
   const scope = useNodeScope();
   const kanban = scope.store(kanbanStore);
+  const launchesAfterSave = (selection: BuildLaunchSelection | undefined) =>
+    launchesAfterSaveFor(selection, scopeNodeIsLeaf(scope));
 
   const updateTaskContent = useKanbanStore((s) => s.updateTaskContent);
   const deleteTask = useKanbanStore((s) => s.deleteTask);
@@ -421,7 +425,7 @@ export function KanbanTaskDialog({
     if (
       outcome === "saved" &&
       operation?.ticketId &&
-      !pending.selection?.machine &&
+      !launchesAfterSave(pending.selection) &&
       createDraftEditRevisionRef.current === cleanRevision
     ) {
       const draftKey = composeDraftKey("kanban-create", projectId, "task");
@@ -454,7 +458,7 @@ export function KanbanTaskDialog({
       if (!scope.disposed) void kanban.getState().refreshTask(projectId, operation.ticketId);
       return;
     }
-    if (outcome === "saved" && pending.selection?.machine)
+    if (outcome === "saved" && launchesAfterSave(pending.selection))
       toast.error("Task saved. Retry the build with the same settings to start it.");
     else if (operation && isActiveTicketOperation(operation))
       toast.error("The task is still being saved. Check its status again in a moment.");
@@ -984,8 +988,8 @@ export function KanbanTaskDialog({
       if (
         previous?.selection &&
         selection &&
-        (previous.selection.machine ||
-          selection.machine ||
+        (launchesAfterSave(previous.selection) ||
+          launchesAfterSave(selection) ||
           !owner.operation ||
           owner.operation.state === "admitted")
       ) {
@@ -1005,6 +1009,9 @@ export function KanbanTaskDialog({
         );
         const remote = await api.getTicketOperation({ projectId: target.projectId, requestId });
         destination = { installationId: remote.installationId, namespace: remote.namespace };
+      } else if (launchesAfterSave(selection) && !previous) {
+        // A leaf's own build: this machine owns the launch, through the command node.
+        destination = { installationId: owner.installationId, namespace: owner.namespace };
       }
       const pending = previous ?? {
         destination,
@@ -1031,7 +1038,7 @@ export function KanbanTaskDialog({
       }
       const chosen = selection;
       const build =
-        chosen && !chosen.machine
+        chosen && !launchesAfterSave(chosen)
           ? {
               environmentType: chosen.environmentType,
               agentType: chosen.steps.build.agent,
@@ -1099,9 +1106,10 @@ export function KanbanTaskDialog({
         }
         throw new Error("Ticket not confirmed");
       }
-      if (chosen?.machine) {
-        // The destination owns admission. Reconnect there under the original
-        // key, even when this window never saw the first response.
+      if (chosen && launchesAfterSave(chosen)) {
+        // The command node admits the build and the destination owns its
+        // launch record. Launch under the original key, even when this window
+        // never saw the first response.
         const saved = await nodeBackend.getKanbanTask(projectId, result.ticketId);
         if (!saved || !destination || !result.ticketRevision || result.state !== "succeeded")
           throw new Error("Saved ticket unavailable");

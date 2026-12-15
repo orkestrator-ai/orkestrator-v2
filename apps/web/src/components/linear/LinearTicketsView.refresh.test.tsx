@@ -1,3 +1,5 @@
+import { fakeMove } from "./move-test-support";
+import type { MoveIntent } from "@orkestrator/protocol/contract/domains/kanban";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -71,7 +73,9 @@ const getCachedOpenCodeModelCatalogMock = mock(async () => null);
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
   clearLinearBoardLink: clearLinearBoardLinkMock,
-  updateLinearIssue: updateLinearIssueMock,
+  getLinearMove: async () => null,
+  startLinearMove: async (intent: MoveIntent) =>
+    fakeMove(intent, [reviewIssue, todoIssue], updateLinearIssueMock),
   getLinearConnection: getLinearConnectionMock,
   getLinearIssues: getLinearIssuesMock,
   getLinearBoardLink: getLinearBoardLinkMock,

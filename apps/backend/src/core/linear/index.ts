@@ -36,6 +36,7 @@ export {
   updateLinearIssue,
 } from "./boards.js";
 export {
+  LinearRateLimit,
   getLinearIssue,
   listLinearIssueComments,
   listLinearIssues,

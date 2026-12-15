@@ -115,6 +115,25 @@ reran `mise run test:files -- ./tests/unit/tmux-mail-benchmark.test.ts`,
 which passed all 20 tests in 3.96 s. The recurrence check against this base
 found the case open.
 
+## Recurrence on 2026-12-13
+
+### Cross-machine build admission review
+
+The cross-machine build Address Findings rerun of
+`mise run test:logged -- --name review-default-tests -- mise run test`
+ran above commit `736addd6a` on branch `cross-machine-build-bb168b40b385-r1`,
+merge base `7b778826866dfece4c650a7f6c090b4ac4b19cc0`. It exited 1 after 986.9 s. Only the root Node group
+failed (one Bun worker, 2,746 passed, two failed, one skipped across 220
+files), alongside the other groups and another worktree's suite.
+`SIGINT unwinds configured fixtures and awaits cleanup before exit`
+(3,347.47 ms) and `SIGTERM unwinds configured fixtures and awaits cleanup
+before exit` (3,142.46 ms) in `tests/unit/tmux-mail-benchmark.test.ts:167`
+both hit `ENOENT` opening the fixture's `events` file, again before the
+readiness loop saw the child's first event. The branch does not touch the
+mail benchmark or anything it imports. The runner's isolated rerun passed
+all 20 tests in 3.14 s (artifacts in `/tmp/orkestrator-test-run.2QP4mD`).
+`mise run flaky:recurrence -- 10254 --base 7b778826866dfece4c650a7f6c090b4ac4b19cc0` reported the case open.
+
 ### Project sync integrity review fixes
 
 On 2026-12-13 the Address Findings stage of the project sync integrity

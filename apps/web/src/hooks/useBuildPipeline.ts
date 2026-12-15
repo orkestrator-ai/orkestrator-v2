@@ -9,7 +9,7 @@ import {
   type BuildPipelineTicket,
   type GitHubIssueBuildInput,
 } from "@orkestrator/protocol/build-pipeline-tickets";
-import { useNodeScope } from "@/lib/node-scope/providers";
+import { useNodeScope, useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import {
   buildPipelineStore,
   useBuildPipelineStore,
@@ -29,6 +29,7 @@ import type { LinearIssueDetail } from "@/types/linear";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { createLaunchesApi, type LaunchesApi } from "@/lib/backend/launches";
+import { backendForScope } from "@/lib/backend/scope-backend";
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import type { BuildLaunchMachineChoice } from "@/components/build/build-machines";
@@ -241,6 +242,7 @@ export function useBuildPipeline() {
   const replacePipeline = useBuildPipelineStore((state) => state.replacePipeline);
   // This node's pipelines (plan item 3011).
   const scope = useNodeScope();
+  const { windowScope } = useScopesWithCommandFallback();
   const selectProjectAndEnvironment = useUIStore((state) => state.selectProjectAndEnvironment);
   const setProjectCollapsed = useUIStore((state) => state.setProjectCollapsed);
 
@@ -252,7 +254,7 @@ export function useBuildPipeline() {
       options: StartBuildOptions = {},
     ) => {
       try {
-        // Only what this launch explicitly chose. The backend fills everything
+        // Only what this launch explicitly chose. The owner fills everything
         // else from the saved Build defaults, in one implementation every
         // client shares (`launch_ticket_build`).
         const target = options.machine;
@@ -284,11 +286,27 @@ export function useBuildPipeline() {
           existingEnvironmentId: target ? undefined : (options.existingEnvironmentId ?? undefined),
           featurePlanId: target ? undefined : options.featurePlanId,
         };
-        const api = target
+        // The machine that runs the build owns its launch record and status.
+        const owner = target
           ? createLaunchesApi(machineBackendClient(scopeBackendClient(scope), target.machine))
           : nodeBackend;
+        // A Kanban or Linear build on another machine, or from a leaf's
+        // workspace, is admitted by the window's command node, which runs it
+        // on that machine: one build per ticket attempt across the fleet.
+        // Any other launch goes to its owner. A window connected directly to
+        // a leaf has no command node in it, so its own launch goes to the
+        // leaf, which relays it to its one command node for admission
+        // (`ticket-launch-relay.ts`); every other owner admits it itself.
+        const routed = ticket.source.type !== "github" && (!!target || scope.role === "leaf");
+        const launch = (input: Parameters<LaunchesApi["launchBuildPipeline"]>[0]) =>
+          routed
+            ? backendForScope(windowScope.commandScope()).launchBuildPipeline({
+                ...input,
+                nodeId: target ? (target.machine ?? null) : scope.nodeId,
+              })
+            : owner.launchBuildPipeline(input);
         const status = (requestId: string) =>
-          api.getTicketOperation({
+          owner.getTicketOperation({
             projectId: choices.projectId,
             taskId: choices.taskId,
             requestId,
@@ -348,9 +366,8 @@ export function useBuildPipeline() {
               }
             : undefined;
           if (pending) savePendingLaunch(pending);
-          authoritative = await api
-            .launchBuildPipeline({ requestId, ...options.destination, ...choices })
-            .catch(async (error) => {
+          authoritative = await launch({ requestId, ...options.destination, ...choices }).catch(
+            async (error) => {
               // A lost launch response does not authorize a second start.
               const answer = await status(requestId).catch(() => {
                 // Unknown outcome: the key stays for the next attempt.
@@ -369,7 +386,8 @@ export function useBuildPipeline() {
               if (pending) dropPendingLaunch(pending.key, requestId);
               if (outcome.kind !== "started") throw error;
               return admittedBuild(outcome, error);
-            });
+            },
+          );
           if (pending) dropPendingLaunch(pending.key, requestId);
         }
         if (target) {
@@ -424,7 +442,7 @@ export function useBuildPipeline() {
         return undefined;
       }
     },
-    [replacePipeline, scope, nodeBackend],
+    [replacePipeline, scope, nodeBackend, windowScope],
   );
 
   const startBuild = useCallback(

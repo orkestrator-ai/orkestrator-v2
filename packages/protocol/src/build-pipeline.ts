@@ -1663,6 +1663,8 @@ export interface BuildPipeline {
   featurePlanId?: string;
   /** Stable backend admission identity for concurrent equivalent starts. */
   admissionKey?: string;
+  /** Correlation for a command-node reservation, never an authorization. */
+  ticketOperationId?: string;
   /** Set after all source/task/feature associations have committed. */
   sourceLinkedAt?: string;
   completionCommentStatus?: CompletionCommentStatus;

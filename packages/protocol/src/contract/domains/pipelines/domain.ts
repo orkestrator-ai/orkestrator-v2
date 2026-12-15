@@ -1,7 +1,8 @@
 /**
  * The `pipelines` contract domain (docs/architecture/version-compatibility.md,
  * plan item 7007): build pipelines, feature builds and the workflow result
- * transport's operational commands. Version 3 adds revision-bound ticket launches and complete creates. Version 2 since
+ * transport's operational commands. Version 3 adds revision-bound ticket launches,
+ * complete creates and command-node ticket admission. Version 2 since
  * `import_legacy_build_pipelines` (called by e2e seeding, and by renderers
  * v2.21.0 to v2.38.1-beta once at startup while the browser still holds the
  * pre-July `orkestrator-build-pipelines` localStorage key; such a renderer now

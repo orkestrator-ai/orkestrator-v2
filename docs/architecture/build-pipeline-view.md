@@ -111,7 +111,7 @@ the rest in one place:
 
 | Launcher | Command | What it sends |
 | --- | --- | --- |
-| Build buttons (Kanban, Features stories, Linear, GitHub) | `launch_ticket_build` | Source identity and revision, comment selection and explicit launch choices |
+| Build buttons (Kanban, Features stories, Linear, GitHub) | `launch_ticket_build`. A Kanban or Linear build on another machine, or from a leaf's workspace, goes to the window's command node with that machine's `nodeId`; the command node admits it and the destination runs it ([admission](backend-operations.md#ticket-build-admission)) | Source identity and revision, comment selection and explicit launch choices |
 | Kanban Create & Build | `create_complete_ticket` | Complete draft and local build choices. See [ticket recovery](backend-operations.md#complete-tickets-and-ticket-builds) for machine handoff |
 | Legacy whole-plan clients | `start_feature_plan_build` (`features/plan-build.ts`) | The feature plan id |
 | CLI `build launch`, coordinator | `build.launch`, `start_coordinator_build_pipeline` / `start_controller_build_pipeline` | Their request; a coordinator build must name a ticket in the project and is linked to it (`source: kanban`, [coordinator](coordinator.md#launch-defaults)) |

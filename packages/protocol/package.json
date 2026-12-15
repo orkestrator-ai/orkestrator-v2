@@ -85,6 +85,7 @@
     "./contract/domains/graphs": "./src/contract/domains/graphs/index.ts",
     "./contract/domains/multi-review": "./src/contract/domains/multi-review/index.ts",
     "./contract/domains/kanban": "./src/contract/domains/kanban/index.ts",
+    "./contract/domains/kanban/linear-order": "./src/contract/domains/kanban/linear-order.ts",
     "./contract/domains/agent-mail": "./src/contract/domains/agent-mail/index.ts",
     "./contract/domains/accounts": "./src/contract/domains/accounts/index.ts",
     "./contract/domains/mcp": "./src/contract/domains/mcp/index.ts",

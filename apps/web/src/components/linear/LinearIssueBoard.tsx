@@ -513,6 +513,8 @@ const NO_ISSUES: ReadonlySet<string> = new Set();
 
 /** A drop the board asks its caller to carry out. */
 export interface LinearBoardMove {
+  issueIds: string[];
+  anchor?: LinearDropAnchor;
   /** The issues to move, in the order they should sit. */
   issues: LinearIssueListItem[];
   to: LinearLane;
@@ -726,7 +728,16 @@ export function LinearIssueBoard({
       (issue) => issue.status !== target.lane.status || sortOrders.has(issue.id),
     );
     if (issues.length === 0) return null;
-    return { anchor: target.anchor, move: { issues, to: target.lane, sortOrders } };
+    return {
+      anchor: target.anchor,
+      move: {
+        issueIds: carriedIssues.map((i) => i.id),
+        ...(reorderable ? { anchor: target.anchor } : {}),
+        issues,
+        to: target.lane,
+        sortOrders,
+      },
+    };
   };
 
   const handleDragMove = (event: DragMoveEvent | DragOverEvent) => {

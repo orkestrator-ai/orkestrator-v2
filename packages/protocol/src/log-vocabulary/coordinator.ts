@@ -87,6 +87,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "After an environment's PR merged, the project checkout was fast-forwarded, or `outcome` says why not.",
       "checkout.merge-follow-failed":
         "Fast-forwarding the project checkout failed, after an environment's PR merged or before mail woke the main coordinator.",
+      "checkout.reader-refresh-failed":
+        "Fast-forwarding the project checkout before a read-only reader (feature planning) used it failed; planning stops for a retry.",
       "checkout.mail-follow":
         "Before mail woke the main coordinator, the project checkout was fast-forwarded (`fast-forwarded-fetched` when the fetch was slow or failed and the upstream commit already fetched was merged), or `outcome` says why not (`timed-out`, `failed`).",
       "checkout.mail-follow-failed":

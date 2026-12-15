@@ -424,7 +424,37 @@ export const appendFeatureStoryMessageCommand = defineCommand({
 
 // --- Backend-owned planning -------------------------------------------------------
 
-/** Hands the user's message to the planning supervisor; returns the attached record. */
+export const listFeatureAgentsCommand = defineCommand({
+  domain: kanbanDomain,
+  critical: [],
+  name: "list_feature_agents",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({}),
+  /**
+   * Each eligible agent with its coordinator tier and, below `enforced`, the
+   * caveat the picker shows beside it.
+   */
+  result: Schema.Array(
+    Schema.Struct({
+      agent: Schema.String,
+      tier: Schema.String,
+      reason: Schema.optional(Schema.String),
+    }),
+  ),
+});
+export const convertFeatureStoriesCommand = defineCommand({
+  domain: kanbanDomain,
+  critical: [],
+  name: "convert_feature_stories",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({ featureId: Schema.String }),
+  result: FeaturePlanSchema,
+});
+/** Hands the user message to the planning supervisor and returns the attached record. */
 export const startFeaturePlanningCommand = defineCommand({
   domain: kanbanDomain,
   name: "start_feature_planning",
@@ -432,6 +462,7 @@ export const startFeaturePlanningCommand = defineCommand({
   access: "workspace",
   read: false,
   args: Schema.Struct({
+    agent: optionalUnknown,
     operationId: optionalUnknown,
     featureId: Schema.String,
     kind: optionalUnknown,
@@ -586,6 +617,8 @@ export const KANBAN_COMMANDS = [
   updateFeaturePlanCommand,
   appendFeaturePlanMessageCommand,
   appendFeatureStoryMessageCommand,
+  listFeatureAgentsCommand,
+  convertFeatureStoriesCommand,
   startFeaturePlanningCommand,
   retryFeaturePlanningCommand,
   cancelFeaturePlanningCommand,

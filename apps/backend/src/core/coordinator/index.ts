@@ -137,3 +137,4 @@ export {
   MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS,
   selectCoordinatorWorkflowsToClear,
 } from "./workflow-retention.js";
+export { coordinatorProviderQualifications } from "./providers.js";

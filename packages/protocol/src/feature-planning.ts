@@ -1,7 +1,7 @@
 /**
  * Feature-planning workflow contract.
  *
- * The planning conversation — create environment, start the Codex bridge,
+ * The planning conversation — refresh the checkout, start a read-only bridge,
  * create a session, dispatch the prompt, wait for the reply, parse it, apply it
  * to the plan — is owned by the backend. This module holds the durable record
  * it advances plus the pure prompt/parse helpers both sides need, so the guard
@@ -11,6 +11,7 @@
  * timestamps and ids, and the renderer only reads.
  */
 
+import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 import { isWorkflowResultSubmissionState } from "./workflow-results.js";
 import { ACCEPTANCE_CRITERIA_RULE } from "./ticket-sections.js";
 
@@ -32,6 +33,7 @@ export interface FeaturePlannerMessage {
 }
 
 export interface FeaturePlannerStory {
+  ticketId?: string;
   id: string;
   title: string;
   description: string;
@@ -86,6 +88,14 @@ export interface ParsedStoryRefinement {
   acceptanceCriteria?: string[];
 }
 
+/**
+ * A story with a Kanban ticket is edited through that ticket (story
+ * refinement or the board). The feature chat may add and remove stories, but
+ * the backend keeps a linked story's text as it is and tells the user so.
+ */
+const LINKED_STORY_RULE =
+  "A story that already has a Kanban ticket cannot be edited in this chat. Keep its id, title, description and acceptance criteria exactly as they are when you include it, and tell the user to refine it from the story's own tab instead.";
+
 export const FEATURE_PLANNER_SYSTEM_PROMPT = `You are the Orkestrator feature discovery agent.
 
 Your job is to collect enough information to create implementable user stories.
@@ -99,6 +109,7 @@ Rules:
 - Acceptance criteria: ${ACCEPTANCE_CRITERIA_RULE}
 - Do not write code, edit files, or run mutating commands in this planning chat.
 - When you regenerate or revise stories that already appeared in an earlier state block, reuse that story's exact "id" value. Only omit "id" for brand-new stories you are introducing for the first time.
+- ${LINKED_STORY_RULE}
 - Every assistant response must end with exactly one machine-readable state block.
 
 State block format:
@@ -129,6 +140,7 @@ Rules:
 - Acceptance criteria: ${ACCEPTANCE_CRITERIA_RULE}
 - Do not write code, edit files, or run mutating commands in this planning chat.
 - When you regenerate or revise stories from an earlier accepted state, reuse each story's exact "id" value. Only omit "id" for brand-new stories.
+- ${LINKED_STORY_RULE}
 - Submit the complete current planning state through the assigned workflow result tool, then respond conversationally without a state block.`;
 
 export function createFeaturePlannerInitialPrompt(
@@ -157,7 +169,11 @@ export function createFeaturePlannerResumePrompt(
 
   const existingStories = feature.stories.length
     ? `\n\nExisting stories (reuse the exact id when you regenerate or revise any of these):\n${feature.stories
-        .map((story) => `- id: ${story.id} | title: ${story.title}`)
+        .map((story) =>
+          story.ticketId
+            ? `- id: ${story.id} | title: ${story.title} | has a Kanban ticket, keep exactly:\n  description: ${story.description}\n  acceptance criteria: ${JSON.stringify(story.acceptanceCriteria)}`
+            : `- id: ${story.id} | title: ${story.title}`,
+        )
         .join("\n")}`
     : "";
 
@@ -173,7 +189,7 @@ ${userMessage}`;
 }
 
 /**
- * Decides which planner prompt to send. When the Codex session is the same one
+ * Decides which planner prompt to send. When the agent session is the same one
  * already in use we rely on its retained context and send only the raw message.
  * Otherwise we either bootstrap (first user message) or rebuild the
  * conversation from the persisted transcript (resumed/recreated session).
@@ -367,6 +383,7 @@ export function createStoryCardsFromParsedState(
       existingByTitle.get(story.title.toLowerCase());
     return {
       id: existing?.id ?? story.id ?? newStoryId(),
+      ...(existing?.ticketId ? { ticketId: existing.ticketId } : {}),
       title: story.title,
       description: story.description,
       acceptanceCriteria: Array.isArray(story.acceptanceCriteria) ? story.acceptanceCriteria : [],
@@ -420,7 +437,7 @@ export function formatFeatureStoriesForBuild(feature: FeaturePlannerFeature): {
 /**
  * The transcript-artifact conversation a planning exchange's publications
  * belong to: the feature's planning chat, or one story's refinement chat.
- * Both run in the feature's one Codex session, but each chat is its own
+ * Both run in the feature's one agent session, but each chat is its own
  * transcript, so each owns its own artifacts. Chosen by the backend from the
  * planning record, never by the model.
  */
@@ -491,6 +508,14 @@ export interface FeaturePlanningFailure {
 export type FeaturePlanningKind = "feature" | "story";
 
 export interface FeaturePlanningRecord {
+  /**
+   * A story refinement's linked Kanban ticket as dispatch read it, and that
+   * ticket's version. Persistence writes back only to this ticket at this
+   * version; absent means the story had no ticket when the turn was sent.
+   */
+  ticketId?: string;
+  ticketVersion?: string;
+  agent?: AgentPlatform;
   version: typeof FEATURE_PLANNING_RECORD_VERSION;
   /** Identity of this one request/response exchange. */
   operationId: string;
@@ -536,7 +561,7 @@ export interface FeaturePlanningRecord {
   responseModelId?: string;
   /** Set once the reply has been appended to the plan, before it is applied. */
   responseMessageId?: string;
-  /** Domain state was applied; only durable result consumption remains. */
+  /** Domain state was applied; ticket linking and result consumption may remain. */
   resultAppliedAt?: string;
   failure?: FeaturePlanningFailure;
   /** Start of the current retry attempt; reset whenever a failed exchange retries. */
@@ -550,6 +575,7 @@ export interface FeaturePlanningRecord {
 }
 
 export interface StartFeaturePlanningInput {
+  agent?: AgentPlatform;
   operationId?: string;
   featureId: string;
   kind: FeaturePlanningKind;
@@ -622,6 +648,7 @@ function isFeaturePlanningFailure(value: unknown): value is FeaturePlanningFailu
 export function isFeaturePlanningRecord(value: unknown): value is FeaturePlanningRecord {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
+  if (candidate.agent !== undefined && !isAgentPlatform(candidate.agent)) return false;
   const { maxIdLength } = FEATURE_PLANNING_LIMITS;
   if (candidate.version !== FEATURE_PLANNING_RECORD_VERSION) return false;
   if (
@@ -646,7 +673,9 @@ export function isFeaturePlanningRecord(value: unknown): value is FeaturePlannin
     !isOptionalBoundedId(candidate.dispatchId, maxIdLength) ||
     !isOptionalBoundedId(candidate.requestId, maxIdLength) ||
     !isOptionalBoundedId(candidate.responseMessageId, maxIdLength) ||
-    !isOptionalBoundedId(candidate.responseModelId, maxIdLength)
+    !isOptionalBoundedId(candidate.responseModelId, maxIdLength) ||
+    !isOptionalBoundedId(candidate.ticketId, maxIdLength) ||
+    !isOptionalBoundedId(candidate.ticketVersion, maxIdLength)
   ) {
     return false;
   }
@@ -705,6 +734,7 @@ export function isFeaturePlanningRecord(value: unknown): value is FeaturePlannin
 export function isStartFeaturePlanningInput(value: unknown): value is StartFeaturePlanningInput {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
+  if (candidate.agent !== undefined && !isAgentPlatform(candidate.agent)) return false;
   const { maxIdLength, maxUserMessageLength } = FEATURE_PLANNING_LIMITS;
   if (!isBoundedId(candidate.featureId, maxIdLength)) return false;
   if (!isOptionalBoundedId(candidate.operationId, maxIdLength)) return false;

@@ -1,3 +1,12 @@
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from "@/components/ui/dropdown-menu";
+import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
+import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -10,7 +19,6 @@ import {
   Plus,
   RefreshCw,
   Sparkles,
-  Wrench,
   X,
 } from "lucide-react";
 import { workflowResultSubmissionLabel } from "@orkestrator/protocol/workflow-results";
@@ -24,7 +32,7 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/ui/page-header";
 import { Picker } from "@/components/ui/picker";
 import { TicketListError, TicketListSkeleton } from "@/components/tickets/TicketList";
-import { FeatureStoriesPanel } from "./FeatureStoriesPanel";
+import { FeatureStoriesPanel, StoryBuildButton, ticketStory } from "./FeatureStoriesPanel";
 import { useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import { Button } from "@/components/ui/button";
 import {
@@ -58,8 +66,12 @@ import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
 import { featurePlanStore, useAgentModelCatalogStore, useFeaturePlanStore } from "@/stores";
 import { isActiveFeaturePlanningPhase } from "@/stores/featurePlanStore";
-import { buildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
-import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
+import { KanbanCardBuildLauncher } from "./KanbanBoardTicketActions";
+import {
+  AGENT_PLATFORM_LABELS,
+  isAgentPlatform,
+  type AgentPlatform,
+} from "@orkestrator/protocol/agent-platforms";
 import type {
   FeaturePlan,
   FeaturePlanMessage,
@@ -128,8 +140,40 @@ function FeatureListItem({
   );
 }
 
-/** The backend's refusal when the plan's build is already claimed (`features/plan-build.ts`). */
-const FEATURE_BUILD_ALREADY_ACTIVE = "This feature already has an active build";
+/** One eligible planning agent, as `list_feature_agents` reports it. */
+interface PlanningAgentOption {
+  agent: AgentPlatform;
+  tier: string;
+  reason?: string;
+}
+
+function planningAgentOptions(
+  result: ReadonlyArray<{ agent: string; tier: string; reason?: string }>,
+): PlanningAgentOption[] {
+  return result.flatMap((entry) =>
+    isAgentPlatform(entry.agent)
+      ? [
+          {
+            agent: entry.agent,
+            tier: entry.tier,
+            ...(entry.reason ? { reason: entry.reason } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
+/**
+ * What a planning agent's read-only boundary rests on, when it is weaker than
+ * an OS-enforced one; the coordinator picker shows the same caveat.
+ */
+function planningTierNote(option: PlanningAgentOption | undefined): string | undefined {
+  if (!option || option.tier === "enforced") return undefined;
+  if (option.reason) return option.reason;
+  return option.tier === "advisory"
+    ? "Read-only only while the agent asks before changing files."
+    : "Read-only is set in the provider's configuration, not enforced by the system.";
+}
 
 function formatStoryTabTitle(story: FeatureStoryCard): string {
   return story.title.length > 24 ? `${story.title.slice(0, 24)}...` : story.title;
@@ -190,20 +234,6 @@ interface FeaturesViewProps {
   projectId: string;
 }
 
-/**
- * A launch that claimed the plan and stopped before linking a pipeline, such as
- * a backend restart mid-launch. The backend finishes it under the same ticket and
- * serializes per plan, so pressing Build during a live launch only rejoins it.
- */
-function featureBuildIsResumable(feature: FeaturePlan): boolean {
-  return !!feature.buildTaskId && !feature.buildPipelineId;
-}
-
-function featureBuildIsLocked(feature: FeaturePlan): boolean {
-  if (featureBuildIsResumable(feature)) return false;
-  return feature.status === "building" || !!feature.buildPipelineId;
-}
-
 export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
   const nodeBackend = useScopeBackend();
   const { scope } = useScopesWithCommandFallback();
@@ -230,7 +260,44 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<RightPaneTab>("chat");
   const [openStoryTabs, setOpenStoryTabs] = useState<string[]>([]);
-  const [buildingFeatureId, setBuildingFeatureId] = useState<string | null>(null);
+  const loaded = useKanbanStore(
+    (s) => s.currentProjectId === projectId && s.tasksSource !== "none",
+  );
+  const failed = useKanbanStore(
+    (s) => s.currentProjectId === projectId && s.taskLoadResult === "failed",
+  );
+  const loadTasks = useKanbanStore((s) => s.loadTasks);
+  const [buildId, setBuildId] = useState<string | null>();
+  const [converting, setConverting] = useState(false);
+  const [choice, setChoice] = useState<{ featureId: string; agent: AgentPlatform }>();
+  // The eligible planning agents, answered per request: a failed read is an
+  // error to retry, not "no eligible agents", and nothing is sent while the
+  // list is still loading (the backend would otherwise pick for the user).
+  const [agentRequest, setAgentRequest] = useState(0);
+  const [agentList, setAgentList] = useState<{
+    request: number;
+    agents?: PlanningAgentOption[];
+    failed?: boolean;
+  }>({ request: -1 });
+  useEffect(() => {
+    let active = true;
+    nodeBackend
+      .listFeatureAgents()
+      .then((result) => {
+        if (active) setAgentList({ request: agentRequest, agents: planningAgentOptions(result) });
+      })
+      .catch((error) => {
+        log.warn("agents.load-failed", { projectId, error: formatLogError(error) });
+        if (active) setAgentList({ request: agentRequest, failed: true });
+      });
+    return () => {
+      active = false;
+    };
+  }, [nodeBackend, projectId, agentRequest]);
+  const agentAnswer = agentList.request === agentRequest ? agentList : undefined;
+  const agents = agentAnswer?.agents ?? null;
+  const agentsFailed = agentAnswer?.failed === true;
+  const retryAgents = useCallback(() => setAgentRequest((request) => request + 1), []);
   const featureTabsRef = useRef<HTMLDivElement>(null);
   // The draft-restoring effect's hook for a plan read this view started.
   const planLoadListenerRef = useRef<(() => void) | null>(null);
@@ -426,6 +493,36 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
     [projectFeatures, selectedFeatureId],
   );
   const featureId = selectedFeature?.id;
+  const preferred = choice?.featureId === featureId ? choice?.agent : selectedFeature?.agent;
+  const eligible = agents?.map((option) => option.agent);
+  const agent =
+    preferred && eligible?.includes(preferred)
+      ? preferred
+      : eligible?.includes("codex")
+        ? "codex"
+        : eligible?.[0];
+  const agentNote = planningTierNote(agents?.find((option) => option.agent === agent));
+  // A story is unlinked when it has no ticket, or (once the board has loaded)
+  // its ticket was deleted; converting relinks both.
+  const unlinked =
+    selectedFeature?.stories.filter(
+      (story) => !story.ticketId || (loaded && !failed && !board.has(story.ticketId)),
+    ).length ?? 0;
+  const convert = async () => {
+    if (!featureId || converting) return;
+    setConverting(true);
+    try {
+      await nodeBackend.convertFeatureStories(featureId);
+      await Promise.all([loadTasks(projectId), loadFeatures(projectId)]);
+    } catch (error) {
+      toast.error("Could not convert stories", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setConverting(false);
+    }
+  };
+
   useLayoutEffect(() => {
     const list = featureTabsRef.current;
     if (!list) return;
@@ -456,9 +553,11 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
   const runningPlanning =
     projectPlanning.find((record) => isActiveFeaturePlanningPhase(record.phase)) ?? null;
   const failedPlanning = projectPlanning.find((record) => record.phase === "failed") ?? null;
-  // One planning turn at a time per project: they all share the plan's Codex
-  // session, and a second turn would interleave with the first.
+  // The feature and its refinements share one provider session.
   const hasBlockingConversation = runningPlanning !== null || failedPlanning !== null;
+  // A send also waits for the agent list: sent without an agent, the backend
+  // would choose one the user never saw. Refreshing does not need one.
+  const sendBlocked = hasBlockingConversation || !agent;
   const hasRunningConversation = runningPlanning !== null;
   // Tool-mode planning turns carry a backend-projected delivery state. It is
   // strictly a projection: the renderer never polls, retries, or cancels a
@@ -478,7 +577,7 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
     : undefined;
   const recoveryMessage = failedPlanning
     ? `${failedStory?.title || failedFeature?.title || "Feature conversation"}: ${
-        failedPlanning.failure?.message || "Codex planning needs attention."
+        failedPlanning.failure?.message || "Planning needs attention."
       }`
     : undefined;
   const featureDraft = selectedFeature
@@ -527,6 +626,23 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
     return selectedFeature.stories.find((story) => story.id === storyId) ?? null;
   }, [rightTab, selectedFeature]);
 
+  const row = selectedStory?.ticketId ? board.get(selectedStory.ticketId) : undefined;
+  const [detail, setDetail] = useState<{ row: KanbanTask; ticket: KanbanTask }>();
+  useEffect(() => {
+    if (!row?.bodyOmitted) return;
+    let active = true;
+    void nodeBackend
+      .getKanbanTask(projectId, row.id)
+      .then((ticket) => {
+        if (active && ticket) setDetail({ row, ticket });
+      })
+      .catch(() => {
+        if (active) toast.error("Could not refresh the full ticket");
+      });
+    return () => {
+      active = false;
+    };
+  }, [nodeBackend, projectId, row]);
   /**
    * Hand a message to the backend planning supervisor.
    *
@@ -539,34 +655,34 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
     async (text: string) => {
       const feature = selectedFeature;
       const trimmed = text.trim();
-      if (!feature || !trimmed || hasBlockingConversation) return;
+      if (!feature || !trimmed || sendBlocked) return;
       const draftId = featureChatDraftId(feature.id);
       setChatDraft(draftId, "");
-      const started = await startPlanning(feature.id, "feature", trimmed);
+      const started = await startPlanning(feature.id, "feature", trimmed, undefined, agent);
       if (started) return;
       setChatDraft(draftId, text);
       toast.error("Feature planning failed to start", {
         description: "The backend refused the planning request.",
       });
     },
-    [hasBlockingConversation, selectedFeature, setChatDraft, startPlanning],
+    [agent, sendBlocked, selectedFeature, setChatDraft, startPlanning],
   );
 
   const sendStoryMessage = useCallback(
     async (story: FeatureStoryCard, text: string) => {
       const feature = selectedFeature;
       const trimmed = text.trim();
-      if (!feature || !trimmed || hasBlockingConversation) return;
+      if (!feature || !trimmed || sendBlocked) return;
       const draftId = storyChatDraftId(feature.id, story.id);
       setChatDraft(draftId, "");
-      const started = await startPlanning(feature.id, "story", trimmed, story.id);
+      const started = await startPlanning(feature.id, "story", trimmed, story.id, agent);
       if (started) return;
       setChatDraft(draftId, text);
       toast.error("Story refinement failed to start", {
         description: "The backend refused the planning request.",
       });
     },
-    [hasBlockingConversation, selectedFeature, setChatDraft, startPlanning],
+    [agent, sendBlocked, selectedFeature, setChatDraft, startPlanning],
   );
 
   /** Reads the plans again; a successful read lets drafts left unrestored merge. */
@@ -639,51 +755,15 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
     }
   }, [createFeature, projectId]);
 
-  const handleBuildFeature = useCallback(
-    async (feature: FeaturePlan) => {
-      if (
-        buildingFeatureId ||
-        hasBlockingConversation ||
-        featureBuildIsLocked(feature) ||
-        feature.stories.length === 0
-      )
-        return;
-      setBuildingFeatureId(feature.id);
-      try {
-        // One request: the backend claims the plan, creates the ticket, starts
-        // the pipeline and records the link, undoing its own partial work.
-        const started = await nodeBackend.startFeaturePlanBuild({ featureId: feature.id });
-        const pipeline = started.pipeline as BuildPipeline;
-        scope.store(buildPipelineStore).getState().replacePipeline(pipeline);
-        scheduleBuildPipelineTabActivation(
-          projectId,
-          pipeline.id,
-          pipeline.environmentId || undefined,
-          scope,
-        );
-        void loadFeatures(projectId);
-        if (!started.reused) toast.success("Build pipeline started");
-      } catch (error) {
-        log.error("build.start-failed", {
-          projectId,
-          featureId: feature.id,
-          error: formatLogError(error),
-        });
-        const message = error instanceof Error ? error.message : "Unknown error";
-        if (message === FEATURE_BUILD_ALREADY_ACTIVE) {
-          toast.error(FEATURE_BUILD_ALREADY_ACTIVE);
-        } else {
-          toast.error("Failed to start the build pipeline", { description: message });
-        }
-      } finally {
-        setBuildingFeatureId(null);
-      }
-    },
-    [buildingFeatureId, hasBlockingConversation, loadFeatures, projectId, scope, nodeBackend],
-  );
-
   return (
     <div className="@container flex h-full min-h-0 flex-1 overflow-hidden">
+      {buildId !== undefined && (
+        <KanbanCardBuildLauncher
+          projectId={projectId}
+          taskId={buildId}
+          onClose={() => setBuildId(null)}
+        />
+      )}
       <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-muted/15 @3xl:flex">
         <div className="border-b border-border px-4 py-3">
           <PageHeader
@@ -794,10 +874,15 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
                   Stories
                 </TabsTrigger>
                 {openStoryTabs.map((storyId) => {
-                  const story = selectedFeature.stories.find(
+                  const saved = selectedFeature.stories.find(
                     (candidate) => candidate.id === storyId,
                   );
-                  if (!story) return null;
+                  if (!saved) return null;
+                  // The tab names the story as the board does now, like the list.
+                  const story = ticketStory(
+                    saved,
+                    saved.ticketId ? board.get(saved.ticketId) : undefined,
+                  );
                   return (
                     <div key={storyId} className="relative flex max-w-full shrink-0 items-center">
                       <TabsTrigger
@@ -821,35 +906,107 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
                   );
                 })}
               </TabsList>
-              {selectedFeature.stories.length > 0 && (
-                <Button
-                  size="sm"
-                  className="ml-auto shrink-0 gap-1.5"
-                  disabled={
-                    buildingFeatureId === selectedFeature.id ||
-                    hasBlockingConversation ||
-                    featureBuildIsLocked(selectedFeature)
-                  }
-                  onClick={() => void handleBuildFeature(selectedFeature)}
-                >
-                  {buildingFeatureId === selectedFeature.id ||
-                  featureBuildIsLocked(selectedFeature) ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Wrench className="h-3.5 w-3.5" />
-                  )}
-                  {featureBuildIsResumable(selectedFeature) ? "Resume build" : "Build"}
-                </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Planning agent"
+                    title={agentNote}
+                    className="gap-2 text-xs font-medium text-foreground/85"
+                    disabled={!agents?.length || hasBlockingConversation}
+                  >
+                    {agent ? (
+                      <AgentPlatformIcon platform={agent} accent className="size-4" />
+                    ) : (
+                      <Bot className="size-4" />
+                    )}
+                    <span>
+                      {agent
+                        ? AGENT_PLATFORM_LABELS[agent]
+                        : agentsFailed
+                          ? "Agents unavailable"
+                          : agents
+                            ? "No eligible agents"
+                            : "Loading agents…"}
+                    </span>
+                    <ChevronDown className="size-3 text-muted-foreground" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup
+                    value={agent}
+                    onValueChange={(value) => {
+                      if (isAgentPlatform(value))
+                        setChoice({ featureId: selectedFeature.id, agent: value });
+                    }}
+                  >
+                    {agents?.map((option) => {
+                      const note = planningTierNote(option);
+                      return (
+                        <DropdownMenuRadioItem
+                          key={option.agent}
+                          value={option.agent}
+                          className="items-start"
+                        >
+                          <AgentPlatformIcon
+                            platform={option.agent}
+                            accent
+                            className="mt-0.5 size-4"
+                          />
+                          <span className="flex min-w-0 flex-col">
+                            <span>{AGENT_PLATFORM_LABELS[option.agent]}</span>
+                            {note && (
+                              <span className="max-w-64 text-[11px] leading-4 text-muted-foreground">
+                                {note}
+                              </span>
+                            )}
+                          </span>
+                        </DropdownMenuRadioItem>
+                      );
+                    })}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {agentsFailed && (
+                <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <span role="alert">Could not load planning agents.</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={retryAgents}
+                  >
+                    Retry
+                  </Button>
+                </span>
               )}
+              {row && <StoryBuildButton task={row} onBuild={setBuildId} />}
             </div>
 
+            {unlinked > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-primary/5 px-4 py-2 text-xs text-muted-foreground">
+                <span>
+                  {unlinked} saved {unlinked === 1 ? "story has" : "stories have"} no Kanban ticket.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={converting || !!runningPlanning}
+                  onClick={() => void convert()}
+                >
+                  Convert to tickets
+                </Button>
+              </div>
+            )}
             <TabsContent value="chat" className={RIGHT_PANE_CONTENT_CLASS}>
               <FeatureChatPanel
                 feature={selectedFeature}
                 draft={featureDraft}
                 setDraft={(value) => setChatDraft(featureChatDraftId(selectedFeature.id), value)}
                 isRunning={hasRunningConversation}
-                isBlocked={hasBlockingConversation}
+                isBlocked={sendBlocked}
+                isRefreshBlocked={hasBlockingConversation}
                 submissionLabel={planningSubmissionLabel}
                 recoveryMessage={recoveryMessage}
                 onRetryRecovery={
@@ -865,17 +1022,21 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
 
             <TabsContent value="stories" className={RIGHT_PANE_CONTENT_CLASS}>
               <FeatureStoriesPanel
-                board={board}
-                onOpenTicket={onOpenTicket}
                 feature={selectedFeature}
+                board={board}
                 onOpenStory={openStory}
+                onOpenTicket={onOpenTicket}
+                onBuild={setBuildId}
               />
             </TabsContent>
 
             {selectedStory && (
               <TabsContent value={`story:${selectedStory.id}`} className={RIGHT_PANE_CONTENT_CLASS}>
                 <StoryDetailPanel
-                  story={selectedStory}
+                  story={ticketStory(
+                    selectedStory,
+                    detail && detail.row === row ? detail.ticket : row,
+                  )}
                   artifactConversation={planningArtifactConversation(
                     selectedFeature,
                     selectedStory.id,
@@ -887,7 +1048,8 @@ export function FeaturesView({ projectId, onOpenTicket }: FeaturesViewProps) {
                     setChatDraft(storyChatDraftId(selectedFeature.id, selectedStory.id), value)
                   }
                   isRunning={hasRunningConversation}
-                  isBlocked={hasBlockingConversation}
+                  isBlocked={sendBlocked}
+                  isRefreshBlocked={hasBlockingConversation}
                   submissionLabel={planningSubmissionLabel}
                   recoveryMessage={recoveryMessage}
                   onRetryRecovery={
@@ -914,6 +1076,7 @@ function FeatureChatPanel({
   setDraft,
   isRunning,
   isBlocked,
+  isRefreshBlocked,
   submissionLabel,
   recoveryMessage,
   onRetryRecovery,
@@ -926,6 +1089,7 @@ function FeatureChatPanel({
   setDraft: (value: string) => void;
   isRunning: boolean;
   isBlocked: boolean;
+  isRefreshBlocked: boolean;
   submissionLabel?: string;
   recoveryMessage?: string;
   onRetryRecovery?: () => void;
@@ -943,12 +1107,13 @@ function FeatureChatPanel({
       setDraft={setDraft}
       isRunning={isRunning}
       isBlocked={isBlocked}
+      isRefreshBlocked={isRefreshBlocked}
       submissionLabel={submissionLabel}
       recoveryMessage={recoveryMessage}
       onRetryRecovery={onRetryRecovery}
       onStopWaiting={onStopWaiting}
-      loadingText="Codex is working..."
-      placeholder="Describe the feature or answer Codex..."
+      loadingText="Agent is working..."
+      placeholder="Describe the feature or answer the agent..."
       onSend={onSend}
       onRefresh={onRefresh}
     />
@@ -964,6 +1129,7 @@ export function NativeStyleChatPanel({
   setDraft,
   isRunning,
   isBlocked = isRunning,
+  isRefreshBlocked = isBlocked,
   submissionLabel,
   recoveryMessage,
   onRetryRecovery,
@@ -986,6 +1152,8 @@ export function NativeStyleChatPanel({
   setDraft: (value: string) => void;
   isRunning: boolean;
   isBlocked?: boolean;
+  /** Disables refresh; defaults to `isBlocked`. */
+  isRefreshBlocked?: boolean;
   /** Backend-projected submission status, shown instead of the generic text. */
   submissionLabel?: string;
   recoveryMessage?: string;
@@ -996,7 +1164,20 @@ export function NativeStyleChatPanel({
   onSend: (text: string) => void;
   onRefresh?: () => void;
 }) {
-  const models = useAgentModelCatalogStore((state) => state.codexModels);
+  const catalog = useAgentModelCatalogStore((state) => state);
+  const models = useMemo(
+    () => [
+      ...catalog.codexModels,
+      ...catalog.claudeModels,
+      ...[
+        ...catalog.grokModels,
+        ...catalog.piModels,
+        ...catalog.cursorModels,
+        ...catalog.antigravityModels,
+      ].map(({ id, label }) => ({ id, name: label })),
+    ],
+    [catalog],
+  );
   const resolveModelLabel = useCallback(
     (modelId: string) => resolveCatalogModelLabel(modelId, models),
     [models],
@@ -1056,7 +1237,7 @@ export function NativeStyleChatPanel({
               <NativeMessage
                 message={message}
                 previousMessage={previousMessage}
-                assistantLabel="Codex"
+                assistantLabel="Planner"
                 agentExpansionScope={persistKey}
                 resolveModelLabel={resolveModelLabel}
               />
@@ -1152,10 +1333,10 @@ export function NativeStyleChatPanel({
             {onRefresh ? (
               <button
                 type="button"
-                disabled={isBlocked}
+                disabled={isRefreshBlocked}
                 onClick={onRefresh}
                 className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                title="Refresh Codex status"
+                title="Refresh planning status"
               >
                 <RefreshCw className="h-4 w-4" />
               </button>
@@ -1189,6 +1370,7 @@ function StoryDetailPanel({
   setDraft,
   isRunning,
   isBlocked,
+  isRefreshBlocked,
   submissionLabel,
   recoveryMessage,
   onRetryRecovery,
@@ -1202,6 +1384,7 @@ function StoryDetailPanel({
   setDraft: (value: string) => void;
   isRunning: boolean;
   isBlocked: boolean;
+  isRefreshBlocked: boolean;
   submissionLabel?: string;
   recoveryMessage?: string;
   onRetryRecovery?: () => void;
@@ -1239,11 +1422,12 @@ function StoryDetailPanel({
           setDraft={setDraft}
           isRunning={isRunning}
           isBlocked={isBlocked}
+          isRefreshBlocked={isRefreshBlocked}
           submissionLabel={submissionLabel}
           recoveryMessage={recoveryMessage}
           onRetryRecovery={onRetryRecovery}
           onStopWaiting={onStopWaiting}
-          loadingText="Codex is refining..."
+          loadingText="Agent is refining..."
           placeholder="Refine the story, description, or acceptance criteria..."
           onSend={onSend}
           onRefresh={onRefresh}

@@ -307,3 +307,80 @@ test("a single-ticket mutation names its ticket, and get_kanban_task reads it as
     expect(changes[0]!.recordId).toBeUndefined();
   });
 });
+
+describe("Feature planning commands", () => {
+  test("list_feature_agents returns each eligible agent with its coordinator tier", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kanban-command-"));
+    const storage = new StorageService(dataDir);
+    await storage.init();
+    try {
+      const config = await storage.loadConfig();
+      await storage.saveConfig({
+        ...config,
+        global: { ...config.global, enabledAgentPlatforms: ["claude", "codex"] },
+      });
+      const agents = (await commands.get("list_feature_agents")!({}, {
+        storage,
+      } as never)) as Array<{
+        agent: string;
+        tier: string;
+        reason?: string;
+      }>;
+      expect(agents.map((entry) => entry.agent).sort()).toEqual(["claude", "codex"]);
+      for (const entry of agents) {
+        expect(["enforced", "provider-configured", "advisory"]).toContain(entry.tier);
+        // Anything weaker than an enforced boundary says why.
+        if (entry.tier !== "enforced") expect(entry.reason).toBeString();
+      }
+
+      await storage.saveConfig({
+        ...config,
+        global: { ...config.global, enabledAgentPlatforms: ["claude"] },
+      });
+      const claudeOnly = (await commands.get("list_feature_agents")!({}, {
+        storage,
+      } as never)) as Array<{
+        agent: string;
+      }>;
+      expect(claudeOnly.map((entry) => entry.agent)).toEqual(["claude"]);
+    } finally {
+      storage.close();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("convert_feature_stories links each saved story to one backlog ticket", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kanban-command-"));
+    const storage = new StorageService(dataDir);
+    await storage.init();
+    try {
+      const plan = await storage.kanban.createFeaturePlan("project-1");
+      await storage.kanban.updateFeaturePlan(plan.id, {
+        stories: ["CSV", "PDF"].map((title) => ({
+          id: title.toLowerCase(),
+          title,
+          description: `Export ${title}`,
+          acceptanceCriteria: ["Downloads"],
+          messages: [],
+          createdAt: new Date(0).toISOString(),
+          updatedAt: new Date(0).toISOString(),
+        })),
+      });
+      const convert = () =>
+        commands.get("convert_feature_stories")!({ featureId: plan.id }, {
+          storage,
+        } as never) as Promise<Awaited<ReturnType<typeof storage.kanban.linkStoryTickets>>>;
+      const converted = await convert();
+      const again = await convert();
+      const tickets = await storage.kanban.getKanbanTasks("project-1");
+      expect(tickets).toHaveLength(2);
+      expect(converted.stories.map((story) => story.ticketId)).toEqual(
+        again.stories.map((story) => story.ticketId),
+      );
+      expect(tickets.map((ticket) => ticket.status)).toEqual(["backlog", "backlog"]);
+    } finally {
+      storage.close();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+});

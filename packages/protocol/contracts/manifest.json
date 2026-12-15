@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1158,
-    "defined": 1158,
+    "commands": 1160,
+    "defined": 1160,
     "untyped": 0,
     "events": 49
   },
@@ -1619,6 +1619,15 @@
       "critical": [],
       "argsDigest": "sha256:abac4f7f59c2a2aca1f1d41d84cfd178b3285175f3e2378b1b9d3961986ee8cb",
       "resultDigest": "sha256:748f8da1ac840368ffbdf1cc3b939c38b2041764bf8d63308bb57a171a220b5f"
+    },
+    "convert_feature_stories": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:2bab3c41453d39c50fe8114a0fd656a7a46f32a0b77f4c28c66c634a2fd58453",
+      "resultDigest": "sha256:a0dc0cb182401cdac3b1bd34e9702f2633e814c7af4bee3598e7ddf226d56222"
     },
     "coordinator_node_multi_review_surface": {
       "domain": "coordinator",
@@ -6027,6 +6036,15 @@
       "argsDigest": "sha256:786c7fbb037ddfcbdcd1a12adb32f69b71e81e24222a424bbe514e3bcb10995b",
       "resultDigest": "sha256:9c80e1a487cf0d086856968b72988a7a5e05011bc02570cc4873fa643efc4c96"
     },
+    "list_feature_agents": {
+      "domain": "kanban",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
+      "resultDigest": "sha256:ae6087e046d319f940b32d94179e3e9bd39fa8b19badffae2ae91bcd320f70e5"
+    },
     "list_github_clone_accounts": {
       "domain": "projects",
       "since": 1,
@@ -9018,7 +9036,7 @@
       "access": "workspace",
       "read": false,
       "critical": ["operationId"],
-      "argsDigest": "sha256:3eaae4d2102ef949f215d92204ff7d5dce7eb29cbb92d3102eeff18f31c82efa",
+      "argsDigest": "sha256:3767987026d6fd859714c33b5694a4387d5c71f24d252019b8a24c733c229ca6",
       "resultDigest": "sha256:8ad967ee420b84e36385e89db5e386aa1774a16fd67c486b22e65c569b95bcf5"
     },
     "start_fleet_update": {

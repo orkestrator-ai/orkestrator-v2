@@ -1737,6 +1737,9 @@ export class OrkestratorBackend {
     this.projectGit = new ProjectGitService(
       storage,
       async (projectId) =>
+        (await storage.kanban.listActiveFeaturePlanning()).some(
+          (turn) => turn.projectId === projectId && !!turn.dispatchId,
+        ) ||
         (await findCoordinatorCheckoutTurn(projectId, {
           storage,
           nativeAgents: this.nativeAgents,
@@ -2252,6 +2255,7 @@ export class OrkestratorBackend {
         return (await handler(args, context)) as T;
       },
       {
+        projectGit: this.projectGit,
         workflowResults: this.workflowResults,
         workflowResultRollout: this.workflowResultRollout,
         planUsage: this.runtime.accounts.planUsage,

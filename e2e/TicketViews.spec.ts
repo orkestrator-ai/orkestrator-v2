@@ -31,32 +31,28 @@ for (const view of ["features", "kanban"]) {
   });
 }
 
-test("long titles leave the plan's Build and refinement reachable on the list and detail", async ({
+test("long titles leave each story's Build and refinement reachable on the list and detail", async ({
   page,
   viewport,
 }) => {
   await page.goto("/ticket-views?long&updates");
-  const ticket = page.getByRole("region", { name: "Build ticket" });
   const row = page.getByRole("list", { name: "Stories" }).getByRole("article").first();
-  // A built plan shows its one build ticket, and every story shares its state.
-  await expect(ticket).toContainText("Backlog");
-  await expect(ticket).toContainText("Save a custom dashboard layout");
+  // Each story is its own ticket, with its own state and its own Build.
   await expect(row).toContainText("Backlog");
-  // Stories have no build of their own: the plan's action builds them together.
-  await expect(row.getByRole("button", { name: /^Build/ })).toHaveCount(0);
-  const build = page.getByRole("button", { name: "Resume build", exact: true });
+  await expect(row).toContainText("Save a custom dashboard layout");
+  await expect(page.getByRole("region", { name: "Build ticket" })).toHaveCount(0);
+  const build = row.getByRole("button", { name: /^Build Save a custom/ });
   await fullyVisible(build);
   await fullyVisible(
     page.getByRole("button", { name: viewport!.width < 768 ? "New" : "New feature", exact: true }),
   );
   await row.getByRole("button", { name: "Refine" }).click();
   await expect(page.getByPlaceholder(/^Refine the story/)).toBeInViewport();
-  await fullyVisible(build);
   await page.reload();
   await expect(row).toContainText("Backlog");
   await page.getByRole("button", { name: "Simulate build start" }).click();
-  await expect(ticket).toContainText("In progress");
   await expect(row).toContainText("In progress");
+  await expect(row.getByRole("button", { name: /^Building Save a custom/ })).toBeDisabled();
   await fullyVisible(row.getByRole("button", { name: "Refine" }));
 });
 
@@ -148,33 +144,29 @@ test("a compact picker and its menu use the active border colour", async ({ page
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
-test("an unbuilt plan shows draft stories and the plan action while refining", async ({ page }) => {
+test("unconverted stories are drafts with a conversion and no build", async ({ page }) => {
   await page.goto("/ticket-views?drafts");
-  const row = page.getByRole("article").first();
+  const row = page.getByRole("list", { name: "Stories" }).getByRole("article").first();
   await expect(row).toContainText("Draft");
   await expect(page.getByRole("region", { name: "Build ticket" })).toHaveCount(0);
   await expect(row.getByRole("button", { name: /^Build/ })).toHaveCount(0);
-  const build = page.getByRole("button", { name: "Build", exact: true });
-  await fullyVisible(build);
-  await row.getByRole("button", { name: "Refine" }).click();
+  await fullyVisible(page.getByRole("button", { name: "Convert to tickets" }));
+  await row.getByRole("button", { name: /^Save a custom/ }).click();
   await expect(page.getByPlaceholder(/^Refine the story/)).toBeInViewport();
-  await fullyVisible(build);
 });
 
 test("a failed board read under loaded plans keeps the stories and retries the board", async ({
   page,
 }) => {
   await page.goto("/ticket-views?board-error");
-  const ticket = page.getByRole("region", { name: "Build ticket" });
   const row = page.getByRole("list", { name: "Stories" }).getByRole("article").first();
   // The plans arrived: their stories stay listed while the board is missing.
   await expect(row).toContainText(/^Save a custom/);
   await expect(page.getByRole("alert")).toContainText("Could not refresh Kanban");
-  await expect(ticket).toContainText("Ticket unavailable");
+  await expect(row).toContainText("Ticket unavailable");
   await page.evaluate(() => history.replaceState(null, "", "/ticket-views"));
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(ticket).toContainText("Backlog");
   await expect(row).toContainText("Backlog");
 });
 

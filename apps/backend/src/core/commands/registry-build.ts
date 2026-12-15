@@ -173,7 +173,7 @@ export function registerBuildPipelineCommands(
       ? admitTicket(context, args, null)
       : launchBuildPipeline(args, context),
   );
-  /** The Features view's Build: claim, ticket, pipeline and link, compensated here. */
+  /** Legacy whole-plan launch with claim, ticket, pipeline and link, compensated here. */
   register(startFeaturePlanBuildCommand, (args, context) => startFeaturePlanBuild(args, context));
   register(pauseBuildPipelineCommand, ({ pipelineId }, context) => {
     if (!context.buildPipelines) throw new Error("Build pipeline supervisor is unavailable");

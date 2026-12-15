@@ -46,6 +46,8 @@ export const WEB_KANBAN_LOG_AREAS = defineLogAreas({
       "planning.cancel-failed": "Feature planning could not be cancelled.",
       "drafts.persist-failed": "A project's feature chat drafts could not be saved.",
       "drafts.restore-failed": "A project's feature chat drafts could not be restored.",
+      "agents.load-failed":
+        "The agents eligible for feature planning could not be loaded; the view offers a retry.",
     },
   },
 });

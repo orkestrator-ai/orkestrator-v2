@@ -66,8 +66,8 @@ export interface CreateFeatureBuildResult {
 /**
  * Build a planned feature: `start_feature_plan_build`.
  *
- * The Features view's Build button sends the plan id and nothing else it does
- * not have to. The backend formats the stories into a ticket, claims the plan,
+ * Legacy clients send a plan id. Features now launches individual tickets
+ * through Kanban. The backend formats the stories into a ticket, claims the plan,
  * creates the ticket, starts the pipeline with the saved Build defaults and
  * records the link, undoing its own partial work on failure, so a renderer
  * that disappears mid-launch cannot leave a plan stuck in "building".

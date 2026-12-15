@@ -31,10 +31,11 @@ const tasks: KanbanTask[] = examples.map(([status, title, summary], order) => ({
   images: [],
   createdAt,
 }));
-// Stories carry no ticket of their own: a plan's build creates one ticket for
-// the whole plan and records it as `buildTaskId`, as the planning service does.
+// Each story is built through its own Kanban ticket, recorded as its
+// `ticketId` when the plan's stories are converted to tickets.
 const stories = tasks.map((task) => ({
   id: "story-" + task.id,
+  ticketId: task.id,
   title: task.title,
   description: task.description,
   acceptanceCriteria: ["The saved view survives a reload."],
@@ -50,7 +51,6 @@ const feature: FeaturePlan = {
   status: "stories",
   summary: "Let each team member organise reports around their daily work.",
   stories,
-  buildTaskId: "0",
   messages: [],
   createdAt,
   updatedAt: createdAt,
@@ -73,7 +73,10 @@ export function installTicketViewsFixture() {
     },
   ];
   if (params.has("drafts")) {
-    features[0] = { ...feature, buildTaskId: undefined };
+    features[0] = {
+      ...feature,
+      stories: stories.map(({ ticketId: _ticketId, ...story }) => story),
+    };
   }
   if (params.has("long")) {
     features[0] = { ...feature, title: "Personal dashboards " + "internationalisation".repeat(8) };
@@ -85,6 +88,7 @@ export function installTicketViewsFixture() {
         const task = tasks.find((candidate) => candidate.id === args.taskId);
         return task && { ...task, status: (args.status as KanbanTask["status"]) ?? task.status };
       }
+      if (command === "list_feature_agents") return [{ agent: "codex", tier: "enforced" }];
       const plans = command === "get_feature_plans";
       if (!plans && command !== "get_kanban_tasks") return null;
       // Features reads plans and the board apart: fail only the board read.

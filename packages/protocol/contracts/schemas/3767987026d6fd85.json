@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:3767987026d6fd859714c33b5694a4387d5c71f24d252019b8a24c733c229ca6",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {},
+        "featureId": {
+          "type": "string"
+        },
+        "kind": {},
+        "operationId": {},
+        "storyId": {},
+        "userMessage": {
+          "type": "string"
+        }
+      },
+      "required": ["featureId", "userMessage"],
+      "type": "object"
+    }
+  }
+}

@@ -1,3 +1,5 @@
+import { planningAgentQualifications } from "../feature-runtime.js";
+import { linkFeatureTickets } from "../features/index.js";
 import { ticketHeldByBuild } from "../build-pipeline/index.js";
 import { kanbanTaskListRow } from "@orkestrator/protocol/kanban-list-row";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
@@ -38,6 +40,8 @@ import {
   commitProjectNotesCommand,
   saveProjectNotesCommand,
   setKanbanTaskLabelCommand,
+  listFeatureAgentsCommand,
+  convertFeatureStoriesCommand,
   startFeaturePlanningCommand,
   updateFeaturePlanCommand,
   updateKanbanTaskCommand,
@@ -345,6 +349,12 @@ export function registerKanbanCommands(
   // Backend-owned planning workflow. The renderer sends the user's message and
   // then renders the record; every step after this — environment, bridge,
   // session, dispatch, reply, parse, persist — happens without it.
+  // Each entry carries its tier and caveat, so the picker can say when the
+  // read-only boundary rests on the provider's configuration rather than the OS.
+  register(listFeatureAgentsCommand, (_args, { storage }) => planningAgentQualifications(storage));
+  register(convertFeatureStoriesCommand, ({ featureId }, { storage }) =>
+    linkFeatureTickets(storage, featureId),
+  );
   register(startFeaturePlanningCommand, (args, context) => {
     return requireFeaturePlanning(context).start(asStartFeaturePlanningInput(args));
   });

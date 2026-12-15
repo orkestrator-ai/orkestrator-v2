@@ -83,7 +83,9 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
     "stateApplication",
     "modelId",
   ],
-  start_feature_planning: ["operationId", "featureId", "kind", "storyId", "userMessage"],
+  list_feature_agents: [],
+  convert_feature_stories: ["featureId"],
+  start_feature_planning: ["agent", "operationId", "featureId", "kind", "storyId", "userMessage"],
   retry_feature_planning: ["featureId"],
   cancel_feature_planning: ["featureId"],
   get_linear_connection: [],
@@ -134,6 +136,8 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
 
 /** Checked notes, the Linear board commands and the one-ticket read (PL-3), new in domain version 2. */
 const SINCE_2 = new Set([
+  "list_feature_agents",
+  "convert_feature_stories",
   "start_linear_move",
   "get_linear_move",
   "retry_linear_move",
@@ -176,9 +180,9 @@ function argsError(def: AnyCommandDef, raw: unknown): string {
 }
 
 describe("kanban definitions", () => {
-  it("cover the 48 commands once, the Linear board ones and the ticket read since version 2", () => {
-    expect(ALL).toHaveLength(48);
-    expect(new Set(ALL.map((def) => def.name)).size).toBe(48);
+  it("cover the 50 commands once, including the feature planning additions since version 2", () => {
+    expect(ALL).toHaveLength(50);
+    expect(new Set(ALL.map((def) => def.name)).size).toBe(50);
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(HANDLER_KEYS).sort());
     for (const def of ALL) {
       expect({ name: def.name, since: def.since, domain: def.domain.name }).toEqual({

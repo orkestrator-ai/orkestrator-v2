@@ -1,3 +1,4 @@
+import { featureRuntime, isFeatureRuntime } from "../feature-runtime.js";
 import { LOCAL_BRIDGE_READY_PREFIX } from "@orkestrator/protocol/node/local-bridge-readiness";
 import { applyAgentTestAnthropicOrigin } from "../agent-test-fixtures.js";
 import { bridgeDebugEnvValue } from "@orkestrator/protocol/log-policy";
@@ -269,10 +270,25 @@ async function recordBugReportBridge(
     .catch(() => undefined);
 }
 
+const planningPorts = new WeakMap<object, number>();
 export async function localRuntimeEnvironment(
   environmentId: string,
   context: CommandContext,
 ): Promise<Environment | null> {
+  if (isFeatureRuntime(environmentId)) {
+    const { environment, agent } = await featureRuntime(context.storage, environmentId);
+    const child = context.runtime.localServers.process(agent + ":" + environmentId);
+    return {
+      ...environment,
+      ...(child
+        ? coordinatorBridgeEnvironmentFields({
+            agent,
+            bridgePort: planningPorts.get(child),
+            bridgePid: child.pid,
+          })
+        : {}),
+    };
+  }
   const environment = await context.storage.getEnvironment(environmentId);
   if (environment) return environment;
   const bugReport = await resolveBugReportRuntime(context.storage, environmentId);
@@ -815,6 +831,9 @@ async function startLocalServerAttempt(
   context.runtime.environments.fence.assertNotMoving(environmentId);
   const key = `${kind}:${environmentId}`;
   const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+  const planning = isFeatureRuntime(environmentId);
+  if (planning && coordinatorConversationIdFromRuntimeId(environmentId) !== kind)
+    throw new Error("Wrong planning provider");
   const researchConfig = coordinatorId ? (await context.storage.loadConfig()).global : undefined;
   const researchEnv = researchConfig
     ? coordinatorWebResearchEnv(
@@ -954,9 +973,10 @@ async function startLocalServerAttempt(
   // conversation reports what is actually wrong. `localRuntimeEnvironment`
   // synthesizes its Environment from a *ready* runtime, so those cases would
   // otherwise surface as a retryable missing worktree and be retried forever.
-  const coordinator = coordinatorId
-    ? await resolveCoordinatorRuntime(context.storage, environmentId)
-    : null;
+  const coordinator =
+    coordinatorId && !planning
+      ? await resolveCoordinatorRuntime(context.storage, environmentId)
+      : null;
   if (coordinator?.status === "unavailable") {
     throw new Error(coordinatorRuntimeUnavailableMessage(coordinator));
   }
@@ -984,7 +1004,7 @@ async function startLocalServerAttempt(
   }
   const selectedConversation = coordinator?.status === "ready" ? coordinator.conversation : null;
   const coordinatorConversationId =
-    coordinator?.status === "ready" ? coordinator.conversationId : null;
+    coordinator?.status === "ready" ? coordinator.conversationId : planning ? kind : null;
   let agentToolConnection: AgentToolConnection | undefined;
   // A bug report gets no project tools: it belongs to no project, and its
   // agent has no business with tickets or mail. OpenCode takes the
@@ -1456,7 +1476,9 @@ async function startLocalServerAttempt(
           : {}),
       });
     }
-    if (coordinatorId) {
+    if (planning) {
+      planningPorts.set(child, port);
+    } else if (coordinatorId) {
       await context.storage.coordinators.mutateCoordinatorWorkspace(
         environment.projectId,
         (workspace) =>
@@ -1496,7 +1518,7 @@ async function startLocalServerAttempt(
     } catch (caught) {
       terminationError = caught;
     }
-    if (coordinatorId) {
+    if (coordinatorId && !planning) {
       if (selectedConversation) {
         context.controlMcp?.revokeCoordinatorCredentials(coordinatorId, selectedConversation.id);
       }

@@ -13,7 +13,7 @@ import type { WorkflowDiscoveryResult } from "../workflows/index.js";
  * | --- | --- | --- |
  * | `dispatch` | `dispatching` | Environment/bridge/session readiness and launch retry; an existing `dispatchId` means reconcile the transcript instead of re-sending (ambiguous dispatch stays parked on that id). |
  * | `await-reply` | `running` | Reply and idle deadlines are elapsed-time, read from the provider. |
- * | `persist` | `persisting` | Apply the reply; with `resultAppliedAt`, only the durable result consumption outbox remains. |
+ * | `persist` | `persisting` | Apply the reply; with `resultAppliedAt`, ticket linking and durable result consumption remain. |
  * | `cancelling` | `cancelling` | Abort and close the result slot, then detach the record. |
  *
  * `complete`/`failed` owe nothing: retry is a user command that wakes the key.

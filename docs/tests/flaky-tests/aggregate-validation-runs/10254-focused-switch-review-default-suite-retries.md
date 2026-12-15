@@ -152,6 +152,36 @@ benchmark imports. The runner's isolated retry passed (3.3 s), and
 passed all 20 tests. `mise run flaky:recurrence -- 10254 --base 473c88c49c973db04add12bf1806e1939c03238e`
 reported the case open.
 
+## 2026-12-13 Features verification
+
+Base `161227e2a578dbb900b40ab70fd2f133e394e96f`. The recurrence check against
+origin/main returned open. In `mise run test:logged -- --name features-suite -- mise run test`
+(four backend workers), “BuildPipelineService prompt dispatch > SIGKILL before
+provider acceptance retries the durable request id once on a fresh owner”
+failed after 8272 ms with “held-dispatch fixture timed out” at
+`apps/backend/src/core/build-pipeline/service-recovery.test.ts:326`.
+The outer runner received SIGTERM before final counts. The owner passed on
+its own in 23.4 s after rebasing onto `f7bfeb4b4`.
+
+```sh
+mise run test:logged -- --name recovery-owner -- bun --cwd=apps/backend test ./src/core/build-pipeline/service-recovery.test.ts --parallel=1 --only-failures
+```
+
+The root Node group (2746 pass, 1 skip, 2 fail) also saw missing events files
+in both mail benchmark signal tests. Both still failed in isolation (18 pass,
+2 fail), so this observation establishes only the dispatch recurrence.
+
+The first workspace backend group eventually reported 20,995 passes, 150
+skips and four failures. The second run,
+`mise run test:logged -- --name features-suite-recheck -- mise run test`,
+started on the same base. The single-worker root Node group again recorded
+2746 passes, one skip and two failures. In `tests/unit/tmux-mail-benchmark.test.ts`,
+“SIGINT unwinds configured fixtures and awaits cleanup before exit” (3329 ms)
+and “SIGTERM unwinds configured fixtures and awaits cleanup before exit”
+(3238 ms) hit ENOENT opening the fixture events file. This time the
+runner's isolated `bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1`
+passed all 20 tests in 3.31 s. This confirms the signal cases also recurred.
+
 ### Backend diff reviews address findings, and the mail benchmark fix
 
 The Address Findings stage on branch `backend-diff-reviews-2340e43a6f2a-r1`

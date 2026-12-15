@@ -11,7 +11,9 @@ import type { FeaturePlan } from "@/stores/featurePlanStore";
 import { agentActivityStore } from "@/stores/agentActivityStore";
 import { claudeTmuxStore, createClaudeTmuxStateKey } from "@/stores/claudeTmuxStore";
 import { filesPanelStore } from "@/stores/filesPanelStore";
+import { kanbanStore } from "@/stores/kanbanStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { kanbanTask } from "@/test/kanban-task";
 import type { TabInfo } from "@/types/paneLayout";
 
 const projectId = "tabs-project";
@@ -22,6 +24,23 @@ const activityTabs: TabInfo[] = [
   { id: "terminal", type: "codex" },
   { id: "chat", type: "claude-tmux", claudeTmuxData: { environmentId } },
 ];
+const storyTitle = (index: number) => `Story ${index + 1}: Keep the workspace accessible`;
+// Every story already has its Kanban ticket, so a story tab carries that
+// ticket's Build control beside the tab strip.
+const tickets = Array.from({ length: 7 }, (_, index) =>
+  kanbanTask({
+    id: `ticket-${index + 1}`,
+    projectId,
+    title: storyTitle(index),
+    description: "Review the workspace from a narrow pane.",
+    acceptanceCriteria: "All controls are reachable",
+    status: "backlog",
+    comments: [],
+    images: [],
+    createdAt: now,
+    order: index,
+  }),
+);
 const feature: FeaturePlan = {
   id: "tabs-feature",
   projectId,
@@ -31,7 +50,8 @@ const feature: FeaturePlan = {
   messages: [],
   stories: Array.from({ length: 7 }, (_, index) => ({
     id: `story-${index + 1}`,
-    title: `Story ${index + 1}: Keep the workspace accessible`,
+    title: storyTitle(index),
+    ticketId: `ticket-${index + 1}`,
     description: "Review the workspace from a narrow pane.",
     acceptanceCriteria: ["All controls are reachable"],
     messages: [],
@@ -49,6 +69,8 @@ export function installTabStylesFixture() {
       switch (command) {
         case "get_feature_plans":
           return [feature];
+        case "list_feature_agents":
+          return [{ agent: "codex", tier: "enforced" }];
         case "changes_get_views":
           return { projections: [] };
         case "design_library":
@@ -84,6 +106,7 @@ export function installTabStylesFixture() {
     listen: () => () => undefined,
   } as unknown as Window["orkestrator"];
 
+  appCommandStore(kanbanStore).setState({ tasks: tickets });
   appCommandStore(filesPanelStore).setState({
     activeTab: "changes",
     changes: [

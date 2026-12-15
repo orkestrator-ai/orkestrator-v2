@@ -40,10 +40,10 @@ const ENCODED = new Set([
 ]);
 
 describe("native-sessions definitions", () => {
-  it("defines the domain's 85 commands once each, since version 1 unless added later", () => {
+  it("defines the domain's 91 commands once each, since version 1 unless added later", () => {
     const names = NATIVE_SESSIONS_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(85);
-    expect(new Set(names).size).toBe(85);
+    expect(names).toHaveLength(91);
+    expect(new Set(names).size).toBe(91);
     expect(nativeSessionsDomain).toMatchObject({ name: "native-sessions", version: 7, min: 1 });
     const addedSince: Record<string, number> = {
       get_native_agent_tool_output: 5,
@@ -51,6 +51,13 @@ describe("native-sessions definitions", () => {
       start_prompt_transfer: 7,
       open_environment: 6,
       apply_pane_layout_selection: 6,
+      // Workspace tab actions the backend owns (reviewed prompts, forks, launches).
+      list_tab_actions: 6,
+      get_tab_action: 6,
+      start_tab_launch: 6,
+      start_session_fork: 6,
+      finish_session_fork: 6,
+      start_reviewed_prompt: 6,
     };
     for (const def of NATIVE_SESSIONS_COMMANDS) {
       expect(def.domain).toBe(nativeSessionsDomain);

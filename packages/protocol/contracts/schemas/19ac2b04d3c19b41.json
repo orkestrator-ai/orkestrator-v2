@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:19ac2b04d3c19b418b45ce19e674ec39bf3ba4511ed82d131dce229bedf59d69",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": ["fork", "implement", "address", "tmux-address", "launch"],
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "string"
+        }
+      },
+      "required": ["environmentId", "kind", "tabId"],
+      "type": "object"
+    }
+  }
+}

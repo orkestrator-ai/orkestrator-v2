@@ -1922,6 +1922,9 @@ describe("backend command wrapper coverage", () => {
       // Its keys and expectations are lists, which a string cannot stand in
       // for; covered below.
       "resetGlobalSettings",
+      // Returns the native-sessions domain client for workspace tab actions,
+      // not a command; its client is covered in `backend/factories.test.ts`.
+      "tabActions",
       // The error class the Git workflow wrappers throw on an older node, not a
       // wrapper; covered in useGitWorkflow.test.tsx.
       "GitWorkflowsUnsupportedError",

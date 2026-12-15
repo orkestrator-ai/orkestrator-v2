@@ -285,6 +285,8 @@ test("callers waiting on a failed Codex create share one retry", async () => {
         // held in its model lookup, so nothing has reached storage yet.
         await waitForCondition(() => resolveModel.mock.calls.length === 2);
         await waitForCondition(() => lookups.count >= before + 6);
+        // Whether the second waiter started a retry of its own is checked once
+        // every waiter has settled, below, rather than after a fixed sleep.
         expect(creates).not.toHaveBeenCalled();
       } finally {
         failing.resolve();
@@ -299,6 +301,8 @@ test("callers waiting on a failed Codex create share one retry", async () => {
       expect(resolveModel).toHaveBeenCalledTimes(2);
       expect(creates).toHaveBeenCalledTimes(1);
       expect(attempts).toBe(2);
+      // The first attempt and the one shared retry: no waiter looked up again.
+      expect(resolveModel).toHaveBeenCalledTimes(2);
       creates?.mockRestore();
     },
   );

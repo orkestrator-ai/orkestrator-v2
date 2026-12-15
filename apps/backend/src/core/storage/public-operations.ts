@@ -125,6 +125,29 @@ export type PublicOperationLookup =
  * section before any side effect runs.
  */
 export class PublicOperationsRepository {
+  private pendingForksFile() {
+    return this.files.file("pending-session-forks.json");
+  }
+
+  // Provider identities and controls belong in private storage, never in receipts.
+  savePendingFork(operationId: string, fork: PendingFork | null) {
+    return this.enqueuePublicOperationMutation(async () =>
+      this.writePendingFork(operationId, fork),
+    );
+  }
+
+  private writePendingFork(operationId: string, fork: PendingFork | null) {
+    this.context.updateSensitiveStoreRow(this.pendingForksFile(), operationId, () =>
+      fork ? { result: undefined, value: fork } : { result: undefined, delete: true },
+    );
+  }
+
+  pendingFork(operationId: string) {
+    return this.context.loadStoreRow(this.pendingForksFile(), operationId, {
+      unreadable: "throw",
+    }) as PendingFork | undefined;
+  }
+
   constructor(
     private readonly context: StorageContext,
     private readonly files: StorageFiles,
@@ -477,6 +500,34 @@ export class PublicOperationsRepository {
             throw new PublicActionError("busy", "Another prompt transfer is in progress");
         }
       }
+      if (input.scope.startsWith("workspace-tab:")) {
+        for (const entry of index.namespaces) {
+          const rows = await this.loadNamespaceRecords(entry.id);
+          if (
+            rows.some(
+              (row) =>
+                row.scope === input.scope &&
+                (isActiveRecord(row) ||
+                  row.stage === "adoption-pending" ||
+                  // An uncertain launch on this tab must be inspected before
+                  // another runs. A finished one does not block an explicit
+                  // relaunch: the launch itself refuses a live process.
+                  (input.action === "environment.launch" &&
+                    row.action === "environment.launch" &&
+                    row.stage === "inspect-before-retrying") ||
+                  // One startup generation launches once, whatever the request.
+                  (input.action === "environment.launch" &&
+                    input.resolved?.startupGeneration !== undefined &&
+                    input.resolved.startupGeneration === row.resolved?.startupGeneration &&
+                    row.stage !== "not-submitted") ||
+                  (input.resolved?.review !== undefined &&
+                    input.resolved.review === row.resolved?.review &&
+                    row.stage !== "not-submitted")),
+            )
+          )
+            throw new PublicActionError("conflict", "A tab action still needs attention");
+        }
+      }
       if (input.fleet) {
         for (const entry of index.namespaces) {
           const rows = await this.loadNamespaceRecords(entry.id);
@@ -615,7 +666,26 @@ export class PublicOperationsRepository {
       if (!current) return null;
       const next = update(structuredClone(current));
       if (!next) return structuredClone(current);
-      if (!isActiveRecord(current) && isActiveRecord(next)) return structuredClone(current);
+      if (
+        !isActiveRecord(current) &&
+        isActiveRecord(next) &&
+        !(
+          current.action === "session.fork" &&
+          current.stage === "adoption-pending" &&
+          next.stage === "adopting" &&
+          this.pendingFork(operationId)
+        ) &&
+        // A startup launch that provably stopped before its effect is run
+        // again under its own request; nothing else is reactivated.
+        !(
+          current.action === "environment.launch" &&
+          current.scope.startsWith("workspace-tab:") &&
+          current.resolved?.startupGeneration !== undefined &&
+          current.stage === "not-submitted" &&
+          next.stage === "reclaimed"
+        )
+      )
+        return structuredClone(current);
       const bounded = boundRecord({
         ...next,
         revision: (current.revision ?? 0) + 1,
@@ -738,6 +808,33 @@ export class PublicOperationsRepository {
     return { records, total: changed.length };
   }
 
+  async recentTabActions(authority: PublicAuthority, environmentId: string) {
+    const index = await this.loadPublicOperationIndex();
+    const latest = new Map<string, PublicOperationRecord>();
+    for (const entry of index.namespaces) {
+      for (const row of await this.loadNamespaceRecords(entry.id)) {
+        if (
+          row.authority !== authority ||
+          !row.scope.startsWith("workspace-tab:") ||
+          row.resources.environmentId !== environmentId
+        )
+          continue;
+        const key = row.scope + row.resolved?.kind;
+        const previous = latest.get(key);
+        if (!previous || previous.createdAt <= row.createdAt) latest.set(key, row);
+      }
+    }
+    return Array.from(latest.values())
+      .sort(
+        (a, b) =>
+          Number(isActiveRecord(b) || b.stage === "adoption-pending") -
+            Number(isActiveRecord(a) || a.stage === "adoption-pending") ||
+          b.updatedAt.localeCompare(a.updatedAt),
+      )
+      .slice(0, 50)
+      .map((row) => structuredClone(row));
+  }
+
   /**
    * The record, of any authority, holding the environment's reservation of an
    * exclusive workflow (`ENVIRONMENT_EXCLUSIVE_WORKFLOWS`), or null.
@@ -807,13 +904,20 @@ export class PublicOperationsRepository {
     authority: PublicOperationRecord["authority"],
     action: PublicOperationRecord["action"],
     scope: string,
+    kind?: string,
     ticketId?: string,
   ): Promise<PublicOperationRecord | null> {
     const index = await this.loadPublicOperationIndex();
     let latest: PublicOperationRecord | null = null;
     for (const entry of index.namespaces) {
       for (const row of await this.loadNamespaceRecords(entry.id)) {
-        if (row.authority !== authority || row.action !== action || row.scope !== scope) continue;
+        if (
+          row.authority !== authority ||
+          row.action !== action ||
+          row.scope !== scope ||
+          (kind && row.resolved?.kind !== kind)
+        )
+          continue;
         if (ticketId !== undefined && row.result?.ticketId !== ticketId) continue;
         if (isActiveRecord(row)) return structuredClone(row);
         if (!latest || row.createdAt >= latest.createdAt) latest = row;
@@ -873,16 +977,22 @@ export class PublicOperationsRepository {
         // discard, untouched since the fence — which no future evidence or
         // action can resolve.
         const fence = namespaceFence(entry);
-        const pinned = records.some(
-          (record) =>
-            isPublicOperationRecord(record) &&
-            isActiveRecord(record) &&
-            !(
-              record.state === "unknown" &&
-              record.dispatch?.recoverable !== true &&
-              Date.parse(record.updatedAt) < fence
-            ),
-        );
+        const pinned =
+          records.some(
+            (record) =>
+              isPublicOperationRecord(record) &&
+              isActiveRecord(record) &&
+              !(
+                record.state === "unknown" &&
+                record.dispatch?.recoverable !== true &&
+                Date.parse(record.updatedAt) < fence
+              ),
+          ) ||
+          // A fork whose child is recorded but not yet adopted can still be
+          // finished without forking again. Its namespace holds the only
+          // receipt that reaches that child, so it stays until adoption ends.
+          this.context.loadStoreRowsByOwner<PendingFork>(this.pendingForksFile(), entry.id).length >
+            0;
         if (pinned) {
           kept.push(entry.id);
           continue;
@@ -900,6 +1010,11 @@ export class PublicOperationsRepository {
       await this.context.atomically(async () => {
         await this.context.saveSensitiveJson(this.publicOperationIndexFile(), next);
         for (const namespace of retired) {
+          for (const fork of this.context.loadStoreRowsByOwner<PendingFork>(
+            this.pendingForksFile(),
+            namespace,
+          ))
+            this.writePendingFork(fork.operationId, null);
           await this.context.deleteStore(this.publicOperationNamespaceFile(namespace));
         }
       });
@@ -1074,6 +1189,9 @@ export class PublicOperationsRepository {
  */
 export type PublicOperationsStorage = Pick<
   PublicOperationsRepository,
+  | "recentTabActions"
+  | "savePendingFork"
+  | "pendingFork"
   | "bindVoiceInterrupt"
   | "setPublicOperationLimitsForTesting"
   | "publicOperationNamespaces"
@@ -1094,3 +1212,12 @@ export type PublicOperationsStorage = Pick<
   | "patchRepositorySettingsAtRevision"
   | "patchEnvironmentSettingsAtRevision"
 >;
+
+interface PendingFork {
+  namespace: string;
+  operationId: string;
+  agent: import("../models.js").NativeAgentProvider;
+  sessionId: string;
+  controls?: import("@orkestrator/protocol/native-agent").NativeAgentControlUpdate;
+  title?: string;
+}

@@ -77,6 +77,7 @@ async function snapshot(
             ctx.authority,
             "ticket.create",
             target(projectId),
+            undefined,
             taskId,
           )
         : await ledger.findPublicOperationByKey(

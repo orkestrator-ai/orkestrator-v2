@@ -21,7 +21,7 @@ import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore"
 import { useNativeNoticeDismissalStore } from "@/stores/nativeNoticeDismissalStore";
 import { createSessionKey } from "@/lib/utils";
 import { AGENT_HANDOFF_VERSION } from "@/lib/agent-handoff";
-import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
+
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 import {
@@ -39,7 +39,8 @@ import {
   latestTranscriptAnnotationProps,
   defaultAdoptNativeAgentSession,
   adoptNativeAgentSessionMock,
-  forkNativeAgentSessionMock,
+  reviewedPromptMock,
+  startForkMock,
   listNativeAgentResumableSessionsMock,
   getAgentHandoffMock,
   performNativeAgentSessionActionMock,
@@ -603,15 +604,18 @@ describe("AgentNativeTab", () => {
     );
     expect(screen.queryByText("Recovered provider notice") === null).toBe(true);
     fireEvent.click(await screen.findByRole("button", { name: "Address all" }));
-    await waitFor(() => expect(updateNativeAgentControlsMock).toHaveBeenCalled());
-    expect(updateNativeAgentControlsMock.mock.calls.at(-1)?.[0]).toMatchObject({
-      update: { mode: "build" },
-    });
-    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalled());
-    expect(dispatchNativeAgentIntentMock.mock.calls.at(-1)?.[0]).toMatchObject({
-      prompt: ADDRESS_ALL_REVIEW_PROMPT,
-      mode: "build",
-    });
+    await waitFor(() =>
+      expect(reviewedPromptMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "address",
+          messageId: "assistant-1",
+          sessionId: "claude-session",
+          tabId: "tab-review",
+        }),
+      ),
+    );
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+    expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
 
     const readsBeforeRefresh = sessionProjectionMock.mock.calls.length;
     view.rerender(
@@ -1224,17 +1228,13 @@ describe("AgentNativeTab", () => {
       expect(nativeMessageRenderCounts.get("assistant-1")).toBe(firstAssistantRenders);
     });
 
-    test("in-tab OpenCode response forks adopt the source composer controls", async () => {
+    test("in-tab OpenCode response forks send the source identity to the backend", async () => {
       fixtureState.renderVirtualizedMessages = true;
       const controls = {
         modelId: "opencode-go/deepseek-v4-flash",
         reasoningId: "high",
         executionProfileId: "reviewer",
       };
-      forkNativeAgentSessionMock.mockImplementation(async () => ({
-        sessionId: "opencode-fork",
-        controls,
-      }));
       seedProjection({
         composer: { selectedModelId: controls.modelId, selectedReasoningId: controls.reasoningId },
       });
@@ -1242,19 +1242,18 @@ describe("AgentNativeTab", () => {
         <AgentNativeTab tabId="opencode-source" data={identity("opencode")} isActive />,
       );
       const forkButton = await screen.findByRole("button", { name: /Fork.*response/i });
+      adoptNativeAgentSessionMock.mockClear(); // Mount adopted the source.
       fireEvent.click(forkButton);
       await waitFor(() =>
-        expect(adoptNativeAgentSessionMock).toHaveBeenCalledWith(
+        expect(startForkMock).toHaveBeenCalledWith(
           expect.objectContaining({
             agent: "opencode",
-            providerSessionId: "opencode-fork",
-            controls,
+            tabId: "opencode-source",
+            messageId: undefined,
           }),
         ),
       );
-      expect(forkNativeAgentSessionMock).toHaveBeenCalledWith(
-        expect.objectContaining({ agent: "opencode", messageId: undefined }),
-      );
+      expect(adoptNativeAgentSessionMock).not.toHaveBeenCalled();
     });
 
     test("keeps a catalog-omitted Pi selection visible on the locked Pi picker", async () => {
@@ -5037,13 +5036,11 @@ describe("AgentNativeTab", () => {
         expect(screen.queryByRole("button", { name: "Approve plan" }) === null).toBe(true);
 
         fireEvent.click(within(current).getByRole("button", { name: "Implement this plan" }));
-        await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalled());
-        expect(updateNativeAgentControlsMock.mock.calls.at(-1)?.[0]).toMatchObject({
-          update: { mode: "build" },
-        });
-        expect(dispatchNativeAgentIntentMock.mock.calls.at(-1)?.[0]).toMatchObject({
-          prompt: `Exit plan mode and implement plan revision 2 (reference "tool:second-plan"). Use the reviewed Markdown between the markers.\n\n<<< BEGIN PLAN >>>\n${markdown}\n<<< END PLAN >>>`,
-          mode: "build",
+        await waitFor(() => expect(reviewedPromptMock).toHaveBeenCalled());
+        expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
+        expect(reviewedPromptMock.mock.calls.at(-1)?.[0]).toMatchObject({
+          implementation: `Exit plan mode and implement plan revision 2 (reference "tool:second-plan"). Use the reviewed Markdown between the markers.\n\n<<< BEGIN PLAN >>>\n${markdown}\n<<< END PLAN >>>`,
+          kind: "implement",
         });
       },
     );
@@ -5084,12 +5081,12 @@ describe("AgentNativeTab", () => {
           expect(screen.getByText("Failed")).toBeTruthy();
           expect(screen.getByRole("button", { name: "Review plan" })).toBeTruthy();
           expect(screen.queryByRole("button", { name: "Approve plan" }) === null).toBe(true);
-          expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+          expect(reviewedPromptMock).not.toHaveBeenCalled();
         } else {
           fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
-          await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalled());
-          expect(dispatchNativeAgentIntentMock.mock.calls.at(-1)?.[0]).toMatchObject({
-            prompt: "The plan is approved. Exit plan mode and implement it.",
+          await waitFor(() => expect(reviewedPromptMock).toHaveBeenCalled());
+          expect(reviewedPromptMock.mock.calls.at(-1)?.[0]).toMatchObject({
+            implementation: "The plan is approved. Exit plan mode and implement it.",
           });
         }
       },
@@ -5161,24 +5158,19 @@ describe("AgentNativeTab", () => {
 
       fireEvent.click(await screen.findByRole("button", { name: "Approve plan" }));
 
-      await waitFor(() => expect(updateNativeAgentControlsMock).toHaveBeenCalled());
-      expect(updateNativeAgentControlsMock.mock.calls.at(-1)?.[0]).toMatchObject({
-        update: { mode: "build" },
-      });
-      await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalled());
-      expect(dispatchNativeAgentIntentMock.mock.calls.at(-1)?.[0]).toMatchObject({
-        prompt: "The plan is approved. Exit plan mode and implement it.",
-        mode: "build",
+      expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
+      await waitFor(() => expect(reviewedPromptMock).toHaveBeenCalled());
+      expect(reviewedPromptMock.mock.calls.at(-1)?.[0]).toMatchObject({
+        implementation: "The plan is approved. Exit plan mode and implement it.",
+        kind: "implement",
       });
     });
 
     test("reports a rejected Cursor plan implementation after switching to build", async () => {
       mockToastError.mockClear();
-      dispatchNativeAgentIntentMock.mockImplementationOnce(async (input) => ({
-        outcome: "rejected" as const,
-        requestId: input.requestId,
-        error: "Cursor rejected the implementation prompt",
-      }));
+      reviewedPromptMock.mockRejectedValueOnce(
+        new Error("Cursor rejected the implementation prompt"),
+      );
       seedProjection({
         composer: { selectedModeId: "plan" },
         messages: [
@@ -5201,10 +5193,8 @@ describe("AgentNativeTab", () => {
       await waitFor(() =>
         expect(mockToastError).toHaveBeenCalledWith("Cursor rejected the implementation prompt"),
       );
-      expect(updateNativeAgentControlsMock.mock.calls.at(-1)?.[0]).toMatchObject({
-        update: { mode: "build" },
-      });
-      expect(screen.queryByRole("button", { name: "Approve plan" }) === null).toBe(true);
+      expect(updateNativeAgentControlsMock).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Approve plan" })).toBeTruthy();
     });
   });
 });

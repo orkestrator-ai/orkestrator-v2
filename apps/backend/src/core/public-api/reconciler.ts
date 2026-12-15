@@ -1,3 +1,6 @@
+import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
+import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-resources";
+import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import { isRecordedProcessAlive, processStartIdentity } from "../process-identity.js";
 import type { OperationName } from "@orkestrator/protocol/public-api";
 import type { Environment } from "../models.js";
@@ -396,6 +399,57 @@ export async function reconcileOperation(
     return record;
   }
   if (abandonedSettingsSave(record)) return settleAbandonedSettingsSave(record, context);
+  // These workspace adapters finish at dispatch, before any subsequent turn.
+  // Never reconcile them as a CLI run, or retry an uncertain external effect.
+  if (record.scope.startsWith("workspace-tab:")) {
+    if (!fromPreviousGeneration(record, context) || record.state === "unknown") return record;
+    const { ownerPid, ownerStart } = record.resolved ?? {};
+    if (
+      typeof ownerPid === "number" &&
+      isRecordedProcessAlive(ownerPid, typeof ownerStart === "string" ? ownerStart : null)
+    )
+      return record;
+    const ledger = context.command.storage.publicOperations;
+    const { environmentId, tabId } = record.resources;
+    const agent = record.resolved?.agent;
+    const session =
+      environmentId &&
+      tabId &&
+      isAgentPlatform(agent) &&
+      record.action === "session.prompt" &&
+      record.resolved?.kind !== "tmux-address"
+        ? await context.command.storage.getNativeAgentSession(
+            nativeAgentSessionStorageKey(
+              environmentId,
+              agent,
+              nativeTabLogicalSessionKey(environmentId, tabId),
+            ),
+          )
+        : null;
+    const submitted = session?.dispatchedRequestIds?.includes(record.operationId);
+    return (
+      (await ledger.updatePublicOperation(record.operationId, (current) => {
+        if (current.revision !== record.revision || current.generation !== record.generation)
+          return null;
+        const pending =
+          current.action === "session.fork" && ledger.pendingFork(current.operationId);
+        return {
+          ...current,
+          state: submitted ? "succeeded" : "interrupted",
+          stage: submitted
+            ? "submitted"
+            : pending
+              ? "adoption-pending"
+              : ["admitted", "reclaimed", "preparing", "waiting-ready", "controls"].includes(
+                    current.stage,
+                  )
+                ? "not-submitted"
+                : "inspect-before-retrying",
+          completedAt: new Date(context.now()).toISOString(),
+        };
+      })) ?? record
+    );
+  }
   const workspace = record.resolved?.workspaceLifecycle;
   // Owner-bound records (a removal, design launch or prompt transfer, a settings save, any
   // record that names the process which admitted it, or a workspace lifecycle

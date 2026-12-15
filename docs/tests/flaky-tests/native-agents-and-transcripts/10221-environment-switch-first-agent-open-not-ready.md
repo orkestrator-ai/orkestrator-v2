@@ -123,3 +123,31 @@
   The inactive path still passed on return and reload for both the terminal
   and the agent (`terminalComplete`, `agentComplete` and both after-reload
   checks true). Load average was about 5–9. The profile was removed.
+
+## Review validation (2026-12-13, second branch)
+
+- The observing branch, `durable-backend-sessions-2e83a7befd17-r1`, used
+  base `f7bfeb4b4`; `mise run flaky:recurrence -- 10221 --base f7bfeb4b4`
+  found the case open. The branch moves reviewed prompts, session forks and
+  one-shot terminal launches into the backend; the environment-switch
+  fixture opens its agent tab directly and does not use those actions.
+- Review preparation's `mise run test:agent:environment-switch` against
+  `ff966458a` (profile `qa-interaction-timing-f3b4be50`, one run) recorded
+  `SwitchFixtureNotReady (agent)` in run 1 before any measured visit, report
+  `2026-12-13T22-36-55-957Z-environment-switch-focused-tabs-f3b4be50`.
+  Playwright reported 11 passed, 1 failed and 1 skipped. The inactive path
+  still passed on return and reload for both the terminal and the agent.
+  Load average was about 70 on 16 CPUs (other worktrees' suites were
+  running). The profile was removed.
+- Address Findings reran
+  `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name environment-switch -- mise run test:agent:environment-switch`
+  twice on 2026-12-14 against `cb3cb6767` (clean tree), with the load
+  average falling from about 41 to about 10. Reports
+  `2026-12-14T00-31-49-723Z-environment-switch-focused-tabs-4b3a0e2f` and
+  `2026-12-14T00-36-02-024Z-environment-switch-focused-tabs-3345b57b` both
+  recorded `SwitchFixtureNotReady (agent)` in run 1 (11 passed, 1 failed,
+  1 skipped, in 237 s and 388 s), with the inactive return and reload checks
+  true. So on this host it now fails at low load as well. The fixture's
+  agent tab is seeded straight into the pane layout as an `agent-native`
+  tab and goes through none of the reviewed-prompt, fork or tab-launch paths
+  the branch changes.

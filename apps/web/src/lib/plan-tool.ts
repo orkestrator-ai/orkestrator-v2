@@ -19,46 +19,12 @@ export function getPlanToolLabel(toolName?: string, toolTitle?: string): string 
   return "Plan";
 }
 
-/**
- * Recover the markdown body from a createPlan card.
- *
- * Newer transcripts keep the plan only in `toolOutput`. Older ones dumped it
- * into `toolArgs.plan` or serialized `{ plan: "..." }` as the output, so those
- * shapes are unwrapped rather than shown as escaped JSON.
- */
-export function extractPlanMarkdown(
-  toolArgs?: Record<string, unknown>,
-  toolOutput?: string,
-): string {
-  if (typeof toolArgs?.plan === "string" && toolArgs.plan.trim()) return toolArgs.plan;
-  if (!toolOutput) return "";
-  const unwrapped = unwrapPlanJson(toolOutput);
-  return unwrapped ?? toolOutput;
-}
+export { extractPlanMarkdown } from "@orkestrator/protocol/git-workflow-prompts";
 
 export function firstMarkdownHeading(plan: string): string | undefined {
   const match = /^#{1,6}\s+(.+)$/m.exec(plan);
   const heading = match?.[1]?.trim();
   return heading ? heading : undefined;
-}
-
-function unwrapPlanJson(text: string): string | undefined {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("{")) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      typeof (parsed as { plan?: unknown }).plan === "string"
-    ) {
-      return (parsed as { plan: string }).plan;
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 export function nativeMessageHasPlanTool(message: NativeMessage): boolean {

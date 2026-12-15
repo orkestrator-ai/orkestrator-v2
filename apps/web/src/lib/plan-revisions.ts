@@ -146,9 +146,4 @@ export function buildPlanRevisionIndex(
   };
 }
 
-/** Send the exact reviewed body. Cursor does not resolve renderer revision keys. */
-export function implementPlanPrompt(revision: PlanRevision, markdown: string): string {
-  const target =
-    revision.revision === undefined ? "this plan" : `plan revision ${revision.revision}`;
-  return `Exit plan mode and implement ${target} (reference ${JSON.stringify(revision.key)}). Use the reviewed Markdown between the markers.\n\n<<< BEGIN PLAN >>>\n${markdown}\n<<< END PLAN >>>`;
-}
+export { implementPlanPrompt } from "@orkestrator/protocol/git-workflow-prompts";

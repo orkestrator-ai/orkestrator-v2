@@ -1819,6 +1819,10 @@ describe("launch_terminal_job command", () => {
             id: "startup-agent",
             type: "claude-tmux",
             backendManagedTerminal: true,
+            // The tab's picker shows the selection the CLI was started with.
+            initialAgentModel: "opus",
+            initialReasoningEffort: "high",
+            initialFastMode: true,
           }),
         ]),
       });

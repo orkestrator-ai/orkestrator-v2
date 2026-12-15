@@ -1041,6 +1041,7 @@ export class StorageService {
   }
 
   ensureTerminalJobTab(input: {
+    isReviewTab?: boolean;
     environmentId: string;
     tabId: string;
     type: BuildPipelineAgent | "plain" | "claude-tmux";
@@ -1049,6 +1050,9 @@ export class StorageService {
     terminalSessionId?: string | null;
     existingOnly?: boolean;
     requireExistingTab?: boolean;
+    initialAgentModel?: string;
+    initialReasoningEffort?: string;
+    initialFastMode?: boolean;
   }): Promise<PersistedPaneLayout> {
     return this.repos.sessions.ensureTerminalJobTab(input);
   }

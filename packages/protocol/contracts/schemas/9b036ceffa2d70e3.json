@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:9b036ceffa2d70e31b97fc213d4e5c48c0e153f57a902e8ced582f468a96228d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "environmentId",
+        "installationId",
+        "namespace",
+        "requestId",
+        "sessionId",
+        "tabId"
+      ],
+      "type": "object"
+    }
+  }
+}

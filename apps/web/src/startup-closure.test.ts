@@ -50,6 +50,10 @@ const ON_DEMAND_MODULES = [
   "components/settings/HostUpdatesPanel.tsx",
   "components/sidebar/ProjectSearchBar.tsx",
   "components/terminal/PersistentTerminal.tsx",
+  // Tab-action recovery and the tab-action client load on first render or first use.
+  "components/terminal/TabActionRecoveryObserver.tsx",
+  "hooks/useTabActionRecovery.ts",
+  "lib/tab-actions.ts",
   "hooks/useVirtuosoScrollState.ts",
   "lib/agent-handoff.ts",
   "../../../packages/protocol/src/agent-handoff.ts",

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:bed1a5875b9b4e867fb44f338b35eee595b26329ad1c113da1e64e56b595b4c6",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "activateTab": {},
+        "data": {},
+        "environmentId": {
+          "type": "string"
+        },
+        "fastMode": {},
+        "initialPrompt": {},
+        "isReviewTab": {},
+        "model": {},
+        "reasoningEffort": {},
+        "requestId": {
+          "type": "string"
+        },
+        "tabId": {},
+        "tabType": {
+          "type": "string"
+        },
+        "title": {}
+      },
+      "required": ["environmentId", "requestId", "tabType"],
+      "type": "object"
+    }
+  }
+}

@@ -196,6 +196,7 @@ export const launchTerminalJobCommand = defineCommand({
     reasoningEffort: optionalUnknown,
     fastMode: optionalUnknown,
     activateTab: optionalUnknown,
+    isReviewTab: optionalUnknown,
   }),
   result: Schema.Struct({
     jobId: Schema.String,

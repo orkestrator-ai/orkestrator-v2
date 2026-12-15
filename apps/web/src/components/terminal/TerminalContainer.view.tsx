@@ -1,8 +1,12 @@
-import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
+import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
+import { createUuid } from "@/lib/uuid";
+import { loadOpenEnvironmentSeed, loadTabActionRecoveryObserver } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -137,6 +141,8 @@ import { commandClient } from "@/lib/node-scope/app-window-scope";
 
 const log = createLogger("terminal");
 const setupLog = createLogger("terminal.setup");
+// Loaded on first render, so the recovery observer's code stays off the startup graph.
+const LazyTabActionRecoveryObserver = lazy(loadTabActionRecoveryObserver);
 
 export function TerminalContainer({
   environmentId,
@@ -1542,6 +1548,47 @@ export function TerminalContainer({
       }
 
       const newTabId = requestedTabId || createUniqueTabId("tab");
+      const launchTerminal = (tab: TabInfo) => {
+        if (hostId !== undefined) return false;
+        const launch = async () => {
+          // A tmux tab starts on the model and effort its picker will show,
+          // not on Claude's own CLI defaults.
+          const tmux =
+            tab.type === "claude-tmux"
+              ? await (
+                  await import("@/lib/claude-tmux-launch-options")
+                ).resolveClaudeTmuxLaunchOptions({
+                  model: tab.initialAgentModel,
+                  reasoningEffort: tab.initialReasoningEffort,
+                  fastMode: tab.initialFastMode,
+                  configuredModel: claude.model,
+                  sdkModels: tabLaunchScope
+                    .store(agentModelCatalogStore)
+                    .getState()
+                    .getClaudeModels(environmentId),
+                })
+              : undefined;
+          const { launchTab } = await import("@/lib/tab-actions");
+          await launchTab(tabLaunchScope, {
+            environmentId,
+            tabId: requestedTabId || createUuid(),
+            tabType: tab.type,
+            title: tab.displayTitle,
+            command: tab.initialCommands?.join(" && "),
+            initialPrompt: tab.initialPrompt,
+            model: tmux ? tmux.model : tab.initialAgentModel,
+            reasoningEffort: tmux ? tmux.reasoningEffort : tab.initialReasoningEffort,
+            fastMode: tmux ? tmux.fastMode : tab.initialFastMode,
+            isReviewTab: tab.isReviewTab,
+          });
+        };
+        void launch().catch((error) =>
+          toast.error(
+            error instanceof Error ? error.message : "Terminal launch could not be confirmed",
+          ),
+        );
+        return true;
+      };
       const addNativeTab = (tab: TabInfo, deferredPlatform?: AgentPlatform) => {
         const created = addTab(
           activePaneId,
@@ -1670,6 +1717,12 @@ export function TerminalContainer({
           isLocal: isLocalEnvironment,
           hasInitialPrompt: !!options?.initialPrompt,
         }));
+        if (
+          newTab.type === "claude-tmux" &&
+          newTab.initialPrompt?.trim() &&
+          !options?.resumeSessionId
+        )
+          return launchTerminal(newTab);
         return addNativeTab(newTab, "claude");
       }
 
@@ -1746,6 +1799,8 @@ export function TerminalContainer({
           (type === "claude" ? claude.fastMode : type === "codex" ? codex.fastMode : undefined),
       };
 
+      if (newTab.initialCommands?.length || newTab.initialPrompt?.trim())
+        return launchTerminal(newTab);
       log.debug("tab.created", () => ({ tabId: newTabId, tabType: type, environmentId }));
       addTab(activePaneId, newTab, environmentId);
       return true;
@@ -1764,6 +1819,7 @@ export function TerminalContainer({
       claudeNativeBackend,
       tmuxModeEnabled,
       claude.fastMode,
+      claude.model,
       codex.fastMode,
       codexMode,
       piMode,
@@ -2028,13 +2084,12 @@ export function TerminalContainer({
   const createTabFromContext = useCallback(
     (type: CreatableTabType, options?: CreateTabOptions): boolean => {
       const created = handleCreateTab(type, options);
-      if (created) {
-        cancelTabLaunchFocus(environmentId, tabLaunchScope);
-        revealIfObscured();
-      }
+      // handleCreateTab already cleared the previous launch's focus. Keep
+      // any new activation it requested while the backend opens the tab.
+      if (created) revealIfObscured();
       return created;
     },
-    [environmentId, handleCreateTab, revealIfObscured, tabLaunchScope],
+    [handleCreateTab, revealIfObscured],
   );
   const selectTabFromContext = useCallback(
     (index: number) => {
@@ -2314,6 +2369,14 @@ export function TerminalContainer({
 
   return (
     <div className={cn("relative flex h-full min-h-0 flex-col bg-background", className)}>
+      {/* Tab-action recovery reads for this node, mounted once its code has loaded. */}
+      <Suspense fallback={null}>
+        <LazyTabActionRecoveryObserver
+          scope={tabLaunchScope}
+          environmentId={environmentId}
+          active={isActive}
+        />
+      </Suspense>
       {/* Main content with DnD context */}
       {showTerminal && (
         <DndContext

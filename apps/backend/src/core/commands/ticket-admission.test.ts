@@ -361,3 +361,38 @@ test("Create & Build is admitted on a command node, and a leaf saves nothing whe
     ticketOperationId: admission!.operationId,
   });
 });
+
+test("a command node replays a story ticket's launch under the original request id", async () => {
+  const { home } = await fleet(0);
+  const projectId = home.project.id;
+  const task = await home.h.storage.kanban.addKanbanTask(projectId, "Story ticket", "Implement");
+  let starts = 0;
+  Object.assign(home.h.context, {
+    buildPipelines: {
+      start: (
+        input: Parameters<typeof seed>[1],
+        _coordinator: unknown,
+        ticketOperationId: string,
+        reservedId: string,
+      ) => {
+        starts++;
+        return seed(home, input, "creating-environment", { id: reservedId, ticketOperationId });
+      },
+    },
+  });
+  const lookup = { projectId, taskId: task.id, requestId: "story-build" };
+  const request = {
+    ...lookup,
+    revision: task.updatedAt ?? task.createdAt,
+    source: { type: "kanban", taskId: task.id },
+    environmentType: "local",
+    agentType: "codex",
+    includeComments: true,
+  };
+  const pipeline = await admit(home, request);
+  expect(await admit(home, request)).toMatchObject({ id: pipeline.id });
+  expect(starts).toBe(1);
+  expect(await invoke(home.h, "get_ticket_operation", lookup)).toMatchObject({
+    operation: { state: "succeeded", ticketId: task.id, pipelineId: pipeline.id },
+  });
+});

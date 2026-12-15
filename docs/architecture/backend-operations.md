@@ -299,7 +299,19 @@ of individual ticket edits.
   identifiers, the revision and a digest of the choices, at most 32 entries)
   until it sees the outcome. The next launch of that ticket reconciles the
   key first, so losing both the reply and the status read, or reloading,
-  never sends a second key for the same launch.
+  never sends a second key for the same launch. Build refuses before saving
+  a key when the admitting node or the node that runs the build has a
+  negotiated pipelines range without v3 (older, or newer only). A machine
+  with no negotiated range that answers `unknown-command` to both
+  `launch_ticket_build` and `get_ticket_operation` started nothing, so its
+  key is dropped and Build asks for an update instead of offering a replay.
+  If the status read fails, Build shows the error and offers a retry with
+  the original key. A subsequent click checks status again before
+  replaying. Replay requires the same revision and choices, a request
+  within receipt retention and no earlier confirmation that the build was
+  starting; an answer that the build is still starting records the owner's
+  identity and withdraws any retry offer, so a later failed read cannot
+  replay it and a later answer from another owner is reported.
 - `get_ticket_operation` reads by project and optional request key. Supply a
   ticket ID to find its creation or launch. The owner reconciles the receipt
   with its pipeline and environment, including setup approval and failure.

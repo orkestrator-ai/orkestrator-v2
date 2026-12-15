@@ -21,7 +21,10 @@ import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activati
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import type { TicketOperationSnapshot } from "@orkestrator/protocol/contract/domains/pipelines";
-import { isTerminalPublicOperationState } from "@orkestrator/protocol/public-api";
+import {
+  isTerminalPublicOperationState,
+  PUBLIC_OPERATION_RETENTION,
+} from "@orkestrator/protocol/public-api";
 import type { DefaultAgent, EnvironmentType, NetworkAccessMode } from "@/types";
 import type { KanbanTask } from "@/lib/backend";
 import type { PaneNode } from "@/types/paneLayout";
@@ -31,6 +34,10 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { createLaunchesApi, type LaunchesApi } from "@/lib/backend/launches";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
+import type { BackendId } from "@orkestrator/protocol/federation";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
+import type { WindowScope } from "@/lib/node-scope/window-scope";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import type { BuildLaunchMachineChoice } from "@/components/build/build-machines";
 
@@ -96,6 +103,8 @@ interface PendingLaunch {
   /** A digest of everything else the launch sent. */
   fingerprint: string;
   savedAt: number;
+  /** The user was offered a same-key retry after an unavailable status read. */
+  retryOffered?: boolean;
 }
 
 const PENDING_LAUNCHES_KEY = "orkestrator.pending-build-launches.v1";
@@ -103,6 +112,19 @@ const PENDING_LAUNCHES_KEY = "orkestrator.pending-build-launches.v1";
 export const MAX_PENDING_LAUNCHES = 32;
 /** Used only when the browser refuses storage. */
 let unstoredPendingLaunches: PendingLaunch[] = [];
+
+function buildErrorMessage(error: unknown): string {
+  return error instanceof Error
+    ? error.message
+    : typeof error === "string"
+      ? error
+      : "Unknown error";
+}
+
+function buildErrorSentence(error: unknown): string {
+  const message = buildErrorMessage(error).trim();
+  return /[.!?]$/.test(message) ? message : `${message}.`;
+}
 
 function launchStorage(): Storage | null {
   try {
@@ -122,6 +144,7 @@ function isPendingLaunch(value: unknown): value is PendingLaunch {
     typeof entry.revision === "string" &&
     typeof entry.fingerprint === "string" &&
     typeof entry.savedAt === "number" &&
+    (entry.retryOffered === undefined || typeof entry.retryOffered === "boolean") &&
     (entry.installationId === undefined || typeof entry.installationId === "string") &&
     (entry.namespace === undefined || typeof entry.namespace === "string")
   );
@@ -170,6 +193,106 @@ function dropPendingLaunch(key: string, requestId: string) {
   const entries = readPendingLaunches();
   const kept = entries.filter((entry) => entry.key !== key || entry.requestId !== requestId);
   if (kept.length !== entries.length) writePendingLaunches(kept);
+}
+
+/** The stored entry for `previous`'s request, unless another launch has replaced or settled it. */
+function currentPendingLaunch(previous: PendingLaunch): PendingLaunch | undefined {
+  const latest = readPendingLaunch(previous.key);
+  return latest?.requestId === previous.requestId ? latest : undefined;
+}
+
+/**
+ * Records that the owner reported `requestId` as still starting: its identity,
+ * so a later answer from another owner is detected, and no retry offer, so a
+ * later failed read can never replay it.
+ */
+function confirmStarting(
+  key: string,
+  requestId: string,
+  answer: Pick<TicketOperationSnapshot, "installationId" | "namespace">,
+) {
+  const latest = readPendingLaunch(key);
+  if (latest?.requestId !== requestId) return;
+  const { retryOffered: _offered, ...rest } = latest;
+  savePendingLaunch({
+    ...rest,
+    installationId: answer.installationId,
+    namespace: answer.namespace,
+  });
+}
+
+/**
+ * A failed read never authorizes a fresh request or a replay outside receipt
+ * retention. Decided on the latest stored record, not the one read before the
+ * status call: a concurrent click may have confirmed the build meanwhile.
+ */
+function checkBuildRetry(previous: PendingLaunch, sameLaunch: boolean, error: unknown): string {
+  const reason = `Could not check the previous build. ${buildErrorSentence(error)}`;
+  const latest = currentPendingLaunch(previous);
+  if (!latest) throw new Error(reason);
+  if (latest.installationId)
+    throw new Error(
+      `${reason} The build was already starting. Reconnect and press Build to check again.`,
+    );
+  if (!sameLaunch)
+    throw new Error(
+      `${reason} The ticket or build settings changed. Check the original build before trying again.`,
+    );
+  const age = Date.now() - latest.savedAt;
+  if (age < 0 || age >= PUBLIC_OPERATION_RETENTION.retentionMs)
+    throw new Error(
+      `${reason} The original request may have expired. Reconnect to check its status before starting again.`,
+    );
+  if (!latest.retryOffered) {
+    savePendingLaunch({ ...latest, retryOffered: true });
+    throw new Error(
+      `${reason} Press Build again with the same settings to retry the original request.`,
+    );
+  }
+  return reason;
+}
+
+/** `launch_ticket_build` and `get_ticket_operation` arrived in pipelines v3. */
+const TICKET_BUILD_PIPELINES_VERSION = 3;
+/**
+ * The newest pipelines version this client speaks (`pipelinesDomain.version`;
+ * not imported, so the domain module stays off the startup path).
+ */
+const CLIENT_PIPELINES_VERSION = 3;
+
+/**
+ * Why `scope`'s negotiated range cannot serve ticket builds, or null when it
+ * can or the node has not said (a legacy or unopened scope).
+ */
+function ticketBuildIncompatibility(scope: NodeScope | null, label: string): string | null {
+  const domains = scope?.client.domains.get();
+  if (!domains) return null;
+  const range = domains.pipelines;
+  if (range && range.min <= CLIENT_PIPELINES_VERSION && range.max >= TICKET_BUILD_PIPELINES_VERSION)
+    return null;
+  if (range && range.min > CLIENT_PIPELINES_VERSION)
+    return `Ticket builds need pipelines v${TICKET_BUILD_PIPELINES_VERSION}, but ${label} supports only v${range.min}–v${range.max}. Update this app, then press Build again.`;
+  return `Ticket builds require pipelines v${TICKET_BUILD_PIPELINES_VERSION}. ${label[0]!.toUpperCase()}${label.slice(1)} advertises ${range ? `v${range.max}` : "no pipelines support"}. Update the backend and reconnect, then press Build again.`;
+}
+
+function commandScopeOrNull(windowScope: WindowScope): NodeScope | null {
+  try {
+    return windowScope.commandScope();
+  } catch {
+    return null;
+  }
+}
+
+/** The node answered that it has no such command: it predates ticket builds. */
+function isUnknownCommand(error: unknown, command: string): boolean {
+  return (
+    incompatibility(error, command)?.code === "unknown-command" ||
+    incompatibility(error)?.code === "unknown-command"
+  );
+}
+
+function unsupportedOwnerMessage(): string {
+  return `Ticket builds require pipelines v${TICKET_BUILD_PIPELINES_VERSION}. The machine running the build does not support them. Update its backend and reconnect, then press Build again.`;
 }
 
 function pendingLaunchKey(
@@ -298,9 +421,27 @@ export function useBuildPipeline() {
         // leaf, which relays it to its one command node for admission
         // (`ticket-launch-relay.ts`); every other owner admits it itself.
         const routed = ticket.source.type !== "github" && (!!target || scope.role === "leaf");
+        // Both ticket commands arrived in pipelines v3. A negotiated refusal
+        // happens before dispatch, so it must never create a pending request.
+        // Every node that serves one of them is checked: the admitting node
+        // and the owner. A machine with no open scope has no negotiated
+        // range; its unknown-command answers are handled below instead.
+        const launcher = routed ? windowScope.commandScope() : scope;
+        const ownerScope =
+          target?.machine === undefined
+            ? scope
+            : target.machine === null
+              ? commandScopeOrNull(windowScope)
+              : windowScope.get(target.machine as BackendId);
+        const refusal =
+          (target && !routed ? null : ticketBuildIncompatibility(launcher, "this node")) ??
+          (ownerScope === launcher
+            ? null
+            : ticketBuildIncompatibility(ownerScope, "the machine running the build"));
+        if (refusal) throw new Error(refusal);
         const launch = (input: Parameters<LaunchesApi["launchBuildPipeline"]>[0]) =>
           routed
-            ? backendForScope(windowScope.commandScope()).launchBuildPipeline({
+            ? backendForScope(launcher).launchBuildPipeline({
                 ...input,
                 nodeId: target ? (target.machine ?? null) : scope.nodeId,
               })
@@ -331,10 +472,33 @@ export function useBuildPipeline() {
         let authoritative: { id: string; environmentId?: string | null } | undefined;
         const previous = pendingKey ? readPendingLaunch(pendingKey) : undefined;
         if (pendingKey && previous) {
-          const answer = await status(previous.requestId).catch(() => {
-            throw new Error("Could not confirm this ticket's previous build request. Try again.");
-          });
-          const outcome = launchOutcome(answer, previous.installationId);
+          const sameLaunch =
+            previous.revision === choices.revision && previous.fingerprint === fingerprint;
+          const outcome = await status(previous.requestId).then(
+            (answer) => {
+              const latest = currentPendingLaunch(previous) ?? previous;
+              const outcome = launchOutcome(answer, latest.installationId);
+              if (outcome.kind === "active")
+                confirmStarting(previous.key, previous.requestId, answer);
+              return outcome;
+            },
+            async (error: unknown) => {
+              // An owner without the command has no record of the key: keep
+              // it for after the update, and never replay into that owner.
+              if (isUnknownCommand(error, "get_ticket_operation"))
+                throw new Error(unsupportedOwnerMessage());
+              const reason = checkBuildRetry(previous, sameLaunch, error);
+              // Only an explicit repeat with identical intent may replay a lost
+              // request. Both admission and the owner deduplicate by this id.
+              const pipeline = await launch({ requestId: previous.requestId, ...choices }).catch(
+                (retryError) => {
+                  throw new Error(`${reason} Retry failed. ${buildErrorMessage(retryError)}`);
+                },
+              );
+              return { kind: "replayed", pipeline } as const;
+            },
+          );
+          if (outcome.kind === "replayed") authoritative = outcome.pipeline;
           if (outcome.kind === "active")
             throw new Error("This ticket's previous build request is still starting.");
           dropPendingLaunch(pendingKey, previous.requestId);
@@ -343,11 +507,7 @@ export function useBuildPipeline() {
               "The backend changed since this ticket's last build request. Check the board before starting again.",
             );
           // The same launch already started: open it instead of starting another.
-          if (
-            outcome.kind === "started" &&
-            previous.revision === choices.revision &&
-            previous.fingerprint === fingerprint
-          )
+          if (outcome.kind === "started" && sameLaunch)
             authoritative = await admittedBuild(
               outcome,
               new Error("The build started but could not be loaded. Check the board."),
@@ -369,18 +529,24 @@ export function useBuildPipeline() {
           authoritative = await launch({ requestId, ...options.destination, ...choices }).catch(
             async (error) => {
               // A lost launch response does not authorize a second start.
-              const answer = await status(requestId).catch(() => {
+              const answer = await status(requestId).catch((statusError) => {
+                // Neither node knows the commands, so nothing was started:
+                // forget the key rather than offer a replay.
+                if (
+                  isUnknownCommand(error, "launch_ticket_build") &&
+                  isUnknownCommand(statusError, "get_ticket_operation")
+                ) {
+                  if (pending) dropPendingLaunch(pending.key, requestId);
+                  throw new Error(unsupportedOwnerMessage());
+                }
                 // Unknown outcome: the key stays for the next attempt.
-                throw error;
+                throw new Error(
+                  `${buildErrorSentence(error)} Could not check build status. ${buildErrorSentence(statusError)}`,
+                );
               });
               const outcome = launchOutcome(answer, options.destination?.installationId);
               if (outcome.kind === "active") {
-                if (pending)
-                  savePendingLaunch({
-                    ...pending,
-                    installationId: answer.installationId,
-                    namespace: answer.namespace,
-                  });
+                if (pending) confirmStarting(pending.key, requestId, answer);
                 throw error;
               }
               if (pending) dropPendingLaunch(pending.key, requestId);
@@ -431,7 +597,7 @@ export function useBuildPipeline() {
           projectId: ticket.projectId,
           error: formatLogError(error),
         });
-        const message = error instanceof Error ? error.message : "Unknown error";
+        const message = buildErrorMessage(error);
         toast.error(
           options.openEnvironment === false
             ? `Failed to start the build of "${ticket.title}"`

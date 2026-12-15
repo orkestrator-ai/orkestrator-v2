@@ -188,6 +188,53 @@ test("rollback of a failed setup leaves a newer manual Resolve token intact", as
   });
 });
 
+test("a failed manual Resolve gives the token back to the automatic Resolve it replaced", async () => {
+  await fixture(async (storage, context) => {
+    expect(await launch(args, context)).toMatchObject({ status: "accepted" });
+    const head = "a".repeat(40);
+    const base = "b".repeat(40);
+    await storage.updateEnvironment("env", {
+      autoMergeResolveCompletedAt: "2026-01-01T00:00:00.000Z",
+      autoMergeResolveHeadSha: head,
+      autoMergeResolveBaseSha: base,
+      autoMergeResolveRetryReason: "head",
+    });
+    const before = (await storage.getEnvironment("env"))!;
+    expect(before.resolveOutcomeRequestId).toBe("attempt-1");
+    context.nativeAgents!.ensureSession = mock(async () => {
+      throw new Error("manual setup failed");
+    }) as never;
+    await expect(
+      launch({ ...args, autoMergePrUrl: undefined, requestId: "manual" }, context),
+    ).rejects.toThrow("manual setup failed");
+    const after = (await storage.getEnvironment("env"))!;
+    expect(after).toMatchObject({
+      prRecheckAfterAgentCompletionArmedAt: before.prRecheckAfterAgentCompletionArmedAt,
+      autoMergeResolveRequestId: "attempt-1",
+      resolveOutcomeRequestId: "attempt-1",
+      autoMergeResolveCompletedAt: "2026-01-01T00:00:00.000Z",
+      autoMergeResolveHeadSha: head,
+      autoMergeResolveBaseSha: base,
+      autoMergeResolveRetryReason: "head",
+    });
+  });
+});
+
+test("a manual Resolve that joins an identical earlier dispatch answers with that dispatch", async () => {
+  await fixture(async (storage, context) => {
+    const manual = { ...args, autoMergePrUrl: undefined, tabReuse: "any-agent" };
+    expect(await launch({ ...manual, requestId: "manual-1" }, context)).toMatchObject({
+      status: "accepted",
+    });
+    // The first press is still running when the same Resolve is pressed again.
+    expect(await launch({ ...manual, requestId: "manual-2" }, context)).toMatchObject({
+      dispatchRequestId: "manual-1",
+    });
+    expect(context.nativeAgents!.dispatchIntent).toHaveBeenCalledTimes(1);
+    expect((await storage.getEnvironment("env"))!.resolveOutcomeRequestId).toBe("manual-1");
+  });
+});
+
 test("a failed Resolve keeps its recoverable identity through storage restart", async () => {
   await fixture(async (storage, context, dir) => {
     context.nativeAgents!.ensureSession = mock(async () => {
@@ -291,6 +338,99 @@ test("a later conflict episode sends Resolve again to the same settled tab", asy
       status: "skipped",
     });
     expect(dispatchIntent).toHaveBeenCalledTimes(2);
+    await storage.updateEnvironment("env", {
+      prRecheckAfterAgentCompletionArmedAt: undefined,
+      prBaseBranch: "develop",
+      autoMergeResolveEpisodes: 1,
+      autoMergeResolveRetryReason: "unchanged",
+      autoMergeResolveLastRequestId: "episode-2",
+    });
+    expect(await launch({ ...automatic, requestId: "retry" }, context)).toMatchObject({
+      reused: true,
+      tabId,
+    });
+    expect(dispatchIntent.mock.calls[2]?.[0]).toMatchObject({
+      prompt: expect.stringContaining(
+        "Auto-merge retry 1. GitHub still reports conflicts with origin/develop. Neither remote commit changed.",
+      ),
+    });
+    // The previous attempt ran in a conversation that is gone: the open tab
+    // never saw the instructions a short follow-up would resume.
+    await storage.updateEnvironment("env", {
+      prRecheckAfterAgentCompletionArmedAt: undefined,
+      autoMergeResolveEpisodes: 2,
+      autoMergeResolveLastRequestId: "attempt-in-closed-tab",
+    });
+    expect(await launch({ ...automatic, requestId: "retry-2" }, context)).toMatchObject({
+      reused: true,
+      tabId,
+    });
+    expect(dispatchIntent.mock.calls[3]?.[0]).toMatchObject({
+      requestId: "retry-2",
+      prompt: args.prompt,
+    });
+  });
+});
+
+test("a retry continues in the conversation that ran the previous attempt", async () => {
+  await fixture(async (storage, context) => {
+    const dispatchIntent = mock(
+      async (input: {
+        environmentId: string;
+        agent: "claude";
+        logicalSessionKey: string;
+        requestId: string;
+      }) => {
+        const key = nativeAgentSessionStorageKey(
+          input.environmentId,
+          input.agent,
+          input.logicalSessionKey,
+        );
+        if (!(await storage.getNativeAgentSession(key)))
+          await storage.adoptNativeAgentSession({
+            key,
+            environmentId: input.environmentId,
+            agent: input.agent,
+            logicalSessionKey: input.logicalSessionKey,
+            providerSessionId: `session-${input.requestId}`,
+          });
+        await storage.dispatchNativeAgentPromptOnce(key, input.requestId, async () => {});
+        // Settled turns, so neither tab holds work a retry has to wait behind.
+        await storage.recordNativeAgentTurnOutcome(key, `session-${input.requestId}`, {
+          requestId: input.requestId,
+          outcome: "completed",
+          observedAt: new Date().toISOString(),
+        });
+        return { outcome: "accepted" };
+      },
+    );
+    context.nativeAgents!.dispatchIntent = dispatchIntent as never;
+    const automatic = { ...args, tabReuse: "any-agent" };
+    // An older Resolve tab ran the attempt; a newer one, opened by hand, did not.
+    const older = (await launch({ ...automatic, requestId: "attempt" }, context)) as {
+      tabId: string;
+    };
+    await nextEpisode(storage);
+    const newer = (await launch(
+      { ...args, autoMergePrUrl: undefined, requestId: "manual-newer" },
+      context,
+    )) as { tabId: string };
+    expect(newer.tabId).not.toBe(older.tabId);
+    await storage.updateEnvironment("env", {
+      prRecheckAfterAgentCompletionArmedAt: undefined,
+      prBaseBranch: "develop",
+      autoMergeResolveEpisodes: 1,
+      autoMergeResolveRetryReason: "head",
+      autoMergeResolveLastRequestId: "attempt",
+    });
+    expect(await launch({ ...automatic, requestId: "retry" }, context)).toMatchObject({
+      reused: true,
+      tabId: older.tabId,
+    });
+    expect(dispatchIntent.mock.calls.at(-1)?.[0]).toMatchObject({
+      logicalSessionKey: `env-env:${older.tabId}`,
+      prompt: expect.stringContaining("Auto-merge retry 1."),
+    });
   });
 });
 
@@ -474,5 +614,21 @@ test("a thrown reused-tab dispatch retains episode ownership and its ambiguous r
       status: "skipped",
     });
     expect(context.nativeAgents!.dispatchIntent).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("a retry without an open conversation still gets the full instructions", async () => {
+  await fixture(async (storage, context) => {
+    await storage.updateEnvironment("env", {
+      prBaseBranch: "develop",
+      autoMergeResolveEpisodes: 1,
+      autoMergeResolveRetryReason: "head",
+    });
+    expect(await launch({ ...args, tabReuse: "any-agent" }, context)).toMatchObject({
+      status: "accepted",
+    });
+    expect(context.nativeAgents!.dispatchIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: args.prompt }),
+    );
   });
 });

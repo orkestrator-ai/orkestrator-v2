@@ -4,6 +4,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/protocol/pr-monitor";
 import type { PrTargetRepositorySettings } from "@orkestrator/protocol/git-workflow-prompts";
 import {
+  type PrAutoMergeOptions,
   decideAutoMerge,
   PR_AUTO_MERGE_RESOLVE_SETTLE_MS,
   PR_AUTO_MERGE_RETRY_BASE_MS,
@@ -143,6 +144,7 @@ function harness(
   initial: Environment,
   defaultLogging = false,
   resolveSettled?: (environmentId: string) => boolean,
+  checks: Pick<PrAutoMergeOptions, "confirmConflict" | "resolveOutcome"> = {},
 ) {
   let stored = initial;
   let monitorState: PrMonitorEnvironmentState | null = monitor(initial);
@@ -195,6 +197,7 @@ function harness(
       return () => listeners.delete(listener);
     },
     monitorState: () => monitorState,
+    ...checks,
     ...(resolveSettled
       ? { resolveSettled: async (environmentId: string) => resolveSettled(environmentId) }
       : {}),
@@ -1007,6 +1010,7 @@ test("an automatic Resolve records the head it starts from", async () => {
   h.onInvoke((command) => {
     if (command === "launch_native_agent_job")
       void h.storage.updateEnvironment("env-1", {
+        autoMergeResolveRequestId: "automatic",
         prRecheckAfterAgentCompletionArmedAt: new Date().toISOString(),
       });
   });
@@ -1088,3 +1092,238 @@ for (const previousError of [null, "Earlier merge failure"]) {
     h.controller.dispose();
   });
 }
+
+const base = "d".repeat(40);
+const previous = resolvingEnvironment({
+  autoMergeResolveCompletedAt: isoAgo(PR_AUTO_MERGE_RESOLVE_SETTLE_MS + 10_000),
+  autoMergeResolveRequestId: "resolve-1",
+  autoMergeResolveHeadSha: HEAD_BEFORE,
+  autoMergeResolveBaseSha: base,
+  prBaseBranch: "develop",
+});
+
+test.each(["interrupted", "failed", "unknown"] as const)(
+  "pauses a %s Resolve before another dispatch",
+  async (outcome) => {
+    const h = harness(previous, false, () => true, { resolveOutcome: async () => outcome });
+    try {
+      await h.controller.evaluate("env-1");
+      expect(h.stored.autoMerge).toBe(false);
+      expect(h.stored.autoMergeError).toContain("Inspect the Resolve tab");
+      expect(h.invocations).toHaveLength(0);
+    } finally {
+      h.controller.dispose();
+    }
+  },
+);
+
+test.each([
+  ["unchanged", HEAD_BEFORE, base, 1],
+  ["head", HEAD_AFTER, base, 1],
+  ["base", HEAD_AFTER, "e".repeat(40), 0],
+] as const)(
+  "confirms both commits before retrying (%s)",
+  async (reason, headSha, baseSha, attempts) => {
+    let confirmed = false;
+    const h = harness(previous, false, () => true, {
+      resolveOutcome: async () => "completed",
+      confirmConflict: async () => ({
+        url: PR_URL,
+        state: "open",
+        headSha,
+        baseSha: confirmed ? baseSha : "f".repeat(40),
+        baseBranch: "develop",
+        hasMergeConflicts: true,
+        checkSummary: null,
+        checkSummaryStatus: "skipped",
+      }),
+    });
+    try {
+      h.setMonitor(monitor(previous, { headSha, baseSha }));
+      await h.controller.evaluate("env-1");
+      expect(h.stored.prRecheckAfterAgentCompletionArmedAt).toBeTruthy();
+      expect(h.invocations).toHaveLength(0);
+      confirmed = true;
+      await h.controller.evaluate("env-1");
+      await flush();
+      expect(h.invocations).toHaveLength(1);
+      expect(h.stored.autoMergeResolveRetryReason).toBe(reason);
+      expect(h.stored.autoMergeResolveAttempts).toBe(attempts);
+    } finally {
+      h.controller.dispose();
+    }
+  },
+);
+
+test("two unchanged attempts stop early", async () => {
+  const h = harness({
+    ...previous,
+    autoMergeResolveRetryReason: "unchanged",
+    autoMergeResolveEpisodes: 1,
+    autoMergeResolveAttempts: 1,
+  });
+  try {
+    h.setMonitor(monitor(previous, { headSha: HEAD_BEFORE, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    expect(h.stored.autoMerge).toBe(false);
+    expect(h.stored.autoMergeError).toContain("both branches unchanged");
+    expect(h.invocations).toHaveLength(0);
+  } finally {
+    h.controller.dispose();
+  }
+});
+
+function confirmedPair(headSha: string, baseSha: string) {
+  return async () => ({
+    url: PR_URL,
+    state: "open" as const,
+    headSha,
+    baseSha,
+    baseBranch: "develop",
+    hasMergeConflicts: true,
+    checkSummary: null,
+    checkSummaryStatus: "skipped" as const,
+  });
+}
+
+test("a Resolve whose outcome is still being read keeps its token and auto-merge", async () => {
+  const h = harness(previous, false, () => true, { resolveOutcome: async () => "pending" });
+  try {
+    h.setMonitor(monitor(previous, { headSha: HEAD_AFTER, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    await flush();
+    expect(h.stored.autoMerge).toBe(true);
+    expect(h.stored.autoMergeError ?? null).toBeNull();
+    expect(h.stored.prRecheckAfterAgentCompletionArmedAt).toBe(
+      previous.prRecheckAfterAgentCompletionArmedAt,
+    );
+    expect(h.invocations).toHaveLength(0);
+  } finally {
+    h.controller.dispose();
+  }
+});
+
+test("the armed turn's outcome is read from its own request after auto-merge was restated", async () => {
+  const asked: string[] = [];
+  // Turning auto-merge off and on cleared the reusable launch identity.
+  const restated = { ...previous, autoMergeResolveRequestId: undefined };
+  const h = harness({ ...restated, resolveOutcomeRequestId: "turn-1" }, false, () => true, {
+    resolveOutcome: async (_id, requestId) => {
+      asked.push(requestId);
+      return "completed";
+    },
+    confirmConflict: confirmedPair(HEAD_AFTER, base),
+  });
+  try {
+    h.setMonitor(monitor(previous, { headSha: HEAD_AFTER, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    await flush();
+    expect(asked[0]).toBe("turn-1");
+    expect(h.stored.autoMerge).toBe(true);
+    expect(h.stored.autoMergeResolveEpisodes).toBe(1);
+    expect(h.stored.autoMergeResolveLastRequestId).toBe("turn-1");
+    expect(h.invocations).toHaveLength(1);
+  } finally {
+    h.controller.dispose();
+  }
+});
+
+test("a token armed without a request (an older client) retries on settled tabs alone", async () => {
+  const asked: string[] = [];
+  const h = harness({ ...previous, autoMergeResolveRequestId: undefined }, false, () => true, {
+    resolveOutcome: async (_id, requestId) => {
+      asked.push(requestId);
+      return "unknown";
+    },
+    confirmConflict: confirmedPair(HEAD_AFTER, base),
+  });
+  try {
+    h.setMonitor(monitor(previous, { headSha: HEAD_AFTER, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    await flush();
+    expect(asked).toEqual([]);
+    expect(h.stored.autoMerge).toBe(true);
+    expect(h.invocations).toHaveLength(1);
+  } finally {
+    h.controller.dispose();
+  }
+});
+
+test("a reading that changes during the final settle check needs its own confirmation", async () => {
+  let settledCalls = 0;
+  const newer = monitor(previous, {
+    headSha: "c".repeat(40),
+    baseSha: base,
+    lastSuccessfulCheckStartedAt: new Date(Date.now() + 1_000).toISOString(),
+  });
+  const h = harness(
+    previous,
+    false,
+    () => {
+      settledCalls += 1;
+      // The monitor publishes a new conflicting head while the last check runs.
+      if (settledCalls === 2) h.setMonitor(newer);
+      return true;
+    },
+    {
+      resolveOutcome: async () => "completed",
+      // GitHub confirms only the pair the controller first saw.
+      confirmConflict: confirmedPair(HEAD_AFTER, base),
+    },
+  );
+  try {
+    h.setMonitor(monitor(previous, { headSha: HEAD_AFTER, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    await flush();
+    expect(settledCalls).toBeGreaterThanOrEqual(2);
+    expect(h.stored.autoMergeResolveAttempts ?? 0).toBe(0);
+    expect(h.stored.autoMergeResolveEpisodes ?? 0).toBe(0);
+    expect(h.stored.prRecheckAfterAgentCompletionArmedAt).toBe(
+      previous.prRecheckAfterAgentCompletionArmedAt,
+    );
+    expect(h.invocations).toHaveLength(0);
+  } finally {
+    h.controller.dispose();
+  }
+});
+
+test("a reading without a rollup-confirmed head still retries from the detected pair", async () => {
+  const h = harness(previous, false, () => true, {
+    resolveOutcome: async () => "completed",
+    confirmConflict: confirmedPair(HEAD_AFTER, base),
+  });
+  try {
+    // A throttled or failed rollup read withholds `headSha`, not the detection's head.
+    h.setMonitor(monitor(previous, { headSha: null, detectedHeadSha: HEAD_AFTER, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    await flush();
+    expect(h.stored.autoMergeResolveRetryReason).toBe("head");
+    expect(h.invocations).toHaveLength(1);
+  } finally {
+    h.controller.dispose();
+  }
+});
+
+test("a reading with neither commit says why the retry waits instead of stalling silently", async () => {
+  const h = harness(previous, false, () => true, {
+    resolveOutcome: async () => "completed",
+    confirmConflict: confirmedPair(HEAD_AFTER, base),
+  });
+  try {
+    h.setMonitor(monitor(previous, { headSha: null, detectedHeadSha: null, baseSha: null }));
+    await h.controller.evaluate("env-1");
+    await flush();
+    expect(h.stored.autoMerge).toBe(true);
+    expect(h.stored.autoMergeError).toContain("head and base commits");
+    expect(h.stored.prRecheckAfterAgentCompletionArmedAt).toBeTruthy();
+    expect(h.invocations).toHaveLength(0);
+    // Once both commits are reported, the retry proceeds and the notice goes.
+    h.setMonitor(monitor(previous, { headSha: HEAD_AFTER, baseSha: base }));
+    await h.controller.evaluate("env-1");
+    await flush();
+    expect(h.invocations).toHaveLength(1);
+    expect(h.stored.autoMergeError ?? null).toBeNull();
+  } finally {
+    h.controller.dispose();
+  }
+});

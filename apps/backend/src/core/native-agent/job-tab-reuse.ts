@@ -5,6 +5,7 @@ import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-res
 import type { CommandContext } from "../commands/index.js";
 import { nativeAgentJobReceiptIsActive, type NativeAgentJobCompletionAction } from "../models.js";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
+import { latestRequestOf } from "./request-lineage.js";
 import { createHash } from "node:crypto";
 import {
   nativePromptQueueKey,
@@ -38,6 +39,11 @@ interface ResendInput {
   agent: AgentPlatform;
   enabledAgents: readonly AgentPlatform[];
   prompt: string;
+  /**
+   * A shorter prompt for the conversation that ran `afterRequestId`. Any other
+   * conversation never saw the instructions it refers to, so it gets `prompt`.
+   */
+  continuation?: { prompt: string; afterRequestId: string };
   mode: "plan" | "build";
   /** Only what the caller chose itself; an absent field keeps the tab's own value. */
   selection: { model?: string; reasoningEffort?: string; fastMode?: boolean };
@@ -63,7 +69,26 @@ function followed(receipt: { requestId: string; dispatchRequestId?: string }) {
     : {};
 }
 
-/** The candidate whose conversation was used last; a tab with no session ranks below any other. */
+/** The prompts a request may carry: the full one and, when offered, the continuation. */
+function candidatePrompts(input: ResendInput): string[] {
+  return input.continuation ? [input.prompt, input.continuation.prompt] : [input.prompt];
+}
+
+/** Whether `session` is the conversation the continuation prompt was written for. */
+function continuesIn(
+  input: ResendInput,
+  session: Parameters<typeof latestRequestOf>[0] | null | undefined,
+): boolean {
+  return !!input.continuation && !!session
+    ? latestRequestOf(session, input.continuation.afterRequestId) !== undefined
+    : false;
+}
+
+/**
+ * The candidate whose conversation was used last; a tab with no session ranks
+ * below any other. A tab with ambiguous work outranks every other, then the
+ * tab holding the continuation's previous request.
+ */
 async function mostRecentJobTab(
   context: CommandContext,
   input: ResendInput,
@@ -76,6 +101,10 @@ async function mostRecentJobTab(
   );
   let latest: { tab: NativeTabInfo; updatedAt: string } | null = null;
   let pending: NativeTabInfo | null = null;
+  let continuing: { tab: NativeTabInfo; updatedAt: string } | null = null;
+  const fingerprints = candidatePrompts(input).map((prompt) =>
+    jobPromptFingerprint(prompt, input.mode),
+  );
   for (const tab of tabs) {
     const session = await context.storage.getNativeAgentSession(
       nativeAgentSessionStorageKey(
@@ -100,15 +129,17 @@ async function mostRecentJobTab(
       input.tabReuse === "any-agent" &&
       queue?.jobReceipts?.some(
         (receipt) =>
-          receipt.fingerprint === jobPromptFingerprint(input.prompt, input.mode) &&
+          fingerprints.includes(receipt.fingerprint) &&
           nativeAgentJobReceiptIsActive(receipt, session, queue),
       )
     )
       pending ??= tab;
     const updatedAt = session?.updatedAt ?? "";
     if (!latest || updatedAt >= latest.updatedAt) latest = { tab, updatedAt };
+    if (continuesIn(input, session) && (!continuing || updatedAt >= continuing.updatedAt))
+      continuing = { tab, updatedAt };
   }
-  return pending ?? latest?.tab ?? null;
+  return pending ?? continuing?.tab ?? latest?.tab ?? null;
 }
 
 /** Whether the provider lets an existing conversation change what the dialog chose. */
@@ -156,12 +187,15 @@ export async function resendToOpenJobTab(
     const separator = queue.queueKey.indexOf("\0");
     const agent = queue.queueKey.slice(0, separator) as AgentPlatform;
     const logicalSessionKey = queue.queueKey.slice(separator + 1);
-    const fingerprint = jobPromptFingerprint(
-      input.prompt,
-      input.mode,
-      input.tabReuse === "same-agent" ? input.selection : {},
+    // A retry under the same ID may have chosen either prompt the first time.
+    const fingerprints = candidatePrompts(input).map((prompt) =>
+      jobPromptFingerprint(
+        prompt,
+        input.mode,
+        input.tabReuse === "same-agent" ? input.selection : {},
+      ),
     );
-    if (receipt.fingerprint !== fingerprint) throw new Error("Job request ID conflict");
+    if (!fingerprints.includes(receipt.fingerprint)) throw new Error("Job request ID conflict");
     if (receipt.status === "unknown")
       await nativeAgents.promptReadiness({
         environmentId: input.environmentId,
@@ -203,6 +237,12 @@ export async function resendToOpenJobTab(
   const persisted = await context.storage.getNativeAgentSession(
     nativeAgentSessionStorageKey(input.environmentId, tab.agent, logicalSessionKey),
   );
+  // Settle the prompt once the conversation is known: only the one that ran
+  // the previous attempt holds the instructions a continuation resumes.
+  if (input.continuation) {
+    const prompt = continuesIn(input, persisted) ? input.continuation.prompt : input.prompt;
+    input = { ...input, prompt, continuation: undefined };
+  }
   const queueKey = nativePromptQueueKey(tab.agent, logicalSessionKey);
   const queue = await context.storage.getPromptQueue(queueKey);
   const ambiguous =

@@ -5,6 +5,10 @@ import path from "node:path";
 import type { CommandContext } from "../commands/context.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import { createEnvironment, StorageService } from "../storage/service.js";
+import type { PrMonitorEnvironmentState } from "@orkestrator/protocol/pr-monitor";
+import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
+import { PR_AUTO_MERGE_RESOLVE_SETTLE_MS, PrAutoMergeController } from "./pr-auto-merge.js";
+import { resolveOutcome } from "./pr-resolve-retry.js";
 
 async function withStorage(run: (storage: StorageService, dir: string) => Promise<void>) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-auto-merge-"));
@@ -339,9 +343,12 @@ test("completion of another tab cannot release a running Resolve", async () => {
         { environmentId: env.id, turnOutcomes: [{ requestId: "resolve-request" }] },
       ] as never);
       await complete({ environmentId: env.id }, context);
-      expect((await storage.getEnvironment(env.id))?.autoMergeResolveCompletedAt).toEqual(
-        expect.any(String),
-      );
+      const completed = (await storage.getEnvironment(env.id))?.autoMergeResolveCompletedAt;
+      expect(completed).toEqual(expect.any(String));
+      const earlier = new Date(Date.now() - 10000).toISOString();
+      await storage.updateEnvironment(env.id, { autoMergeResolveCompletedAt: earlier });
+      await complete({ environmentId: env.id }, context);
+      expect((await storage.getEnvironment(env.id))?.autoMergeResolveCompletedAt).toBe(earlier);
     } finally {
       sessions.mockRestore();
     }
@@ -451,5 +458,178 @@ test("the consecutive Resolve episode budget persists and resets only on recover
     expect(await read()).toBe(5);
     await storage.updateEnvironment(env.id, { autoMerge: true });
     expect(await read()).toBe(0);
+  });
+});
+
+test("the Resolve request identity lives exactly as long as its token and episode", async () => {
+  await withStorage(async (storage) => {
+    const env = await storage.addEnvironment({
+      ...createEnvironment("project"),
+      environmentType: "local",
+      worktreePath: "/tmp/worktree",
+      status: "running",
+      setupPhase: "ready",
+      prUrl: "https://github.com/o/r/pull/1",
+      prState: "open",
+      hasMergeConflicts: true,
+    });
+    const read = async () => (await storage.getEnvironment(env.id))!;
+    await storage.updateEnvironment(env.id, { autoMerge: true });
+    const claim = {
+      autoMergePrUrl: "https://github.com/o/r/pull/1",
+      requestId: "auto-1",
+    };
+    const armed = await storage.armPrRecheckAfterAgentCompletion(env.id, claim);
+    expect(armed.armedAt).toBeTruthy();
+    expect(await read()).toMatchObject({
+      autoMergeResolveRequestId: "auto-1",
+      resolveOutcomeRequestId: "auto-1",
+    });
+    // Turning auto-merge off ends the reusable launch identity, not the turn's.
+    await storage.updateEnvironment(env.id, { autoMerge: false });
+    await storage.updateEnvironment(env.id, { autoMerge: true });
+    expect((await read()).autoMergeResolveRequestId).toBeUndefined();
+    expect((await read()).resolveOutcomeRequestId).toBe("auto-1");
+    expect((await read()).prRecheckAfterAgentCompletionArmedAt).toBe(armed.armedAt!);
+    // Consuming the token ends it.
+    await storage.updateEnvironment(env.id, {
+      prRecheckAfterAgentCompletionArmedAt: undefined,
+      autoMergeResolveLastRequestId: "auto-1",
+      autoMergeResolveBaseSha: "c".repeat(40),
+      autoMergeResolveRetryReason: "head",
+    });
+    expect((await read()).resolveOutcomeRequestId).toBeUndefined();
+    expect((await read()).autoMergeResolveLastRequestId).toBe("auto-1");
+    // A manual claim points the token at its own request; its rollback puts
+    // back what it replaced.
+    const manual = await storage.armPrRecheckAfterAgentCompletion(env.id, { requestId: "manual" });
+    expect((await read()).resolveOutcomeRequestId).toBe("manual");
+    expect((await read()).autoMergeResolveRetryReason).toBeUndefined();
+    await storage.disarmPrRecheckAfterAgentCompletion(
+      env.id,
+      manual.armedAt!,
+      manual.previousArmedAt,
+      manual.previousResolve,
+    );
+    expect(await read()).toMatchObject({
+      autoMergeResolveBaseSha: "c".repeat(40),
+      autoMergeResolveRetryReason: "head",
+    });
+    expect((await read()).resolveOutcomeRequestId).toBeUndefined();
+    expect((await read()).prRecheckAfterAgentCompletionArmedAt).toBeUndefined();
+    // The episode ends when conflicts clear.
+    await storage.updateEnvironment(env.id, { hasMergeConflicts: false });
+    const cleared = await read();
+    expect(cleared.autoMergeResolveLastRequestId).toBeUndefined();
+    expect(cleared.autoMergeResolveBaseSha).toBeUndefined();
+    expect(cleared.autoMergeResolveRetryReason).toBeUndefined();
+    // Restating auto-merge ends it too.
+    await storage.updateEnvironment(env.id, {
+      hasMergeConflicts: true,
+      autoMergeResolveLastRequestId: "auto-2",
+    });
+    await storage.updateEnvironment(env.id, { autoMerge: true });
+    expect((await read()).autoMergeResolveLastRequestId).toBeUndefined();
+  });
+});
+
+test("an automatic Resolve survives auto-merge being restated and retries once its settled turn reads completed", async () => {
+  await withStorage(async (storage) => {
+    const prUrl = "https://github.com/o/r/pull/1";
+    const env = await storage.addEnvironment({
+      ...createEnvironment("project"),
+      environmentType: "local",
+      worktreePath: "/tmp/worktree",
+      status: "running",
+      setupPhase: "ready",
+      prUrl,
+      prState: "open",
+      prBaseBranch: "main",
+      hasMergeConflicts: true,
+      prMergeability: "dirty",
+    });
+    await storage.updateEnvironment(env.id, { autoMerge: true });
+    await storage.armPrRecheckAfterAgentCompletion(env.id, {
+      autoMergePrUrl: prUrl,
+      requestId: "auto-1",
+    });
+    // The Resolve tab ran the turn and settled; nothing recorded its outcome.
+    const key = nativeAgentSessionStorageKey(env.id, "cursor", `env-${env.id}:resolve`);
+    await storage.adoptNativeAgentSession({
+      key,
+      environmentId: env.id,
+      agent: "cursor",
+      logicalSessionKey: `env-${env.id}:resolve`,
+      providerSessionId: "provider",
+    });
+    await storage.dispatchNativeAgentPromptOnce(key, "auto-1", async () => {});
+    // The user turns auto-merge off and on again while it works.
+    await storage.updateEnvironment(env.id, { autoMerge: false });
+    await storage.updateEnvironment(env.id, { autoMerge: true });
+    await storage.updateEnvironment(env.id, {
+      autoMergeResolveCompletedAt: new Date(
+        Date.now() - PR_AUTO_MERGE_RESOLVE_SETTLE_MS - 10_000,
+      ).toISOString(),
+    });
+    const head = "a".repeat(40);
+    const base = "b".repeat(40);
+    const reads: string[] = [];
+    const warnings: string[] = [];
+    const reading: PrMonitorEnvironmentState = {
+      environmentId: env.id,
+      mode: "normal",
+      checkInProgress: false,
+      consecutiveErrors: 0,
+      lastCheckAt: new Date().toISOString(),
+      lastSuccessfulCheckAt: new Date().toISOString(),
+      // Started after auto-merge was turned back on, so it may authorize.
+      lastSuccessfulCheckStartedAt: new Date(Date.now() + 1_000).toISOString(),
+      headSha: null,
+      detectedHeadSha: head,
+      baseSha: base,
+      prUrl,
+      prState: "open",
+      hasMergeConflicts: true,
+      mergeability: "dirty",
+      checkSummary: null,
+      viewerCanMerge: true,
+    };
+    const controller = new PrAutoMergeController({
+      storage,
+      invoke: async () => ({}) as never,
+      subscribe: () => () => undefined,
+      monitorState: () => reading,
+      resolveSettled: async () => true,
+      onWarning: (warning) => void warnings.push(warning.event),
+      // Wired as the backend wires it: storage first, then one provider read.
+      resolveOutcome: async (id, requestId) =>
+        resolveOutcome(await storage.listNativeAgentSessions(), id, requestId, async (input) => {
+          reads.push(`${input.agent}:${input.requestId}`);
+          return { outcome: "completed" };
+        }),
+      confirmConflict: async () => ({
+        url: prUrl,
+        state: "open",
+        headSha: head,
+        baseSha: base,
+        baseBranch: "main",
+        hasMergeConflicts: true,
+        checkSummary: null,
+        checkSummaryStatus: "skipped",
+      }),
+    });
+    try {
+      await controller.evaluate(env.id);
+      const after = (await storage.getEnvironment(env.id))!;
+      expect(warnings).toEqual([]);
+      expect(reads).toEqual(["cursor:auto-1"]);
+      expect(after.autoMerge).toBe(true);
+      expect(after.autoMergeError ?? null).toBeNull();
+      expect(after.autoMergeResolveEpisodes).toBe(1);
+      expect(after.autoMergeResolveLastRequestId).toBe("auto-1");
+      expect(after.prRecheckAfterAgentCompletionArmedAt).toBeUndefined();
+    } finally {
+      controller.dispose();
+    }
   });
 });

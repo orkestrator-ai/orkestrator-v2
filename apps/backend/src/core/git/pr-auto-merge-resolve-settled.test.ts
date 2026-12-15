@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { PersistedNativeAgentSession, PersistedPromptQueue } from "../models.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
+import { resolveOutcome } from "./pr-resolve-retry.js";
 import { resolveConversationBusy, resolveTabsSettled } from "./pr-auto-merge-resolve-settled.js";
 import { nativePromptQueueKey } from "../public-api/index.js";
+import { usageLimitResendRequestId } from "@orkestrator/protocol/agent-account-auto-switch";
 
 const ENV = "env-1";
 const RESOLVE_TAB = "agent-job-resolve";
@@ -245,5 +247,101 @@ describe("resolveTabsSettled", () => {
         ENV,
       ),
     ).toBe(false);
+  });
+});
+
+test("a Stop marker overrides a later idle completion only on its own request", async () => {
+  const turns = [
+    session({
+      interruptedRequestIds: ["resolve-1"],
+      turnOutcomes: [
+        { requestId: "resolve-1", outcome: "completed", observedAt: new Date().toISOString() },
+        { requestId: "resolve-2", outcome: "completed", observedAt: new Date().toISOString() },
+      ],
+    }),
+  ];
+  expect(await resolveOutcome(turns, ENV, "resolve-1")).toBe("interrupted");
+  expect(await resolveOutcome(turns, ENV, "resolve-2")).toBe("completed");
+  expect(await resolveOutcome(turns, "another", "resolve-1")).toBe("unknown");
+});
+
+describe("resolveOutcome", () => {
+  const at = new Date().toISOString();
+
+  test("follows a usage-limit resend to the request that carried the work on", async () => {
+    const resend = usageLimitResendRequestId("resolve-1");
+    const turns = [
+      session({
+        dispatchedRequestIds: ["resolve-1", resend],
+        turnOutcomes: [
+          { requestId: "resolve-1", outcome: "failed", observedAt: at },
+          { requestId: resend, outcome: "completed", observedAt: at },
+        ],
+      }),
+    ];
+    expect(await resolveOutcome(turns, ENV, "resolve-1")).toBe("completed");
+    // A resend that has not finished yet is still being read, not a failure.
+    const reads: string[] = [];
+    expect(
+      await resolveOutcome(
+        [
+          session({
+            dispatchedRequestIds: ["resolve-1", resend],
+            turnOutcomes: [{ requestId: "resolve-1", outcome: "failed", observedAt: at }],
+          }),
+        ],
+        ENV,
+        "resolve-1",
+        async (input) => {
+          reads.push(input.requestId);
+          return { outcome: "pending" };
+        },
+      ),
+    ).toBe("pending");
+    expect(reads).toEqual([resend]);
+  });
+
+  test("asks the provider for a settled turn nothing recorded, with the session's identity", async () => {
+    const reads: unknown[] = [];
+    const outcome = await resolveOutcome(
+      [session({ agent: "cursor", dispatchedRequestIds: ["other", "resolve-1"] })],
+      ENV,
+      "resolve-1",
+      async (input) => {
+        reads.push(input);
+        return { outcome: "completed" };
+      },
+    );
+    expect(outcome).toBe("completed");
+    expect(reads).toEqual([
+      {
+        environmentId: ENV,
+        agent: "cursor",
+        logicalSessionKey: logicalKey(RESOLVE_TAB),
+        requestId: "resolve-1",
+      },
+    ]);
+    // A recorded outcome answers without a provider read.
+    const recorded = await resolveOutcome(
+      [session({ turnOutcomes: [{ requestId: "resolve-1", outcome: "failed", observedAt: at }] })],
+      ENV,
+      "resolve-1",
+      async () => {
+        throw new Error("not read");
+      },
+    );
+    expect(recorded).toBe("failed");
+    // A provider read that throws is retried on a later reading.
+    expect(
+      await resolveOutcome([session()], ENV, "resolve-1", async () => {
+        throw new Error("bridge down");
+      }),
+    ).toBe("pending");
+    // No session ran it: nothing can confirm it.
+    expect(
+      await resolveOutcome([session()], ENV, "never-sent", async () => ({
+        outcome: "completed",
+      })),
+    ).toBe("unknown");
   });
 });

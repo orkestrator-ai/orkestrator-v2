@@ -379,11 +379,17 @@ export const clientEnvironmentFields = {
   /** Recoverable Resolve identity, retained across pre-dispatch failures. */
   autoMergeResolveRequestId: optionalString,
   autoMergeResolveCompletedAt: optionalString,
+  /** Remote commits observed at the start of the current Resolve. */
+  autoMergeResolveBaseSha: optionalString,
+  autoMergeResolveRetryReason: optionalString,
   /**
-   * Pull request head when the current Resolve episode started. A Resolve that
-   * moved the head made progress, so conflicts found after it are new ones (the
-   * base moved again) and do not count toward the attempt limit.
+   * Request whose turn outcome decides the armed re-check token, manual or
+   * automatic. Unlike `autoMergeResolveRequestId` it survives turning
+   * auto-merge off, and lives until the token is consumed or replaced.
    */
+  resolveOutcomeRequestId: optionalString,
+  /** Outcome request of the last consumed Resolve episode, for retry continuity. */
+  autoMergeResolveLastRequestId: optionalString,
   autoMergeResolveHeadSha: optionalString,
   autoMergeResolveAttempts: optionalNumber,
   autoMergeResolveEpisodes: optionalNumber,

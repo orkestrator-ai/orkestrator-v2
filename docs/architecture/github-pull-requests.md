@@ -530,21 +530,40 @@ to a minute for the next throttled read. `decideAutoMerge` uses
   automatic turn, or, for any Resolve including one pressed by hand, once
   every open Resolve tab has settled (`resolveTabsSettled` in
   `git/pr-auto-merge-resolve-settled.ts`: nothing queued, in flight, unconfirmed
-  or still running). A successful conflict reading that started at least 30
-  seconds after that time (`PR_AUTO_MERGE_RESOLVE_SETTLE_MS`, room for GitHub
-  to recompute mergeability after the push) consumes the token and sends the
-  Resolve prompt again at once, to the open Resolve tab. A Resolve tab that is
-  working again clears the completion time, so the window restarts when it
-  ends. This continues until the PR merges. An attempt counts toward the limit
-  only when it left the PR's head where it was: each episode records the head
-  it starts from (`autoMergeResolveHeadSha`, written at an automatic launch, or
-  while a manual Resolve is first seen working), and a Resolve that moved it
-  pushed a commit, so the no-progress count starts over. Head movement does not
-  prove conflicts were fixed: a separate durable counter stops after ten
-  consecutive episodes that still report conflicts, even when every episode
-  pushes. A conflict-free reading or re-enabling auto-merge resets both counters. Three attempts that did not change the PR turn
-  auto-merge off and record an actionable error (shown beside the auto-merge
-  toggle). Re-enabling resets the attempt budget.
+  or still running). Work resuming in a Resolve tab restarts the settle window.
+  A conflict reading must start at least 30 seconds after completion. Before
+  retrying, the controller checks the outcome of the turn the token waits on
+  (`resolveOutcomeRequestId`, set by every claim and kept when auto-merge is
+  turned off and on, until the token is consumed or replaced), including Stop
+  markers. A usage-limit resend carries the same work, so the latest request
+  of that lineage answers. Without a recorded outcome, one provider status
+  read settles it (`NativeAgentService.sessionTurnOutcome`) and records it; a
+  read still in progress waits for the next reading. An interrupted, failed
+  or unconfirmed turn turns auto-merge off with an explanation. A token armed
+  without a request, by an older client, is judged by its settled tabs alone.
+  A pending question holds the turn open. The controller then independently
+  reads the open PR again. It compares the head and base commits the monitor's
+  PR detection reported (`detectedHeadSha`, `baseSha`), which a throttled or
+  failed check-rollup read does not withhold; while either is missing it says
+  so in the auto-merge error rather than waiting silently. If the fresh read
+  disagrees on conflicts, the PR, the base branch or either commit, or the
+  monitor publishes a newer reading before the token is consumed, the
+  controller waits for a new monitor reading without consuming the attempt.
+
+  A Resolve launch that fails before dispatch rolls back the token and puts
+  back the request identity its claim replaced, so the Resolve that owned the
+  earlier token still answers for it.
+
+  The conversation that ran the previous attempt
+  (`autoMergeResolveLastRequestId`) receives a numbered follow-up explaining
+  which remote commits changed, and is preferred over other open Resolve
+  tabs. Any other conversation, or a new tab, gets the complete instructions.
+  Two consecutive attempts
+  that each leave both commits unchanged stop the loop. The three-attempt
+  counter resets when both commits move. For older records missing a starting
+  base, a changed head still resets it. Ten consecutive conflicting episodes
+  stop even a moving target. A clean reading or re-enabling auto-merge resets
+  both counters.
 - **Merge refused because a branch moved** ("Base branch was modified",
   HTTP 405): a race between the reading and the merge, not a failure. No error
   is recorded and the retry delay does not grow: the merge is tried again after

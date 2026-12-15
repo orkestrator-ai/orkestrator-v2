@@ -75,6 +75,7 @@ export { type GraphArtifactUsage, type GraphRunsStorage, graphStorageHash } from
 export type { GraphTemplatesStorage, PersistedGraphSharingKeys } from "./graph-templates.js";
 export { parseKanbanLabelInput } from "./kanban-labels.js";
 export { NoStoredProjectsError } from "./kanban-removed-projects.js";
+export type { PrResolveIdentity } from "./projects.js";
 export type { TicketSyncStorage } from "./kanban-sync-repository.js";
 export type { KanbanStorage, KanbanTaskContentInput } from "./kanban.js";
 export {

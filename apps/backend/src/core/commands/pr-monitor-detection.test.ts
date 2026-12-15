@@ -80,8 +80,13 @@ test("check rollups must describe the same head as the mergeability observation"
 test("authoritative PR metadata carries the full head SHA", () => {
   const headSha = "a".repeat(40);
   const request = getPrMonitorDetectionRequest({ ...target, prUrl: own.url, prState: "open" });
+  const baseRefOid = "b".repeat(40);
+  expect(request.args.at(-1)).toContain("baseRefOid");
   expect(request.args.at(-1)).toContain("headRefOid");
   expect(
-    parsePrMonitorDetectionResponse(request, JSON.stringify({ ...own, headRefOid: headSha })),
-  ).toMatchObject({ headSha });
+    parsePrMonitorDetectionResponse(
+      request,
+      JSON.stringify({ ...own, headRefOid: headSha, baseRefOid }),
+    ),
+  ).toMatchObject({ headSha, baseSha: baseRefOid });
 });

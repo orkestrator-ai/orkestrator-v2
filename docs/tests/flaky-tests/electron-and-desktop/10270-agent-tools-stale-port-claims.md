@@ -37,3 +37,7 @@ claim replacement. The specific file-operation interleaving is unconfirmed.
 ```sh
 mise run test:logged -- --name ports-stress --show-output -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts ./scripts/dev/agent-tools-port-claims.test.ts --parallel=1 --rerun-each=100 --test-name-pattern='replacing the same stale' --only-failures
 ```
+
+## CI evidence before the fix (2026-12-16)
+
+Run 49760334234, job 153293382350 on #2848, base `44e7ae5c1`. The recurrence check against origin/main reported open. `ORKESTRATOR_TEST_GROUPS=workspace mise run test:full`, three workers, 27,345 passed, 37 skipped and one failed. Five ports for six launchers after 5.90 ms. The one-worker CI rerun passed alone in 310 ms. This is the same observation in 10270 and 10272. The stress command above passed 100/100 again on the repaired branch based on `7da8e2f13`.

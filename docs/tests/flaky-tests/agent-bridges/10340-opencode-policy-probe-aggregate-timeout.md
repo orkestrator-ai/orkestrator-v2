@@ -33,6 +33,24 @@ contention-sensitive workspace group failed separately on
 mise run test:files -- apps/backend/src/core/conformance-execution-policy.test.ts
 ```
 
+## Recurrence on the 2.41.5-beta branch (2026-12-16)
+
+On macOS at `20357057b` (base `7da8e2f13f55518e20f7e927d162fd6c0a043048`),
+`mise run test` with Bun 1.4.4 and four backend workers hit the same
+`Policy CLI qualification exited 143` after 15,181.78 ms. The workspace
+group had 48,652 passes, 3 failures and 245 skips across 3,411 files.
+The other two failures came from GNU `stat` rejecting the macOS file flags
+query in the APFS tests. They reproduced alone until macOS `stat` was used.
+
+The aggregate reran the policy file alone and all 70 tests passed in 4.07 s.
+The following independent run also passed all 70 in 3.38 s. The timing is
+consistent with the startup hypothesis below, but does not identify what
+delayed the probe.
+
+```sh
+mise run test:logged -- --name opencode-conformance --show-output -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/conformance-execution-policy.test.ts --parallel=1 --only-failures
+```
+
 ## Hypothesis
 
 The probe spawns the real OpenCode 2 CLI (`--version`, then

@@ -1294,3 +1294,28 @@ mise run test:logged -- --name wfix --show-output -- taskset -c 6-9 bun scripts/
 mise run test:logged -- --name wfullowners --show-output -- taskset -c 2-5 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=3 --retries=0 --repeat-each=2 --output=output/playwright/wfullowners --reporter=list e2e/{TranscriptArrival,NativeTranscriptAnnotations,NativeHeldSend}.spec.ts
 mise run test:logged -- --name wfocus --show-output -- taskset -c 10-12 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --repeat-each=2 --output=output/playwright/wfocus --reporter=list e2e/ProjectMachineSwitcher.spec.ts --project=mobile-chromium
 ```
+
+### Rework recurrence (2026-12-16)
+
+On Linux at `5f3a059d8`, base `fc552f5ce`, the six-worker run on four CPUs
+passed 130/132 in 195.1 s. Both failures were in mobile Chromium in
+`e2e/TranscriptArrival.spec.ts`. The repaired content-update test at line
+288 passed all six executions. The complete file passed 24/24 alone in
+57.5 s. `mise run flaky:recurrence -- 0382 --base fc552f5ce` returned open.
+
+- “a row arriving for a follower grows in while the transcript stays at its end”
+  (line 151) counted three animating samples where it expected more than
+  four. Capture discarded frame timestamps alongside animation progress to
+  distinguish delayed probe samples from a shortened entrance.
+- “a short tool body handles an arriving call when crossing” (line 373)
+  missed `data-transcript-arrival` at line 428 within 30 s. Trace snapshots
+  showed the marker at 33453 and 33676 ms around the assertion start at
+  33585 ms. The marker can disappear between browser and runner reads.
+  Check the entry identity and mutation timing in the page during a miss
+  before changing the crossing test.
+
+```bash
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+mise run test:logged -- --name webui-r2-repeat --show-output -- taskset -c 6-9 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --repeat-each=3 --output=output/playwright/webui-r2-repeat --reporter=dot e2e/{ComposerNarrowTools,NativeTranscriptAnnotations,NativeHeldSend,TranscriptArrival}.spec.ts
+mise run test:logged -- --name webui-r2-arrival --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output=output/playwright/webui-r2-arrival --reporter=dot e2e/TranscriptArrival.spec.ts
+```

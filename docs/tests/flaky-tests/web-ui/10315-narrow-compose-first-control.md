@@ -35,3 +35,14 @@ mise run test:logged -- --name wnpre --show-output -- taskset -c 10-11 bun scrip
 mise run test:logged -- --name wnpost --show-output -- taskset -c 10-11 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=2 --retries=0 --repeat-each=3 --output=output/playwright/wnpost --reporter=list e2e/ComposerNarrowTools.spec.ts --project=mobile-chromium -g '480px'
 mise run test:logged -- --name wfix --show-output -- taskset -c 6-9 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --repeat-each=3 --output=output/playwright/wfix --reporter=list e2e/{TranscriptArrival,NativeTranscriptAnnotations,ComposerNarrowTools,NativeHeldSend}.spec.ts -g 'content updates and another append|in an annotation comment returns|chat column|a held send survives|a held send refused'
 ```
+
+### Rework verification (2026-12-16)
+
+At `5f3a059d8`, all 18 composer checks passed in the [0382 rework run](0382-component-browser-parallel-load.md#rework-recurrence-2026-12-16)
+and again in the separate 60/60 run below. Both used six workers on four
+CPUs with no retries, including three mobile 480 px runs each.
+
+```bash
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+mise run test:logged -- --name webui-r2-composer --show-output -- taskset -c 6-9 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --repeat-each=3 --output=output/playwright/webui-r2-composer --reporter=dot e2e/{ComposerNarrowTools,NativeTranscriptAnnotations,NativeHeldSend}.spec.ts
+```

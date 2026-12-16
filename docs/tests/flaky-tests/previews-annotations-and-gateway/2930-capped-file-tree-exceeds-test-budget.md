@@ -73,14 +73,3 @@ After a profile restart, the isolated rerun passed in 110.4 s. The commands were
 mise run test:logged -- --name smoke --show-output -- env ORKESTRATOR_AGENT_TEST_PROFILE=codex-effort-e57421ab ORKESTRATOR_AGENT_TEST_RUN_ID=codex-effort-e57421ab bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1
 mise run test:logged -- --name treeretry --show-output -- env ORKESTRATOR_AGENT_TEST_PROFILE=codex-effort-e57421ab ORKESTRATOR_AGENT_TEST_RUN_ID=codex-effort-e57421ab-tree bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --grep 'capped file tree loads subtrees' --workers=1
 ```
-
-## Observation (2026-12-16)
-
-Multi Review validation of the web-ui flaky sweep (base `fc552f5`, head
-`950d463`) ran `mise run test:agent:browser:isolated --no-agent-credentials`
-on a Linux host whose user cannot reach the Docker daemon. This case failed
-at line 971: `getByText('Could not load folder.')` was not visible within
-30 s after `releaseFailure()`. Its error context did not show the Docker
-permission dialog, unlike the other 20 failures in that run. The branch
-changed neither `browser-gateway.spec.ts` nor the files panel component. No
-isolated rerun was made, so this entry is not counted as a recurrence.

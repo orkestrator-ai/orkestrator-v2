@@ -192,6 +192,8 @@ describe("Sync across machines…", () => {
     await waitFor(() => expect(portalStore.store.getState().nodes.length).toBe(2));
     const dialog = await openDialog();
     expect(dialog.textContent).toContain("Sync .env across machines");
+    const machines = within(dialog).getByRole("list", { name: "Machines" });
+    expect(machines.classList.contains("border-border")).toBe(true);
     const old = screen.getByRole("checkbox", { name: "Old box" }) as HTMLButtonElement;
     expect(old.disabled).toBe(true);
     expect(dialog.textContent).toContain("Update Orkestrator on Old box to sync files to it.");
@@ -213,6 +215,7 @@ describe("Sync across machines…", () => {
       screen.getByRole("button", { name: "Show the differences on Build box: +2 −1" }),
     );
     const preview = await screen.findByTestId("file-sync-diff-preview");
+    expect(preview.parentElement?.classList.contains("border-border")).toBe(true);
     expect(preview.textContent).toContain("Build box (now) | Desk (this file) | OLD=1");
   });
 

@@ -144,3 +144,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case in environments-and-containers for the fixture
   SIGKILL (ideally with the sender identified) when it recurs, or a fix for
   it; this case can then close.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The commands-environment owner passed in a six-file
+backend run with three workers. The original 77 ms Git SIGKILL precedes the
+deadline. Identifying the sender needs process or host kill records from a failing
+run.

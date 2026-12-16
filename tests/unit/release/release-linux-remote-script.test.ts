@@ -433,31 +433,25 @@ describe("release-linux-remote.sh", () => {
     );
   }
 
-  // Counts every `readlink` the script and its build make, which is how both
-  // read the lock's holder. The follower reads it once per wait for the lock.
-  function countLockReads(): () => number {
-    const real = Bun.which("readlink");
-    if (!real) throw new Error("readlink is not on PATH");
-    const reads = path.join(dir, "lock-reads");
-    stub(
-      "readlink",
-      [`echo read >> ${JSON.stringify(reads)}`, `exec ${JSON.stringify(real)} "$@"`].join("\n"),
-    );
-    return () => (existsSync(reads) ? readFileSync(reads, "utf8").split("\n").length - 1 : 0);
-  }
-
   test("build returns only once the finished build has released the checkout lock", async () => {
     gateLockRemoval();
-    const lockReads = countLockReads();
+    // Count the follower's own polls: its sleeps run as its direct children,
+    // so their parent PID is the script's, unlike the gated rm's.
+    const sleeps = path.join(dir, "sleeps");
+    stub("sleep", [`echo "$PPID" >>${JSON.stringify(sleeps)}`, 'exec /bin/sleep "$@"'].join("\n"));
+    const followerSleeps = () =>
+      existsSync(sleeps)
+        ? readFileSync(sleeps, "utf8")
+            .split("\n")
+            .filter((line) => line === String(running.child.pid)).length
+        : 0;
     const head = commit("second");
     const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several of the follower's lock checks pass with the result recorded and
-    // the lock still held. After the result the build itself reads the lock
-    // once more (just before its gated removal), so four reads include at
-    // least three of the follower's.
-    const readsAtResult = lockReads();
-    await waitFor("the follower to check the lock", () => lockReads() >= readsAtResult + 4);
+    // Several polls pass with the result recorded and the lock still held. At
+    // most one of them is the log poll that was already under way.
+    const polled = followerSleeps();
+    await waitFor("the follower to poll the held lock", () => followerSleeps() >= polled + 4);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

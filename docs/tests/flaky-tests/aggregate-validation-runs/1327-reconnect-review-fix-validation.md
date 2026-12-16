@@ -138,3 +138,13 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   and browser failures (with isolated owner reruns recorded against owning
   cases), or a lead decision that unnamed, never-rerun failures from a
   2026-10-31 validation need no further tracking.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Design lifecycle passed in a two-worker backend batch.
+The Chromium selection exercised annotation handoff in the web fixture, which does
+not cover native window focus. Need the original recycle-bin, Electron and 50
+browser test names. BackgroundTaskOutcome, StructuredReviewLayout and PipelineFlow
+ran at three workers without retries (127 passed, one skipped). The 17-spec
+Chromium run used five workers and zero retries (223 passed, 32 skipped, one
+failure in 10326).

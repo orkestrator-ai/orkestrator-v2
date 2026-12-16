@@ -94,3 +94,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   for the launcher and tmux cases, environments-and-containers for the
   fail-closed boot) with isolated reruns; the two failures that reproduced
   alone need a fix or a non-flake classification.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Mermaid rendering passed with two workers and
+GlobalSettings passed twice with three. The CLI launcher and readiness selections
+had no failures. Need the original tmux cleanup errors and boot records from a
+failing fixture, especially for cases that also failed alone.

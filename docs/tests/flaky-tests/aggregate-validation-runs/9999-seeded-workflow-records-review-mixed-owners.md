@@ -207,3 +207,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   native-agents-and-transcripts (AgentNativeTab parity),
   electron-and-desktop (Vite source-hint emitter) and the diff-baseline owner's
   group, each with an isolated rerun, or fixes; this case can then close.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. SettingsPage passed at three workers. The size
+benchmark is now slow and the bandwidth meter already waits for capacity. Need
+dropped-byte counters, Vite child termination source and the unidentified
+diff-baseline error from a failing run.

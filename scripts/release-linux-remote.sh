@@ -115,8 +115,43 @@ check() {
 
 running() { [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
 
+# Each build start is an attempt with its own log, result and PID files, named
+# once and never reused, so a follower reading one attempt cannot pair its log
+# with a later retry's result. `current` names the attempt attach follows.
+use_attempt() {
+  attempt="$1"
+  log="$attempts/$attempt.log"
+  status="$attempts/$attempt.exit"
+  pidfile="$attempts/$attempt.pid"
+}
+
+current_attempt() { cat "$current" 2>/dev/null || true; }
+
+# Older attempts of this version are removed once their build has ended,
+# keeping the newest few so a follower still reading one finds its result.
+prune_attempts() {
+  local keep=3 name pid
+  while IFS= read -r name; do
+    pid="$(cat "$attempts/$name.pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then continue; fi
+    rm -f "$attempts/$name.log" "$attempts/$name.exit" "$attempts/$name.pid"
+  done < <(
+    for file in "$attempts"/*.log; do
+      [ -e "$file" ] || continue
+      name="${file##*/}"
+      printf '%s\n' "${name%.log}"
+    done | sort -r | tail -n +"$((keep + 1))"
+  )
+}
+
 follow() {
-  [ -f "$log" ] || die "no build log for $version from $checkout at $log; start one with build"
+  # Resolve the attempt once; a retry started later does not change it.
+  local name writer code
+  name="$(current_attempt)"
+  { [ -n "$name" ] && [ -f "$attempts/$name.log" ]; } ||
+    die "no build log for $version from $checkout in $attempts; start one with build"
+  use_attempt "$name"
+  writer="$(cat "$pidfile" 2>/dev/null || true)"
   say "following $log"
   # Keep the read position across polls. The writer records its result after
   # its last write, so one final drain after seeing the result is sufficient.
@@ -125,14 +160,30 @@ follow() {
     cat <&3
     if ! running; then
       sleep "$poll"
-      [ -s "$status" ] || die "the build process ended without recording a result; see $log"
+      if [ ! -s "$status" ]; then
+        [ "$(current_attempt)" = "$attempt" ] ||
+          die "build attempt $attempt of $version was replaced by a newer build and its result is no longer kept; see the newer build with attach"
+        die "the build process ended without recording a result; see $log"
+      fi
     fi
     sleep "$poll"
   done
   cat <&3
   exec 3<&-
-  local code
   code="$(cat "$status")"
+  # The writer releases the checkout lock just after recording its result.
+  # Return only once it has, so a build started straight after this one is
+  # not refused. Only this attempt's writer is waited for.
+  if [ -n "$writer" ]; then
+    while [ "$(lock_holder)" = "pid:$writer" ]; do
+      if ! kill -0 "$writer" 2>/dev/null; then
+        [ "$(lock_holder)" = "pid:$writer" ] || break
+        say "the build process $writer exited without releasing the lock on $checkout; the next build removes it as stale" >&2
+        break
+      fi
+      sleep 0.1
+    done
+  fi
   say "release-desktop build exited with $code"
   exit "$code"
 }
@@ -142,9 +193,8 @@ if [ "$mode" != check ]; then
   root="$(checkout_root)"
   [ -n "$root" ] || die "no checkout at $checkout (clone it with gh repo clone orkestrator-ai/orkestrator-v2)"
   state="$(state_for "$root")"
-  log="$state/release-desktop-$version.log"
-  status="$state/release-desktop-$version.exit"
-  pidfile="$state/release-desktop-$version.pid"
+  attempts="$state/release-desktop-$version"
+  current="$attempts/current"
   lock="$state/lock"
 fi
 
@@ -155,15 +205,18 @@ case "$mode" in
     mkdir -p "$state"
     acquire_lock
     check >/dev/null || { check || true; die "the builder is not ready"; }
-    # This attempt replaces the version's previous record, so a start refused
-    # below leaves nothing for attach to replay as if it were this build.
-    rm -f "$status" "$pidfile" "$log"
+    # This attempt replaces the version's previous one for attach, so a start
+    # refused below leaves nothing for attach to replay as if it were this
+    # build. A follower already reading an earlier attempt keeps reading it.
+    rm -f "$current"
     cd "$root"
     [ -z "$(git status --porcelain)" ] || die "$checkout has uncommitted changes"
     git fetch --quiet origin
     git cat-file -e "$commit^{commit}" 2>/dev/null || die "commit $commit is not on origin; push and merge it first"
     git checkout --quiet --detach "$commit"
     say "checked out $(git rev-parse --short HEAD) in $checkout"
+    mkdir -p "$attempts"
+    use_attempt "$(date -u +%Y%m%dT%H%M%SZ).$$"
     : >"$log"
     # The build takes the lock over (re-pointing it at itself) and releases it
     # once its result is written, so the checkout stays locked until then even
@@ -177,8 +230,14 @@ case "$mode" in
       echo $? >"$0"
       [ "$(readlink "$ORKESTRATOR_RELEASE_LOCK")" = "pid:$$" ] && rm -f "$ORKESTRATOR_RELEASE_LOCK"
       exit 0' "$status" "$@" >>"$log" 2>&1 </dev/null &
-    echo $! >"$pidfile"
-    say "started the Linux release build (pid $!)"
+    writer=$!
+    echo "$writer" >"$pidfile"
+    # Published once the PID is recorded, so attach never finds an attempt
+    # whose build it cannot check on.
+    printf '%s\n' "$attempt" >"$current.$$"
+    mv -f "$current.$$" "$current"
+    prune_attempts
+    say "started the Linux release build (pid $writer)"
     follow
     ;;
   *) die "unknown mode $mode" ;;

@@ -497,12 +497,16 @@ mise run release:linux -- attach             # follow a running build again
 `build` (`scripts/release-linux-remote.ts`, which sends
 `scripts/release-linux-remote.sh` to the builder) refuses a dirty builder
 checkout, fetches, checks out this Mac's `HEAD` detached, and starts
-`release-desktop.ts build` there under `nohup`. The build's output goes to
-`~/.cache/orkestrator-release/<checkout>/release-desktop-<version>.log` on the
+`release-desktop.ts build` there under `nohup`. Each start is an attempt with
+its own log, result and PID files in
+`~/.cache/orkestrator-release/<checkout>/release-desktop-<version>/` on the
 builder (`<checkout>` is the checkout's resolved path with every `/` turned
-into `_`) and streams back over SSH; if the connection drops the build carries
-on, and `attach` picks the log up again. The command exits with the build's
-exit status. The checkout is left detached at the release commit. A linked Git
+into `_`; `current` names the newest attempt, and attempts beyond the newest
+three are removed once their build has ended). The output streams back over
+SSH; if the connection drops the build carries on, and `attach` picks up the
+newest attempt's log again. A follower keeps the attempt it started with, so a
+retry of the same version cannot hand it the retry's result. The command exits
+with the build's exit status, once the build has released the checkout lock. The checkout is left detached at the release commit. A linked Git
 worktree is a valid `--checkout`.
 
 One build at a time per checkout: `build` takes a lock (a `lock` symlink in
@@ -511,7 +515,7 @@ the detached build holds it until its result is written. A second `build`,
 for any version, is refused without changing the checkout or the running
 build's log; follow the first with `attach`. A lock whose holder has died is
 taken over. A start the builder refuses (dirty checkout, unknown commit, a
-fetch failure) first clears that version's earlier log and result, so `attach`
+fetch failure) first clears that version's `current` attempt, so `attach`
 then reports no build rather than replaying an older one, and the Mac side
 says nothing is running instead of suggesting `attach`.
 

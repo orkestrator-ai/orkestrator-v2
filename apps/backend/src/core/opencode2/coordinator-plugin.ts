@@ -39,6 +39,7 @@ import {
 } from "@orkestrator/protocol/coordinator-web-research";
 import {
   COORDINATOR_CONTROL_TOOL_NAMES,
+  COORDINATOR_WORKER_OFFER,
   COORDINATOR_EXECUTION_POLICY,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
 } from "@orkestrator/protocol/coordinator";
@@ -53,8 +54,7 @@ export const OPENCODE2_ATTACHMENT_ROOT_ENV = "ORKESTRATOR_BRIDGE_ATTACHMENT_ROOT
 
 export const OPENCODE2_COORDINATOR_GUARD_PLUGIN_ID = "orkestrator-coordinator-guard";
 
-export const OPENCODE2_COORDINATOR_TOOL_REFUSAL =
-  "Coordinators are read-only: this tool is not available to them.";
+export const OPENCODE2_COORDINATOR_TOOL_REFUSAL = `Coordinators are read-only: this tool is not available to them. ${COORDINATOR_WORKER_OFFER}`;
 
 export const OPENCODE2_COORDINATOR_READ_REFUSAL =
   "Coordinators cannot read Orkestrator's data directory, which holds credentials with wider authority than this conversation.";

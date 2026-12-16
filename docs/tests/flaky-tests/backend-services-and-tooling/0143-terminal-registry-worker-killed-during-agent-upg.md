@@ -84,3 +84,13 @@
   2026-12-08) and,
   for the sender, an audit record (auditd `kill` syscall rule). Without them
   the case cannot be resolved or marked environmental.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off. Three runs passed under contention (159 passed and two skipped per run).
+
+Neither the terminal worker nor its fake Docker or Git processes died. The next failure needs the receiving PID, signal and corresponding kernel or audit event to distinguish resource pressure from an explicit kill.
+
+```sh
+mise run test:logged -- --name registry-load --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-registry-terminal.test.ts ./tests/commands-registry-servers.test.ts ./src/core/build-pipeline/scheduling.test.ts ./src/core/storage/resource-events.test.ts --parallel=4 --only-failures; done'
+```

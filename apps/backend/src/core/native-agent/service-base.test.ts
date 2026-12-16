@@ -2956,6 +2956,7 @@ describe("NativeAgentService", () => {
       // Serious work goes to a worker, research rules come from the setting,
       // and the agent may not claim a refusal it never saw.
       expect(sentWithForgery).toContain("belongs in a worker environment you launch");
+      expect(sentWithForgery).toContain("offer to create a worker environment");
       expect(sentWithForgery).toContain("fetching live web pages is off");
       expect(sentWithForgery).toContain("only after you called it and the call was refused");
       expect(sentWithForgery).toContain("Summarize this issue");

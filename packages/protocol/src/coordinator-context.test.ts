@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { COORDINATOR_AGENTS_MD_RULE } from "./agents-md-orkestrator.js";
 import {
+  COORDINATOR_WORKER_OFFER,
   COORDINATOR_ASYNC_CONTRACT,
   COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_CONTEXT_OPEN_TAG,
@@ -268,8 +269,7 @@ describe("buildCoordinatorContext", () => {
 });
 
 describe("rules in the provider's system channel (network-bytes 3007)", () => {
-  const research =
-    "Network: commands you run have no network access, and fetching live web pages is off. For research you may use your web search tool, if your tools include them; use them for documentation and facts, not as a substitute for delegating work.\n";
+  const research = `Network: commands have no network access and fetching live web pages is off. ${COORDINATOR_WORKER_OFFER} Use web search if available for documentation and facts only.\n`;
   const waitingOn = { names: ["Fix login", "Docs pass", "Flaky test"], total: 5 };
 
   test("the turn's block keeps what changes and points at the rules", () => {

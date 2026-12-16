@@ -416,6 +416,7 @@ describe("release-linux-remote.sh", () => {
 
   // Holds the build's removal of the checkout lock (the last thing it does,
   // after recording its result) until `gate` appears or the build dies.
+  // `FAKE_UNLOCK_REACHED` names a file created once the removal is held.
   function gateLockRemoval(): void {
     stub(
       "rm",
@@ -423,6 +424,7 @@ describe("release-linux-remote.sh", () => {
         'if [ -n "${FAKE_UNLOCK_GATE:-}" ]; then',
         '  for arg in "$@"; do',
         '    case "$arg" in */lock)',
+        '      if [ -n "${FAKE_UNLOCK_REACHED:-}" ]; then : > "$FAKE_UNLOCK_REACHED"; fi',
         // A build killed meanwhile never gets to remove the lock.
         '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do kill -0 "$PPID" 2>/dev/null || exit 1; sleep 0.05; done ;;',
         "    esac",
@@ -435,11 +437,30 @@ describe("release-linux-remote.sh", () => {
 
   test("build returns only once the finished build has released the checkout lock", async () => {
     gateLockRemoval();
+    // Every read of a lock's holder, so the test can see the follower poll.
+    const reads = path.join(dir, "readlink.log");
+    stub(
+      "readlink",
+      [
+        '[ -z "${FAKE_READLINK_LOG:-}" ] || printf "x\\n" >> "$FAKE_READLINK_LOG"',
+        'for real in /usr/bin/readlink /bin/readlink; do [ -x "$real" ] && exec "$real" "$@"; done',
+        "exit 127",
+      ].join("\n"),
+    );
+    const readCount = () => (existsSync(reads) ? readFileSync(reads, "utf8").length / 2 : 0);
+    const reached = path.join(dir, "unlock-reached");
     const head = commit("second");
-    const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
-    await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held.
-    await Bun.sleep(600);
+    const running = startScript(["build", CHECKOUT, head, VERSION], {
+      FAKE_UNLOCK_GATE: gate,
+      FAKE_UNLOCK_REACHED: reached,
+      FAKE_READLINK_LOG: reads,
+    });
+    await waitFor("the build to hold its lock removal", () => existsSync(reached));
+    expect(recordedResult()).toBe("0");
+    // The build is parked inside its lock removal, so every read from here on
+    // is the follower polling the holder: let several pass with the lock held.
+    const before = readCount();
+    await waitFor("the follower to poll the held lock", () => readCount() >= before + 3);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

@@ -427,9 +427,18 @@ describe("release-linux-remote.sh", () => {
         'if [ -n "${FAKE_UNLOCK_GATE:-}" ]; then',
         '  for arg in "$@"; do',
         '    case "$arg" in */lock)',
+        '      if [ -n "${FAKE_UNLOCK_REACHED:-}" ]; then : > "$FAKE_UNLOCK_REACHED"; fi',
         '      : > "$FAKE_UNLOCK_GATE.held"',
-        // A build killed meanwhile never gets to remove the lock.
-        '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do kill -0 "$PPID" 2>/dev/null || exit 1; sleep 0.05; done ;;',
+        '      : > "$FAKE_UNLOCK_GATE.waiting.$PPID"',
+        // A build killed meanwhile never gets to remove the lock; say so
+        // rather than exiting silently, so the test can wait for it.
+        '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do',
+        '        if ! kill -0 "$PPID" 2>/dev/null; then',
+        '          : > "$FAKE_UNLOCK_GATE.abandoned"',
+        "          exit 1",
+        "        fi",
+        "        sleep 0.05",
+        "      done ;;",
         "    esac",
         "  done",
         "fi",
@@ -480,14 +489,18 @@ describe("release-linux-remote.sh", () => {
     });
     await waitFor("the result to be recorded", () => recordedResult() === "4");
     const pid = Number(readFileSync(attemptFile("pid"), "utf8").trim());
+    // Ensure rm started with the build as its parent before orphaning it.
+    await waitFor("the build to reach rm", () => existsSync(`${gate}.waiting.${pid}`));
     process.kill(pid, "SIGKILL");
     expect(await running.child.exited).toBe(4);
     expect(running.output()).toContain(
       `the build process ${pid} exited without releasing the lock`,
     );
     expect(running.output()).toContain("release-desktop build exited with 4");
-    // The next build takes the dead build's lock over.
-    writeFileSync(gate, "");
+    // The follower can finish before rm notices the death. Opening the gate
+    // then would let the orphan remove the lock ahead of the next build.
+    await waitFor("rm to abandon the lock", () => existsSync(`${gate}.abandoned`));
+    expect(lockExists()).toBe(true);
     const next = runScript(["build", CHECKOUT, head, VERSION]);
     expect(next.exitCode, next.output).toBe(0);
     expect(next.output).toContain(`removed a stale lock left by pid ${pid}`);

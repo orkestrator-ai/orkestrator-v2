@@ -222,13 +222,13 @@ export class AgentBranchObserver<B extends AgentBranchRecord> {
     provider: BuildPipelineProvider,
     branch: B,
     transcript: PassTranscriptReader,
-    observedUsage: AgentBranchObservedUsage | undefined,
+    usage: { changed: boolean; fromTranscript: boolean },
   ): Promise<"continue"> {
     const providerSessionId = branch.providerSessionId;
     if (!providerSessionId) return "continue";
     const previousDigest = branch.progressDigest;
-    let usageChanged = await this.refreshUsage(branch, provider, observedUsage, undefined);
-    const usageFromTranscript = this.usageNeedsTranscript(provider, observedUsage);
+    let usageChanged = usage.changed;
+    const usageFromTranscript = usage.fromTranscript;
     this.context.record({
       operation: this.host.progress.isProbeDue(providerSessionId)
         ? "transcript.probe_due"
@@ -335,6 +335,16 @@ export class AgentBranchObserver<B extends AgentBranchRecord> {
       });
     } catch (error) {
       log.warn("result.nudge-failed", { owner: this.logOwner, error: formatLogError(error) });
+    }
+  }
+
+  /**
+   * Stages a usage change for the pass's checkpoint, unless the owner defers
+   * usage to its own persist boundary (`persistUsageImmediately: false`).
+   */
+  stageUsage(usageChanged: boolean): void {
+    if (usageChanged && this.host.persistUsageImmediately !== false) {
+      this.context.commits.stageObservation();
     }
   }
 

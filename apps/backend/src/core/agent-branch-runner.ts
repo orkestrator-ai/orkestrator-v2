@@ -696,33 +696,54 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       branch.commandSandboxOff = observation.commandSandboxOff;
       await this.commits.commit();
     }
-    if ((status === "idle" || status === "error") && observation.turnSettled === false)
-      return "continue";
+    // The provider has not released this request's turn (OpenCode waiting on a
+    // live background shell, a superseded restart notice): no result is read
+    // and the turn grant is kept, but the branch is still working.
+    const turnUnsettled =
+      (status === "idle" || status === "error") && observation.turnSettled === false;
     const transcript = new PassTranscriptReader(provider, providerSessionId, {
       observer: host.efficiency,
       owner: host.efficiencyOwner ?? "multi-review",
     });
-    const settling = status !== "running" && observation.backgroundWorkLive !== true;
+    const settling =
+      !turnUnsettled && status !== "running" && observation.backgroundWorkLive !== true;
+    // The pipeline mirror may be this pass's only save. Give it the current
+    // counters before it decides whether a quiet reviewer needs a checkpoint.
+    const usage = {
+      changed: await this.observer.refreshUsage(
+        branch,
+        provider,
+        observation.contextUsage,
+        undefined,
+      ),
+      fromTranscript: this.observer.usageNeedsTranscript(provider, observation.contextUsage),
+    };
     await this.observer.mirrorTranscript(branch, index, provider, transcript, settling);
+    if (turnUnsettled) {
+      // A running checkpoint only: the mirror above saved at a due boundary,
+      // and an owner that persists usage at once stages it here.
+      this.observer.stageUsage(usage.changed);
+      return "continue";
+    }
     // The turn ended: its artifact grant ends with it. A reminder, repair or
     // continuation turn is dispatched under a new request id with its own.
     if (settling) this.settleArtifactTurn(branch, index);
     if (status === "running") {
       await clearAgentBranchStall(this.context, branch);
       await this.observer.nudgeUncommittedResult(provider, branch);
-      return this.observer.observeProgress(provider, branch, transcript, observation.contextUsage);
+      return this.observer.observeProgress(provider, branch, transcript, usage);
     }
     // Outside the running path the turn is settling, so this read is bounded
     // by the stall and usage-finalization budgets rather than once per pass.
     const finalUsage = () =>
-      this.observer.refreshUsage(
-        branch,
-        provider,
-        observation.contextUsage,
-        this.observer.usageNeedsTranscript(provider, observation.contextUsage)
-          ? transcript.read(provider.usageMessageLimit)
-          : undefined,
-      );
+      usage.fromTranscript
+        ? this.observer.refreshUsage(
+            branch,
+            provider,
+            undefined,
+            transcript.read(provider.usageMessageLimit),
+          )
+        : undefined;
     if (status === "blocked") {
       await finalUsage();
       // Every unattended interaction was already resolved above, and a provider
@@ -826,12 +847,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         // idle branch, so it stays bounded by the transcript stall clock —
         // and its usage by the probe throttle, not by every pass.
         await clearAgentBranchStall(this.context, branch);
-        return this.observer.observeProgress(
-          provider,
-          branch,
-          transcript,
-          observation.contextUsage,
-        );
+        return this.observer.observeProgress(provider, branch, transcript, usage);
       }
       await finalUsage();
       const finalText = async () =>

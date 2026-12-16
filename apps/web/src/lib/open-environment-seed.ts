@@ -174,9 +174,28 @@ export interface AgentSeed<TMessage> {
   startedAt: number;
 }
 
+/** How long a tab waits after establishment for the open answer's views. */
+export const AGENT_SEED_WAIT_MS = 250;
+
+export interface PendingAgentSeed<TMessage> {
+  /**
+   * Resolves once the open answer arrives: true when it carries this tab's
+   * agent views for the captured layout revision. A tab with a saved session
+   * starts its early transcript read beside adoption as soon as this is false,
+   * so a node that will not seed costs no extra round trip.
+   */
+  offered: Promise<boolean>;
+  /** The views, once establishment confirmed `expected`; null to fall back. */
+  consume(expected: NativeAgentViewIdentity): Promise<AgentSeed<TMessage> | null>;
+}
+
 /** Capture only the first visit's read. Establishment runs concurrently, and
  * authorizes both views together. A slow seed cannot stall a normal refresh. */
-export function pendingAgentSeed<TMessage>(scope: NodeScope, environmentId: string, tabId: string) {
+export function pendingAgentSeed<TMessage>(
+  scope: NodeScope,
+  environmentId: string,
+  tabId: string,
+): PendingAgentSeed<TMessage> | undefined {
   const state = seedState(scope);
   const entry = state.entries.get(environmentId);
   const layout = () => scope.store(paneLayoutStore).getState();
@@ -187,13 +206,25 @@ export function pendingAgentSeed<TMessage>(scope: NodeScope, environmentId: stri
     return undefined;
   const revision = layout().environments.get(environmentId)?.backendRevision;
   if (!revision) return undefined;
-  return async (expected: NativeAgentViewIdentity): Promise<AgentSeed<TMessage> | null> => {
+  const offered = entry.read.then(
+    (answer) =>
+      Boolean(
+        answer &&
+        answer.focusedTabId === tabId &&
+        answer.focused.kind === "agent" &&
+        answer.focused.layoutRevision === revision,
+      ),
+    () => false,
+  );
+  const consume = async (
+    expected: NativeAgentViewIdentity,
+  ): Promise<AgentSeed<TMessage> | null> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const answer = await Promise.race([
         entry.read,
         new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), 250);
+          timer = setTimeout(() => resolve(null), AGENT_SEED_WAIT_MS);
         }),
       ]);
       if (state.entries.get(environmentId) !== entry) return null;
@@ -239,6 +270,7 @@ export function pendingAgentSeed<TMessage>(scope: NodeScope, environmentId: stri
       clearTimeout(timer);
     }
   };
+  return { offered, consume };
 }
 
 /** Test seam: replace the clock of `scope`'s seeds. */

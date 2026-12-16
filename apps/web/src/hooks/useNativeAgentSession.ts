@@ -53,7 +53,7 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { UnconfirmedComposerControlsError } from "@/lib/native-composer-controls";
 import { getNativeAgentLiveUpdate } from "@/lib/backend";
-import { pendingAgentSeed, type AgentSeed } from "@/lib/open-environment-seed";
+import { AGENT_SEED_WAIT_MS, pendingAgentSeed, type AgentSeed } from "@/lib/open-environment-seed";
 import { focusedVisitTrace, type FocusedVisitRead } from "@/lib/focused-visit-trace";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import type { PromptQueueEditFinish } from "@/lib/prompt-queue-edit";
@@ -2094,7 +2094,12 @@ export function useNativeAgentSession<TMessage = unknown>({
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
       seed?: () => Promise<AgentSeed<TMessage> | null>;
-      earlyTranscript?: Promise<NativeAgentTranscriptUpdate<TMessage> | null>;
+      /**
+       * The connection's early transcript read, if it started one. Asked only
+       * once the seed has settled: a read started while the seed was pending
+       * (the open answer carried no views) is still used.
+       */
+      earlyTranscript?: () => Promise<NativeAgentTranscriptUpdate<TMessage> | null> | undefined;
       tracedEstablishmentAt?: number;
       tracedProjectionAt?: number;
     }) => {
@@ -2186,9 +2191,10 @@ export function useNativeAgentSession<TMessage = unknown>({
           operationEpoch === projectionOperationEpochRef.current;
         const seed = !readUnread && options?.seed ? await options.seed() : null;
         if (options?.seed && !stillCurrent()) return null;
-        // The launch-option echo may already have arrived while waiting.
-        // A fallback must handle later session-ID changes normally.
-        if (options?.seed && !seed) seededEstablishmentRef.current = null;
+        // A fallback keeps the establishment marker: the session-ID write-back
+        // these reads cause is still this connection's own echo, and
+        // `isSeedEcho` refuses any other session or generation.
+        const earlyTranscript = readUnread ? undefined : options?.earlyTranscript?.();
         let transcriptMissing = false;
         let stateMissing = false;
         let messagesAtRequest = projectionRef.current?.messages;
@@ -2416,8 +2422,8 @@ export function useNativeAgentSession<TMessage = unknown>({
                       NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate);
                 return part === null || part.status === "pending" ? requestTranscript(false) : part;
               })
-            : options?.earlyTranscript && !readUnread
-              ? options.earlyTranscript.then((early) =>
+            : earlyTranscript
+              ? earlyTranscript.then((early) =>
                   early?.status === "snapshot" &&
                   early.value.freshness !== "cached" &&
                   stillCurrent() &&
@@ -2817,25 +2823,67 @@ export function useNativeAgentSession<TMessage = unknown>({
       cached?.platform === platform &&
       cached.sessionId === initialProviderSessionId,
     );
-    const seed =
+    /*
+     * Adopting a saved session with launch options writes those controls in
+     * place without moving the view generation, so views read before the
+     * adopt would still pass the identity check while showing the previous
+     * model, mode or reasoning. Such a connection reads its state afterwards.
+     */
+    const adoptWritesControls = Boolean(
+      initialProviderSessionId &&
+      initialLaunchOptionsPendingRef.current &&
+      (initialAgentModel ||
+        initialReasoningEffort ||
+        initialConversationMode ||
+        typeof initialFastMode === "boolean" ||
+        initialExecutionProfileId),
+    );
+    const capturedSeed =
       cached === null ? pendingAgentSeed<TMessage>(scope, environmentId, tabId) : undefined;
+    const seed = adoptWritesControls ? undefined : capturedSeed;
     const seedEpoch = projectionOperationEpochRef.current;
     let established: EstablishedNativeAgentSession | undefined;
     // Read only the transcript on a cold open. Until adoption succeeds, the
     // reply stays private to this attempt and cannot authorize composer actions.
-    const earlyTranscript =
-      initialProviderSessionId && cached === null && !seed
-        ? requireNativeAgentProgressiveSync(scope)
-            .then(() =>
-              backendForScope(scope).getNativeAgentTranscriptUpdate<TMessage>({
-                ...identity,
-                viewVersion: 1,
-                liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
-                forceSnapshot: true,
-              }),
-            )
-            .catch(() => null)
-        : undefined;
+    // With an open answer pending it starts only once that answer carries no
+    // views for this tab, or once it is late enough to miss the seed wait, so
+    // a seeded open makes no separate read and an unseeded one still overlaps
+    // the adopt.
+    let earlyTranscript: Promise<NativeAgentTranscriptUpdate<TMessage> | null> | undefined;
+    let earlyTranscriptClosed = false;
+    let earlyTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
+    const startEarlyTranscript = () => {
+      clearTimeout(earlyTranscriptTimer);
+      earlyTranscriptTimer = undefined;
+      if (earlyTranscript || earlyTranscriptClosed) return;
+      earlyTranscript = requireNativeAgentProgressiveSync(scope)
+        .then(() =>
+          backendForScope(scope).getNativeAgentTranscriptUpdate<TMessage>({
+            ...identity,
+            viewVersion: 1,
+            liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+            forceSnapshot: true,
+          }),
+        )
+        .catch(() => null);
+    };
+    const closeEarlyTranscript = () => {
+      earlyTranscriptClosed = true;
+      clearTimeout(earlyTranscriptTimer);
+      earlyTranscriptTimer = undefined;
+    };
+    if (initialProviderSessionId && cached === null) {
+      if (!seed) startEarlyTranscript();
+      else {
+        earlyTranscriptTimer = setTimeout(startEarlyTranscript, AGENT_SEED_WAIT_MS);
+        void seed.offered.then((offered) => {
+          if (offered) {
+            clearTimeout(earlyTranscriptTimer);
+            earlyTranscriptTimer = undefined;
+          } else if (seedEpoch === projectionOperationEpochRef.current) startEarlyTranscript();
+        });
+      }
+    }
     const trace = focusedVisitTrace(environmentId, tabId);
     const tracedProjection = trace?.projection;
     const cachedSessionRefresh = cachedSessionMatches
@@ -2945,11 +2993,16 @@ export function useNativeAgentSession<TMessage = unknown>({
         expected &&
         seedEpoch === projectionOperationEpochRef.current &&
         !projectionRef.current
-          ? () => seed(expected)
+          ? () => seed.consume(expected)
           : undefined;
+      // Mark this first open's own echoes (the session-ID write-back, the
+      // launch-option clear) even when its seed is unusable: they name the
+      // session just established and must not establish it a second time.
       if (
-        consumeSeed &&
+        capturedSeed &&
         expected &&
+        seedEpoch === projectionOperationEpochRef.current &&
+        !projectionRef.current &&
         (!initialProviderSessionId || initialLaunchOptionsPendingRef.current)
       ) {
         seededEstablishmentRef.current = expected;
@@ -2975,7 +3028,13 @@ export function useNativeAgentSession<TMessage = unknown>({
       }
       return await refresh({
         seed: consumeSeed,
-        earlyTranscript: adoptedOriginalSession ? earlyTranscript : undefined,
+        earlyTranscript: adoptedOriginalSession
+          ? () => {
+              const early = earlyTranscript;
+              closeEarlyTranscript();
+              return early;
+            }
+          : undefined,
         tracedEstablishmentAt,
       });
     } catch (error) {
@@ -2994,7 +3053,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       setHasCompletedRead(true);
       return null;
     } finally {
-      if (seed && !projectionRef.current) seededEstablishmentRef.current = null;
+      closeEarlyTranscript();
+      if (capturedSeed && !projectionRef.current) seededEstablishmentRef.current = null;
       // Backstop for a path that returned before the settle above, and the
       // point where a reconciliation coalesced during establishment is run.
       settleEstablishing();

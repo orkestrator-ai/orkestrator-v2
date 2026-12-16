@@ -487,6 +487,25 @@ provider session, backend instance and source generation. Allow up to
 An older peer, unread confirmation, failed read or stale seed takes the
 ordinary progressive path. The seed never establishes a session.
 
+### Task 2: review fixes to the seeded first open
+
+- A saved tab that adopts with launch options (model, reasoning, mode,
+  fast mode, execution profile) never uses the seed: adoption writes those
+  controls in place without moving the view generation, so a seed read
+  before it would pass every identity check with the old controls. It
+  reads state after adoption instead. Comparing control values was not
+  chosen because the seed does not say which write it saw.
+- A tab with a saved session starts its early transcript read beside
+  adoption as soon as the open answer shows no views for it, or once that
+  answer is later than the 250 ms seed wait. A seeded open still makes no
+  separate read; an unseeded one (cold provider, older backend) keeps the
+  overlap it had before the seed. Starting the read unconditionally was
+  not chosen because it would spend the bytes the seed saves.
+- The first open keeps its establishment marker when the seed is rejected,
+  so the session-ID write-back and the launch-option clear do not establish
+  the session a second time. The marker is still refused for any other
+  session or generation, and cleared on deactivation or a failed read.
+
 ## Related
 
 - [interaction-timing.md](../../development/interaction-timing.md): the harness.

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
 import { collaborators } from "./service-test-collaborators.js";
+import { providerCacheKey } from "./provider-registry.js";
 
 /**
  * Restart-preview checkpoints through the real projection path (plan step
@@ -163,3 +164,56 @@ test("a mapping removed during a seed read cannot supply either view", async () 
     },
   );
 });
+
+/*
+ * A bridge replaced or reconnected while the two seed reads run answers from a
+ * different provider generation than the one captured before them, so neither
+ * view may reach the client; the next open reads the new generation.
+ */
+for (const change of ["replaced provider", "new bridge generation"] as const) {
+  test(`a ${change} during a seed read cannot supply either view`, async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let gate = true;
+    const stub = createProviderStub("cursor", {
+      sessionStateSnapshot: async () => {
+        if (gate) {
+          started.resolve();
+          await release.promise;
+        }
+        return { status: "idle" as const };
+      },
+    });
+    await withService(
+      { prefix: "orkestrator-seed-generation-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const session = await service.ensureSession(identity);
+        const registry = collaborators(service).providerRegistry;
+        const cacheKey = providerCacheKey(identity.environmentId, identity.agent);
+        expect(registry.cached(cacheKey)).toBe(stub.provider);
+        const before = service.viewGeneration(session).sourceGeneration;
+        const pending = service.readAgentSeed(identity);
+        try {
+          await started.promise;
+          if (change === "replaced provider") {
+            registry.cache(cacheKey, createProviderStub("cursor").provider);
+          } else {
+            registry.cache(cacheKey, stub.provider, "bridge-restarted");
+            expect(service.viewGeneration(session).sourceGeneration).not.toBe(before);
+          }
+        } finally {
+          gate = false;
+          release.resolve();
+        }
+        expect(await pending).toBeNull();
+        const next = await service.readAgentSeed(identity);
+        expect(next?.state.value.identity.sourceGeneration).toBe(
+          service.viewGeneration(session).sourceGeneration,
+        );
+        expect(await storage.getNativeAgentSession(sessionKey)).toMatchObject({
+          providerSessionId: session.providerSessionId,
+        });
+      },
+    );
+  });
+}

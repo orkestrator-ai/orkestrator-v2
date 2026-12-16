@@ -13,6 +13,8 @@ import type { NativeAgentService } from "./service.js";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { createProject, type StorageService } from "../storage/service.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
+import { providerCacheKey } from "./provider-registry.js";
+import { collaborators } from "./service-test-collaborators.js";
 
 const CONVERSATION = "held";
 const SIBLING = "sibling";
@@ -252,6 +254,25 @@ describe.each(EVERY_HOLD)("a %s coordinator conversation", (hold) => {
         turn: { phase: "idle" },
       });
 
+      expect(providerStarts()).toBe(0);
+    });
+  });
+
+  test("an environment open serves no seed even with a provider cached", async () => {
+    await withHeldConversation(hold, async ({ service, providerStarts }) => {
+      const input = held(hold);
+      collaborators(service).providerRegistry.cache(
+        providerCacheKey(input.environmentId, input.agent),
+        createProviderStub(input.agent).provider,
+      );
+      expect(await service.readAgentSeed(input)).toBeNull();
+      // The tab falls back to the saved-history reads.
+      expect(
+        await service.getTranscriptUpdate({ ...input, viewVersion: 1, liveWindow }),
+      ).toMatchObject({
+        status: "snapshot",
+        value: { messages: [{ id: `row-${CONVERSATION}` }], freshness: "cached" },
+      });
       expect(providerStarts()).toBe(0);
     });
   });

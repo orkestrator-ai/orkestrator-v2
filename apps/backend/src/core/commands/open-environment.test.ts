@@ -293,3 +293,67 @@ test("the focused native tab alone receives both views, even when layout is omit
     focused: { kind: "agent", layoutRevision: 3, ...views },
   });
 });
+
+describe("the focused native tab's seed", () => {
+  const agentLayout = (environmentId: string) =>
+    layout("p", {
+      ...leaf("p", "a1", []),
+      tabs: [
+        { id: "a1", type: "agent-native", nativeAgentData: { platform: "codex", environmentId } },
+      ],
+    });
+  const views = {
+    state: { status: "snapshot", token: "s" },
+    transcript: { status: "snapshot", token: "t" },
+  };
+  const withAgents = (
+    ctx: CommandContext,
+    readAgentSeed: (...args: unknown[]) => Promise<unknown>,
+  ) => ({ ...ctx, nativeAgents: { readAgentSeed } as unknown as CommandContext["nativeAgents"] });
+
+  test("a tab bound to another environment is never read", async () => {
+    const saved = agentLayout("env-2");
+    const readAgentSeed = mock(async () => views);
+    const { context: ctx } = context({ layout: saved });
+    expect(
+      await openEnvironment({ environmentId: ENV }, withAgents(ctx, readAgentSeed), unconditional),
+    ).toEqual({ layout: saved, focusedTabId: "a1", focused: { kind: "none" } });
+    expect(readAgentSeed).not.toHaveBeenCalled();
+  });
+
+  test("a failed or empty read falls back to no seed", async () => {
+    const saved = agentLayout(ENV);
+    const { context: ctx } = context({ layout: saved });
+    for (const readAgentSeed of [
+      mock(async () => {
+        throw new Error("provider gone");
+      }),
+      mock(async () => null),
+    ]) {
+      expect(
+        await openEnvironment(
+          { environmentId: ENV },
+          withAgents(ctx, readAgentSeed),
+          unconditional,
+        ),
+      ).toEqual({ layout: saved, focusedTabId: "a1", focused: { kind: "none" } });
+      expect(readAgentSeed).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  test("a full layout answer carries the layout beside the agent seed", async () => {
+    const saved = agentLayout(ENV);
+    const { context: ctx } = context({ layout: saved });
+    const result = await openEnvironment(
+      { environmentId: ENV },
+      withAgents(ctx, async () => views),
+      unconditional,
+    );
+    expect(result).toEqual({
+      layout: saved,
+      focusedTabId: "a1",
+      focused: { kind: "agent", layoutRevision: 3, ...views } as never,
+    });
+    expect(Schema.decodeUnknownSync(OpenEnvironmentResultSchema)(result).layout).toEqual(saved);
+  });
+});

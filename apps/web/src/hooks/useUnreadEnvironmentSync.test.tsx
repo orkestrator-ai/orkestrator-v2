@@ -4,7 +4,7 @@ import {
   markScopeResyncing,
   noteAuthoritativeRead,
 } from "@/lib/node-scope/snapshot-sync";
-import { renderedUnreadResults } from "@/lib/unread-result-view";
+import { finishedUnreadTabId, renderedUnreadResults } from "@/lib/unread-result-view";
 import { act, cleanup } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
@@ -462,6 +462,72 @@ describe("seen means the session's tab is on screen", () => {
       hasUnreadWork: false,
       unreadRevision: 5,
     });
+  });
+
+  // The product path behind flaky case 10221: a reply is read on screen, the
+  // user leaves at once, and the backend's finish (which lights the badge)
+  // arrives only after the switch. The badge stays, and the next open of the
+  // environment goes to that session's tab; returning to it clears it.
+  test("a result that lights the badge after the user has left stays unread until shown again", async () => {
+    const finished = sessionKey("tab-a");
+    const finishedAt = "2026-09-15T08:05:00.000Z";
+    appCommandStore(environmentStore).setState({
+      environments: [
+        environment({ hasUnreadWork: false }),
+        environment({ id: "env-2", name: "Other", hasUnreadWork: false }),
+      ],
+    });
+    showTabs("tab-a");
+    // The reply was on screen before the finish was recorded.
+    renderResult("tab-a", "2026-09-15T08:00:00.000Z");
+    renderHookInAppCommandScope(() => useUnreadEnvironmentSync());
+    expect(setUnread).not.toHaveBeenCalled();
+
+    // Leave the environment: its tab unmounts and withdraws its receipt.
+    act(() => {
+      appCommandStore(uiStore).setState({ selectedEnvironmentId: "env-2" });
+      renderedUnreadResults(appCommandScope()).set(new Map());
+    });
+    // The finish arrives while another environment is on screen.
+    const lit = environment({
+      lastActivityAt: finishedAt,
+      unreadReason: "agent_finished",
+      unreadSessionKeys: [finished],
+      unreadSessionEntries: [
+        { sessionKey: finished, activityAt: finishedAt, reason: "agent_finished" },
+      ],
+    });
+    act(() =>
+      appCommandStore(environmentStore).getState().updateEnvironment("env-1", {
+        hasUnreadWork: true,
+        lastActivityAt: lit.lastActivityAt,
+        unreadReason: lit.unreadReason,
+        unreadSessionKeys: lit.unreadSessionKeys,
+        unreadSessionEntries: lit.unreadSessionEntries,
+      }),
+    );
+    expect(setUnread).not.toHaveBeenCalled();
+    expect(
+      appCommandStore(environmentStore).getState().getEnvironmentById("env-1")?.hasUnreadWork,
+    ).toBe(true);
+    // A plain open of the environment is sent to the finished session's tab,
+    // even though the user's last selected tab there is another one.
+    expect(
+      finishedUnreadTabId(
+        appCommandStore(environmentStore).getState().getEnvironmentById("env-1")!,
+        [{ id: "tab-b" }, { id: "tab-a" }],
+      ),
+    ).toBe("tab-a");
+
+    // Returning with that tab on screen and its finished result rendered clears it.
+    act(() => appCommandStore(uiStore).setState({ selectedEnvironmentId: "env-1" }));
+    expect(setUnread).not.toHaveBeenCalled();
+    act(() => renderResult("tab-a", finishedAt));
+    expect(setUnread).toHaveBeenCalledTimes(1);
+    expect(setUnread).toHaveBeenCalledWith("env-1", false, finishedAt, [finished]);
+    expect(
+      appCommandStore(environmentStore).getState().getEnvironmentById("env-1")?.hasUnreadWork,
+    ).toBe(false);
   });
 
   test("clears only environment-wide work while a mixed badge's session is hidden", () => {

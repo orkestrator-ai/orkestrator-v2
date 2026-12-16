@@ -25,3 +25,7 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** The owning spec changed in 11 commits after the last observation (latest #2671 component groups, #2602 capture paint wait for 9806, #2559 focus diagnostics for 10057); none of them targets this symptom. #2559 fixed which window the focus diagnostics read on Linux; this case was on macOS and is a wrong-focus state, not a diagnostic.
 - **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
 - **Needed:** the element that held focus at the failure (the spec's focus diagnostics now name the host window), to show what took it from `Add note`.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. This check passed once in the headless Electron run (20 passed, 3 skipped, 5 did not run, 0940 failed later). `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=preview-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts service-preview-seeded-electron.spec.ts --workers=1` No focus transfer away from Add note. Need active element and host window at the point focus is lost on macOS.

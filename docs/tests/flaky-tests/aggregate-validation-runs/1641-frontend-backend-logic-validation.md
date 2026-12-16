@@ -219,3 +219,12 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** the exact test names from a recurrence, then owning cases in
   agent-bridges, backend-services-and-tooling and web-ui; or an explicit
   decision to drop these unnamed observations.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Ran the enhanced ACP catalogue check three times and
+sampled the component suite. Need the exact retained-child, catalogue, account
+picker and layout titles to match owner results. A catalogue pass does not test
+child retention. ACP transcript and policy narrowing passed 72/72 at two workers.
+BackgroundTaskOutcome, StructuredReviewLayout and PipelineFlow ran at three
+workers without retries (127 passed, one skipped).

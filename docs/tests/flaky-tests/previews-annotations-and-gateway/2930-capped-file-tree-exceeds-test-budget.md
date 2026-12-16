@@ -73,3 +73,13 @@ After a profile restart, the isolated rerun passed in 110.4 s. The commands were
 mise run test:logged -- --name smoke --show-output -- env ORKESTRATOR_AGENT_TEST_PROFILE=codex-effort-e57421ab ORKESTRATOR_AGENT_TEST_RUN_ID=codex-effort-e57421ab bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1
 mise run test:logged -- --name treeretry --show-output -- env ORKESTRATOR_AGENT_TEST_PROFILE=codex-effort-e57421ab ORKESTRATOR_AGENT_TEST_RUN_ID=codex-effort-e57421ab-tree bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --grep 'capped file tree loads subtrees' --workers=1
 ```
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Reproduced three times with one worker and a credential-free Codex fixture. No tree assertions or timeouts changed.
+
+- `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-gw mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts terminal-size-ownership.spec.ts --workers=1 --grep 'host picker creates|capped file tree|persisted diff baselines|the client the user last'` missed the truncated-folder message after expanding build (30 s). Two passed, three failed. Log `/tmp/orkestrator-test-run.uRRd4H/gw.log.gz`.
+- `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-tree mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1 --grep 'capped file tree'` failed alone (0/1, 250.8 s), waiting 30 s for Could not load folder. Both traced runs also exceeded the 64 MiB sanitizer bound. Log `/tmp/orkestrator-test-run.MDq5v5/gw.log.gz`.
+- Diagnostic only, `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-diagnostic mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1 --grep 'capped file tree' --trace=off` failed alone (0/1, 251.9 s). The error message appeared, then the 240 s test deadline expired at retry.focus(), line 966. Log `/tmp/orkestrator-test-run.xrcBas/gw.log.gz`.
+
+Trace overhead alone cannot account for this. The three failures span rendering the 5,100-file fixture and handling the injected response. Need bounded renderer timings for the tree commit and Retry button attachment versus Playwright role lookup, with host load controlled. Reducing the fixture below the 5,000-node cap would lose the behavior under test.

@@ -1,3 +1,4 @@
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { describe, expect, mock, test } from "bun:test";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
@@ -1377,13 +1378,20 @@ describe("NativeAgentService", () => {
           "native-agent"
         ];
 
-        const warnings = await captureWarnings(async () => {
+        // Background storage work can warn during the same sweep. Count every
+        // native-agent warning, including unexpected events and duplicates.
+        const logs = captureLogs();
+        try {
           await service.reconcileAgentActivity();
-        });
-
-        expect(activityBatch).toHaveBeenCalledTimes(1);
-        expect(warnings).toHaveLength(1);
-        expect(warnings[0]).toContain("activity.reconcile-failed");
+          expect(activityBatch).toHaveBeenCalledTimes(1);
+          const warnings = logs
+            .records()
+            .filter(({ area, level }) => area === "native-agent" && level === "warn");
+          expect(warnings.map(({ event }) => event)).toEqual(["activity.reconcile-failed"]);
+          expect(warnings[0]?.fields?.environmentId).toBe("env-1");
+        } finally {
+          logs.restore();
+        }
         // A gap in the snapshot is a broken provider, never evidence that the
         // user's session is gone: deleting the mapping here would orphan a live
         // transcript.
@@ -2956,6 +2964,7 @@ describe("NativeAgentService", () => {
       // Serious work goes to a worker, research rules come from the setting,
       // and the agent may not claim a refusal it never saw.
       expect(sentWithForgery).toContain("belongs in a worker environment you launch");
+      expect(sentWithForgery).toContain("offer to create a worker environment");
       expect(sentWithForgery).toContain("fetching live web pages is off");
       expect(sentWithForgery).toContain("only after you called it and the call was refused");
       expect(sentWithForgery).toContain("Summarize this issue");

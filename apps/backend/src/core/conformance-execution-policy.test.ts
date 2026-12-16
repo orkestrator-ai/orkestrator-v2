@@ -34,6 +34,7 @@ import { bridgePromptBody } from "./http-bridge/prompt-body.js";
 import { resolveNativeAgentExecutionPolicy } from "./native-agent/execution-policy.js";
 import { openCode2PolicyRules } from "./opencode2/permissions.js";
 import { effectiveOpenCodePolicy } from "./opencode2/policy-rules.js";
+import { OPENCODE2_DISABLE_FILEWATCHER } from "./opencode2/server.js";
 import type { OpenCode2PermissionRule } from "./opencode2/types.js";
 
 const shapes = POLICY_SHAPES as readonly PolicyShape[];
@@ -120,13 +121,16 @@ async function writeOpenCodeProbe(cwd: string): Promise<void> {
 
 /**
  * Whether the pinned CLI loads project resources from a directory holding the
- * probe. Every shape writes the same probe, and the CLI's view of it does not
+ * probe. Every shape uses the same probe, and the CLI's view of it does not
  * depend on the shape, so the CLI runs once per file rather than per shape.
  */
 let openCodeProjectResources: Promise<boolean> | undefined;
 function observeOpenCodeProjectResources(): Promise<boolean> {
   openCodeProjectResources ??= withPolicyCliFixture(async (fixture) => {
     await writeOpenCodeProbe(fixture.cwd);
+    // Match the host launch. This one-shot config read needs no live reload,
+    // and starting watchers for every ancestor can exhaust the CLI deadline.
+    Object.assign(fixture.env, OPENCODE2_DISABLE_FILEWATCHER);
     expect(await policyCliOutput(opencode!, ["--version"], fixture)).toContain(
       PINNED_TOOLCHAIN_VERSIONS.opencode2,
     );
@@ -159,16 +163,13 @@ runExecutionPolicyConformance(
   {
     platform: "opencode",
     async apply(shape) {
-      return withPolicyCliFixture(async (fixture) => {
-        await writeOpenCodeProbe(fixture.cwd);
-        const projectResources = await observeOpenCodeProjectResources();
-        expect(projectResources).toBe(true);
-        return {
-          // What OpenCode can honour of the policy, notes included.
-          reported: effectiveOpenCodePolicy(shape.policy),
-          observed: observeOpenCode(openCode2PolicyRules(shape.policy), projectResources),
-        };
-      });
+      const projectResources = await observeOpenCodeProjectResources();
+      expect(projectResources).toBe(true);
+      return {
+        // What OpenCode can honour of the policy, notes included.
+        reported: effectiveOpenCodePolicy(shape.policy),
+        observed: observeOpenCode(openCode2PolicyRules(shape.policy), projectResources),
+      };
     },
   },
   {

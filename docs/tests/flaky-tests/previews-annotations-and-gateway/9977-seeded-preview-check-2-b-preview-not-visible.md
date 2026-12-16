@@ -55,3 +55,7 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** After the latest recurrence (2026-11-18, base `259e88d90c`) the owning spec changed only in #2421 (label casing); it does not target this symptom.
 - **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
 - **Needed:** whether environment B's preview view existed but was hidden or was never created, from the native view list at the failure.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. This check passed once in the headless Electron run (20 passed, 3 skipped, 5 did not run, 0940 failed later). `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=preview-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts service-preview-seeded-electron.spec.ts --workers=1` Both repeats with N+1 occupied also passed (12/12 checks, see 4470). This exercises B's visibility on Linux. A failed macOS native view list is still needed to distinguish lost creation from a hidden view.

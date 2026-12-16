@@ -295,7 +295,7 @@
     "e2e/agent-testing/renderer-log-boundary-electron.spec.ts": 1,
     "e2e/agent-testing/scope-proof-electron.spec.ts": 1,
     "e2e/agent-testing/service-preview-electron.spec.ts": 3,
-    "e2e/agent-testing/service-preview-seeded-electron.spec.ts": 2,
+    "e2e/agent-testing/service-preview-seeded-electron.spec.ts": 1,
     "e2e/agent-testing/terminal-input-resume-electron.spec.ts": 1,
     "e2e/agent-testing/watcher-packaged-electron.spec.ts": 1,
     "e2e/agent-testing/web-annotations-approval-live.spec.ts": 1,

@@ -31,3 +31,7 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** The owning spec changed in #2478 and #2533 after the observation. #2558 (`2478cf993`) keeps an environment listed while a list read is in flight; this case's empty list was of projects, so that change is not shown to address it.
 - **Tried:** Not run in this sweep: it needs a real-stack `dev:test` profile.
 - **Needed:** the sidebar's project-list reads and events in a failing run, to show whether the list was read before the fixture project existed and never refreshed.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Passed 1/1 with two clients on the isolated credential-free fixture. `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-gw mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts terminal-size-ownership.spec.ts --workers=1 --grep 'host picker creates|capped file tree|persisted diff baselines|the client the user last'` (two passed, three failed, trace exceeded sanitizer bound). No empty project list here. The desktop picker failure in that run had not finished importing the app, which is different from rendering an empty list. Need project snapshot and change event ordering when the sidebar actually shows zero projects.

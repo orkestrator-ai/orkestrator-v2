@@ -17,7 +17,10 @@ import {
   fixtureCaptureInput,
   fixtureDestination,
 } from "@orkestrator/protocol/testing/web-annotations-fixtures";
-import type { WebAnnotationRaster } from "@orkestrator/protocol/web-annotations-diff";
+import {
+  WEB_ANNOTATION_DIFF_LIMITS,
+  type WebAnnotationRaster,
+} from "@orkestrator/protocol/web-annotations-diff";
 import { crc32, PNG_SIGNATURE } from "./assets.js";
 import type { WebAnnotationServiceOptions } from "./context.js";
 import { resultDiffPreconditions } from "./result-diff.js";
@@ -423,17 +426,24 @@ describe("advisory result diffs", () => {
 
   test("stops at the deadline and refuses diffs past the concurrency limit", async () => {
     const pending = Promise.withResolvers<WebAnnotationRaster>();
+    const bothStarted = Promise.withResolvers<void>();
+    let reads = 0;
+    const limits = { timeoutMs: 30, maxConcurrent: 1 };
     const service = await diffOptionHarness({
       resultDiffOptions: {
-        limits: { timeoutMs: 30, maxConcurrent: 1 },
-        decode: () => pending.promise,
+        limits,
+        decode: () => {
+          if (++reads === 2) bothStarted.resolve();
+          return pending.promise;
+        },
       },
     });
     await noteWithRequest(service);
     const { captureId } = await captureResult(service);
     const slow = service.resultDiff(ENV_A, captureId);
-    // Let the first diff take its slot before the second asks.
-    await Bun.sleep(5);
+    // The deadline can expire while assets are still being read. Only reject
+    // the fixture once both reads have actually consumed its promise.
+    await bothStarted.promise;
     expect(await service.resultDiff(ENV_A, captureId)).toMatchObject({
       reasons: [{ code: "busy" }],
     });
@@ -443,7 +453,10 @@ describe("advisory result diffs", () => {
       reasons: [{ code: "busy" }],
     });
     pending.reject(new Error("stopped"));
-    await Bun.sleep(1);
+    // Drain the allSettled cleanup before probing the released slot. The
+    // probe tests decode failure, so use the normal asset read budget.
+    await Bun.sleep(0);
+    limits.timeoutMs = WEB_ANNOTATION_DIFF_LIMITS.timeoutMs;
     expect(await service.resultDiff(ENV_A, captureId)).toMatchObject({
       reasons: [{ code: "decode-failed" }],
     });

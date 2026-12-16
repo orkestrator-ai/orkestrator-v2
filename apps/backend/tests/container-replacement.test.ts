@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -27,6 +27,7 @@ import {
   dockerDaemonStart,
   isDockerRunStoppedFromOutside,
 } from "../src/core/containers/cli-errors";
+import * as shell from "../src/core/shell";
 import { CommandFailedError } from "../src/core/shell";
 import { dockerOwnerNamespace } from "../src/core/containers/ownership";
 import { resetResourceCaches } from "../src/core/containers/resources";
@@ -1007,14 +1008,10 @@ describe("inode capacity", () => {
 });
 
 describe("replacement copy failure classification", () => {
-  for (const [probe, code, probeTimeoutMs] of [
-    ["printf '29.7.2\\n'", "needs-attention", undefined],
-    ["echo 'Cannot connect to the Docker daemon' >&2; exit 1", "daemon-unavailable", undefined],
-    ["echo 'unrelated client failure' >&2; exit 1", "needs-attention", undefined],
-    // Only the hanging probe gets a short bound: it can only end as a timeout,
-    // while the instant fakes keep the production bound so a slow spawn cannot
-    // turn them into a false outage.
-    ["exec sleep 30", "daemon-unavailable", 500],
+  for (const [probe, code] of [
+    ["printf '29.7.2\\n'", "needs-attention"],
+    ["echo 'Cannot connect to the Docker daemon' >&2; exit 1", "daemon-unavailable"],
+    ["echo 'unrelated client failure' >&2; exit 1", "needs-attention"],
   ] as const) {
     test(`a copy stream failure probes Docker: ${probe}`, async () => {
       await withDockerScript(
@@ -1023,7 +1020,7 @@ printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 ${probe}
 `,
         async (log) => {
-          expect(String(await replacementCopyFailure("helper-failed", probeTimeoutMs))).toContain(
+          expect(String(await replacementCopyFailure("helper-failed"))).toContain(
             `ContainerLifecycleError:${code}`,
           );
           expect(await log.read()).toBe("version --format {{.Server.Version}}\n");
@@ -1031,6 +1028,26 @@ ${probe}
       );
     }, 15_000);
   }
+  test("a copy stream failure probes Docker: exec sleep 30", async () => {
+    // The deadline includes shell startup. The child may never get to write
+    // a log, so observe the actual command and timeout at the caller (10342).
+    await withDockerScript("#!/bin/sh\nexec sleep 30\n", async () => {
+      const probe = spyOn(shell, "runCommand");
+      try {
+        const error = await replacementCopyFailure("helper-failed", 500);
+        expect(String(error)).toContain("ContainerLifecycleError:daemon-unavailable");
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(probe).toHaveBeenCalledWith(
+          "docker",
+          ["version", "--format", "{{.Server.Version}}"],
+          { timeoutMs: 500 },
+        );
+        await expect(probe.mock.results[0]!.value).rejects.toMatchObject({ timedOut: true });
+      } finally {
+        probe.mockRestore();
+      }
+    });
+  }, 15_000);
   test("a refused copy is the topology error and needs no probe", async () => {
     await withDockerScript(
       '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$FAKE_DOCKER_LOG"\nexit 99\n',

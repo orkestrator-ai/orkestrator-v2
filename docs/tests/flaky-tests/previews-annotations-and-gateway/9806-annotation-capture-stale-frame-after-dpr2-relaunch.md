@@ -1,7 +1,7 @@
 # Annotation capture after the forced-DPR-2 relaunch misses or shows a stale frame (`e2e/agent-testing/web-annotations-electron.spec.ts`)
 
 - **ID:** 9806
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-16, while closing to-do 0044 (retired); branch
   `20261116-202159-e8c516ff60f3` from `main` at `a0920f1a7`
 - **Test:** `capture pixels stay on the target at preview zoom 0.8, 1 and 1.5 and at DPR 1 and 2`
@@ -105,3 +105,9 @@
   above and was also seen before this fix (1 of 8 in a diagnostic run). It is
   not the stale frame and is tracked separately as
   [10082](10082-annotation-first-click-after-launch-not-selected.md).
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Reopened. The recurrence check against origin/main confirms the base includes e0cb37d593. `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=anno-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability|capture pixels stay'` (headless, one worker, 2 passed, 1 failed in 298.6 s) reached selection but failed `forced-direct-dpr-2-zoom-0.8 highlight: no pixels`. The 1600×1200 PNG attached in `output/agent-testing/anno-f848/electron/results.json` has 25,818 exact tinted marker pixels and zero exact amber pixels across the image. This is consistent with a hover frame rather than the selected border. Need compositor presentation timing relative to capture on that relaunch. Log `/tmp/orkestrator-test-run.KcgdUf/electron.log.gz`.
+
+The headless rerun `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=dom-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability|capture pixels stay' --repeat-each=2` passed all six checks in 442 s, including two full DPR/zoom matrices. The new reload barrier applies to the font fixture. It does not explain the first screenshot after a DPR change.

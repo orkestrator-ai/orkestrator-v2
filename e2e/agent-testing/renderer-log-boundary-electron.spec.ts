@@ -12,7 +12,11 @@ import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profi
 import { buildLocalBridges } from "../../apps/desktop/scripts/dev/bridge-builds";
 import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
-import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagnostics";
+import {
+  recordElectronDiagnostics,
+  recordProcessOutput,
+  recordTestNote,
+} from "./electron-diagnostics";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 
@@ -518,6 +522,8 @@ test("a real window sends its startup markers to the main process and none of it
     );
     expect(mainConsole).not.toMatch(/\[desktop\.dialog\] (opening|open-failed) source=uncaught/);
   } finally {
+    // Distinguish an exit during the DevTools check from our own quit (flake 10369).
+    if (launchedApp) recordTestNote("Starting Electron cleanup");
     await closeElectronWithin(launchedApp).catch(() => undefined);
     if (vite) await stopProcessGroup(vite).catch(() => undefined);
     await rm(temporaryRoot, { recursive: true, force: true });

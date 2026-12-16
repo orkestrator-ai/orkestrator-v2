@@ -143,3 +143,11 @@ failed once and passed on the runner's retry. Review triage: not
 import-traceable to the branch, verdict unrelated.
 `mise run flaky:recurrence -- 9953 --base 5b0c948ee --registry-ref origin/main`
 reported `open`. No assertion, deadline, retry or skip changed.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. SidebarMotion and PaneBreakpoint had no failures in
+the five-worker Chromium batch. Need per-frame pin widths at both zoom levels
+during a failure. This run did not exercise the original full-suite watchdog. The
+17-spec Chromium run used five workers and zero retries (223 passed, 32 skipped,
+one failure in 10326).

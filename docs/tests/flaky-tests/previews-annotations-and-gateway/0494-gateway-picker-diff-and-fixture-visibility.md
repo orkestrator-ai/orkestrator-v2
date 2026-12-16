@@ -131,3 +131,11 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** The owning spec changed in seven commits after the last observation (renames, copy and casing, the environments-domain move); none of them targets this symptom.
 - **Tried:** Not run in this sweep: it needs a real-stack `dev:test` profile and the agent-testing browser journey; the sweep spent its runs on cases reproducible at unit and component level.
 - **Needed:** a recurrence of `Select file` left disabled or the `Repository settings` click with the trace kept under the sanitization bound, to tell a wrong state from a late one.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Partially fixed. Desktop and narrow picker each failed once in `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-gw mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts terminal-size-ownership.spec.ts --workers=1 --grep 'host picker creates|capped file tree|persisted diff baselines|the client the user last'` (2 passed, 3 failed, teardown also rejected the oversized capped-tree trace, `/tmp/orkestrator-test-run.uRRd4H/gw.log.gz`). The persisted diff check passed.
+
+- Desktop waited for origin while module loads were still underway. The static startup frame makes the old nonempty-root readiness check true before React starts. The shared helper now waits for a replacement child.
+- Narrow retried the whole drawer action after 1 s even when Playwright reported click action done. The trace shows five click attempts. Wait for project selection or drawer closure, click Settings once, then await its dialog.
+- `ORKESTRATOR_AGENT_TEST_PROFILE=flake-f848 ORKESTRATOR_AGENT_TEST_RUN_ID=f848-picker mise run test:logged -- --name gw --show-output -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --workers=1 --grep 'host picker creates' --repeat-each=2` passed 4/4 under contention (358.1 s, including reload on every run). The separate disabled socket selection did not recur. Keep open for that symptom. Need the submitted path, listing generation and requested-file result on a failed synthetic socket selection.

@@ -33,3 +33,7 @@ same branch and fixture copy as [2880](2880-chromium-preview-ipv6-app-script-not
 which ran on beelink (Linux), where Vite watches through inotify, so that
 change does not explain it. On this Mac (macOS 27.2) the case passed 3 of 3
 before and 3 of 3 after the change with `--repeat-each 3` on Chromium.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Vite 7.3.6 in a temporary fixture copy, Chromium, three HMR and three IPv6 passes. `ORKESTRATOR_TEST_PREVIEW_VITE_DIR=/tmp/tmp.0yPWXGrB6P/vite mise run test:logged -- --name private --show-output -- bunx playwright test --config e2e/preview/playwright.preview.config.ts --project=chromium private-origin --repeat-each=3 --grep 'IPv6-only|Vite HMR updates'` No missed update. Need watcher delivery and WebSocket frame timings for a failing run.

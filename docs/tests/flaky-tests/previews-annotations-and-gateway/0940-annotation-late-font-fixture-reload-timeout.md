@@ -1,7 +1,7 @@
 # Annotation late-font case misses its fixture reload deadline under load
 
 - **ID:** 0940
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-25
 - **Test:** `pins and Show on page stay on the target or become explicit offscreen, in a closed modal, and across a late-font shift`
 - **File:** `e2e/agent-testing/web-annotations-electron.spec.ts:1811`
@@ -35,3 +35,13 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** The owning spec changed in 11 commits after the last observation (latest #2671 component groups, #2602 capture paint wait for 9806, #2559 focus diagnostics for 10057); none of them targets this symptom.
 - **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
 - **Needed:** a failing run that records which part of the 20 s fixture reload predicate was still false (the reload, the late font, or the pin geometry).
+
+## Resolution (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. One Playwright worker, headless Electron, concurrent browser jobs on 12 CPUs.
+
+- **Root cause:** A mainFrame evaluation during navigation can be stranded by document replacement. In the failing trace the first check for the previous document began at 439919 ms and finished at 461520 ms during teardown. That one evaluation consumed the entire 20 s poll. The font and pin assertions had not started.
+- **Fix:** Arm a one-shot dom-ready listener before reloading the fixture web contents. Only then evaluate the script and path. This still checks the page before load, while the font is pending.
+- **Reproduced:** yes — `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=preview-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts service-preview-seeded-electron.spec.ts --workers=1` failed this check (20 passed, 1 failed, 3 skipped, 5 did not run, `/tmp/orkestrator-test-run.ro5cQh/electron.log.gz`). It passed once in the smaller unchanged run. Starting a reload directly while still polling across navigation failed twice in `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=anno-fixed-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability' --repeat-each=2` (0/2, two dependent checks did not run, `/tmp/orkestrator-test-run.AMPexf/electron.log.gz`). One evaluation again spanned 21922 ms.
+- **Stress:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=dom-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability|capture pixels stay' --repeat-each=2` passed both pin checks and both comparison checks using the same helper. Both shifts and the loading/settled assertions remain in place.
+- **Final concurrent run:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=anno-own-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts web-annotations-electron.spec.ts --workers=1 --grep 'pins and Show on page|result captures label stability' --repeat-each=2` passed 4/4 (195.2 s) with separate Vite caches for the two suites, under host load above 30.

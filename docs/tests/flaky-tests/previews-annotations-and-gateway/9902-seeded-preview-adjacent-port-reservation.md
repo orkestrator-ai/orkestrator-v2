@@ -82,3 +82,41 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** The latest recurrence (2026-12-03, base `2dda27466a`) is on a base that contains every change to the owning spec; nothing since targets this symptom.
 - **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
 - **Needed:** which of the two adjacent ports was taken and by what, or a fixture that asks the kernel for a pair it then holds until the check presses Run.
+
+## Port symptom resolved (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Headless Electron, one worker.
+
+- **Root cause:** The helper could exhaust its twenty attempts without a single bind check when the ephemeral allocator returned successive ports at or above 65000. It also demanded adjacency even though the second server may skip ports. The historical candidate list was not recorded.
+- **Fix:** Choose one bindable entry in a range with fallback space, surfacing errors other than address conflicts. The moved-port test follows the actual server address (4470).
+- **Reproduced:** yes — substitute 65001 + attempt for the old candidate allocator. `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=seed-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1 --grep '1. the browser button'` failed 0/1 in setup with No two adjacent free loopback ports (`/tmp/orkestrator-test-run.pwpPZY/electron.log.gz`). The new selector no longer consults that allocator. This does not establish the cause of the separate macOS firstWindow timeout.
+- **Stress:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=seed-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1 --repeat-each=2` passed 12/12 with the adjacent port occupied. Without injection, 6 passed, 1 failed on startup and 5 did not run. The backend reported ready but Vite returned HTTP 504 Outdated Optimize Dep (`/tmp/orkestrator-test-run.lStzBv/electron.log.gz`). The rerun with run ID seed-check-f848 passed 12/12. To remove the documented shared optimizer race, the seeded and annotation servers now each put their cache inside their own disposable root.
+- **Final concurrent run:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=seed-own-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1 --repeat-each=2` passed 12/12 (194.9 s) with separate Vite caches for the two suites, under host load above 30.
+
+## Entry-port lease and status (2026-12-16, review follow-up)
+
+- **Concurrent fixtures:** the 2026-12-16 selector still released its probe
+  before Vite started, so two seeded fixtures on one host could pick the same
+  entry port, and the second A would then fall back while its test expects the
+  original port. The fixture now takes a cross-process lease
+  (`e2e/agent-testing/seeded-entry-port-lease.ts`): an exclusive lock file in
+  the host's shared temporary directory (the parent of a test process's
+  private `TMPDIR`, which concurrent runs would not share) covers a block of five ports (the entry port
+  and the dev server's four fallbacks) from before Vite starts until teardown.
+  The entry port itself stays unbound, as the waiting-state check requires.
+  A lock left by a killed run is skipped rather than reclaimed.
+- **Coverage:** `e2e/agent-testing/seeded-entry-port-lease.test.ts` starts
+  overlapping leases at the same candidate, in one process and across two,
+  and checks they get distinct, non-overlapping blocks. Passed 7/7 with
+  `mise run test:files -- e2e/agent-testing/seeded-entry-port-lease.test.ts`
+  (8/8 with the lock-directory case).
+- **Spec run:** `env -u DISPLAY -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=addr-seeded-lease2 mise run test:logged -- --name seeded-headless -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1`
+  passed 6/6 (64.4 s) on Linux. `/tmp/orkestrator-seeded-entry-ports/18745.lock`
+  existed during the run and was removed at teardown. Two overlapping whole
+  spec runs were not tried.
+- **Status:** reopened. The port symptom is fixed, but the macOS
+  `firstWindow` timeout from the 2026-11-15 mbp3 observation was never
+  reproduced or explained, and the reproduction above explicitly excludes it.
+  The case stays `open` so open-case sweeps keep surfacing it.
+- **Needed:** a macOS real-display run that times out in `firstWindow` with
+  Electron's main-process output and the launcher's process list captured.

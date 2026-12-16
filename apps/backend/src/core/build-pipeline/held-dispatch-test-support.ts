@@ -50,6 +50,7 @@ await service.init();
 // An unresolved promise alone does not keep Bun's process alive.
 const keepAlive = setInterval(() => {}, 1_000);
 try {
+  process.stdout.write("dispatch-ready\n");
   await service.advanceNow(pipelineId);
   throw new Error("fixture did not reach the dispatch boundary");
 } finally {

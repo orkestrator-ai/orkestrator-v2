@@ -246,3 +246,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   remount, after 2026-11-16), web-ui (ToolGroupFold restored open group) and
   coordinator-and-multi-review (CoordinatorPanel concurrency), each with an
   isolated rerun.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The reflow owner passed in the three-worker web
+selection. Need the remount and convergence callback order when the outcome stays
+null and navigation timings from the stalled browser run. The shorter component
+batch reached completion.

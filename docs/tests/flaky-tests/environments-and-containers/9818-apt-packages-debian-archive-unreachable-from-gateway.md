@@ -116,3 +116,15 @@ The case stays open on that decision.
 ## Recurrence (2026-12-16)
 
 [Job 153104862460](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/49703060707/job/153104862460), PR #2850 at `84039dc`, base `5c9024ac5`. The recurrence check against origin/main reported open. Linux x64 ran `bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/container-live-apt-packages.test.ts --parallel=1` with live Docker. One failure in 147822.28 ms. Line 226 expected [0, 3], received [5, 6]. Exit 5 proves the archive refresh failed after retries. The assertion omits the install logs, so the cause of exit 6 and the exact network error are unknown. No local rerun requiring a privileged gateway or change to the firewall.
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+Reviewed the concurrent installer check and the retry evidence above. The test collects
+both logs but asserts the sorted exit codes first. The latest [5, 6] alone does not
+identify the second error or prove the earlier address mismatch recurred. The live owner
+builds a restricted gateway and the proposed policy change modifies its firewall.
+Neither is permitted here. Needs CI evidence of the two installer outcomes, attempted
+address and gateway decision at failure, then a decision on how the gateway admits
+rotating archive addresses.

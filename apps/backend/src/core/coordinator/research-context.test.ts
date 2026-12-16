@@ -39,7 +39,7 @@ describe("coordinator research context", () => {
 
     const search = coordinatorResearchLine({ mode: "search", servers: [] });
     expect(search).toContain("fetching live web pages is off");
-    expect(search).toContain("your web search tool");
+    expect(search).toContain("Use web search");
     expect(search).not.toContain("research MCP servers");
 
     const mcp = coordinatorResearchLine({
@@ -47,6 +47,13 @@ describe("coordinator research context", () => {
       servers: [{ name: "context7", url: "https://mcp.context7.com/mcp" }],
     });
     expect(mcp).toContain("the research MCP servers context7");
-    expect(mcp).toContain("not as a substitute for delegating work");
+    expect(mcp).toContain("if available for documentation and facts only");
+    for (const line of [off, search, mcp]) {
+      expect(line).toMatch(
+        /^Network: .*commands or network access you lack.*offer to create a worker environment/,
+      );
+      expect(line).toContain("Say what it will do and specify full network access if needed");
+      expect(line).toContain("Launch once the user agrees or clearly asks you to do the work");
+    }
   });
 });

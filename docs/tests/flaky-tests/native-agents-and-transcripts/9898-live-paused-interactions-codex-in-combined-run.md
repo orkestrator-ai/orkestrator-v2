@@ -26,3 +26,7 @@ sentence-case labels), which is not a fix. Needed to close: with the user's
 approval for paid turns, a run with two Codex cases in one combined run (as
 the hypothesis above says) that keeps the Codex bridge log and the
 `hold.heldAt` reads around the failing `Resume countdown`.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5ce`. Checked the opt-in and outcome collection in `paused-interactions-live.spec.ts`. Every case uses a billed turn and the real CLI's continuation after the hold. Zero live runs because this build excludes sign-ins and billed turns. Still open pending an authorized combined run with both Codex cases, recording the hold transition, response acknowledgement and final turn status to separate a delayed resume from a failed continuation.

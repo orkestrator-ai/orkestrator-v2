@@ -922,3 +922,11 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   10009 exist), and owning cases in [Web UI](../web-ui/0000-index.md) for the six
   component owners above, or evidence they no longer recur; then this case can
   close as covered.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Included design-service-client in the five-worker
+Chromium batch. Neither shutdown bound failed. Measure the time from close to
+child exit and parent notification on a recurrence before attributing the
+two-second overrun to the runner. The 17-spec Chromium run used five workers and
+zero retries (223 passed, 32 skipped, one failure in 10326).

@@ -321,6 +321,31 @@ describe("graph agent node executor", () => {
     expect(turns[1]!.prompt).toContain("weekly usage limit ran out");
   });
 
+  test("a reviewer waiting on a sibling's bridge switch resumes even when the replacement reports idle", async () => {
+    const { world, run } = await launched(
+      {},
+      {
+        script: async (turn, tools, provider) =>
+          turn.index === 1 ? "error" : submittingScript()(turn, tools, provider),
+      },
+    );
+    const stops: string[] = [];
+    world.provider.hasPendingLimitStop = (id) => id === stops[0];
+    world.provider.usageLimitStop = async ({ requestId }) => {
+      stops.push(requestId);
+      if (stops.length > 1) return "resend";
+      // The sibling replaces the bridge before this stop's next poll.
+      world.provider.session(world.provider.turns()[0]!.sessionId).status = "idle";
+      return "wait";
+    };
+    const done = await world.drive(run.id);
+    const turns = world.provider.turns();
+    expect(stops).toEqual([turns[0]!.requestId, turns[0]!.requestId]);
+    expect(done.status).toBe("complete");
+    expect(turns).toHaveLength(2);
+    expect(turns[1]!.prompt).toContain("weekly usage limit ran out");
+  });
+
   test("a turn that cannot move fails the step, without a second turn", async () => {
     const { world, run } = await launched({}, { script: async () => "error" });
     world.provider.usageLimitStop = async () => "stop";

@@ -108,3 +108,13 @@ same evidence. Capture the shell's exit status or terminating signal and the
 sleep child's outcome to distinguish those cases. If the stat or environment
 probe reports a read error, use its error code and the other available fields
 to investigate.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off. Five fresh runs passed under contention (60 passed per run).
+
+The concurrent start and restart kept the stub daemon live. No real daemon was restarted. Capture the existing runningState diagnostics and the shell and sleep exit statuses on recurrence to distinguish a lost process from a failed identity read.
+
+```sh
+mise run test:logged -- --name tools-load --show-output -- bun scripts/test-under-contention.ts --core 6 --burners 3 -- bash -ec 'for i in {1..5}; do bun test ./tests/unit/playwright-webkit-host-libs.test.ts ./tests/unit/disposable-docker-daemon.test.ts --parallel=2 --only-failures; done'
+```

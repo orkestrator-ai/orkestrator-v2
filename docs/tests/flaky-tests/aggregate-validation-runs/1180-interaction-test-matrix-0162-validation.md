@@ -236,3 +236,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** a recurrence that names the failing test and its symptom, then
   an owning case in web-ui with an isolated rerun; or a decision to retire
   these two unnamed 2026-10-27 observations.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. useEnvironmentListSync passed twice and
+useManualSessionRefresh passed once at three workers. Need both assertion names
+and timings from the overloaded run. No shared timer was identified from the file
+names.

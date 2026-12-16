@@ -415,55 +415,60 @@ describe("release-linux-remote.sh", () => {
   }, 60_000);
 
   // Holds the build's removal of the checkout lock (the last thing it does,
-  // after recording its result) until `gate` appears or the build dies.
-  function gateLockRemoval(): void {
+  // after recording its result) until `gate` appears or the build dies. While
+  // it is held, every read of the lock (the follower's poll) is logged, so a
+  // test can await polls rather than sleep through them.
+  function gateLockRemoval(): { lockPolls: () => number } {
+    const held = `${gate}.held`;
+    const pollLog = path.join(dir, "lock-polls");
     stub(
       "rm",
       [
         'if [ -n "${FAKE_UNLOCK_GATE:-}" ]; then',
         '  for arg in "$@"; do',
         '    case "$arg" in */lock)',
-        // A build killed meanwhile never gets to remove the lock.
-        '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do kill -0 "$PPID" 2>/dev/null || exit 1; sleep 0.05; done ;;',
+        '      if [ -n "${FAKE_UNLOCK_REACHED:-}" ]; then : > "$FAKE_UNLOCK_REACHED"; fi',
+        '      : > "$FAKE_UNLOCK_GATE.held"',
+        '      : > "$FAKE_UNLOCK_GATE.waiting.$PPID"',
+        // A build killed meanwhile never gets to remove the lock; say so
+        // rather than exiting silently, so the test can wait for it.
+        '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do',
+        '        if ! kill -0 "$PPID" 2>/dev/null; then',
+        '          : > "$FAKE_UNLOCK_GATE.abandoned"',
+        "          exit 1",
+        "        fi",
+        "        sleep 0.05",
+        "      done ;;",
         "    esac",
         "  done",
         "fi",
         'exec /bin/rm "$@"',
       ].join("\n"),
     );
-  }
-
-  // Appends one byte to $FAKE_LOCK_READS each time the lock holder is read, so
-  // a test can await the follower's polls instead of sleeping past them.
-  function countLockReads(): void {
+    // Resolved before the stub exists, so it is the system's readlink.
+    const readlink = Bun.which("readlink");
+    if (!readlink) throw new Error("readlink is needed to observe lock polls");
     stub(
       "readlink",
       [
-        'if [ -n "${FAKE_LOCK_READS:-}" ]; then',
-        '  case "${1:-}" in */lock) printf x >>"$FAKE_LOCK_READS" ;; esac',
+        `if [ -e ${JSON.stringify(held)} ] && [ ! -e ${JSON.stringify(gate)} ]; then`,
+        `  echo poll >> ${JSON.stringify(pollLog)}`,
         "fi",
-        'exec /usr/bin/readlink "$@"',
+        `exec ${JSON.stringify(readlink)} "$@"`,
       ].join("\n"),
     );
+    const lockPolls = () =>
+      existsSync(pollLog) ? readFileSync(pollLog, "utf8").split("\n").length - 1 : 0;
+    return { lockPolls };
   }
 
   test("build returns only once the finished build has released the checkout lock", async () => {
-    gateLockRemoval();
+    const { lockPolls } = gateLockRemoval();
     const head = commit("second");
-    const lockReads = path.join(dir, "lock-reads");
-    countLockReads();
-    const running = startScript(["build", CHECKOUT, head, VERSION], {
-      FAKE_UNLOCK_GATE: gate,
-      FAKE_LOCK_READS: lockReads,
-    });
+    const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held: the
-    // follower reads the lock holder once per poll (the writer at most once
-    // more, before it blocks removing the lock), so five more reads mean the
-    // follower has seen the held lock and kept waiting at least four times.
-    const reads = () => (existsSync(lockReads) ? readFileSync(lockReads, "utf8").length : 0);
-    const readsAtResult = reads();
-    await waitFor("the follower to poll the held lock", () => reads() >= readsAtResult + 5);
+    // Several polls pass with the result recorded and the lock still held.
+    await waitFor("the follower to poll the held lock", () => lockPolls() >= 3);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 
@@ -484,14 +489,18 @@ describe("release-linux-remote.sh", () => {
     });
     await waitFor("the result to be recorded", () => recordedResult() === "4");
     const pid = Number(readFileSync(attemptFile("pid"), "utf8").trim());
+    // Ensure rm started with the build as its parent before orphaning it.
+    await waitFor("the build to reach rm", () => existsSync(`${gate}.waiting.${pid}`));
     process.kill(pid, "SIGKILL");
     expect(await running.child.exited).toBe(4);
     expect(running.output()).toContain(
       `the build process ${pid} exited without releasing the lock`,
     );
     expect(running.output()).toContain("release-desktop build exited with 4");
-    // The next build takes the dead build's lock over.
-    writeFileSync(gate, "");
+    // The follower can finish before rm notices the death. Opening the gate
+    // then would let the orphan remove the lock ahead of the next build.
+    await waitFor("rm to abandon the lock", () => existsSync(`${gate}.abandoned`));
+    expect(lockExists()).toBe(true);
     const next = runScript(["build", CHECKOUT, head, VERSION]);
     expect(next.exitCode, next.output).toBe(0);
     expect(next.output).toContain(`removed a stale lock left by pid ${pid}`);

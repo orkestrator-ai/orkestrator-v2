@@ -88,3 +88,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case for the gateway Docker deletion and seed startup
   failures with an isolated rerun, and either the names of the unnamed root
   failures from the preserved log or a decision that they cannot be tracked.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Compared the one-worker rebuild result to the
+subsequent container-exited reports. The local fake boot probes passed six runs
+but cannot exercise daemon startup or seed creation. Need the disposable Docker
+gateway run with container exit state and the original root failure names.

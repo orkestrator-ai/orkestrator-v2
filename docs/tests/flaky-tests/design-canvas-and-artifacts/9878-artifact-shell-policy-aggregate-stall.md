@@ -45,3 +45,14 @@
   condition, or shows a failure on an otherwise responsive host, such as an
   assertion on `control.observed` or `shell.observed`, or a timeout that
   fires on time, which would point at the test or the policy and need a fix.
+
+## Investigation (2026-12-16)
+
+Linux, base `fc552f5ce0`. With `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`,
+`mise run test:logged -- --name artifact9878 -- bun scripts/test-under-contention.ts --core 7 --burners 4 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/transcript-artifacts/content-server.engines-chromium-3.test.ts --parallel=1 --rerun-each=3`
+passed 3/3 complete Chromium lane runs in 145.1 s alongside other browser work.
+The policy test finished within its own deadline each time. One-core contention
+did not reproduce the simultaneous aggregate watchdog and late timer. Keep open
+until a recurrence captures per-worker timer lag and host scheduling at the
+stall, or a timely failure identifies a specific policy assertion. No deadline
+or policy check changed.

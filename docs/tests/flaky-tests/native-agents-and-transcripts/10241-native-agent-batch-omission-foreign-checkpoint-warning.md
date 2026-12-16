@@ -1,7 +1,7 @@
 # Batch-omission activity test: one extra warning in CI
 
 - **ID:** 10241
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-10
 - **Base:** `ed581d82c` (PR #2746, branch `fix-source-guard-f10af7624cb8-r1`;
   CI run 48586786169, job `Tests (backend)`).
@@ -66,3 +66,10 @@
 - **Evidence to collect on recurrence:** record the effective `NODE_ENV`
   and both captured warnings from the original backend shard configuration
   under load.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** The assertion counted process-wide console warnings during an awaited sweep. A storage warning in that interval produced the observed count of two. The CI log lacks the warning text, so its particular second emitter remains unknown.
+- **Fix:** In `service-base.test.ts`, capture structured records for this sweep, check the entire native-agent warning sequence and the environment, and restore the logger in `finally`. Duplicate or unexpected native-agent warnings still fail.
+- **Reproduced:** yes — on `fc552f5ce` inserted `createLogger("storage").warn("checkpoint.background-failed", { database: "main", reason: "worker-unavailable" })` immediately before reconciliation inside capture. With `mise run test:logged -- --name omission -- bun --cwd=apps/backend test ./src/core/native-agent/service-base.test.ts --parallel=1 --rerun-each=5 -t 'batch that omits'` the original failed 5/5 (length 2, `/tmp/orkestrator-test-run.BEDswK`), the fix passed 5/5 with the same injection. Removed the injection.
+- **Stress:** `mise run test:logged -- --name omission-owner -- bun scripts/test-under-contention.ts --core 10 --burners 2 -- bun --cwd=apps/backend test ./src/core/native-agent/service-base.test.ts --parallel=1 --rerun-each=5` passed 365/365 (five whole-file runs, 90.0 s).

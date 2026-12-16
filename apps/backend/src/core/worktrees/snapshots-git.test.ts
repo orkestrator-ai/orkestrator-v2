@@ -15,8 +15,8 @@ import { startWorktreeWatcher } from "./watcher.js";
  * One change, one event, one short deadline holds on Linux. It does not on macOS:
  * with `fseventsd` saturated, Bun and Node watching the same directory were
  * handed the same 6 of 12 writes, up to 61 s late and the rest not at all (flake
- * 5061). There each detection keeps making the change until a scan shows it, and
- * a read of the cache is not asserted, because a late event can invalidate it.
+ * 5061). There each detection keeps making the change until a scan shows it. A late
+ * event can invalidate that scan, so cache checks wait for the owner to settle.
  */
 const EVENTS_CAN_BE_LOST = process.platform === "darwin";
 /**
@@ -147,6 +147,17 @@ async function readRows(): Promise<ChangeRow[]> {
     status,
     additions,
   }));
+}
+
+// A revision can publish after another hint has already invalidated the
+// scan (0180). Let the watcher drive its follow-up before checking reuse.
+// No read or explicit refresh is allowed to populate the cache here.
+async function readCachedRows(): Promise<ChangeRow[]> {
+  await until(() => service.fileListCurrency("env")?.current === true);
+  const hits = metrics.snapshot().kinds["file-list-read"]?.cacheHits ?? 0;
+  const rows = await readRows();
+  expect(metrics.snapshot().kinds["file-list-read"]?.cacheHits).toBe(hits + 1);
+  return rows;
 }
 
 beforeAll(
@@ -287,12 +298,7 @@ describe("real Git through the shared owner", () => {
       },
       (rows) => rows.some((row) => row.path === "a.txt"),
     );
-    const hits = metrics.snapshot().kinds["file-list-read"]?.cacheHits ?? 0;
-    expect(await readRows()).toEqual([{ path: "a.txt", status: "M", additions: 1 }]);
-    // Served from the hint-driven scan, not a read-triggered one.
-    if (!EVENTS_CAN_BE_LOST) {
-      expect(metrics.snapshot().kinds["file-list-read"]?.cacheHits).toBe(hits + 1);
-    }
+    expect(await readCachedRows()).toEqual([{ path: "a.txt", status: "M", additions: 1 }]);
     // The scan itself is read-only. A `git status` that refreshed the index
     // would be a watcher hint of its own, invalidating the result it had just
     // published and making the read above join a redundant rescan (case 0180).
@@ -357,8 +363,11 @@ describe("real Git through the shared owner", () => {
         (rows) => rows.some((row) => row.path === "a.txt" && row.additions === 2),
       );
       expect(scansStarted).toBeGreaterThan(scansBefore);
-      expect(hintedPaths.slice(hintsBefore)).toContain("a.txt");
-      expect(hintedPaths.filter((name) => name.startsWith("node_modules/"))).toEqual([]);
+      // macOS can deliver the fixture mkdir before Git proves the exclusion.
+      // Both assertions cover only the two events delivered in this test.
+      const hints = hintedPaths.slice(hintsBefore);
+      expect(hints).toContain("a.txt");
+      expect(hints.filter((name) => name.startsWith("node_modules/"))).toEqual([]);
       expect((await readRows()).filter((row) => row.path.startsWith("node_modules/"))).toEqual([]);
     } finally {
       forwardNativeEvents = true;
@@ -379,12 +388,11 @@ describe("real Git through the shared owner", () => {
     );
     // Half the gap: `until` polls, so the first scan ended a little earlier.
     expect(Date.now() - firstPublished).toBeGreaterThanOrEqual(SCAN_GAP_MS / 2);
-    const hits = metrics.snapshot().kinds["file-list-read"]?.cacheHits ?? 0;
-    const rows = await readRows();
-    expect(rows).toContainEqual({ path: "gap-second.txt", status: "?", additions: 1 });
-    if (!EVENTS_CAN_BE_LOST) {
-      expect(metrics.snapshot().kinds["file-list-read"]?.cacheHits).toBe(hits + 1);
-    }
+    expect(await readCachedRows()).toContainEqual({
+      path: "gap-second.txt",
+      status: "?",
+      additions: 1,
+    });
 
     await removeUntilUnlisted("gap-first.txt", "gap-second.txt");
   });

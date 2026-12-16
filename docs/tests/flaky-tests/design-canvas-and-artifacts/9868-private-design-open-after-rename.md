@@ -60,3 +60,15 @@ produces the original symptom.
 - **Fix:** Check that each tab is present and then absent in the backend layout across its close before reloading. The import and rename journey has its own 240 s watchdog and keeps the 15 s action bounds. Test quota separately. Since #2828 the launch reports a generic error, so check that alert together with the failed reservation, null canvas ID, full count and absent new entry before trashing a canvas and successfully creating another.
 - **Stress:** Rename 2/2 (84.4 and 28.6 s). The same 3 s delay that failed before now passed 1/1 (104.0 s), showing zero Show open tab buttons. The quota case passed alongside it in 83.0 s. Temporary copy command: `ORKESTRATOR_AGENT_TEST_PROFILE=qa-design-2a31ba7a-c ORKESTRATOR_AGENT_TEST_RUN_ID=qa-design-2a31ba7a-c-delay mise run test:logged -- --name rename9868 -- bunx playwright test --config e2e/agent-testing/delay.config.ts -g 'private canvases' --trace off --retries=0 --workers=1`. Removed both temporary files. The committed quota test also passed 2/2 (77.9 and 49.7 s) with `ORKESTRATOR_AGENT_TEST_PROFILE=qa-design-2a31ba7a-c ORKESTRATOR_AGENT_TEST_RUN_ID=qa-design-2a31ba7a-c-focused mise run test:logged -- --name design-quota -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/design-canvas.spec.ts -g 'private canvases can be retired' --workers=1 --retries=0 --repeat-each=2`.
   Shared command: `ORKESTRATOR_AGENT_TEST_PROFILE=qa-design-2a31ba7a-b ORKESTRATOR_AGENT_TEST_RUN_ID=qa-design-2a31ba7a-b-focused mise run test:logged -- --name design-repeat -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/design-canvas.spec.ts -g 'real gateway|a guided design|private canvases survive' --repeat-each=2 --workers=1 --retries=0` passed 6/6 (454.2 s) under concurrent browser load. Profiles used `mise run dev:test --profile <profile> --fixture --no-agent-credentials --no-host-seed --agent-platforms codex --headless` and were stopped and reset.
+
+## Full-file repetition (2026-12-16, review follow-up)
+
+The whole owning file, unfiltered, ran twice with one worker and no retries
+on a disposable credential-free profile, at commit `9fb17a07a`. The result
+was 12 passed and 2 failed out of 14 executions. Both runs of `private canvases
+survive reload and reopen beside after rename` and `private canvases can be
+retired to recover quota` passed, and so did the tests after quota recovery,
+apart from the image-brief test. That test fails on every run for an unrelated
+reason, to-do [8387](../../../todo/design-canvas/8387-inactive-image-brief-test-predates-backend-launch.md).
+The command, profile and the rest of the evidence are in
+[0380](0380-design-text-fallback-pane-persistence.md#full-file-repetition-2026-12-16-review-follow-up).

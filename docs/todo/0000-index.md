@@ -30,7 +30,7 @@ needed, compute it from the folder indexes' rows
 | [Containers and environments](containers-and-environments/0000-index.md) | Docker environment containers: platform qualification, rebuild state, network and credential isolation, resource budgets, state observation and cleanup. |
 | [Coordinator and Multi Review](coordinator-and-multi-review/0000-index.md) | The two multi-agent features: the Coordinator (read-only enforcement, async delegation, agent mail) and Multi Review (reviewer panels, consolidation, the flow graph). |
 | [Cross-cutting](cross-cutting/0000-index.md) | Work that spans the product: CI and test health, live provider and platform qualification, the compatibility paths the legacy-retirement sweep left to the contract tooling, dependency upgrades, and release-chain evidence. |
-| [Design canvas](design-canvas/0000-index.md) | The design canvas and its agent tools: the optimisations deferred until a measurement shows their cost. |
+| [Design canvas](design-canvas/0000-index.md) | The design canvas and its agent tools: its real-stack test coverage and the optimisations deferred until a measurement shows their cost. |
 | [MCP](mcp/0000-index.md) | MCP server management across providers and MCP delivery into environments. |
 | [Service previews and web annotations](previews-and-annotations/0000-index.md) | Service previews (desktop tunnel, private origins, relay, embedded and discovered services) and web-page annotations (qualification, known limitations, extensions). |
 | [Transcripts, observation and bandwidth](transcripts-and-observation/0000-index.md) | How sessions are read and kept fresh: rich transcripts, history efficiency, idle observation, recurring work, reconnects and remote bandwidth. |

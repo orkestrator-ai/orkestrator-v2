@@ -433,13 +433,41 @@ describe("release-linux-remote.sh", () => {
     );
   }
 
+  // Counts every read of the checkout lock (`lock_holder`, and the build's own
+  // check before releasing it) so a test can wait for real polls, not a timer.
+  function countLockReads(): () => number {
+    const reads = path.join(dir, "lock-reads");
+    const readlink = Bun.which("readlink");
+    if (!readlink) throw new Error("readlink is not on PATH");
+    stub(
+      "readlink",
+      [
+        'for arg in "$@"; do',
+        `  case "$arg" in */lock) printf 'x\\n' >>${JSON.stringify(reads)} ;; esac`,
+        "done",
+        `exec ${JSON.stringify(readlink)} "$@"`,
+      ].join("\n"),
+    );
+    return () => {
+      try {
+        return readFileSync(reads, "utf8").length / 2;
+      } catch {
+        return 0;
+      }
+    };
+  }
+
   test("build returns only once the finished build has released the checkout lock", async () => {
     gateLockRemoval();
+    const lockReads = countLockReads();
     const head = commit("second");
     const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held.
-    await Bun.sleep(600);
+    // Several polls pass with the result recorded and the lock still held. At
+    // most one of these reads is the build's own check before its gated release,
+    // so the follower has polled at least twice.
+    const before = lockReads();
+    await waitFor("the follower to poll the held lock", () => lockReads() >= before + 3);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

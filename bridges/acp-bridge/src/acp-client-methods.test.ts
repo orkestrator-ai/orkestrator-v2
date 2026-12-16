@@ -209,6 +209,24 @@ describe("ACP client methods under a denying policy", () => {
     }
   });
 
+  test("a refusal outside a coordinator process names no worker", async () => {
+    const methods = new AcpClientMethods(await workspace(), recordingSpawn().spawn, {
+      writeTextFile: false,
+      terminal: false,
+    });
+    const previous = process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
+    delete process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
+    try {
+      const message = await methods.handle("terminal/create", {}).then(
+        () => "",
+        (error: Error) => error.message,
+      );
+      expect(message).toBe("ACP terminal/create is refused by this session's execution policy");
+    } finally {
+      if (previous !== undefined) process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = previous;
+    }
+  });
+
   test("refuses every terminal method without spawning", async () => {
     const cwd = await workspace();
     const { spawned, spawn } = recordingSpawn();

@@ -2,7 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { COORDINATOR_PROTECTED_DATA_DIR_ENV } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_PROTECTED_DATA_DIR_ENV,
+  COORDINATOR_WORKER_OFFER,
+} from "@orkestrator/protocol/coordinator";
 import {
   COORDINATOR_RESEARCH_MCP_ENV,
   COORDINATOR_WEB_RESEARCH_ENV,
@@ -230,7 +233,16 @@ describe("the 2.x provider on a coordinator's server", () => {
       command: { id: "review", name: "review", executionKind: "provider-command" } as never,
     });
     await expect(rejected).rejects.toThrow(PromptRejectedError);
-    await expect(rejected).rejects.toThrow("offer to create a worker environment");
+    // The person who picked the command reads this, so it names their next step
+    // rather than repeating the coordinator's own worker instructions.
+    await expect(rejected).rejects.toThrow(
+      "Nothing was sent. Send the task as a normal message instead",
+    );
+    const message = await rejected.then(
+      () => "",
+      (error: Error) => error.message,
+    );
+    expect(message).not.toContain(COORDINATOR_WORKER_OFFER);
     expect(await provider.commandCatalogue()).toEqual({
       enhanced: true,
       commands: [],

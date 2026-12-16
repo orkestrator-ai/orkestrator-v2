@@ -1,5 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
+import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
 import { permissionRuleOffer } from "@orkestrator/protocol/permission-rules";
 
 import { claudeRuleDetail } from "../../../../apps/backend/src/core/permission-rules/request-detail.js";
@@ -964,6 +965,42 @@ describe("rule-forced asks", () => {
     call.push({ type: "result", subtype: "success" });
     call.finish();
     await promptPromise;
+  });
+
+  test("a tool-policy refusal offers a worker only on a coordinator's own turn", async () => {
+    const session = createSession("rule-reason-tool-policy-roles");
+    track(session.id);
+    session.executionPolicy = { ...coordinatorProcessPolicy(), toolPolicy: { deny: ["WebFetch"] } };
+    const promptPromise = sendPrompt(session.id, "fetch");
+    const call = await nextQueryCall();
+    expect(
+      await call.options.canUseTool!(
+        "WebFetch",
+        { url: "https://example.com" },
+        context("coordinator", RULE_REASON),
+      ),
+    ).toEqual({
+      behavior: "deny",
+      message: `WebFetch is denied by this session's tool policy. ${COORDINATOR_WORKER_OFFER}`,
+    });
+    call.push({ type: "result", subtype: "success" });
+    call.finish();
+    await promptPromise;
+
+    // Outside a coordinator the same refusal keeps its plain wording.
+    session.executionPolicy = { ...AUTO_POLICY, toolPolicy: { deny: ["WebFetch"] } };
+    const plainPromise = sendPrompt(session.id, "fetch");
+    const plain = await nextQueryCall();
+    expect(
+      await plain.options.canUseTool!(
+        "WebFetch",
+        { url: "https://example.com" },
+        context("plain", RULE_REASON),
+      ),
+    ).toEqual({ behavior: "deny", message: "WebFetch is denied by this session's tool policy." });
+    plain.push({ type: "result", subtype: "success" });
+    plain.finish();
+    await plainPromise;
   });
 });
 

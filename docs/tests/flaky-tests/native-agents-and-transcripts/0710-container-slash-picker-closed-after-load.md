@@ -93,3 +93,7 @@ on 2026-10-23 (time `get_native_agent_discovery_update` for a container
 session against a local one at the same load, and check whether an explicit
 refresh invalidates the progressive discovery snapshot), then a rerun of the
 container variant under load.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5ce`. Inspected the container variant in `slash-command-inactive.spec.ts`, including the inactive refresh and subsequent inventory assertions. The execution marker depends on an actual provider expanding a planted command. Zero live runs because this build excludes provider sign-ins and paid turns. The local worktree path does not exercise container discovery latency. Still open pending an authorized loaded container run comparing local and container discovery times and the catalogue revisions immediately before and after explicit refresh.

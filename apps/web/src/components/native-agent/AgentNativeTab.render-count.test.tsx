@@ -12,6 +12,8 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { FloatingNoticeLayer } from "@/components/ui/floating-notice";
 import type { HumanPromptEntry } from "@orkestrator/protocol/human-prompts";
+import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
+import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 import { Profiler } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -328,6 +330,10 @@ let shellClock: ControlledTimeout;
 useAsyncUtilHangWatchdog();
 
 beforeEach(() => {
+  // Measure the environment write in isolation. Even an unchanged session
+  // poll can commit the controller after a store update on a slow worker.
+  // useNativeAgentSession.visibility.test.tsx drives that cadence explicitly.
+  installFakeReadCoordinator();
   commits = 0;
   // At most the tab's own shell and the one a floating notice layer adds.
   shellClock = installControlledTimeout(CHAT_COLUMN_SHIFT_SETTLE_MS, {
@@ -360,6 +366,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetReadCoordinatorForTests();
   // Unmounting clears every shell's timer, so none may be left to drop.
   expect(shellClock.restore()).toBe(0);
   appCommandStore(nativeAgentProjectionStore).getState().reset();

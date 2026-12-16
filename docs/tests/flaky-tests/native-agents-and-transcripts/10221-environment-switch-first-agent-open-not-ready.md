@@ -1,7 +1,7 @@
 # The environment-switch timing run's first open of an agent tab never shows its composer
 
 - **ID:** 10221
-- **Status:** open
+- **Status:** resolved
 - **Test:** `interaction-timing.spec.ts >> environment switch timing`
 - **File:** `e2e/agent-testing/interaction-timing.spec.ts:990` (the wait is
   `waitForSwitchEnvironment` in `e2e/agent-testing/environment-switch-timing.ts`,
@@ -180,3 +180,36 @@ fresh isolated profile): preparation against `e84eb6f45` (report
 1 skipped, and both kept the inactive return and reload checks true. The
 rerun followed the review fix that keeps a first open's establishment
 marker through a rejected seed, so that fix does not explain this wait.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** Setup reads a reply in a2 then leaves A without establishing that the result was acknowledged. Saving a1 as the selected tab does not override unread navigation. On a plain sidebar click `EnvironmentRow` requests the finished unread tab and `coordinator-work-navigation` focuses it after hydration. The measured page waited for a composer in the unselected panel.
+- **Fix:** In `interaction-timing.spec.ts`, explicitly clear A's fixture unread state after the setup page leaves and before any measurement page loads. This preserves the first opening of a2 in the timed click. No changes to product navigation, deadlines or timing assertions.
+- **Reproduced:** yes — base `fc552f5ce`, Linux, reachability check off, one worker, fake model. `env -u DISPLAY -u WAYLAND_DISPLAY mise run test:logged -- --name switch-probe -- mise run test:agent:environment-switch` failed run 1 (report `70d778c6`, `/tmp/orkestrator-test-run.Gl18hM`). A temporary DOM probe 10 seconds after the click found a1 unselected, a2 selected and the only textbox in a2. A separate experiment selecting a1 in setup and verifying its persisted selection still failed (`97202ebd`, `/tmp/orkestrator-test-run.FkD0ER`). Both recorded 11 passed, one failed and one skip. Removed both probes.
+- **Stress:** With `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, ran `env -u DISPLAY -u WAYLAND_DISPLAY mise run test:logged -- --name switch-read -- mise run test:agent:environment-switch` twice in overlapping fresh profiles (second log name `switch-read-two`). Both passed first run, 12 passes and one existing skip each (`17957445`, 136.7 s and `fdee4a9c`, 138.6 s). Both measured the unvisited chat composer and seeded row, and both verified inactive terminal and agent results on return and reload. Profiles reset.
+
+## Follow-up evidence (2026-12-16, review round 1)
+
+- **More passes:** Multi Review judged three passes thin against the 4-of-7
+  failure rate recorded on 2026-12-09. Since 2026-12-11, though, every
+  recorded invocation before the fix failed run 1 (nine in a row, at load
+  averages from about 1 to 70). Address Findings ran
+  `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name switch-evidence-<n> -- mise run test:agent:environment-switch`
+  three more times in sequence, each on a fresh isolated profile, against
+  `2b2c148fc` (the fix plus test-only follow-ups). All three passed (124.8 s,
+  127.3 s and 135.4 s), with reports `6a3f3955`, `9406f53c` and `f0e10895`.
+  Each recorded no errors, and the inactive terminal and agent checks were
+  true. Load average was about 45–75 on 16 CPUs, because other worktrees'
+  suites were running. That makes six passes in a row after the fix (with
+  the two stress runs and the review validation run), against a pre-fix run
+  of consistent failures.
+- **Product behaviour:** the spec dismisses the setup reply's unread result
+  rather than exercising it. The product side now has its own test,
+  `a result that lights the badge after the user has left stays unread until
+  shown again` in `apps/web/src/hooks/useUnreadEnvironmentSync.test.tsx`. It
+  pins the current contract: the user read the reply on screen, but the
+  finish that lights the badge arrives after they left. The badge stays, the
+  next plain open goes to that session's tab (`finishedUnreadTabId`), and
+  showing that tab's finished result clears the badge. Whether such a finish
+  should count as already seen is a product question. Neither this case nor
+  this test changes the behaviour.

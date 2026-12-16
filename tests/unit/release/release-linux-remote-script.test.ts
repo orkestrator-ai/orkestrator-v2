@@ -39,7 +39,6 @@ function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
     HOME: home,
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     ORKESTRATOR_RELEASE_POLL_SECONDS: "0.1",
-    ORKESTRATOR_RELEASE_FLUSH_SECONDS: "0.1",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "Test",
     GIT_AUTHOR_EMAIL: "test@example.invalid",
@@ -127,6 +126,22 @@ function stateDir(forCheckout: string = checkout): string {
   return path.join(home, ".cache/orkestrator-release", key);
 }
 
+/** A file of the attempt `attach` would follow for `version` (`log`, `exit` or `pid`). */
+function attemptFile(kind: "log" | "exit" | "pid", version: string = VERSION): string {
+  const attempts = path.join(stateDir(), `release-desktop-${version}`);
+  const attempt = readFileSync(path.join(attempts, "current"), "utf8").trim();
+  return path.join(attempts, `${attempt}.${kind}`);
+}
+
+/** The current attempt's recorded result, or null before one is published. */
+function recordedResult(): string | null {
+  try {
+    return readFileSync(attemptFile("exit"), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 function lockExists(): boolean {
   try {
     lstatSync(path.join(stateDir(), "lock"));
@@ -169,6 +184,7 @@ beforeEach(() => {
       'echo "build-called: $*"',
       'echo "built in $(pwd)"',
       'if [ -n "${FAKE_BUILD_GATE:-}" ]; then while [ ! -e "$FAKE_BUILD_GATE" ]; do sleep 0.05; done; fi',
+      'echo "final build line"',
       'exit "${FAKE_BUILD_EXIT:-0}"',
     ].join("\n"),
   );
@@ -180,7 +196,7 @@ afterEach(async () => {
   await Promise.all(followers.splice(0).map((child) => child.exited));
   const state = path.join(home, ".cache/orkestrator-release");
   if (existsSync(state)) {
-    for (const entry of Array.from(new Bun.Glob("*/*.pid").scanSync({ cwd: state }))) {
+    for (const entry of Array.from(new Bun.Glob("*/*/*.pid").scanSync({ cwd: state }))) {
       const pid = Number(readFileSync(path.join(state, entry), "utf8").trim());
       if (pid > 0) await waitFor(`build ${pid} to exit`, () => !alive(pid), 10_000);
     }
@@ -229,9 +245,7 @@ describe("release-linux-remote.sh", () => {
     );
     expect(result.output).toContain(`built in ${checkout}`);
     expect(result.output).toContain("release-desktop build exited with 0");
-    expect(
-      readFileSync(path.join(stateDir(), `release-desktop-${VERSION}.exit`), "utf8").trim(),
-    ).toBe("0");
+    expect(readFileSync(attemptFile("exit"), "utf8").trim()).toBe("0");
     expect(lockExists()).toBe(false);
 
     // attach replays the finished build and its result.
@@ -305,7 +319,7 @@ describe("release-linux-remote.sh", () => {
     const first = commit("second");
     const running = startScript(["build", CHECKOUT, first, VERSION], { FAKE_BUILD_GATE: gate });
     await waitFor("the first build to start", () => running.output().includes("build-called"));
-    const log = path.join(stateDir(), `release-desktop-${VERSION}.log`);
+    const log = attemptFile("log");
 
     // The same version again.
     const same = runScript(["build", CHECKOUT, first, VERSION]);
@@ -318,12 +332,12 @@ describe("release-linux-remote.sh", () => {
     const other = runScript(["build", CHECKOUT, second, OTHER_VERSION]);
     expect(other.exitCode).toBe(1);
     expect(other.output).toContain("another release build holds");
-    expect(existsSync(path.join(stateDir(), `release-desktop-${OTHER_VERSION}.log`))).toBe(false);
+    expect(existsSync(path.join(stateDir(), `release-desktop-${OTHER_VERSION}`))).toBe(false);
 
     // Neither moved the checkout or touched the running build's record.
     expect(git(checkout, "rev-parse", "HEAD")).toBe(first);
     expect(readFileSync(log, "utf8")).toContain("build-called");
-    expect(existsSync(path.join(stateDir(), `release-desktop-${VERSION}.exit`))).toBe(false);
+    expect(existsSync(attemptFile("exit"))).toBe(false);
 
     writeFileSync(gate, "");
     expect(await running.child.exited).toBe(0);
@@ -350,28 +364,124 @@ describe("release-linux-remote.sh", () => {
     const head = commit("second");
     const follower = startScript(["build", CHECKOUT, head, VERSION], { FAKE_BUILD_GATE: gate });
     await waitFor("the build to start", () => follower.output().includes("build-called"));
-    const pid = Number(
-      readFileSync(path.join(stateDir(), `release-desktop-${VERSION}.pid`), "utf8").trim(),
-    );
+    const pid = Number(readFileSync(attemptFile("pid"), "utf8").trim());
 
     // ssh hanging up on the session.
     follower.child.kill("SIGHUP");
     expect(await follower.child.exited).toBe(129);
-    const log = path.join(stateDir(), `release-desktop-${VERSION}.log`);
-    // The follower stopped its log tail on the way out.
-    await waitFor("the log tail to stop", () => {
-      const ps = Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString();
-      return !ps.includes(`tail -n +1 -F ${log}`);
-    });
     expect(alive(pid)).toBe(true);
-    expect(existsSync(path.join(stateDir(), `release-desktop-${VERSION}.exit`))).toBe(false);
+    expect(existsSync(attemptFile("exit"))).toBe(false);
     expect(lockExists()).toBe(true);
 
     const attached = startScript(["attach", CHECKOUT, head, VERSION]);
     await waitFor("attach to follow", () => attached.output().includes("build-called"));
     writeFileSync(gate, "");
     expect(await attached.child.exited).toBe(0);
+    // The last line was written after attach started and before the exit file.
+    expect(attached.output().match(/final build line/g)).toHaveLength(1);
+    expect(attached.output().match(/build-called:/g)).toHaveLength(1);
     expect(attached.output()).toContain("release-desktop build exited with 0");
     expect(lockExists()).toBe(false);
+  }, 60_000);
+
+  test("a follower resumed after a same-version retry reports its own attempt", async () => {
+    const head = commit("second");
+    const first = startScript(["build", CHECKOUT, head, VERSION], {
+      FAKE_BUILD_GATE: gate,
+      FAKE_BUILD_EXIT: "3",
+    });
+    await waitFor("the first build to start", () => first.output().includes("build-called"));
+    const attached = startScript(["attach", CHECKOUT, head, VERSION]);
+    await waitFor("attach to follow", () => attached.output().includes("build-called"));
+    // The follower stalls with the first attempt's log open.
+    attached.child.kill("SIGSTOP");
+    try {
+      writeFileSync(gate, "");
+      expect(await first.child.exited).toBe(3);
+      const retry = runScript(["build", CHECKOUT, head, VERSION]);
+      expect(retry.exitCode, retry.output).toBe(0);
+    } finally {
+      attached.child.kill("SIGCONT");
+    }
+    // The follower pairs the first attempt's log with the first attempt's result.
+    expect(await attached.child.exited).toBe(3);
+    expect(attached.output()).toContain("release-desktop build exited with 3");
+    expect(attached.output().match(/build-called:/g)).toHaveLength(1);
+    expect(attached.output().match(/final build line/g)).toHaveLength(1);
+    // A fresh attach follows the retry.
+    const latest = runScript(["attach", CHECKOUT, head, VERSION]);
+    expect(latest.exitCode, latest.output).toBe(0);
+    expect(latest.output).toContain("release-desktop build exited with 0");
+  }, 60_000);
+
+  // Holds the build's removal of the checkout lock (the last thing it does,
+  // after recording its result) until `gate` appears or the build dies.
+  function gateLockRemoval(): void {
+    stub(
+      "rm",
+      [
+        'if [ -n "${FAKE_UNLOCK_GATE:-}" ]; then',
+        '  for arg in "$@"; do',
+        '    case "$arg" in */lock)',
+        // A build killed meanwhile never gets to remove the lock.
+        '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do kill -0 "$PPID" 2>/dev/null || exit 1; sleep 0.05; done ;;',
+        "    esac",
+        "  done",
+        "fi",
+        'exec /bin/rm "$@"',
+      ].join("\n"),
+    );
+  }
+
+  test("build returns only once the finished build has released the checkout lock", async () => {
+    gateLockRemoval();
+    const head = commit("second");
+    const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
+    await waitFor("the result to be recorded", () => recordedResult() === "0");
+    // Several polls pass with the result recorded and the lock still held.
+    await Bun.sleep(600);
+    expect(running.child.exitCode).toBeNull();
+    expect(lockExists()).toBe(true);
+
+    writeFileSync(gate, "");
+    expect(await running.child.exited).toBe(0);
+    expect(lockExists()).toBe(false);
+    // A build started straight away is not refused.
+    const next = runScript(["build", CHECKOUT, head, VERSION]);
+    expect(next.exitCode, next.output).toBe(0);
+  }, 60_000);
+
+  test("a build that dies before releasing the lock is reported, and its result kept", async () => {
+    gateLockRemoval();
+    const head = commit("second");
+    const running = startScript(["build", CHECKOUT, head, VERSION], {
+      FAKE_UNLOCK_GATE: gate,
+      FAKE_BUILD_EXIT: "4",
+    });
+    await waitFor("the result to be recorded", () => recordedResult() === "4");
+    const pid = Number(readFileSync(attemptFile("pid"), "utf8").trim());
+    process.kill(pid, "SIGKILL");
+    expect(await running.child.exited).toBe(4);
+    expect(running.output()).toContain(
+      `the build process ${pid} exited without releasing the lock`,
+    );
+    expect(running.output()).toContain("release-desktop build exited with 4");
+    // The next build takes the dead build's lock over.
+    writeFileSync(gate, "");
+    const next = runScript(["build", CHECKOUT, head, VERSION]);
+    expect(next.exitCode, next.output).toBe(0);
+    expect(next.output).toContain(`removed a stale lock left by pid ${pid}`);
+  }, 60_000);
+
+  test("older attempts are pruned once ended, keeping the newest few", () => {
+    const head = commit("second");
+    for (let run = 0; run < 5; run += 1) {
+      const built = runScript(["build", CHECKOUT, head, VERSION]);
+      expect(built.exitCode, built.output).toBe(0);
+    }
+    const attempts = path.join(stateDir(), `release-desktop-${VERSION}`);
+    const logs = Array.from(new Bun.Glob("*.log").scanSync({ cwd: attempts }));
+    expect(logs.length).toBeLessThanOrEqual(3);
+    expect(existsSync(attemptFile("log"))).toBe(true);
   }, 60_000);
 });

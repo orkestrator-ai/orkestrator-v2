@@ -314,6 +314,12 @@ jobs:
         env: *component-fixture
         run: mise run test:logged -- --name overview-scroll-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/PipelineFlow.spec.ts e2e/GraphRunFlow.spec.ts --grep 'overview.*scroll position' --workers=1
 
+      # Whether Shift+F10 opens a native context menu differs by engine and
+      # OS, so the graph opens its menu from keydown; check it in each engine.
+      - name: Test graph keyboard context menu
+        env: *component-fixture
+        run: mise run test:logged -- --name graph-context-keys-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/GraphRunFlow.spec.ts --grep 'restores keyboard actions' --workers=1
+
       - name: Test inspector transcript preservation and settling
         env: *component-fixture
         run: mise run test:logged -- --name inspector-transcript-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=1
@@ -566,7 +572,13 @@ jobs:
       # The restricted phase must run before any sysctl/profile remediation.
       - name: Install Claude sandbox and completion shell dependencies
         run: |
-          sudo apt-get update
+          # These tools all come from Ubuntu. A broken third-party feed on
+          # the hosted image (Microsoft returned 403) must not block them.
+          sources=()
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${sources[@]}" update
           sudo apt-get install --yes --no-install-recommends bubblewrap socat zsh fish
 
       - name: Qualify Claude under stock AppArmor policy

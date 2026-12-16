@@ -67,19 +67,28 @@ export function FlowOverviewScroll({
       useFlowReaderStore.getState().setScrollTop(viewKey, pending.mode, pending.top);
       pending = null;
     };
-    const onScroll = () => {
+    const capture = () => {
       // A hidden scroller's offset is the browser's, and a restore in
       // progress has not reached the reader's offset yet.
-      if (isHidden() || scroller.dataset.flowRestoring !== undefined) return;
+      if (isHidden() || scroller.dataset.flowRestoring !== undefined) return false;
       pending = { mode, top: scroller.scrollTop };
+      return true;
+    };
+    const onScroll = () => {
+      if (!capture()) return;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(flush, FLOW_SCROLL_SAVE_DELAY_MS);
     };
+    const onPageHide = () => {
+      // WebKit can navigate before delivering the final scroll event.
+      capture();
+      flush();
+    };
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("pagehide", flush);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       scroller.removeEventListener("scroll", onScroll);
-      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("pagehide", onPageHide);
       flush();
     };
     // A mode change flushes the old overview's offset before saving the new one's.

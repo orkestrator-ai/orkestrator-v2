@@ -112,3 +112,7 @@ a decision. Not attempted here: the sweep may not change firewall
 behaviour, and beelink's rootless Docker cannot start a gateway (see
 [9833](9833-egress-worker-restart-dns-timeout.md#flaky-sweep--2026-12-08-stays-open)).
 The case stays open on that decision.
+
+## Recurrence (2026-12-16)
+
+[Job 153104862460](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/49703060707/job/153104862460), PR #2850 at `84039dc`, base `5c9024ac5`. The recurrence check against origin/main reported open. Linux x64 ran `bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/container-live-apt-packages.test.ts --parallel=1` with live Docker. One failure in 147822.28 ms. Line 226 expected [0, 3], received [5, 6]. Exit 5 proves the archive refresh failed after retries. The assertion omits the install logs, so the cause of exit 6 and the exact network error are unknown. No local rerun requiring a privileged gateway or change to the firewall.

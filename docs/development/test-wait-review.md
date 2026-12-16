@@ -248,7 +248,7 @@ unverified. The default suite was not re-timed per file.
 | `web/.../AgentInfoButton.test.tsx` | 5.2 | 3.0 | Controlled 2 s follow-up read |
 | `cli/tests/client-waits.test.ts` | 17.6 | 3.4 | Virtual clock; six cases whose subject is real elapsed time keep the real clock |
 | `cli/tests/launcher.test.ts` | 9.6 | 3.3 | `ORKESTRATOR_LAUNCHER_READY_POLL_MS` (default 500) |
-| `root/tests/unit/release/release-linux-remote-script.test.ts` | 10.8 | 2.8 | `ORKESTRATOR_RELEASE_FLUSH_SECONDS` (default 1) |
+| `root/tests/unit/release/release-linux-remote-script.test.ts` | 10.8 | 2.8 | Former flush delay, since replaced by a final log read after the result appears |
 | `root/tests/unit/design-qualification-processes.test.ts` | 6.7 | 2.2 | `startOwnedPreview` passes an optional stop timeout (default 5 s) |
 | `desktop/scripts/dev/isolated-browser.test.ts` | 7.4 | 5.4 | `statusPollMs` option (default 250). The three startup-deadline tests keep 250 ms because a faster poll made them flaky |
 | `claude-bridge/.../session-manager-core.test.ts` | 10.5 | 5.9 | Optional `probeTimeoutMs` on `getClaudeRuntimeVersions` (default 5000) |

@@ -171,7 +171,7 @@ describe("CI workflow contracts", () => {
     expect(steps.indexOf(browserSave)).toBe(steps.indexOf(smoke) + 1);
   });
 
-  test("each browser job shares one fixture across the three original selections", () => {
+  test("each browser job shares one fixture across its component selections", () => {
     const job = workflow("ci").jobs["mobile-shell-browser"]!;
     expect(job.strategy?.matrix.browser).toEqual(["chromium", "webkit"]);
     const steps = job.steps!;
@@ -213,6 +213,7 @@ describe("CI workflow contracts", () => {
     ).toEqual([
       "e2e/MobileAppShellLayout.spec.ts --workers=1",
       "e2e/PipelineFlow.spec.ts e2e/GraphRunFlow.spec.ts --grep 'overview.*scroll position' --workers=1",
+      "e2e/GraphRunFlow.spec.ts --grep 'restores keyboard actions' --workers=1",
       "e2e/InspectorTranscriptHide.spec.ts --workers=1",
     ]);
     for (const step of components) {

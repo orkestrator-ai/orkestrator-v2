@@ -20,6 +20,7 @@ Refreshed 2026-10-15 against `main` at `2459b05c`.
 | [`number-claims/`](number-claims/README.md) | One file per to-do or flake number, so two branches that take the same number conflict in Git. |
 | [`upstream-issues/`](#upstream-issues) | Ready-to-paste reports Orkestrator wants filed with another project (a bug or feature request to Bun, Moby, Claude Code, Pi, xAI and so on), one file per report. [`upstream-issues/0000-index.md`](upstream-issues/0000-index.md) lists them with their status. Only the user files them. |
 | [`todo/`](#todo) | All outstanding work in numbered files, grouped into folders by area. [`todo/0000-index.md`](todo/0000-index.md) points to each folder's index, which ranks its files by criticality. Pick work from here. |
+| [CI sweep through 7da8e2f](reports/2026-12-16-ci-sweep.md) | PR and main job evidence for the December 16 sweep. Retain through review of the CI fixes. |
 | [Repository efficiency review](reports/2026-12-12-repository-efficiency.md) | 2026-12-12 review against `81d6da004`. Measured costs, ranked improvements and regression checks across runtime, storage, rendering and builds. |
 | [Bridge build context benchmark](reports/2026-12-12-bridge-build-context.md) | 2026-12-12 comparison of Docker transfers, cache reuse and runtime parity for all five bridges. |
 | [CLI receipt reads](reports/2026-12-12-cli-receipt-reads.md) | 2026-12-12 benchmark of serial and bounded reads across installations, with parity checks and a recommendation. |

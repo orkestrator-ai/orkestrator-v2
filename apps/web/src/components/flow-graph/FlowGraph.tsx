@@ -967,6 +967,21 @@ export function FlowGraph({
   }, [landOnSelection, selectedId, wrapperMeasurable, stacked, columnHeight, viewKey, fullscreen]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, node: FlowNodeModel) => {
+    // Some browser/OS pairs never synthesize contextmenu for Shift+F10.
+    // Anchor the same menu as a right click to the focused node.
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      event.preventDefault();
+      const { left, bottom } = event.currentTarget.getBoundingClientRect();
+      event.currentTarget.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: left,
+          clientY: bottom,
+        }),
+      );
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       onSelect(node.id);

@@ -10,7 +10,10 @@ const RESTARTED =
   "Codex restarted before this turn finished, so its work stopped partway. Send a message to continue.";
 
 /** A sent Codex reviewer whose bridge reports the turn's fate on demand. */
-function harness(transport: ReviewerRecord["resultTransport"] = "structured-output-v1") {
+function harness(
+  transport: ReviewerRecord["resultTransport"] = "structured-output-v1",
+  options: { sessionTokens?: number } = {},
+) {
   const reviewer: ReviewerRecord = {
     id: "reviewer-1",
     agent: "codex",
@@ -43,6 +46,9 @@ function harness(transport: ReviewerRecord["resultTransport"] = "structured-outp
         throw new ProviderSessionFailedError("codex", RESTARTED, {
           interruption: "restart",
           interruptedRequestId: bridge.interrupted,
+          ...(options.sessionTokens !== undefined
+            ? { contextUsage: { usedTokens: 0, sessionTokens: options.sessionTokens } }
+            : {}),
         });
       }
       if (bridge.turn === "failed") {
@@ -84,6 +90,7 @@ function harness(transport: ReviewerRecord["resultTransport"] = "structured-outp
       abandoned.push(providerSessionId);
     },
     progress: new MultiReviewProgressTracker(),
+    ...(options.sessionTokens !== undefined ? { captureReviewerUsage: true } : {}),
     ...(transport === "tool-v1"
       ? {
           async prepareResult() {},
@@ -225,6 +232,20 @@ describe("a reviewer whose turn a provider restart cut short", () => {
     await runner.advanceReviewers([reviewer]);
     expect(reviewer.status).toBe("completed");
     expect(reviewer.restartContinuationSent).toBeUndefined();
+    expect(closed).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  test("keeps the restart observation's token total on a report accepted after the restart", async () => {
+    const { reviewer, runner, bridge, sent, closed } = harness("tool-v1", {
+      sessionTokens: 48_200,
+    });
+    reviewer.tokenCount = 30_000;
+    bridge.toolResults.set("review-request", accepted("review-request"));
+
+    await runner.advanceReviewers([reviewer]);
+    expect(reviewer.status).toBe("completed");
+    expect(reviewer.tokenCount).toBe(48_200);
     expect(closed).toEqual([]);
     expect(sent).toEqual([]);
   });

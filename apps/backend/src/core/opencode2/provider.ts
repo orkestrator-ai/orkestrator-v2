@@ -464,16 +464,23 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     });
     if (!session) return "missing";
     // Checked before the outcome, which still names the run before the cut one.
+    // A failed or cut turn still consumed tokens; the read already has them.
+    const contextUsage = openCode2ContextUsage(session);
     const cut = await this.restartCut(sessionId, session);
     if (cut) {
       throw new ProviderSessionFailedError("opencode", OPENCODE2_RESTART_CUT_MESSAGE, {
         interruption: "restart",
         ...(cut.requestId ? { interruptedRequestId: cut.requestId } : {}),
+        ...(contextUsage ? { contextUsage } : {}),
       });
     }
     if (session.outcome === "failed" || session.outcome === "interrupted") {
       const state = await this.reads.sessionState(sessionId, "idle");
-      throw new ProviderSessionFailedError("opencode", state.error ?? TURN_STOPPED_BY_USER_MESSAGE);
+      throw new ProviderSessionFailedError(
+        "opencode",
+        state.error ?? TURN_STOPPED_BY_USER_MESSAGE,
+        contextUsage ? { contextUsage } : {},
+      );
     }
     return "idle";
   }

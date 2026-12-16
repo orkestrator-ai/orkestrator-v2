@@ -6,15 +6,29 @@
  * snapshot, an unchanged transcript costs one probe answered `unchanged`, not
  * a whole read, and no save.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import type { BuildPipelineService } from "./service.js";
+import type { ProviderSessionObservation } from "../agent-provider-contract.js";
 import { advanceUntil, startInput, withPipeline } from "./review-fanout-test-support.js";
 
 const TWO_REVIEWERS = [
   { agent: "claude" as const, model: "opus" },
   { agent: "claude" as const, model: "sonnet" },
 ];
+
+/** Adds `extra` to every observation of `sessionId`, read at observation time. */
+function augmentObservation(
+  provider: { observeSession: (sessionId: string) => Promise<ProviderSessionObservation> },
+  sessionId: string,
+  extra: () => Partial<ProviderSessionObservation>,
+): void {
+  const observe = provider.observeSession.bind(provider);
+  provider.observeSession = async (id) => ({
+    ...(await observe(id)),
+    ...(id === sessionId ? extra() : {}),
+  });
+}
 
 /** Drives the review stage until its consolidation session exists. */
 async function untilConsolidation(
@@ -112,6 +126,116 @@ describe("build pipeline multi-model review transcript reads", () => {
         expect(provider.wholeReads(id)).toBe(reads);
       },
       { transcriptPersistIntervalMs: 0 },
+    );
+  });
+
+  test("a reviewer waiting on background work saves new tokens at a running checkpoint", async () => {
+    await withPipeline(
+      async ({ service, read, provider }) => {
+        provider.enableTranscriptSnapshot();
+        provider.runningModels.add("opus");
+        provider.runningModels.add("sonnet");
+        const started = await service.start(startInput(TWO_REVIEWERS));
+        await advanceUntil(service, read, started.id, "reviewing");
+        await service.advanceNow(started.id);
+        await service.advanceNow(started.id);
+        const id = (await read(started.id)).reviewFanout!.reviewers[0]!.providerSessionId!;
+        let resultReads = 0;
+        const structured = provider.structured.bind(provider);
+        provider.structured = async <T>(sessionId: string, requestId: string) => {
+          if (sessionId === id) resultReads += 1;
+          return structured<T>(sessionId, requestId);
+        };
+        // OpenCode's response ended, but a live background shell keeps the
+        // request's turn open: idle, background work live, turn not settled.
+        provider.runningModels.delete("opus");
+        augmentObservation(provider, id, () => ({
+          backgroundWorkLive: true,
+          contextUsage: { usedTokens: 0, sessionTokens: 9_800 },
+        }));
+        Object.assign(provider, {
+          settleTurn: async (sessionId: string) => sessionId !== id,
+        });
+
+        await service.advanceNow(started.id);
+        const current = await read(started.id);
+        const reviewer = current.reviewFanout!.reviewers[0]!;
+        expect(reviewer.status).toBe("running");
+        expect(reviewer.tokenCount).toBe(9_800);
+        const session = current.sessions.find((entry) => entry.sdkSessionId === id)!;
+        expect(session.tokenCount).toBe(9_800);
+        expect(session.status).toBe("running");
+        expect(resultReads).toBe(0);
+      },
+      { transcriptPersistIntervalMs: 0 },
+    );
+  });
+
+  test("a status-reported total inside the persist interval waits for the boundary, then publishes the latest", async () => {
+    try {
+      await withPipeline(
+        async ({ service, storage, read, provider }) => {
+          provider.enableTranscriptSnapshot();
+          provider.runningModels.add("opus");
+          provider.runningModels.add("sonnet");
+          const started = await service.start(startInput(TWO_REVIEWERS));
+          await advanceUntil(service, read, started.id, "reviewing");
+          await service.advanceNow(started.id);
+          await service.advanceNow(started.id);
+          const id = (await read(started.id)).reviewFanout!.reviewers[0]!.providerSessionId!;
+          const sessionOf = async () =>
+            (await read(started.id)).sessions.find((entry) => entry.sdkSessionId === id)!;
+          const persisted = (await sessionOf()).tokenCount;
+          const before = (await storage.getBuildPipeline(started.id))!.revision;
+          let sessionTokens = 5_000;
+          augmentObservation(provider, id, () => ({
+            contextUsage: { usedTokens: 0, sessionTokens },
+          }));
+
+          await service.advanceNow(started.id);
+          sessionTokens = 7_500;
+          await service.advanceNow(started.id);
+          expect((await storage.getBuildPipeline(started.id))!.revision).toBe(before);
+          expect((await sessionOf()).tokenCount).toBe(persisted);
+
+          setSystemTime(new Date(Date.now() + 61_000));
+          await service.advanceNow(started.id);
+          expect((await storage.getBuildPipeline(started.id))!.revision).toBeGreaterThan(before);
+          expect((await sessionOf()).tokenCount).toBe(7_500);
+        },
+        { transcriptPersistIntervalMs: 60_000 },
+      );
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("tokens observed on the pass a reviewer settles are saved and kept through acceptance", async () => {
+    await withPipeline(
+      async ({ service, read, provider }) => {
+        provider.enableTranscriptSnapshot();
+        provider.runningModels.add("opus");
+        provider.runningModels.add("sonnet");
+        const started = await service.start(startInput(TWO_REVIEWERS));
+        await advanceUntil(service, read, started.id, "reviewing");
+        await service.advanceNow(started.id);
+        await service.advanceNow(started.id);
+        const id = (await read(started.id)).reviewFanout!.reviewers[0]!.providerSessionId!;
+        augmentObservation(provider, id, () => ({
+          contextUsage: { usedTokens: 0, sessionTokens: 21_000 },
+        }));
+        provider.runningModels.delete("opus");
+
+        await service.advanceNow(started.id);
+        const current = await read(started.id);
+        const reviewer = current.reviewFanout!.reviewers[0]!;
+        expect(reviewer.status).toBe("completed");
+        expect(reviewer.tokenCount).toBe(21_000);
+        const session = current.sessions.find((entry) => entry.sessionKey === reviewer.sessionKey)!;
+        expect(session.tokenCount).toBe(21_000);
+        expect(session.reviewerOutcome).toBe("completed");
+      },
+      { transcriptPersistIntervalMs: 60_000 },
     );
   });
 

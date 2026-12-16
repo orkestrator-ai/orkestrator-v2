@@ -338,6 +338,16 @@ export class AgentBranchObserver<B extends AgentBranchRecord> {
     }
   }
 
+  /**
+   * Stages a usage change for the pass's checkpoint, unless the owner defers
+   * usage to its own persist boundary (`persistUsageImmediately: false`).
+   */
+  stageUsage(usageChanged: boolean): void {
+    if (usageChanged && this.host.persistUsageImmediately !== false) {
+      this.context.commits.stageObservation();
+    }
+  }
+
   private shouldPersistUsageOrProgress(
     usageChanged: boolean,
     previousDigest: string | undefined,

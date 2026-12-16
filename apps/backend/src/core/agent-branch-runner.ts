@@ -695,13 +695,17 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       branch.commandSandboxOff = observation.commandSandboxOff;
       await this.commits.commit();
     }
-    if ((status === "idle" || status === "error") && observation.turnSettled === false)
-      return "continue";
+    // The provider has not released this request's turn (OpenCode waiting on a
+    // live background shell, a superseded restart notice): no result is read
+    // and the turn grant is kept, but the branch is still working.
+    const turnUnsettled =
+      (status === "idle" || status === "error") && observation.turnSettled === false;
     const transcript = new PassTranscriptReader(provider, providerSessionId, {
       observer: host.efficiency,
       owner: host.efficiencyOwner ?? "multi-review",
     });
-    const settling = status !== "running" && observation.backgroundWorkLive !== true;
+    const settling =
+      !turnUnsettled && status !== "running" && observation.backgroundWorkLive !== true;
     // The pipeline mirror may be this pass's only save. Give it the current
     // counters before it decides whether a quiet reviewer needs a checkpoint.
     const usage = {
@@ -714,6 +718,12 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       fromTranscript: this.observer.usageNeedsTranscript(provider, observation.contextUsage),
     };
     await this.observer.mirrorTranscript(branch, index, provider, transcript, settling);
+    if (turnUnsettled) {
+      // A running checkpoint only: the mirror above saved at a due boundary,
+      // and an owner that persists usage at once stages it here.
+      this.observer.stageUsage(usage.changed);
+      return "continue";
+    }
     // The turn ended: its artifact grant ends with it. A reminder, repair or
     // continuation turn is dispatched under a new request id with its own.
     if (settling) this.settleArtifactTurn(branch, index);

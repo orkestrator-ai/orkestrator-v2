@@ -1,7 +1,7 @@
 # Seeded preview setup cannot find adjacent free ports
 
 - **ID:** 9902
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-09
 - **Observing branch base:** `64a5b4cfb207820f07956615e43be7791bb56b05`
 - **Test:** `1. the browser button opens the seeded service, which waits for this environment's server and loads once Run starts it`
@@ -82,3 +82,13 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** The latest recurrence (2026-12-03, base `2dda27466a`) is on a base that contains every change to the owning spec; nothing since targets this symptom.
 - **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
 - **Needed:** which of the two adjacent ports was taken and by what, or a fixture that asks the kernel for a pair it then holds until the check presses Run.
+
+## Resolution (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Headless Electron, one worker.
+
+- **Root cause:** The helper could exhaust its twenty attempts without a single bind check when the ephemeral allocator returned successive ports at or above 65000. It also demanded adjacency even though the second server may skip ports. The historical candidate list was not recorded.
+- **Fix:** Choose one bindable entry in a range with fallback space, surfacing errors other than address conflicts. The moved-port test follows the actual server address (4470).
+- **Reproduced:** yes — substitute 65001 + attempt for the old candidate allocator. `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=seed-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1 --grep '1. the browser button'` failed 0/1 in setup with No two adjacent free loopback ports (`/tmp/orkestrator-test-run.pwpPZY/electron.log.gz`). The new selector no longer consults that allocator. This does not establish the cause of the separate macOS firstWindow timeout.
+- **Stress:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=seed-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1 --repeat-each=2` passed 12/12 with the adjacent port occupied. Without injection, 6 passed, 1 failed on startup and 5 did not run. The backend reported ready but Vite returned HTTP 504 Outdated Optimize Dep (`/tmp/orkestrator-test-run.lStzBv/electron.log.gz`). The rerun with run ID seed-check-f848 passed 12/12. To remove the documented shared optimizer race, the seeded and annotation servers now each put their cache inside their own disposable root.
+- **Final concurrent run:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=seed-own-f848 mise run test:logged -- --name electron --show-output -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1 --repeat-each=2` passed 12/12 (194.9 s) with separate Vite caches for the two suites, under host load above 30.

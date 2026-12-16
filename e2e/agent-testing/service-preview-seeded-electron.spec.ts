@@ -6,7 +6,7 @@
  * Launches Electron with a disposable agent-test profile under a temporary
  * root (never the user's profile or backend data). The fixture project gets
  * an `entryPort` in its repository config and a `run` command that starts a
- * development server which, like Vite, moves to the next port when its own is
+ * development server which, like Vite, moves to the next free port when its own is
  * taken. Two local environments are created from it, so each is seeded an
  * `app` service on the same entry port. Then, through the real window:
  *
@@ -31,6 +31,7 @@
 import type { Page, TestInfo } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -113,19 +114,23 @@ const invoke = <T>(command: string, args: Record<string, unknown> = {}) =>
     { command, args },
   ) as Promise<T>;
 
-/** Two adjacent free loopback ports: the entry port and the one a moved server takes. */
-async function freePortPair(): Promise<number> {
-  const bindable = (port: number) =>
-    new Promise<boolean>((resolve) => {
+/** Leave room for the fixture's four fallback ports even on hosts whose
+ * ephemeral allocator hands out a sequence near 65535. Only A needs a
+ * specific port. B reports its actual choice in the terminal. */
+async function freeEntryPort(): Promise<number> {
+  const start = randomInt(16_000, 32_000);
+  for (let port = start; port < start + 20; port++) {
+    const available = await new Promise<boolean>((resolve, reject) => {
       const server = net.createServer();
-      server.once("error", () => resolve(false));
+      server.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "EADDRINUSE") resolve(false);
+        else reject(error);
+      });
       server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
     });
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const [port] = (await reserveLoopbackPorts(1)) as [number];
-    if (port < 65_000 && (await bindable(port + 1))) return port;
+    if (available) return port;
   }
-  throw new Error("No two adjacent free loopback ports");
+  throw new Error("No free fixture entry port");
 }
 
 function bunExecutable(): string {
@@ -392,8 +397,7 @@ async function pressBrowser(name: Name): Promise<string> {
 async function terminalLinkPoint(
   name: Name,
   tabId: string,
-  url: string,
-): Promise<{ x: number; y: number } | string> {
+): Promise<{ x: number; y: number; port: number } | string> {
   return store(
     "/src/stores/terminalPortalStore.ts",
     `const data = module.useTerminalPortalStore.getState().getTerminal(module.commandTerminalPortalNodeId(), arg.environmentId, arg.tabId);
@@ -407,19 +411,20 @@ async function terminalLinkPoint(
      const buffer = terminal.buffer.active;
      for (let row = 0; row < terminal.rows; row += 1) {
        const line = buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "";
-       const column = line.indexOf(arg.url);
-       if (column < 0) continue;
+       const match = line.match(/Local:\\s+(http:\\/\\/127[.]0[.]0[.]1:(\\d+)\\/)/);
+       if (!match) continue;
+       const column = line.indexOf(match[1]);
        document.querySelectorAll("[data-seeded-link-screen]").forEach((element) =>
          element.removeAttribute("data-seeded-link-screen"));
        screen.setAttribute("data-seeded-link-screen", "");
        const rect = screen.getBoundingClientRect();
        const width = rect.width / terminal.cols;
        const height = rect.height / terminal.rows;
-       return { x: (column + 4) * width, y: (row + 0.5) * height };
+       return { port: Number(match[2]), x: (column + 4) * width, y: (row + 0.5) * height };
      }
-     // Positions only: terminal contents never go into a test report.
+     // Only the port and coordinates: terminal contents never go into a test report.
      return "not printed yet";`,
-    { environmentId: env(name).id, tabId, url },
+    { environmentId: env(name).id, tabId },
   );
 }
 
@@ -479,6 +484,7 @@ test.beforeAll(async () => {
   });
   const profilePath = await initializeProfile(profile);
   const rendererUrl = `http://127.0.0.1:${rendererPort}`;
+  const entryPort = await freeEntryPort();
   const vite = spawn("bun", ["run", "dev"], {
     cwd: webRoot,
     detached: true,
@@ -488,11 +494,12 @@ test.beforeAll(async () => {
       VITE_DEV_HOST: "127.0.0.1",
       VITE_DEV_PORT: String(rendererPort),
       VITE_ORKESTRATOR_PROFILE: profile.id,
+      // Concurrent fixtures must not invalidate each other's optimized modules.
+      ORKESTRATOR_VITE_CACHE_DIR: path.join(temporaryRoot, "vite-cache"),
     },
   });
   ownProcessGroup(vite);
   recordProcessOutput("vite", vite);
-  const entryPort = await freePortPair();
   const runCommand = `SEEDED_ENTRY_PORT=${entryPort} '${bunExecutable()}' '${devServerScript}'`;
   const partial = {
     temporaryRoot,
@@ -607,7 +614,6 @@ test("2. with both servers running each environment opens only its own, and a mo
   const testInfo = test.info();
   testInfo.setTimeout(240_000);
   const port = s().entryPort;
-  const moved = port + 1;
 
   await select("b");
   await pressBrowser("b");
@@ -619,23 +625,28 @@ test("2. with both servers running each environment opens only its own, and a mo
   expect((await seeded("b")).endpoint.listener).toBe("other-environment");
 
   const runTab = await pressRun("b");
-  const link = `http://127.0.0.1:${moved}/`;
+  let moved = 0;
   let point: { x: number; y: number } | null = null;
   let missing = "";
   await expect
     .poll(
       async () => {
-        const found = await terminalLinkPoint("b", runTab, link);
+        const found = await terminalLinkPoint("b", runTab);
         if (typeof found === "string") missing = found;
-        else point = found;
+        else {
+          moved = found.port;
+          point = { x: found.x, y: found.y };
+        }
         return point !== null;
       },
-      { timeout: 60_000, message: `the dev server prints ${link}` },
+      { timeout: 60_000, message: "the dev server prints its local URL" },
     )
     .toBe(true)
     .catch((error: Error) => {
       throw new Error(`${error.message}\n${missing}`);
     });
+  expect(moved).toBeGreaterThan(port);
+  expect(moved).toBeLessThanOrEqual(port + 4);
   const screen = s().window.locator("[data-seeded-link-screen]");
   await expect(async () => {
     await screen.hover({ position: point! });

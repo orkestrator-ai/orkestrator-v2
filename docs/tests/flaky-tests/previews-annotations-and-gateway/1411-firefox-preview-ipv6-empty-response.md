@@ -24,3 +24,7 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** `mise run flaky:stale` reports the owning spec unchanged since the last observation; nothing on `main` at `922113751` targets this symptom.
 - **Tried:** Not run in this sweep: Firefox and WebKit preview runs need their browser builds and host libraries prepared; the sweep spent its runs on cases reproducible at unit and component level.
 - **Needed:** a recurrence with the gateway's response to the sign-in navigation (status and whether the connection was reset), to tell a proxy or ingress fault from a Firefox network error.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The IPv6 case passed 3/3 using Playwright Firefox and the disposable preview harness. `ORKESTRATOR_TEST_PREVIEW_VITE_DIR=/tmp/tmp.0yPWXGrB6P/vite mise run test:logged -- --name private --show-output -- bunx playwright test --config e2e/preview/playwright.preview.config.ts --project=firefox private-origin --repeat-each=3 --grep 'IPv6-only'` Need the ingress response or reset during a failing Firefox navigation.

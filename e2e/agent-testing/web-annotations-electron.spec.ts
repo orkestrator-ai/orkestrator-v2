@@ -633,34 +633,38 @@ async function navigate(route: string): Promise<void> {
 }
 
 /**
- * The fixture's page script ran, without waiting for the load event: a late
- * web font holds `document.readyState` short of `complete` until it settles.
+ * Evaluating in a frame while its document is being replaced can strand
+ * that evaluation until teardown. Subscribe before reloading and read only
+ * the new DOM. Waiting for load here would also wait for the late font.
  */
-async function waitForFixtureScript(pathname: string): Promise<void> {
+async function reloadFixtureScript(pathname: string): Promise<void> {
+  await s().app.evaluate(async ({ webContents }, origin) => {
+    const contents = webContents
+      .getAllWebContents()
+      .find((candidate) => !candidate.isDestroyed() && candidate.getURL().startsWith(origin));
+    if (!contents) throw new Error("Fixture preview web contents not found");
+    await new Promise<void>((resolve, reject) => {
+      const ready = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        contents.off("dom-ready", ready);
+        reject(new Error("Reloaded fixture DOM did not become ready"));
+      }, 20_000);
+      contents.once("dom-ready", ready);
+      contents.reload();
+    });
+  }, previewOrigin());
   await expect
     .poll(
       () =>
         inPreviewNow<boolean>(
           `Boolean(window.__annotationFixture) && location.pathname === ${JSON.stringify(pathname)}`,
-        ).catch(() => false),
+        ),
       { timeout: 20_000, intervals: [50] },
     )
     .toBe(true);
-}
-
-/**
- * Reload in the page and wait only for the new document's script. The
- * preview's own `reload` resolves after the load event, which a late font holds.
- */
-async function reloadFixtureScript(pathname: string): Promise<void> {
-  await inPreview("window.__previousDocument = true; setTimeout(() => location.reload(), 0); true");
-  await expect
-    .poll(() => inPreviewNow<boolean>("window.__previousDocument !== true").catch(() => false), {
-      timeout: 20_000,
-      intervals: [50],
-    })
-    .toBe(true);
-  await waitForFixtureScript(pathname);
 }
 
 async function waitForFixturePage(route: string): Promise<void> {
@@ -870,6 +874,8 @@ exit 91
       VITE_DEV_HOST: "127.0.0.1",
       VITE_DEV_PORT: String(rendererPort),
       VITE_ORKESTRATOR_PROFILE: profile.id,
+      // Concurrent fixtures must not invalidate each other's optimized modules.
+      ORKESTRATOR_VITE_CACHE_DIR: path.join(temporaryRoot, "vite-cache"),
     },
   });
   ownProcessGroup(vite);

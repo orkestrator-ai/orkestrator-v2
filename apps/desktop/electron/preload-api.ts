@@ -182,6 +182,12 @@ export function exposeDesktopApi(
     contextBridge.exposeInMainWorld("orkestratorDesktopHost", {
       api,
       baseUrl: snapshot.localGatewayBaseUrl,
+      // A service can come back on another port; the page asks again when
+      // main says so (`LOCAL_GATEWAY_MOVED_EVENT`) and moves in place.
+      resolveBaseUrl: () => {
+        const current = readGatewaySnapshot(ipcRenderer);
+        return current?.connectionId === LOCAL_CONNECTION_ID ? current.localGatewayBaseUrl : null;
+      },
     });
     return;
   }

@@ -347,26 +347,46 @@ test("an outage longer than the retry window is reported, then the same client r
   expect(await client.getWebClientStatus()).toMatchObject({ running: true });
 }, 15000);
 
-test("a service restart on a new port reloads only Local windows onto it and cancels the old port's direct requests", async () => {
+test("a service restart on a new port moves Local windows onto it in place and cancels the old port's direct requests", async () => {
   const f = await fixture();
   await f.publish();
-  const reloads = { local: 0, remote: 0 };
   let current: BackendHttpClient | null = null;
+  /**
+   * A Local window's document as `installLocalDesktopGateway` keeps it: the
+   * origin its transport names, and a draft the user is typing. Told the
+   * gateway moved, it reads the origin main hands out (`gatewaySnapshot`) and
+   * moves there; reloading would lose the draft.
+   */
+  const localDocument = { origin: "", draft: "Problem: the build stalls", reloads: 0, moves: 0 };
+  const remoteDocument = { moves: 0, reloads: 0 };
+  const windows = [
+    {
+      scope: "local-window",
+      window: {
+        isDestroyed: () => false,
+        reload: () => localDocument.reloads++,
+        moved: () => {
+          localDocument.moves++;
+          localDocument.origin = current!.origin;
+        },
+      },
+    },
+    {
+      scope: "remote-window",
+      window: {
+        isDestroyed: () => false,
+        reload: () => remoteDocument.reloads++,
+        moved: () => remoteDocument.moves++,
+      },
+    },
+  ];
   // Wired as main wires it (`main.ts`, `startLocal`).
   const serviceWindows = createServiceWindowRefresh({
     currentOrigin: () => current?.origin,
-    windows: () => [
-      {
-        scope: "local-window",
-        window: { isDestroyed: () => false, reload: () => reloads.local++ },
-      },
-      {
-        scope: "remote-window",
-        window: { isDestroyed: () => false, reload: () => reloads.remote++ },
-      },
-    ],
+    windows: () => windows,
     boundConnectionId: (scope) => (scope === "local-window" ? "local" : "remote:desk"),
     isQuitting: () => false,
+    notifyMoved: (window) => window.moved(),
   });
   const restartOrigins: string[] = [];
   let recovered = 0;
@@ -382,21 +402,38 @@ test("a service restart on a new port reloads only Local windows onto it and can
   });
   current = client;
   serviceWindows.record(client.origin);
+  localDocument.origin = client.origin;
   const oldInvoke = client.origin + "/__orkestrator/invoke";
   expect(client.directTransportBlocked(oldInvoke)).toBe(false);
 
   await f.restart();
-  await until(() => reloads.local === 1, 10000);
-  // The hook runs after the retarget, so the windows reload onto the new port.
+  await until(() => localDocument.moves === 1, 10000);
+  // The hook runs after the retarget, so the document moves onto the new port.
   expect(restartOrigins).toEqual(["http://127.0.0.1:48002"]);
-  expect(reloads).toEqual({ local: 1, remote: 0 });
+  expect(localDocument).toMatchObject({
+    origin: "http://127.0.0.1:48002",
+    draft: "Problem: the build stalls",
+    reloads: 0,
+    moves: 1,
+  });
+  expect(remoteDocument).toEqual({ moves: 0, reloads: 0 });
   expect(recovered).toBe(0);
-  // A page that has not reloaded yet cannot reach whoever has the old port now.
+  // A request still in flight to the old port cannot reach whoever has it now.
   expect(client.directTransportBlocked(oldInvoke)).toBe(true);
   expect(client.directTransportAuthorization(oldInvoke)).toBeNull();
-  const newInvoke = client.origin + "/__orkestrator/invoke";
+  // The moved document's next command goes to the new port with the bearer
+  // main's request hook adds there, and the restarted backend answers it.
+  const newInvoke = localDocument.origin + "/__orkestrator/invoke";
   expect(client.directTransportBlocked(newInvoke)).toBe(false);
-  expect(client.directTransportAuthorization(newInvoke) !== null).toBe(true);
+  const authorization = client.directTransportAuthorization(newInvoke);
+  expect(authorization).not.toBeNull();
+  const response = await fetch(newInvoke, {
+    method: "POST",
+    headers: { authorization: authorization! },
+    body: JSON.stringify({ command: "get_projects", args: {} }),
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toHaveProperty("result");
 }, 30000);
 
 test("only a verified service or foreground owner refuses the desktop; an owner-less descriptor defers to the child's fence", async () => {

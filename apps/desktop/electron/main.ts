@@ -27,7 +27,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { LOCAL_CONNECTION_ID } from "@orkestrator/protocol/connections";
+import { LOCAL_CONNECTION_ID, LOCAL_GATEWAY_MOVED_EVENT } from "@orkestrator/protocol/connections";
 import { localBackendMode } from "./service-backend.js";
 import { BackendProcess, type BackendHttpClient } from "./backend-process.js";
 import { readMacOsSleepOffsetMs } from "./macos-sleep-clock.js";
@@ -75,6 +75,7 @@ import { createSshAdapterContext, SshTunnelSupervisor } from "./ssh/index.js";
 import { createUnavailableLocalBackend } from "./unavailable-local-backend.js";
 import { installRemoteGatewayRequestAuth } from "./remote-gateway-request-auth.js";
 import { createServiceWindowRefresh } from "./service-window-refresh.js";
+import { createLocalWindowGateway } from "./local-window-gateway.js";
 import { createWindowRequestAuthorization } from "./window-request-authorization.js";
 import { removeRealmPartitions } from "./realm-partition-cleanup.js";
 import { ensurePinnedToolchains } from "@orkestrator/toolchain/manager";
@@ -316,6 +317,11 @@ const stopProcessMemoryDiagnostic = startProcessMemoryDiagnostic({
 app.on("will-quit", stopProcessMemoryDiagnostic);
 
 let backend: BackendHttpClient | null = null;
+/** How Local windows' direct transport picks its client (`local-window-gateway.ts`). */
+const localWindowGateway = createLocalWindowGateway({
+  attached: () => backend,
+  current: () => backendProcess.currentClient,
+});
 let nodeWorkspaceScopes: NodeWorkspaceScopes | null = null;
 let connectionManager: ConnectionManager | null = null;
 let sshPrompts: SshPromptBroker | null = null;
@@ -1031,10 +1037,8 @@ function windowAttachment(
   const requestAuth = createWindowRequestAuthorization(
     manager,
     { scope, nodes },
-    (url) => backend?.directTransportAuthorization(url) ?? null,
-    // The client the window was handed its origin from (`gatewaySnapshot`),
-    // which can be a reconnecting service client before `backend` is set.
-    (url) => (backend ?? backendProcess.currentClient)?.directTransportBlocked(url) ?? false,
+    localWindowGateway.authorization,
+    localWindowGateway.blocked,
   );
   return { scope, slot, activeConnectionId, nodes, requestAuth };
 }
@@ -1476,14 +1480,13 @@ function registerIpc(): void {
       }
       const context = contextForEvent(event);
       const identity = manager().getBackendIdentity(context.scope);
-      // A service may be reconnecting when the document reloads. Keep its
+      // A service may be reconnecting when the document loads. Keep its
       // verified origin; until recovery the window's requests to it are
-      // cancelled before they are sent (`directTransportBlocked`).
-      const localClient =
-        identity.connectionId === LOCAL_CONNECTION_ID ? backendProcess.currentClient : null;
+      // cancelled before they are sent (`local-window-gateway.ts`).
+      const localGatewayBaseUrl = localWindowGateway.baseUrl(identity.connectionId);
       return {
         baseUrl: manager().getGatewayBaseUrl(context.scope),
-        ...(localClient ? { localGatewayBaseUrl: localClient.origin } : {}),
+        ...(localGatewayBaseUrl ? { localGatewayBaseUrl } : {}),
         connectionId: identity.connectionId,
         backendId: identity.backendId,
         legacyOrigin: identity.legacyOrigin,
@@ -1675,13 +1678,14 @@ async function startApplication(): Promise<void> {
     if (isAgentTest || !saved || saved.backends.length === 0) throw error;
     return error instanceof Error ? error : new Error(String(error));
   };
-  // A service can restart on a different verified control port. The page
-  // holds its origin for the document lifetime, so rebind only Local pages.
+  // A service can restart on a different verified control port. Local pages
+  // move their gateway transport there in place; remote pages are untouched.
   const serviceWindows = createServiceWindowRefresh({
     currentOrigin: () => (connectionManager ? backend?.origin : undefined),
     windows: () => windowContexts.values(),
     boundConnectionId: (scope) => connectionManager?.getBoundConnectionId(scope) ?? null,
     isQuitting: () => quitReopen.isQuitting(),
+    notifyMoved: (window) => emitToWindow(window, LOCAL_GATEWAY_MOVED_EVENT, null),
   });
   const startLocal = () =>
     backendProcess.start({

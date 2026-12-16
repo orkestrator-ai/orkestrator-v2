@@ -509,14 +509,25 @@ legacy opt-out under the packaged `file://` policy.
   window's `invoke` and `events` requests to that origin before they are sent
   (`directTransportBlocked`). Withholding only the credential would still send
   a command body to, and accept answers from, whatever now listens on the port.
-  A request one of the window's own scopes authorizes (a tunnel that took the
-  port) is not affected.
+  This holds even when a node scope of the same window now authorizes that URL
+  (a tunnel that took the port): its bearer is never attached to a stale Local
+  command. A desktop window's node scopes reach their nodes over main's IPC,
+  never through these two routes, so only stale Local requests are refused;
+  their other gateway paths (files, previews) are unaffected.
 - Main keeps its own stream for host updates, logging policy and profile
   changes. It always excludes terminal output (`excludeEvents=terminal-output-`).
   If the service comes back on another port (a restart, or a same-generation
-  route move), main verifies the new route and reloads Local windows so their
-  documents receive the new origin (`service-window-refresh.ts`). The origin the
-  service started on is recorded at launch, so the first move reloads too.
+  route move), main verifies the new route and tells each Local window
+  (`local-gateway-moved`, `service-window-refresh.ts`). The page asks its
+  preload for the current origin (`resolveBaseUrl`, which reads `gateway-sync`
+  again) and moves its gateway transport there in place
+  (`NodeTransport.retarget`): later requests use the new origin and every
+  stream reopens there from its cursor, as after a restart on the same port.
+  The document is not reloaded, so nothing typed into it is lost. The page
+  checks once more after it starts listening, so a move between the preload's
+  read and that listener is not missed, and reloads only when its transport
+  cannot move in place (a terminal WebSocket). The origin the service started
+  on is recorded at launch, so the first move counts too.
 - Remote connections still use main's event relay, including the filtered
   stream for [watched nodes](command-nodes.md).
 

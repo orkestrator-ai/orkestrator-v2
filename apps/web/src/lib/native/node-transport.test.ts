@@ -492,6 +492,55 @@ describe("a node transport's own credential", () => {
   });
 });
 
+describe("retarget", () => {
+  test("moves commands and every stream to the new base, resuming the main stream from its cursor", async () => {
+    const gateways = fakeGateways(A, B);
+    const a = transport({ baseUrl: A, eventReconnectDelayMs: 100 });
+    const seen: unknown[] = [];
+    a.listen("changed", (payload) => seen.push(payload));
+    a.listen("terminal-output-s1", () => undefined);
+    a.listen(relayedNodeEventName("bk_leaf" as BackendId), () => undefined);
+    await until(() => gateways[A]!.streams.length === 3, "A should open three streams");
+    await until(() => a.eventStreamConnection.state() === "connected", "A never connected");
+    mainStreams(gateways[A]!)[0]!.push(frame("a:3", "changed", "before"));
+    await until(() => seen.length === 1, "the event was not delivered");
+
+    expect(a.retarget(`${B}/`)).toBe(true);
+    expect(a.baseUrl).toBe(B);
+    await until(() => gateways[B]!.streams.length === 3, "every stream should reopen on B");
+    expect(gateways[A]!.streams.every((stream) => stream.closedByClient())).toBe(true);
+    expect(mainStreams(gateways[B]!)[0]!.url.searchParams.get("since")).toBe("a:3");
+    expect(await a.invoke("ping")).toBe(B);
+    expect(gateways[A]!.invokes).toHaveLength(0);
+    // The same base again is already where it is.
+    expect(a.retarget(B)).toBe(true);
+    expect(gateways[B]!.streams).toHaveLength(3);
+  });
+
+  test("refuses what cannot move in place, changing nothing", async () => {
+    const gateways = fakeGateways(A, B);
+    const page = transport({ baseUrl: null, resolvePageUrl: (path) => `${A}${path}` });
+    expect(page.retarget(B)).toBe(false);
+    expect(page.baseUrl).toBeNull();
+
+    const socket = transport({ baseUrl: A, terminalTransport: "websocket" });
+    expect(socket.retarget(B)).toBe(false);
+    expect(socket.baseUrl).toBe(A);
+
+    const blank = transport({ baseUrl: A });
+    expect(blank.retarget("  ")).toBe(false);
+    blank.dispose();
+    expect(blank.retarget(B)).toBe(false);
+
+    // The page's own origin would need cookies a cross-origin transport omits.
+    happyDOM.setURL(`${A}/index.html`);
+    const sameOrigin = transport({ baseUrl: A });
+    expect(sameOrigin.retarget(B)).toBe(false);
+    expect(await sameOrigin.invoke("ping")).toBe(A);
+    expect(gateways[B]!.invokes).toHaveLength(0);
+  });
+});
+
 describe("a node transport reads no globals", () => {
   test("it needs a base URL and ignores the page's configured gateway", async () => {
     expect(() => createNodeTransport({ baseUrl: "  " })).toThrow("needs a base URL");

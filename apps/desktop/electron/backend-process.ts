@@ -628,7 +628,7 @@ export class BackendHttpClient {
   /**
    * Origins this client served before a retarget moved it, newest last and
    * at most {@link MAX_RETIRED_ORIGINS}. Direct transport requests to them are
-   * refused (`directTransportBlocked`). Windows reload onto the new origin, so
+   * refused (`directTransportBlocked`). Windows move to the new origin, so
    * only a recent one can still be in use.
    */
   private retiredOrigins: string[] = [];
@@ -908,7 +908,7 @@ export class BackendHttpClient {
    * request to this client's origin while it is suspended (the route is not
    * verified, and the port may now belong to another listener), or to an
    * origin a retarget moved this client away from (a document that has not
-   * reloaded yet still holds it). Withholding the bearer alone would still
+   * moved yet still holds it). Withholding the bearer alone would still
    * send the command body, and accept the response, from whoever listens.
    */
   directTransportBlocked(urlValue: string): boolean {

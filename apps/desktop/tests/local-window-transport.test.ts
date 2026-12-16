@@ -71,7 +71,7 @@ describe("direct transport blocking", () => {
     backend.retarget("http://127.0.0.1:50999/", "local-token", { preserveCursor: false });
     expect(backend.directTransportBlocked(invoke(50999))).toBe(false);
     expect(backend.directTransportAuthorization(invoke(50999))).toBe("Bearer local-token");
-    // A document that has not reloaded yet still holds the old origin.
+    // A document that has not moved yet still holds the old origin.
     expect(backend.directTransportBlocked(invoke(50123))).toBe(true);
     expect(backend.directTransportBlocked(events(50123))).toBe(true);
     expect(backend.directTransportAuthorization(invoke(50123))).toBeNull();

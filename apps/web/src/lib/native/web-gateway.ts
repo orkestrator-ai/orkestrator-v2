@@ -6,6 +6,7 @@
  */
 import { resolveGatewayApiUrl } from "@/lib/gateway-url";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
+import { LOCAL_GATEWAY_MOVED_EVENT } from "@orkestrator/protocol/connections";
 import { PUSH_STREAM_STATE_EVENT } from "@orkestrator/protocol/push-events";
 import { isPerNodeRelayedEvent } from "@orkestrator/protocol/node-events";
 import {
@@ -33,6 +34,7 @@ type GatewayWindow = Pick<
 >;
 
 const browserGatewayDisposers = new WeakMap<object, (reason?: unknown) => void>();
+const browserGatewayRetargets = new WeakMap<object, (baseUrl: string) => boolean>();
 
 export interface BrowserGatewayOptions {
   unavailableReason?: string;
@@ -167,10 +169,21 @@ export function createBrowserGatewayApi(options: BrowserGatewayOptions = {}) {
     ...shell.api,
   };
   browserGatewayDisposers.set(api, (reason = new Error("Browser gateway disposed")) => {
+    browserGatewayRetargets.delete(api);
     transport.dispose(reason);
     shell.dispose();
   });
+  browserGatewayRetargets.set(api, transport.retarget);
   return api;
+}
+
+/**
+ * Moves a gateway from `createBrowserGatewayApi` to another base on the same
+ * backend in place (`NodeTransport.retarget`). False when it cannot: a
+ * disposed gateway, anything else, or a move the transport refuses.
+ */
+export function retargetBrowserGatewayApi(api: object, baseUrl: string): boolean {
+  return browserGatewayRetargets.get(api)?.(baseUrl) ?? false;
 }
 
 /**
@@ -243,6 +256,19 @@ export function installLocalDesktopGateway(
     keepaliveOnPageHide: true,
     ...overrides,
   });
+  // A local service that comes back on another port moves the gateway with it
+  // (`LOCAL_GATEWAY_MOVED_EVENT`). Following it in place keeps the document,
+  // and whatever the user has typed, rather than reloading. Main cancels this
+  // page's requests to the old port, so a page that cannot follow reloads.
+  const followLocalGateway = () => {
+    const next = host.resolveBaseUrl?.();
+    if (!next) return;
+    if (!retargetBrowserGatewayApi(gateway, next)) targetWindow.location.reload();
+  };
+  host.api.listen(LOCAL_GATEWAY_MOVED_EVENT, followLocalGateway);
+  // The preload read its origin before this listener existed; a move in
+  // between would otherwise leave the page on the old port.
+  followLocalGateway();
   targetWindow.orkestrator = {
     ...host.api,
     invoke: gateway.invoke,

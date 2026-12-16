@@ -8,7 +8,12 @@ import {
   terminalInputContractScenarios,
   type TerminalContractAdapter,
 } from "@orkestrator/protocol/terminal-input-contract-fixtures";
-import { installLocalDesktopGateway, type BrowserGatewayOptions } from "./web-gateway";
+import { LOCAL_GATEWAY_MOVED_EVENT } from "@orkestrator/protocol/connections";
+import {
+  disposeBrowserGatewayApi,
+  installLocalDesktopGateway,
+  type BrowserGatewayOptions,
+} from "./web-gateway";
 
 const BASE_URL = "http://127.0.0.1:50123";
 const TERMINAL_EVENT = "terminal-output-local:session-1";
@@ -284,6 +289,119 @@ describe("local desktop gateway transport", () => {
     await api.invoke("save_pane_layout", { layout: "after" });
 
     expect(inits.map((init) => init.keepalive === true)).toEqual([false, true, false, false]);
+  });
+});
+
+describe("a local service that moves to another port", () => {
+  const MOVED_URL = "http://127.0.0.1:50124";
+
+  beforeEach(() => {
+    ScriptedEventSource.instances = [];
+    globalThis.EventSource = ScriptedEventSource as unknown as typeof EventSource;
+  });
+
+  /** A Local window whose preload can be asked for main's current origin. */
+  function movable(overrides: BrowserGatewayOptions = {}) {
+    const host = desktopHost();
+    let current: string | null = BASE_URL;
+    const reload = mock(() => undefined);
+    const target = {
+      location: { protocol: "file:", href: "file:///index.html", origin: "file://", reload },
+      orkestratorDesktopHost: { api: host.api, baseUrl: BASE_URL, resolveBaseUrl: () => current },
+    } as unknown as Window;
+    return {
+      host,
+      target,
+      reload,
+      install: () => {
+        installLocalDesktopGateway(target as never, overrides);
+        return target.orkestrator!;
+      },
+      move: (next: string | null) => {
+        current = next;
+      },
+    };
+  }
+
+  test("moves commands and every stream to the new port in place, keeping the document", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return String(input).includes("/invoke")
+        ? new Response(JSON.stringify({ result: "ok" }), { status: 200 })
+        : holdOpen();
+    }) as unknown as typeof fetch;
+    const page = movable();
+    const api = page.install();
+    // State the page holds in memory, as a dialog holds what the user typed.
+    const pending = { problem: "the build stalls", expected: "it finishes" };
+    api.listen("resource-changed", () => undefined);
+    api.listen(TERMINAL_EVENT, () => undefined);
+    await flush();
+    expect(requests.filter((url) => url.includes("/events"))).toHaveLength(1);
+    expect(requests[0]!.startsWith(`${BASE_URL}/__orkestrator/events`)).toBe(true);
+    expect(ScriptedEventSource.instances).toHaveLength(1);
+    const oldTerminal = ScriptedEventSource.instances[0]!;
+    expect(oldTerminal.url.startsWith(BASE_URL)).toBe(true);
+
+    page.move(MOVED_URL);
+    page.host.emit(LOCAL_GATEWAY_MOVED_EVENT, null);
+    await flush();
+
+    expect(page.reload).not.toHaveBeenCalled();
+    expect(page.target.orkestrator).toBe(api);
+    expect(pending).toEqual({ problem: "the build stalls", expected: "it finishes" });
+    // The main stream and the terminal stream reopen on the new port.
+    const events = requests.filter((url) => url.includes("/events"));
+    expect(events).toHaveLength(2);
+    expect(events[1]!.startsWith(`${MOVED_URL}/__orkestrator/events`)).toBe(true);
+    expect(oldTerminal.closed).toBe(true);
+    const terminal = ScriptedEventSource.instances.at(-1)!;
+    expect(terminal.url.startsWith(`${MOVED_URL}/__orkestrator/events?`)).toBe(true);
+    // The next command goes there too.
+    expect(await api.invoke("get_config")).toBe("ok");
+    expect(requests.at(-1)).toBe(`${MOVED_URL}/__orkestrator/invoke`);
+    disposeBrowserGatewayApi(api);
+  });
+
+  test("a move before the page listened is caught at install", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return new Response(JSON.stringify({ result: "ok" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const page = movable();
+    page.move(MOVED_URL);
+    const api = page.install();
+    await api.invoke("get_config");
+    expect(requests).toEqual([`${MOVED_URL}/__orkestrator/invoke`]);
+    expect(page.reload).not.toHaveBeenCalled();
+  });
+
+  test("the same origin, or none (no longer on Local), changes nothing", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return new Response(JSON.stringify({ result: "ok" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const page = movable();
+    const api = page.install();
+    page.host.emit(LOCAL_GATEWAY_MOVED_EVENT, null);
+    page.move(null);
+    page.host.emit(LOCAL_GATEWAY_MOVED_EVENT, null);
+    await api.invoke("get_config");
+    expect(requests).toEqual([`${BASE_URL}/__orkestrator/invoke`]);
+    expect(page.reload).not.toHaveBeenCalled();
+  });
+
+  test("a transport that cannot move in place reloads the page instead", () => {
+    globalThis.fetch = mock(async () => holdOpen()) as unknown as typeof fetch;
+    // A terminal WebSocket names its base, so it cannot follow in place.
+    const page = movable({ terminalTransport: "websocket" });
+    page.install();
+    page.move(MOVED_URL);
+    page.host.emit(LOCAL_GATEWAY_MOVED_EVENT, null);
+    expect(page.reload).toHaveBeenCalledTimes(1);
   });
 });
 

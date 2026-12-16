@@ -270,3 +270,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   previews-annotations-and-gateway for the Electron preview poll and the
   seed-file read) with isolated reruns, and the test names of the non-green
   owner reruns from the preserved logs.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. McpEditorFlows passed with three workers and
+McpEntryFlows passed with two. Recover the missing assertion text and Electron
+attachment poll state, plus the Docker seed check and unnamed owner failures. The
+recorded editor durations alone do not establish starvation.

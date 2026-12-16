@@ -364,3 +364,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** a web-ui owning case for the AddProjectDialog Git-remote
   assertion (it is an assertion, not a deadline, so the 60 s floor does not
   cover it). Then this record can be resolved.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. AddProjectDialog passed twice in the three-worker root
+selection. Need the ordering of picker completion, remote lookup and URL
+assertion. An empty URL after 171 ms gives no evidence of a runner deadline.

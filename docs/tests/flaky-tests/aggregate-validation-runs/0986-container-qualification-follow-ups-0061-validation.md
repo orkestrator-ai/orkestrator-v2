@@ -129,3 +129,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case in agent-bridges for the ACP catalogue
   `stale`/`ready` mismatch, which can cite this isolated pass and the
   2026-10-26 aggregate failure.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Repeated the enhanced ACP catalogue check three times
+with one worker, 3/3 passed. Capture the inventory response and readiness revision
+at the stale result. The recorded value mismatch has no identified scheduler
+dependency.

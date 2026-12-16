@@ -1,3 +1,4 @@
+import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
 import { describe, expect, test } from "bun:test";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import {
@@ -119,6 +120,7 @@ describe("Claude coordinator read-only policy", () => {
       const decision = await decide(tool, {});
       expect(decision?.permissionDecision).toBe("deny");
       expect(decision?.permissionDecisionReason).toContain("read-only");
+      expect(decision?.permissionDecisionReason).toContain("offer to create a worker environment");
     }
   });
 
@@ -296,6 +298,7 @@ describe("Claude coordinator read-only policy", () => {
       const verdict = isReadOnlyShellCommand(command, { commandSandbox: "required" });
       expect({ command, allowed: verdict.allowed }).toEqual({ command, allowed: false });
       expect(verdict.reason).toContain("no network access");
+      expect(verdict.reason).toContain("offer to create a worker environment");
     }
   });
 
@@ -549,12 +552,13 @@ describe("Claude coordinator read-only policy", () => {
     const verdict = isReadOnlyShellCommand("git commit -m x", { commandSandbox: "required" });
     expect(verdict.allowed).toBe(false);
     expect(verdict.reason).toBe(
-      "Coordinator is read-only, so `git commit` is not available here. Delegate it to a worker environment.",
+      "Coordinator is read-only, so `git commit` is not available here. " +
+        COORDINATOR_WORKER_OFFER,
     );
     expect(verdict.reason).not.toContain(".trim()");
     // A bare `git` with no subcommand still reads back cleanly.
     expect(isReadOnlyShellCommand("git", { commandSandbox: "required" }).reason).toBe(
-      "Coordinator is read-only, so `git` is not available here. Delegate it to a worker environment.",
+      "Coordinator is read-only, so `git` is not available here. " + COORDINATOR_WORKER_OFFER,
     );
   });
 

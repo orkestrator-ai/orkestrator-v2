@@ -1,9 +1,9 @@
 # Coordinator bound discard confirmations timeout under aggregate load
 
-Current path for the relocated file: `apps/backend/src/core/native-agent/service-reconciliation.test.ts`.
+Current owner: `apps/backend/src/core/coordinator/service.test.ts`.
 
 - **ID:** 0165
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-09-26
 - **Test:** `project coordinator > bound discard confirmations refuse stale, sequencer, nested, and failed switches`
 - **File:** `apps/backend/src/core/coordinator/service.test.ts`
@@ -861,3 +861,15 @@ What would close it: fewer Git processes per status read (for example, one
 faster on a loaded host, or splitting `fetch force, fast-forward sync, remote
 switching, and divergence stay safe`, the slowest case, into its four
 scenarios. Either is a change to make and stress on its own, not in a sweep.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+The current owner is `apps/backend/src/core/coordinator/service.test.ts`.
+
+- **Root cause:** Independent scenarios shared one 30 s test deadline. Each status read launches several Git processes and each discard inspection also runs recursive submodule commands. Slow process startup accumulated across scenarios. A timeout could interrupt even a local fetch or commit.
+- **Fix:** In this change the owner separates stale from reused tokens, unborn from dirty remote switches, ordinary from enhanced submodule confirmations, and fetch coalescing from fast-forward sync, remote switching and divergence. Each uses an isolated checkout. Reuse the existing bare template and copy the configured checkout for the publisher. The tests still perform real Git operations with the same deadline.
+- **Reproduced:** yes — a temporary `output/coord-delay/git` shell wrapper removed its own directory from PATH, slept for the stated duration, then executed the real Git with the original arguments. This models slow process startup without requiring host-wide saturation. The wrapper and temporary base copy were removed.
+  - At 450 ms per invocation, `mise run test:logged -- --name git-delayed -- env PATH="$PWD/output/coord-delay:$PATH" bun --cwd=apps/backend test ./src/core/coordinator/service.test.ts --parallel=1 -t 'fetch force|fast-forward sync|remote switching|divergence stay safe'` timed out on the feature commit at 30.04 s (0/1, one interrupted child error). The same filter with `--show-output` passed 4/4 after the split, longest 19.54 s.
+  - At 800 ms, `mise run test:logged -- --name discard-delay --show-output -- env PATH="$PWD/output/coord-delay:$PATH" bun --cwd=apps/backend test ./src/core/coordinator/service.test.ts --parallel=1 -t 'stale (and reused )?tokens|refuse reused tokens|dirty submodule|unborn HEAD|dirty remote-tracking'` passed 6/6 after the split, longest 24.94 s. The same command against a sibling copy of the base owner named `service-before-0165.test.ts` passed 2/3. The combined remote and unborn case timed out at 30.05 s during fetch (one interrupted child error). Stale plus reuse took 29.12 s and the submodule case took 22.35 s, so those two individually did not time out in this probe.
+- **Stress:** `mise run test:logged -- --name coordinator-owner --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bun --cwd=apps/backend test ./src/core/coordinator/service.test.ts --parallel=1 --rerun-each=3 --only-failures` passed 261/261 across three complete runs (65 s, three unpinned burners).

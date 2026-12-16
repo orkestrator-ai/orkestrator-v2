@@ -310,3 +310,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   44 pass, 0 fail (1.53 s).
 - **Needed:** an owning case for the feature-planning test in its owning
   group, with an isolated rerun, or a recurrence.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The planning owner passed in the three-worker backend
+run. Need dispatch and attempt timestamps alongside the failed state transition.
+The 223 ms state mismatch provides no evidence of a group timeout.

@@ -1180,12 +1180,8 @@ describe("project coordinator", () => {
     });
   });
 
-  /** A coordinator-owned project on the template checkout, with a second branch `other`. */
-  async function discardFixture() {
-    await runCommand("git", ["branch", "other"], { cwd: checkout });
-    const project = await storage.addProject(
-      createProject("https://example.invalid/repo.git", checkout),
-    );
+  async function checkoutFixture(url = "https://example.invalid/repo.git", directory = checkout) {
+    const project = await storage.addProject(createProject(url, directory));
     const coordinator = new CoordinatorService(storage, () => ({
       enabled: true,
       running: true,
@@ -1195,14 +1191,19 @@ describe("project coordinator", () => {
     return {
       project,
       git: new ProjectGitService(storage),
-      gitDirectory: path.join(checkout, ".git"),
+      gitDirectory: path.join(directory, ".git"),
     };
   }
 
-  // The bound-discard refusals are three cases: each drives several full status
-  // reads and checkout inspections, and together they did not fit one
-  // five-second budget under aggregate load (flake 0165).
-  test("bound discard confirmations refuse stale and reused tokens", async () => {
+  async function discardFixture() {
+    await runCommand("git", ["branch", "other"], { cwd: checkout });
+    return checkoutFixture();
+  }
+
+  // Each prepare and switch inspects a real checkout, including recursive
+  // submodule probes. Give independent scenarios their own fresh checkout
+  // so slow Git processes do not accumulate under one deadline (flake 0165).
+  test("bound discard confirmations refuse stale tokens", async () => {
     const { project, git } = await discardFixture();
 
     await fs.writeFile(path.join(checkout, "README.md"), "stale\n");
@@ -1217,6 +1218,12 @@ describe("project coordinator", () => {
     expect(await fs.readFile(path.join(checkout, "newer.txt"), "utf8")).toBe(
       "added after prepare\n",
     );
+  });
+
+  test("bound discard confirmations refuse reused tokens", async () => {
+    const { project, git } = await discardFixture();
+    await fs.writeFile(path.join(checkout, "README.md"), "dirty\n");
+    await fs.writeFile(path.join(checkout, "newer.txt"), "untracked\n");
     const boundConfirmation = await git.prepareSwitchBranch(project.id, "refs/heads/other");
     expect(boundConfirmation.untrackedFiles).toBe(1);
     const switched = await git.switchBranch(project.id, "refs/heads/other", {
@@ -1230,7 +1237,6 @@ describe("project coordinator", () => {
       }),
     ).rejects.toThrow("Confirm the current checkout");
     expect(await fs.readFile(path.join(checkout, "README.md"), "utf8")).toBe("reuse\n");
-    await runCommand("git", ["checkout", "--", "README.md"], { cwd: checkout });
   });
 
   test("bound discard confirmations refuse sequencer and conflicted merge switches", async () => {
@@ -1310,11 +1316,9 @@ describe("project coordinator", () => {
     await expect(fs.access(nested)).rejects.toThrow();
   });
 
-  test("discards an unborn HEAD and a dirty remote-tracking switch", async () => {
+  test("discards a dirty remote-tracking switch", async () => {
     const remote = path.join(root, "remote.git");
-    await runCommand("git", ["init", "--bare", "-b", "main", remote], { cwd: root });
-    await runCommand("git", ["remote", "add", "origin", remote], { cwd: checkout });
-    await runCommand("git", ["push", "-u", "origin", "main"], { cwd: checkout });
+    await addTemplateRemote("origin", remote);
     await runCommand("git", ["switch", "-c", "feature"], { cwd: checkout });
     await fs.writeFile(path.join(checkout, "feature.txt"), "feature\n");
     await runCommand("git", ["add", "feature.txt"], { cwd: checkout });
@@ -1323,14 +1327,7 @@ describe("project coordinator", () => {
     await runCommand("git", ["switch", "main"], { cwd: checkout });
     await runCommand("git", ["branch", "-D", "feature"], { cwd: checkout });
 
-    const project = await storage.addProject(createProject(remote, checkout));
-    const coordinator = new CoordinatorService(storage, () => ({
-      enabled: true,
-      running: true,
-      error: null,
-    }));
-    await coordinator.ensure(project.id);
-    const git = new ProjectGitService(storage);
+    const { project, git } = await checkoutFixture(remote);
     await git.fetch(project.id, true);
     await fs.writeFile(path.join(checkout, "README.md"), "remote dirty\n");
     await fs.writeFile(path.join(checkout, "scratch.txt"), "scratch\n");
@@ -1345,7 +1342,9 @@ describe("project coordinator", () => {
     ).toMatchObject({ branch: "feature", trackedChanges: 0, untrackedChanges: 0 });
     expect(await fs.readFile(path.join(checkout, "feature.txt"), "utf8")).toBe("feature\n");
     await expect(fs.access(path.join(checkout, "scratch.txt"))).rejects.toThrow();
+  });
 
+  test("discards an unborn HEAD", async () => {
     const unborn = path.join(root, "unborn");
     await fs.mkdir(unborn);
     await runCommand("git", ["init", "-b", "main"], { cwd: unborn });
@@ -1353,12 +1352,12 @@ describe("project coordinator", () => {
     await runCommand("git", ["config", "user.name", "Unborn"], { cwd: unborn });
     await fs.writeFile(path.join(unborn, "staged.txt"), "staged\n");
     await runCommand("git", ["add", "staged.txt"], { cwd: unborn });
-    await runCommand("git", ["remote", "add", "origin", remote], { cwd: unborn });
+    await runCommand("git", ["remote", "add", "origin", templateRemote], { cwd: unborn });
     await runCommand("git", ["fetch", "origin"], { cwd: unborn });
-    const unbornProject = await storage.addProject(
-      createProject("https://example.invalid/unborn.git", unborn),
+    const { project: unbornProject, git } = await checkoutFixture(
+      "https://example.invalid/unborn.git",
+      unborn,
     );
-    await coordinator.ensure(unbornProject.id);
     expect(await git.status(unbornProject.id)).toMatchObject({
       headCommit: null,
       trackedChanges: 1,
@@ -1413,63 +1412,52 @@ describe("project coordinator", () => {
     expect(failed.lastError).toBeTruthy();
   });
 
-  test("a dirty submodule needs enhanced confirmation before a discarding switch", async () => {
-    const project = await storage.addProject(
-      createProject("https://example.invalid/repo.git", checkout),
-    );
-    const coordinator = new CoordinatorService(storage, () => ({
-      enabled: true,
-      running: true,
-      error: null,
-    }));
-    await coordinator.ensure(project.id);
-    const git = new ProjectGitService(storage);
-    await runCommand("git", ["branch", "other"], { cwd: checkout });
-    await runCommand(
-      "git",
-      ["-c", "protocol.file.allow=always", "submodule", "add", templateSubmodule, "vendor"],
-      {
-        cwd: checkout,
-      },
-    );
-    await runCommand("git", ["commit", "-m", "add submodule"], { cwd: checkout });
-    await fs.writeFile(path.join(checkout, "vendor", "lib.txt"), "dirty submodule\n");
-    const submoduleConfirmation = await git.prepareSwitchBranch(project.id, "refs/heads/other");
-    expect(submoduleConfirmation.requiresEnhancedConfirmation).toBe(true);
-    expect(submoduleConfirmation.dirtySubmodules.some((item) => item.includes("vendor"))).toBe(
-      true,
-    );
-    await expect(
-      git.switchBranch(project.id, "refs/heads/other", {
+  test.each(["ordinary", "enhanced"])(
+    "discarding a dirty submodule with %s confirmation",
+    async (confirmation) => {
+      const enhanced = confirmation === "enhanced";
+      const { project, git } = await discardFixture();
+      await runCommand(
+        "git",
+        ["-c", "protocol.file.allow=always", "submodule", "add", templateSubmodule, "vendor"],
+        {
+          cwd: checkout,
+        },
+      );
+      await runCommand("git", ["commit", "-m", "add submodule"], { cwd: checkout });
+      await fs.writeFile(path.join(checkout, "vendor", "lib.txt"), "dirty submodule\n");
+      const submoduleConfirmation = await git.prepareSwitchBranch(project.id, "refs/heads/other");
+      expect(submoduleConfirmation.requiresEnhancedConfirmation).toBe(true);
+      expect(submoduleConfirmation.dirtySubmodules.some((item) => item.includes("vendor"))).toBe(
+        true,
+      );
+      const switching = git.switchBranch(project.id, "refs/heads/other", {
         confirmationToken: submoduleConfirmation.token,
-      }),
-    ).rejects.toThrow("dirty submodules");
-    expect(await fs.readFile(path.join(checkout, "vendor", "lib.txt"), "utf8")).toBe(
-      "dirty submodule\n",
-    );
-    const authorized = await git.prepareSwitchBranch(project.id, "refs/heads/other");
-    expect(
-      await git.switchBranch(project.id, "refs/heads/other", {
-        confirmationToken: authorized.token,
-        includeNestedRepositories: true,
-      }),
-    ).toMatchObject({ branch: "other" });
-  });
+        ...(enhanced ? { includeNestedRepositories: true } : {}),
+      });
+      if (enhanced) {
+        expect(await switching).toMatchObject({ branch: "other" });
+      } else {
+        await expect(switching).rejects.toThrow("dirty submodules");
+        expect(await fs.readFile(path.join(checkout, "vendor", "lib.txt"), "utf8")).toBe(
+          "dirty submodule\n",
+        );
+      }
+    },
+  );
 
-  test("fetch force, fast-forward sync, remote switching, and divergence stay safe", async () => {
+  async function trackingFixture() {
     const remote = path.join(root, "remote.git");
-    await runCommand("git", ["init", "--bare", "-b", "main", remote], { cwd: root });
-    await runCommand("git", ["remote", "add", "origin", remote], { cwd: checkout });
-    await runCommand("git", ["push", "-u", "origin", "main"], { cwd: checkout });
-    const project = await storage.addProject(createProject(remote, checkout));
-    const coordinator = new CoordinatorService(storage, () => ({
-      enabled: true,
-      running: true,
-      error: null,
-    }));
-    await coordinator.ensure(project.id);
-    const git = new ProjectGitService(storage);
+    await addTemplateRemote("origin", remote);
+    await runCommand("git", ["fetch", "origin"], { cwd: checkout });
+    await runCommand("git", ["branch", "--set-upstream-to", "origin/main", "main"], {
+      cwd: checkout,
+    });
+    return checkoutFixture(remote);
+  }
 
+  test("fetch force bypasses the cache and concurrent forced fetches coalesce", async () => {
+    const { project, git } = await trackingFixture();
     await runCommand("git", ["branch", "--unset-upstream"], { cwd: checkout });
     expect(await git.fetch(project.id, true)).toMatchObject({
       upstream: null,
@@ -1492,13 +1480,18 @@ describe("project coordinator", () => {
       git.fetch(project.id, true),
     ]);
     expect(coalescedSecond.fetchedAt).toBe(coalescedFirst.fetchedAt);
+  });
 
+  async function publisherFixture() {
+    const tracking = await trackingFixture();
     const publisher = path.join(root, "publisher");
-    await runCommand("git", ["clone", remote, publisher], { cwd: root });
-    await runCommand("git", ["config", "user.email", "publisher@example.invalid"], {
-      cwd: publisher,
-    });
-    await runCommand("git", ["config", "user.name", "Publisher"], { cwd: publisher });
+    await fs.cp(checkout, publisher, { recursive: true });
+    return { ...tracking, publisher };
+  }
+
+  test("fast-forward sync records the upstream change and its previous tip", async () => {
+    const { project, git, publisher } = await publisherFixture();
+    const baseline = await git.fetch(project.id, true);
     await fs.writeFile(path.join(publisher, "remote.txt"), "remote\n");
     await runCommand("git", ["add", "remote.txt"], { cwd: publisher });
     await runCommand("git", ["commit", "-m", "remote"], { cwd: publisher });
@@ -1539,7 +1532,10 @@ describe("project coordinator", () => {
       files: ["remote.txt"],
     });
     expect(await git.checkoutChanges(project.id, "--output=x", publishedTip)).toBeNull();
+  });
 
+  test("remote switching refuses a local name collision before creating a tracking branch", async () => {
+    const { project, git, publisher } = await publisherFixture();
     await runCommand("git", ["switch", "-c", "feature"], { cwd: publisher });
     await fs.writeFile(path.join(publisher, "feature.txt"), "feature\n");
     await runCommand("git", ["add", "feature.txt"], { cwd: publisher });
@@ -1562,12 +1558,13 @@ describe("project coordinator", () => {
         -1,
       ),
     ).toMatchObject({ source: "switch", previousBranch: "main", branch: "feature" });
+  });
 
-    await runCommand("git", ["switch", "main"], { cwd: checkout });
+  test("local commits and remote divergence stay safe when sync cannot fast-forward", async () => {
+    const { project, git, publisher } = await publisherFixture();
     await fs.writeFile(path.join(checkout, "local.txt"), "local\n");
     await runCommand("git", ["add", "local.txt"], { cwd: checkout });
     await runCommand("git", ["commit", "-m", "local"], { cwd: checkout });
-    await runCommand("git", ["switch", "main"], { cwd: publisher });
     await fs.writeFile(path.join(publisher, "second.txt"), "second\n");
     await runCommand("git", ["add", "second.txt"], { cwd: publisher });
     await runCommand("git", ["commit", "-m", "second"], { cwd: publisher });

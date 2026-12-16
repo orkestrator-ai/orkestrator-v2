@@ -433,13 +433,37 @@ describe("release-linux-remote.sh", () => {
     );
   }
 
+  // Appends one byte to $FAKE_LOCK_READS each time the lock holder is read, so
+  // a test can await the follower's polls instead of sleeping past them.
+  function countLockReads(): void {
+    stub(
+      "readlink",
+      [
+        'if [ -n "${FAKE_LOCK_READS:-}" ]; then',
+        '  case "${1:-}" in */lock) printf x >>"$FAKE_LOCK_READS" ;; esac',
+        "fi",
+        'exec /usr/bin/readlink "$@"',
+      ].join("\n"),
+    );
+  }
+
   test("build returns only once the finished build has released the checkout lock", async () => {
     gateLockRemoval();
     const head = commit("second");
-    const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
+    const lockReads = path.join(dir, "lock-reads");
+    countLockReads();
+    const running = startScript(["build", CHECKOUT, head, VERSION], {
+      FAKE_UNLOCK_GATE: gate,
+      FAKE_LOCK_READS: lockReads,
+    });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held.
-    await Bun.sleep(600);
+    // Several polls pass with the result recorded and the lock still held: the
+    // follower reads the lock holder once per poll (the writer at most once
+    // more, before it blocks removing the lock), so five more reads mean the
+    // follower has seen the held lock and kept waiting at least four times.
+    const reads = () => (existsSync(lockReads) ? readFileSync(lockReads, "utf8").length : 0);
+    const readsAtResult = reads();
+    await waitFor("the follower to poll the held lock", () => reads() >= readsAtResult + 5);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

@@ -100,15 +100,20 @@ Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Headless Ele
   entry port, and the second A would then fall back while its test expects the
   original port. The fixture now takes a cross-process lease
   (`e2e/agent-testing/seeded-entry-port-lease.ts`): an exclusive lock file in
-  the host temporary directory covers a block of five ports (the entry port
+  the host's shared temporary directory (the parent of a test process's
+  private `TMPDIR`, which concurrent runs would not share) covers a block of five ports (the entry port
   and the dev server's four fallbacks) from before Vite starts until teardown.
   The entry port itself stays unbound, as the waiting-state check requires.
   A lock left by a killed run is skipped rather than reclaimed.
 - **Coverage:** `e2e/agent-testing/seeded-entry-port-lease.test.ts` starts
   overlapping leases at the same candidate, in one process and across two,
   and checks they get distinct, non-overlapping blocks. Passed 7/7 with
-  `mise run test:files -- e2e/agent-testing/seeded-entry-port-lease.test.ts`.
-  The Electron spec itself was not rerun for this follow-up.
+  `mise run test:files -- e2e/agent-testing/seeded-entry-port-lease.test.ts`
+  (8/8 with the lock-directory case).
+- **Spec run:** `env -u DISPLAY -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=addr-seeded-lease2 mise run test:logged -- --name seeded-headless -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts service-preview-seeded-electron.spec.ts --workers=1`
+  passed 6/6 (64.4 s) on Linux. `/tmp/orkestrator-seeded-entry-ports/18745.lock`
+  existed during the run and was removed at teardown. Two overlapping whole
+  spec runs were not tried.
 - **Status:** reopened. The port symptom is fixed, but the macOS
   `firstWindow` timeout from the 2026-11-15 mbp3 observation was never
   reproduced or explained, and the reproduction above explicitly excludes it.

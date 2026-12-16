@@ -22,6 +22,7 @@ import { mkdir, open, rm } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { PARENT_TMPDIR_ENV } from "../../tests/temp-sweep";
 
 /** The entry port plus the fixture dev server's four fallback ports. */
 export const BLOCK_SIZE = 5;
@@ -44,7 +45,14 @@ export interface EntryPortLeaseOptions {
   readonly isBindable?: (port: number) => Promise<boolean>;
 }
 
-export const DEFAULT_LOCK_DIR = path.join(os.tmpdir(), "orkestrator-seeded-entry-ports");
+/**
+ * The host's shared temporary directory. Test processes each get a private
+ * `TMPDIR` (`tests/private-tmpdir.ts`), which two concurrent runs would not
+ * share, so the locks go in the directory that private one replaced.
+ */
+export function defaultLockDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(env[PARENT_TMPDIR_ENV] || os.tmpdir(), "orkestrator-seeded-entry-ports");
+}
 
 async function tryLock(lockPath: string): Promise<boolean> {
   try {
@@ -73,7 +81,7 @@ export function loopbackPortBindable(port: number): Promise<boolean> {
 }
 
 export async function leaseEntryPort(options: EntryPortLeaseOptions = {}): Promise<EntryPortLease> {
-  const lockDir = options.lockDir ?? DEFAULT_LOCK_DIR;
+  const lockDir = options.lockDir ?? defaultLockDir();
   const isBindable = options.isBindable ?? loopbackPortBindable;
   const attempts = options.attempts ?? 40;
   const blocks = LAST_BLOCK - FIRST_BLOCK + 1;

@@ -5,7 +5,13 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
-import { BLOCK_SIZE, leaseEntryPort, loopbackPortBindable } from "./seeded-entry-port-lease";
+import { PARENT_TMPDIR_ENV } from "../../tests/temp-sweep";
+import {
+  BLOCK_SIZE,
+  defaultLockDir,
+  leaseEntryPort,
+  loopbackPortBindable,
+} from "./seeded-entry-port-lease";
 
 const START_BLOCK = 4_000;
 const always = async () => true;
@@ -109,6 +115,15 @@ describe("leaseEntryPort", () => {
         isBindable: async () => false,
       }),
     ).rejects.toThrow("No free seeded fixture entry port block");
+  });
+});
+
+describe("defaultLockDir", () => {
+  test("shares the host temporary directory, not a test process's private one", () => {
+    expect(
+      defaultLockDir({ [PARENT_TMPDIR_ENV]: "/host-tmp", TMPDIR: "/host-tmp/ork-test-tmp-1" }),
+    ).toBe(path.join("/host-tmp", "orkestrator-seeded-entry-ports"));
+    expect(defaultLockDir({})).toBe(path.join(os.tmpdir(), "orkestrator-seeded-entry-ports"));
   });
 });
 

@@ -127,3 +127,12 @@ Most failures in the 2026-11-05 run hit Bun's 5 s default under load. The origin
     that test separately in
     [6624](6624-transcript-list-preparation-related-false-match.md).
 - **Needed:** An owning case or verified repair for each of the recorded boot-wait symptoms.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Boot probes passed the contention exercise. The slow
+owner already waits for capacity. Need a shell probe timeline across clipping and
+renewal during a failing run to explain the original long aggregate. The complete
+container-readiness-boot-wait owner passed three times each on cores 9 and 7 with
+three burners and one Bun worker (24/24 on core 7). These are real shell probes
+against fake Docker.

@@ -217,3 +217,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** the failing test's name and duration (from a recurrence), or
   an owning case for `test-diagnostic-bounds.test.ts` timeouts in
   backend-services-and-tooling with an isolated rerun.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. test-diagnostic-bounds passed twice at three workers.
+Need the test title and elapsed time to distinguish an explicit bound from the
+former default. The repository scan has since moved to guards.

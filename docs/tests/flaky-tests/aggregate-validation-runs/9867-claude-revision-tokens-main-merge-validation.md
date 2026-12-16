@@ -333,3 +333,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case (or a fix) for the seed-file read, which failed
   in its owner; the signed-out Codex recovery test's name and an owning case;
   and the names of the two unnamed root failures from the preserved log.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. release-desktop and GlobalSettingsDefaults passed
+twice at three workers. Need the two unnamed assertions, the signed-out recovery
+test name and the Docker fixture seed read result. The latter also failed alone,
+so aggregate scheduling cannot explain all three.

@@ -230,3 +230,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   verification items carried over from retired todo 0133 above are not flake
   evidence; they need a home outside the flake registry before this case
   closes.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. electron-spec-process-ownership passed twice at three
+workers. Need the test name and whether the outer wrapper or the owner ended
+first. The existing 15 s bound applies to only part of the file.

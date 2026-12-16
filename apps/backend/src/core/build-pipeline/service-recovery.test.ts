@@ -305,29 +305,33 @@ describe("BuildPipelineService prompt dispatch", () => {
       // Attach the rejection handler immediately: a spawn error can precede
       // the held marker, and unhandled rejections terminate the test process.
       void exited.catch(() => undefined);
-      // Observe the bounded, content-free boundary marker, never the prompt.
-      const held = new Promise<void>((resolve, reject) => {
-        let output = "";
-        child.stdout.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-          output = (output + chunk).slice(-64);
-          if (output.includes("dispatch-held\n")) resolve();
-        });
-        child.once("error", reject);
-        child.once("exit", () => reject(new Error("fixture exited before dispatch was held")));
-      });
-      let restarted: BuildPipelineService | undefined;
+      // Cold imports and storage initialization can outlast the entire dispatch
+      // budget on a busy host (10254). Bound boot separately, leaving room for
+      // dispatch and cleanup inside the suite's 60 s watchdog.
       let deadline: ReturnType<typeof setTimeout> | undefined;
+      let restarted: BuildPipelineService | undefined;
       try {
-        await Promise.race([
-          held,
-          new Promise<never>((_resolve, reject) => {
-            deadline = setTimeout(
-              () => reject(new Error("held-dispatch fixture timed out")),
-              8_000,
-            );
-          }),
-        ]);
+        await new Promise<void>((resolve, reject) => {
+          deadline = setTimeout(() => reject(new Error("held-dispatch startup timed out")), 40_000);
+          let ready = false;
+          let output = "";
+          child.stdout.setEncoding("utf8");
+          child.stdout.on("data", (chunk: string) => {
+            // Either marker may span chunks, or both can arrive together.
+            output = (output + chunk).slice(-64);
+            if (!ready && output.includes("dispatch-ready\n")) {
+              ready = true;
+              clearTimeout(deadline);
+              deadline = setTimeout(
+                () => reject(new Error("held-dispatch fixture timed out")),
+                8_000,
+              );
+            }
+            if (ready && output.includes("dispatch-held\n")) resolve();
+          });
+          child.once("error", reject);
+          child.once("exit", () => reject(new Error("fixture exited before dispatch was held")));
+        });
         clearTimeout(deadline);
         const pending = (await snapshot(storage, staged.id)).pendingPromptAttempt!;
         expect(pending).toBeDefined();
@@ -367,12 +371,13 @@ describe("BuildPipelineService prompt dispatch", () => {
         );
       } finally {
         clearTimeout(deadline);
+        child.stdout.destroy();
         child.kill("SIGKILL");
         await exited;
         await restarted?.shutdown();
       }
     });
-  }, 15_000);
+  });
 
   test("redispatch keeps a deliberately unpinned session despite changed defaults", async () => {
     await withService(async ({ service, storage, provider }) => {

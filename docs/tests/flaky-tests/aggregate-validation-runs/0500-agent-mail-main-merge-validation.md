@@ -375,3 +375,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** owning cases in agent-bridges (Pi preflight cancel `waitFor`)
   and electron-and-desktop (credential rotation) with isolated reruns, or
   fixes for those two races; this case can then close.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Pi preflight passed 30/30 over two runs with one
+worker. Desktop credential rotation passed in a two-worker selection. Capture the
+cancellation acknowledgement and event-stream disconnect order separately on
+macOS. The two owners have different waits.

@@ -276,3 +276,10 @@ terminal-resume environment-entry timeout has an owning case.
   - `e2e/agent-testing/terminal-input-resume-electron.spec.ts`: the owner
     rerun reached the shell PID poll but observed no PID within five seconds.
 - **Needed:** An Electron owning case or verified fix for the shell PID poll.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Inspected terminal-input-resume-electron. It
+separately polls for writes and for PID output. The three passing desktop probes
+did not exercise Electron window input. Need a macOS window run with write and
+output counts at the missed poll.

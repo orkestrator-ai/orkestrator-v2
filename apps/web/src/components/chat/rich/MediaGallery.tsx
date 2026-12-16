@@ -26,23 +26,9 @@ import { useDialogFocusReturn } from "@/lib/dialog-focus";
 import type { GalleryItem } from "@/lib/chat/rich-markdown/media-gallery-registry";
 import { dataUrlBase64, dataUrlMime, fileExtension } from "@/lib/chat/rich-markdown/media-types";
 import { cn } from "@/lib/utils";
-
-const MIN_SCALE = 0.05;
-const MAX_SCALE = 16;
-const STEP = 1.25;
+import { clamp, panOffset, STEP, wheelGesture, zoomedScale } from "./media-gallery-zoom";
 
 type Zoom = { mode: "fit" } | { mode: "free"; scale: number; x: number; y: number };
-
-function clamp(scale: number, fit = 1): number {
-  // Very large images may already fit below the usual minimum.
-  return Math.min(MAX_SCALE, Math.max(Math.min(fit, MIN_SCALE), scale));
-}
-
-// Leave a grab area visible after inertial scrolling, even for a tiny image.
-function panOffset(offset: number, imageSize: number, stageSize: number): number {
-  const visible = Math.min(32, imageSize, stageSize);
-  return Math.max(visible - imageSize, Math.min(stageSize - visible, offset));
-}
 
 function canCopyImages(): boolean {
   if (typeof window === "undefined") return false;
@@ -173,7 +159,7 @@ export function MediaGalleryDialog({
                 x: (width - natural.width * fit) / 2,
                 y: (height - natural.height * fit) / 2,
               };
-        const scale = clamp(start.scale * factor, fit);
+        const scale = zoomedScale(start.scale, factor, fit);
         const ratio = scale / start.scale;
         // Keep the same image point under the cursor, even at the zoom limits.
         const x = anchorX + (start.x - anchorX) * ratio - dx;
@@ -191,14 +177,9 @@ export function MediaGalleryDialog({
     // listener cannot prevent page zoom or scrolling the transcript underneath.
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      const unit = event.deltaMode === 1 ? 16 : 1;
-      const dx = event.deltaX * (event.deltaMode === 2 ? stage.clientWidth : unit);
-      const dy = event.deltaY * (event.deltaMode === 2 ? stage.clientHeight : unit);
-      if (event.ctrlKey || event.metaKey) {
-        if (dy) move(event.clientX, event.clientY, Math.exp(-dy / 100));
-      } else if (dx || dy) {
-        move(event.clientX, event.clientY, 1, dx, dy);
-      }
+      const gesture = wheelGesture(event, { width: stage.clientWidth, height: stage.clientHeight });
+      if (gesture?.kind === "zoom") move(event.clientX, event.clientY, gesture.factor);
+      else if (gesture) move(event.clientX, event.clientY, 1, gesture.dx, gesture.dy);
     };
     // Safari reports cumulative scale from the beginning of each pinch.
     let lastScale = 1;
@@ -252,30 +233,25 @@ export function MediaGalleryDialog({
     event.preventDefault();
   };
 
-  const drag = useRef<{
-    id: number;
-    x: number;
-    y: number;
-    origin: { x: number; y: number };
-  } | null>(null);
+  // Pointer drags apply each movement as a delta, so a wheel or pinch that
+  // arrives while the button is held keeps its own change of position.
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (zoom.mode !== "free" || event.button !== 0) return;
-    drag.current = {
-      id: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      origin: { x: zoom.x, y: zoom.y },
-    };
+    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = drag.current;
-    if (!active || active.id !== event.pointerId || zoom.mode !== "free") return;
-    setZoom({
-      ...zoom,
-      x: active.origin.x + event.clientX - active.x,
-      y: active.origin.y + event.clientY - active.y,
-    });
+    if (!active || active.id !== event.pointerId) return;
+    const dx = event.clientX - active.x;
+    const dy = event.clientY - active.y;
+    active.x = event.clientX;
+    active.y = event.clientY;
+    if (!dx && !dy) return;
+    setZoom((previous) =>
+      previous.mode === "free" ? { ...previous, x: previous.x + dx, y: previous.y + dy } : previous,
+    );
   };
 
   const title = item?.title ?? "image";

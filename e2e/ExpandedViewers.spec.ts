@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const viewers = [
   { viewer: "source", trigger: "Expand source", title: "Expanded source", cap: 1024 },
@@ -83,48 +83,65 @@ test("CSV copy pastes an HTML table with intact cells and whitespace", async ({
   );
 });
 
-test("gallery pinches around the cursor, pans on both axes and resets to fit", async ({ page }) => {
-  await page.goto("/expanded-viewers?viewer=gallery");
+type WheelInit = Pick<WheelEventInit, "ctrlKey" | "metaKey" | "deltaX" | "deltaY">;
+
+async function openGallery(page: Page, image?: "tall") {
+  await page.goto(`/expanded-viewers?viewer=gallery${image ? `&image=${image}` : ""}`);
   await page.getByRole("button", { name: "Open gallery" }).click();
   const dialog = page.getByRole("dialog");
-  const image = dialog.getByRole("img");
-  await expect(dialog).toContainText("1600 × 800");
+  const stageImage = dialog.getByRole("img");
+  await expect(dialog).toContainText(image === "tall" ? "400 × 20000" : "1600 × 800");
   await dialog.evaluate(async (el) => {
     await Promise.all(el.getAnimations().map((animation) => animation.finished));
   });
+  // Dispatches each event in turn; true only when every one was cancelled.
+  const wheelAt = (point: { clientX: number; clientY: number }, ...inits: WheelInit[]) =>
+    stageImage.evaluate(
+      (el, events) =>
+        events
+          .map((init) => el.dispatchEvent(new WheelEvent("wheel", init)))
+          .every((allowed) => !allowed),
+      inits.map((init) => ({ bubbles: true, cancelable: true, ...point, ...init })),
+    );
+  return { dialog, image: stageImage, wheelAt };
+}
+
+// Trackpads report a pinch as many small Ctrl+wheel deltas.
+function pinchDeltas(factor: number, events = 8): WheelInit[] {
+  return Array.from({ length: events }, () => ({
+    ctrlKey: true,
+    deltaY: (-100 * Math.log(factor)) / events,
+  }));
+}
+
+test("gallery pinches around the cursor, pans on both axes and resets to fit", async ({ page }) => {
+  const { dialog, image, wheelAt } = await openGallery(page);
   const before = (await image.boundingBox())!;
   const clientX = Math.round(before.x + before.width / 4);
   const clientY = Math.round(before.y + before.height / 3);
-  const wheel = (init: Pick<WheelEventInit, "ctrlKey" | "deltaX" | "deltaY">) =>
-    image.evaluate((el, options) => el.dispatchEvent(new WheelEvent("wheel", options)), {
-      bubbles: true,
-      cancelable: true,
-      clientX,
-      clientY,
-      ...init,
-    });
-  expect(await wheel({ ctrlKey: true, deltaY: -100 * Math.log(2) })).toBe(false);
+  const wheel = (...inits: WheelInit[]) => wheelAt({ clientX, clientY }, ...inits);
+  expect(await wheel(...pinchDeltas(2))).toBe(true);
   await expect
     .poll(async () => (await image.boundingBox())?.width)
     .toBeCloseTo(before.width * 2, 0);
   const enlarged = (await image.boundingBox())!;
   expect(enlarged.x).toBeCloseTo(2 * before.x - clientX, 0);
   expect(enlarged.y).toBeCloseTo(2 * before.y - clientY, 0);
-  expect(await wheel({ deltaX: 24, deltaY: -14 })).toBe(false);
+  expect(await wheel({ deltaX: 24, deltaY: -14 })).toBe(true);
   await expect.poll(async () => (await image.boundingBox())?.x).toBeCloseTo(enlarged.x - 24, 0);
   const panned = (await image.boundingBox())!;
   expect(panned.y).toBeCloseTo(enlarged.y + 14, 0);
   expect(panned.width).toBe(enlarged.width);
-  expect(await wheel({ ctrlKey: true, deltaY: 100 * Math.log(2) })).toBe(false);
+  expect(await wheel(...pinchDeltas(0.5))).toBe(true);
   await expect.poll(async () => (await image.boundingBox())?.width).toBeCloseTo(before.width, 0);
-  expect(await wheel({ deltaX: 10000, deltaY: 10000 })).toBe(false);
+  expect(await wheel({ deltaX: 10000, deltaY: 10000 })).toBe(true);
   await expect.poll(async () => (await image.boundingBox())!.x).toBeLessThan(0);
   await expect(image).toBeInViewport();
   await dialog.getByRole("button", { name: "Fit to window" }).click();
   await expect.poll(() => image.boundingBox()).toEqual(before);
 
   // A two-finger swipe can also start directly from fit.
-  expect(await wheel({ deltaX: -12, deltaY: 18 })).toBe(false);
+  expect(await wheel({ deltaX: -12, deltaY: 18 })).toBe(true);
   await expect.poll(async () => (await image.boundingBox())?.x).toBeCloseTo(before.x + 12, 0);
   expect((await image.boundingBox())!.width).toBeCloseTo(before.width, 0);
   // Safari gives cumulative scale, including when several changes arrive in one frame.
@@ -146,4 +163,79 @@ test("gallery pinches around the cursor, pans on both axes and resets to fit", a
     .toBeCloseTo(before.width * 2, 0);
   await page.keyboard.press("0");
   await expect.poll(() => image.boundingBox()).toEqual(before);
+
+  // A mouse-wheel notch with Ctrl or Command zooms one toolbar step, not 2.7×.
+  expect(await wheel({ ctrlKey: true, deltaY: -100 })).toBe(true);
+  await expect
+    .poll(async () => (await image.boundingBox())?.width)
+    .toBeCloseTo(before.width * 1.25, 0);
+  expect(await wheel({ metaKey: true, deltaY: 120 })).toBe(true);
+  await expect.poll(async () => (await image.boundingBox())?.width).toBeCloseTo(before.width, 0);
+});
+
+test("gallery wheel movement during a held drag survives the next pointer move", async ({
+  page,
+}) => {
+  const { image, wheelAt } = await openGallery(page);
+  const fit = (await image.boundingBox())!;
+  const clientX = Math.round(fit.x + fit.width / 2);
+  const clientY = Math.round(fit.y + fit.height / 2);
+  // Zoom in first: dragging pans only in free mode.
+  expect(await wheelAt({ clientX, clientY }, ...pinchDeltas(2))).toBe(true);
+  await expect.poll(async () => (await image.boundingBox())?.width).toBeCloseTo(fit.width * 2, 0);
+  const start = (await image.boundingBox())!;
+  await page.mouse.move(clientX, clientY);
+  await page.mouse.down();
+  await page.mouse.move(clientX + 5, clientY);
+  await expect.poll(async () => (await image.boundingBox())?.x).toBeCloseTo(start.x + 5, 0);
+  expect(await wheelAt({ clientX: clientX + 5, clientY }, { deltaX: 24, deltaY: 0 })).toBe(true);
+  await expect.poll(async () => (await image.boundingBox())?.x).toBeCloseTo(start.x - 19, 0);
+  await page.mouse.move(clientX + 6, clientY);
+  await expect.poll(async () => (await image.boundingBox())?.x).toBeCloseTo(start.x - 18, 0);
+  await page.mouse.up();
+  expect((await image.boundingBox())!.y).toBeCloseTo(start.y, 0);
+});
+
+test("gallery panning after the window grows keeps a below-minimum zoom", async ({ page }) => {
+  const { dialog, image, wheelAt } = await openGallery(page, "tall");
+  // The image's box relative to the stage, read in one layout pass.
+  const placement = () =>
+    image.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const stage = el.parentElement!.getBoundingClientRect();
+      return {
+        x: box.x - stage.x,
+        y: box.y - stage.y,
+        width: box.width,
+        height: box.height,
+        stageHeight: stage.height,
+        clientX: Math.round(box.x + box.width / 2),
+        clientY: Math.round(box.y + Math.min(box.height, stage.height) / 2),
+      };
+    });
+  const fit = await placement();
+  // 20,000 px tall fits well below the usual 5% minimum.
+  expect(fit.height / 20000).toBeLessThan(0.05);
+  expect(await wheelAt(fit, { deltaX: 0, deltaY: 10 })).toBe(true);
+  await expect.poll(async () => (await placement()).y).toBeCloseTo(fit.y - 10, 0);
+  const free = await placement();
+  const viewport = page.viewportSize()!;
+  // Doubling the height puts the live fit above 5%.
+  await page.setViewportSize({ ...viewport, height: viewport.height * 2 });
+  await expect
+    .poll(async () => (await placement()).stageHeight)
+    .toBeGreaterThan(free.stageHeight * 1.9);
+  await expect
+    .poll(async () => (await dialog.boundingBox())?.height)
+    .toBeCloseTo(viewport.height * 2 * 0.9, 0);
+  const resized = await placement();
+  expect(resized.height).toBeCloseTo(free.height, 1);
+  expect(resized.y).toBeCloseTo(free.y, 1);
+  expect(await wheelAt(resized, { deltaX: 6, deltaY: 10 })).toBe(true);
+  await expect.poll(async () => (await placement()).x).toBeCloseTo(resized.x - 6, 0);
+  const panned = await placement();
+  expect(panned.y).toBeCloseTo(resized.y - 10, 0);
+  // A pan never rescales, even though the live fit is now above the old scale.
+  expect(panned.height).toBeCloseTo(free.height, 1);
+  expect(panned.width).toBeCloseTo(free.width, 1);
 });

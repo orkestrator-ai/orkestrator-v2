@@ -5,6 +5,7 @@
  * is presentation-only: copy actions continue to use the original source.
  */
 import {
+  COORDINATOR_DELEGATION_FRAME_OPEN,
   COORDINATOR_DELEGATION_OMISSION_TEXT,
   COORDINATOR_DELEGATION_PRESENTATION,
   MULTI_REVIEW_CUSTOM_FIX_INSTRUCTIONS_PREFIX,
@@ -15,6 +16,7 @@ import {
   STRUCTURED_REVIEW_FINDINGS_FRAME_INSTRUCTION,
   STRUCTURED_REVIEW_FINDINGS_PROMPT_CONTINUATION,
   SYSTEM_INSTRUCTIONS_FRAME_CLOSE,
+  createCoordinatorMailOriginPrompt,
   isReviewValidationDiscoveryPrompt,
   parseCoordinatorDelegatedPrompt,
   stripSystemInstructions,
@@ -204,15 +206,35 @@ function isAddressFindingsInstructionDisplay(displayText: string): boolean {
   );
 }
 
+const MAIL_ORIGIN_FRAME = createCoordinatorMailOriginPrompt("").frame;
+
+/**
+ * A remote job can lose its in-process presentation marker, and follow-up
+ * prompts from mail never have one. Recognize the two producer shapes for
+ * display only. A quoted example after user prose stays visible. Strip only
+ * the prefix here: the review presenters still need the original body frames.
+ */
 function promptDisplaySource(
   source: string,
   promptPresentation?: UserPromptPresentationKind,
 ): string {
-  const delegation =
-    promptPresentation === COORDINATOR_DELEGATION_PRESENTATION
-      ? parseCoordinatorDelegatedPrompt(source)
-      : null;
-  return delegation?.source ?? source;
+  const start = source.indexOf(COORDINATOR_DELEGATION_FRAME_OPEN);
+  if (start < 0) return source;
+  if (start > 0 && stripSystemInstructions(source.slice(0, start)).trim()) return source;
+  const delegation = parseCoordinatorDelegatedPrompt(source.slice(start));
+  if (!delegation) return source;
+  if (
+    promptPresentation === COORDINATOR_DELEGATION_PRESENTATION ||
+    delegation.frame === MAIL_ORIGIN_FRAME
+  ) {
+    return delegation.source;
+  }
+  // An unmatched opener must not borrow the close of a later example.
+  const body = delegation.frame.slice(COORDINATOR_DELEGATION_FRAME_OPEN.length);
+  if (body.includes(COORDINATOR_DELEGATION_FRAME_OPEN)) return source;
+  return /^\nProject: .+\nCoordinator: .+\nConversation: .+\n/.test(body)
+    ? delegation.source
+    : source;
 }
 
 /**
@@ -274,13 +296,11 @@ export function userPromptPresentation(
   promptPresentation?: UserPromptPresentationKind,
 ): UserPromptPresentation {
   const displaySource = promptDisplaySource(source, promptPresentation);
-  const delegation =
-    promptPresentation === COORDINATOR_DELEGATION_PRESENTATION
-      ? parseCoordinatorDelegatedPrompt(source)
-      : null;
+  const showDelegationNotice =
+    promptPresentation === COORDINATOR_DELEGATION_PRESENTATION && displaySource !== source;
   const finish = (presentation: UserPromptPresentation): UserPromptPresentation => {
     const withFindings = attachAddressFindings(displaySource, presentation);
-    return delegation ? withCoordinatorDelegationNotice(withFindings) : withFindings;
+    return showDelegationNotice ? withCoordinatorDelegationNotice(withFindings) : withFindings;
   };
   const customAddressFindings = customAddressFindingsPresentation(displaySource);
   if (customAddressFindings !== null) return finish(customAddressFindings);

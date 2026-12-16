@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createCoordinatorDelegatedPrompt } from "@orkestrator/protocol/review-evidence-frames";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import {
   collectTranscriptPrompts,
@@ -16,6 +17,20 @@ function row(
 }
 
 describe("collectTranscriptPrompts", () => {
+  test("removes delegation instructions before applying the preview length limit", () => {
+    const { source } = createCoordinatorDelegatedPrompt(
+      {
+        projectId: "project",
+        coordinatorId: "coordinator",
+        conversationId: "conversation",
+        instruction: "Worker instructions. ".repeat(120),
+      },
+      "Check the result.",
+    );
+    const [prompt] = collectTranscriptPrompts([row("launch", "user", source)], []);
+    expect(prompt?.text).toBe("Check the result.");
+  });
+
   test("lists what the user typed, in order, flattened to plain text", () => {
     const prompts = collectTranscriptPrompts(
       [

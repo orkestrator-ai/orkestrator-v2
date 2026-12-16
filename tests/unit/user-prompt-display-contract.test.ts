@@ -65,7 +65,7 @@ const findings: StructuredReviewFindings = {
 const report = findings as StructuredReviewReport;
 
 describe("backend prompt display contract", () => {
-  test("filters both coordinator delegation producer variants only with trusted provenance", () => {
+  test("filters both coordinator delegation producers and reserves the notice for trusted rows", () => {
     const prompt = "Implement the requested behavior.";
     const variants = [
       createCoordinatorDelegatedPrompt(
@@ -91,7 +91,7 @@ describe("backend prompt display contract", () => {
     ];
 
     for (const variant of variants) {
-      expect(userPromptDisplayText(variant.source)).toBe(variant.source);
+      expect(userPromptDisplayText(variant.source)).toBe(prompt);
       expect(userPromptDisplayText(variant.source, COORDINATOR_DELEGATION_PRESENTATION)).toBe(
         `${COORDINATOR_DELEGATION_OMISSION_TEXT}\n\n${prompt}`,
       );

@@ -73,6 +73,10 @@ describe("getNativeMessageSearchText", () => {
     expect(text).toContain("Implement the visible feature.");
     expect(text).not.toContain("hidden-project");
     expect(text).not.toContain("hidden-coordinator");
+
+    expect(getNativeMessageSearchText({ ...message, promptPresentation: undefined })).toBe(
+      "Implement the visible feature.",
+    );
   });
 
   test("indexes only the kickoff sentence of a review-package discovery prompt", () => {

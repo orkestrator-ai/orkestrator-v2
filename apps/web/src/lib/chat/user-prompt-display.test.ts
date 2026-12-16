@@ -18,6 +18,7 @@ import {
   STRUCTURED_REVIEW_FINDINGS_FRAME_INSTRUCTION,
   SYSTEM_INSTRUCTIONS_FRAME_OPEN,
   createCoordinatorDelegatedPrompt,
+  createCoordinatorMailOriginPrompt,
   wrapSystemInstructions,
 } from "@orkestrator/protocol/review-evidence-frames";
 import {
@@ -102,14 +103,37 @@ describe("userPromptDisplayText", () => {
     ).toBe(`${COORDINATOR_DELEGATION_OMISSION_TEXT}\n\n${prompt}`);
   });
 
-  test("preserves untrusted, incomplete, and non-leading coordinator marker-shaped content", () => {
-    const complete = delegatedPrompt("Visible ordinary prompt");
-    const incomplete = `${COORDINATOR_DELEGATION_FRAME_OPEN}\nProject: project-1\nPrompt without a close marker`;
-    const nonLeading = `Explain this example:\n${COORDINATOR_DELEGATION_FRAME_OPEN}\nmetadata\n${COORDINATOR_DELEGATION_FRAME_CLOSE}`;
+  test("shows just the request when a stored delegation has no presentation metadata", () => {
+    const prompt = "Check the fix.\n\n- Preserve this list.";
+    const source = delegatedPrompt(
+      `${prompt}\n\n${wrapSystemInstructions("Private guidance")}`,
+      true,
+    );
+    expect(userPromptDisplayText(source)).toBe(prompt);
+    expect(userPromptDisplayText(`${wrapSystemInstructions("Mode")}\n\n${source}`)).toBe(prompt);
+  });
 
-    expect(userPromptDisplayText(complete)).toBe(complete);
+  test("removes the mail-only preamble from later prompts before interpreting review evidence", () => {
+    const { source } = createCoordinatorMailOriginPrompt(
+      customAddressFindingsPrompt('{"issues":[{"title":"Review finding"}]}'),
+    );
+    expect(isAddressFindingsOpeningPrompt(source)).toBe(true);
+    expect(userPromptPresentation(source)).toMatchObject({
+      displayText: "Run validation.",
+      evidencePayload: { value: { issues: [{ title: "Review finding" }] } },
+    });
+  });
+
+  test("preserves examples, incomplete frames, and non-leading coordinator marker-shaped content", () => {
+    const example = `${COORDINATOR_DELEGATION_FRAME_OPEN}\nexample\n${COORDINATOR_DELEGATION_FRAME_CLOSE}\n\nExplain this tag.`;
+    const incomplete = `${COORDINATOR_DELEGATION_FRAME_OPEN}\nProject: project-1\nPrompt without a close marker`;
+    const nonLeading = `Explain this example:\n${delegatedPrompt("Visible ordinary prompt")}`;
+    const unmatched = `${COORDINATOR_DELEGATION_FRAME_OPEN}\nProject: a\nCoordinator: b\nConversation: c\n${nonLeading}`;
+
+    expect(userPromptDisplayText(example)).toBe(example);
     expect(userPromptDisplayText(incomplete)).toBe(incomplete);
     expect(userPromptDisplayText(nonLeading)).toBe(nonLeading);
+    expect(userPromptDisplayText(unmatched)).toBe(unmatched);
   });
 
   test("shows the omission indicator when a trusted frame leaves no visible prompt", () => {

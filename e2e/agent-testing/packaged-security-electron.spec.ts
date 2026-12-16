@@ -23,7 +23,7 @@ import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scri
 import { ownProcessGroup, stopProcessGroup, withCleanup } from "../process-cleanup";
 import { ELECTRON_TEST_SWITCHES } from "./electron-launch-switches";
 import { dismissStartupDialogsOnPage } from "./electron-startup-dialogs";
-import { seedLocalWindowTransport } from "./local-window-transport-config";
+import { seedLegacyTransportOptOut } from "./local-window-transport-config";
 import { packagedLaunchEnvironment, packagedLaunchSwitches } from "./packaged-electron-app";
 import { packagedWorkerAssets, probePackagedWorkers } from "./packaged-renderer-workers";
 import { shippingPackage, verifyShippingPackage } from "../../scripts/packaged-security";
@@ -688,16 +688,12 @@ async function readRelayedToHost(): Promise<number> {
 }
 
 /**
- * To-do 4501 task 1: the direct gateway transport on the shipping renderer,
- * which loads from `file://` under the packaged policy, rather than Vite's
- * `http://` page the other transport specs drive. With no config the window
- * takes the direct transport (the default since task 2); an explicit `false`,
- * as a release before the flip stored it, keeps main's relay. Windows stay
+ * The shipping file:// renderer uses the gateway even with a legacy opt-out. Windows stay
  * hidden on macOS (`ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS`), so the run never
  * takes the desktop's focus.
  */
-for (const transport of ["default", "relay"] as const) {
-  test(`packaged file:// window: ${transport === "default" ? "the direct gateway transport by default" : "an explicit false keeps main's relay"}`, async () => {
+for (const transport of ["default", "legacy"] as const) {
+  test(`packaged file:// window: ${transport === "default" ? "the direct gateway transport by default" : "an old opt-out still uses the gateway"}`, async () => {
     test.skip(
       process.platform !== "darwin" && process.platform !== "linux",
       "macOS/Linux package smoke",
@@ -734,7 +730,7 @@ for (const transport of ["default", "relay"] as const) {
         },
       });
       const profilePath = await initializeProfile(profile);
-      if (transport === "relay") await seedLocalWindowTransport(profile.dataDir, false);
+      if (transport === "legacy") await seedLegacyTransportOptOut(profile.dataDir);
       const home = path.join(scratch, "home");
       await mkdir(home);
       let stderr = "";
@@ -789,43 +785,35 @@ for (const transport of ["default", "relay"] as const) {
       expect(probe.protocol).toBe("file:");
       expect(probe.gatewayClient, "a local window is never a remote gateway client").toBe(false);
       expect(probe.eventResource).toBe("config");
-      if (transport === "default") {
-        // Commands and events went straight to the local backend over HTTP,
-        // from a file:// page: main's Origin rewrite and the packaged policy's
-        // connect-src both let them through, and main relayed nothing.
-        expect(probe.host).toEqual(["api", "baseUrl"]);
-        expect(probe.streamState).not.toBeNull();
-        expect(probe.invokesOverHttp.length).toBeGreaterThanOrEqual(2);
-        // The control listener main already uses, on loopback; not the gateway port.
-        expect(probe.hostOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-        expect(new Set(probe.invokesOverHttp)).toEqual(new Set([probe.hostOrigin]));
-        // Settings shows the same default as main applied.
-        dismissStartupDialogsOnPage(page);
-        await page.getByRole("button", { name: "Global settings", exact: true }).click();
-        await page
-          .getByRole("navigation", { name: "Settings sections" })
-          .getByRole("button", { name: "Experimental", exact: true })
-          .click();
-        const toggle = page.getByRole("switch", {
-          name: "Use the direct transport for new windows",
-        });
-        await expect(toggle).toHaveAttribute("aria-checked", "true");
-        const previewDir = path.join(root, "output/visual-previews");
-        await mkdir(previewDir, { recursive: true });
-        await toggle.scrollIntoViewIfNeeded();
-        await page.screenshot({
-          path: path.join(previewDir, "local-transport-packaged-default-on.png"),
-        });
-        // Main relayed neither config change: the preload's listener has been
-        // counting since the probe, through the Settings steps above.
-        expect(
-          await page.evaluate(readRelayedToHost),
-          "main relayed a config change to a direct-transport window",
-        ).toBe(0);
-      } else {
-        expect(probe.host).toBeNull();
-        expect(probe.invokesOverHttp).toEqual([]);
-      }
+
+      // Commands and events went straight to the local backend over HTTP,
+      // from a file:// page: main's Origin rewrite and the packaged policy's
+      // connect-src both let them through, and main relayed nothing.
+      expect(probe.host).toEqual(["api", "baseUrl"]);
+      expect(probe.streamState).not.toBeNull();
+      expect(probe.invokesOverHttp.length).toBeGreaterThanOrEqual(2);
+      // The control listener main already uses, on loopback; not the gateway port.
+      expect(probe.hostOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(new Set(probe.invokesOverHttp)).toEqual(new Set([probe.hostOrigin]));
+      // The retired switch stays absent even with a legacy preference.
+      dismissStartupDialogsOnPage(page);
+      await page.getByRole("button", { name: "Global settings", exact: true }).click();
+      await page
+        .getByRole("navigation", { name: "Settings sections" })
+        .getByRole("button", { name: "Experimental", exact: true })
+        .click();
+      const toggle = page.getByRole("switch", {
+        name: "Use the direct transport for new windows",
+      });
+      await expect(page.getByRole("switch", { name: "Enable tmux mode" })).toBeVisible();
+      await expect(toggle).toHaveCount(0);
+      // Main relayed neither config change: the preload's listener has been
+      // counting since the probe, through the Settings steps above.
+      expect(
+        await page.evaluate(readRelayedToHost),
+        "main relayed a config change to a direct-transport window",
+      ).toBe(0);
+
       expect(stderr).not.toContain("preload-failed");
     }, [
       async () => {

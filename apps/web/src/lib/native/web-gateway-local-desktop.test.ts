@@ -148,6 +148,15 @@ describe("local desktop gateway transport", () => {
     });
   });
 
+  test("listening to push state never subscribes to a second stream through main", () => {
+    globalThis.fetch = mock(async () => holdOpen()) as unknown as typeof fetch;
+    const host = desktopHost();
+    const api = installed(host);
+    const stop = api.listen("push-stream-state", () => undefined);
+    expect(host.hostListenerCount("push-stream-state")).toBe(0);
+    stop();
+  });
+
   test("a per-node relayed event comes from its own stream, so main is never told of it", async () => {
     const event = "relayed-node-event:bk_leaf";
     globalThis.fetch = mock(async () => holdOpen()) as unknown as typeof fetch;

@@ -1138,7 +1138,7 @@ current code. Nothing was found reverted. The residues:
 | BG-2 tmux tab loop | Done | The 250 ms loop is fixed; an idle tab still execs every 2.5 s (L-2) |
 | BG-6 PR monitor batching | Done | Containers are excluded from the batch reader (L-7) |
 | GW-4 SSE decoder | Done | The decoder is incremental; the per-frame split was not taken (G-9) |
-| DK-1, DK-2 local desktop transport | Partly done | Now the default; retiring the relay is [4501](../todo/cross-cutting/4501-local-window-transport-default.md) task 3 |
+| DK-1, DK-2 local desktop transport | Partly done | Now the default; retiring the relay is 4501 (retired) task 3 |
 | DK-3 toolchain hashing | Done | Fixed; a double pass and a weekly blocking full check remain (D-9) |
 | DK-10 second Claude binary | Open | Now closed: the platform binaries are dropped in the build stage |
 

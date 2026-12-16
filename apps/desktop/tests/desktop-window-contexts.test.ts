@@ -145,21 +145,21 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("a connection is told the union of its windows' listens, sorted, on a change only", async () => {
     const h = harness();
-    h.windows.register(h.context(1, "local").value);
-    h.windows.register(h.context(2, "local").value);
+    h.windows.register(h.context(1, "remote-2").value);
+    h.windows.register(h.context(2, "remote-2").value);
     await listen(h, 1, OTHER_EVENT);
     await listen(h, 2, LEAF_EVENT);
     await listen(h, 2, OTHER_EVENT);
     expect(filters(h)).toEqual([
-      ["local", [OTHER_EVENT]],
-      ["local", [LEAF_EVENT, OTHER_EVENT]],
+      ["remote-2", [OTHER_EVENT]],
+      ["remote-2", [LEAF_EVENT, OTHER_EVENT]],
     ]);
     h.connectionManager.setRelayedEvents.mockClear();
     h.windows.removeRelayedListen(h.sender(1), OTHER_EVENT);
     h.windows.syncRelayedEvents();
     expect(filters(h)).toEqual([]);
     h.windows.removeRelayedListen(h.sender(2), OTHER_EVENT);
-    expect(filters(h)).toEqual([["local", [LEAF_EVENT]]]);
+    expect(filters(h)).toEqual([["remote-2", [LEAF_EVENT]]]);
   });
 
   test("the answer waits on the connection the window is bound to", async () => {
@@ -172,7 +172,7 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("anything but a per-node relayed event is refused", async () => {
     const h = harness();
-    h.windows.register(h.context(1, "local").value);
+    h.windows.register(h.context(1, "remote-2").value);
     for (const event of ["relayed-node-event", "relayed-node-event:", "terminal-output-one", 7]) {
       expect(() => h.windows.addRelayedListen(h.sender(1), event)).toThrow(
         "per-node relayed event",
@@ -186,7 +186,7 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("a renderer's listens are bounded, and repeating one is not another", async () => {
     const h = harness();
-    h.windows.register(h.context(1, "local").value);
+    h.windows.register(h.context(1, "remote-2").value);
     for (let index = 0; index < MAX_NODE_EVENT_WATCHES; index += 1) {
       await listen(h, 1, `relayed-node-event:bk_${index}`);
     }
@@ -196,17 +196,17 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("a frame goes only to the windows listening to it", async () => {
     const h = harness();
-    const listening = h.context(1, "local");
-    const idle = h.context(2, "local");
-    const other = h.context(3, "local");
+    const listening = h.context(1, "remote-2");
+    const idle = h.context(2, "remote-2");
+    const other = h.context(3, "remote-2");
     h.windows.register(listening.value);
     h.windows.register(idle.value);
     h.windows.register(other.value);
     await listen(h, 1, LEAF_EVENT);
     await listen(h, 3, OTHER_EVENT);
 
-    h.windows.relayBackendEvent("local", LEAF_EVENT, { kind: "leaf" });
-    h.windows.relayBackendEvent("local", OTHER_EVENT, { kind: "other" });
+    h.windows.relayBackendEvent("remote-2", LEAF_EVENT, { kind: "leaf" });
+    h.windows.relayBackendEvent("remote-2", OTHER_EVENT, { kind: "other" });
     expect(listening.sent).toEqual([["orkestrator:event", LEAF_EVENT, { kind: "leaf" }]]);
     expect(idle.sent).toEqual([]);
     expect(other.sent).toEqual([["orkestrator:event", OTHER_EVENT, { kind: "other" }]]);
@@ -214,25 +214,25 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("the old name from an older backend still goes to every window on it", () => {
     const h = harness();
-    const first = h.context(1, "local");
-    const second = h.context(3, "local");
+    const first = h.context(1, "remote-2");
+    const second = h.context(3, "remote-2");
     h.windows.register(first.value);
     h.windows.register(second.value);
     const frame = { nodeId: "bk_leaf", kind: "resync" };
-    h.windows.relayBackendEvent("local", "relayed-node-event", frame);
+    h.windows.relayBackendEvent("remote-2", "relayed-node-event", frame);
     expect(first.sent).toEqual([["orkestrator:event", "relayed-node-event", frame]]);
     expect(second.sent).toEqual([["orkestrator:event", "relayed-node-event", frame]]);
   });
 
   test("main's connection state callback reconciles scopes before publishing", async () => {
     const h = harness();
-    const window = h.context(1, "local");
+    const window = h.context(1, "remote-2");
     h.windows.register(window.value);
     await listen(h, 1, LEAF_EVENT);
     h.connectionManager.setRelayedEvents.mockClear();
     const publish = mock(() => {
       expect(filters(h)).toEqual([
-        ["local", []],
+        ["remote-2", []],
         ["remote", [LEAF_EVENT]],
       ]);
     });
@@ -246,14 +246,14 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("a new document's reset drops only that window's listens", async () => {
     const h = harness();
-    h.windows.register(h.context(1, "local").value);
-    h.windows.register(h.context(3, "local").value);
+    h.windows.register(h.context(1, "remote-2").value);
+    h.windows.register(h.context(3, "remote-2").value);
     await listen(h, 1, OTHER_EVENT);
     await listen(h, 3, LEAF_EVENT);
     h.connectionManager.setRelayedEvents.mockClear();
 
     h.windows.resetRelayedListens(h.sender(3));
-    expect(filters(h)).toEqual([["local", [OTHER_EVENT]]]);
+    expect(filters(h)).toEqual([["remote-2", [OTHER_EVENT]]]);
     h.connectionManager.setRelayedEvents.mockClear();
     h.windows.resetRelayedListens(h.sender(3));
     expect(filters(h)).toEqual([]);
@@ -261,14 +261,14 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("a closed window's listens leave the filter, and the other window's stay", async () => {
     const h = harness();
-    const closed = h.windows.register(h.context(1, "local").value);
-    h.windows.register(h.context(3, "local").value);
+    const closed = h.windows.register(h.context(1, "remote-2").value);
+    h.windows.register(h.context(3, "remote-2").value);
     await listen(h, 1, OTHER_EVENT);
     await listen(h, 3, LEAF_EVENT);
     h.connectionManager.setRelayedEvents.mockClear();
 
     closed();
-    expect(filters(h)).toEqual([["local", [LEAF_EVENT]]]);
+    expect(filters(h)).toEqual([["remote-2", [LEAF_EVENT]]]);
     h.connectionManager.setRelayedEvents.mockClear();
     h.windows.dropRelayedListens(1);
     expect(filters(h)).toEqual([]);
@@ -276,14 +276,14 @@ describe("the per-node relayed events windows listen to", () => {
 
   test("a window's listens follow it to another connection", async () => {
     const h = harness();
-    const window = h.context(1, "local");
+    const window = h.context(1, "remote-2");
     h.windows.register(window.value);
     await listen(h, 1, LEAF_EVENT);
     h.connectionManager.setRelayedEvents.mockClear();
 
     await h.windows.useConnection("remote", h.sender(1));
     expect(filters(h)).toEqual([
-      ["local", []],
+      ["remote-2", []],
       ["remote", [LEAF_EVENT]],
     ]);
   });
@@ -291,7 +291,7 @@ describe("the per-node relayed events windows listen to", () => {
   test("a window on the direct gateway transport has them from its own stream on Local only", async () => {
     const h = harness();
     const window = h.context(1, "local");
-    h.windows.register({ ...window.value, localGatewayTransport: true });
+    h.windows.register(window.value);
     await listen(h, 1, LEAF_EVENT);
     expect(filters(h)).toEqual([]);
     expect(h.connectionManager.relayedEventReady).not.toHaveBeenCalled();
@@ -305,7 +305,7 @@ describe("the per-node relayed events windows listen to", () => {
   test("a scope released under a live renderer costs its listens, not the others'", async () => {
     const h = harness();
     const released = h.context(1, "remote");
-    const staying = h.context(2, "local");
+    const staying = h.context(2, "remote-2");
     h.windows.register(released.value);
     h.windows.register(staying.value);
     await listen(h, 1, OTHER_EVENT);
@@ -441,15 +441,11 @@ describe("desktop window contexts", () => {
 
   test("a backend event skips a local window on the direct transport, main's own does not", () => {
     const h = harness();
-    const relay = h.context(1, "local");
     const direct = h.context(2, "local");
     const remote = h.context(3, "remote-1");
-    (direct.value as Context).localGatewayTransport = true;
-    (remote.value as Context).localGatewayTransport = true;
-    for (const context of [relay, direct, remote]) h.windows.register(context.value);
+    for (const context of [direct, remote]) h.windows.register(context.value);
 
     h.windows.relayBackendEvent("local", "terminal-output-local:1", { data: "x" });
-    expect(relay.sent).toEqual([["orkestrator:event", "terminal-output-local:1", { data: "x" }]]);
     expect(direct.sent).toEqual([]);
 
     // A window on another connection still takes that connection's relay.
@@ -460,21 +456,6 @@ describe("desktop window contexts", () => {
     expect(direct.sent).toEqual([
       ["orkestrator:event", "local-backend-unavailable", { message: "down" }],
     ]);
-  });
-
-  test("terminal output stays on main's stream only while an open window takes it there", () => {
-    const h = harness();
-    expect(h.windows.needsLocalTerminalRelay()).toBe(false);
-    const direct = h.context(1, "local");
-    (direct.value as Context).localGatewayTransport = true;
-    h.windows.register(direct.value);
-    expect(h.windows.needsLocalTerminalRelay()).toBe(false);
-
-    const relay = h.context(2, "local");
-    const closeRelay = h.windows.register(relay.value);
-    expect(h.windows.needsLocalTerminalRelay()).toBe(true);
-    closeRelay();
-    expect(h.windows.needsLocalTerminalRelay()).toBe(false);
   });
 
   test("before connections exist, events go nowhere and a switch is refused", async () => {

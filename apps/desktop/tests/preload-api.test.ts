@@ -136,11 +136,15 @@ describe("preload API factory", () => {
     expect(typeof host.api.invoke).toBe("function");
   });
 
-  test("every other window keeps the relay API at window.orkestrator", () => {
+  test("remote and disconnected documents keep the native API at window.orkestrator", () => {
     const { ipc } = createIpcMock();
     for (const answer of [
       { connectionId: "local", backendId: null, legacyOrigin: null, baseUrl: null },
-      { connectionId: "remote-1", baseUrl: "https://desk.example" },
+      {
+        connectionId: "remote-1",
+        baseUrl: "https://desk.example",
+        localGatewayBaseUrl: "http://127.0.0.1:50123",
+      },
       null,
     ]) {
       const exposeInMainWorld = mock((_key: string, _value: unknown) => undefined);

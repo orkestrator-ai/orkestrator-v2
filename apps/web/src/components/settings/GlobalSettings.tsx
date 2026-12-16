@@ -165,7 +165,6 @@ export function storedCoreFields(global: GlobalConfig): CoreFieldsSnapshot {
     terminalHistoryRetentionDays:
       global.terminalHistoryRetentionDays ?? DEFAULT_TERMINAL_HISTORY_RETENTION_DAYS,
     experimentalScheduling: global.experimentalScheduling ?? false,
-    localWindowGatewayTransport: global.localWindowGatewayTransport ?? true,
     experimentalGraphs: global.experimentalGraphs ?? false,
     experimentalSelfImprovement: global.experimentalSelfImprovement ?? false,
     experimentalTmux: global.experimentalTmux ?? false,
@@ -257,7 +256,6 @@ export function globalFormSignature(global: GlobalConfig): string {
     global.terminalHistoryGlobalRetentionMb ?? DEFAULT_TERMINAL_HISTORY_GLOBAL_RETENTION_MB,
     global.terminalHistoryRetentionDays ?? DEFAULT_TERMINAL_HISTORY_RETENTION_DAYS,
     global.experimentalScheduling ?? false,
-    global.localWindowGatewayTransport ?? true,
     global.experimentalGraphs ?? false,
     global.experimentalSelfImprovement ?? false,
     global.experimentalTmux ?? false,
@@ -399,9 +397,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   );
   const [experimentalScheduling, setExperimentalScheduling] = useState(
     global.experimentalScheduling ?? false,
-  );
-  const [localWindowGatewayTransport, setLocalWindowGatewayTransport] = useState(
-    global.localWindowGatewayTransport ?? true,
   );
   const [experimentalGraphs, setExperimentalGraphs] = useState(global.experimentalGraphs ?? false);
   const [experimentalSelfImprovement, setExperimentalSelfImprovement] = useState(
@@ -575,7 +570,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       (global) => global.terminalHistoryRetentionDays ?? DEFAULT_TERMINAL_HISTORY_RETENTION_DAYS,
     );
     sync(setExperimentalScheduling, (global) => global.experimentalScheduling ?? false);
-    sync(setLocalWindowGatewayTransport, (global) => global.localWindowGatewayTransport ?? true);
     sync(setExperimentalGraphs, (global) => global.experimentalGraphs ?? false);
     sync(setExperimentalSelfImprovement, (global) => global.experimentalSelfImprovement ?? false);
     sync(setExperimentalTmux, (global) => global.experimentalTmux ?? false);
@@ -767,7 +761,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       terminalHistoryGlobalRetentionMb,
       terminalHistoryRetentionDays,
       experimentalScheduling,
-      localWindowGatewayTransport,
       experimentalGraphs,
       experimentalSelfImprovement,
       experimentalTmux,
@@ -812,7 +805,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       terminalHistoryGlobalRetentionMb,
       terminalHistoryRetentionDays,
       experimentalScheduling,
-      localWindowGatewayTransport,
       experimentalGraphs,
       experimentalSelfImprovement,
       experimentalTmux,
@@ -1218,8 +1210,6 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     setTerminalHistoryRetentionDays,
     experimentalScheduling,
     setExperimentalScheduling,
-    localWindowGatewayTransport,
-    setLocalWindowGatewayTransport,
     experimentalGraphs,
     setExperimentalGraphs,
     experimentalSelfImprovement,

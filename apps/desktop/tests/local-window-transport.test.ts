@@ -1,50 +1,13 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import {
   gatewayEventStreamContractScenarios,
   type EventStreamContractAdapter,
 } from "@orkestrator/protocol/gateway-event-stream-contract-fixtures";
 import { BackendHttpClient } from "../electron/backend-process";
-import { readLocalWindowGatewayTransport } from "../electron/local-window-transport";
 
 const originalFetch = globalThis.fetch;
-const directories: string[] = [];
-afterEach(async () => {
+afterEach(() => {
   globalThis.fetch = originalFetch;
-  await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
-
-async function dataDir(config?: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "local-window-transport-"));
-  directories.push(dir);
-  if (config !== undefined) await writeFile(path.join(dir, "config.json"), config);
-  return dir;
-}
-
-describe("the localWindowGatewayTransport setting", () => {
-  test("is on unless the config turns it off", async () => {
-    expect(readLocalWindowGatewayTransport(await dataDir())).toBe(true);
-    expect(readLocalWindowGatewayTransport(await dataDir("{not json"))).toBe(true);
-    expect(readLocalWindowGatewayTransport(await dataDir("null"))).toBe(true);
-    expect(readLocalWindowGatewayTransport(await dataDir(JSON.stringify({ global: {} })))).toBe(
-      true,
-    );
-    expect(
-      readLocalWindowGatewayTransport(
-        await dataDir(JSON.stringify({ global: { localWindowGatewayTransport: true } })),
-      ),
-    ).toBe(true);
-  });
-
-  test("keeps an explicit false, as a release before the flip stored it, off", async () => {
-    expect(
-      readLocalWindowGatewayTransport(
-        await dataDir(JSON.stringify({ global: { localWindowGatewayTransport: false } })),
-      ),
-    ).toBe(false);
-  });
 });
 
 describe("direct transport authorization", () => {
@@ -108,7 +71,7 @@ const filteredDesktopAdapter: EventStreamContractAdapter = {
     );
     const client = new BackendHttpClient("http://127.0.0.1:34121/", "fixture-token", {
       eventReconnectDelayMs: 5,
-      relayTerminalOutput: false,
+      local: true,
     });
     const observed = new Set(observe);
     client.listen((event, payload) => {
@@ -125,79 +88,4 @@ describe("Electron event stream contract without terminal output", () => {
       expect(actual).toEqual(expected);
     });
   }
-});
-
-describe("changing whether the stream carries terminal output", () => {
-  function scriptedStreams() {
-    const urls: string[] = [];
-    const encoder = new TextEncoder();
-    globalThis.fetch = Object.assign(
-      mock(async (input: RequestInfo | URL, init?: RequestInit) => {
-        urls.push(String(input));
-        return new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(
-                encoder.encode(
-                  `id: backend1:7\ndata: ${JSON.stringify({ event: "resource-changed", payload: {} })}\n\n`,
-                ),
-              );
-              init?.signal?.addEventListener("abort", () => controller.error(new Error("aborted")));
-            },
-          }),
-          { status: 200 },
-        );
-      }),
-      { preconnect: originalFetch.preconnect },
-    );
-    return urls;
-  }
-  const settle = async (urls: string[], count: number) => {
-    for (let turn = 0; turn < 200 && urls.length < count; turn += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  };
-
-  test("the relay's default stream is unchanged", async () => {
-    const urls = scriptedStreams();
-    const client = new BackendHttpClient("http://127.0.0.1:34121/", "fixture-token");
-    client.listen(() => undefined);
-    await settle(urls, 1);
-    expect(urls[0]).toBe("http://127.0.0.1:34121/__orkestrator/events?relayedEvents=per-node");
-    client.setTerminalOutputRelay(true);
-    await settle(urls, 2);
-    expect(urls).toHaveLength(1);
-    client.stopListening();
-  });
-
-  test("restarts from its cursor, and tells a relay window to re-read terminals", async () => {
-    const urls = scriptedStreams();
-    const client = new BackendHttpClient("http://127.0.0.1:34121/", "fixture-token", {
-      relayTerminalOutput: false,
-    });
-    const events: string[] = [];
-    client.listen((event) => events.push(event));
-    await settle(urls, 1);
-    expect(new URL(urls[0]!).searchParams.get("excludeEvents")).toBe("terminal-output-");
-    const opensBefore = events.filter(
-      (event) => event === "terminal-event-stream-connected",
-    ).length;
-
-    client.setTerminalOutputRelay(true);
-    await settle(urls, 2);
-    const reopened = new URL(urls[1]!);
-    expect(reopened.searchParams.has("excludeEvents")).toBe(false);
-    expect(reopened.searchParams.get("since")).toBe("backend1:7");
-    // Relayed events stay off this stream, whatever it carries.
-    expect(reopened.searchParams.get("relayedEvents")).toBe("per-node");
-    expect(events.filter((event) => event === "terminal-event-stream-connected").length).toBe(
-      opensBefore + 1,
-    );
-
-    client.setTerminalOutputRelay(false);
-    await settle(urls, 3);
-    expect(new URL(urls[2]!).searchParams.get("excludeEvents")).toBe("terminal-output-");
-    client.stopListening();
-  });
 });

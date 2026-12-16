@@ -67,7 +67,6 @@ const RUNNING_WORK_NOTE: Record<SettingDescriptor["appliesWhen"], string> = {
   "new-environments": "Existing environments keep their current value until they are rebuilt.",
   "new-terminals": "Open terminals keep their current value.",
   restart: "It takes effect after Orkestrator restarts on that machine.",
-  "new-windows": "Open windows keep their current value.",
 };
 
 export function SettingResetDialog({

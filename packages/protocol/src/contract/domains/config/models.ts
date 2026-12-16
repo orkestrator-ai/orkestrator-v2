@@ -153,7 +153,7 @@ export const globalSettingsFields = {
   terminalHistoryRetentionDays: optionalNumber,
   /** Experimental gate for scheduled jobs. */
   experimentalScheduling: optionalBoolean,
-  /** Local desktop windows take the direct gateway transport unless this is `false`. */
+  /** Legacy preference accepted for older configs. Local windows always use the gateway. */
   localWindowGatewayTransport: optionalBoolean,
   /** Experimental gate for graphs in the web UI. */
   experimentalGraphs: optionalBoolean,

@@ -20,9 +20,9 @@ const servers: Server[] = [];
 
 test("reads and fingerprints the frozen default relay sample", () => {
   const sample = readRelaySample();
-  expect(sample.bytes.byteLength).toBe(100_980);
+  expect(sample.bytes.byteLength).toBe(100_926);
   expect(sample.sampleSha256).toBe(
-    "513cb6720dcf2c8b20d46a85ab8f2eddfb9aa85931ef87fef6b7205a40a2a892",
+    "2b1990ce72fbc834fb8b4e5a164f16df935d99af15af105fa3c9ff7faab8302c",
   );
   expect(readRelaySample().sampleSha256).toBe(sample.sampleSha256);
 

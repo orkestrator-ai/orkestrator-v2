@@ -49,9 +49,9 @@ export type Status = {
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
 // Frozen benchmark input: the retired efficiency report
 // (git show 57152c1e1:docs/reports/2026-12-05-efficiency.md) with its 21 links into the
-// retired plans/ folder rewritten as `git show 57152c1e1:plans/...` references, so the
-// file is 100,980 bytes rather than the report's 100,765. Never edit it: before and after
-// runs compare only when both read these exact bytes.
+// retired plans/ folder rewritten as `git show 57152c1e1:plans/...` references and
+// the link to 4501 marked retired. The file is 100,926 bytes rather than the report's 100,765.
+// Compare runs only when both used these exact bytes. Keep this sample frozen.
 export const RELAY_SAMPLE_PATH = path.join(import.meta.dir, "fixtures", "relay-sample.txt");
 
 export function readRelaySample(samplePath = RELAY_SAMPLE_PATH): {

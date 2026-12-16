@@ -30,11 +30,6 @@ export interface DesktopWindowContextRecord
   contents: RendererContents;
   slot: number;
   artifactHosts: { dispose(): void };
-  /**
-   * Read when the window was created: on Local it takes backend events and
-   * commands over the gateway itself.
-   */
-  localGatewayTransport?: boolean;
 }
 
 /** The part of `ConnectionManager` the window bookkeeping uses. */
@@ -186,16 +181,12 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
 
   /** An event main itself raises for a connection; it reaches every renderer on it. */
   emitToConnection(connectionId: string, event: string, payload: unknown): void {
-    this.sendToConnection(connectionId, event, payload, false);
+    this.sendToConnection(connectionId, event, payload);
   }
 
-  /**
-   * An event from a connection's backend. A window on the direct gateway
-   * transport already has it from its own stream, so relaying it again would
-   * deliver it twice.
-   */
+  /** Relay only remote backend events. Local windows subscribe directly. */
   relayBackendEvent(connectionId: string, event: string, payload: unknown): void {
-    this.sendToConnection(connectionId, event, payload, connectionId === LOCAL_CONNECTION_ID);
+    if (connectionId !== LOCAL_CONNECTION_ID) this.sendToConnection(connectionId, event, payload);
   }
 
   /**
@@ -334,14 +325,6 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
     }
   }
 
-  /** Whether any open window would take terminal output from main's local stream. */
-  needsLocalTerminalRelay(): boolean {
-    for (const context of this.contexts.values()) {
-      if (!context.localGatewayTransport) return true;
-    }
-    return false;
-  }
-
   /**
    * A renderer started listening to a per-node relayed event. Settles once the
    * stream carrying it is open, so a read that follows cannot precede it.
@@ -468,9 +451,7 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
       return null;
     }
     if (!connectionId) return null;
-    return connectionId === LOCAL_CONNECTION_ID && context.localGatewayTransport
-      ? null
-      : connectionId;
+    return connectionId === LOCAL_CONNECTION_ID ? null : connectionId;
   }
 
   private listensTo(context: T, event: string): boolean {
@@ -480,18 +461,12 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
     );
   }
 
-  private sendToConnection(
-    connectionId: string,
-    event: string,
-    payload: unknown,
-    skipDirectTransport: boolean,
-  ): void {
+  private sendToConnection(connectionId: string, event: string, payload: unknown): void {
     const connections = this.options.connections();
     if (!connections) return;
     for (const context of this.renderers()) {
       if (
         connections.getConnectionId(context.scope) === connectionId &&
-        !(skipDirectTransport && context.localGatewayTransport) &&
         this.listensTo(context, event)
       ) {
         emitToContents(context.contents, event, payload);

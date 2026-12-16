@@ -3011,42 +3011,7 @@ describe("GlobalSettings", () => {
     });
   });
 
-  test("offers the direct transport only in a local desktop window, on by default", async () => {
-    const name = "Use the direct transport for new windows";
-    const original = window.orkestrator;
-    const originalGateway = window.orkestratorGateway;
-    try {
-      window.orkestrator = undefined;
-      const browser = renderInAppCommandScope(<GlobalSettings activeSection="experimental" />);
-      expect(screen.queryByRole("switch", { name }) === null).toBe(true);
-      browser.unmount();
-
-      window.orkestrator = { ...original, isolatedViewState: true } as NonNullable<typeof original>;
-      window.orkestratorGateway = { enabled: true, desktop: true, baseUrl: "https://desk.example" };
-      const remote = renderInAppCommandScope(<GlobalSettings activeSection="experimental" />);
-      expect(screen.queryByRole("switch", { name }) === null).toBe(true);
-      remote.unmount();
-
-      window.orkestratorGateway = undefined;
-      renderInAppCommandScope(<GlobalSettings activeSection="experimental" />);
-      const toggle = screen.getByRole("switch", { name });
-      // Unset is on (to-do 4501 task 2); turning it off stores an explicit `false`.
-      expect(toggle.getAttribute("aria-checked")).toBe("true");
-      fireEvent.click(toggle);
-      await flushAutoSave();
-      await waitFor(() => {
-        expect(mockPatchGlobalConfig).toHaveBeenCalledWith(
-          expect.objectContaining({ localWindowGatewayTransport: false }),
-          SAVE_OPTIONS,
-        );
-      });
-    } finally {
-      window.orkestrator = original;
-      window.orkestratorGateway = originalGateway;
-    }
-  });
-
-  test("keeps a stored explicit false off for the direct transport", async () => {
+  test("ignores the retired transport preference", async () => {
     const original = window.orkestrator;
     const originalGateway = window.orkestratorGateway;
     try {
@@ -3059,10 +3024,9 @@ describe("GlobalSettings", () => {
         },
       }));
       renderInAppCommandScope(<GlobalSettings activeSection="experimental" />);
-      const toggle = screen.getByRole("switch", {
-        name: "Use the direct transport for new windows",
-      });
-      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(
+        screen.queryByRole("switch", { name: "Use the direct transport for new windows" }) === null,
+      ).toBe(true);
     } finally {
       window.orkestrator = original;
       window.orkestratorGateway = originalGateway;

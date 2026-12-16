@@ -624,8 +624,8 @@ export class BackendHttpClient {
   private suspended = false;
   /** Undefined for ordinary routes, null for a service without HTTPS publication. */
   private serviceWebUrl?: string | null;
-  /** Whether the event stream asks for terminal output; see `setTerminalOutputRelay`. */
-  private relayTerminalOutput: boolean;
+  /** Local renderers subscribe to terminal output themselves. */
+  private readonly local: boolean;
   /**
    * Set for a client whose credential is renewed for it (a workspace grant):
    * told when the gateway refuses the current credential, so a new one is
@@ -670,7 +670,7 @@ export class BackendHttpClient {
       serviceWebUrl?: string | null;
       terminalSendTimeoutMs?: number;
       eventReconnectDelayMs?: number;
-      relayTerminalOutput?: boolean;
+      local?: boolean;
       /** See the field: a workspace connection reopens its grant on a refusal. */
       onCredentialRefused?: () => void;
       /**
@@ -697,7 +697,7 @@ export class BackendHttpClient {
     }
     this.serviceWebUrl = options.serviceWebUrl;
     this.eventReconnectDelayMs = options.eventReconnectDelayMs ?? EVENT_RECONNECT_DELAY_MS;
-    this.relayTerminalOutput = options.relayTerminalOutput ?? true;
+    this.local = options.local ?? false;
     this.onCredentialRefused = options.onCredentialRefused ?? null;
     this.dispatcher = options.dispatcher;
     this.relayedEvents = this.createRelayedEventStream();
@@ -787,7 +787,7 @@ export class BackendHttpClient {
    * The terminals a window shows on this client (their `terminal-output-<id>`
    * events have a listener). Only their output is carried, each on its own
    * socket channel or, where the socket cannot, on a filtered stream. A
-   * client without a terminal socket carries terminal output on its main
+   * remote client without a terminal socket carries terminal output on its main
    * stream as before, so this changes nothing there.
    */
   setTerminalOutputSessions(sessionIds: readonly string[]): void {
@@ -801,7 +801,7 @@ export class BackendHttpClient {
 
   /** The main stream leaves terminal output out: a window takes it elsewhere or not at all. */
   private excludesTerminalOutput(): boolean {
-    return !this.relayTerminalOutput || this.terminalOutput !== null;
+    return this.local || this.terminalOutput !== null;
   }
 
   /**
@@ -875,6 +875,8 @@ export class BackendHttpClient {
    * never reads it, and gets no other route through it.
    */
   directTransportAuthorization(urlValue: string): string | null {
+    // A disconnected service must verify its route again before we send a bearer.
+    if (this.suspended) return null;
     try {
       const url = new URL(urlValue);
       if (url.origin !== this.origin || !DIRECT_TRANSPORT_PATHS.has(url.pathname)) return null;
@@ -882,18 +884,6 @@ export class BackendHttpClient {
     } catch {
       return null;
     }
-  }
-
-  /**
-   * Whether this client's stream carries terminal output, which only a window
-   * on the relay consumes. A change restarts the stream from its cursor. The
-   * reopened stream announces itself, so a relay window gaining the output
-   * reads its exact terminal snapshot first.
-   */
-  setTerminalOutputRelay(relay: boolean): void {
-    if (this.relayTerminalOutput === relay) return;
-    this.relayTerminalOutput = relay;
-    if (this.listener) this.listen(this.listener.onEvent, this.listener.options);
   }
 
   /**
@@ -1522,8 +1512,6 @@ export class BackendProcess {
     inheritedEnv?: NodeJS.ProcessEnv;
     /** Exact agent tools port (`--agent-tools-port`); agent-test profiles only. */
     agentToolsPort?: number;
-    /** False when no window will need terminal output from this client's stream. */
-    relayTerminalOutput?: boolean;
     onEvent: (event: string, payload: unknown) => void;
     /** Invalidate the desktop connection immediately, before diagnostics drain. */
     onUnavailable?: (error: Error) => void;
@@ -1549,7 +1537,10 @@ export class BackendProcess {
       const signal = this.startAbort!.signal;
       const route = await serviceRoute(options.dataDir, signal);
       signal.throwIfAborted();
-      const client = new BackendHttpClient(route.url, route.token, { serviceWebUrl: route.webUrl });
+      const client = new BackendHttpClient(route.url, route.token, {
+        local: true,
+        serviceWebUrl: route.webUrl,
+      });
       this.detachService = listenToService(
         client,
         options.dataDir,
@@ -1762,7 +1753,7 @@ export class BackendProcess {
       }
       this.info = ready;
       this.client = new BackendHttpClient(ready.url, auth.token, {
-        relayTerminalOutput: options.relayTerminalOutput,
+        local: true,
       });
       this.client.listen(options.onEvent, {
         onStreamState: (state) => {

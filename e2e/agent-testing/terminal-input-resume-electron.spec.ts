@@ -25,7 +25,6 @@ import {
 import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagnostics";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment } from "./electron-spec-environment";
-import { seedLocalWindowTransport } from "./local-window-transport-config";
 import { fitWithinWorkArea, nativeResizeTarget, type WindowSize } from "./native-window-resize";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { watchElectronStartup } from "./electron-startup-recovery";
@@ -35,11 +34,7 @@ import { expandProjectUntilVisible } from "./sidebar-project";
  * The desktop half of terminal input recovery
  * (docs/architecture/event-snapshot-recovery.md): the
  * same recovery flow as terminal-input-resume.spec.ts, through the real
- * Electron main process, IPC and BackendHttpClient. A wrapper around the main
- * process's fetch loses one write's response after the backend applied it.
- * The wrapper sees only commands main forwards, so the window is pinned to
- * main's relay: the direct gateway transport (the default since to-do 4501
- * task 2) sends them from the renderer instead.
+ * Electron renderer. Its fetch wrapper loses one response after the backend applies the write.
  */
 
 type Project = { id: string; name: string };
@@ -67,9 +62,9 @@ async function waitForUrl(url: string): Promise<void> {
     .toBe(true);
 }
 
-/** Records every backend command the main process sends and injects faults. */
-async function installFetchFault(app: ElectronApplication): Promise<void> {
-  await app.evaluate((_electron, terminalWrite) => {
+/** Records every backend command the renderer sends and injects faults. */
+async function installFetchFault(page: Page): Promise<void> {
+  await page.addInitScript((terminalWrite) => {
     const state = globalThis as typeof globalThis & {
       __resumeFault?: string;
       __resumeSent?: Array<{ command: string; args: Record<string, unknown> }>;
@@ -171,9 +166,6 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     },
   });
   const profilePath = await initializeProfile(profile);
-  // The fault injector wraps main's fetch, which a local window's commands
-  // reach only with the direct transport turned off.
-  await seedLocalWindowTransport(profile.dataDir, false);
   const projectPath = await prepareFixtureRepository(
     profile,
     path.join(repositoryRoot, "test-fixtures", "agent-project"),
@@ -221,7 +213,6 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     const electronApp = app;
     const startup = watchElectronStartup(electronApp);
     dismissStartupDialogs(electronApp);
-    await installFetchFault(electronApp);
     const window = await electronApp.firstWindow({ timeout: 60_000 });
     // Actions auto-wait for the element to be actionable; this only guards a hang.
     window.setDefaultTimeout(60_000);
@@ -261,11 +252,11 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
         { command, args },
       );
     const setFault = (fault: Fault) =>
-      electronApp.evaluate((_electron, value) => {
+      window.evaluate((value) => {
         (globalThis as typeof globalThis & { __resumeFault?: string }).__resumeFault = value;
       }, fault);
-    const mainProcessState = () =>
-      electronApp.evaluate(() => {
+    const rendererState = () =>
+      window.evaluate(() => {
         const state = globalThis as typeof globalThis & {
           __resumeSent?: Array<{ command: string; args: Record<string, unknown> }>;
           __resumeLost?: number;
@@ -273,7 +264,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
         return { sent: state.__resumeSent ?? [], lost: state.__resumeLost ?? 0 };
       });
     const writes = async () =>
-      (await mainProcessState()).sent.filter((entry) => entry.command === TERMINAL_WRITE);
+      (await rendererState()).sent.filter((entry) => entry.command === TERMINAL_WRITE);
 
     const project = await invoke<Project>("add_project", {
       gitUrl: path.join(profile.fixtureDir, "origin.git"),
@@ -313,6 +304,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       .worktreePath!;
     expect(worktree).toBeTruthy();
 
+    await installFetchFault(window);
     await window.reload();
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
     startup.dispose();
@@ -492,7 +484,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await expect.poll(screen).toMatch(/before-[^]*X/);
 
     const resizes = async () =>
-      (await mainProcessState()).sent.filter(
+      (await rendererState()).sent.filter(
         (entry) => entry.command === "local_terminal_resize" && entry.args.sessionId === sessionId,
       );
     const resizeTerminalWindow = async (phase: "fenced" | "resumed") => {
@@ -532,7 +524,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
 
     // Restore the backend, then resize the native window.
     await setFault("none");
-    expect((await mainProcessState()).lost).toBe(1);
+    expect((await rendererState()).lost).toBe(1);
     await resizeTerminalWindow("fenced");
     const writesWhileFenced = (await writes()).length;
     await focusTerminal();
@@ -541,12 +533,12 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await window.waitForTimeout(1_000);
     expect((await writes()).length).toBe(writesWhileFenced);
 
-    const sentBeforeResume = (await mainProcessState()).sent.length;
+    const sentBeforeResume = (await rendererState()).sent.length;
     await toast.getByRole("button", { name: "Resume input" }).click();
     await expect(toast).toBeHidden();
-    // Answered in the main process by the sequencer; no HTTP request.
+    // Answered in the renderer by the sequencer; no HTTP request.
     expect(
-      (await mainProcessState()).sent.slice(sentBeforeResume).map((entry) => entry.command),
+      (await rendererState()).sent.slice(sentBeforeResume).map((entry) => entry.command),
     ).not.toContain("local_terminal_input_resume");
     await focusTerminal();
     await window.keyboard.type("Z");
@@ -572,7 +564,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await window.keyboard.insertText("echo lost");
     await expect(toast).toBeVisible();
     await setFault("none");
-    expect((await mainProcessState()).lost).toBe(2);
+    expect((await rendererState()).lost).toBe(2);
     await openEnvironment(window, other.name);
     await expect(window.locator(".xterm:visible").first()).toBeVisible({ timeout: 60_000 });
     await openEnvironment(window, target.name);

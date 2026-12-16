@@ -477,10 +477,7 @@ export async function runResetGlobalSettings(
   expectations: readonly ResetSettingExpectation[],
 ): Promise<ResetSettingsOutcome> {
   const inherited = new Set<string>(INHERITED_GLOBAL_SETTING_KEYS);
-  if (
-    targets.node &&
-    keys.some((key) => key.startsWith("experimental") || key === "localWindowGatewayTransport")
-  ) {
+  if (targets.node && keys.some((key) => key.startsWith("experimental"))) {
     throw new Error("Change Experimental settings from a window connected to that machine.");
   }
   const commandInvoke = sender(targets.commandNode);

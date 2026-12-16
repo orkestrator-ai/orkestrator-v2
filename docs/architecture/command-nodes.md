@@ -494,8 +494,7 @@ A command node attached to another command node operates in leaf mode:
     `@orkestrator/protocol/relayed-event-stream`). Changing the filter reopens
     that stream from its cursor, so nothing is lost and nothing re-reads. A gap
     the ring cannot cover reaches each watched node as a `resync` frame.
-  - *The desktop's relay does the same for its windows.* A renderer that takes
-    events through main (service mode or `localWindowGatewayTransport` off)
+  - *The desktop's relay does the same for its windows.* A remote window
     keeps its listeners in the preload, which
     tells main the per-node names it starts and stops listening to
     (`orkestrator:relayed-events:*`) and resets them when a new document loads.
@@ -504,8 +503,7 @@ A command node attached to another command node operates in leaf mode:
     windows bound to that connection listen to
     (`DesktopWindowContexts.syncRelayedEvents`), and forwards a frame only to
     those windows. A window closing drops its listens, and a window
-    moving to another connection takes them along. A window on the direct gateway
-    transport adds nothing: it has its own stream.
+    moving to another connection takes them along. Local windows have their own gateway streams.
   - *No old shared name.* A main stream never carries relayed events, whatever
     it asks for (`relayedEvents` is still sent but no longer read), and the
     renderer always opens per-node listeners. The old shared-name delivery

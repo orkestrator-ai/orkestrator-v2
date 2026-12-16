@@ -6,6 +6,7 @@
  */
 import { resolveGatewayApiUrl } from "@/lib/gateway-url";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
+import { PUSH_STREAM_STATE_EVENT } from "@orkestrator/protocol/push-events";
 import { isPerNodeRelayedEvent } from "@orkestrator/protocol/node-events";
 import {
   createNodeTransport,
@@ -220,8 +221,7 @@ export function installBrowserGatewayApi(
 }
 
 /**
- * A local Electron window on the direct gateway transport (the
- * `localWindowGatewayTransport` setting). Commands and backend events go
+ * A local Electron window. Commands and backend events go
  * straight to the local backend, with terminal output on its own filtered
  * stream; main adds the credential at the network layer, so the page never
  * holds it. Everything else stays the preload's: native APIs, and the events
@@ -249,8 +249,12 @@ export function installLocalDesktopGateway(
     hello: gateway.hello,
     listen<T = unknown>(event: string, callback: EventCallback<T>): () => void {
       const unlistenGateway = gateway.listen(event, callback);
-      // Main raises neither itself, so its relay has nothing to add here.
-      if (event.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX) || isPerNodeRelayedEvent(event)) {
+      // Only the gateway owns these subscriptions in a Local renderer.
+      if (
+        event === PUSH_STREAM_STATE_EVENT ||
+        event.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX) ||
+        isPerNodeRelayedEvent(event)
+      ) {
         return unlistenGateway;
       }
       const unlistenHost = host.api.listen(event, callback);

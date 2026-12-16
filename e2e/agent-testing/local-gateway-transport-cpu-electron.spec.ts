@@ -23,15 +23,14 @@ import {
   packageRoot,
   repositoryRoot,
   startTransportStack,
-  type TransportMode,
 } from "./local-gateway-transport-stack";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 
 /**
- * Electron main's CPU on each local window transport with no DevTools client
+ * Electron main's CPU on the local gateway with no DevTools client
  * attached (#1894). Opt in with `ORKESTRATOR_LOCAL_TRANSPORT_CPU=1`;
- * `ORKESTRATOR_LOCAL_TRANSPORT_CPU_RUNS` sets the runs per transport (default
- * three, alternating relay and gateway).
+ * `ORKESTRATOR_LOCAL_TRANSPORT_CPU_RUNS` sets the run count (default
+ * three).
  *
  * `local-gateway-transport-electron.spec.ts` drives its windows through
  * Playwright, which holds a DevTools session on every page with the network
@@ -55,7 +54,7 @@ const IDLE_MS = 5_000;
 /**
  * `ORKESTRATOR_LOCAL_TRANSPORT_PROFILE=1` also records a V8 CPU profile of
  * main and a Chromium trace for the idle window and the two-window loads of
- * the first run (`no-devtools-<mode>-<window>.cpuprofile` and
+ * the first run (`no-devtools-gateway-<window>.cpuprofile` and
  * `.perfetto-trace`, which Perfetto's `trace_processor` reads); those windows'
  * figures then include the profilers' overhead.
  */
@@ -70,7 +69,7 @@ type CpuWindow = {
   desyncs?: number[];
 };
 type RunResult = {
-  mode: TransportMode;
+  mode: "gateway";
   run: number;
   workload: "mounted-terminals";
   idle: CpuWindow;
@@ -164,12 +163,12 @@ async function within<T>(work: Promise<T>, ms: number, what: string): Promise<T>
   ]).finally(() => clearTimeout(timer));
 }
 
-async function measureRun(mode: TransportMode, run: number, root: string): Promise<RunResult> {
+async function measureRun(run: number, root: string): Promise<RunResult> {
   let vite: ChildProcess | null = null;
   let electron: ChildProcess | null = null;
   let inspector: MainInspector | null = null;
   try {
-    const stack = await startTransportStack(mode, root, `electron-transport-cpu-${mode}`);
+    const stack = await startTransportStack(root, `electron-transport-cpu-gateway`);
     vite = stack.vite;
     // Keeps the electron module where the inspector can reach it, then starts
     // main exactly as the other spec does (development mode resolves its paths
@@ -246,7 +245,7 @@ async function measureRun(mode: TransportMode, run: number, root: string): Promi
       await expect.poll(() => devTools("isDevToolsOpened()")).toBe(false);
       expect(
         await main.evaluate<boolean>(inPage(windowId, `"orkestratorDesktopHost" in window`)),
-      ).toBe(mode === "gateway");
+      ).toBe(true);
       return windowId;
     };
     const first = await awaitWindow([]);
@@ -377,7 +376,7 @@ async function measureRun(mode: TransportMode, run: number, root: string): Promi
     /** One command, measured from its write until every listening window has its marker. */
     const profiled = async <T>(name: string, work: () => Promise<T>): Promise<T> => {
       if (!PROFILE || run !== 1) return work();
-      const base = path.join(countsDir, `no-devtools-${mode}-${name}`);
+      const base = path.join(countsDir, `no-devtools-gateway-${name}`);
       await mkdir(countsDir, { recursive: true });
       return withProfilers(
         {
@@ -421,7 +420,7 @@ async function measureRun(mode: TransportMode, run: number, root: string): Promi
       await within(
         main.evaluate("globalThis.__done"),
         120_000,
-        `${mode} run ${run}: ${marker}`,
+        `gateway run ${run}: ${marker}`,
       ).catch(async (error: Error) => {
         // Which window missed it, and what it did receive (counts and keys only).
         const seen = await Promise.all(
@@ -452,7 +451,7 @@ async function measureRun(mode: TransportMode, run: number, root: string): Promi
           )
           .toBe(true);
       }
-      console.log(`[transport-cpu] ${mode} run ${run}: ${marker}`);
+      console.log(`[transport-cpu] gateway run ${run}: ${marker}`);
       return {
         ...measured,
         desyncs: (await desyncs()).map((count, i) => count - beforeDesyncs[i]!),
@@ -520,13 +519,11 @@ async function measureRun(mode: TransportMode, run: number, root: string): Promi
     const twoBurst = await profiled("two-window-burst", () =>
       measure(`seq 1 ${BURST_LINES}; echo TWO-BURST-$((40+2))`, "TWO-BURST-42"),
     );
-    if (mode === "relay")
-      expect(twoBurst.relayed, "the relay carries terminal output").toBeGreaterThan(0);
-    else expect(twoBurst.relayed, "main relays no terminal output").toBe(0);
+    expect(twoBurst.relayed, "main relays no terminal output").toBe(0);
 
     await invoke("stop_environment", { environmentId: environment.id }).catch(() => undefined);
     return {
-      mode,
+      mode: "gateway",
       run,
       workload: "mounted-terminals",
       idle,
@@ -590,22 +587,20 @@ test("resource warm-up observes completions beyond the browser timing buffer", a
   await expect.poll(() => page.evaluate(resourceQuietCode), { timeout: 10_000 }).toBe(true);
 });
 
-test("Electron main's CPU on each local transport, with no DevTools client", async () => {
+test("Electron main's CPU on the local gateway, with no DevTools client", async () => {
   test.skip(
     process.env.ORKESTRATOR_LOCAL_TRANSPORT_CPU !== "1",
     "an opt-in measurement: set ORKESTRATOR_LOCAL_TRANSPORT_CPU=1",
   );
   const RUNS = parseRunCount(process.env.ORKESTRATOR_LOCAL_TRANSPORT_CPU_RUNS);
-  test.setTimeout(RUNS * 2 * 360_000);
+  test.setTimeout(RUNS * 360_000);
   const results: RunResult[] = [];
   for (let run = 1; run <= RUNS; run++) {
-    for (const mode of ["relay", "gateway"] as const) {
-      const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-transport-cpu-"));
-      try {
-        results.push(await measureRun(mode, run, temporaryRoot));
-      } finally {
-        await rm(temporaryRoot, { recursive: true, force: true });
-      }
+    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-transport-cpu-"));
+    try {
+      results.push(await measureRun(run, temporaryRoot));
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
     }
   }
   await mkdir(countsDir, { recursive: true });

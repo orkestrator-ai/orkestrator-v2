@@ -56,7 +56,6 @@ export interface CoreFieldsSnapshot {
   terminalHistoryGlobalRetentionMb: number;
   terminalHistoryRetentionDays: number;
   experimentalScheduling: boolean;
-  localWindowGatewayTransport: boolean;
   experimentalGraphs: boolean;
   experimentalSelfImprovement: boolean;
   experimentalTmux: boolean;
@@ -153,7 +152,6 @@ const STORED_AS_IS = [
   "terminalHistoryGlobalRetentionMb",
   "terminalHistoryRetentionDays",
   "experimentalScheduling",
-  "localWindowGatewayTransport",
   "experimentalGraphs",
   "experimentalSelfImprovement",
   "experimentalTmux",

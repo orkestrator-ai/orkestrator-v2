@@ -118,6 +118,8 @@ async function fixture() {
     });
     expect(backend.getPid()).toBeUndefined();
     expect(backend.serviceManaged).toBe(true);
+    const stream = transport.mock.calls.find(([input]) => String(input).includes("/events"));
+    expect(new URL(String(stream?.[0])).searchParams.get("excludeEvents")).toBe("terminal-output-");
     return { client, backend };
   };
   return {
@@ -327,6 +329,8 @@ test("an outage longer than the retry window is reported, then the same client r
   f.dropStreams();
   await until(() => lost.length === 1);
   // Rediscovery carries on past the window instead of stranding the client.
+  const events = client.origin + "/__orkestrator/events";
+  expect(client.directTransportAuthorization(events)).toBeNull();
   const reportedAt = attempts;
   await until(() => attempts >= reportedAt + 3);
   expect(recovered).toBe(0);
@@ -335,6 +339,7 @@ test("an outage longer than the retry window is reported, then the same client r
   expect(lost).toHaveLength(1);
   expect(backend.currentClient).toBe(client);
   expect(client.isSuspended).toBe(false);
+  expect(client.directTransportAuthorization(events) !== null).toBe(true);
   expect(await client.getWebClientStatus()).toMatchObject({ running: true });
 }, 15000);
 

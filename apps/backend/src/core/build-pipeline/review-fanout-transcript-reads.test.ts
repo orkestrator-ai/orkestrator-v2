@@ -86,6 +86,35 @@ describe("build pipeline multi-model review transcript reads", () => {
     );
   });
 
+  test("a quiet reviewer publishes newly observed tokens at the next persist boundary", async () => {
+    await withPipeline(
+      async ({ service, read, provider }) => {
+        provider.enableTranscriptSnapshot();
+        provider.runningModels.add("opus");
+        provider.runningModels.add("sonnet");
+        const started = await service.start(startInput(TWO_REVIEWERS));
+        await advanceUntil(service, read, started.id, "reviewing");
+        await service.advanceNow(started.id);
+        await service.advanceNow(started.id);
+        const id = (await read(started.id)).reviewFanout!.reviewers[0]!.providerSessionId!;
+        const reads = provider.wholeReads(id);
+        const observe = provider.observeSession.bind(provider);
+        provider.observeSession = async (sessionId) => ({
+          ...(await observe(sessionId)),
+          ...(sessionId === id ? { contextUsage: { usedTokens: 0, sessionTokens: 12_400 } } : {}),
+        });
+
+        await service.advanceNow(started.id);
+        const current = await read(started.id);
+        expect(current.sessions.find((session) => session.sdkSessionId === id)?.tokenCount).toBe(
+          12_400,
+        );
+        expect(provider.wholeReads(id)).toBe(reads);
+      },
+      { transcriptPersistIntervalMs: 0 },
+    );
+  });
+
   test("a reviewer that finishes keeps its final transcript", async () => {
     await withPipeline(
       async ({ service, read, provider, storage }) => {

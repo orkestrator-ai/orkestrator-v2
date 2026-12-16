@@ -702,6 +702,17 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       owner: host.efficiencyOwner ?? "multi-review",
     });
     const settling = status !== "running" && observation.backgroundWorkLive !== true;
+    // The pipeline mirror may be this pass's only save. Give it the current
+    // counters before it decides whether a quiet reviewer needs a checkpoint.
+    const usage = {
+      changed: await this.observer.refreshUsage(
+        branch,
+        provider,
+        observation.contextUsage,
+        undefined,
+      ),
+      fromTranscript: this.observer.usageNeedsTranscript(provider, observation.contextUsage),
+    };
     await this.observer.mirrorTranscript(branch, index, provider, transcript, settling);
     // The turn ended: its artifact grant ends with it. A reminder, repair or
     // continuation turn is dispatched under a new request id with its own.
@@ -709,19 +720,19 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     if (status === "running") {
       await clearAgentBranchStall(this.context, branch);
       await this.observer.nudgeUncommittedResult(provider, branch);
-      return this.observer.observeProgress(provider, branch, transcript, observation.contextUsage);
+      return this.observer.observeProgress(provider, branch, transcript, usage);
     }
     // Outside the running path the turn is settling, so this read is bounded
     // by the stall and usage-finalization budgets rather than once per pass.
     const finalUsage = () =>
-      this.observer.refreshUsage(
-        branch,
-        provider,
-        observation.contextUsage,
-        this.observer.usageNeedsTranscript(provider, observation.contextUsage)
-          ? transcript.read(provider.usageMessageLimit)
-          : undefined,
-      );
+      usage.fromTranscript
+        ? this.observer.refreshUsage(
+            branch,
+            provider,
+            undefined,
+            transcript.read(provider.usageMessageLimit),
+          )
+        : undefined;
     if (status === "blocked") {
       await finalUsage();
       // Every unattended interaction was already resolved above, and a provider
@@ -808,12 +819,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         // idle branch, so it stays bounded by the transcript stall clock —
         // and its usage by the probe throttle, not by every pass.
         await clearAgentBranchStall(this.context, branch);
-        return this.observer.observeProgress(
-          provider,
-          branch,
-          transcript,
-          observation.contextUsage,
-        );
+        return this.observer.observeProgress(provider, branch, transcript, usage);
       }
       await finalUsage();
       const finalText = async () =>

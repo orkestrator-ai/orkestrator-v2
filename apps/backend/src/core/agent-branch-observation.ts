@@ -222,13 +222,13 @@ export class AgentBranchObserver<B extends AgentBranchRecord> {
     provider: BuildPipelineProvider,
     branch: B,
     transcript: PassTranscriptReader,
-    observedUsage: AgentBranchObservedUsage | undefined,
+    usage: { changed: boolean; fromTranscript: boolean },
   ): Promise<"continue"> {
     const providerSessionId = branch.providerSessionId;
     if (!providerSessionId) return "continue";
     const previousDigest = branch.progressDigest;
-    let usageChanged = await this.refreshUsage(branch, provider, observedUsage, undefined);
-    const usageFromTranscript = this.usageNeedsTranscript(provider, observedUsage);
+    let usageChanged = usage.changed;
+    const usageFromTranscript = usage.fromTranscript;
     this.context.record({
       operation: this.host.progress.isProbeDue(providerSessionId)
         ? "transcript.probe_due"

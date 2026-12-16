@@ -1810,6 +1810,44 @@ function ReviewValidationOutputFixture() {
   );
 }
 
+/** A conversation whose history is still loading: the transcript skeleton. */
+function NativeTranscriptSkeletonFixture() {
+  return (
+    <main className="h-screen bg-background text-foreground">
+      <section data-testid="native-transcript-skeleton-shell" className="h-[32rem]">
+        <NativeChatShell
+          agentLabel="Codex"
+          platform="codex"
+          agentExpansionScope="fixture-transcript-skeleton"
+          isActive
+          connectionState="connected"
+          displayAvailable={false}
+          sessionEstablished
+          transcriptRefreshing
+          transcriptSettled={false}
+          transcriptLoading
+          onRetry={() => {}}
+          messages={[]}
+          isLoading={false}
+          elapsedSeconds={null}
+          finalElapsedSeconds={null}
+          centerCompose={false}
+          composer={<textarea aria-label="Prompt" />}
+          isAtBottom
+          scrollToBottom={() => {}}
+          scrollProps={{
+            followOutput: () => false,
+            atBottomStateChange: () => {},
+            atBottomThreshold: 100,
+            restoreStateFrom: undefined,
+          }}
+          virtuosoRef={createRef<VirtuosoHandle>()}
+        />
+      </section>
+    </main>
+  );
+}
+
 function NativeRefreshShimmerFixture() {
   const [generation, setGeneration] = useState(0);
   const [settled, setSettled] = useState(false);
@@ -2431,6 +2469,9 @@ function fixtureForPath() {
   if (window.location.pathname === "/native-dock-notice") return <NativeDockNoticeFixture />;
   if (window.location.pathname === "/native-refresh-shimmer") {
     return <NativeRefreshShimmerFixture />;
+  }
+  if (window.location.pathname === "/native-transcript-skeleton") {
+    return <NativeTranscriptSkeletonFixture />;
   }
   if (window.location.pathname === "/native-resume-session") return <NativeResumeSessionFixture />;
   if (window.location.pathname === "/native-held-send") {

@@ -424,6 +424,25 @@ function isPendingTranscriptPreview(view: NativeAgentTranscriptView | null): boo
 }
 
 /**
+ * How many repeat answers of one pending preview (the same identity and token)
+ * the tab waits through for its history. The backend's own recovery of that
+ * preview gives up after a few attempts within a couple of seconds and then
+ * keeps answering the same token; past this many confirmations the view stops
+ * claiming history is on its way and offers a retry instead.
+ */
+export const PENDING_PREVIEW_CONFIRMATION_LIMIT = 4;
+
+function pendingPreviewKey(view: NativeAgentTranscriptView, token: string): string {
+  const { identity } = view;
+  return [
+    identity.backendInstanceId,
+    identity.providerSessionId,
+    identity.sourceGeneration,
+    token,
+  ].join("\u0000");
+}
+
+/**
  * A transcript token is only meaningful when this tab still holds the body it
  * describes. A state-only placeholder with `messages: []` is not that body
  * unless the transcript surface itself already proved emptiness.
@@ -760,6 +779,48 @@ export function useNativeAgentSession<TMessage = unknown>({
     [],
   );
   const [transcriptRefreshing, setTranscriptRefreshing] = useState(enabled);
+  /*
+   * The pending preview this view is waiting on (see
+   * `PENDING_PREVIEW_CONFIRMATION_LIMIT`). Repeat answers of the same preview
+   * count towards the limit and never restart it; only a different preview,
+   * a settled view or an explicit manual refresh does.
+   */
+  const pendingPreviewWaitRef = useRef<{ key: string; confirmations: number } | null>(null);
+  const [transcriptHistoryStalled, setTranscriptHistoryStalled] = useState(false);
+  /** Whether `view` (answered under `token`) still holds the transcript as loading. */
+  const holdPendingPreview = useCallback(
+    (view: NativeAgentTranscriptView | null, token: string | undefined): boolean => {
+      if (!view || token === undefined || !isPendingTranscriptPreview(view)) {
+        pendingPreviewWaitRef.current = null;
+        setTranscriptHistoryStalled(false);
+        return false;
+      }
+      const key = pendingPreviewKey(view, token);
+      const wait = pendingPreviewWaitRef.current;
+      if (!wait || wait.key !== key) {
+        pendingPreviewWaitRef.current = { key, confirmations: 0 };
+        setTranscriptHistoryStalled(false);
+        return true;
+      }
+      if (wait.confirmations < PENDING_PREVIEW_CONFIRMATION_LIMIT) wait.confirmations += 1;
+      if (wait.confirmations < PENDING_PREVIEW_CONFIRMATION_LIMIT) return true;
+      setTranscriptHistoryStalled(true);
+      return false;
+    },
+    [],
+  );
+  /*
+   * The unread result a transcript read made for it has answered (whatever
+   * the answer). An unread result raised after an earlier read started is not
+   * covered by that read's answer, so the view keeps loading until one is.
+   */
+  const [unreadTranscriptSettledAt, setUnreadTranscriptSettledAt] = useState<string>();
+  /*
+   * The provider session this tab created for itself on this mount, with no
+   * view of any earlier conversation to go on. Such a conversation has no
+   * history on its way, unlike one the tab resumes or already held.
+   */
+  const [freshTabSessionId, setFreshTabSessionId] = useState<string>();
   const [transcriptError, setTranscriptErrorState] = useState<string | null>(
     matchingProgressiveCache?.transcriptError ?? null,
   );
@@ -1764,7 +1825,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveHistoryEvictionRef.current = evictionGeneration;
       progressiveIdentityRef.current = value.identity;
       // A held session can only show saved history. No live read will follow it.
-      const pendingPreview = !sendingHeld && isPendingTranscriptPreview(value);
+      const pendingPreview = holdPendingPreview(sendingHeld ? null : value, token);
       const availability = pendingPreview
         ? "cached"
         : value.freshness === "empty"
@@ -1817,6 +1878,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       discoverySchedule,
       environmentId,
       scope,
+      holdPendingPreview,
       identityBelongsToView,
       platform,
       markSessionStateAvailability,
@@ -2172,9 +2234,18 @@ export function useNativeAgentSession<TMessage = unknown>({
       if (!quiet && !retainFailure) setIsRefreshing(true);
       // Background polls confirm a view this tab already holds. Raising the
       // skeleton on every 500–1500 ms tick would flicker the indicator and the
-      // live region even when the displayed transcript cannot change.
-      if (!background) {
+      // live region even when the displayed transcript cannot change. A read
+      // for an unread result over a view with no rows is the exception: what it
+      // is fetching is the conversation the user came back to see.
+      const raisesTranscriptRefresh =
+        !background || (readUnread && (projectionRef.current?.messages.length ?? 0) === 0);
+      if (raisesTranscriptRefresh) {
         setTranscriptRefreshing(true);
+      }
+      // A manual refresh (a Retry) gives a stalled preview a fresh wait.
+      if (options?.manual === true) {
+        pendingPreviewWaitRef.current = null;
+        setTranscriptHistoryStalled(false);
       }
       try {
         // The only read path: a backend without it is reported, never read
@@ -2187,7 +2258,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           setSessionStateError(null);
         }
         updateProgressiveCache({
-          ...(background ? {} : { transcriptRefreshing: true }),
+          ...(raisesTranscriptRefresh ? { transcriptRefreshing: true } : {}),
           ...(retainFailure ? {} : { transcriptError: undefined, stateError: undefined }),
           stateAvailability: retainedStateAvailability,
         });
@@ -2383,11 +2454,17 @@ export function useNativeAgentSession<TMessage = unknown>({
               unreadTranscriptIdentity = update.identity;
             }
             // Unchanged can confirm the preview itself while the backend is
-            // still fetching its body. Only a settled view ends that wait.
-            const pendingPreview =
-              previousAvailability === "cached" &&
-              (update.freshness === undefined || update.freshness === "cached") &&
-              isPendingTranscriptPreview(lastTranscriptViewRef.current);
+            // still fetching its body. A settled view ends that wait, and so
+            // do enough repeat confirmations of the same preview. A wait that
+            // ran out has settled the view, but its later confirmations must
+            // keep counting against it rather than start a new one.
+            const pendingPreview = holdPendingPreview(
+              (previousAvailability === "cached" || pendingPreviewWaitRef.current !== null) &&
+                (update.freshness === undefined || update.freshness === "cached")
+                ? lastTranscriptViewRef.current
+                : null,
+              update.token,
+            );
             const availability = pendingPreview
               ? "cached"
               : previousAvailability === "empty" || update.freshness === "empty"
@@ -2461,7 +2538,7 @@ export function useNativeAgentSession<TMessage = unknown>({
               // base) is routine mid-turn. The held messages stay on screen
               // until the snapshot replaces them, so a background read must
               // not flash the skeleton under them on every fallback.
-              if (!background) {
+              if (raisesTranscriptRefresh) {
                 setTranscriptRefreshing(true);
                 updateProgressiveCache({ transcriptRefreshing: true });
               }
@@ -2488,6 +2565,13 @@ export function useNativeAgentSession<TMessage = unknown>({
             setTranscriptRefreshing(false);
             setTranscriptError(message);
             updateProgressiveCache({ transcriptRefreshing: false, transcriptError: message });
+          })
+          .then(() => {
+            // Answered or failed, this read covered the unread result it
+            // sampled; the view no longer waits on it.
+            if (readUnread && unreadActivityAt !== undefined && stillCurrent()) {
+              setUnreadTranscriptSettledAt(unreadActivityAt);
+            }
           });
 
         const stateInput = {
@@ -2769,6 +2853,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       environmentId,
       sessionKey,
       flushPendingReconcile,
+      holdPendingPreview,
       identity,
       identityBelongsToView,
       initialProviderSessionId,
@@ -2934,6 +3019,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       } else {
         const ensured = await ensureTabSession();
         if (ensured.modelSubstitution) onModelSubstituted?.(ensured.modelSubstitution);
+        // Nothing on this mount knew of a conversation before the ensure: the
+        // tab started one, which has no history to wait for.
+        setFreshTabSessionId(cached === null ? ensured.providerSessionId : undefined);
       }
       isInitializedRef.current = true;
       lastInitTimeRef.current = Date.now();
@@ -4264,7 +4352,11 @@ export function useNativeAgentSession<TMessage = unknown>({
     transcriptRefreshing,
     transcriptError,
     unreadResultPending:
-      unreadActivityAt !== undefined && unreadRead?.activityAt !== unreadActivityAt,
+      unreadActivityAt !== undefined &&
+      unreadRead?.activityAt !== unreadActivityAt &&
+      unreadTranscriptSettledAt !== unreadActivityAt,
+    transcriptHistoryStalled,
+    freshTabSessionId,
     unreadRead,
     sessionStateAvailability,
     sessionStateRefreshing,

@@ -479,7 +479,24 @@ export class NativeAgentProgressiveTranscript {
     // A recovery already scheduled for this revision settles the question;
     // asking first spares measuring the raw window.
     const existing = this.progressiveHydrations.get(key);
-    if (existing && existing.sourceToken === sourceToken) return;
+    /*
+     * A recovery that ran out of attempts without recovering anything leaves
+     * the preview as the whole view at this token, and nothing else will ever
+     * ask again. A forced read the user made (opening the tab, or its Retry)
+     * is a new reason to: it starts a fresh round, as bounded as the first.
+     * Unread confirmations also force, but arrive at every turn end, so they
+     * do not; background polls never force. A recovery that is pending, in
+     * flight or succeeded stands.
+     */
+    const exhausted =
+      existing !== undefined &&
+      existing.sourceToken === sourceToken &&
+      input.forceSnapshot === true &&
+      input.freshSource !== true &&
+      !existing.snapshot &&
+      !existing.promise &&
+      !this.progressiveHydrationTimers.has(key);
+    if (existing && existing.sourceToken === sourceToken && !exhausted) return;
     if (
       (snapshot.omittedParts ?? 0) <= 0 &&
       this.progressivePreviewFills.fills(key, snapshot, input.liveWindow)
@@ -490,7 +507,8 @@ export class NativeAgentProgressiveTranscript {
     const entry: ProgressiveHydrationEntry = {
       sourceToken,
       attempts: 0,
-      holdPreview: (snapshot.omittedParts ?? 0) > 0,
+      // A restarted round never holds back the view the last one released.
+      holdPreview: !exhausted && (snapshot.omittedParts ?? 0) > 0,
     };
     this.progressiveHydrations.set(key, entry);
     /*

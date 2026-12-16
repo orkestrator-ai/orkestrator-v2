@@ -100,6 +100,7 @@ let transcriptUpdates: Array<() => Promise<NativeAgentTranscriptUpdate<TestMessa
 let stateUpdates: Array<() => Promise<NativeAgentSessionStateUpdate>> = [];
 let fallbackStateRead: (() => Promise<NativeAgentSessionStateUpdate>) | undefined;
 let transcriptReads = 0;
+let transcriptInputs: Array<{ freshSource?: boolean; forceSnapshot?: boolean }> = [];
 let dispatched: string[] = [];
 let backgroundTaskStops: string[] = [];
 let discoveryRead: (() => Promise<NativeAgentDiscoveryUpdate>) | undefined;
@@ -145,8 +146,12 @@ mock.module("@/lib/backend", () => ({
     accounts: [],
     active: { claude: "default", codex: "default" },
   }),
-  getNativeAgentTranscriptUpdate: async () => {
+  getNativeAgentTranscriptUpdate: async (input: {
+    freshSource?: boolean;
+    forceSnapshot?: boolean;
+  }) => {
     transcriptReads += 1;
+    transcriptInputs.push({ freshSource: input.freshSource, forceSnapshot: input.forceSnapshot });
     const next = transcriptUpdates.shift();
     if (next) return next();
     return {
@@ -192,7 +197,8 @@ mock.module("@/lib/backend", () => ({
 }));
 
 const { AgentNativeTab } = await import("./AgentNativeTab");
-const { resetNativeAgentSyncCapabilityForTests } = await import("@/hooks/useNativeAgentSession");
+const { PENDING_PREVIEW_CONFIRMATION_LIMIT, resetNativeAgentSyncCapabilityForTests } =
+  await import("@/hooks/useNativeAgentSession");
 
 afterAll(() => {
   resetNativeAgentSyncCapabilityForTests();
@@ -328,6 +334,7 @@ beforeEach(() => {
   stateUpdates = [];
   fallbackStateRead = undefined;
   transcriptReads = 0;
+  transcriptInputs = [];
   dispatched = [];
   backgroundTaskStops = [];
   discoveryRead = undefined;
@@ -1457,7 +1464,13 @@ describe("AgentNativeTab progressive controller", () => {
     }
   });
 
-  test("shows history loading when session state identifies the conversation before its rows arrive", async () => {
+  test("shows history loading when a known conversation's session state arrives before its rows", async () => {
+    // The tab does not know its id yet, but this mount already held a view of
+    // the conversation, so the id session state reports has history behind it.
+    appCommandStore(nativeAgentProjectionStore)
+      .getState()
+      .setProjection(identity.logicalSessionKey, seedProjection([]));
+    seedTranscriptCache("cached");
     const transcript = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
     transcriptUpdates = [() => transcript.promise];
     stateUpdates = [async () => stateSnapshot("state-1")];
@@ -1472,6 +1485,182 @@ describe("AgentNativeTab progressive controller", () => {
     expect(screen.getByTestId("native-transcript-skeleton")).toBeTruthy();
     await act(async () => transcript.resolve(transcriptSnapshot("empty", [])));
     await waitFor(() => expect(screen.getByTestId("compose-dock").className).toContain("top-1/2"));
+    expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+  });
+
+  test("keeps a brand-new conversation's composer centred while its session state lands first", async () => {
+    const transcript = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
+    transcriptUpdates = [() => transcript.promise];
+    stateUpdates = [async () => stateSnapshot("state-1")];
+    renderInAppCommandScope(
+      <AgentNativeTab
+        tabId="tab-progressive"
+        data={{ ...tabData(), sessionId: undefined }}
+        isActive
+      />,
+    );
+    const expectCentred = () => {
+      expect(screen.getByTestId("compose-dock").className).toContain("top-1/2");
+      expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+    };
+    // Session state names the session the tab just created; its transcript
+    // read is still out.
+    await screen.findByTestId("compose-dock");
+    expect(transcriptReads).toBe(1);
+    expectCentred();
+    await act(async () => transcript.resolve(transcriptSnapshot("empty", [])));
+    expectCentred();
+  });
+
+  test("offers a retry once an incomplete cold preview stops confirming any history", async () => {
+    const preview = transcriptSnapshot("preview", [], {
+      freshness: "cached",
+      historyComplete: false,
+      messageWindow: { limit: 100, truncated: true, canLoadEarlier: false },
+    });
+    const unchanged = async () =>
+      ({ viewVersion: 1, status: "unchanged", token: "preview", identity }) as const;
+    // The backend's recovery of the preview gave up: every later read
+    // confirms the same preview and nothing announces history.
+    transcriptUpdates = [
+      async () => preview,
+      async () => preview,
+      ...Array.from({ length: PENDING_PREVIEW_CONFIRMATION_LIMIT + 2 }, () => unchanged),
+    ];
+    fallbackStateRead = async () => stateSnapshot("state-1");
+    const { clock } = installFakeReadCoordinator();
+    try {
+      renderTab();
+      await waitFor(() => expect(transcriptReads).toBe(2));
+      expect(screen.getByRole("status", { name: "Loading conversation" })).toBeTruthy();
+      // The speculative cold-open read stays private to the attempt, so the
+      // ordinary read installs the preview and each poll below repeats it.
+      for (let read = 3; read <= PENDING_PREVIEW_CONFIRMATION_LIMIT + 1; read += 1) {
+        await act(() => clock.advance(1_500));
+        await waitFor(() => expect(transcriptReads).toBe(read));
+        expect(screen.getByTestId("native-transcript-skeleton")).toBeTruthy();
+      }
+      await act(() => clock.advance(1_500));
+      await waitFor(() => expect(transcriptReads).toBe(PENDING_PREVIEW_CONFIRMATION_LIMIT + 2));
+      // The wait ended at the limit and the transcript says what happened.
+      await waitFor(() => expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy());
+      expect(screen.getByText(/messages did not load/)).toBeTruthy();
+      expect(screen.getByText("No messages to show.")).toBeTruthy();
+      expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+      expect(screen.getByTestId("compose-dock").className).not.toContain("top-1/2");
+      expect(screen.queryByText(/Earlier messages in this conversation/) === null).toBe(true);
+
+      // Further confirmations of the same preview do not restart the wait.
+      const readsBefore = transcriptReads;
+      await act(() => clock.advance(1_500));
+      await waitFor(() => expect(transcriptReads).toBeGreaterThan(readsBefore));
+      expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+
+      // Retry is a forced read with a fresh wait; this one finds the history.
+      transcriptUpdates = [
+        async () => transcriptSnapshot("loaded", [message("m1", "Earlier answer")]),
+      ];
+      const inputsBefore = transcriptInputs.length;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getByText("Earlier answer")).toBeTruthy());
+      expect(transcriptInputs.slice(inputsBefore)[0]?.forceSnapshot).toBe(true);
+      expect(screen.queryByRole("button", { name: "Try again" }) === null).toBe(true);
+    } finally {
+      cleanup();
+      resetReadCoordinatorForTests();
+    }
+  });
+
+  test("an authoritative empty confirmation ends a pending preview", async () => {
+    const preview = transcriptSnapshot("preview", [], {
+      freshness: "cached",
+      historyComplete: false,
+    });
+    transcriptUpdates = [
+      async () => preview,
+      async () => preview,
+      async () => ({
+        viewVersion: 1,
+        status: "unchanged",
+        token: "preview",
+        identity,
+        freshness: "empty",
+      }),
+    ];
+    fallbackStateRead = async () => stateSnapshot("state-1");
+    const { clock } = installFakeReadCoordinator();
+    try {
+      renderTab();
+      await waitFor(() => expect(transcriptReads).toBe(2));
+      expect(screen.getByTestId("native-transcript-skeleton")).toBeTruthy();
+      await act(() => clock.advance(1_500));
+      await waitFor(() => expect(transcriptReads).toBe(3));
+      await waitFor(() =>
+        expect(screen.getByTestId("compose-dock").className).toContain("top-1/2"),
+      );
+      expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+      expect(screen.queryByRole("button", { name: "Try again" }) === null).toBe(true);
+    } finally {
+      cleanup();
+      resetReadCoordinatorForTests();
+    }
+  });
+
+  test("a held session settles on an empty incomplete saved transcript", async () => {
+    transcriptUpdates = [
+      async () => transcriptSnapshot("saved", [], { freshness: "cached", historyComplete: false }),
+    ];
+    stateUpdates = [async () => stateSnapshot("state-1")];
+    renderInAppCommandScope(
+      <AgentNativeTab
+        tabId="tab-progressive"
+        data={tabData()}
+        isActive
+        sendingHeldReason="The environment is stopped."
+      />,
+    );
+    await waitFor(() => expect(transcriptReads).toBeGreaterThanOrEqual(1));
+    // No live read follows a held session, so its saved view is the answer.
+    await waitFor(() => expect(screen.getByTestId("compose-dock").className).toContain("top-1/2"));
+    expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+  });
+
+  test("an unread result raised during the read for an empty tab keeps it loading until covered", async () => {
+    appCommandStore(nativeAgentProjectionStore)
+      .getState()
+      .setProjection(identity.logicalSessionKey, seedProjection([]));
+    seedTranscriptCache("empty");
+    const earlier = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
+    const confirming = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
+    transcriptUpdates = [() => earlier.promise, () => confirming.promise];
+    stateUpdates = [async () => stateSnapshot("state-1")];
+    fallbackStateRead = async () => stateSnapshot("state-2");
+    renderTab();
+    await waitFor(() => expect(transcriptReads).toBe(1));
+    expect(transcriptInputs[0]?.freshSource).toBeUndefined();
+    // The turn ends after that read went out.
+    appCommandStore(environmentStore).setState((state) => ({
+      environments: state.environments.map((env) => ({
+        ...env,
+        hasUnreadWork: true,
+        unreadSessionKeys: [identity.logicalSessionKey],
+      })),
+    }));
+    const expectLoading = () => {
+      expect(screen.getByTestId("native-transcript-skeleton")).toBeTruthy();
+      expect(screen.getByTestId("compose-dock").className).not.toContain("top-1/2");
+    };
+    await waitFor(expectLoading);
+    // The earlier read answers empty; it cannot cover the result.
+    await act(async () => earlier.resolve(transcriptSnapshot("empty", [])));
+    await waitFor(() => expect(transcriptReads).toBe(2));
+    expect(transcriptInputs[1]?.freshSource).toBe(true);
+    expectLoading();
+    await act(async () =>
+      confirming.resolve(transcriptSnapshot("loaded", [message("m1", "New answer")])),
+    );
+    await screen.findByText("New answer");
     expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
   });
 

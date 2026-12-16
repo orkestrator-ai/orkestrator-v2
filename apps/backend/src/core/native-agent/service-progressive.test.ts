@@ -1829,6 +1829,71 @@ describe("native agent progressive remainder", () => {
     },
   );
 
+  test("restarts an exhausted cached-summary recovery for a user's forced read only", async () => {
+    let recoverable = false;
+    const messages = mock(async () => {
+      if (!recoverable) throw new Error("Provider unavailable");
+      return [progressiveMessage("earlier", "Earlier answer")];
+    });
+    const stub = createProviderStub("codex", {
+      messages,
+      transcriptSnapshot: async () => ({
+        messages: [],
+        complete: false,
+        freshness: "cached" as const,
+        representation: "summary" as const,
+        sourceToken: "source-detached",
+      }),
+    });
+    await withService(
+      {
+        prefix: "orkestrator-progressive-cached-summary-restart-",
+        provider: async () => stub.provider,
+        // Paces only the recovery reads; the default 1 s would slow the test.
+        progressiveHydrationSettleMs: 25,
+      },
+      async ({ service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "env-env-1:cached-summary-restart",
+        };
+        await service.ensureSession(identity);
+        const read = (extra: { freshSource?: true } = {}) =>
+          service.getTranscriptUpdate({
+            ...identity,
+            viewVersion: 1,
+            liveWindow,
+            forceSnapshot: true,
+            ...extra,
+          });
+        const recovery = () =>
+          Array.from(projectionInternals(service).progressiveHydrations.values())[0];
+        await read();
+        await waitForCondition(() => messages.mock.calls.length === 3);
+        await recovery()?.promise;
+        const exhausted = recovery();
+        expect(exhausted?.attempts).toBe(3);
+
+        // An unread confirmation forces too, but must not lift the bound: the
+        // read schedules any new round before it answers, and none replaced
+        // the exhausted one.
+        await read({ freshSource: true });
+        expect(recovery()).toBe(exhausted);
+        expect(messages).toHaveBeenCalledTimes(3);
+
+        // The user's Retry starts a new round, which can now recover.
+        recoverable = true;
+        await read();
+        await waitForCondition(() => messages.mock.calls.length === 4);
+        await waitForCondition(async () => {
+          const recovered = await read();
+          return recovered.status === "snapshot" && recovered.value.messages.length === 1;
+        });
+      },
+    );
+  });
+
   test("does not re-read a current summary window that is merely short", async () => {
     const messages = mock(async () => progressiveMessages(5));
     const stub = createProviderStub("codex", {

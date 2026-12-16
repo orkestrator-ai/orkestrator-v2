@@ -174,6 +174,12 @@ command, no retries, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off` throughout.
   artifact host test set `ORKESTRATOR_VITE_CACHE_DIR` to `vite-cache` under
   each scenario's temporary root. The existing teardown stops Vite and
   removes that root. No launch, title or test deadline changed.
+- **Regression check:** each of those journeys now asserts, before teardown,
+  that `deps/_metadata.json` exists under its private cache
+  (`e2e/agent-testing/private-vite-cache.ts`), as the gateway spec already
+  did. A journey also passes from the shared cache, so this catches a lost
+  override. Removing the override from `testIndependentWindows` failed the
+  independent-windows test with that assertion (1/1, 2026-12-16).
 - **Reproduced:** yes — 0/3 passed with a competing server before the change,
   3/3 passed with the same intervention after. Each of terminal resume and
   artifact host reported the static title and the failed startup screen.

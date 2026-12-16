@@ -27,6 +27,14 @@ Base `fc552f5ce`, macOS arm64, 10 logical CPUs. All commands here ran with
   five measurements and uses the tightest valid interval. This bounds the
   midpoint error and excludes a preempted reading. The precision cutoff,
   child deadline and fallback to `null` when none qualifies are intact.
+- **Regression check:** the child prints its raw readings and the parent
+  picks the bracket (`sleepOffsetMsFromBrackets`), so
+  `apps/desktop/tests/macos-sleep-clock.test.ts` drives the selection with
+  scripted readings: a preempted first bracket, the 100 µs cutoff on both
+  sides, all brackets invalid, zero and backwards readings. The native test
+  in `diagnostic-logging.test.ts` still reads the real child. Keeping the
+  last valid bracket instead of the narrowest failed two of the new tests
+  (2026-12-16).
 - **Reproduced:** yes — in a temporary copy of the probe insert
   `if (!globalThis.delayed) { globalThis.delayed = true; Bun.sleepSync(1); }`
   just before `const awake` in the child. Point a copy of the owner at that

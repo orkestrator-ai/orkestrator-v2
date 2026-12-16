@@ -21,6 +21,11 @@ import {
 } from "../../apps/desktop/electron/remote-relaunch";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import {
+  PRIVATE_VITE_CACHE_MESSAGE,
+  privateViteCacheCommitted,
+  privateViteCacheDir,
+} from "./private-vite-cache";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const packageRoot = path.join(repositoryRoot, "apps", "desktop");
@@ -246,6 +251,7 @@ async function testIndependentWindows(
   });
   const profilePath = await initializeProfile(profile);
   const rendererUrl = `http://127.0.0.1:${rendererPort}`;
+  let scenarioFailed = false;
   try {
     vite = spawn("bun", ["run", "dev"], {
       cwd: webRoot,
@@ -257,7 +263,7 @@ async function testIndependentWindows(
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
         // Another Vite server can replace the shared React runtime mid-load (flake 0470).
-        ORKESTRATOR_VITE_CACHE_DIR: path.join(temporaryRoot, "vite-cache"),
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);
@@ -1076,10 +1082,20 @@ print("public.tiff")
     await app.close();
     launchedApp = null;
     await expect.poll(() => processExists(backendPid!), { timeout: 10_000 }).toBe(false);
+  } catch (error) {
+    scenarioFailed = true;
+    throw error;
   } finally {
+    // Several scenarios return early, so the cache is checked here. The
+    // headless dialog scenario never waits for the renderer to load.
+    const cacheCommitted = privateViteCacheCommitted(temporaryRoot);
     await closeElectronWithin(launchedApp).catch(() => undefined);
     if (vite) await stopProcessGroup(vite).catch(() => undefined);
     await rm(temporaryRoot, { recursive: true, force: true });
+    // The journey also passes from the shared cache, so prove the override reached Vite.
+    if (!scenarioFailed && failure !== "headless-dialog") {
+      expect(cacheCommitted, PRIVATE_VITE_CACHE_MESSAGE).toBe(true);
+    }
   }
 }
 

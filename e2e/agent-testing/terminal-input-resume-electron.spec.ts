@@ -28,6 +28,11 @@ import { electronSpecEnvironment } from "./electron-spec-environment";
 import { fitWithinWorkArea, nativeResizeTarget, type WindowSize } from "./native-window-resize";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import {
+  PRIVATE_VITE_CACHE_MESSAGE,
+  privateViteCacheCommitted,
+  privateViteCacheDir,
+} from "./private-vite-cache";
 import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
@@ -182,7 +187,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
         // Another Vite server can replace the shared React runtime mid-load (flake 0470).
-        ORKESTRATOR_VITE_CACHE_DIR: path.join(temporaryRoot, "vite-cache"),
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);
@@ -590,6 +595,8 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     for (const environment of created) {
       await invoke("stop_environment", { environmentId: environment.id }).catch(() => undefined);
     }
+    // Checked while Vite still runs: the journey also passes from the shared cache.
+    expect(privateViteCacheCommitted(temporaryRoot), PRIVATE_VITE_CACHE_MESSAGE).toBe(true);
   } finally {
     await closeElectronWithin(app).catch(() => undefined);
     if (vite) await stopProcessGroup(vite).catch(() => undefined);

@@ -25,6 +25,11 @@ import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagn
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { watchElectronStartup } from "./electron-startup-recovery";
+import {
+  PRIVATE_VITE_CACHE_MESSAGE,
+  privateViteCacheCommitted,
+  privateViteCacheDir,
+} from "./private-vite-cache";
 
 /**
  * The desktop live interactive-artifact host through the real app: the
@@ -239,7 +244,7 @@ test("Run interactive opens a sandboxed host view that relays readiness, size an
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
         // Another Vite server can replace the shared React runtime mid-load (flake 0470).
-        ORKESTRATOR_VITE_CACHE_DIR: path.join(temporaryRoot, "vite-cache"),
+        ORKESTRATOR_VITE_CACHE_DIR: privateViteCacheDir(temporaryRoot),
       },
     });
     ownProcessGroup(vite);
@@ -530,6 +535,8 @@ test("Run interactive opens a sandboxed host view that relays readiness, size an
       return api.invoke<string>("greet", { name: "After artifact host" });
     });
     expect(greeting).toContain("Hello, After artifact host");
+    // Checked while Vite still runs: the journey also passes from the shared cache.
+    expect(privateViteCacheCommitted(temporaryRoot), PRIVATE_VITE_CACHE_MESSAGE).toBe(true);
   } finally {
     await closeElectronWithin(launchedApp).catch(() => undefined);
     if (vite) await stopProcessGroup(vite).catch(() => undefined);

@@ -826,7 +826,7 @@ describe("CreateEnvironmentDialog root setup step warning", () => {
     expect(screen.queryByText(ROOT_WARNING) === null).toBe(true);
   });
 
-  test("declared Debian packages are named beside the network hint (to-do 7770)", async () => {
+  test("declared Debian packages are named beside the network hint (#2220)", async () => {
     spyOn(backend, "getProjectSetupRequirements").mockImplementation(async () => ({
       rootSteps: 0,
       aptPackages: { packages: ["libvips-dev", "ffmpeg"], refused: [], invalid: false },

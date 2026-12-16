@@ -1569,20 +1569,20 @@ describe("Electron connection manager", () => {
     ).resolves.toBeUndefined();
   });
 
-  test("the local client gets the same list", async () => {
+  test("the local client never subscribes on behalf of windows", async () => {
     const local = localBackendHarness();
     const setRelayedEvents = mock((_events: readonly string[]) => undefined);
     const relayedEventReady = mock(async (_event: string) => undefined);
     const manager = new ConnectionManager({
-      localBackend: { ...local.backend, setRelayedEvents, relayedEventReady },
+      localBackend: Object.assign(local.backend, { setRelayedEvents, relayedEventReady }),
       secureStorage: secureStorage(),
       onEvent: () => undefined,
     });
     await manager.initialize();
     manager.setRelayedEvents("local", ["relayed-node-event:bk_leaf"]);
-    expect(setRelayedEvents).toHaveBeenCalledWith(["relayed-node-event:bk_leaf"]);
+    expect(setRelayedEvents).not.toHaveBeenCalled();
     await manager.relayedEventReady("local", "relayed-node-event:bk_leaf");
-    expect(relayedEventReady).toHaveBeenCalledWith("relayed-node-event:bk_leaf");
+    expect(relayedEventReady).not.toHaveBeenCalled();
   });
 
   test("forwards fresh resync and replayed reconnect terminal recovery independently", async () => {
@@ -1726,7 +1726,7 @@ describe("Electron connection manager", () => {
     expect(eventSignals[0]?.aborted).toBe(true);
 
     manager.handleLocalEvent("environment-updated", { id: "local-environment" });
-    expect(onConnectionEvent).toHaveBeenCalledWith("local", "environment-updated", {
+    expect(onConnectionEvent).not.toHaveBeenCalledWith("local", "environment-updated", {
       id: "local-environment",
     });
 

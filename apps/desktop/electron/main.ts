@@ -27,7 +27,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { LOCAL_CONNECTION_ID } from "@orkestrator/protocol/connections";
+import { LOCAL_CONNECTION_ID, LOCAL_GATEWAY_MOVED_EVENT } from "@orkestrator/protocol/connections";
 import { localBackendMode } from "./service-backend.js";
 import { BackendProcess, type BackendHttpClient } from "./backend-process.js";
 import { readMacOsSleepOffsetMs } from "./macos-sleep-clock.js";
@@ -74,6 +74,8 @@ import { SshPromptBroker } from "./ssh-prompt-broker.js";
 import { createSshAdapterContext, SshTunnelSupervisor } from "./ssh/index.js";
 import { createUnavailableLocalBackend } from "./unavailable-local-backend.js";
 import { installRemoteGatewayRequestAuth } from "./remote-gateway-request-auth.js";
+import { createServiceWindowRefresh } from "./service-window-refresh.js";
+import { createLocalWindowGateway } from "./local-window-gateway.js";
 import { createWindowRequestAuthorization } from "./window-request-authorization.js";
 import { removeRealmPartitions } from "./realm-partition-cleanup.js";
 import { ensurePinnedToolchains } from "@orkestrator/toolchain/manager";
@@ -222,7 +224,6 @@ import {
   createDesktopRelayedLifecycle,
   emitToContents,
 } from "./desktop-window-contexts.js";
-import { readLocalWindowGatewayTransport } from "./local-window-transport.js";
 import { installSocketTypeOfServiceGuard } from "./socket-tos-guard.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { configureLoggerFromEnvironment } from "@orkestrator/protocol/node/logger-environment";
@@ -316,6 +317,11 @@ const stopProcessMemoryDiagnostic = startProcessMemoryDiagnostic({
 app.on("will-quit", stopProcessMemoryDiagnostic);
 
 let backend: BackendHttpClient | null = null;
+/** How Local windows' direct transport picks its client (`local-window-gateway.ts`). */
+const localWindowGateway = createLocalWindowGateway({
+  attached: () => backend,
+  current: () => backendProcess.currentClient,
+});
 let nodeWorkspaceScopes: NodeWorkspaceScopes | null = null;
 let connectionManager: ConnectionManager | null = null;
 let sshPrompts: SshPromptBroker | null = null;
@@ -345,8 +351,6 @@ type DesktopWindowContext = {
   browserPreviewManager: BrowserPreviewManager;
   previewTransport: PreviewTransportManager;
   artifactHosts: ArtifactHostManager;
-  /** Local events and commands use the gateway directly; see `local-window-transport.ts`. */
-  localGatewayTransport?: boolean;
   /** This window's scopes on other nodes, by node; see `node-scopes.ts`. */
   nodes: Map<string, NodeScopeRecord>;
 };
@@ -555,16 +559,6 @@ function ipcContextForEvent(event?: { sender?: { id: number } }): IpcContext {
 
 function emitToConnection(connectionId: string, event: string, payload: unknown): void {
   desktopWindows.emitToConnection(connectionId, event, payload);
-}
-
-/**
- * Terminal output stays on main's local stream only while an open window takes
- * it from there. With no window open nothing changes until the next one says.
- */
-function syncLocalTerminalRelay(): void {
-  if (windowContexts.size > 0) {
-    backend?.setTerminalOutputRelay(desktopWindows.needsLocalTerminalRelay());
-  }
 }
 
 /** Machine state changes arrive in bursts (connect, hello, stream open); coalesce them. */
@@ -1028,7 +1022,6 @@ type WindowAttachment = {
   slot: number;
   activeConnectionId: string;
   nodes: Map<string, NodeScopeRecord>;
-  localGatewayTransport: boolean;
   requestAuth: ReturnType<typeof createWindowRequestAuthorization>;
 };
 
@@ -1038,21 +1031,16 @@ function windowAttachment(
   slot: number,
   activeConnectionId: string,
 ): WindowAttachment {
-  // Read per window at creation: a window already open keeps its transport, so
-  // one that misbehaves can be left for a new one on the other transport.
-  const localGatewayTransport =
-    backend !== null &&
-    !backendProcess.serviceManaged &&
-    readLocalWindowGatewayTransport(app.getPath("userData"));
   // One authorizer for the window's renderer over its command scope and every
   // node scope it opens later (the same `nodes` map the context holds).
   const nodes = new Map<string, NodeScopeRecord>();
   const requestAuth = createWindowRequestAuthorization(
     manager,
     { scope, nodes },
-    localGatewayTransport ? (url) => backend?.directTransportAuthorization(url) ?? null : null,
+    localWindowGateway.authorization,
+    localWindowGateway.blocked,
   );
-  return { scope, slot, activeConnectionId, nodes, localGatewayTransport, requestAuth };
+  return { scope, slot, activeConnectionId, nodes, requestAuth };
 }
 
 /**
@@ -1061,13 +1049,13 @@ function windowAttachment(
  * renderer that uses them loads.
  */
 function attachWindow(createdWindow: BrowserWindow, attachment: WindowAttachment): void {
-  const { scope, slot, activeConnectionId, nodes, localGatewayTransport, requestAuth } = attachment;
+  const { scope, slot, activeConnectionId, nodes, requestAuth } = attachment;
   const emitToOwner = (event: string, payload: unknown) =>
     emitToWindow(createdWindow, event, payload);
   installRemoteGatewayRequestAuth(
     createdWindow.webContents.session.webRequest,
     requestAuth.authorization,
-    { requestOrigin: requestAuth.requestOrigin },
+    { requestOrigin: requestAuth.requestOrigin, blockRequest: requestAuth.blocked },
   );
   const browserPreviewRuntime = createWindowBrowserPreviews(
     createdWindow,
@@ -1087,9 +1075,7 @@ function attachWindow(createdWindow: BrowserWindow, attachment: WindowAttachment
     previewTransport: browserPreviewRuntime.previewTransport,
     artifactHosts,
     nodes,
-    localGatewayTransport,
   });
-  syncLocalTerminalRelay();
   createMenu();
   createdWindow.on("page-title-updated", (event) => {
     event.preventDefault();
@@ -1113,7 +1099,6 @@ function attachWindow(createdWindow: BrowserWindow, attachment: WindowAttachment
   });
   createdWindow.once("closed", () => {
     windowClosed();
-    syncLocalTerminalRelay();
   });
 }
 
@@ -1495,13 +1480,13 @@ function registerIpc(): void {
       }
       const context = contextForEvent(event);
       const identity = manager().getBackendIdentity(context.scope);
-      const onLocalGateway =
-        context.localGatewayTransport === true &&
-        identity.connectionId === LOCAL_CONNECTION_ID &&
-        backend !== null;
+      // A service may be reconnecting when the document loads. Keep its
+      // verified origin; until recovery the window's requests to it are
+      // cancelled before they are sent (`local-window-gateway.ts`).
+      const localGatewayBaseUrl = localWindowGateway.baseUrl(identity.connectionId);
       return {
         baseUrl: manager().getGatewayBaseUrl(context.scope),
-        ...(onLocalGateway && backend ? { localGatewayBaseUrl: backend.origin } : {}),
+        ...(localGatewayBaseUrl ? { localGatewayBaseUrl } : {}),
         connectionId: identity.connectionId,
         backendId: identity.backendId,
         legacyOrigin: identity.legacyOrigin,
@@ -1693,10 +1678,20 @@ async function startApplication(): Promise<void> {
     if (isAgentTest || !saved || saved.backends.length === 0) throw error;
     return error instanceof Error ? error : new Error(String(error));
   };
+  // A service can restart on a different verified control port. Local pages
+  // move their gateway transport there in place; remote pages are untouched.
+  const serviceWindows = createServiceWindowRefresh({
+    currentOrigin: () => (connectionManager ? backend?.origin : undefined),
+    windows: () => windowContexts.values(),
+    boundConnectionId: (scope) => connectionManager?.getBoundConnectionId(scope) ?? null,
+    isQuitting: () => quitReopen.isQuitting(),
+    notifyMoved: (window) => emitToWindow(window, LOCAL_GATEWAY_MOVED_EVENT, null),
+  });
   const startLocal = () =>
     backendProcess.start({
       mode,
       onServiceRestart: () => {
+        serviceWindows.refresh();
         void connectionManager?.refreshLocal().catch(() => undefined);
       },
       onServiceRecovered: () => {
@@ -1713,6 +1708,7 @@ async function startApplication(): Promise<void> {
         localExit.error = undefined;
         backend = client;
         connectionManager?.markLocalBackendAvailable();
+        serviceWindows.refresh();
         void connectionManager?.refreshLocal().catch(() => undefined);
         if (localHandoffStarted) publishConnectionLists();
       },
@@ -1736,9 +1732,6 @@ async function startApplication(): Promise<void> {
       strictGatewayPort: runtimeFlavor === "agent-test",
       credentialSources: runtimeProfile?.credentialSources,
       agentToolsPort: agentToolsPortForRuntime(runtimeFlavor, runtimeProfile),
-      // Before any window exists, so a launch with the setting on never opens
-      // the unfiltered stream only to replace it for the first window.
-      relayTerminalOutput: !readLocalWindowGatewayTransport(dataDir),
       onLogPolicyChanged: applyStoredLogPolicy,
       launchTimeline,
       onEvent: (event, payload) => {
@@ -1837,6 +1830,7 @@ async function startApplication(): Promise<void> {
       if (localExit.error) throw localExit.error;
       if (quitReopen.isQuitting()) return;
       backend = client;
+      if (service) serviceWindows.record(client.origin);
     } catch (error) {
       if (quitReopen.isQuitting()) return;
       localStartError = await handleLocalStartFailure(error);

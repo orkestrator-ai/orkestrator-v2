@@ -2,6 +2,14 @@ import type { BackendId } from "./federation.js";
 
 export const LOCAL_CONNECTION_ID = "local";
 
+/**
+ * Main tells a Local desktop window this (no payload) when the local service
+ * came back on a different verified origin. The page asks its preload for the
+ * current origin and moves its gateway transport there in place, so the
+ * document and anything typed into it survive.
+ */
+export const LOCAL_GATEWAY_MOVED_EVENT = "local-gateway-moved";
+
 export type ConnectionKind = "local" | "remote";
 
 /**

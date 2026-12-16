@@ -4,7 +4,11 @@
  * when the start asks for it (a backend advertising `operations.resultDiffs`).
  */
 import { describe, expect, test } from "bun:test";
-import { unstableRegionsBetween } from "../electron/browser-preview-capture-image";
+import type { CaptureImageLike } from "../electron/browser-preview-capture-page";
+import {
+  maskCaptureImage,
+  unstableRegionsBetween,
+} from "../electron/browser-preview-capture-image";
 import { createHarness, fakeImage, type Json } from "./browser-preview-capture-harness";
 
 const NATIVE = { width: 1_600, height: 1_000 };
@@ -157,6 +161,111 @@ describe("unstable-region sampling", () => {
     expect(harness.manager.getCaptureCapabilities().features.resultCapture).toMatchObject({
       unstableRegions: true,
     });
+  });
+});
+
+describe("comparison bitmap ownership", () => {
+  const size = { width: 2_000, height: 2 };
+  const bytes = size.width * size.height * 4;
+  const scroll = { x: 3, y: 11 };
+
+  function sample(pixels: Buffer, resize = false): CaptureImageLike {
+    const image: CaptureImageLike = {
+      getSize: () => size,
+      resize: () => {
+        throw new Error("unexpected resize");
+      },
+      toPNG: () => {
+        throw new Error("unexpected encoding");
+      },
+      toBitmap: () => pixels,
+    };
+    if (!resize) return image;
+    return {
+      ...image,
+      getScaleFactors: () => [2],
+      toBitmap: () => {
+        throw new Error("expected resize before extraction");
+      },
+      resize: () => image,
+    };
+  }
+
+  for (const resized of [false, true]) {
+    test(`reads both ${resized ? "resized" : "native"} snapshots directly and returns independent geometry`, () => {
+      const before = Buffer.alloc(bytes, 0xff);
+      const after = Buffer.alloc(bytes, 0xff);
+      // The first clock read falls between extraction and comparison. Mark
+      // one cell per input here so a copy of either would miss a change.
+      let started = false;
+      const regions = unstableRegionsBetween(
+        sample(before, resized),
+        sample(after, resized),
+        size,
+        scroll,
+        () => {
+          if (!started) {
+            before[0] = 0;
+            after[32 * 4] = 0;
+            started = true;
+          }
+          return 0;
+        },
+      );
+      const expected = Buffer.alloc(bytes, 0xff);
+      expected[0] = 0;
+      expect(before.equals(expected)).toBe(true);
+      expected[0] = 0xff;
+      expected[32 * 4] = 0;
+      expect(after.equals(expected)).toBe(true);
+      before.fill(0);
+      after.fill(0);
+      // Check every own property, including hidden ones. The result must
+      // contain only plain coordinates, with no buffers or lazy getters.
+      const expectedRegions = [
+        { x: 3, y: 11, width: 16, height: 2 },
+        { x: 35, y: 11, width: 16, height: 2 },
+      ];
+      expect(regions).toEqual(expectedRegions);
+      expect(Reflect.ownKeys(regions!)).toEqual(Reflect.ownKeys(expectedRegions));
+      for (const [index, region] of regions!.entries()) {
+        expect(Object.getPrototypeOf(region)).toBe(Object.prototype);
+        expect(Object.getOwnPropertyDescriptors(region)).toEqual(
+          Object.getOwnPropertyDescriptors(expectedRegions[index]!),
+        );
+      }
+    });
+  }
+
+  test("rejects short and oversized snapshots and preserves inputs on timeout", () => {
+    const pixels = Buffer.alloc(bytes, 0xff);
+    const image = sample(pixels);
+    expect(unstableRegionsBetween(sample(pixels.subarray(1)), image, size, scroll)).toBeNull();
+    expect(
+      unstableRegionsBetween(
+        sample(pixels, true),
+        sample(Buffer.alloc(bytes + 1), true),
+        size,
+        scroll,
+      ),
+    ).toBeNull();
+    const other = Buffer.alloc(bytes);
+    let time = 0;
+    expect(
+      unstableRegionsBetween(image, sample(other), size, scroll, () => (time += 1_001)),
+    ).toBeNull();
+    expect(pixels.equals(Buffer.alloc(bytes, 0xff))).toBe(true);
+    expect(other.equals(Buffer.alloc(bytes))).toBe(true);
+  });
+
+  test("redaction paints a private copy", () => {
+    const pixels = Buffer.alloc(bytes, 0xff);
+    const result = maskCaptureImage(sample(pixels), [{ x: 0, y: 0, width: 1, height: 1 }], size, {
+      createFromBitmap: (bitmap) => sample(bitmap),
+    });
+    expect(result.masked).toBe(true);
+    expect(result.image.toBitmap!().subarray(0, 4)).toEqual(Buffer.from([0x28, 0x23, 0x1f, 0xff]));
+    expect(pixels.equals(Buffer.alloc(bytes, 0xff))).toBe(true);
   });
 });
 

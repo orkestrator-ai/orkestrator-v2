@@ -44,7 +44,7 @@ describe("createOrkestratorScriptPrompt", () => {
     expect(prompt).toContain("`setupLocal`");
   });
 
-  test("guides system packages into aptPackages rather than root steps (to-do 7770)", () => {
+  test("guides system packages into aptPackages rather than root steps (#2220)", () => {
     for (const local of [true, false]) {
       const prompt = createOrkestratorScriptPrompt(local);
       expect(prompt).toContain("`aptPackages`: array of Debian package names (optional)");

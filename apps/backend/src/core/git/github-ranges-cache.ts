@@ -115,7 +115,7 @@ type Fetcher = (
  * Opt-in token for the backend's own `/meta` fetch, for the Container live
  * qualification workflow only: its unseeded C23 step proves the backend
  * fetches and writes the seed itself, and a hosted runner's shared address
- * has usually spent the anonymous allowance (to-do 8322 task 1). The workflow
+ * has usually spent the anonymous allowance (#2544). The workflow
  * sets it to the job token on that one step. Nothing else sets it, so
  * production fetches anonymously (to-do 7549 task 2).
  */

@@ -1023,6 +1023,7 @@ export class NativeAgentProjectionParts {
       lastAssistantReasoningId?: string;
       sessionModelId?: string;
       sessionReasoningId?: string;
+      readOnly?: boolean;
       persistSelection?: boolean;
     } = {},
   ): Promise<NativeAgentComposerState> {
@@ -1031,7 +1032,7 @@ export class NativeAgentProjectionParts {
       const cached = this.catalogs.cachedModels(input.environmentId);
       if (cached) {
         models = cached.models.filter((model) => model.platform === input.agent);
-        if (cached.expiresAt <= this.host.now()) {
+        if (!hints.readOnly && cached.expiresAt <= this.host.now()) {
           // Model discovery can probe several runtimes and take seconds. An
           // expired entry is still perfectly adequate for rendering the
           // transcript and existing picker selection, so refresh it out of the
@@ -1060,7 +1061,7 @@ export class NativeAgentProjectionParts {
               );
             });
         }
-      } else {
+      } else if (!hints.readOnly) {
         const refresh = this.catalogs.refreshModels(input.environmentId);
         if (discoveryInBackground) {
           void refresh

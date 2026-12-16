@@ -3,7 +3,7 @@
 - **ID:** 9818
 - **Status:** open
 - **Date observed:** 2026-11-14 (first), 2026-11-23 (latest)
-- **Test:** `declared Debian packages (to-do 7770) > a restricted gateway runtime installs a declared package and refuses denied ones`
+- **Test:** `declared Debian packages (#2220) > a restricted gateway runtime installs a declared package and refuses denied ones`
 - **File:** `apps/backend/tests/container-live-apt-packages.test.ts`
 - **Host:** GitHub Actions, workflow "Container live qualification", step
   "Live declared Debian packages" (`bun test ... ./tests/container-live-apt-packages.test.ts --parallel=1`),

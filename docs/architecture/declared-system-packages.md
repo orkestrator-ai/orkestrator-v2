@@ -13,8 +13,8 @@ A container project that needs a system library or tool declares it in
 Setup installs the packages from Debian's signed archive before the `root`
 steps and `setupContainer`, in Restricted and Full containers alike. No
 repository command runs as root: the list is data, checked and installed by
-a root-owned installer in the image. Built from to-do
-[7770](../todo/containers-and-environments/7770-declarative-system-packages-for-restricted-containers.md)
+a root-owned installer in the image. Built in [#2220](https://github.com/orkestrator-ai/orkestrator-v2/pull/2220)
+([CI evidence](../development/container-qualification.md#scheduled-linux-qualification))
 on 2026-11-13; `root` steps keep their rule (Full access only, the
 `root-steps-need-full-network` failure).
 

@@ -6,7 +6,7 @@ import { readDefaultBranchConfigText, type GitBlobReader } from "../setup-approv
 
 /**
  * Whether a new restricted runtime should reach Debian's archive: its project
- * declares `aptPackages` (to-do 7770) that setup would install
+ * declares `aptPackages` (#2220) that setup would install
  * (`aptPackagesNeedArchive`; a list setup refuses outright never reaches the
  * archive, so it opens nothing), read from this machine's checkout
  * without fetching, on the first of `branches` that exists there (the

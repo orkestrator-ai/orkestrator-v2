@@ -64,21 +64,38 @@ export function resolveWindowRequestAuthorization(
  * One request authorizer per window, over its command scope and every node
  * scope. Request hooks can outlive their window; a released scope authorizes
  * nothing.
+ *
+ * `localBlocked` names the local direct transport requests that must not be
+ * sent at all (a suspended or superseded service route). It applies only to
+ * a window on Local, and it wins over the window's node scopes: a node tunnel
+ * that now listens on a retired Local port must not be handed a stale Local
+ * command with its own bearer. A desktop window's node scopes reach their
+ * nodes over main's IPC, never through the local `invoke` and `events`
+ * routes `localBlocked` names, so no request of theirs is refused here; their
+ * other gateway paths (files, previews) keep their bearer.
  */
 export function createWindowRequestAuthorization(
   manager: RequestAuthorizationManager,
   context: RequestAuthorizationWindow,
   localAuthorization: ((url: string) => string | null) | null,
+  localBlocked: ((url: string) => boolean) | null = null,
 ): {
   authorization: (url: string) => string | null;
   requestOrigin: (url: string) => string | null;
+  blocked: (url: string) => boolean;
 } {
+  const onLocal = () => manager.getBoundConnectionId(context.scope) === LOCAL_CONNECTION_ID;
   const local = (url: string): string | null =>
-    localAuthorization && manager.getBoundConnectionId(context.scope) === LOCAL_CONNECTION_ID
-      ? localAuthorization(url)
-      : null;
+    localAuthorization && onLocal() ? localAuthorization(url) : null;
+  const blocked = (url: string): boolean => localBlocked !== null && onLocal() && localBlocked(url);
   return {
-    authorization: (url) => resolveWindowRequestAuthorization(manager, context, url) ?? local(url),
+    // Checked before any scope's bearer is chosen, so a blocked URL gets none
+    // even if a hook ever asked for one without cancelling first.
+    authorization: (url) =>
+      blocked(url)
+        ? null
+        : (resolveWindowRequestAuthorization(manager, context, url) ?? local(url)),
     requestOrigin: (url) => (local(url) ? new URL(url).origin : null),
+    blocked,
   };
 }

@@ -472,6 +472,9 @@ const DIRECT_TRANSPORT_PATHS: ReadonlySet<string> = new Set([
   "/__orkestrator/events",
 ]);
 
+/** How many superseded origins a client keeps refusing direct transport to. */
+const MAX_RETIRED_ORIGINS = 8;
+
 export type BackendStreamState = "open" | "closed" | "unauthorized";
 
 export type BackendListenOptions = {
@@ -622,10 +625,17 @@ export class BackendHttpClient {
   /** Keep-alive pool for a remote gateway (`remote-gateway-dispatcher.ts`). */
   private readonly dispatcher: FetchDispatcher | undefined;
   private suspended = false;
+  /**
+   * Origins this client served before a retarget moved it, newest last and
+   * at most {@link MAX_RETIRED_ORIGINS}. Direct transport requests to them are
+   * refused (`directTransportBlocked`). Windows move to the new origin, so
+   * only a recent one can still be in use.
+   */
+  private retiredOrigins: string[] = [];
   /** Undefined for ordinary routes, null for a service without HTTPS publication. */
   private serviceWebUrl?: string | null;
-  /** Whether the event stream asks for terminal output; see `setTerminalOutputRelay`. */
-  private relayTerminalOutput: boolean;
+  /** Local renderers subscribe to terminal output themselves. */
+  private readonly local: boolean;
   /**
    * Set for a client whose credential is renewed for it (a workspace grant):
    * told when the gateway refuses the current credential, so a new one is
@@ -670,7 +680,7 @@ export class BackendHttpClient {
       serviceWebUrl?: string | null;
       terminalSendTimeoutMs?: number;
       eventReconnectDelayMs?: number;
-      relayTerminalOutput?: boolean;
+      local?: boolean;
       /** See the field: a workspace connection reopens its grant on a refusal. */
       onCredentialRefused?: () => void;
       /**
@@ -697,7 +707,7 @@ export class BackendHttpClient {
     }
     this.serviceWebUrl = options.serviceWebUrl;
     this.eventReconnectDelayMs = options.eventReconnectDelayMs ?? EVENT_RECONNECT_DELAY_MS;
-    this.relayTerminalOutput = options.relayTerminalOutput ?? true;
+    this.local = options.local ?? false;
     this.onCredentialRefused = options.onCredentialRefused ?? null;
     this.dispatcher = options.dispatcher;
     this.relayedEvents = this.createRelayedEventStream();
@@ -787,7 +797,7 @@ export class BackendHttpClient {
    * The terminals a window shows on this client (their `terminal-output-<id>`
    * events have a listener). Only their output is carried, each on its own
    * socket channel or, where the socket cannot, on a filtered stream. A
-   * client without a terminal socket carries terminal output on its main
+   * remote client without a terminal socket carries terminal output on its main
    * stream as before, so this changes nothing there.
    */
   setTerminalOutputSessions(sessionIds: readonly string[]): void {
@@ -801,7 +811,7 @@ export class BackendHttpClient {
 
   /** The main stream leaves terminal output out: a window takes it elsewhere or not at all. */
   private excludesTerminalOutput(): boolean {
-    return !this.relayTerminalOutput || this.terminalOutput !== null;
+    return this.local || this.terminalOutput !== null;
   }
 
   /**
@@ -875,6 +885,8 @@ export class BackendHttpClient {
    * never reads it, and gets no other route through it.
    */
   directTransportAuthorization(urlValue: string): string | null {
+    // A disconnected service must verify its route again before we send a bearer.
+    if (this.suspended) return null;
     try {
       const url = new URL(urlValue);
       if (url.origin !== this.origin || !DIRECT_TRANSPORT_PATHS.has(url.pathname)) return null;
@@ -884,16 +896,30 @@ export class BackendHttpClient {
     }
   }
 
+  private retireOrigin(previous: string, next: string): void {
+    const kept = this.retiredOrigins.filter((origin) => origin !== previous && origin !== next);
+    if (previous !== next) kept.push(previous);
+    this.retiredOrigins = kept.slice(-MAX_RETIRED_ORIGINS);
+  }
+
   /**
-   * Whether this client's stream carries terminal output, which only a window
-   * on the relay consumes. A change restarts the stream from its cursor. The
-   * reopened stream announces itself, so a relay window gaining the output
-   * reads its exact terminal snapshot first.
+   * Whether a local window's direct transport request must not leave the
+   * machine at all, rather than go out without a bearer: a command or event
+   * request to this client's origin while it is suspended (the route is not
+   * verified, and the port may now belong to another listener), or to an
+   * origin a retarget moved this client away from (a document that has not
+   * moved yet still holds it). Withholding the bearer alone would still
+   * send the command body, and accept the response, from whoever listens.
    */
-  setTerminalOutputRelay(relay: boolean): void {
-    if (this.relayTerminalOutput === relay) return;
-    this.relayTerminalOutput = relay;
-    if (this.listener) this.listen(this.listener.onEvent, this.listener.options);
+  directTransportBlocked(urlValue: string): boolean {
+    try {
+      const url = new URL(urlValue);
+      if (!DIRECT_TRANSPORT_PATHS.has(url.pathname)) return false;
+      if (url.origin === this.origin) return this.suspended;
+      return this.retiredOrigins.includes(url.origin);
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -910,6 +936,7 @@ export class BackendHttpClient {
   ): void {
     this.suspended = false;
     this.serviceWebUrl = options.serviceWebUrl;
+    this.retireOrigin(this.origin, new URL(baseUrl).origin);
     this.baseUrl = baseUrl;
     this.token = token;
     this.relayGrant = options.relayGrant;
@@ -1491,6 +1518,7 @@ export class BackendProcess {
 
   async start(options: {
     mode?: "desktop" | "service";
+    /** The service came back as a new process, or on another origin (after the retarget). */
     onServiceRestart?: () => void;
     /** A service connection reported unavailable is serving again. */
     onServiceRecovered?: () => void;
@@ -1522,8 +1550,6 @@ export class BackendProcess {
     inheritedEnv?: NodeJS.ProcessEnv;
     /** Exact agent tools port (`--agent-tools-port`); agent-test profiles only. */
     agentToolsPort?: number;
-    /** False when no window will need terminal output from this client's stream. */
-    relayTerminalOutput?: boolean;
     onEvent: (event: string, payload: unknown) => void;
     /** Invalidate the desktop connection immediately, before diagnostics drain. */
     onUnavailable?: (error: Error) => void;
@@ -1549,7 +1575,10 @@ export class BackendProcess {
       const signal = this.startAbort!.signal;
       const route = await serviceRoute(options.dataDir, signal);
       signal.throwIfAborted();
-      const client = new BackendHttpClient(route.url, route.token, { serviceWebUrl: route.webUrl });
+      const client = new BackendHttpClient(route.url, route.token, {
+        local: true,
+        serviceWebUrl: route.webUrl,
+      });
       this.detachService = listenToService(
         client,
         options.dataDir,
@@ -1762,7 +1791,7 @@ export class BackendProcess {
       }
       this.info = ready;
       this.client = new BackendHttpClient(ready.url, auth.token, {
-        relayTerminalOutput: options.relayTerminalOutput,
+        local: true,
       });
       this.client.listen(options.onEvent, {
         onStreamState: (state) => {

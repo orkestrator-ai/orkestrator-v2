@@ -225,6 +225,15 @@ export class NativeAgentTranscriptProjection {
     return this.full.pendingRefreshes();
   }
 
+  viewGeneration(input: NativeAgentProgressiveInput, providerSessionId: string) {
+    const { backendInstanceId, sourceGeneration } = this.reads.progressiveIdentity(
+      input,
+      providerSessionId,
+      this.host.providerGeneration(input) ?? `in-process:${input.agent}`,
+    );
+    return { backendInstanceId, sourceGeneration };
+  }
+
   getTranscriptUpdate(
     input: NativeAgentTranscriptUpdateInput,
   ): Promise<NativeAgentTranscriptUpdate> {

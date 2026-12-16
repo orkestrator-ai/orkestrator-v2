@@ -17,6 +17,7 @@ import {
   DomainResolutionSchema,
   PaneLayoutSchema,
   TerminalSessionSchema,
+  ViewUpdateSchema,
 } from "./schemas.js";
 
 const optionalUnknown = Schema.optionalKey(Schema.Unknown);
@@ -342,6 +343,10 @@ export const deletePaneLayoutCommand = defineCommand({
 /** Open kind: readers ignore unknown kinds, allowing new seed types. */
 export const OpenEnvironmentFocusedSeedSchema = Schema.Struct({
   kind: Schema.String,
+  /** Agent views refer to the same saved pane revision even with omitLayout. */
+  layoutRevision: Schema.optionalKey(Schema.Finite),
+  state: Schema.optionalKey(ViewUpdateSchema),
+  transcript: Schema.optionalKey(ViewUpdateSchema),
   /** `kind: "terminal"`: the tab's stable session and its state snapshot. */
   terminal: Schema.optionalKey(
     Schema.Struct({

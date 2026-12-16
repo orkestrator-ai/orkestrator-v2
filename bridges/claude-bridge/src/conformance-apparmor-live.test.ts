@@ -5,8 +5,8 @@
  * - `restricted`: the host must refuse the nested namespace under Ubuntu's
  *   `bwrap-userns-restrict` profile (CI's 26.04 runner, before remediation).
  * - `stock`: whatever the host's stock policy answers, the backend tier and
- *   the pinned CLI must agree with the probe (Ubuntu 24.04, whose answer was
- *   unknown; to-do 0145 task 3). A probe that says `available` while the CLI
+ *   the pinned CLI must agree with the probe (Ubuntu 24.04,
+ *   see #2132). A probe that says `available` while the CLI
  *   fails, or the reverse, fails the phase: every refused answer runs the
  *   real CLI with its sandbox required, which must not read the checkout.
  * - `remediated`: after the runner's profile removal the sandbox must work.

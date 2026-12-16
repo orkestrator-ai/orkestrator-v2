@@ -131,6 +131,7 @@ function currentApi(
 }
 
 export const nativeSessionsClient = domainClient(nativeSessionsDomain, {
+  8: (call) => currentApi(call, true, true),
   7: (call) => currentApi(call, true, true),
   6: (call) => currentApi(call, true, true),
   5: (call) => currentApi(call, true),

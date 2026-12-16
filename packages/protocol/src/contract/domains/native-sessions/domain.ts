@@ -9,6 +9,7 @@
  * stopped advertising `projectionSyncVersions`
  * (docs/architecture/version-compatibility.md, Retired). Version 5 makes
  * provider failure Retry conditional on the current session and failed turn.
+ * Version 8 pairs agent seeds with the generation returned by establishment.
  * Older peers are still accepted (`min: 1`). The next change an older peer
  * cannot handle silently bumps it again; its commands (Phase 7) and events
  * (`./events.ts`) share it.
@@ -17,4 +18,4 @@
  */
 import { defineDomain } from "../../domain.js";
 
-export const nativeSessionsDomain = defineDomain({ name: "native-sessions", version: 7, min: 1 });
+export const nativeSessionsDomain = defineDomain({ name: "native-sessions", version: 8, min: 1 });

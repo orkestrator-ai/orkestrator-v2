@@ -214,7 +214,7 @@ For every switch it records:
   with the fixture tab its arguments name (or a session id an earlier answer
   for that tab returned). `open_environment` is attributed to the tab the
   fixture saves as focused only when `open_environment` seeds that kind of
-  tab (`SEEDED_FOCUS_KINDS`: a terminal today); otherwise it is no tab's. A
+  tab (`SEEDED_FOCUS_KINDS`: a terminal or a resident agent session); otherwise it is no tab's. A
   file tab's reads name no tab, so the file read is attributed by the fixture
   file and the environment's worktree, and the draft read by its draft key. Chromium's request timestamps and the
   trusted input event are aligned to the browser's epoch timeline. The
@@ -238,7 +238,10 @@ For every switch it records:
   before the composer frame. If a cached projection lets the state read run
   beside adoption, the trace links the read to the response that supplied
   that projection's session identity. The report counts dependent request
-  waves only when the trace links them. A layout reply already available at
+  waves only when the trace links them. When the state comes from
+  `open_environment`, the seed starts alongside layout hydration. The tab
+  still waits for ensure or adoption before using it. The trace counts the
+  layout and establishment chain once, with no extra wave for the parallel seed. A layout reply already available at
   input contributes zero wait. Times are relative to the same input event.
   The probe records transition names and timestamps for one fixture tab.
   An error surface with a textbox cannot satisfy the readiness assertion;

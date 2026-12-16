@@ -263,7 +263,7 @@ root_exec /usr/local/bin/update-firewall.sh --list >/dev/null 2>&1 || true
 docker exec --user root "$RUN" /usr/local/bin/update-firewall.sh --list >/dev/null 2>&1 || true
 echo "ran  update-firewall.sh (fixed PATH, image PATH)"
 
-# The declared-package installer (to-do 7770), through node's own sudo grant
+# The declared-package installer (#2220), through node's own sudo grant
 # as workspace-setup.sh calls it, and as root with the image PATH. With no
 # network it refuses a bad name, then gets as far as apt-get update.
 docker exec --user node "$RUN" sudo -n /usr/local/bin/orkestrator-apt-install 'bad;name' >/dev/null 2>&1 \

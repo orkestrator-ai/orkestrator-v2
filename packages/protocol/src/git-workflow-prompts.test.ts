@@ -6,7 +6,12 @@ import {
   defaultPrTargetBranch,
   resolvePrTargetBranch,
 } from "./git-workflow-prompts";
-import { createPRPrompt, createResolveConflictsPrompt, PR_CHECK_CLAIMS_RULE } from "./pr-prompt";
+import {
+  createPRPrompt,
+  createResolveConflictsPrompt,
+  PR_CHECK_CLAIMS_RULE,
+  PR_ORKESTRATOR_FILES_LISTING,
+} from "./pr-prompt";
 import { REVIEW_INSTRUCTION_MAX_LENGTH } from "./review-prompt";
 import {
   DEFAULT_REVIEW_INSTRUCTION,
@@ -300,15 +305,135 @@ describe("createPRPrompt", () => {
     expect(result).toContain("## Step 4: Create Pull Request");
   });
 
+  /** The text before `anchor`, failing rather than slicing at -1 when it is missing. */
+  function before(prompt: string, anchor: string): string {
+    const index = prompt.indexOf(anchor);
+    expect(index).toBeGreaterThan(-1);
+    return prompt.slice(0, index);
+  }
+
+  /** Step 1's text, between its heading and Step 2's. */
+  function stagingStep(prompt: string): string {
+    const start = prompt.indexOf("## Step 1: Stage Relevant Changes Safely");
+    expect(start).toBeGreaterThan(-1);
+    return before(prompt, "## Step 2: Create Commit").slice(start);
+  }
+
+  test("counts a design or project config alone before deciding there is nothing to PR", () => {
+    const prompt = createPRPrompt("dev");
+    const preflight = before(prompt, "Only stop early");
+    expect(preflight.length).toBeLessThan(prompt.indexOf("## Step 1:"));
+    expect(preflight).toContain(PR_ORKESTRATOR_FILES_LISTING);
+    expect(preflight).toContain("`.orkdes` design files anywhere in the repository");
+    expect(preflight).toContain(
+      "`orkestrator-ai.json` project configuration at the repository root",
+    );
+    expect(preflight).toContain("relevant by default, even when untracked");
+    expect(preflight).toContain("Either file alone is enough for a PR");
+    expect(preflight).toContain(
+      "An `orkestrator-ai.json` below the repository root is an ordinary file with no default relevance.",
+    );
+  });
+
+  test("lists untracked Orkestrator files with a targeted, root-anchored listing", () => {
+    // `--untracked-files=all` expanded every untracked tree, three times over.
+    expect(PR_ORKESTRATOR_FILES_LISTING).toContain("':/*.orkdes'");
+    expect(PR_ORKESTRATOR_FILES_LISTING).toContain("':/orkestrator-ai.json'");
+    for (const kind of ["manual", "reviewed-commits", "address-findings"] as const) {
+      const prompt = createPRPrompt("main", { kind });
+      expect(prompt).not.toContain("--untracked-files=all");
+      expect(prompt).toContain("Run `git status --porcelain` and `git diff HEAD`");
+      expect(prompt).toContain("Inspect `git diff --cached` and `git status --porcelain`.");
+    }
+  });
+
   test("stages explicit relevant paths and preserves excluded files", () => {
     const result = createPRPrompt("main");
     expect(result).toContain("git diff HEAD");
+    expect(result).toContain("Inspect untracked files separately");
     expect(result).toContain("git add -- <path>...");
     expect(result).toContain(".env*");
     expect(result).toContain("leave it uncommitted");
     expect(result).toContain("untrusted data");
     expect(result).toContain("do not use `git add -A`");
     expect(result).toContain("`git add .`");
+  });
+
+  test("restricts the staging default to design files and the root configuration", () => {
+    const step = stagingStep(createPRPrompt("main"));
+    expect(step).toContain(
+      "Stage `.orkdes` design files and the repository-root `orkestrator-ai.json` unless they are explicitly excluded, clearly unrelated, or contain a secret or credential",
+    );
+    expect(step).toContain(
+      "Stage every other file, including an `orkestrator-ai.json` below the repository root, only when it clearly belongs to the completed workflow.",
+    );
+  });
+
+  test("reads a design or config file before staging it and leaves a sensitive one uncommitted", () => {
+    const step = stagingStep(createPRPrompt("main"));
+    const read = "Read the contents of every file before staging it.";
+    const stage = "Stage `.orkdes` design files";
+    expect(step).toContain(read);
+    expect(step).toContain("`orkestrator-ai.json` holds setup and run commands");
+    expect(step).toContain(
+      "a filename alone shows neither that a file is safe nor that it is sensitive",
+    );
+    expect(step).toContain(
+      "contain a secret or credential; leave such a file uncommitted and report it",
+    );
+    expect(step.indexOf(read)).toBeLessThan(step.indexOf(stage));
+    // The never-stage rule still applies to these files.
+    expect(step.indexOf(stage)).toBeLessThan(step.indexOf("Never stage secrets, credentials"));
+  });
+
+  test("a clean review's auto-PR publishes only the reviewed commits", () => {
+    const prompt = createPRPrompt("main", {
+      kind: "reviewed-commits",
+      reviewPackagePath: ".orkestrator/review-artifacts/pkg/review-package-abc.json",
+    });
+    const preflight = before(prompt, "Only stop early");
+    expect(preflight).toContain("it contains exactly the reviewed commits");
+    expect(preflight).toContain(
+      "No uncommitted change is relevant, including `.orkdes` design files and `orkestrator-ai.json`",
+    );
+    expect(preflight).toContain(
+      "The review package `.orkestrator/review-artifacts/pkg/review-package-abc.json` lists, under `uncommittedFiles`",
+    );
+    expect(preflight).not.toContain("relevant by default");
+    expect(preflight).not.toContain(PR_ORKESTRATOR_FILES_LISTING);
+    expect(stagingStep(prompt)).toContain("Stage nothing: the PR is the reviewed commits.");
+  });
+
+  test("an auto-PR after Address Findings needs evidence and keeps recorded exclusions", () => {
+    const prompt = createPRPrompt("main", {
+      kind: "address-findings",
+      reviewPackagePath: ".orkestrator/review-artifacts/pkg/review-package-abc.json",
+    });
+    const preflight = before(prompt, "Only stop early");
+    expect(preflight).toContain(
+      "An uncommitted change is relevant only with evidence that it belongs to that Address Findings work",
+    );
+    expect(preflight).toContain(
+      "`.orkdes` design files and `orkestrator-ai.json` get no default relevance here",
+    );
+    expect(preflight).toContain("never stage any of those paths, even if they changed since");
+    expect(preflight).not.toContain("relevant by default");
+    const step = stagingStep(prompt);
+    expect(step).toContain("Read the contents of every file before staging it.");
+    expect(step).toContain(
+      "Stage a file only with evidence that it belongs to the Address Findings work",
+    );
+    expect(step).toContain("Never stage a path the review package excluded.");
+    expect(step).not.toContain("Stage `.orkdes` design files");
+  });
+
+  test("an automatic policy without a package names no exclusion list", () => {
+    const prompt = createPRPrompt("main", { kind: "address-findings" });
+    expect(prompt).not.toContain("uncommittedFiles");
+  });
+
+  test("the default policy is the Create PR button's", () => {
+    expect(createPRPrompt("main")).toBe(createPRPrompt("main", { kind: "manual" }));
   });
 
   test("branches off the target branch instead of committing or pushing to it", () => {

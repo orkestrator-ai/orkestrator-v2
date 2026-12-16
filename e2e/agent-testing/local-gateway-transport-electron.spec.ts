@@ -34,8 +34,7 @@ import { watchElectronStartup } from "./electron-startup-recovery";
 import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
- * The `localWindowGatewayTransport` setting in a real Electron window, off and
- * on (#1741). Each run writes the counts recorded in that to-do: one
+ * A local gateway window records the cost of one
  * terminal printing LINE_COUNT lines with one window open. It also records
  * Electron main's CPU time (`process.cpuUsage()`) and the window's renderer CPU
  * time while idle, during that load and during a BURST_LINES burst with no
@@ -76,7 +75,7 @@ type CpuSample = { mainMicros: number; rendererSeconds: number; at: number };
 type CpuWindow = { wallMs: number; mainCpuMs: number; rendererCpuMs: number };
 type Frames = { count: number; desynced: number; tail: string };
 type Counts = {
-  mode: "relay" | "gateway";
+  mode: "gateway";
   idle: CpuWindow;
   /** Idle again, polling the page as the load windows do: the harness's own floor. */
   idlePolled: CpuWindow;
@@ -345,12 +344,12 @@ async function instrumentPage(window: Page): Promise<void> {
   });
 }
 
-async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise<Counts> {
-  const root = path.join(temporaryRoot, mode);
+async function runScenario(temporaryRoot: string): Promise<Counts> {
+  const root = path.join(temporaryRoot, "gateway");
   let vite: ChildProcess | null = null;
   let app: ElectronApplication | null = null;
   try {
-    const stack = await startTransportStack(mode, root, `electron-transport-${mode}`);
+    const stack = await startTransportStack(root, `electron-transport-gateway`);
     vite = stack.vite;
     const { profile, profilePath, projectPath, rendererUrl } = stack;
     const headless = headlessElectronRequested();
@@ -387,9 +386,9 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
       connection: Boolean((globalThis.window as RendererWindow).orkestrator?.eventStreamConnection),
     }));
     expect(composed.gateway, "a local window is never a remote gateway client").toBe(false);
-    expect(composed.host).toBe(mode === "gateway");
-    expect(composed.connection).toBe(mode === "gateway");
-    if (mode === "gateway") expect(composed.hostKeys).toEqual(["api", "baseUrl"]);
+    expect(composed.host).toBe(true);
+    expect(composed.connection).toBe(true);
+    expect(composed.hostKeys).toEqual(["api", "baseUrl"]);
 
     const invoke = <T>(command: string, args: Record<string, unknown> = {}) =>
       window.evaluate(
@@ -574,7 +573,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     await expect.poll(renderedOutput, { timeout: 30_000 }).toContain("LOAD-42");
     await expect.poll(async () => (await frames()).count, { timeout: 30_000 }).toBeGreaterThan(0);
     await mkdir(previewDir, { recursive: true });
-    await window.screenshot({ path: path.join(previewDir, `local-transport-${mode}.png`) });
+    await window.screenshot({ path: path.join(previewDir, `local-transport-gateway.png`) });
 
     const relay = { ...(await relayState()) };
     const main = await mainState();
@@ -590,7 +589,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     };
     await expect.poll(output, { timeout: 60_000 }).toContain("BURST-42");
 
-    // Two windows on the same terminal: the relay sends every event to both.
+    // Two windows on the same terminal: each window has its own stream.
     const secondOpened = electronApp.waitForEvent("window", {
       predicate: (page) => page.url().startsWith(rendererUrl),
       timeout: 60_000,
@@ -599,7 +598,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     const extra = await secondOpened;
     extra.setDefaultTimeout(20_000);
     await startup.waitForTitle(extra, profile.electronTitle, { timeoutMs: 60_000 });
-    expect(await extra.evaluate(() => "orkestratorDesktopHost" in window)).toBe(mode === "gateway");
+    expect(await extra.evaluate(() => "orkestratorDesktopHost" in window)).toBe(true);
     await openEnvironment(target.name, extra);
     await expect(extra.locator(".xterm:visible").first()).toBeVisible({ timeout: 60_000 });
     await closeDevTools(electronApp);
@@ -612,7 +611,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     const twoBurst = await measureInTerminal(
       `seq 1 ${BURST_LINES}; echo TWO-BURST-$((40+2))`,
       "TWO-BURST-42",
-      PROFILE ? `${mode}-two-window-burst` : undefined,
+      PROFILE ? `gateway-two-window-burst` : undefined,
     );
     const twoWindows = {
       load: twoLoad,
@@ -622,7 +621,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     await extra.close();
 
     const counts: Counts = {
-      mode,
+      mode: "gateway",
       idle,
       idlePolled,
       load,
@@ -642,9 +641,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
       terminalFramesDelivered: (await frames()).count,
     };
 
-    if (mode === "relay") {
-      expect(relay.terminal, "the relay carries terminal output").toBeGreaterThan(0);
-    } else {
+    {
       expect(relay.terminal, "main relays no terminal output to this window").toBe(0);
       expect(relay.events, "main relays no backend event to this window").toBe(0);
       expect(main.events.every((url) => url.includes("excludeEvents=terminal-output-"))).toBe(true);
@@ -724,7 +721,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     await expect.poll(output, { timeout: 30_000 }).toContain("BACK-ACTIVE-42");
     await expect.poll(renderedOutput, { timeout: 30_000 }).toContain("BACK-ACTIVE-42");
 
-    if (mode === "gateway") {
+    {
       // Delay main's first save so pagehide queues a newer, large revision
       // while the old IPC response is still pending. No renderer promise is
       // awaited by the unload listener.
@@ -774,10 +771,8 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     });
     await openEnvironment(target.name);
     await expect(window.locator(".xterm:visible").first()).toBeVisible({ timeout: 60_000 });
-    await expect
-      .poll(() => window.evaluate(() => "orkestratorDesktopHost" in window))
-      .toBe(mode === "gateway");
-    if (mode === "gateway") {
+    await expect.poll(() => window.evaluate(() => "orkestratorDesktopHost" in window)).toBe(true);
+    {
       await expect
         .poll(
           async () => {
@@ -793,68 +788,11 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
     expect(await output()).toContain("BACK-ACTIVE-42");
     await expect.poll(renderedOutput, { timeout: 30_000 }).toContain("BACK-ACTIVE-42");
     await window.screenshot({
-      path: path.join(previewDir, `local-transport-${mode}-after-reload.png`),
+      path: path.join(previewDir, `local-transport-gateway-after-reload.png`),
     });
 
-    let client = window;
-    if (mode === "relay") {
-      // The switch changes only the windows created after it: this one stays on
-      // the relay, the next one takes the gateway, and main's own stream gives
-      // up terminal output once no open window takes it from there.
-      await window.getByRole("button", { name: "Global settings", exact: true }).click();
-      await window
-        .getByRole("navigation", { name: "Settings sections" })
-        .getByRole("button", { name: "Experimental", exact: true })
-        .click();
-      const toggle = window.getByRole("switch", {
-        name: "Use the direct transport for new windows",
-      });
-      await expect(toggle).toHaveAttribute("aria-checked", "false");
-      await window.screenshot({ path: path.join(previewDir, "local-transport-setting-off.png") });
-      await toggle.click();
-      await expect(toggle).toHaveAttribute("aria-checked", "true");
-      await expect
-        .poll(async () => {
-          const config = JSON.parse(
-            await readFile(path.join(profile.dataDir, "config.json"), "utf8"),
-          );
-          return config.global.localWindowGatewayTransport;
-        })
-        .toBe(true);
-      await window.screenshot({ path: path.join(previewDir, "local-transport-setting-on.png") });
-      await electronApp.evaluate(({ BrowserWindow }) => {
-        BrowserWindow.getAllWindows()[0]!.setSize(800, 600);
-      });
-      await toggle.scrollIntoViewIfNeeded();
-      await window.screenshot({
-        path: path.join(previewDir, "local-transport-setting-on-narrow.png"),
-      });
-
-      const opened = electronApp.waitForEvent("window", {
-        predicate: (page) => page.url().startsWith(rendererUrl),
-        timeout: 60_000,
-      });
-      await clickNewWindow(electronApp);
-      const second = await opened;
-      await startup.waitForTitle(second, /electron-transport-relay/, { timeoutMs: 60_000 });
-      expect(await second.evaluate(() => "orkestratorDesktopHost" in window)).toBe(true);
-      expect(await window.evaluate(() => "orkestratorDesktopHost" in window)).toBe(false);
-      expect(
-        await second.evaluate(() =>
-          (globalThis.window as RendererWindow).orkestrator!.invoke("get_config"),
-        ),
-      ).toBeTruthy();
-      expect((await mainState()).events.at(-1)).not.toContain("excludeEvents");
-
-      await window.close();
-      await expect
-        .poll(async () => (await mainState()).events.at(-1), { timeout: 30_000 })
-        .toContain("excludeEvents=terminal-output-");
-      client = second;
-    }
-
     for (const environment of created) {
-      await client
+      await window
         .evaluate(
           (id) =>
             (globalThis.window as RendererWindow).orkestrator!.invoke("stop_environment", {
@@ -864,7 +802,7 @@ async function runScenario(mode: Counts["mode"], temporaryRoot: string): Promise
         )
         .catch(() => undefined);
     }
-    if (mode === "gateway") {
+    {
       // Relaunch in non-development mode: a Vite-mode process correctly refuses
       // IPC from file://. Disposable resources use the production renderer,
       // backend bundle, preload and trust rules, without installing a package.
@@ -990,32 +928,30 @@ test.beforeAll(() => {
   expect(build.status, `${build.stdout}\n${build.stderr}`).toBe(0);
 });
 
-for (const mode of ["relay", "gateway"] as const) {
-  test(`a local window on the ${mode} transport shows terminal output and recovers`, async () => {
-    test.setTimeout(300_000);
-    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-electron-transport-"));
-    try {
-      const counts = await runScenario(mode, temporaryRoot);
-      // A healthy renderer can also boot from the shared cache. Check where
-      // the real Vite child committed its optimized dependencies.
-      expect(
-        existsSync(path.join(temporaryRoot, mode, "vite-cache", "deps", "_metadata.json")),
-        "Vite committed optimized dependencies to this scenario's private cache",
-      ).toBe(true);
-      await mkdir(countsDir, { recursive: true });
-      await writeFile(path.join(countsDir, `${mode}.json`), `${JSON.stringify(counts, null, 2)}\n`);
-    } finally {
-      await rm(temporaryRoot, { recursive: true, force: true });
-    }
-  });
-}
+test(`a local window on the gateway transport shows terminal output and recovers`, async () => {
+  test.setTimeout(300_000);
+  const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "orkestrator-electron-transport-"));
+  try {
+    const counts = await runScenario(temporaryRoot);
+    // A healthy renderer can also boot from the shared cache. Check where
+    // the real Vite child committed its optimized dependencies.
+    expect(
+      existsSync(path.join(temporaryRoot, "gateway", "vite-cache", "deps", "_metadata.json")),
+      "Vite committed optimized dependencies to this scenario's private cache",
+    ).toBe(true);
+    await mkdir(countsDir, { recursive: true });
+    await writeFile(path.join(countsDir, `gateway.json`), `${JSON.stringify(counts, null, 2)}\n`);
+  } finally {
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+});
 
 test("renderer Close application drains the backend before persisting the desktop stop marker", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "orkestrator-renderer-quit-"));
   let stack: Awaited<ReturnType<typeof startTransportStack>> | undefined;
   let app: ElectronApplication | undefined;
   try {
-    stack = await startTransportStack("relay", root, "renderer-quit");
+    stack = await startTransportStack(root, "renderer-quit");
     const headless = headlessElectronRequested();
     app = await electron.launch({
       executablePath: electronExecutable,

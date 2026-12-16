@@ -3,8 +3,10 @@ import { describe, expect, test } from "bun:test";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { createPRPrompt } from "@orkestrator/protocol/pr-prompt";
 import {
+  launchMultiReviewAutoPr,
   launchPrAgent,
   launchResolveConflictsAgent,
+  multiReviewAutoPrStagingPolicy,
   queueAutoPr,
   supersedePendingAutoPr,
 } from "./auto-pr.js";
@@ -146,6 +148,67 @@ describe("a launch reply with no acknowledgement", () => {
       input,
     );
     expect(outcome).toMatchObject({ kind: "launched", tabId: "pr-tab" });
+  });
+
+  const reviewPackagePath = ".orkestrator/review-artifacts/pkg/review-package-abc.json";
+
+  async function autoPrPrompt(fields: Partial<MultiReviewWorkflow>): Promise<string> {
+    let prompt: unknown;
+    const outcome = await launchMultiReviewAutoPr(
+      async (command, args) => {
+        if (command === "launch_native_agent_job") prompt = (args as { prompt?: unknown }).prompt;
+        return { status: "accepted", tabId: "pr-tab" };
+      },
+      storage,
+      workflow({ environmentId: "env-1", targetBranch: "main", ...fields }),
+      "request-1",
+    );
+    expect(outcome).toMatchObject({ kind: "launched" });
+    expect(typeof prompt).toBe("string");
+    return prompt as string;
+  }
+
+  test("a clean review's auto-PR adds no local edits and names the recorded exclusions", async () => {
+    const prompt = await autoPrPrompt({
+      autoPrLaunch: { state: "pending", requestId: "request-1", basis: "clean-review" },
+      reviewPackage: { filePath: reviewPackagePath } as MultiReviewWorkflow["reviewPackage"],
+    });
+    expect(prompt).toBe(createPRPrompt("main", { kind: "reviewed-commits", reviewPackagePath }));
+    // A draft design or a local config edit left out of review is not swept in.
+    expect(prompt).not.toContain("relevant by default");
+    expect(prompt).toContain(reviewPackagePath);
+  });
+
+  test("an auto-PR after Address Findings needs evidence for each uncommitted path", async () => {
+    const prompt = await autoPrPrompt({
+      autoPrLaunch: { state: "pending", requestId: "request-1" },
+      reviewPackage: { filePath: reviewPackagePath } as MultiReviewWorkflow["reviewPackage"],
+    });
+    expect(prompt).toBe(createPRPrompt("main", { kind: "address-findings", reviewPackagePath }));
+    expect(prompt).not.toContain("relevant by default");
+  });
+
+  test("a workflow without a package still gets an automatic policy", () => {
+    expect(multiReviewAutoPrStagingPolicy(workflow({}))).toEqual({ kind: "address-findings" });
+    expect(
+      multiReviewAutoPrStagingPolicy(
+        workflow({ autoPrLaunch: { state: "pending", requestId: "r", basis: "clean-review" } }),
+      ),
+    ).toEqual({ kind: "reviewed-commits" });
+  });
+
+  test("a Create PR request keeps the manual design and config default", async () => {
+    let prompt: unknown;
+    await launchPrAgent(
+      async (command, args) => {
+        if (command === "launch_native_agent_job") prompt = (args as { prompt?: unknown }).prompt;
+        return { status: "accepted", tabId: "pr-tab" };
+      },
+      storage,
+      input,
+    );
+    expect(prompt).toBe(createPRPrompt("main", { kind: "manual" }));
+    expect(prompt).toContain("relevant by default, even when untracked");
   });
 
   // A reply that is not an object used to throw a TypeError out of the launch

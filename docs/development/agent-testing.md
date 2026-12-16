@@ -2156,7 +2156,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 \
   web-annotations-electron.spec.ts --workers=1
 ```
 
-The gateway case of `local-gateway-transport-electron.spec.ts` relaunches
+The recovery case of `local-gateway-transport-electron.spec.ts` relaunches
 Electron from the production bundles, so build them first
 (`bun run --cwd apps/backend build` and `bun x turbo run build --filter=@orkestrator/web`);
 without them the relaunched window closes at start because `backend/main.js`
@@ -2202,7 +2202,7 @@ Two things a spec has to do the way the app does (to-do 8301, retired
 2026-11-17, found both on mbp3's display):
 
 - **Reload a window after switching its connection.** A Local window's
-  `window.orkestrator` uses the direct gateway transport by default, and its
+  `window.orkestrator` uses the direct gateway transport, and its
   address is fixed when the page loads. The app reloads after a connect or
   switch (`reloadAfterConnectionChange`); a spec that calls
   `orkestrator.connections.connect` or `use` and then sends commands from the
@@ -2268,7 +2268,7 @@ receives (`blink.mojom.DevToolsSessionHost`) and its
 over the network, such as a window on the direct local transport, pays this.
 One that gets it over IPC, as on the relay, hardly does. So the main-process
 CPU that `local-gateway-transport-electron.spec.ts` records is good for
-comparing runs of that spec, not for comparing the two transports. It closes the
+comparing runs of that spec under the same instrumentation. It closes the
 development DevTools windows before it measures, but it cannot detach
 Playwright.
 
@@ -2283,7 +2283,7 @@ seconds before sampling; direct terminal listeners wait for stream readiness
 before applying their initial snapshot. Recovery snapshots are fetched only
 for a new desync, and results record per-window desync counts. It is opt-in and writes
 `output/agent-testing/local-transport-counts/no-devtools.json`, three
-alternating runs per transport by default (`ORKESTRATOR_LOCAL_TRANSPORT_CPU_RUNS`,
+gateway runs by default (`ORKESTRATOR_LOCAL_TRANSPORT_CPU_RUNS`,
 a positive integer from 1 to 10). Results identify the workload as
 `mounted-terminals`; the earlier 5760 figures used custom listeners without
 mounted terminal views. Failed startup stops Vite immediately, and profilers

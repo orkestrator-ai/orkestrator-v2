@@ -57,7 +57,6 @@ export const RESETTABLE_GLOBAL_SETTING_KEYS = [
   "experimentalScheduling",
   "experimentalSelfImprovement",
   "experimentalTmux",
-  "localWindowGatewayTransport",
   "debugLogging",
 ] as const;
 

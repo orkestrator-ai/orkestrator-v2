@@ -161,9 +161,12 @@ export function listenToService(
         const next = await serviceRoute(dataDir, signal, route.installation);
         signal.throwIfAborted();
         const preserveCursor = generation === next.generation;
+        // A route that moved needs the same rebinding as a restart: Local
+        // windows hold the old origin until they are told to move.
+        const moved = new URL(next.url).origin !== client.origin;
         generation = next.generation;
         client.retarget(next.url, next.token, { preserveCursor, serviceWebUrl: next.webUrl });
-        if (!preserveCursor) onRestart?.();
+        if (!preserveCursor || moved) onRestart?.();
         return;
       } catch (error) {
         if (signal.aborted) throw error;

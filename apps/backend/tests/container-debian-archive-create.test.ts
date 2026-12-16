@@ -16,7 +16,7 @@ import {
   writeGithubRangesSeedFixture,
 } from "./container-lifecycle-fixtures";
 
-// Which new runtimes reach Debian's archive (to-do 7770): createDockerContainer
+// Which new runtimes reach Debian's archive (#2220): createDockerContainer
 // adds deb.debian.org to the workload's and the gateway's ALLOWED_DOMAINS and
 // labels the runtime orkestrator-debian-archive=1 only for a restricted
 // runtime behind an egress gateway, from an image with apt-packages=1, whose
@@ -194,7 +194,7 @@ const GATEWAY_IMAGE = {
 };
 const DECLARES = { aptPackages: ["libvips-dev"] };
 
-describe("Debian's archive for a new runtime (to-do 7770)", () => {
+describe("Debian's archive for a new runtime (#2220)", () => {
   test("a restricted gateway runtime for a declaring project gets the archive and the label", async () => {
     const { workload, gateway } = await create({ capabilities: GATEWAY_IMAGE, config: DECLARES });
     expect(gateway).not.toBeNull();

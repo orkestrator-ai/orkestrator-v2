@@ -8,14 +8,11 @@ import { ownProcessGroup } from "../process-cleanup";
 import { withStartingProcess } from "./local-gateway-transport-lifecycle";
 import { recordProcessOutput } from "./electron-diagnostics";
 import { expect } from "./electron-fixtures";
-import { seedLocalWindowTransport } from "./local-window-transport-config";
 
 /**
  * The disposable profile, fixture repository and Vite renderer both local
- * transport specs run a window against, with the transport chosen by `mode`.
+ * transport specs run a window against.
  */
-
-export type TransportMode = "relay" | "gateway";
 
 export const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 export const packageRoot = path.join(repositoryRoot, "apps", "desktop");
@@ -52,9 +49,8 @@ export type TransportStack = {
   electronOverrides: Record<string, string>;
 };
 
-/** A fresh profile under `root` with the transport setting for `mode`, and its Vite. */
+/** A fresh profile under `root`, and its Vite. */
 export async function startTransportStack(
-  mode: TransportMode,
   root: string,
   profileId: string,
 ): Promise<TransportStack> {
@@ -76,9 +72,6 @@ export async function startTransportStack(
     profile,
     path.join(repositoryRoot, "test-fixtures", "agent-project"),
   );
-  // Each run states its transport: since to-do 4501 task 2 the direct one is
-  // the default, so only an explicit `false` gives the relay.
-  await seedLocalWindowTransport(profile.dataDir, mode === "gateway");
   const rendererUrl = `http://127.0.0.1:${rendererPort}`;
   const vite = spawn("bun", ["run", "dev"], {
     cwd: webRoot,

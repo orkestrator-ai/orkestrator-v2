@@ -18,6 +18,7 @@ import type {
   PromptQueueEditRenewResult,
 } from "@/lib/prompt-queue-edit";
 import { terminalWriteWasDelivered } from "@/lib/backend/shared";
+import type { EstablishedNativeAgentSession } from "@orkestrator/protocol/contract/domains/native-sessions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type {
   AgentInteractionApplyOutcome,
@@ -27,7 +28,6 @@ import type {
 } from "@orkestrator/protocol/agent-interactions";
 import type {
   PersistedWorkflowRecord,
-  PersistedNativeAgentSession,
   PersistedComposeDraft,
   SavedComposeDraft,
   PersistedFileDraft,
@@ -214,9 +214,11 @@ export function createWorkflowsApi(client: BackendClient) {
     fastMode?: boolean;
     executionProfileId?: string;
     parameterValues?: Record<string, string | boolean>;
-  }): Promise<PersistedNativeAgentSession & { modelSubstitution?: NativeAgentModelSubstitution }> {
+  }): Promise<
+    EstablishedNativeAgentSession & { modelSubstitution?: NativeAgentModelSubstitution }
+  > {
     return asWebModel<
-      PersistedNativeAgentSession & { modelSubstitution?: NativeAgentModelSubstitution }
+      EstablishedNativeAgentSession & { modelSubstitution?: NativeAgentModelSubstitution }
     >(native().ensure_native_agent_session(input));
   }
 
@@ -234,8 +236,8 @@ export function createWorkflowsApi(client: BackendClient) {
     fastMode?: boolean;
     executionProfileId?: string;
     controls?: NativeAgentControlUpdate;
-  }): Promise<PersistedNativeAgentSession> {
-    return asWebModel<PersistedNativeAgentSession>(native().adopt_native_agent_session(input));
+  }): Promise<EstablishedNativeAgentSession> {
+    return asWebModel<EstablishedNativeAgentSession>(native().adopt_native_agent_session(input));
   }
 
   async function getNativeAgentProjection<TMessage = unknown>(input: {

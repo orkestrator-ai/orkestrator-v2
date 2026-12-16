@@ -1,6 +1,6 @@
 /**
  * Debian packages a project declares in `orkestrator-ai.json`'s `aptPackages`
- * field (to-do 7770).
+ * field (#2220).
  *
  * A container installs them through the image's root-owned
  * `orkestrator-apt-install` (`docker/orkestrator-apt-install.sh`), which is

@@ -36,6 +36,52 @@ function installHarness(options: RemoteGatewayRequestAuthOptions = {}) {
 }
 
 describe("remote gateway renderer request authentication", () => {
+  test("cancels a blocked request before it is sent, and sends the rest", () => {
+    const harness = installHarness({
+      blockRequest: (url) => url === "http://127.0.0.1:50123/__orkestrator/invoke",
+    });
+    const blocked = mock(() => undefined);
+    harness.beforeHeaders()(
+      {
+        url: "http://127.0.0.1:50123/__orkestrator/invoke",
+        requestHeaders: { Origin: "file://" },
+        resourceType: "xhr",
+      },
+      blocked,
+    );
+    expect(blocked).toHaveBeenCalledWith({ cancel: true });
+    const sent = mock(() => undefined);
+    harness.beforeHeaders()(
+      {
+        url: "https://desk.example/__orkestrator/invoke",
+        requestHeaders: {},
+        resourceType: "xhr",
+      },
+      sent,
+    );
+    expect(sent).toHaveBeenCalledWith({
+      requestHeaders: { Authorization: "Bearer gateway-token", Origin: "https://orkestrator.dev" },
+    });
+  });
+
+  test("a block check that throws sends the request without a credential", () => {
+    const harness = installHarness({
+      blockRequest: () => {
+        throw new Error("window gone");
+      },
+    });
+    const callback = mock(() => undefined);
+    harness.beforeHeaders()(
+      {
+        url: "https://desk.example/__orkestrator/invoke",
+        requestHeaders: { Authorization: "Bearer ambient" },
+        resourceType: "xhr",
+      },
+      callback,
+    );
+    expect(callback).toHaveBeenCalledWith({ requestHeaders: {} });
+  });
+
   test("presents the origin it is given in place of the hosted client's", () => {
     const harness = installHarness({ requestOrigin: () => "https://desk.example" });
     const callback = mock(() => undefined);

@@ -211,6 +211,20 @@ describe("NativeAgentSessionTitles", () => {
     expect(h.records.size).toBe(0);
   });
 
+  test("a read-only seed does not persist a matching provider title", async () => {
+    const h = harness();
+    h.records.set("session-1", {
+      providerSessionId: "provider-1",
+      title: "Existing",
+      source: "fallback",
+    });
+    expect(h.titles.resolve(h.read({ transient: true, providerTitle: "Existing" }))).toBe(
+      "Existing",
+    );
+    await settle(h.titles);
+    expect(h.records.get("session-1")?.pushed).toBeUndefined();
+  });
+
   test("transient reads never choose or push", async () => {
     const h = harness();
     h.titles.resolve(h.read({ transient: true }));

@@ -10,9 +10,9 @@ import {
 } from "@orkestrator/protocol/node-events";
 
 import { BackendHttpClient } from "../../desktop/electron/backend-process";
-import { ConnectionManager } from "../../desktop/electron/connection-manager";
 import {
   DesktopWindowContexts,
+  type DesktopWindowConnections,
   type DesktopWindowContextRecord,
 } from "../../desktop/electron/desktop-window-contexts";
 import { registerFederationIpc } from "../../desktop/electron/federation-ipc";
@@ -30,8 +30,8 @@ import {
 
 /**
  * The desktop's relay end to end: the real preload API, IPC handlers, window
- * bookkeeping, connection manager and backend client, against a real gateway.
- * Only Electron's own IPC pipe and web contents are stand-ins.
+ * bookkeeping and backend client, against a real gateway.
+ * The fixture supplies the remote binding, IPC pipe and web contents.
  */
 
 const LEAF = "bk_leaf" as BackendId;
@@ -117,20 +117,34 @@ async function startDesktop(
   const client = new BackendHttpClient(info.url, info.token, {
     eventReconnectDelayMs: options.reconnectDelayMs ?? 5,
   });
-  const manager = new ConnectionManager({
-    localBackend: client,
-    secureStorage: {
-      isAsyncEncryptionAvailable: async () => false,
-      encryptStringAsync: async (value: string) => Buffer.from(value),
-      decryptStringAsync: async (value: Buffer) => ({
-        result: value.toString(),
-        shouldReEncrypt: false,
-      }),
+  const remote = "remote-fixture";
+  const bindings = new Map<string, string>();
+  const manager: DesktopWindowConnections = {
+    getConnectionId: (scope = "") => bindings.get(scope) ?? LOCAL_CONNECTION_ID,
+    release: (scope) => {
+      bindings.delete(scope);
     },
-    onEvent: () => undefined,
-    onConnectionEvent: (connectionId, event, payload) =>
-      windows.relayBackendEvent(connectionId, event, payload),
-  });
+    setRelayedEvents: (id, events) => {
+      expect(id).toBe(remote);
+      client.setRelayedEvents(events);
+    },
+    relayedEventReady: (id, event) => {
+      expect(id).toBe(remote);
+      return client.relayedEventReady(event);
+    },
+    connect: () => {
+      throw new Error("not used");
+    },
+    forget: () => {
+      throw new Error("not used");
+    },
+    use: () => {
+      throw new Error("not used");
+    },
+    getList: () => {
+      throw new Error("not used");
+    },
+  };
   const windows: DesktopWindowContexts<DesktopWindowContextRecord> = new DesktopWindowContexts({
     connections: () => manager,
     createPreviews: () => {
@@ -144,8 +158,7 @@ async function startDesktop(
     menuChanged: () => undefined,
     logger: { warn: () => undefined },
   });
-  await manager.initialize();
-  client.listen((event, payload) => manager.handleLocalEvent(event, payload));
+  client.listen((event, payload) => windows.relayBackendEvent(remote, event, payload));
   cleanups.push(() => client.stopListening());
 
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
@@ -186,39 +199,36 @@ async function startDesktop(
     return { ipc, contents };
   }
 
-  async function record(id: number, scope: string, extra = {}) {
-    await manager.bind(scope, LOCAL_CONNECTION_ID);
+  function record(id: number, scope: string, connectionId = remote) {
+    bindings.set(scope, connectionId);
     return {
       window: { isDestroyed: () => false },
       scope,
       slot: id,
-      previewConnectionId: LOCAL_CONNECTION_ID,
+      previewConnectionId: connectionId,
       browserPreviewManager: { destroyAll: () => undefined },
       previewTransport: { disposeAll: async () => undefined },
       artifactHosts: { dispose: () => undefined },
-      ...extra,
     };
   }
 
   return {
     client,
     windows,
-    /** A window on Local that takes events from main (`localWindowGatewayTransport` off). */
     async openRelayWindow() {
       const id = nextRendererId++;
       const { ipc, contents } = rendererIpc(id);
       const close = windows.register({
-        ...(await record(id, `window-${id}`)),
+        ...record(id, `window-${id}`),
         contents,
       } as never);
       return { id, api: createOrkestratorElectronApi(ipc), ipc, close };
     },
-    /** A window on Local with `localWindowGatewayTransport` on. */
     async openGatewayWindow() {
       const id = nextRendererId++;
       const { ipc, contents } = rendererIpc(id);
       windows.register({
-        ...(await record(id, `window-${id}`, { localGatewayTransport: true })),
+        ...record(id, `window-${id}`, LOCAL_CONNECTION_ID),
         contents,
       } as never);
       return { id, api: createOrkestratorElectronApi(ipc) };
@@ -393,7 +403,7 @@ describe("a renderer going away", () => {
   });
 });
 
-describe("two local windows on the relay", () => {
+describe("two remote windows on the relay", () => {
   test("each receive what they watch", async () => {
     const { gateway, info } = await startBackend();
     const desktop = await startDesktop(info);

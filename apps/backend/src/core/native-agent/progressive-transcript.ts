@@ -1233,7 +1233,7 @@ export class NativeAgentProgressiveTranscript {
   ): string {
     const value = projection.value;
     const observed = this.progressiveTranscriptCache.get(key);
-    if (observed?.value === value) return observed.token;
+    if (observed?.value === value && !observed.seedOnly) return observed.token;
     // Each row enters as its memoized fingerprint: a read that moved one row
     // hashes that row once, not the whole window's JSON.
     const token = updateHashWithFingerprints(
@@ -1271,6 +1271,7 @@ export class NativeAgentProgressiveTranscript {
       this.progressiveTranscriptCache.delete(key);
       this.progressiveTranscriptCache.set(key, {
         token,
+        ...(input.seedSession ? { seedOnly: true } : {}),
         sourceToken: this.progressiveSourceTokens.get(key),
         value,
         bytes,
@@ -1289,7 +1290,10 @@ export class NativeAgentProgressiveTranscript {
       });
       this.progressiveTranscriptBytes += bytes;
       this.trimProgressiveTranscriptCache();
+      if (!input.seedSession) this.scheduleDisplayTailPersist(input, value);
+    } else if (current.seedOnly && !input.seedSession) {
       this.scheduleDisplayTailPersist(input, value);
+      delete current.seedOnly;
     }
     return token;
   }
@@ -1300,7 +1304,7 @@ export class NativeAgentProgressiveTranscript {
     phases?: ProgressiveReadPhaseTimer,
     bypassSourceToken = false,
   ): Promise<ProjectedProgressiveTranscript | null> {
-    const resolved = await this.host.resolveProjectionSession(input);
+    const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
     const previous = this.progressiveTranscriptCache.get(key);
     // The artifact ledger is read once per transcript read and passed on
@@ -1317,7 +1321,9 @@ export class NativeAgentProgressiveTranscript {
       ? await resolved.provider.transcriptSnapshot(resolved.session.providerSessionId, {
           limit: input.liveWindow.messages,
           targetBytes: input.liveWindow.targetBytes,
-          ...(previous?.sourceToken && !ledgerMoved && !bypassSourceToken
+          // A seed skipped hydration scheduling. Read the source on the
+          // first normal poll so an incomplete preview can recover.
+          ...(previous?.sourceToken && !previous.seedOnly && !ledgerMoved && !bypassSourceToken
             ? { knownSourceToken: previous.sourceToken }
             : {}),
           // This projection resolves detail locators, so it can take the
@@ -1352,6 +1358,8 @@ export class NativeAgentProgressiveTranscript {
       input.logicalSessionKey,
     );
     if (this.context.reads.progressiveRequests.get(sessionKey)?.forgotten) return null;
+    // A concurrent normal read may already have published a newer view.
+    if (input.seedSession && this.progressiveTranscriptCache.get(key) !== previous) return null;
     if ("unchanged" in providerResult) {
       if (!previous) {
         throw new ProviderUnavailableError("Provider returned unchanged without a transcript base");
@@ -1369,6 +1377,7 @@ export class NativeAgentProgressiveTranscript {
     if (snapshot.sourceToken) this.progressiveSourceTokens.set(key, snapshot.sourceToken);
     else this.progressiveSourceTokens.delete(key);
     const scheduleHydration = (directPagingAdopted: boolean) =>
+      !input.seedSession &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,
@@ -1428,7 +1437,7 @@ export class NativeAgentProgressiveTranscript {
           // The provider bound only ever trims the oldest row of its window.
           holdsPreview ? trimmedPreviewHeadId : undefined,
         ),
-        transient: resolved.transient,
+        transient: !!input.seedSession || resolved.transient,
         ...(resolved.provider.setSessionTitle
           ? {
               setProviderTitle: (id: string, value: string) =>
@@ -1611,7 +1620,7 @@ export class NativeAgentProgressiveTranscript {
         const read = () => this.readProgressiveTranscript(input, key, timer, bypassSourceToken);
         const cover = () =>
           this.context.reads.progressiveReadCovering(
-            key,
+            input.seedSession ? key + "\0seed" : key,
             sessionKey,
             epoch,
             input.forceSnapshot === true,
@@ -1659,7 +1668,7 @@ export class NativeAgentProgressiveTranscript {
           ...(persisted.title ? { title: persisted.title } : {}),
         };
         const token = this.commitProgressiveTranscript(key, input, { value });
-        void publish().catch(() => undefined);
+        if (!input.seedSession) void publish().catch(() => undefined);
         this.context.reads.recordProgressiveMetric("transcript", startedAt, "persisted", "cached");
         return { viewVersion: 1, status: "snapshot", token, value };
       }
@@ -1671,7 +1680,7 @@ export class NativeAgentProgressiveTranscript {
       !confirmsSource &&
       input.knownToken !== cached.token
     ) {
-      void publish().catch(() => undefined);
+      if (!input.seedSession) void publish().catch(() => undefined);
       const value: NativeAgentTranscriptView = { ...cached.value, freshness: "cached" };
       // This is the path a reader who is behind actually takes, so it gets what
       // it is missing rather than the whole view, without waiting for the read.

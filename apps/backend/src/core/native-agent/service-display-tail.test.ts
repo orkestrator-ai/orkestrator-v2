@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
 import { collaborators } from "./service-test-collaborators.js";
+import { providerCacheKey } from "./provider-registry.js";
 
 /**
  * Restart-preview checkpoints through the real projection path (plan step
@@ -93,3 +94,126 @@ describe("native agent display-tail checkpoints", () => {
     );
   });
 });
+
+test("a first open only reads a mapped resident session and never checkpoints its seed", async () => {
+  const stub = transcriptProvider("seed");
+  let resolutions = 0;
+  await withService(
+    {
+      prefix: "orkestrator-agent-seed-",
+      provider: async () => {
+        resolutions++;
+        return stub.provider;
+      },
+    },
+    async ({ service, storage }) => {
+      expect(await service.readAgentSeed(identity)).toBeNull();
+      expect(resolutions).toBe(0);
+      const session = await service.ensureSession(identity);
+      const before = await storage.getNativeAgentSession(sessionKey);
+      expect(await service.readAgentSeed({ ...identity, logicalSessionKey: "other" })).toBeNull();
+      const seed = await service.readAgentSeed(identity);
+      expect(seed?.state.value.identity).toEqual(seed!.transcript.value.identity);
+      expect(seed?.state.value.identity).toMatchObject(service.viewGeneration(session));
+      expect(seed?.transcript.value.messages).toMatchObject([{ id: "m1" }]);
+      expect((await service.readAgentSeed(identity))?.transcript.value.freshness).toBe("cached");
+      await collaborators(service).projections.flushDisplayTailPersist(sessionKey);
+      expect(await storage.getNativeAgentDisplayTail(sessionKey)).toBeNull();
+      expect(await storage.getNativeAgentSession(sessionKey)).toEqual(before);
+      expect(stub.createSession).toHaveBeenCalledTimes(1);
+      const followUp = await service.getTranscriptUpdate({
+        ...identity,
+        viewVersion: 1,
+        liveWindow,
+        knownToken: seed!.transcript.token,
+      });
+      expect(followUp.status).toBe("unchanged");
+      await collaborators(service).projections.flushDisplayTailPersist(sessionKey);
+      expect((await storage.getNativeAgentDisplayTail(sessionKey))?.messages).toMatchObject([
+        { id: "m1" },
+      ]);
+    },
+  );
+});
+
+test("a mapping removed during a seed read cannot supply either view", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const stub = createProviderStub("cursor", {
+    sessionStateSnapshot: async () => {
+      started.resolve();
+      await release.promise;
+      return { status: "idle" as const };
+    },
+  });
+  await withService(
+    { prefix: "orkestrator-seed-replaced-", provider: async () => stub.provider },
+    async ({ service, storage }) => {
+      const session = await service.ensureSession(identity);
+      const pending = service.readAgentSeed(identity);
+      try {
+        await started.promise;
+        expect(
+          await storage.invalidateNativeAgentSession(sessionKey, session.providerSessionId),
+        ).toBe(true);
+      } finally {
+        release.resolve();
+      }
+      expect(await pending).toBeNull();
+      expect(await service.readAgentSeed(identity)).toBeNull();
+    },
+  );
+});
+
+/*
+ * A bridge replaced or reconnected while the two seed reads run answers from a
+ * different provider generation than the one captured before them, so neither
+ * view may reach the client; the next open reads the new generation.
+ */
+for (const change of ["replaced provider", "new bridge generation"] as const) {
+  test(`a ${change} during a seed read cannot supply either view`, async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let gate = true;
+    const stub = createProviderStub("cursor", {
+      sessionStateSnapshot: async () => {
+        if (gate) {
+          started.resolve();
+          await release.promise;
+        }
+        return { status: "idle" as const };
+      },
+    });
+    await withService(
+      { prefix: "orkestrator-seed-generation-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const session = await service.ensureSession(identity);
+        const registry = collaborators(service).providerRegistry;
+        const cacheKey = providerCacheKey(identity.environmentId, identity.agent);
+        expect(registry.cached(cacheKey)).toBe(stub.provider);
+        const before = service.viewGeneration(session).sourceGeneration;
+        const pending = service.readAgentSeed(identity);
+        try {
+          await started.promise;
+          if (change === "replaced provider") {
+            registry.cache(cacheKey, createProviderStub("cursor").provider);
+          } else {
+            registry.cache(cacheKey, stub.provider, "bridge-restarted");
+            expect(service.viewGeneration(session).sourceGeneration).not.toBe(before);
+          }
+        } finally {
+          gate = false;
+          release.resolve();
+        }
+        expect(await pending).toBeNull();
+        const next = await service.readAgentSeed(identity);
+        expect(next?.state.value.identity.sourceGeneration).toBe(
+          service.viewGeneration(session).sourceGeneration,
+        );
+        expect(await storage.getNativeAgentSession(sessionKey)).toMatchObject({
+          providerSessionId: session.providerSessionId,
+        });
+      },
+    );
+  });
+}

@@ -10,6 +10,7 @@ import type {
   BrowserPreviewState,
 } from "@orkestrator/protocol/browser-preview";
 import {
+  LOCAL_CONNECTION_ID,
   parseConnectionList,
   type ConnectSshRouteInput,
   type ConnectToRemoteInput,
@@ -166,7 +167,7 @@ export function exposeActiveConnectionGateway(
 }
 
 /**
- * Expose the desktop API. A local window on the direct gateway transport gets
+ * Expose the desktop API. Every connected Local window gets
  * it as `orkestratorDesktopHost` instead: `exposeInMainWorld` properties cannot
  * be replaced, and the renderer composes `window.orkestrator` from this host
  * and its own gateway client, so commands and events cross no context bridge.
@@ -176,9 +177,22 @@ export function exposeDesktopApi(
   ipcRenderer: IpcRendererLike & { sendSync(channel: string): unknown },
 ): void {
   const api = createOrkestratorElectronApi(ipcRenderer);
-  const baseUrl = readGatewaySnapshot(ipcRenderer)?.localGatewayBaseUrl;
-  if (baseUrl) contextBridge.exposeInMainWorld("orkestratorDesktopHost", { api, baseUrl });
-  else contextBridge.exposeInMainWorld("orkestrator", api);
+  const snapshot = readGatewaySnapshot(ipcRenderer);
+  if (snapshot?.connectionId === LOCAL_CONNECTION_ID && snapshot.localGatewayBaseUrl) {
+    contextBridge.exposeInMainWorld("orkestratorDesktopHost", {
+      api,
+      baseUrl: snapshot.localGatewayBaseUrl,
+      // A service can come back on another port; the page asks again when
+      // main says so (`LOCAL_GATEWAY_MOVED_EVENT`) and moves in place.
+      resolveBaseUrl: () => {
+        const current = readGatewaySnapshot(ipcRenderer);
+        return current?.connectionId === LOCAL_CONNECTION_ID ? current.localGatewayBaseUrl : null;
+      },
+    });
+    return;
+  }
+  // Remote windows and startup documents need the native API immediately.
+  contextBridge.exposeInMainWorld("orkestrator", api);
 }
 
 const PNG_DATA_URL_PREFIX = "data:image/png;base64,";

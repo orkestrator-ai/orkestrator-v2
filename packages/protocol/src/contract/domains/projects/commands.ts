@@ -617,7 +617,7 @@ export const DeclaredAptPackagesSchema = Schema.Struct({
  * launcher can warn before it creates one that cannot finish setup:
  * `rootSteps` counts the default branch's `root` steps (which run only with
  * full network access), and `aptPackages` lists the Debian packages it
- * declares (to-do 7770; absent from an older backend), both read from this
+ * declares (#2220; absent from an older backend), both read from this
  * machine's checkout without fetching. `null` when the machine cannot tell.
  * Advisory; setup itself decides.
  */

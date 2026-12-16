@@ -1327,7 +1327,7 @@ exit ${signalExit}
     );
 
     // Engine 28.0.4 on GitHub's runners: the restarted daemon has a new
-    // default bridge network and no record of the helper (to-do 8322 task 2).
+    // default bridge network and no record of the helper (#2544).
     const BRIDGE = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const RESTARTED = `echo "${BRIDGE.slice(0, -1)}$reads 2026-11-22T04:1$reads:00.000000000Z"; exit 0`;
     const SAME = `echo "${BRIDGE} 2026-11-22T04:10:00.000000000Z"; exit 0`;

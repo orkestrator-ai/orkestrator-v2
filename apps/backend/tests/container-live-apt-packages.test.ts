@@ -1,6 +1,6 @@
 /**
  * Real-Docker qualification of declared Debian packages (`aptPackages`,
- * to-do 7770 task 5).
+ * #2220).
  *
  * A restricted runtime of the qualification image is created, behind its
  * egress gateway with name checks, for a project whose checkout declares a
@@ -156,7 +156,7 @@ async function gatewayDomains(gateway: string): Promise<string> {
   return env.split("\n").find((line) => line.startsWith("ALLOWED_DOMAINS=")) ?? "";
 }
 
-describe("declared Debian packages (to-do 7770)", () => {
+describe("declared Debian packages (#2220)", () => {
   live(
     "a restricted gateway runtime installs a declared package and refuses denied ones",
     async () => {

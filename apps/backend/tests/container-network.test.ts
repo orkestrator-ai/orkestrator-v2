@@ -419,7 +419,7 @@ esac
     }
   });
 
-  test("a runtime labelled for Debian's archive lists deb.debian.org (to-do 7770)", async () => {
+  test("a runtime labelled for Debian's archive lists deb.debian.org (#2220)", async () => {
     const { context } = await allowlistContext(["one.example"]);
     await context.storage.updateEnvironment("env-lifecycle", {
       containerLifecycle: {
@@ -502,7 +502,7 @@ exit 0
 `;
 }
 
-describe("Debian's archive for declared packages (to-do 7770)", () => {
+describe("Debian's archive for declared packages (#2220)", () => {
   test("only a runtime created to install packages has deb.debian.org in its list", () => {
     const config = { global: { allowedDomains: ["global.example"], enabledAgentPlatforms: [] } };
     expect(configuredAllowedDomains({ allowedDomains: [] }, config as never)).toEqual([

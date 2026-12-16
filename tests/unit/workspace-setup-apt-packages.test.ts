@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 /**
  * Runs the package phase of `docker/workspace-setup.sh`
- * (`run_project_apt_packages`, to-do 7770) the way the script does, with
+ * (`run_project_apt_packages`, #2220) the way the script does, with
  * `run_apt_install` replaced by a stub that logs its arguments and exits with
  * a chosen status instead of calling `sudo orkestrator-apt-install`, then the
  * regular setup step the real script runs next.

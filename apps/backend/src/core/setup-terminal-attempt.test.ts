@@ -88,7 +88,7 @@ describe("setup failure messages", () => {
     expect(root).toContain('"root"');
   });
 
-  test("each declared-package reason gets its own message (to-do 7770)", () => {
+  test("each declared-package reason gets its own message (#2220)", () => {
     const messages = {
       "apt-packages-refused": ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.aptPackagesRefused,
       "apt-packages-unsupported-runtime":

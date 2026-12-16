@@ -44,7 +44,7 @@ export type ProjectSetupRequirements = {
   rootSteps: number | null;
   /**
    * The Debian packages the default branch's `aptPackages` declares, which a
-   * container's setup installs from Debian's archive (to-do 7770); `null`
+   * container's setup installs from Debian's archive (#2220); `null`
    * when this machine cannot tell. Empty when none are declared.
    */
   aptPackages: DeclaredAptPackages | null;

@@ -54,11 +54,11 @@ ignores `apps/backend/tests/**`, so a repository-root path matches no file.
 | Bridge credential (H4) | same command, `./tests/bridge-credential-docker.test.ts`; set `ORKESTRATOR_QUALIFICATION_OLDER_IMAGE` to add an image without `bridge-credential`, and `ORKESTRATOR_QUALIFICATION_EVIDENCE=<file>` to keep its topology line | All five bridges start from the root-only token with a verifier; `node` finds the token nowhere, including `/proc`, and its ptrace seize of each bridge is refused; what it can read gets 401 from the approval routes and the backend's token passes; planted `bunfig.toml` and `/opt` writes do nothing; a wider policy is refused live and taken after a restart; an older backend's unprefixed bridge keeps working. The topology line: whether the daemon is rootless, the container's uid map, Yama's scope, root's capabilities and ptrace result, and what the runner's host user reaches of the bridge directory and a bridge's memory. On a rootless daemon the fixture chooses its host ports as the backend does. No credentials and no provider turns |
 | Live replacement | same command, `./tests/container-live-replacement.test.ts` | C14–C19 |
 | Live network | same command, `./tests/container-live-network.test.ts` | C22, C24, C26; on a gateway image C22 runs behind the egress gateway |
-| Live firewall | same command, `./tests/container-live-firewall.test.ts` | C23 and the policy 3 tuples; on a gateway image also root tampering from the runtime, published ports through the gateway and a gateway restart. Point `ORKESTRATOR_QUALIFICATION_IMAGE` at an image that does not declare `egress-gateway` for the in-container firewall. Its unseeded case ("restricted boot fetches GitHub ranges without a workflow seed") runs only without `ORKESTRATOR_LIVE_GITHUB_RANGES_SEED`; CI gives that step `ORKESTRATOR_QUALIFICATION_GITHUB_META_TOKEN` (the job token) so the backend's own fetch does not depend on the runner's spent anonymous quota, and a fetch that writes no seed logs `github-ranges.fetch-failed` with its outcome class ([8322](../todo/containers-and-environments/8322-container-live-qualification-ci-red.md) task 1) |
+| Live firewall | same command, `./tests/container-live-firewall.test.ts` | C23 and the policy 3 tuples; on a gateway image also root tampering from the runtime, published ports through the gateway and a gateway restart. Point `ORKESTRATOR_QUALIFICATION_IMAGE` at an image that does not declare `egress-gateway` for the in-container firewall. Its unseeded case ("restricted boot fetches GitHub ranges without a workflow seed") runs only without `ORKESTRATOR_LIVE_GITHUB_RANGES_SEED`; CI gives that step `ORKESTRATOR_QUALIFICATION_GITHUB_META_TOKEN` (the job token) so the backend's own fetch does not depend on the runner's spent anonymous quota, and a fetch that writes no seed logs `github-ranges.fetch-failed` with its outcome class ([scheduled qualification](#scheduled-linux-qualification)) |
 | Live GitHub ranges seed bind | same command, `./tests/container-live-github-seed.test.ts`; `ORKESTRATOR_LIVE_GITHUB_RANGES_SEED=<file>` supplies the ranges, otherwise the backend fetches them once | The firewall container binds the seed directory read-only, its boot reports `githubRanges: seed`, and after a stop and a rename of a refreshed seed into the directory the next boot through the start path loads the new range, with no `extract-to-dir` event on the container ([7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) task 2) |
 | Live egress conditions | same command, `./tests/container-live-egress-conditions.test.ts` | Gateway IPv6 (the daemon's IPv6 default, or with `ORKESTRATOR_LIVE_IPV6_NETWORK=1` an IPv6 network the test attaches), DNS rotation through a controlled resolver, and with `ORKESTRATOR_LIVE_DAEMON_RESTART_COMMAND` a Docker daemon restart (on a rootless daemon with `live-restore` on, the containers' surviving processes are counted, probed and killed before the backend restarts them). Point that command only at a disposable daemon. Set `ORKESTRATOR_QUALIFICATION_EVIDENCE=<file>` to keep the restart's observations. |
 | Live egress name checks (M12) | same command, `./tests/container-live-egress-filter.test.ts`; set `ORKESTRATOR_QUALIFICATION_OLDER_IMAGE` to add an image without `egress-filter` | The gateway's TLS SNI, HTTP Host and DNS checks: an allowed name, a foreign SNI on its address, a Host check on a named port against a local fixture, bodies both ways, a server-first protocol, GitHub SSH, DNS refusals over UDP, TCP and straight to an outside resolver, a live edit, the daemon killed and restarted, a restart, a full-mode runtime, the rollback switch and an older image. Set `ORKESTRATOR_QUALIFICATION_EVIDENCE=<file>` to keep its topology line: whether the daemon is rootless, how Docker names its DNS upstreams in the gateway, and the gateway's nat redirections. Outside traffic only to registry.npmjs.org, nodejs.org and GitHub |
-| Live agent CLIs without telemetry hosts | same command, `./tests/container-live-telemetry-hosts.test.ts`; set `ORKESTRATOR_TELEMETRY_HOSTS_TRACE=<file>` to record each turn's lookups and connections | With `sentry.io`, `statsig.anthropic.com`, `statsig.com` and the CLIs' Sentry ingest hosts refused, Claude Code (print, Agent SDK stream-json, a provider error), Codex (a turn and a provider error), OpenCode, Pi, Grok and the Cursor SDK (a turn and a provider error, against a loopback Cursor backend through `CURSOR_BACKEND_URL`; 7420) each finish a turn against a fake provider on the runtime's loopback within 90 s. No credentials and no provider turns; outside traffic only to registry.npmjs.org (OpenCode installs its provider package) and GitHub (to-do 6100) |
+| Live agent CLIs without telemetry hosts | same command, `./tests/container-live-telemetry-hosts.test.ts`; set `ORKESTRATOR_TELEMETRY_HOSTS_TRACE=<file>` to record each turn's lookups and connections | With `sentry.io`, `statsig.anthropic.com`, `statsig.com` and the CLIs' Sentry ingest hosts refused, Claude Code (print, Agent SDK stream-json, a provider error), Codex (a turn and a provider error), OpenCode, Pi, Grok and the Cursor SDK (a turn and a provider error, against a loopback Cursor backend through `CURSOR_BACKEND_URL`, #2298) each finish a turn against a fake provider on the runtime's loopback within 90 s. No credentials and no provider turns; outside traffic only to registry.npmjs.org (OpenCode installs its provider package) and GitHub (to-do 6100) |
 | Live terminal Claude settle | same command, `./tests/claude-terminal-settle.live.test.ts` on a disposable daemon | Real `dockerClaudeStateSettler` and the image hook: failed and silent-idle rewrites, stale revision rejection, and refusal while the hook lock is held. No network or credentials. Passed 2026-11-16 on a disposable rootless Docker 29.9.2 daemon. |
 | Live rootless loopback | same command, `./tests/container-live-rootless-loopback.test.ts`, plus `ORKESTRATOR_LIVE_ROOTLESS_HOST_LOOPBACK=disabled` (printed by the [disposable daemon](#disposable-docker-daemon)); skips unless `docker info` also reports rootless, so the Linux Engine workflow lists it but it skips on the rootful runners | On a rootless daemon refusing host loopback (RootlessKit's default): host discovery reports `blocked` with the rootless remediation, and a restricted runtime behind its gateway cannot reach a host listener |
 | Live readiness faults | same command, `./tests/container-live-readiness.test.ts` | C09 faults (missing firewall, DNS, permissions, torn status write, restart during launch; on derived images that do not declare `egress-gateway`, so the firewall stays in the runtime), a gateway that cannot apply its firewall, C10, C22 host-service reply, C23 re-run. On a rootless daemon put `TMPDIR` on a filesystem mounted without `nosuid`/`nodev`: from `/tmp` the two firewall-failure boots report `boot-record-copy-refused` (before 2026-11-10, `container-exited`), because the daemon refuses `docker cp` from those containers ([7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md)) |
@@ -316,6 +316,50 @@ against a fake Docker CLI: the run arguments and inner configuration, outer
 daemon selection, a start, restart and stop with exactly what was made
 removed, the pulled-image rule, root-owned leftovers, a forged marker and an
 unreachable outer daemon.
+
+## Scheduled Linux qualification
+
+Container live qualification [49389041263](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/49389041263)
+ran on schedule on `main` at `a5fed526b` on 2026-12-14. Conclusion **success**.
+Both native Ubuntu 24.04 jobs passed. The build commands targeted
+`linux/amd64` on the x86_64 daemon and `linux/arm64` on the aarch64 daemon.
+The following results close the last tasks in the five retired to-dos.
+
+| Task and live case | [linux-x64](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/49389041263/job/152007876260) | [linux-arm64](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/49389041263/job/152007875617) |
+| --- | --- | --- |
+| 6101 (retired) task 1, M12 egress name checks | 5 passed, 1 skipped | 5 passed, 1 skipped |
+| 6820 task 3, C22 readiness | HTTP 405 in 68 ms | HTTP 405 in 45 ms |
+| 7420 task 4, telemetry hosts | Passed in 28.22 s | Passed in 27.28 s |
+| 7770 task 6, declared Debian packages | Passed in 89.39 s | Passed in 91.65 s |
+| 8322 task 3, unseeded C23 and C15 restart during copy | Both passed | Both passed |
+
+- **M12** covered SNI, HTTP Host and DNS enforcement, live edits, daemon failure,
+  addressed DNS upstreams including forged replies and failover, refusal
+  counts, full mode and rollback. Only the optional older-image case skipped.
+  [42780766817](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/42780766817)
+  also succeeded on 2026-11-10 with M12 green on both architectures after
+  the probe fixes.
+- **C22** ran in `container-live-readiness.test.ts` with the scene owner's peer
+  filter. The host check reported `reachable`. The restricted runtime reached
+  the agent-tools server and the other host port was refused. The original
+  [42152844765](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/42152844765)
+  on 2026-11-06 passed arm64 readiness but failed overall. Lifecycle and
+  Git mirror failed on arm64 and the x64 job was cancelled.
+- **Telemetry** passed in `container-live-telemetry-hosts.test.ts` with the
+  telemetry names refused. Claude Code, Codex, OpenCode, Pi, Grok and the
+  Cursor SDK completed fake-provider turns on both architectures. The Cursor
+  PR run [43769924748](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/43769924748)
+  on 2026-11-15 also passed this suite (31.04 s on `linux/arm64`), despite
+  the overall failure in replacement, firewall and rebuild tests.
+- **Packages** passed in `container-live-apt-packages.test.ts`. A restricted
+  runtime behind the gateway installed a declared package and refused denied
+  packages. The first PR run [43361395875](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/43361395875)
+  on 2026-11-13 also passed both package steps. That run failed overall in
+  replacement, firewall and rebuild tests. The later scheduled pass does
+  not resolve the intermittent [archive reachability case](../tests/flaky-tests/environments-and-containers/9818-apt-packages-debian-archive-unreachable-from-gateway.md).
+- **C23** ran separately as `firewall-without-seed` (4.6 s x64, 4.7 s arm64).
+  The seeded step skips that case. **C15** restarted Docker while the copy
+  helper was writing, kept the original storage set and succeeded on retry.
 
 ## Reference-host benchmarks at the base commit on omarchy-hp (2026-12-06)
 
@@ -756,7 +800,7 @@ after alias repair.
 
 ## Rootless name checks and restarts on pasta and VPNKit (2026-11-17)
 
-To-dos [6101](../todo/containers-and-environments/6101-egress-name-checks-platform-coverage.md)
+To-dos 6101 (retired)
 task 4 and 7390 (retired 2026-11-17) task 2: the gateway's name checks
 (`egress-filter=1`) and the rootless daemon restart on the two RootlessKit
 network drivers that need host binaries. Run in worktree
@@ -813,7 +857,7 @@ gvisor-tap-vsock on 2026-11-11.
 | VPNKit | Docker daemon restart case | **1 pass, 32 assertions** (2 other cases filtered out), 13.8 s |
 | VPNKit | Live egress name checks (M12) | **5 pass, 1 skip** (older image not loaded there), 109 assertions, 49.6 s |
 
-- **Name checks on pasta (6101 task 4).** Every M12 case passed with the
+- **Name checks on pasta (6101 (retired) task 4).** Every M12 case passed with the
   same counts as slirp4netns on 2026-11-10: an allowed name answered 200, a
   foreign SNI on its address got `access denied`, the HTTP Host check
   refused a request before the fixture, names off the list were `REFUSED`
@@ -2055,8 +2099,7 @@ can still surface as `helper-failed`.
 
 **Daemon start check (2026-11-23).** That last gap is closed by comparing
 daemon starts instead of reading history
-([8322](../todo/containers-and-environments/8322-container-live-qualification-ci-red.md)
-task 2). Docker publishes no daemon start time, but every daemon start
+([#2544](https://github.com/orkestrator-ai/orkestrator-v2/pull/2544)). Docker publishes no daemon start time, but every daemon start
 deletes and recreates the default `bridge` network when no container
 survives the restart (moby `configureNetworking`, "Clear stale bridge
 network"), so that network's ID and creation time identify the start
@@ -2082,8 +2125,7 @@ are unchanged. Unit tests in `tests/container-replacement.test.ts` simulate a
 changed start (exits 143, 137, 125 and 1), the same start, a daemon gone
 afterwards and an unreadable first read. The bridge recreation is taken from
 moby's source; it was not observed on this branch, since restarting a daemon
-is not allowed on the host it was built on, and the next C15 run on GitHub's
-runners is its live check.
+is not allowed on the host it was built on, and the [scheduled C15 run](#scheduled-linux-qualification) later passed on both runners.
 
 **Also run.** The whole readiness file on the rootful daemon: 9/10, the
 tenth being the C22 host-service reply, which reports itself INCOMPLETE
@@ -2249,7 +2291,7 @@ and 0019 (both retired 2026-11-11; their outcome is under
 
 ## Egress name checks on rootless Docker (2026-11-10)
 
-To-do [6101](../todo/containers-and-environments/6101-egress-name-checks-platform-coverage.md)
+To-do 6101 (retired)
 task 2: the gateway's name checks (`egress-filter=1`) on rootless Docker,
 where the container network lives in RootlessKit's namespace. Run in
 worktree `orkestrator-v2-20261110-012508-43321f71f84f` at `main`
@@ -2321,7 +2363,7 @@ GitHub's anonymous allowance stayed above 40 throughout.
   With `--detach-netns` the rootless daemon stays in the host's network
   namespace, so Docker names the host's stub resolver as `host(...)` and
   contacts it itself: the name checks used Docker's embedded resolver for
-  every query, as on Docker Desktop. The addressed-upstream path (6101 task
+  every query, as on Docker Desktop. The addressed-upstream path (6101 (retired) task
   3) ran on rootless only through the suite's controlled-upstream case,
   which passed on both drivers.
 - **Suite change.** The topology line above is new: the M12 suite's first
@@ -2332,7 +2374,7 @@ GitHub's anonymous allowance stayed above 40 throughout.
   `docker:disposable -- stop` took 3.9 s and 2.9 s and left no instance,
   runtime directory or `docker-*` user scope. Other builds' disposable
   daemons running on the host at the same time were not touched.
-- **Not covered:** pasta (not installed on beelink; 6101 task 4), VPNKit,
+- **Not covered:** pasta (not installed on beelink; 6101 (retired) task 4), VPNKit,
   arm64, host loopback enabled, `live-restore` on, a real addressed upstream
   on rootless (the daemon here named its upstream through `host(...)`), and
   a rootless daemon restart on gvisor-tap-vsock (to-do 7390, retired: it
@@ -2342,7 +2384,7 @@ GitHub's anonymous allowance stayed above 40 throughout.
 
 ## Agent-tools peer gate on nested rootful Linux Engine (2026-11-10)
 
-To-do [6820](../todo/containers-and-environments/6820-agent-tools-peer-gate-linux-evidence.md)
+To-do 6820 (retired)
 task 1: `apps/backend/scripts/agent-tools-peer-evidence.ts` on a rootful
 Linux daemon, through the launcher's [nested rootful mode](#nested-rootful-mode).
 
@@ -3019,9 +3061,9 @@ each carry one ingest DSN; OpenCode and Pi name none. The Cursor SDK's Statsig c
 three. Under name checks an entry allows exactly its own name, so `sentry.io`
 never let a client reach an ingest host there anyway.
 
-At the initial qualification, Grok and Cursor were not run as turns. They were tracked in [7420](../todo/containers-and-environments/7420-telemetry-hosts-grok-and-cursor-turns.md).
-Native linux-arm64 execution of this suite also remains unverified (7420 task 4);
-the workflow schedules it, but the recorded runs above are x86_64 only.
+The initial run omitted Grok and Cursor turns. The follow-ups below
+added both, and [scheduled qualification](#scheduled-linux-qualification)
+covered native arm64.
 
 ### Review follow-up: Grok fake-provider turn (2026-11-06)
 
@@ -3038,12 +3080,11 @@ The opt-in packet trace recorded no outside DNS or TCP activity during Grok's
 turn, and no removed telemetry or ingest name during any turn. This is a
 trace observation; the test asserts DNS refusal and bounded turn completion.
 The local trace is `output/agent-testing/telemetry-review/trace-with-grok.json`.
-Cursor had no live turn in this suite until 2026-11-15 (below); native arm64
-execution remains unverified (7420 task 4).
+Cursor had no live turn in this suite until 2026-11-15 (below).
 
 ### Cursor SDK turn against a loopback Cursor backend (2026-11-15)
 
-To-do 7420 task 2. The Cursor SDK has no CLI and no provider setting, but it
+To-do 7420 (retired) task 2. The Cursor SDK has no CLI and no provider setting, but it
 sends every backend call to `CURSOR_BACKEND_URL` (default
 `https://api2.cursor.sh`), so the suite's fake provider now also answers, under
 `/cursor`, the calls a local agent's turn makes: the API-key exchange and the
@@ -3080,8 +3121,7 @@ turns; the fake counted one served run, one failed run per attempt and three
 analytics posts. The local trace is
 `output/agent-testing/telemetry-7420/trace-with-cursor.json`. The test asserts
 the run's status and result, that the fake served the run, DNS refusal of the
-telemetry names and the 90 s bound. Native arm64 execution remains unverified
-(7420 task 4).
+telemetry names and the 90 s bound.
 
 After review the same day, Cursor runs were given counters of their own
 (`cursor`, `cursor-broken`). Before that, the SDK's four attempts at a failed
@@ -3281,7 +3321,7 @@ and networks (`afterAll` found none left), and the image tag.
 
 ## Egress name checks on rootful Linux Engine (2026-11-06)
 
-To-do [6101](../todo/containers-and-environments/6101-egress-name-checks-platform-coverage.md)
+To-do 6101 (retired)
 task 1 and 0018 (retired 2026-11-11)
 task 1: the gateway's name checks (`egress-filter=1`) and the gateway suites
 on rootful Linux Engine, x64.
@@ -3339,7 +3379,7 @@ on rootful Linux Engine, x64.
   The gateway's protected `resolv.conf` read `nameserver 127.0.0.11` and
   `# ExtServers: [172.17.0.1]`, so on this host Docker names its upstream by
   address and the daemon queries it from inside the namespace: the
-  addressed-upstream path of 6101 task 3, on a real daemon rather than a
+  addressed-upstream path of 6101 (retired) task 3, on a real daemon rather than a
   fixture. The same script on the disposable daemon passed identically with
   `# ExtServers: [host(172.17.0.1)]`.
 - **Suites on the disposable daemon** (`DOCKER_HOST` set to it,
@@ -3390,7 +3430,7 @@ on rootful Linux Engine, x64.
   [container lifecycle](../architecture/container-lifecycle.md#name-checks-egress-filter1)
   (to-do 7000, retired 2026-11-11, which kept the hold).
 - **Not run:** arm64 on a self-managed host (only CI's hosted arm64 runner
-  above), rootless Docker (6101 task 2), C23 (see above), and C22 behind a
+  above), rootless Docker (6101 (retired) task 2), C23 (see above), and C22 behind a
   real host daemon on this machine (its pools are full). No provider turns,
   credentials or app profile were used.
 
@@ -3601,9 +3641,8 @@ The daemon keeps non-reusable UDP listeners in its supervisor and uses one
 connected, marked UDP socket per pending query (bounded by 1,024), with a
 cryptographic transaction ID and response/question validation. TCP retries
 are bounded by the protected resolver list and a per-attempt timeout.
-Native rootful Linux and rootless Docker were not run on this Mac; the existing
-Linux CI workflow and [6101](../todo/containers-and-environments/6101-egress-name-checks-platform-coverage.md)
-retain those qualification requirements. These results do not claim prevention
+Native rootful Linux and rootless Docker were not run on this Mac; see the
+[later Linux results](#scheduled-linux-qualification). These results do not claim prevention
 of domain fronting, encrypted names or data sent to an allowed service.
 
 ## Egress name checks on Docker Desktop (2026-11-05)
@@ -3650,7 +3689,7 @@ nf_tables), from worktree `egress-sni-dns` at base `704809a20`. Image
   C23 (`container-live-firewall.test.ts`) was not run here because it
   contacts `example.com`, which is not on the default allowlist; CI runs it.
 - Not run: rootful Linux Engine and rootless Docker
-  ([6101](../todo/containers-and-environments/6101-egress-name-checks-platform-coverage.md)).
+  (see [Linux CI](#scheduled-linux-qualification) and [rootless Docker](#egress-name-checks-on-rootless-docker-2026-11-10)).
 
 Created and removed: the image tags `orkestrator-s0100:filter` and
 `orkestrator-s0100:iter` (label `orkestrator-s0100=1`), the manual network

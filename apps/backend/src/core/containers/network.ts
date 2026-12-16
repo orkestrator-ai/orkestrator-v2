@@ -227,7 +227,7 @@ function boundedTimestamp(value: unknown): string | null {
 export interface RuntimeAllowlistAdditions {
   /**
    * Debian's archive, for a project that declared `aptPackages` when the
-   * runtime was created (`DOCKER_LABEL_DEBIAN_ARCHIVE`, to-do 7770).
+   * runtime was created (`DOCKER_LABEL_DEBIAN_ARCHIVE`, #2220).
    */
   debianArchive?: boolean;
 }

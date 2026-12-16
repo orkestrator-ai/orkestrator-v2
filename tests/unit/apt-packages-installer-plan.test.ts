@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Everything `docker/orkestrator-apt-install.sh` (to-do 7770) decides after
+ * Everything `docker/orkestrator-apt-install.sh` (#2220) decides after
  * its argument checks: the runtime gate, the exact-name check, the simulated
  * plan's denylist and removal checks, the lock that keeps the plan checked the
  * plan installed, and the real install's own `--no-remove`.

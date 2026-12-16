@@ -14,7 +14,7 @@ function blobs(byRef: Record<string, string>): GitBlobReader & { reads: string[]
 
 const DECLARES = JSON.stringify({ aptPackages: ["libvips-dev"] });
 
-describe("whether a new runtime reaches Debian's archive (to-do 7770)", () => {
+describe("whether a new runtime reaches Debian's archive (#2220)", () => {
   test("the environment's own branch decides when this checkout has it", async () => {
     const reader = blobs({
       "refs/remotes/origin/feature": JSON.stringify({ setupContainer: ["bun i"] }),

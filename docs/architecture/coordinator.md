@@ -1387,7 +1387,7 @@ refused, is not sandboxed. The reason names the cause, and names
 
 In a container environment the probe runs inside the container, where it
 answers `missing-programs`: the image ships neither program. That was checked
-with `docker exec` in a real environment container on 2026-11-10 (to-do 0145
+with `docker exec` in a real environment container on 2026-11-10 (0145 (retired)
 task 4), and the container's own bridge refused a provider-sandbox prompt
 with 422. Installing the two packages would not help: under Docker's default
 seccomp profile bubblewrap cannot create its user namespace (the CLI's own
@@ -1551,9 +1551,33 @@ A real container environment was probed on 2026-11-10: `missing-programs`,
 and the container's bridge refuses a provider-sandbox prompt. Ubuntu 24.04's
 runner has its own workflow (`claude-apparmor-qualification.yml`), whose
 `stock` phase requires the tier and the pinned CLI to agree with whatever the
-probe answers there. Not yet run: that workflow's first 24.04 report, stock
-Ubuntu 24.04 and 26.04 desktops, Debian with AppArmor and Fedora (SELinux)
-([0145](../todo/agent-engines/0145-claude-linux-sandbox-apparmor-nested-userns.md)).
+probe answers there.
+
+#### Ubuntu 24.04 AppArmor evidence
+
+Claude AppArmor qualification [42957075027](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/42957075027)
+succeeded on 2026-11-11. Its artifact was no longer available on 2026-12-16.
+The following observations come from the successful scheduled run
+[44108113294](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/44108113294)
+on `main` on 2026-11-17, artifact `claude-apparmor-ubuntu-2404-44108113294-1`.
+Both reports say `passed` on Ubuntu 24.04.5 LTS, kernel `7.0.0-1014-aws`,
+Claude Code 2.1.319. Both report `appArmorBwrapProfile: false`.
+
+| Report | `expectation` | `probe` | `apparmor_restrict_unprivileged_userns` | `apparmor_restrict_unprivileged_unconfined` |
+| --- | --- | --- | --- | --- |
+| `stock.json` | `outer-refused` | `available: false`, `failure: user-namespace`, `bwrap: setting up uid map: Permission denied` | 1 | 0 |
+| `remediated.json` | `available` | `available: true` | 0 | 0 |
+
+Stock policy blocked the outer namespace. The backend reported
+`provider-configured` and refused strict admission. The CLI refused the
+sandbox-required turn before any model call. After remediation both tiers
+were `enforced`. The default sandbox wrote successfully and the coordinator
+could read but could not write to the checkout.
+
+This completes 0145 (retired) task 3. The [manual checklist](../todo/manual-test/7568-manual-test-checklist.md)
+retains the graphical desktop check. Debian and Fedora remain optional in
+[0031](../todo/cross-cutting/0031-live-provider-and-platform-qualification.md).
+Recheck namespace nesting at each [Claude upgrade](../development/upgrade-agents.md).
 
 #### Codex read-only turns in a container
 

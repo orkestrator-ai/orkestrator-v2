@@ -96,7 +96,7 @@ Aggregate backend totals: 11,196 passed, 95 skipped, three failed and one
 error across 655 files (501.24 s). The groups finished in 1010.2 s; exit 1.
 The timed-out Git reset was terminated with SIGTERM and rejected between tests.
 
-## Claude Linux sandbox probe (todo 0145) — 2026-10-26
+## Claude Linux sandbox probe (0145 (retired)) — 2026-10-26
 
 - **Original command:** `mise run test` on macOS, Bun 1.4.4, branch `todo-0145-claude-linux-sandbox-39a58b878dd6` (head `4c54d788e`), with other worktrees validating on the host (load average about 21).
 - **Failure:** `move_environment > moves a worktree with nested submodules (copy)` exceeded its five-second deadline (5201.28 ms), alongside 0950 and 0951 in the same run.

@@ -175,7 +175,7 @@ export const SETUP_FAILED_PRINTF_CMD = "printf '\\033]9999;setup_failed\\007'";
  */
 export const SETUP_FAILURE_REASONS = [
   "root-steps-need-full-network",
-  // orkestrator-ai.json "aptPackages" (docker/orkestrator-apt-install.sh, to-do 7770).
+  // orkestrator-ai.json "aptPackages" (docker/orkestrator-apt-install.sh, #2220).
   "apt-packages-refused",
   "apt-packages-unsupported-runtime",
   "apt-packages-archive-unreachable",

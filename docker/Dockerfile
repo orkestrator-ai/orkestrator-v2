@@ -530,7 +530,7 @@ RUN test "$(/usr/local/bin/bun --version)" = "1.4.4" \
 
 # Copy and set up firewall scripts
 COPY docker/init-firewall.sh docker/update-firewall.sh docker/run-root-setup.sh /usr/local/bin/
-# The declared-package installer (orkestrator-ai.json "aptPackages", to-do 7770).
+# The declared-package installer (orkestrator-ai.json "aptPackages", #2220).
 COPY docker/orkestrator-apt-install.sh /usr/local/bin/orkestrator-apt-install
 COPY docker/orkestrator-egress-gateway.sh /usr/local/bin/orkestrator-egress-gateway
 # The gateway's name checks: Perl from the base system (perl-base, already in

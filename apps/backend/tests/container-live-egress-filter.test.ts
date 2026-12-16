@@ -111,7 +111,7 @@ async function inGateway(gateway: string, ...command: string[]): Promise<string>
  * Records what decides the path the name checks take on this daemon: whether
  * it is rootless (its network lives in RootlessKit's namespace), how Docker
  * names its upstream resolvers in the gateway's protected resolv.conf
- * (`host(...)` or by address, to-do 6101 task 3), and the gateway's nat
+ * (`host(...)` or by address, #2044), and the gateway's nat
  * redirections, Docker's own included. Printed, and appended as a JSON line to
  * ORKESTRATOR_QUALIFICATION_EVIDENCE when set, since a logged run deletes
  * passing output. Addresses and ports only.

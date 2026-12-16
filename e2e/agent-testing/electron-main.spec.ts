@@ -256,6 +256,8 @@ async function testIndependentWindows(
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(rendererPort),
         VITE_ORKESTRATOR_PROFILE: profile.id,
+        // Another Vite server can replace the shared React runtime mid-load (flake 0470).
+        ORKESTRATOR_VITE_CACHE_DIR: path.join(temporaryRoot, "vite-cache"),
       },
     });
     ownProcessGroup(vite);

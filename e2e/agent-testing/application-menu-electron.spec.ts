@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./electron-fixtures";
+import { recordProcessOutput, recordTestNote } from "./electron-diagnostics";
 import { _electron as electron, type ElectronApplication } from "playwright";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -60,6 +61,9 @@ test("Help offers Open Developer Tools only while a renderer has debug logging o
       ],
       env: electronSpecEnvironment(inherited, { ELECTRON_RUN_AS_NODE: undefined }),
     });
+    // Keep the exit code and signal even if DevTools teardown loses the
+    // Playwright handle (flake 9929).
+    recordProcessOutput("electron", app.process());
     const page = await app.firstWindow({ timeout: 60_000 });
     // The title arrives with the fixture page load; the deadline only guards a hang.
     await expect(page).toHaveTitle("Orkestrator menu qualification", { timeout: 60_000 });
@@ -114,7 +118,10 @@ test("Help offers Open Developer Tools only while a renderer has debug logging o
       contentType: "application/json",
     });
   }, [
-    async () => void (await closeElectronWithin(app)),
+    async () => {
+      recordTestNote("Starting Electron cleanup");
+      await closeElectronWithin(app);
+    },
     () => rm(directory, { recursive: true, force: true }),
   ]);
 });

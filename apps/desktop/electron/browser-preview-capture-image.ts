@@ -200,6 +200,8 @@ const UNSTABLE_COMPARE_DIMENSION = MAX_SCREENSHOT_DIMENSION;
 /** The comparison runs in main; a page this large would rather go without a mask. */
 const UNSTABLE_COMPARE_BUDGET_MS = 1_000;
 
+// toBitmap returns an independent snapshot. The synchronous comparison only
+// reads it, unlike maskCaptureImage which paints into its own writable copy.
 function comparableBitmap(
   image: CaptureImageLike,
   size: { width: number; height: number },
@@ -207,11 +209,11 @@ function comparableBitmap(
   if (typeof image.toBitmap !== "function") return null;
   const native = captureImageRepresentation(image);
   if (native.width === size.width && native.height === size.height) {
-    return Buffer.from(image.toBitmap({ scaleFactor: native.scaleFactor }));
+    return image.toBitmap({ scaleFactor: native.scaleFactor });
   }
   const resized = image.resize({ width: size.width, height: size.height, quality: "good" });
   if (typeof resized.toBitmap !== "function") return null;
-  return Buffer.from(resized.toBitmap({ scaleFactor: 1 }));
+  return resized.toBitmap({ scaleFactor: 1 });
 }
 
 /**

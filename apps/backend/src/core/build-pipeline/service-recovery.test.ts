@@ -38,6 +38,8 @@ import {
   startBuilding,
   withService,
 } from "./service-recovery-test-support.js";
+import { waitForHeldDispatch } from "./held-dispatch-handshake-test-support.js";
+import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../../tests/default-test-timeout.js";
 
 describe("BuildPipelineService reconnect", () => {
   test("configures the selected agent through the nested settings contract", async () => {
@@ -288,96 +290,80 @@ describe("BuildPipelineService prompt dispatch", () => {
     },
   );
 
-  test("SIGKILL before provider acceptance retries the durable request id once on a fresh owner", async () => {
-    await withService(async ({ service, storage, dataDir, provider }) => {
-      const staged = await startAtSetup(service, storage);
-      const child = spawn(
-        process.execPath,
-        [path.join(import.meta.dirname, "held-dispatch-test-support.ts"), dataDir, staged.id],
-        { stdio: ["ignore", "pipe", "ignore"] },
-      );
-      const exited = new Promise<{ code: number | null; signal: string | null }>(
-        (resolve, reject) => {
-          child.once("error", reject);
-          child.once("exit", (code, signal) => resolve({ code, signal }));
-        },
-      );
-      // Attach the rejection handler immediately: a spawn error can precede
-      // the held marker, and unhandled rejections terminate the test process.
-      void exited.catch(() => undefined);
-      // Cold imports and storage initialization can outlast the entire dispatch
-      // budget on a busy host (10254). Bound boot separately, leaving room for
-      // dispatch and cleanup inside the suite's 60 s watchdog.
-      let deadline: ReturnType<typeof setTimeout> | undefined;
-      let restarted: BuildPipelineService | undefined;
-      try {
-        await new Promise<void>((resolve, reject) => {
-          deadline = setTimeout(() => reject(new Error("held-dispatch startup timed out")), 40_000);
-          let ready = false;
-          let output = "";
-          child.stdout.setEncoding("utf8");
-          child.stdout.on("data", (chunk: string) => {
-            // Either marker may span chunks, or both can arrive together.
-            output = (output + chunk).slice(-64);
-            if (!ready && output.includes("dispatch-ready\n")) {
-              ready = true;
-              clearTimeout(deadline);
-              deadline = setTimeout(
-                () => reject(new Error("held-dispatch fixture timed out")),
-                8_000,
-              );
-            }
-            if (ready && output.includes("dispatch-held\n")) resolve();
-          });
-          child.once("error", reject);
-          child.once("exit", () => reject(new Error("fixture exited before dispatch was held")));
-        });
-        clearTimeout(deadline);
-        const pending = (await snapshot(storage, staged.id)).pendingPromptAttempt!;
-        expect(pending).toBeDefined();
-        expect(provider.sent).toHaveLength(0);
-        expect(child.kill("SIGKILL")).toBe(true);
-        expect((await exited).signal).toBe("SIGKILL");
+  test(
+    "SIGKILL before provider acceptance retries the durable request id once on a fresh owner",
+    async () => {
+      await withService(async ({ service, storage, dataDir, provider }) => {
+        const staged = await startAtSetup(service, storage);
+        const child = spawn(
+          process.execPath,
+          [path.join(import.meta.dirname, "held-dispatch-test-support.ts"), dataDir, staged.id],
+          { stdio: ["ignore", "pipe", "ignore"] },
+        );
+        const exited = new Promise<{ code: number | null; signal: string | null }>(
+          (resolve, reject) => {
+            child.once("error", reject);
+            child.once("exit", (code, signal) => resolve({ code, signal }));
+          },
+        );
+        // Attach the rejection handler immediately: a spawn error can precede
+        // the held marker, and unhandled rejections terminate the test process.
+        void exited.catch(() => undefined);
+        // Cold imports and storage initialization can outlast the entire dispatch
+        // budget on a busy host (10254), so the handshake bounds boot separately
+        // and leaves room for dispatch and cleanup inside this test's timeout.
+        // That timeout is explicit: the preload's default reaches only the first
+        // file of a non-isolated run (tests/default-test-timeout.ts).
+        let restarted: BuildPipelineService | undefined;
+        try {
+          await waitForHeldDispatch(child);
+          const pending = (await snapshot(storage, staged.id)).pendingPromptAttempt!;
+          expect(pending).toBeDefined();
+          expect(provider.sent).toHaveLength(0);
+          expect(child.kill("SIGKILL")).toBe(true);
+          expect((await exited).signal).toBe("SIGKILL");
 
-        // New storage and service instances read only what was committed before
-        // SIGKILL. The old owner's held send could never accept or drain.
-        const freshStorage = new StorageService(dataDir);
-        await freshStorage.init();
-        expect((await snapshot(freshStorage, staged.id)).pendingPromptAttempt).toEqual(pending);
-        restarted = new BuildPipelineService(freshStorage, async () => undefined as never, {
-          autoAdvance: false,
-          provider: async () => provider,
-        });
-        await restarted.init();
-        await restarted.advanceNow(staged.id);
-        expect(provider.sent).toHaveLength(1);
-        expect(provider.sent[0]).toMatchObject({
-          sessionId: pending.sessionId,
-          requestId: pending.requestId,
-          prompt: pending.prompt,
-        });
-        const recovered = await snapshot(freshStorage, staged.id);
-        expect(recovered.pendingPromptAttempt).toBeUndefined();
-        expect(recovered.sessions.find((session) => session.phase === "build")?.sdkSessionId).toBe(
-          pending.sessionId,
-        );
-        expect(
-          recovered.sessions.find((session) => session.phase === "build")?.restartContinuationSent,
-        ).not.toBe(true);
-        provider.markRunning(pending.sessionId);
-        await restarted.advanceNow(staged.id);
-        expect(provider.sent.filter((entry) => entry.requestId === pending.requestId)).toHaveLength(
-          1,
-        );
-      } finally {
-        clearTimeout(deadline);
-        child.stdout.destroy();
-        child.kill("SIGKILL");
-        await exited;
-        await restarted?.shutdown();
-      }
-    });
-  });
+          // New storage and service instances read only what was committed before
+          // SIGKILL. The old owner's held send could never accept or drain.
+          const freshStorage = new StorageService(dataDir);
+          await freshStorage.init();
+          expect((await snapshot(freshStorage, staged.id)).pendingPromptAttempt).toEqual(pending);
+          restarted = new BuildPipelineService(freshStorage, async () => undefined as never, {
+            autoAdvance: false,
+            provider: async () => provider,
+          });
+          await restarted.init();
+          await restarted.advanceNow(staged.id);
+          expect(provider.sent).toHaveLength(1);
+          expect(provider.sent[0]).toMatchObject({
+            sessionId: pending.sessionId,
+            requestId: pending.requestId,
+            prompt: pending.prompt,
+          });
+          const recovered = await snapshot(freshStorage, staged.id);
+          expect(recovered.pendingPromptAttempt).toBeUndefined();
+          expect(
+            recovered.sessions.find((session) => session.phase === "build")?.sdkSessionId,
+          ).toBe(pending.sessionId);
+          expect(
+            recovered.sessions.find((session) => session.phase === "build")
+              ?.restartContinuationSent,
+          ).not.toBe(true);
+          provider.markRunning(pending.sessionId);
+          await restarted.advanceNow(staged.id);
+          expect(
+            provider.sent.filter((entry) => entry.requestId === pending.requestId),
+          ).toHaveLength(1);
+        } finally {
+          child.stdout.destroy();
+          child.kill("SIGKILL");
+          await exited;
+          await restarted?.shutdown();
+        }
+      });
+    },
+    DEFAULT_TEST_TIMEOUT_MS,
+  );
 
   test("redispatch keeps a deliberately unpinned session despite changed defaults", async () => {
     await withService(async ({ service, storage, provider }) => {

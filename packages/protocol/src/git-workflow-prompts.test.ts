@@ -300,9 +300,21 @@ describe("createPRPrompt", () => {
     expect(result).toContain("## Step 4: Create Pull Request");
   });
 
+  test("counts a design or project config alone before deciding there is nothing to PR", () => {
+    const prompt = createPRPrompt("dev");
+    const preflight = prompt.slice(0, prompt.indexOf("Only stop early"));
+    expect(preflight).toContain("git status --porcelain --untracked-files=all");
+    expect(preflight).toContain("`.orkdes`");
+    expect(preflight).toContain("`orkestrator-ai.json`");
+    expect(preflight).toContain("relevant by default, even when untracked");
+    expect(preflight).toContain("Either file alone is enough for a PR");
+  });
+
   test("stages explicit relevant paths and preserves excluded files", () => {
     const result = createPRPrompt("main");
     expect(result).toContain("git diff HEAD");
+    expect(result).toContain("Inspect untracked files separately");
+    expect(result).toContain("Stage safe `.orkdes` and `orkestrator-ai.json` changes");
     expect(result).toContain("git add -- <path>...");
     expect(result).toContain(".env*");
     expect(result).toContain("leave it uncommitted");

@@ -24,3 +24,9 @@ No change. The failure is a live Cursor bridge start-up under four concurrent pr
 - **Needed:** a user-approved live run, one provider at a time, with the
   profile's `electron.log` kept, to see whether the Cursor bridge start-up
   under four concurrent providers still fails.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off.
+
+Reviewed the live MCP spec and the recorded warm-up failure. The Cursor path dispatches a real turn before the probe. No runs here because sign-ins and paid calls are excluded. A separately authorized comparison needs one Cursor run alone and one alongside the other three providers on a disposable profile, preserving bridge launch, readiness and exit times for both starts.

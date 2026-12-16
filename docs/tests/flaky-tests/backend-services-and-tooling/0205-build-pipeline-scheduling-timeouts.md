@@ -159,3 +159,13 @@ No change. The 2026-10-26 recurrence reported 109,988 ms against a 5 s budget, s
 - **Needed:** a recurrence with the backend group's log around the failure
   (slow-statement or lock-wait lines) or a reproduction holding the
   database lock from a second connection.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off. Three runs passed under contention (159 passed and two skipped per run).
+
+Neither scheduling case stalled. Background checkpoint errors appeared without a scheduler timeout. A macOS recurrence needs timing around synchronous commits and lock waits to explain the 110 s stall before changing the fixture again.
+
+```sh
+mise run test:logged -- --name registry-load --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-registry-terminal.test.ts ./tests/commands-registry-servers.test.ts ./src/core/build-pipeline/scheduling.test.ts ./src/core/storage/resource-events.test.ts --parallel=4 --only-failures; done'
+```

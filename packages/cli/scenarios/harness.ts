@@ -711,7 +711,7 @@ export class CliDriver {
       const lines = stdout.trim().split("\n").filter(Boolean);
       expectThat(
         lines.length === 1,
-        `[${options.stage}] JSON mode printed ${lines.length} lines on stdout`,
+        `[${options.stage}] JSON mode printed ${lines.length} lines on stdout (exit ${code}, signal ${result.signal})`,
       );
       const parsed = JSON.parse(lines[0]!) as unknown;
       expectThat(

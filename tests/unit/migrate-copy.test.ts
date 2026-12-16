@@ -123,6 +123,8 @@ describe.skipIf(NO_GNU_TAR !== undefined)(titleWithSkip("verified copy helper", 
       const { root } = workspace();
       const work = join(root, "copy-work");
       const waitLog = join(root, "waits");
+      const decisionLog = join(root, "markers-at-timeout");
+      const surviving = missing === "listing" ? "root" : "listing";
       mkdirSync(work);
       // Discard this consumer's completion marker while letting every archive
       // consumer finish normally. The other markers must be present so each
@@ -134,11 +136,42 @@ describe.skipIf(NO_GNU_TAR !== undefined)(titleWithSkip("verified copy helper", 
           "-c",
           [
             'mktemp() { printf "%s\\n" "$COPY_TEST_WORK"; }',
-            // Join once and keep the log open across all 600 simulated sleeps.
+            // Hold back the surviving consumer so it is still running when the
+            // pipeline returns: its marker then has to be awaited, not assumed.
+            // Process substitutions inherit this function.
+            "tar() {",
+            '  case "$1" in',
+            '    -tv) [[ "$COPY_TEST_SURVIVING" == listing ]] && command sleep 0.3 ;;',
+            '    -tvR) [[ "$COPY_TEST_SURVIVING" == root ]] && command sleep 0.3 ;;',
+            "  esac",
+            '  command tar "$@"',
+            "}",
+            // The consumers are process substitutions of the pipeline's tee, so
+            // they are not this shell's children and `wait` cannot join them.
+            // Before the first simulated poll, wait (bounded) until extraction
+            // and the surviving consumer have written their complete markers.
+            "await_markers() {",
+            "  local i",
+            "  for (( i = 0; i < 2000; i++ )); do",
+            '    [[ -s "$COPY_TEST_WORK/extract.status" && -s "$COPY_TEST_WORK/$COPY_TEST_SURVIVING.status" ]] &&',
+            '      [[ "$(< "$COPY_TEST_WORK/$COPY_TEST_SURVIVING.status")" == done ]] && return 0',
+            "    command sleep 0.01",
+            "  done",
+            "  exit 98",
+            "}",
+            // Record which markers exist at the last poll, just before the
+            // helper's timeout decision. Markers are only ever added.
+            "record_markers() {",
+            "  local marker",
+            "  for marker in listing root; do",
+            '    [[ -s "$COPY_TEST_WORK/$marker.status" ]] && printf "%s\\n" "$marker"',
+            '  done > "$COPY_TEST_DECISION_LOG"',
+            "}",
+            // Keep the log open across all 600 simulated sleeps.
             // Fail on an extra poll even if the helper never leaves its loop.
             'exec 3>"$COPY_TEST_WAIT_LOG"',
             "polls=0",
-            'sleep() { (( polls == 0 )) && wait; (( ++polls <= 600 )) || exit 99; printf "%s\\n" "$1" >&3; }',
+            'sleep() { (( polls == 0 )) && await_markers; (( ++polls <= 600 )) || exit 99; (( polls == 600 )) && record_markers; printf "%s\\n" "$1" >&3; }',
             'source "$1" "${@:2}"',
             "status=$?",
             // Preserve the markers for assertions; afterEach owns cleanup.
@@ -156,7 +189,13 @@ describe.skipIf(NO_GNU_TAR !== undefined)(titleWithSkip("verified copy helper", 
         ],
         {
           input: archiveOf(root),
-          env: { ...SHELL_ENV, COPY_TEST_WORK: work, COPY_TEST_WAIT_LOG: waitLog },
+          env: {
+            ...SHELL_ENV,
+            COPY_TEST_WORK: work,
+            COPY_TEST_WAIT_LOG: waitLog,
+            COPY_TEST_DECISION_LOG: decisionLog,
+            COPY_TEST_SURVIVING: surviving,
+          },
           // Real tar consumers and all 600 polls took up to 8 s under
           // contention (10009). Bound the shell separately from the poll count.
           timeout: SHELL_FIXTURE_TEST_TIMEOUT_MS,
@@ -170,10 +209,10 @@ describe.skipIf(NO_GNU_TAR !== undefined)(titleWithSkip("verified copy helper", 
         reason: "extract-failed",
       });
       expect(readFileSync(waitLog, "utf8").trim().split("\n")).toEqual(Array(600).fill("0.1"));
+      // At the timeout decision only the discarded marker was absent.
+      expect(readFileSync(decisionLog, "utf8")).toBe(`${surviving}\n`);
       expect(statSync(join(work, `${missing}.status`)).size).toBe(0);
-      expect(
-        readFileSync(join(work, `${missing === "listing" ? "root" : "listing"}.status`), "utf8"),
-      ).toBe("done\n");
+      expect(readFileSync(join(work, `${surviving}.status`), "utf8")).toBe("done\n");
       expect(
         readFileSync(join(work, "extract.status"), "utf8"),
         readFileSync(join(work, "extract.err"), "utf8"),

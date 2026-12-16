@@ -14,6 +14,7 @@ import {
   type NativeAgentExecutionPolicy,
 } from "@orkestrator/protocol/native-agent";
 import {
+  COORDINATOR_WORKER_OFFER,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
   type CoordinatorCommandSandbox,
 } from "@orkestrator/protocol/coordinator";
@@ -739,33 +740,32 @@ export function readOnlyRefusalRole(
 const REFUSALS = {
   coordinator: {
     composition:
-      "Coordinator shells cannot use globs, variables, redirection, substitution, backslash escapes outside quotes or background `&`, because the command that runs would not be the one checked. Quoted arguments, `;`, `&&`, `||` and plain pipes between reading commands are allowed, as is `cd` within this checkout.",
+      "Coordinator shells cannot use globs, variables, redirection, substitution, backslash escapes outside quotes or background `&`, because the command that runs would not be the one checked. Quoted arguments, `;`, `&&`, `||` and plain pipes between reading commands are allowed, as is `cd` within this checkout. " +
+      COORDINATOR_WORKER_OFFER,
     byPath: (program: string) =>
-      `Coordinator shells run reading programs by name only, so \`${program}\` is not available here. Use the program name, or delegate it to a worker environment.`,
-    gitSandbox:
-      "Coordinator Git commands require the command sandbox because Git configuration can run helpers. Use reading tools or delegate to a worker environment.",
-    gitRepository: "Coordinator Git commands must use the session's checkout repository.",
+      `Coordinator shells run reading programs by name only, so \`${program}\` is not available here. Use the program name. ${COORDINATOR_WORKER_OFFER}`,
+    gitSandbox: `Coordinator Git commands require the command sandbox because Git configuration can run helpers. Use reading tools when possible. ${COORDINATOR_WORKER_OFFER}`,
+    gitRepository: `Coordinator Git commands must use the session's checkout repository. ${COORDINATOR_WORKER_OFFER}`,
     unavailable: (described: string) =>
-      `Coordinator is read-only, so \`${described}\` is not available here. Delegate it to a worker environment.`,
+      `Coordinator is read-only, so \`${described}\` is not available here. ${COORDINATOR_WORKER_OFFER}`,
     gitArgument: (described: string) =>
-      `Coordinator is read-only, so \`${described}\` cannot be used with an argument that writes a file or runs another program. Delegate it to a worker environment.`,
+      `Coordinator is read-only, so \`${described}\` cannot be used with an argument that writes a file or runs another program. ${COORDINATOR_WORKER_OFFER}`,
     gitGlobalOption: (option: string) =>
-      `Coordinator Git commands run against this checkout only, so the Git option \`${option}\` is not available before the subcommand. Delegate it to a worker environment.`,
+      `Coordinator Git commands run against this checkout only, so the Git option \`${option}\` is not available before the subcommand. ${COORDINATOR_WORKER_OFFER}`,
     directory: (described: string) =>
-      `Coordinator commands run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout.`,
+      `Coordinator commands run within this checkout only, so \`${described}\` is not available here: name an existing directory inside the checkout. ${COORDINATOR_WORKER_OFFER}`,
     argument: (program: string) =>
-      `Coordinator is read-only, so \`${program}\` cannot be used with an argument that writes or runs another program. Delegate it to a worker environment.`,
+      `Coordinator is read-only, so \`${program}\` cannot be used with an argument that writes or runs another program. ${COORDINATOR_WORKER_OFFER}`,
     program: (program: string) =>
-      `Coordinator is read-only, so \`${program}\` is not available here. Delegate commands that change the checkout to a worker environment.`,
+      `Coordinator is read-only, so \`${program}\` is not available here. ${COORDINATOR_WORKER_OFFER}`,
     network: (described: string) =>
-      `Coordinator commands have no network access, so \`${described}\` is not available here. Delegate it to a worker environment.`,
+      `Coordinator commands have no network access, so \`${described}\` is not available here. ${COORDINATOR_WORKER_OFFER}`,
     tool: (tool: string) =>
-      `Coordinator is read-only, so ${tool} is not available. Delegate file changes to a worker environment.`,
+      `Coordinator is read-only, so ${tool} is not available. ${COORDINATOR_WORKER_OFFER}`,
     waiting: (tool: string) =>
       `Coordinator turns do not wait, so ${tool} is not available. Delegated work reports back by waking this conversation with a message when it finishes; end your turn instead.`,
-    mcp: (tool: string) =>
-      `Coordinator sessions may only use Orkestrator's own tools, so ${tool} is not available.`,
-    unsandboxed: "Coordinator commands may not run outside the sandbox.",
+    mcp: (tool: string) => `This coordinator cannot use ${tool}. ${COORDINATOR_WORKER_OFFER}`,
+    unsandboxed: `Coordinator commands may not run outside the sandbox. ${COORDINATOR_WORKER_OFFER}`,
     dataDirectory:
       "Coordinators cannot read Orkestrator's data directory, which holds credentials with wider authority than this conversation. This conversation's own tool results, memory and attachments stay readable.",
   },

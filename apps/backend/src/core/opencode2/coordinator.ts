@@ -35,6 +35,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
+  COORDINATOR_WORKER_OFFER,
   COORDINATOR_EXECUTION_POLICY,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
 } from "@orkestrator/protocol/coordinator";
@@ -236,7 +237,7 @@ export class OpenCode2CoordinatorSessions {
   sendOptions(options: ProviderSendOptions): ProviderSendOptions {
     if (options.command) {
       throw new PromptRejectedError(
-        "OpenCode 2 does not say which agent a command runs as, so a read-only coordinator cannot run it. Nothing was sent.",
+        `OpenCode 2 does not say which agent a command runs as, so a read-only coordinator cannot run it. Nothing was sent. ${COORDINATOR_WORKER_OFFER}`,
       );
     }
     const { mode: _mode, ...rest } = options;

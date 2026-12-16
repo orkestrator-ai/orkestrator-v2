@@ -191,6 +191,24 @@ describe("ACP client methods under a denying policy", () => {
     ).toEqual({ content: "kept" });
   });
 
+  test("a coordinator's refused terminal call points to a worker", async () => {
+    const methods = new AcpClientMethods(
+      await workspace(),
+      recordingSpawn().spawn,
+      acpClientMethodGrant(coordinatorProcessPolicy()),
+    );
+    const previous = process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
+    process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = "coordinator-read-only";
+    try {
+      await expect(methods.handle("terminal/create", {})).rejects.toThrow(
+        "offer to create a worker environment",
+      );
+    } finally {
+      if (previous === undefined) delete process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
+      else process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = previous;
+    }
+  });
+
   test("refuses every terminal method without spawning", async () => {
     const cwd = await workspace();
     const { spawned, spawn } = recordingSpawn();

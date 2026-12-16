@@ -1043,7 +1043,10 @@ describe("a deny policy", () => {
     );
     expect(
       await call.options.canUseTool!("WebSearch", { query: "x" }, context("c1")),
-    ).toMatchObject({ behavior: "deny" });
+    ).toMatchObject({
+      behavior: "deny",
+      message: expect.stringContaining("offer to create a worker environment"),
+    });
 
     call.push({ type: "result", subtype: "success" });
     call.finish();

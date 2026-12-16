@@ -1,4 +1,5 @@
 import "./testing/unit-test-env.js";
+import { coordinatorProcessPolicy } from "./acp-policy.js";
 import { describe, expect, test } from "bun:test";
 import {
   POLICY_DENIAL_MAX_CONTINUATIONS,
@@ -145,6 +146,22 @@ const promptText = (attempt: Attempt | undefined) =>
   ((attempt?.prompt.prompt as Array<{ text: string }> | undefined) ?? [])[0]?.text;
 
 describe("a turn the agent ended on the bridge's policy refusal", () => {
+  test("only a coordinator is prompted to offer a worker after a denial", async () => {
+    const turn = readOnlyTurn([
+      { ask: true, result: ENDED_ON_REJECTION },
+      { result: { stopReason: "end_turn" } },
+    ]);
+    turn.state.policy = coordinatorProcessPolicy();
+    try {
+      await turn.run();
+      expect(turn.responses).toEqual([REJECTED]);
+      expect(promptText(turn.attempts[1])).toContain("offer to create a worker environment");
+      expect(POLICY_DENIAL_CONTINUATION).not.toContain("worker");
+    } finally {
+      turn.cleanup();
+    }
+  });
+
   test("is continued, and the agent's report ends it", async () => {
     const turn = readOnlyTurn([
       { ask: true, result: ENDED_ON_REJECTION },

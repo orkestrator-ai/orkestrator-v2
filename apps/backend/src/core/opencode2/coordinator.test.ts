@@ -225,12 +225,12 @@ describe("the 2.x provider on a coordinator's server", () => {
   test("refuses a command selection, lists no commands, and runs typed slash text as text", async () => {
     const { server, provider } = setup();
     const id = await provider.createSession("coordinator", "Coordinator", {});
-    await expect(
-      provider.send(id, "/review", {
-        requestId: "r1",
-        command: { id: "review", name: "review", executionKind: "provider-command" } as never,
-      }),
-    ).rejects.toThrow(PromptRejectedError);
+    const rejected = provider.send(id, "/review", {
+      requestId: "r1",
+      command: { id: "review", name: "review", executionKind: "provider-command" } as never,
+    });
+    await expect(rejected).rejects.toThrow(PromptRejectedError);
+    await expect(rejected).rejects.toThrow("offer to create a worker environment");
     expect(await provider.commandCatalogue()).toEqual({
       enhanced: true,
       commands: [],

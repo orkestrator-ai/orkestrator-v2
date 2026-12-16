@@ -1078,7 +1078,9 @@ test("environment switch timing", async ({ browser }) => {
     // A sidebar click opens the tab with an unread result. Setup has already
     // read a2's reply, but its acknowledgement can race leaving A. Dismiss
     // that result before a fresh page loads so a1 opens first and a2 stays
-    // unvisited until the timed chat click.
+    // unvisited until the timed chat click. The product side of that path (a
+    // finish recorded after leaving keeps the badge and redirects the next
+    // open) is pinned in apps/web/src/hooks/useUnreadEnvironmentSync.test.tsx.
     await invoke("set_environment_unread", { environmentId: environments.a.id, unread: false });
 
     for (let run = 1; run <= RUNS; run += 1) {

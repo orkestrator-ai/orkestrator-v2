@@ -151,6 +151,24 @@ describe("FlowOverviewScroll across a reload", () => {
     expect(saved()).toEqual({ expanded: 250 });
   });
 
+  test("pagehide reads the live offset before the next scroll event arrives", () => {
+    render(<Overview collapsed={false} />);
+    scrollTo(1704);
+    scroller().scrollTop = 881;
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(saved()).toEqual({ expanded: 881 });
+  });
+
+  test("pagehide cannot replace an unfinished restore with a clamped offset", () => {
+    useFlowReaderStore.getState().setScrollTop(VIEW, "expanded", 900);
+    scrollHeight = 400;
+    render(<Overview collapsed={false} />);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(saved()).toEqual({ expanded: 900 });
+  });
+
   test("keeps the expanded and collapsed offsets apart", async () => {
     const view = render(<Overview collapsed={false} />);
     scrollTo(700);

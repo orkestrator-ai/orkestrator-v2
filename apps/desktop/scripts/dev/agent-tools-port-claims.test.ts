@@ -3,6 +3,7 @@ import { link, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs
 import os from "node:os";
 import path from "node:path";
 
+import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 
 import { AGENT_TEST_AGENT_TOOLS_PORT_RANGE } from "../../electron/runtime-profile.js";
@@ -118,6 +119,24 @@ describe("--agent-tools-port auto", () => {
       expect(port).toBeGreaterThanOrEqual(first);
       expect(port).toBeLessThan(first + profiles.length);
     }
+  });
+
+  test("a stale claim stays in place while another process checks its owner", async () => {
+    const s = await setup();
+    await chooseAgentToolsPort(s.base("old"));
+    s.dead.add("old");
+    const unlock = createProcessOwnerLock(
+      agentToolsPortClaimsDir(s.developmentRoot),
+      `retire-${first}`,
+    )();
+    expect(unlock).not.toBeNull();
+    try {
+      await expect(chooseAgentToolsPort(s.base("new"))).rejects.toThrow("Timed out retiring");
+      expect(JSON.parse(await readFile(s.claimFile(first), "utf8")).profile).toBe("old");
+    } finally {
+      unlock!();
+    }
+    expect(await chooseAgentToolsPort(s.base("new"))).toBe(first);
   });
 
   test("launchers replacing the same stale claims at the same time each get a different port", async () => {

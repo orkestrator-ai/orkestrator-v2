@@ -1357,9 +1357,9 @@ without passing numbers around.
 - When every port of the range is claimed or in use, `auto` refuses and names
   each port's reason rather than taking a port outside the range, which the
   firewall rule would not admit.
-- Two launchers replacing the same stopped launcher's claim at the same
-  instant can still both proceed; the second backend's bind then fails its
-  start, which a retry clears.
+- Launchers use a per-port process lock to recheck and remove a stopped
+  launcher's claim. An exclusive link publishes the replacement. A launcher
+  that read an older claim cannot move the replacement out of the way.
 
 Use the range **31500–31509**: ten profiles, one firewall rule. It is below
 Linux's ephemeral range (32768–60999) and macOS's (49152–65535), so the OS

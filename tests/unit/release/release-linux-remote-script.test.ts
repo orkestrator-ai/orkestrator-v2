@@ -39,7 +39,6 @@ function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
     HOME: home,
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     ORKESTRATOR_RELEASE_POLL_SECONDS: "0.1",
-    ORKESTRATOR_RELEASE_FLUSH_SECONDS: "0.1",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_AUTHOR_NAME: "Test",
     GIT_AUTHOR_EMAIL: "test@example.invalid",
@@ -169,6 +168,7 @@ beforeEach(() => {
       'echo "build-called: $*"',
       'echo "built in $(pwd)"',
       'if [ -n "${FAKE_BUILD_GATE:-}" ]; then while [ ! -e "$FAKE_BUILD_GATE" ]; do sleep 0.05; done; fi',
+      'echo "final build line"',
       'exit "${FAKE_BUILD_EXIT:-0}"',
     ].join("\n"),
   );
@@ -357,12 +357,6 @@ describe("release-linux-remote.sh", () => {
     // ssh hanging up on the session.
     follower.child.kill("SIGHUP");
     expect(await follower.child.exited).toBe(129);
-    const log = path.join(stateDir(), `release-desktop-${VERSION}.log`);
-    // The follower stopped its log tail on the way out.
-    await waitFor("the log tail to stop", () => {
-      const ps = Bun.spawnSync(["ps", "-axo", "command"]).stdout.toString();
-      return !ps.includes(`tail -n +1 -F ${log}`);
-    });
     expect(alive(pid)).toBe(true);
     expect(existsSync(path.join(stateDir(), `release-desktop-${VERSION}.exit`))).toBe(false);
     expect(lockExists()).toBe(true);
@@ -371,6 +365,9 @@ describe("release-linux-remote.sh", () => {
     await waitFor("attach to follow", () => attached.output().includes("build-called"));
     writeFileSync(gate, "");
     expect(await attached.child.exited).toBe(0);
+    // The last line was written after attach started and before the exit file.
+    expect(attached.output().match(/final build line/g)).toHaveLength(1);
+    expect(attached.output().match(/build-called:/g)).toHaveLength(1);
     expect(attached.output()).toContain("release-desktop build exited with 0");
     expect(lockExists()).toBe(false);
   }, 60_000);

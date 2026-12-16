@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
 import { captureWorktreePathIdentity } from "@orkestrator/protocol/node/worktree-paths";
 
 import { AGENT_TEST_AGENT_TOOLS_PORT_RANGE } from "../../electron/runtime-profile.js";
@@ -20,10 +21,8 @@ import { assertAgentToolsPortFree, processMatches } from "./profile-io.js";
  * next launcher replaces it, so nothing has to release one.
  *
  * The bind check still runs after the claim, for whatever else listens on the
- * port. Two launchers that replace the same stale claim at the same instant
- * can still both proceed; the second backend's bind then fails the start, as
- * it did before claims existed. A launcher that gives a port up never leaves
- * its own claim on it.
+ * port. Retiring a stale claim takes a per-port process lock so an old
+ * reader cannot temporarily remove a newer launcher's claim.
  */
 
 export type AgentToolsPortOwner = {
@@ -187,8 +186,7 @@ async function tryClaim(options: AgentToolsPortClaimOptions, port: number): Prom
       await releaseIfOwned(file, contents);
       return { ok: false, reason: "in-use", error };
     }
-    // A launcher replacing the same stale claim at the same moment may have
-    // replaced this one; whoever's claim is on disk now keeps the port.
+    // Older launchers may still move a claim aside while checking its owner.
     const after = await settledClaim(file);
     // Nothing on disk: another launcher's retire moved this claim aside, saw
     // it was not the stale one and has not put it back, or never will. Giving
@@ -207,8 +205,8 @@ async function tryClaim(options: AgentToolsPortClaimOptions, port: number): Prom
 }
 
 /**
- * Reads a claim, waiting briefly when the file is missing: a concurrent
- * {@link retire} moves a claim aside before deciding whether to put it back,
+ * Reads a claim, waiting briefly when the file is missing: an older
+ * launcher moves a claim aside before deciding whether to put it back,
  * so a missing file is often a claim in flight rather than none at all.
  * `null` once the file has stayed missing for the whole wait.
  */
@@ -251,28 +249,31 @@ function parseClaim(raw: string): Claim | null {
 }
 
 /**
- * Moves a stale claim out of the way, only if it is still the one that was
- * read. Renaming is atomic, so of two launchers retiring the same claim only
- * one moves it; a claim that changed in between is put back.
+ * Only retirements can remove a claim. Serialize their compare and unlink
+ * across processes. Publishers use an exclusive link, so they cannot replace
+ * the file between the comparison and unlink. Moving it aside to check would
+ * briefly expose a live port to a third launcher.
  */
 async function retire(file: string, expected: string): Promise<boolean> {
-  const retired = `${file}.${randomUUID()}.retired`;
-  try {
-    await rename(file, retired);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
+  const acquire = createProcessOwnerLock(
+    path.dirname(file),
+    `retire-${path.basename(file, ".json")}`,
+  );
+  for (let wait = 0; wait <= SETTLE_READS; wait++) {
+    const unlock = acquire();
+    if (unlock) {
+      try {
+        if ((await readClaim(file))?.raw !== expected) return false;
+        await rm(file);
+        return true;
+      } finally {
+        unlock();
+      }
+    }
+    if (wait < SETTLE_READS)
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS));
   }
-  try {
-    const moved = await readFile(retired, "utf8");
-    if (moved === expected) return true;
-    await link(retired, file).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "EEXIST") throw error;
-    });
-    return false;
-  } finally {
-    await rm(retired, { force: true });
-  }
+  throw new Error(`Timed out retiring agent tools port claim ${path.basename(file)}`);
 }
 
 async function releaseIfOwned(file: string, contents: string): Promise<void> {

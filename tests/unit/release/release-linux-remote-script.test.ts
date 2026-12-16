@@ -435,11 +435,26 @@ describe("release-linux-remote.sh", () => {
 
   test("build returns only once the finished build has released the checkout lock", async () => {
     gateLockRemoval();
+    // Logs every `sleep` the script and its stubs make, so the test can count
+    // the follower's lock polls instead of guessing how long they take.
+    const sleeps = path.join(dir, "sleeps.log");
+    stub("sleep", `printf '%s\\n' "$*" >>"${sleeps}"\nexec /bin/sleep "$@"`);
+    const lockPolls = () =>
+      existsSync(sleeps)
+        ? readFileSync(sleeps, "utf8")
+            .split("\n")
+            .filter((line) => line === "0.1").length
+        : 0;
     const head = commit("second");
-    const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
+    // The log follower's own interval differs from the lock wait's fixed
+    // `sleep 0.1`, so only lock polls are counted.
+    const running = startScript(["build", CHECKOUT, head, VERSION], {
+      FAKE_UNLOCK_GATE: gate,
+      ORKESTRATOR_RELEASE_POLL_SECONDS: "0.12",
+    });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
     // Several polls pass with the result recorded and the lock still held.
-    await Bun.sleep(600);
+    await waitFor("three lock polls", () => lockPolls() >= 3);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

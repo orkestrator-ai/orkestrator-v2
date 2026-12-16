@@ -17,8 +17,6 @@ export GIT_TERMINAL_PROMPT=0
 host="$(hostname)"
 # How often follow checks for the result; tests shorten it.
 poll="${ORKESTRATOR_RELEASE_POLL_SECONDS:-5}"
-# How long follow lets tail print the last lines once the result is recorded.
-flush="${ORKESTRATOR_RELEASE_FLUSH_SECONDS:-1}"
 say() { printf '[%s] %s\n' "$host" "$*"; }
 die() { say "$*" >&2; exit 1; }
 
@@ -48,7 +46,6 @@ release_lock() {
 }
 
 cleanup() {
-  if [ -n "${tailer:-}" ]; then kill "$tailer" 2>/dev/null || true; fi
   release_lock
 }
 trap cleanup EXIT
@@ -121,17 +118,19 @@ running() { [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
 follow() {
   [ -f "$log" ] || die "no build log for $version from $checkout at $log; start one with build"
   say "following $log"
-  tail -n +1 -F "$log" &
-  tailer=$!
+  # Keep the read position across polls. The writer records its result after
+  # its last write, so one final drain after seeing the result is sufficient.
+  exec 3<"$log"
   while [ ! -s "$status" ]; do
+    cat <&3
     if ! running; then
       sleep "$poll"
       [ -s "$status" ] || die "the build process ended without recording a result; see $log"
     fi
     sleep "$poll"
   done
-  # Let tail print the last lines before it is stopped.
-  sleep "$flush"
+  cat <&3
+  exec 3<&-
   local code
   code="$(cat "$status")"
   say "release-desktop build exited with $code"

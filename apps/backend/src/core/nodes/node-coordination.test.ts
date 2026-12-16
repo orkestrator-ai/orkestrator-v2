@@ -82,39 +82,30 @@ test("receive-only lifecycle expires abandoned incoming batches on startup and m
     await utimes(directory, old, old);
     return { directory, uploadId: upload.uploadId };
   };
-  const removed = async (directory: string) => {
-    for (let attempt = 0; attempt < 100; attempt++) {
-      if (
-        await access(directory).then(
-          () => false,
-          () => true,
-        )
-      )
-        return;
-      await Bun.sleep(5);
-    }
-    expect(
-      await access(directory).then(
-        () => false,
-        () => true,
-      ),
-    ).toBe(true);
+  // Removing an incoming batch is only the first part of the sweep. The
+  // maintenance timer deliberately ignores a tick while a sweep is running.
+  const sweep = spyOn(instance.files, "sweepMailAttachments");
+  const removed = async (directory: string, pass: number) => {
+    expect(sweep).toHaveBeenCalledTimes(pass);
+    await sweep.mock.results[pass - 1]!.value;
+    await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
   };
   try {
     const startup = await incoming("a".repeat(32));
     const outbox = await incoming("outbox-" + "b".repeat(32));
     const active = await incoming("c".repeat(32), false);
     instance.start();
-    await removed(startup.directory);
+    await removed(startup.directory, 1);
     await access(outbox.directory);
     await access(active.directory);
     const abandoned = await incoming("d".repeat(32));
     maintenance!();
-    await removed(abandoned.directory);
+    await removed(abandoned.directory, 2);
     await access(outbox.directory);
     await access(active.directory);
     await instance.files.abortWrite(active.uploadId);
   } finally {
+    sweep.mockRestore();
     clock.mockRestore();
     instance.dispose();
   }

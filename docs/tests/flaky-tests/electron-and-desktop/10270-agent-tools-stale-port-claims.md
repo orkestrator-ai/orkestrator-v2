@@ -1,7 +1,7 @@
 # Concurrent launchers can receive the same stale claimed port
 
 - **ID:** 10270
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-12
 - **Branch base:** `ba5c2c8e33d0ecc2ef2c37db644f0805bd488469`
 - **Test:** `--agent-tools-port auto > launchers replacing the same stale claims at the same time each get a different port`
@@ -20,3 +20,20 @@ worker using `mise run test:files -- ./apps/desktop/scripts/dev/agent-tools-port
 The file also passed all 13 tests with the shell's usual umask of 022. The
 failed assertion shows duplicate port selection during simultaneous stale
 claim replacement. The specific file-operation interleaving is unconfirmed.
+
+## Resolution (2026-12-16)
+
+- **Root cause.** A launcher could read a stale claim, then rename its live
+  replacement out of the way before checking the contents. Another launcher
+  could claim the missing file after the first winner had returned its port.
+- **Fix.** `agent-tools-port-claims.ts` now takes a per-port process lock
+  before comparing and removing a claim. The exclusive link still selects
+  the one publisher that can fill a vacant port.
+- **Reproduced.** No duplicate in 1,000 pre-fix macOS iterations. The held-lock
+  regression did show that the old code replaced a claim during an exclusive
+  check. The new test verifies the claim survives and is reusable after unlock.
+- **Stress.** All 100 runs passed on macOS with six competing profiles per run.
+
+```sh
+mise run test:logged -- --name ports-stress --show-output -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts ./scripts/dev/agent-tools-port-claims.test.ts --parallel=1 --rerun-each=100 --test-name-pattern='replacing the same stale' --only-failures
+```

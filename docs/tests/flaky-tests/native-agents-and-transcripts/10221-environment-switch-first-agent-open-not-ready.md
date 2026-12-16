@@ -170,3 +170,13 @@ env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
   mise run test:logged -- --name timing8373 -- mise run timing:interactions -- \
   --environment-switch --focused-tabs --slow-link --production-renderer --runs 4
 ```
+
+Review validation of the same branch reproduced it twice more with
+`mise run test:agent:environment-switch` (one run, one Playwright worker,
+fresh isolated profile): preparation against `e84eb6f45` (report
+`c4dee4d5`, 225 s) and the Address Findings rerun against `7e08cc733`
+(report `417e2010`, 226 s, load average about 1–4). Both recorded
+`SwitchFixtureNotReady (agent)` in run 1 with 11 passed, 1 failed and
+1 skipped, and both kept the inactive return and reload checks true. The
+rerun followed the review fix that keeps a first open's establishment
+marker through a rejected seed, so that fix does not explain this wait.

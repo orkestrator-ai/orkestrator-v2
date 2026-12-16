@@ -88,6 +88,7 @@ import {
 import { observeUnattendedSession } from "./build-pipeline/index.js";
 import { recoveredDispatchAcceptance } from "./provider-dispatch-recovery.js";
 import { retainProvider } from "./provider-retirement.js";
+import { pendingUsageLimitStop } from "./usage-limit-pending.js";
 import {
   beginWorkflowArtifactTurn,
   LAST_ASSISTANT_TEXT_READ_LIMIT,
@@ -695,33 +696,54 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       branch.commandSandboxOff = observation.commandSandboxOff;
       await this.commits.commit();
     }
-    if ((status === "idle" || status === "error") && observation.turnSettled === false)
-      return "continue";
+    // The provider has not released this request's turn (OpenCode waiting on a
+    // live background shell, a superseded restart notice): no result is read
+    // and the turn grant is kept, but the branch is still working.
+    const turnUnsettled =
+      (status === "idle" || status === "error") && observation.turnSettled === false;
     const transcript = new PassTranscriptReader(provider, providerSessionId, {
       observer: host.efficiency,
       owner: host.efficiencyOwner ?? "multi-review",
     });
-    const settling = status !== "running" && observation.backgroundWorkLive !== true;
+    const settling =
+      !turnUnsettled && status !== "running" && observation.backgroundWorkLive !== true;
+    // The pipeline mirror may be this pass's only save. Give it the current
+    // counters before it decides whether a quiet reviewer needs a checkpoint.
+    const usage = {
+      changed: await this.observer.refreshUsage(
+        branch,
+        provider,
+        observation.contextUsage,
+        undefined,
+      ),
+      fromTranscript: this.observer.usageNeedsTranscript(provider, observation.contextUsage),
+    };
     await this.observer.mirrorTranscript(branch, index, provider, transcript, settling);
+    if (turnUnsettled) {
+      // A running checkpoint only: the mirror above saved at a due boundary,
+      // and an owner that persists usage at once stages it here.
+      this.observer.stageUsage(usage.changed);
+      return "continue";
+    }
     // The turn ended: its artifact grant ends with it. A reminder, repair or
     // continuation turn is dispatched under a new request id with its own.
     if (settling) this.settleArtifactTurn(branch, index);
     if (status === "running") {
       await clearAgentBranchStall(this.context, branch);
       await this.observer.nudgeUncommittedResult(provider, branch);
-      return this.observer.observeProgress(provider, branch, transcript, observation.contextUsage);
+      return this.observer.observeProgress(provider, branch, transcript, usage);
     }
     // Outside the running path the turn is settling, so this read is bounded
     // by the stall and usage-finalization budgets rather than once per pass.
     const finalUsage = () =>
-      this.observer.refreshUsage(
-        branch,
-        provider,
-        observation.contextUsage,
-        this.observer.usageNeedsTranscript(provider, observation.contextUsage)
-          ? transcript.read(provider.usageMessageLimit)
-          : undefined,
-      );
+      usage.fromTranscript
+        ? this.observer.refreshUsage(
+            branch,
+            provider,
+            undefined,
+            transcript.read(provider.usageMessageLimit),
+          )
+        : undefined;
     if (status === "blocked") {
       await finalUsage();
       // Every unattended interaction was already resolved above, and a provider
@@ -752,11 +774,14 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     // failure: a result it already submitted is still accepted below, and
     // otherwise the same session continues the work once.
     const restartInterrupted = status === "error" && observation.interruption === "restart";
-    // Nor is a 5-hour or weekly limit, once automatic switching moved this machine: a
-    // result it submitted is still accepted, and otherwise the session continues
-    // on the new account.
+    // A sibling can replace the bridge while this request's limit decision
+    // is waiting. The new bridge reports idle without the old error. Finish
+    // that decision before treating silence as a missing result.
+    const limitPending = pendingUsageLimitStop(provider, { status, settled: settling, requestId });
+    const failedTurn = (status === "error" && !restartInterrupted) || limitPending;
+    // After a switch, accept a submitted result or continue on the new account.
     let usageLimitResend = false;
-    if (status === "error" && !restartInterrupted && host.environmentId) {
+    if (failedTurn && host.environmentId) {
       const verdict = await provider.usageLimitStop?.({
         environmentId: host.environmentId,
         requestId,
@@ -772,10 +797,13 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       if (verdict === "wait") return "continue";
       usageLimitResend = verdict === "resend";
     }
-    if ((status === "error" && !restartInterrupted && !usageLimitResend) || status === "missing") {
+    // A pending idle decision that ends in stop still reads the result below:
+    // a report the turn submitted before the limit stays acceptable.
+    if ((failedTurn && !usageLimitResend && !limitPending) || status === "missing") {
       return failSession();
     }
-    if (status === "idle" && settling && (await host.beforeResult?.(branch))) return "continue";
+    if (status === "idle" && settling && !limitPending && (await host.beforeResult?.(branch)))
+      return "continue";
     if (branch.resultTransport === "tool-v1") {
       branch.resultSubmission = await host.projectResult?.(requestId);
     }
@@ -784,6 +812,17 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         ? ((await host.readResult?.<unknown>(requestId)) ?? null)
         : await provider.structured<unknown>(providerSessionId, requestId);
     await host.assertFence();
+    if (limitPending && result?.ok !== true && !usageLimitResend) return failSession();
+    // Queued mail still becomes the next turn before a submitted report is
+    // accepted. Only after a resend, which is an account that can run it;
+    // without a report the usage-limit continuation below is the next turn.
+    if (
+      limitPending &&
+      usageLimitResend &&
+      result?.ok === true &&
+      (await host.beforeResult?.(branch))
+    )
+      return "continue";
     const resultTurn = host.resultTurn(branch, requestId);
     if (usageLimitResend && result?.ok !== true) {
       await finalUsage();
@@ -808,12 +847,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         // idle branch, so it stays bounded by the transcript stall clock —
         // and its usage by the probe throttle, not by every pass.
         await clearAgentBranchStall(this.context, branch);
-        return this.observer.observeProgress(
-          provider,
-          branch,
-          transcript,
-          observation.contextUsage,
-        );
+        return this.observer.observeProgress(provider, branch, transcript, usage);
       }
       await finalUsage();
       const finalText = async () =>

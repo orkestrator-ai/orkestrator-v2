@@ -167,3 +167,12 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   failures from the preserved logs, then owning cases with isolated reruns;
   or a decision that unnamed failures cannot be tracked, which would let this
   case close as fixed on main and covered.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Reviewed the ACP transcript-limit candidate and ran
+the five-worker component selection. Its sole failure was the annotation case in
+10326. Need the ACP assertion and the names of the 68 original browser failures to
+match any recurrence. ACP transcript and policy narrowing passed 72/72 at two
+workers. The 17-spec Chromium run used five workers and zero retries (223 passed,
+32 skipped, one failure in 10326).

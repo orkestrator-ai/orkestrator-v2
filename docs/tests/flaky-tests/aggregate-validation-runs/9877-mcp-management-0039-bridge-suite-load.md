@@ -89,3 +89,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   thumbnail) recording the symptom of each. Recover the runner's timeout
   message or assertion error and verify the historical test budget before
   classifying the failure, then record isolated reruns.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The Claude cache selection passed as part of 105 tests
+and the Codex row and transcript owners passed 114/114 at two workers. Missing
+historical diagnostics for cache, row, output and PDF failures prevent matching
+them to one timer. Need per-test errors from a failing run.

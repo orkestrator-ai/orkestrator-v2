@@ -186,3 +186,13 @@ The startup-button observations remain covered by case 0471. Two later failures 
   `mise run test:logged -- --name close-retention-own-session -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --grep "started its own session closes it" --repeat-each 3 --retries 0`
   (exit 0, 25.8 s).
 - **Status:** stays `open`; no CloseRetention code or test changed.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. CloseRetention and PaneBreakpoint had no failures in
+the five-worker Chromium selection. Need the second prompt receipt and resume
+response on a failing close, plus the selected tab at a stalled rewind. No common
+cause was visible in this sample. BackgroundTaskOutcome, StructuredReviewLayout
+and PipelineFlow ran at three workers without retries (127 passed, one skipped).
+The 17-spec Chromium run used five workers and zero retries (223 passed, 32
+skipped, one failure in 10326).

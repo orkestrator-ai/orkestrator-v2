@@ -3,14 +3,12 @@ import { GitHubCliSetup } from "../../apps/web/src/components/github/GitHubCliSe
 
 type State = {
   statusReady: boolean;
-  pollFailed: boolean;
   pending: boolean;
   authenticated: boolean;
 };
 const storageKey = "github-cli-setup-fixture-v1";
 const initial: State = {
   statusReady: false,
-  pollFailed: false,
   pending: false,
   authenticated: false,
 };
@@ -46,20 +44,10 @@ function installFixture() {
             url: "https://github.com/login/device",
           } as T;
         case "get_github_cli_login":
-          if (state.pending && !state.pollFailed) {
-            write({ ...state, pollFailed: true });
-            throw new Error("Poll temporarily unavailable");
-          }
-          return (
-            state.pending
-              ? {
-                  state: "pending",
-                  operationId: "fixture-login",
-                  userCode: "A1B2-C3D4",
-                  url: "https://github.com/login/device",
-                }
-              : { state: state.authenticated ? "succeeded" : "idle" }
-          ) as T;
+          // Keep the outage observable until the test completes the login.
+          // A one-shot error is cleared by the next successful poll (9947).
+          if (state.pending) throw new Error("Poll temporarily unavailable");
+          return { state: state.authenticated ? "succeeded" : "idle" } as T;
         case "cancel_github_cli_login":
           write({ ...state, pending: false });
           return { state: "idle" } as T;

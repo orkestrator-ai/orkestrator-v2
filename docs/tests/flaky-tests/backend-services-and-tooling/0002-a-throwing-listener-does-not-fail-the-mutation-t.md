@@ -41,3 +41,13 @@
 - **Needed:** the full output of the next failure, including any unhandled
   error logged between tests, to tell a product leak from misattributed
   trailing-error accounting.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off. Three runs passed under contention (159 passed and two skipped per run).
+
+The throwing listener never escaped the per-subscriber catch. Background checkpoint warnings appeared without a rejected mutation. Capture the listener log and any between-test rejection together on recurrence to identify the source.
+
+```sh
+mise run test:logged -- --name registry-load --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-registry-terminal.test.ts ./tests/commands-registry-servers.test.ts ./src/core/build-pipeline/scheduling.test.ts ./src/core/storage/resource-events.test.ts --parallel=4 --only-failures; done'
+```

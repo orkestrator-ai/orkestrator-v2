@@ -114,12 +114,15 @@ test("the description fills the page and is never cut off", async ({ page }, tes
   await page.goto("/auto-pipeline?longDescription");
   await page.getByRole("button", { name: "To pipeline", exact: true }).click();
   const rendered = page.getByRole("button", { name: /^Description, rendered/ });
-  await expect(rendered.getByText("The last line of the description.")).toBeAttached();
+  // The lazy Markdown fallback is one paragraph containing the entire source.
+  // Only the rendered paragraph matches exactly and survives the scroll.
+  const lastLine = rendered.getByText("The last line of the description.", { exact: true });
+  await expect(lastLine).toBeAttached();
   const long = await measure();
   expect(long.content).toBeLessThanOrEqual(long.pane);
   expect(long.pane).toBeGreaterThan(long.regionHeight);
-  await rendered.getByText("The last line of the description.").scrollIntoViewIfNeeded();
-  await expect(rendered.getByText("The last line of the description.")).toBeInViewport();
+  await lastLine.scrollIntoViewIfNeeded();
+  await expect(lastLine).toBeInViewport();
   await shot(page, "description-long", testInfo.project.name);
   // Editing keeps the whole Markdown visible too.
   await rendered.press("Enter");

@@ -72,3 +72,14 @@ reported the case open.
 - **Needed:** a recurrence with the gateway's log and the filter worker's
   restart time beside the failing `dig`. Both recorded failures are the first
   `dig` after a worker restart answering "no servers could be reached".
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+Inspected the restart sequence in `container-live-egress-filter.test.ts`. The 200 failed
+binds establish that the listener stays held. They cannot show when the replacement
+worker first processes a query. The scenario applies firewall rules and restarts the
+worker and runtime, so no live rerun here. Needs a permitted live qualification run with
+worker readiness and query timestamps alongside the first local refusal and forwarded
+lookup. Keep the first-query assertion.

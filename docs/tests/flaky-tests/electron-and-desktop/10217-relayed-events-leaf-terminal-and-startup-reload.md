@@ -166,3 +166,24 @@ Conclusions:
     counts and the assertion's expected delivery path to narrow the
     investigation.
 - The case stays open. The terminal symptom's trigger is still unconfirmed.
+
+## macOS investigation (2026-12-16, still open)
+
+Base `fc552f5ce`, macOS arm64, 10 logical CPUs. Two of two relayed-events
+journeys passed in the [0470](0470-electron-launch-title-timeout-under-load.md)
+baseline with four unpinned burners. That command ran at a one-minute load
+average of 10.03 at start and 26.80 at completion. The following logged
+run passed all 15 tests in 297.3 s, including 9/9 in this file.
+
+```sh
+ORKESTRATOR_HOST_REACHABILITY_CHECK=off ORKESTRATOR_AGENT_TEST_RUN_ID=c28e-boundary-relay mise run test:logged -- --name boundary-relay -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts renderer-log-boundary-electron.spec.ts relayed-events-electron.spec.ts --workers=1 --repeat-each=3 --retries=0
+```
+
+All five journeys verified delivery before the forced outage, recovery of
+`LEAF-SECOND` via the snapshot and fresh `LEAF-RESUMED` output on the
+replacement stream. None reproduced the unexpected missing marker. The
+forced outage is already covered. To distinguish a lost stream from missing
+shell output on a spontaneous failure, collect the failed marker name,
+`leaf-terminal-routes`, the pre-write stream and reconciliation counts, and
+whether the snapshot was truncated. No evidence here supports changing
+the product or weakening the live output check.

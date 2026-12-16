@@ -97,3 +97,18 @@ the daemon running with no error. Not reproduced; the next step is to time
 `fsmonitor--daemon stop` under load and decide whether the helper should
 confirm the daemon exited (or report that it did not) rather than only
 raising the test's budget.
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+The two stop scenarios passed 40/40 with three burners and `--rerun-each=20`. The timing
+preload disposed its observer after the first iteration, so measurements used fresh
+workers instead.
+`mise run test:logged -- --name stop-fresh --show-output -- bun scripts/test-under-contention.ts --burners 4 -- bash -ec 'for i in {1..12}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/git/fsmonitor.test.ts --preload ../../output/flake-ec-bin/observe.ts -t "stops a running daemon|migration stops the daemon"; done'`
+passed 24/24. The temporary preload used `observeCommandInvocations` to time only Git
+daemon stops, including cleanup. All 48 took 5.0–64.5 ms on the internal disk, far below
+5 s. The complete owner passed 260/260 with three burners (see 1253). Needs stop
+duration, exit or timeout and daemon state on the affected external-volume host running
+Git 2.56.0. A hung stop is deliberately bounded in production. There is no evidence here
+for changing that bound.

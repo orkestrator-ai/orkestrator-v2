@@ -158,3 +158,12 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   boot-wait elapsed bound (a wall-clock assertion the 60 s floor does not
   touch), which can cite this isolated pass, or a fix that bounds the probe
   by a controlled clock.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Boot probes passed the contention exercise. The
+pending probe has its own elapsed assertion and runs in the slow group. Need child
+termination and parent wake timestamps across the 1,500 ms boundary. The complete
+container-readiness-boot-wait owner passed three times each on cores 9 and 7 with
+three burners and one Bun worker (24/24 on core 7). These are real shell probes
+against fake Docker.

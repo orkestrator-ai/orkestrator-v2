@@ -48,3 +48,14 @@ Left `open` by the Playwright default-deadline triage. The recorded failure is t
   recorded post-reload read is unproven.
 - **Needed:** the Docker suite under load on a host where the restricted
   fixture starts.
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+Checked the rebuild spec’s backend copy count, operation settlement and reload. The
+pre-reload count has to increase by one, but the post-reload assertion still depends on
+rendering a copy within 15 s. No evidence here that the copy is missing or that
+rendering alone is slow. No live rerun because this profile creates a Docker network and
+replaces a runtime. Needs a restricted fixture run under load with the post-reload
+recovery-copy result and render time recorded together.

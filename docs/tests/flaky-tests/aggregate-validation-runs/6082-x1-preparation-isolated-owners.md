@@ -97,3 +97,12 @@ unclassified.
     [6624](6624-transcript-list-preparation-related-false-match.md).
 - **Tried:** the original unchanged readiness owner passed alone.
 - **Needed:** an owning case or verified repair for the renewal failure.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Boot probes passed the contention exercise, including
+the second exec renewal. Need the first probe exit and remaining budget at renewal
+when the two-second wait fails. The portable input owners already wait for
+capacity. The complete container-readiness-boot-wait owner passed three times each
+on cores 9 and 7 with three burners and one Bun worker (24/24 on core 7). These
+are real shell probes against fake Docker.

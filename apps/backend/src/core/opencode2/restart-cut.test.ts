@@ -118,6 +118,29 @@ describe("a run a server stop cut short (to-do 8045 (retired))", () => {
     expect(await after.settleTurn(id, "req-cut")).toBe(true);
   });
 
+  test("the restart observation keeps the session's cumulative meter", async () => {
+    server = new FakeOpenCode2Server();
+    const before = await generation(server);
+    const id = await before.createSession("review", "metered");
+    await before.send(id, "review", { requestId: "req-cut" });
+    server.sessions.get(id)!.info.tokens = {
+      input: 20_000,
+      output: 800,
+      cache: { read: 1_500, write: 100 },
+    };
+    server.stopMidRun(id);
+
+    const after = await generation(server);
+    after.registerSession(id);
+    expect(await readProviderStatus(after, id, "req-cut")).toMatchObject({
+      status: "error",
+      interruption: "restart",
+      interruptedRequestId: "req-cut",
+      turnSettled: true,
+      contextUsage: { sessionTokens: 22_400, cacheReadTokens: 1_500, source: "opencode" },
+    });
+  });
+
   test("a continuation cut by a second restart names the continuation, not the first cut", async () => {
     server = new FakeOpenCode2Server();
     const first = await generation(server);

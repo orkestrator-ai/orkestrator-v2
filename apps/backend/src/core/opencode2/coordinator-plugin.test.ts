@@ -139,6 +139,7 @@ describe("the OpenCode 2 coordinator guard", () => {
   test("allows hosted search and the research servers' tools only as the launch's research setting says", async () => {
     const servers = JSON.stringify([{ name: "context7", url: "https://example.test/mcp" }]);
     const off = (await setup(coordinatorEnv({ [COORDINATOR_RESEARCH_MCP_ENV]: servers })))!;
+    expect(refusal(off, "websearch", {})).toContain("offer to create a worker environment");
     expect(refusal(off, "websearch", {})).toBe(OPENCODE2_COORDINATOR_TOOL_REFUSAL);
     expect(refusal(off, "context7_resolve", {})).toBe(OPENCODE2_COORDINATOR_TOOL_REFUSAL);
 

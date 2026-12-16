@@ -40,3 +40,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   reassembly) and coordinator-and-multi-review (wake adoption) with the
   aggregate symptom, or a recurrence that shows the mechanism. Neither is a
   timeout, so the 60 s floor does not cover them.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Web gateway passed at two workers and delegation-wakes
+at three. Need the base URL during frame construction and the close versus wake
+adoption order. These are different assertion failures without a common clock.

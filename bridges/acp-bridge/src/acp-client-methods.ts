@@ -17,7 +17,12 @@ import type {
   WriteTextFileRequest,
   WriteTextFileResponse,
 } from "@agentclientprotocol/sdk";
-import { FULL_ACP_CLIENT_METHOD_GRANT, type AcpClientMethodGrant } from "./acp-policy.js";
+import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
+import {
+  processExecutionPolicyIsCoordinator,
+  FULL_ACP_CLIENT_METHOD_GRANT,
+  type AcpClientMethodGrant,
+} from "./acp-policy.js";
 import { withoutBridgeControlEnvironment } from "./acp-provider-config.js";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -291,7 +296,9 @@ export class UnsupportedClientMethodError extends Error {}
 /** A client method this session's execution policy does not permit. */
 export class ClientMethodRefusedError extends Error {
   constructor(method: string) {
-    super(`ACP ${method} is refused by this session's execution policy`);
+    super(
+      `ACP ${method} is refused by this session's execution policy${processExecutionPolicyIsCoordinator() ? `. ${COORDINATOR_WORKER_OFFER}` : ""}`,
+    );
   }
 }
 

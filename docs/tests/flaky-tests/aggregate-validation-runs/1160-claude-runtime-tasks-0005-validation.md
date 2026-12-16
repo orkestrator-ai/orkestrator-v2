@@ -230,3 +230,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   80 ms sleep would close it), and an owning case in
   backend-services-and-tooling for the schedules launch, or a recurrence
   after the 60 s watchdog.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The hung-frame desktop case passed in the two-worker
+selection. Need the unresponsive event time relative to the asserted wait and the
+separate launch hook log. The desktop assertion does not use the suite watchdog.

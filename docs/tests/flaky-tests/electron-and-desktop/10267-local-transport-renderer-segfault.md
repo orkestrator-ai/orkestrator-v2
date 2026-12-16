@@ -54,3 +54,30 @@ would name the crashing function; it was not done here.
 Run `coredumpctl list` straight after a `Target crashed` in this spec, compare
 the top frame offset with `0x432576d`, and record the load average and free
 memory at that moment.
+
+## macOS investigation (2026-12-16, still open)
+
+Base `fc552f5ce`, macOS arm64, Electron 45.4.1. The relay variant was
+removed in `766fc1304` (#2852). The gateway test still opens the fixture
+project and exercises terminal recovery. Built its required disposable
+relaunch resources with the logged `bun run --cwd apps/backend build` and
+`bun run --cwd apps/web build`. Both passed.
+
+The first command failed 2/2 **before project open** at the exact host-key
+assertion. #2852 added `resolveBaseUrl` to the Local preload and its unit
+test, while this spec expected only `api` and `baseUrl`. Updated that exact
+list to match `exposeDesktopApi`. The second command passed 4/4 tests
+(194.2 s), including both project opens, inactive terminal recovery and
+the file-based relaunch. No renderer crash in those two attempts.
+
+```sh
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+ORKESTRATOR_AGENT_TEST_RUN_ID=c28e-transport mise run test:logged -- --name transport -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts local-gateway-transport-electron.spec.ts --grep 'gateway transport shows' --workers=1 --repeat-each=2 --retries=0
+ORKESTRATOR_AGENT_TEST_RUN_ID=c28e-transport-after mise run test:logged -- --name transport-after -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts local-gateway-transport-electron.spec.ts --workers=1 --repeat-each=2 --retries=0
+```
+
+The stale expectation is a separate deterministic failure. This Mac lacks
+the original Linux x64 core dumps and Xvfb environment. Symbolise one of
+the three dumps on beelink against the matching 45.4.1 binary, or collect
+a fresh dump, load and memory readings on a Linux recurrence. The offset
+alone does not identify a product change to make.

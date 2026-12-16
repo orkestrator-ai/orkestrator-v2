@@ -393,3 +393,11 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   policy narrowing (agent-bridges), the CLI process-start reader
   (backend-services-and-tooling) and the Linear card rollback (web-ui).
   Then this record can be resolved.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Listener ownership and Linear rollback passed in
+three-worker batches. The CLI child-start selection had no failures. Need macOS
+process-group ownership at EPERM and the ACP conflict and rollback event order.
+The Linux runs cannot attribute the cleanup denial. ACP transcript and policy
+narrowing passed 72/72 at two workers.

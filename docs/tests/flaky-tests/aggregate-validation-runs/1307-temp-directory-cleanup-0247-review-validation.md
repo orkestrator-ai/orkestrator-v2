@@ -145,3 +145,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   pending-association race in `deduplicates concurrent build starts`, which
   the case already calls a credible flake. Then this record can be
   resolved.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The registry-coordinator owner passed at three
+workers. Need the association write and concurrent build-start reads at the
+missing pipeline error. A capacity change cannot establish their order.

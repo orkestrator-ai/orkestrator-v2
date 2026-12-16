@@ -1,7 +1,7 @@
 # Codex account-switch scenarios: the first codex bridge never answered health under backend-shard load
 
 - **ID:** 9967
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-16; recurred 2026-11-17, twice on 2026-11-18 and twice on 2026-11-20
 - **Test:** `automatic switching on the pinned codex > a planning turn stays a planning turn when it is resent`;
   `automatic switching on the pinned codex > two reviewers on one bridge each continue once, still read-only`;
@@ -297,3 +297,35 @@ now tracks it for both platforms. This case keeps the failed bridge start.
   is stuck. The two-copy command above reproduces it on this host in one run.
   With that measured, decide between a longer cold-start budget (a user on a
   slow machine hits the same failed start) and whatever slows the start.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+Used `mise run download:claude` and `mise run download:codex`, temporary
+homes and the scripted loopback provider. The recurrence check returned open.
+
+- **Root cause:** Each file started ten isolated backends at once. Two
+  simultaneous two-worker runs could start forty hosts, their bridges and
+  the pinned CLIs together. Under background scheduling even a successful
+  initial health check took 14,305 ms, just inside the 15 s deadline.
+- **Fix:** `account-switch-resend-runner.ts` admits three active scenarios
+  per worker. The host signals when only the 20 s duplicate check remains,
+  freeing a slot for the next start. Failure also frees the slot. Queue time
+  counts towards the existing deadline. Each scenario still runs its tabs
+  or reviewers concurrently. No production health or retry policy changed.
+- **Reproduced:** yes. Two normal-priority copies passed 40/40 (longest
+  startup 4,046 ms). With `taskpolicy -b` the same pair, named
+  `low-before-a` and `low-before-b`, passed 15/20 and 16/20. Eight Claude
+  starts failed health at 15,001–15,320 ms. The ninth failure was 9968.
+  Claude alone passed 10/10 in 30.4 s using the command below without
+  `taskpolicy -b`, the Codex file or the second worker. Temporary timing
+  around `waitForLocalServerStartup` showed the slowest check in the first
+  capped run took 6,414 ms (40/40 passed). Removed the timing code.
+- **Stress:** Run these two commands concurrently from the repository root. Both passed
+20/20 with no skips (165.0 s and 166.5 s) after the fixes.
+
+```sh
+export ORKESTRATOR_POLICY_CLAUDE_PATH="$PWD/binaries/claude" ORKESTRATOR_POLICY_CODEX_PATH="$PWD/binaries/codex"
+mise run test:logged -- --name switch-final-a --show-output -- taskpolicy -b env -u NODE_ENV bun test --cwd apps/backend ./tests/account-switch-claude-live.test.ts ./tests/account-switch-codex-live.test.ts --preload ../../tests/setup-node.ts --parallel=2 --only-failures
+mise run test:logged -- --name switch-final-b --show-output -- taskpolicy -b env -u NODE_ENV bun test --cwd apps/backend ./tests/account-switch-claude-live.test.ts ./tests/account-switch-codex-live.test.ts --preload ../../tests/setup-node.ts --parallel=2 --only-failures
+```

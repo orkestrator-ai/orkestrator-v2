@@ -1,7 +1,7 @@
 # Electron launch title check times out under heavy host load
 
 - **ID:** 0470
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-18
 - **Tests:**
   - `real Electron main process shares one backend across independent windows`
@@ -157,3 +157,81 @@ Since then, seven runs of `.github/workflows/electron-qualification.yml` (the wh
 For the next matching failure, record host load and logical core count,
 capture the startup diagnostics, and rerun the owning file alone. Use the
 measured load when assessing whether the host contributed to the failure.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, 10 logical CPUs. One Playwright worker per
+command, no retries, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off` throughout.
+
+- **Root cause:** The three tests launched separate Vite servers in
+  `apps/web` with one optimized dependency directory. A server with another
+  `NODE_ENV` could replace React's development runtime after the first
+  server had compiled JSX against it. Its renderer logged
+  `_jsxDEV is not a function` in `renderApp`. This breaks startup even if
+  the title changes before the first render. Compare the stale dependency
+  responses in [10160](10160-local-gateway-vite-outdated-optimize-dep.md).
+- **Fix:** `testIndependentWindows`, the terminal resume test and the
+  artifact host test set `ORKESTRATOR_VITE_CACHE_DIR` to `vite-cache` under
+  each scenario's temporary root. The existing teardown stops Vite and
+  removes that root. No launch, title or test deadline changed.
+- **Regression check:** each of those journeys now asserts, before teardown,
+  that `deps/_metadata.json` exists under its private cache
+  (`e2e/agent-testing/private-vite-cache.ts`), as the gateway spec already
+  did. A journey also passes from the shared cache, so this catches a lost
+  override. Removing the override from `testIndependentWindows` failed the
+  independent-windows test with that assertion (1/1, 2026-12-16).
+- **Reproduced:** yes — 0/3 passed with a competing server before the change,
+  3/3 passed with the same intervention after. Each of terminal resume and
+  artifact host reported the static title and the failed startup screen.
+  Remote nicknames reached its title but never mounted Global settings.
+  All three had the same JSX error. The trigger in the November 4 logs
+  remains unknown. The October run at load 132 remains environmental.
+
+### Controlled cache replacement
+
+In temporary copies, immediately after `waitForUrl(rendererUrl)`, fetch
+`/src/main.tsx` and wait for the first server's `deps/_metadata.json`.
+Run the spec with `NODE_ENV=development` and a fresh inherited cache path.
+Start a second `bun run dev` in `apps/web` on an ephemeral loopback port
+with the same inherited cache path and `NODE_ENV=production`. Fetch its
+entry, verify the shared metadata has a different `configHash`, then stop
+that server before launching Electron. With the fix the first server's
+metadata lives under the scenario root. Reversing the two modes in a
+pre-fix terminal control passed 1/1. These were individual logged runs
+(`race-before`, `race-artifact`, `race-main`, `race-reverse` and
+`race-after`, `race-after-artifact`, `race-after-main`), with the main
+file limited to `--grep 'remote nicknames'`.
+
+A separate terminal probe restored the original 60 s `toHaveTitle`
+assertion from before `d85d651f5`. In the first pair the title arrived
+but the JSX error prevented the project row from mounting (0/1 before,
+1/1 after). The current startup watcher can report this earlier.
+Warming the first server's React module before the competing launch also
+failed at project expansion (a root TypeError, 0/1 before, 1/1 after).
+
+The third pair reproduced the **exact** 60 s title timeout. For that
+pair, keep the same historical title assertion and run the competing
+server with a smaller dependency set. In `apps/web` use `bunx vite --config`
+with the shared `cacheDir`, the reserved loopback port and
+`optimizeDeps: { noDiscovery: true, include: ["react"] }`. The first
+server now named files the second one removed. Before the fix
+(`subset-before`, 0/1) the renderer logged two HTTP 504
+`Outdated Optimize Dep` responses and a failed dynamic import. The
+assertion still saw `Orkestrator AI` at 60,000 ms. After the fix
+(`subset-after`, 1/1) the complete journey passed in 23.8 s.
+All intervention code was temporary.
+
+### Repeated runs
+
+- **Stress:** four unpinned burners, without cache replacement. Before the
+  fix the four affected cases passed 8/8 (12 passed overall, two Wayland
+  skips, 331.8 s). After it the three complete files passed 24/24 runnable
+  tests, including 8/8 affected cases (352.1 s). Four platform skips were
+  the Wayland and Linux headless cases twice each. One-minute host load was
+  21.72 at the start of the latter command and 30.59 at completion.
+
+```sh
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+ORKESTRATOR_AGENT_TEST_RUN_ID=c28e-loaded mise run test:logged -- --name loaded -- bun scripts/test-under-contention.ts --burners 4 -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts artifact-host-electron.spec.ts electron-main.spec.ts terminal-input-resume-electron.spec.ts relayed-events-electron.spec.ts renderer-log-boundary-electron.spec.ts --grep 'Run interactive|real Electron main process|remote nicknames|fractional scale|Electron keeps a lost|main takes a node|a real window sends' --workers=1 --repeat-each=2 --retries=0
+ORKESTRATOR_AGENT_TEST_RUN_ID=c28e-startup-after mise run test:logged -- --name startup-after -- bun scripts/test-under-contention.ts --burners 4 -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts artifact-host-electron.spec.ts electron-main.spec.ts terminal-input-resume-electron.spec.ts --workers=1 --repeat-each=2 --retries=0
+```

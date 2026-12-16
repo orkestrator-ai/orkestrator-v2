@@ -143,3 +143,13 @@ second run the private `TMPDIR` the preload set is gone, `tmpdir()` returns
   the 2026-11-19 macOS attempts also passed.
 - **Needed:** a macOS run of repeated processes (not `--rerun-each`; see
   above) under contention, or the next failure's full error with its path.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off. Five fresh runs passed under contention (60 passed per run).
+
+No EINVAL on Linux. Repeated fresh processes avoid the temporary-directory alias issue. Reproduce on macOS with the failing operation and physical path captured during symlink replacement before changing publication or pruning.
+
+```sh
+mise run test:logged -- --name tools-load --show-output -- bun scripts/test-under-contention.ts --core 6 --burners 3 -- bash -ec 'for i in {1..5}; do bun test ./tests/unit/playwright-webkit-host-libs.test.ts ./tests/unit/disposable-docker-daemon.test.ts --parallel=2 --only-failures; done'
+```

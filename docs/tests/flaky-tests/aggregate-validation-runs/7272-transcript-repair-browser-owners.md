@@ -137,3 +137,11 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   uncovered tests with an isolated rerun each, or, for SidebarMotion,
   evidence that `672c26a57` fixed this assertion (for example a reproduction
   under CPU throttling before and a pass after).
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Included PullRequestTranscriptPane and SidebarMotion
+in the five-worker Chromium batch. Neither failed. Need the blocked-popup fallback
+state and consecutive layout measurements during the original reversal to
+distinguish the two waits. The 17-spec Chromium run used five workers and zero
+retries (223 passed, 32 skipped, one failure in 10326).

@@ -3,6 +3,10 @@ import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 
 export const COORDINATOR_WORKSPACE_VERSION = 1 as const;
 export const COORDINATOR_EXECUTION_POLICY = "coordinator-read-only" as const;
+/** For a blocked task, both in the prompt and at the point of refusal. */
+export const COORDINATOR_WORKER_OFFER =
+  "If you can delegate and the task needs edits, commands or network access you lack, offer to create a worker environment. Say what it will do and specify full network access if needed. Launch once the user agrees or clearly asks you to do the work.";
+
 export const COORDINATOR_RUNTIME_PREFIX = "coordinator:" as const;
 
 /**

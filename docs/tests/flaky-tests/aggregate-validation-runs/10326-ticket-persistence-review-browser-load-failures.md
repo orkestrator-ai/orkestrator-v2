@@ -51,3 +51,31 @@ checking in the trace on recurrence.
 
 On recurrence, keep the Playwright traces (`output/playwright/test-results/`)
 for the annotation cases and check whether the held send was dispatched.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The five-worker Chromium batch reproduced the mobile
+Enter failure. See the recurrence below. MailTiles and TranscriptArrival had no
+failures. The single annotation miss gives no evidence for changing the group
+deadline. The 17-spec Chromium run used five workers and zero retries (223 passed,
+32 skipped, one failure in 10326).
+
+## Recurrence (2026-12-16)
+
+On Linux at base `fc552f5`, the recurrence check against origin/main reported
+open. The first browser attempt lacked the Chromium executable at launch.
+After it was available, the following selection completed in 217 s.
+
+```sh
+ORKESTRATOR_E2E_PORT=26853 mise run test:logged -- --name batch2 -- bunx playwright test --config e2e/playwright.config.ts --workers=5 --retries=0 --reporter=dot e2e/{DiffBase,DiffViewerMobile,ended-agent,EnvironmentAttention,EnvironmentNetworkPolicy,MailTiles,NativeTranscriptAnnotations,TranscriptArrival,SidebarMotion,CoordinatorActions,CloseRetention,PaneBreakpoint,NativeChatShellDockNotice,CompactRepositoryPopover,design-service-client,CodexSubagentCards,PullRequestTranscriptPane}.spec.ts
+ORKESTRATOR_E2E_PORT=26854 mise run test:logged -- --name annotation --show-output -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output=output/annotation-isolated e2e/NativeTranscriptAnnotations.spec.ts
+```
+
+The sole failure was mobile Chromium, “Enter in an annotation comment returns
+to the draft and the next Enter sends”, line 84. The composer stayed nonempty
+for 30 s. The unchanged owner passed 6/6 alone in 19.9 s. The trace shows
+the focus assertion, pre-send counter read and keyboard press followed by the
+failed empty check. The post-send counter read is **after** that assertion,
+so the trace cannot establish dispatch. Capture the fixture's dispatch count
+on failure alongside focus and draft state. No owner assertion changed.
+Local log: `/tmp/orkestrator-test-run.n8IyEi/batch2.log.gz`.

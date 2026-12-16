@@ -406,3 +406,12 @@ glow shows without fading and is removed" failed once and passed on the
 runner's retry. Review triage: not import-traceable to the branch, verdict
 unrelated. `mise run flaky:recurrence -- 9924 --base 5b0c948ee --registry-ref origin/main`
 reported `open`. No assertion, deadline, retry or skip changed.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. CoordinatorActions had no failures in the five-worker
+batch and boot probes passed under contention. Need the navigation trace and glow
+state at failure plus the missing per-owner results from the interrupted run. The
+focused selection did not recreate a whole-suite deadline. The 17-spec Chromium
+run used five workers and zero retries (223 passed, 32 skipped, one failure in
+10326).

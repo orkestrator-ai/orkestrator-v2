@@ -236,7 +236,7 @@ export class OpenCode2CoordinatorSessions {
   sendOptions(options: ProviderSendOptions): ProviderSendOptions {
     if (options.command) {
       throw new PromptRejectedError(
-        "OpenCode 2 does not say which agent a command runs as, so a read-only coordinator cannot run it. Nothing was sent.",
+        "OpenCode 2 does not say which agent a command runs as, so a read-only coordinator cannot run it. Nothing was sent. Send the task as a normal message instead, and ask the coordinator for a worker environment if it needs commands or network access.",
       );
     }
     const { mode: _mode, ...rest } = options;

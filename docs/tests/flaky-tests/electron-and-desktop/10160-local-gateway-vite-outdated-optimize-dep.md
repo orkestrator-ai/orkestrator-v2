@@ -53,9 +53,10 @@ remains unconfirmed.
   `apps/web` (`artifact-host`, `connection-outage`, `design-canvas`,
   `electron-main`, `pull-request-pane`, `relayed-events`,
   `renderer-log-boundary`, `service-preview*`, `terminal-input-resume`,
-  `web-annotations`, `multi-node-window`, `scope-proof`) still share the
-  cache and can hit the same failure; they can adopt the variable the same
-  way. They were outside this change's scope.
+  `web-annotations`, `multi-node-window`, `scope-proof`) still shared the
+  cache at that point. [0470](0470-electron-launch-title-timeout-under-load.md)
+  later isolated the artifact host, independent-window and terminal-resume
+  servers.
 
 ### Reproduction (2026-12-11)
 

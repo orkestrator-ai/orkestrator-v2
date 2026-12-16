@@ -906,25 +906,35 @@ describe("a limit error mid-turn", () => {
     expect(await h.stop(turn)).toBe("stop");
   });
 
-  test("a sibling turn only the workflow can see holds the bridge too", async () => {
-    const h = harness({
-      active: "a",
-      accounts: {
-        a: usage({ used: 100, resetsInHours: 3 }),
-        b: usage({ used: 5, resetsInHours: 90 }),
-      },
-    });
-    let running = true;
-    const turn = {
-      turnStartedAt: new Date(NOW - 1_000).toISOString(),
-      siblingTurnRunning: () => running,
-    };
-    expect(await h.stop(turn)).toBe("wait");
-    expect(h.state.active).toBe("b");
-    running = false;
-    h.advance(USAGE_LIMIT_RECHECK_MS);
-    expect(await h.stop(turn)).toBe("resend");
-  });
+  test.each(["original", "replacement"])(
+    "a sibling turn only the workflow can see holds the bridge too (%s bridge on recheck)",
+    async (bridge) => {
+      const h = harness({
+        active: "a",
+        accounts: {
+          a: usage({ used: 100, resetsInHours: 3 }),
+          b: usage({ used: 5, resetsInHours: 90 }),
+        },
+      });
+      let running = true;
+      const turn = {
+        turnStartedAt: new Date(NOW - 1_000).toISOString(),
+        siblingTurnRunning: () => running,
+      };
+      expect(await h.stop(turn)).toBe("wait");
+      expect(h.state.active).toBe("b");
+      expect(h.switcher.hasPendingLimitStop("request-1")).toBe(true);
+      expect(h.switcher.hasPendingLimitStop("unrelated")).toBe(false);
+      running = false;
+      h.advance(USAGE_LIMIT_RECHECK_MS);
+      // The replacement bridge no longer reports the old turn's failure.
+      expect(await h.stop(bridge === "original" ? turn : { ...turn, error: undefined })).toBe(
+        "resend",
+      );
+      expect(h.switcher.hasPendingLimitStop("request-1")).toBe(false);
+      expect(await h.stop({ ...turn, error: undefined })).toBe("stop");
+    },
+  );
 
   test("a notice that fails leaves the switch standing", async () => {
     const h = harness({

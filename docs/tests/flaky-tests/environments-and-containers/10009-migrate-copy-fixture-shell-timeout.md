@@ -1,7 +1,7 @@
 # Copy completion test's Bash fixture times out in the slow suite
 
 - **ID:** 10009
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-20, macOS arm64, Bun 1.4.4.
 - **Reviewed commit:** `8d3a72226b0c87a5bc32bb73ad068e784b982344`, base
   `e102a0dd55fc6360de61959c4ff843c9032cadfe`.
@@ -180,3 +180,57 @@ it, for a later decision:
 - Keep the deadline and wait for a recurrence. Pro: no test change. Con: the
   fixture remains subject to CPU contention in the meantime. A Linux
   `listing` timeout would confirm the affected parameterization under load.
+
+## Investigation (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0. The recurrence check against
+`origin/main` reported open. CPU burners on this host run unpinned.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** The December 11 timings above measured 3.72–8.00 s for finite shell
+  work under CPU starvation, including 600 polls. The fixture’s 5 s subprocess cutoff
+  could interrupt correct work. The production polling limit is a count, independent of
+  the machine’s speed.
+- **Fix:** In `migrate-copy.test.ts`, wait for the consumers once (see the review follow-up below), open the log once and
+  fail immediately on poll 601. Keep the exact 600 intervals, marker contents, exit code
+  and failure classification checks. Use the existing 30 s shell fixture budget for the
+  subprocess, below the preload’s 60 s hang watchdog. The measured 8 s runs justify that
+  budget. The shipped helper is unchanged.
+- **Reproduced:** yes — temporarily inserted `command sleep 5.2` just before sourcing
+  the helper to simulate time lost to scheduling.
+  `mise run test:logged -- --name copy-before --show-output -- bun test ./tests/unit/migrate-copy.test.ts --parallel=1 --only-failures -t 'a missing'`
+  hit `ETIMEDOUT` in both variants (0/2). With the same delay both passed after the fix
+  (2/2, 10.96 s total). This exercises the cutoff. The earlier Linux timings
+  establish the actual cost.
+- **Stress:**
+  `mise run test:logged -- --name copy-stress --show-output -- bun scripts/test-under-contention.ts --burners 2 -- bash -ec 'for i in {1..10}; do bun test ./tests/unit/migrate-copy.test.ts --parallel=1 --only-failures; done'`
+  passed 10/10 complete owners, 130/130 tests, including 20/20 missing-marker cases.
+
+## Review follow-up (2026-12-16): marker synchronization
+
+- **Finding:** the stub's `wait` on the first simulated poll joined nothing. The
+  helper's consumers are process substitutions of the pipeline's `tee`, so they
+  are children of that pipeline element, not of the sourcing shell. GNU tar on
+  the right of the pipeline can stop at the end-of-archive block before they
+  finish, and the 600 instant polls can then end with the surviving marker
+  still missing. A late marker would satisfy the post-run assertion, so the
+  test could pass while the helper checked only the wrong marker.
+- **Fix:** before the first poll is counted, the stub waits (bounded at 2000
+  real 10 ms sleeps, exit 98, inside the 30 s shell budget) until
+  `extract.status` and the surviving marker hold their complete values. A
+  `tar` function inherited by the process substitutions now delays the
+  surviving consumer by 0.3 s in both variants, so the race is exercised on
+  every run instead of by chance. At poll 600 the stub records which markers
+  exist, and the test asserts that only the surviving one did at the
+  helper's timeout decision. The 600-interval, exit 99 and marker-content
+  assertions are unchanged; the shipped helper is unchanged.
+- **Reproduced:** with the readiness wait removed and the delay kept, both
+  variants failed on the new decision-log assertion (0/2,
+  `bun test ./tests/unit/migrate-copy.test.ts --parallel=1 -t 'a missing'`).
+  With it, both passed.
+- **Guard mutations:** removing the `listing` branch of the helper's final
+  guard failed the `listing` case, and removing the `root` branch failed the
+  `root` case (helper restored after each run).
+- **Stress:** the same 10-owner command under `--burners 2` as above passed
+  10/10 owners, 130/130 tests.

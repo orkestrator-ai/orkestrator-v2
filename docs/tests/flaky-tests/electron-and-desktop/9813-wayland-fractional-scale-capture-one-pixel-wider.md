@@ -82,3 +82,21 @@ recomputing it from DIPs. That keeps an exact equality instead of widening the
 assertion. Neither was possible in this sweep: this host is macOS, and the
 only Wayland displays are users' signed-in desktops, which this sweep does
 not use. No code changed.
+
+## macOS investigation (2026-12-16, still open)
+
+Base `fc552f5ce`, macOS arm64. The [0470](0470-electron-launch-title-timeout-under-load.md)
+baseline selected this case twice on one Playwright worker. The existing
+Linux Wayland guard skipped both runs. The full owner rerun skipped it twice more. No native surface was sampled.
+
+Checked both widths with a logged Bun arithmetic probe. The first check
+that the two candidate widths would floor to the same DIP failed. In fact,
+under the proposed floor conversion the physical width must be in
+`[1.25 × dip, 1.25 × (dip + 1))`. The corrected check passed for both pairs.
+For 1517 DIPs that interval contains only 1897 and for 753 only 942.
+The expected 1896 and 941 floor to **1516** and **752** DIPs respectively.
+This strengthens the explanation conditional on flooring. It cannot establish
+how the compositor sized the buffer or whether the capture and bounds came
+from the same frame. Keep the exact assertion pending a Linux fractional
+Wayland run recording the settled renderer device-pixel box, capture and
+window content sizes together.

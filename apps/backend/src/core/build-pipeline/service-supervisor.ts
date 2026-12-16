@@ -73,6 +73,7 @@ import {
   REVIEW_VALIDATION_PLAN_SCHEMA,
 } from "../review/validation-prompts.js";
 import { validationPreparation } from "../review/validation-service.js";
+import { pendingUsageLimitStop } from "../usage-limit-pending.js";
 import {
   LAST_ASSISTANT_TEXT_READ_LIMIT,
   lastAssistantText,
@@ -773,7 +774,23 @@ export class BuildPipelineSupervisor {
         // Metering/checkpoint failures must not replace the provider's failure.
       }
     }
-    if (status === "error" && interruption !== "restart") {
+    const limitRequestId =
+      session.structuredRequestId ??
+      pipeline.activePromptContext?.requestId ??
+      session.sdkSessionId;
+    // A sibling's resend can replace the bridge while this request's limit
+    // decision waits; the replacement reports idle without the old error.
+    const limitPending =
+      pipeline.pendingPromptAttempt?.sessionId !== session.sdkSessionId &&
+      pendingUsageLimitStop(provider, {
+        status,
+        settled:
+          turnSettled !== false &&
+          backgroundWorkLive !== true &&
+          (retainedContinuationRequestIds?.length ?? 0) === 0,
+        requestId: limitRequestId,
+      });
+    if ((status === "error" && interruption !== "restart") || limitPending) {
       // A resend already waiting to be accepted: this error is the turn before it.
       if (
         pipeline.pendingPromptAttempt?.sessionId === session.sdkSessionId &&
@@ -784,10 +801,7 @@ export class BuildPipelineSupervisor {
       }
       const verdict = await provider.usageLimitStop?.({
         environmentId: pipeline.environmentId,
-        requestId:
-          session.structuredRequestId ??
-          pipeline.activePromptContext?.requestId ??
-          session.sdkSessionId,
+        requestId: limitRequestId,
         error: statusDetail,
         ...(failureKind ? { failureKind } : {}),
         resends: session.usageLimitResends ?? 0,
@@ -819,11 +833,23 @@ export class BuildPipelineSupervisor {
           return;
         }
       } else {
-        throw new Error(
-          statusDetail
-            ? `The ${session.label.toLowerCase()} failed: ${statusDetail}`
-            : `The ${session.label.toLowerCase()} failed`,
-        );
+        // A pending idle decision that ended in stop keeps a submitted result;
+        // the idle path below accepts it.
+        const kept =
+          limitPending && session.structuredRequestId
+            ? await this.ctx.readWorkflowResult<unknown>(
+                provider,
+                session,
+                session.structuredRequestId,
+              )
+            : null;
+        if (kept?.ok !== true) {
+          throw new Error(
+            statusDetail
+              ? `The ${session.label.toLowerCase()} failed: ${statusDetail}`
+              : `The ${session.label.toLowerCase()} failed`,
+          );
+        }
       }
     } else if (status === "error") {
       // A submitted result survives the process that produced it. Otherwise

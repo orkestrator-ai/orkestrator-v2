@@ -88,6 +88,7 @@ import {
 import { observeUnattendedSession } from "./build-pipeline/index.js";
 import { recoveredDispatchAcceptance } from "./provider-dispatch-recovery.js";
 import { retainProvider } from "./provider-retirement.js";
+import { pendingUsageLimitStop } from "./usage-limit-pending.js";
 import {
   beginWorkflowArtifactTurn,
   LAST_ASSISTANT_TEXT_READ_LIMIT,
@@ -752,11 +753,14 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     // failure: a result it already submitted is still accepted below, and
     // otherwise the same session continues the work once.
     const restartInterrupted = status === "error" && observation.interruption === "restart";
-    // Nor is a 5-hour or weekly limit, once automatic switching moved this machine: a
-    // result it submitted is still accepted, and otherwise the session continues
-    // on the new account.
+    // A sibling can replace the bridge while this request's limit decision
+    // is waiting. The new bridge reports idle without the old error. Finish
+    // that decision before treating silence as a missing result.
+    const limitPending = pendingUsageLimitStop(provider, { status, settled: settling, requestId });
+    const failedTurn = (status === "error" && !restartInterrupted) || limitPending;
+    // After a switch, accept a submitted result or continue on the new account.
     let usageLimitResend = false;
-    if (status === "error" && !restartInterrupted && host.environmentId) {
+    if (failedTurn && host.environmentId) {
       const verdict = await provider.usageLimitStop?.({
         environmentId: host.environmentId,
         requestId,
@@ -772,10 +776,13 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
       if (verdict === "wait") return "continue";
       usageLimitResend = verdict === "resend";
     }
-    if ((status === "error" && !restartInterrupted && !usageLimitResend) || status === "missing") {
+    // A pending idle decision that ends in stop still reads the result below:
+    // a report the turn submitted before the limit stays acceptable.
+    if ((failedTurn && !usageLimitResend && !limitPending) || status === "missing") {
       return failSession();
     }
-    if (status === "idle" && settling && (await host.beforeResult?.(branch))) return "continue";
+    if (status === "idle" && settling && !limitPending && (await host.beforeResult?.(branch)))
+      return "continue";
     if (branch.resultTransport === "tool-v1") {
       branch.resultSubmission = await host.projectResult?.(requestId);
     }
@@ -784,6 +791,17 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         ? ((await host.readResult?.<unknown>(requestId)) ?? null)
         : await provider.structured<unknown>(providerSessionId, requestId);
     await host.assertFence();
+    if (limitPending && result?.ok !== true && !usageLimitResend) return failSession();
+    // Queued mail still becomes the next turn before a submitted report is
+    // accepted. Only after a resend, which is an account that can run it;
+    // without a report the usage-limit continuation below is the next turn.
+    if (
+      limitPending &&
+      usageLimitResend &&
+      result?.ok === true &&
+      (await host.beforeResult?.(branch))
+    )
+      return "continue";
     const resultTurn = host.resultTurn(branch, requestId);
     if (usageLimitResend && result?.ok !== true) {
       await finalUsage();

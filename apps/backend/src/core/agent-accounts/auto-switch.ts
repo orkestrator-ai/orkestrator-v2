@@ -478,6 +478,11 @@ export class AgentAccountAutoSwitcher {
     this.fiveHourWakes.set(platform, wake);
   }
 
+  /** A replacement bridge may report idle while a stopped sibling is still waiting. */
+  hasPendingLimitStop(requestId: string): boolean {
+    return this.waitingSince.has(requestId);
+  }
+
   /**
    * What a turn a limit error ended does next.
    *
@@ -489,7 +494,10 @@ export class AgentAccountAutoSwitcher {
    */
   async handleLimitStop(input: UsageLimitStopInput): Promise<UsageLimitStopVerdict> {
     const limit = usageLimitFailure(input);
-    if (!limit) return "stop";
+    // Only the original request may continue a wait without an error on
+    // the new bridge. A different failure still has to qualify on its own.
+    if (!limit && (input.error !== undefined || !this.hasPendingLimitStop(input.requestId)))
+      return "stop";
     // Read before deciding, because a move changes what the session reads next.
     const account = this.reportedStops.has(input.requestId)
       ? undefined
@@ -499,7 +507,7 @@ export class AgentAccountAutoSwitcher {
         ? ("stop" as const)
         : await this.serialized(input.platform, () => this.decideStop(input));
     if (verdict !== "wait") this.waitingSince.delete(input.requestId);
-    await this.reportStop(input, verdict, account, limit.resetHint);
+    await this.reportStop(input, verdict, account, limit?.resetHint);
     return verdict;
   }
 

@@ -416,6 +416,7 @@ describe("release-linux-remote.sh", () => {
 
   // Holds the build's removal of the checkout lock (the last thing it does,
   // after recording its result) until `gate` appears or the build dies.
+  // `FAKE_UNLOCK_REACHED` names a file created once the removal is held.
   function gateLockRemoval(): void {
     stub(
       "rm",
@@ -423,6 +424,7 @@ describe("release-linux-remote.sh", () => {
         'if [ -n "${FAKE_UNLOCK_GATE:-}" ]; then',
         '  for arg in "$@"; do',
         '    case "$arg" in */lock)',
+        '      if [ -n "${FAKE_UNLOCK_REACHED:-}" ]; then : > "$FAKE_UNLOCK_REACHED"; fi',
         // A build killed meanwhile never gets to remove the lock.
         '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do kill -0 "$PPID" 2>/dev/null || exit 1; sleep 0.05; done ;;',
         "    esac",

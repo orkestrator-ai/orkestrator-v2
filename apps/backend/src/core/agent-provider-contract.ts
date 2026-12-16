@@ -892,6 +892,8 @@ export type ProviderSessionStateSnapshot = Omit<ProviderInteractiveSnapshot, "me
 /** Provider operations shared by workflows and interactive native-agent tabs. */
 export interface AgentSessionProvider {
   readonly agent: ProviderAgent;
+  /** Whether the switcher already classified this request and returned "wait". */
+  hasPendingLimitStop?(requestId: string): boolean;
   /**
    * What a workflow's turn that ended in an error does next, under automatic
    * account switching (`AgentAccountAutoSwitcher.handleLimitStop`). A provider

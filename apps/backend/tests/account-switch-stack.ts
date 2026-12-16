@@ -437,7 +437,7 @@ export function stackEnvironment(paths: StackPaths): Record<string, string> {
     ORKESTRATOR_STACK_ROOT: paths.root,
     BUN_FOR_STACK_WRAPPER: process.execPath,
     ORKESTRATOR_WORKTREE_DIR: path.join(paths.root, "worktrees"),
-    // Every scenario boots its own backend, ten at once for one platform. The
+    // Every scenario boots its own backend, several at once per platform. The
     // boot check would pull an image, create a Docker network and run two
     // containers in each, beside the bridge start the scenario waits on, and
     // leave the network under an owner no reaper revisits (flake 9967).
@@ -481,7 +481,7 @@ function writeCliWrapper(paths: StackPaths, platform: StackPlatform, cli: string
     wrapper,
     [
       "#!/bin/bash",
-      `"$BUN_FOR_STACK_WRAPPER" -e 'console.log(JSON.stringify({home:process.env.${home}??"",args:process.argv.slice(1)}))' -- "$@" >> ${JSON.stringify(log)} 2>/dev/null`,
+      `BRIDGE_PID=$PPID "$BUN_FOR_STACK_WRAPPER" -e 'console.log(JSON.stringify({bridgePid:Number(process.env.BRIDGE_PID),home:process.env.${home}??"",args:process.argv.slice(1)}))' -- "$@" >> ${JSON.stringify(log)} 2>/dev/null`,
       `exec ${JSON.stringify(cli)} "$@"`,
       "",
     ].join("\n"),

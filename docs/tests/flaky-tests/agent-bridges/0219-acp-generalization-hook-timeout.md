@@ -1,7 +1,7 @@
 # ACP generalization hook timeout
 
 - **ID:** 0219
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-15
 - **Test:** `ACP protocol generalization > serves filesystem and bounded terminal
   requests from the fake agent`
@@ -179,3 +179,24 @@ still record whether the child was alive and whether `exit` fired without
   children were still alive. Or, if none arrives, a later sweep can close the
   case on the age of its last observation together with that change.
 
+
+## Resolution (2026-12-16)
+
+- **Root cause:** The old file left a bridge per test in the harness's
+  tracked children. Each `afterEach` waited for that process to exit after
+  SIGTERM. The historical hook timeout does not identify what delayed exit.
+- **Fix:** Already in base `fc552f5ce`. Verified the diff of `dc90609bf`
+  and the current `sharedBridge` lifecycle. It removes the shared child from
+  per-test cleanup, closes sessions between cases and stops the bridge once
+  in `afterAll`. This closes the removed per-test stop path only. A future
+  stall in session close or file teardown needs its own phase evidence.
+- **Reproduced:** no on this base. The last recorded failures (2026-10-24)
+  all precede that change. The recorded 60,004 ms failure passed 3/3 alone.
+- **Stress:** macOS arm64, Bun 1.4.4, host reachability off. The current
+  six-test owner passed 30/30 fresh processes (180/180 tests), then 20/20
+  under six unpinned burners (120/120). Each process exercised file teardown.
+
+```sh
+mise run test:logged -- --name acp-stress --show-output -- bash -ec 'for i in {1..30}; do bun test --cwd bridges/acp-bridge ./src/acp-generalization.test.ts --preload ../../tests/setup-node.ts --parallel=1 --only-failures; done'
+mise run test:logged -- --name acp-loaded --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bash -ec 'for i in {1..20}; do bun test --cwd bridges/acp-bridge ./src/acp-generalization.test.ts --preload ../../tests/setup-node.ts --parallel=1 --only-failures; done'
+```

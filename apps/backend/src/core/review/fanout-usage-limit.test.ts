@@ -10,7 +10,11 @@ import { reportFor } from "../build-pipeline/review-fanout-test-support.js";
 const LIMIT = "You've hit your usage limit.";
 
 /** A sent reviewer, on a shared branch runner, whose turn ended on a limit error. */
-function harness(verdict: UsageLimitStopVerdict, overrides: Partial<ReviewerRecord> = {}) {
+function harness(
+  verdict: UsageLimitStopVerdict,
+  overrides: Partial<ReviewerRecord> = {},
+  options: { pendingIdle?: boolean; queuedMail?: boolean } = {},
+) {
   const reviewer: ReviewerRecord = {
     id: "reviewer-1",
     agent: "codex",
@@ -24,13 +28,18 @@ function harness(verdict: UsageLimitStopVerdict, overrides: Partial<ReviewerReco
     ...overrides,
   };
   const bridge = {
-    failed: true,
+    // A replacement bridge after a sibling's resend reports idle, not the error.
+    failed: options.pendingIdle !== true,
     accepted: new Set(["review-request"]),
     structured: null as unknown,
   };
   const usageLimitStop = mock(async () => verdict);
+  const send = mock(async () => undefined);
   const provider = {
     usageLimitStop,
+    ...(options.pendingIdle
+      ? { hasPendingLimitStop: (requestId: string) => requestId === "review-request" }
+      : {}),
     async status() {
       if (bridge.failed) throw new ProviderSessionFailedError("codex", LIMIT);
       return "idle";
@@ -42,13 +51,22 @@ function harness(verdict: UsageLimitStopVerdict, overrides: Partial<ReviewerReco
       return bridge.structured;
     },
     async abort() {},
-    async send() {},
+    send,
     async dispatchStatus(_sessionId: string, requestId: string) {
       return bridge.accepted.has(requestId) ? "pending" : "unknown";
     },
   } as unknown as BuildPipelineProvider;
   const providerUnavailable = mock(async () => undefined);
+  // Queued mail supersedes the old request, as the pipeline's mailbox does.
+  const beforeResult = mock(async (record: ReviewerRecord) => {
+    if (!options.queuedMail) return false;
+    record.requestId = "mail-request";
+    record.dispatchState = "prepared";
+    record.continuationPrompt = "Queued instructions";
+    return true;
+  });
   const host: ReviewFanoutHost = {
+    beforeResult,
     workflowId: "workflow-1",
     environmentId: "env-1",
     targetBranch: "main",
@@ -74,8 +92,17 @@ function harness(verdict: UsageLimitStopVerdict, overrides: Partial<ReviewerReco
     bridge,
     usageLimitStop,
     providerUnavailable,
+    beforeResult,
+    send,
   };
 }
+
+const SUBMITTED = {
+  ok: true,
+  provider: "codex",
+  requestId: "review-request",
+  value: reportFor("Submitted before the limit"),
+};
 
 // A Multi Review's and a build pipeline's reviewers both run on this runner, as
 // a graph run's agent nodes do through their own host.
@@ -192,4 +219,100 @@ test("stop attribution uses current follow-up turn time instead of session start
   expect(usageLimitStop).toHaveBeenCalledWith(
     expect.objectContaining({ turnStartedAt: "2026-11-01T12:00:00Z" }),
   );
+});
+
+// A sibling's resend replaced the shared bridge while this reviewer's own limit
+// decision was waiting, so the replacement reports idle without the old error.
+describe("a waiting reviewer whose bridge a sibling replaced", () => {
+  test("asks again with the original request and no error", async () => {
+    const { reviewer, runner, usageLimitStop } = harness("wait", {}, { pendingIdle: true });
+    await runner.advanceReviewers([reviewer]);
+    expect(usageLimitStop).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: "review-request", error: undefined }),
+    );
+    // Still waiting: no reminder, no continuation, no failure.
+    expect(reviewer).toMatchObject({
+      status: "running",
+      requestId: "review-request",
+      dispatchState: "sent",
+    });
+    expect(reviewer.continuationPrompt).toBeUndefined();
+  });
+
+  test("keeps a report it submitted when the decision ends in stop", async () => {
+    const { reviewer, runner, bridge, beforeResult, send, providerUnavailable } = harness(
+      "stop",
+      {},
+      { pendingIdle: true, queuedMail: true },
+    );
+    bridge.structured = SUBMITTED;
+    await runner.advanceReviewers([reviewer]);
+    expect(reviewer.status).toBe("completed");
+    expect(reviewer.requestId).toBe("review-request");
+    expect(reviewer.error).toBeUndefined();
+    // No account can run another turn, so queued mail does not supersede it.
+    expect(beforeResult).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(providerUnavailable).not.toHaveBeenCalled();
+  });
+
+  test("fails without a report when the decision ends in stop", async () => {
+    const { reviewer, runner, providerUnavailable } = harness("stop", {}, { pendingIdle: true });
+    await runner.advanceReviewers([reviewer]);
+    expect(reviewer.status).toBe("failed");
+    expect(reviewer.error).toContain("session failed");
+    // Not the missing-result reminder the idle path would otherwise send.
+    expect(reviewer.continuationPrompt).toBeUndefined();
+    expect(providerUnavailable).not.toHaveBeenCalled();
+  });
+
+  test("delivers queued mail before accepting a submitted report on resend", async () => {
+    const { reviewer, runner, bridge, beforeResult, providerUnavailable } = harness(
+      "resend",
+      {},
+      { pendingIdle: true, queuedMail: true },
+    );
+    bridge.structured = SUBMITTED;
+    await runner.advanceReviewers([reviewer]);
+    expect(beforeResult).toHaveBeenCalledTimes(1);
+    expect(reviewer).toMatchObject({
+      status: "running",
+      requestId: "mail-request",
+      continuationPrompt: "Queued instructions",
+    });
+    // One next turn: the mail, not also a usage-limit continuation.
+    expect(reviewer.usageLimitResends).toBeUndefined();
+    expect(providerUnavailable).not.toHaveBeenCalled();
+  });
+
+  test("accepts a submitted report on resend when no mail is queued", async () => {
+    const { reviewer, runner, bridge, beforeResult } = harness("resend", {}, { pendingIdle: true });
+    bridge.structured = SUBMITTED;
+    await runner.advanceReviewers([reviewer]);
+    expect(beforeResult).toHaveBeenCalledTimes(1);
+    expect(reviewer.status).toBe("completed");
+    expect(reviewer.requestId).toBe("review-request");
+  });
+
+  test("continues on the new account without a report, ahead of queued mail", async () => {
+    const { reviewer, runner, beforeResult, providerUnavailable } = harness(
+      "resend",
+      {},
+      { pendingIdle: true, queuedMail: true },
+    );
+    await runner.advanceReviewers([reviewer]);
+    expect(beforeResult).not.toHaveBeenCalled();
+    expect(reviewer).toMatchObject({ status: "running", usageLimitResends: 1 });
+    expect(reviewer.continuationPrompt).toContain("weekly usage limit ran out");
+    expect(providerUnavailable).toHaveBeenCalledTimes(1);
+  });
+
+  test("an idle reviewer with no pending decision takes the ordinary path", async () => {
+    const { reviewer, runner, bridge, usageLimitStop } = harness("stop");
+    bridge.failed = false;
+    bridge.structured = SUBMITTED;
+    await runner.advanceReviewers([reviewer]);
+    expect(usageLimitStop).not.toHaveBeenCalled();
+    expect(reviewer.status).toBe("completed");
+  });
 });

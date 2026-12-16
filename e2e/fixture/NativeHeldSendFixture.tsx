@@ -111,6 +111,14 @@ function installBackend(initiallyReady: boolean) {
               historyComplete: true,
             },
           };
+          if (command === "get_native_agent_live_update") {
+            // Lets a spec await the combined background refresh instead of
+            // racing it with a send.
+            sessionStorage.setItem(
+              "held-live-update-reads",
+              String(Number(sessionStorage.getItem("held-live-update-reads") ?? "0") + 1),
+            );
+          }
           result =
             command === "get_native_agent_live_update"
               ? {

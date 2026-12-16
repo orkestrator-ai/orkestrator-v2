@@ -22,7 +22,9 @@ import { assertAgentToolsPortFree, processMatches } from "./profile-io.js";
  *
  * The bind check still runs after the claim, for whatever else listens on the
  * port. Retiring a stale claim takes a per-port process lock so an old
- * reader cannot temporarily remove a newer launcher's claim.
+ * reader cannot temporarily remove a newer launcher's claim. A port whose
+ * lock another launcher holds for longer than a short wait is skipped by
+ * `auto` rather than failing the whole choice.
  */
 
 export type AgentToolsPortOwner = {
@@ -42,12 +44,25 @@ export type AgentToolsPortClaimOptions = {
   isLive?: (owner: AgentToolsPortOwner) => boolean;
   /** Throws when something already listens on the port; defaults to {@link assertAgentToolsPortFree}. */
   checkFree?: (port: number) => Promise<void>;
+  /**
+   * Test seam: runs under the retire lock between reading a claim and
+   * unlinking it, where a launcher from an older commit (which takes no
+   * lock) may move the claim aside.
+   */
+  beforeRetireUnlink?: (file: string) => Promise<void>;
 };
+
+type RetireHooks = Pick<AgentToolsPortClaimOptions, "beforeRetireUnlink">;
 
 type ClaimOutcome =
   | { ok: true }
   | { ok: false; reason: "claimed"; by: string }
-  | { ok: false; reason: "in-use"; error: unknown };
+  | { ok: false; reason: "in-use"; error: unknown }
+  /** Another launcher held the port's retire lock past the wait. */
+  | { ok: false; reason: "busy" };
+
+/** What a retirement did: removed the claim, found a different one (or none), or could not take the lock. */
+type RetireOutcome = "retired" | "changed" | "busy";
 
 const CLAIM_BYTES_LIMIT = 4096;
 const CLAIM_ATTEMPTS = 3;
@@ -68,11 +83,13 @@ export function developmentRootOfProfile(profileRoot: string): string {
  * Removes every claim naming `profile`, for `dev:reset`, which refuses a
  * running profile, so none of them is live. A stale claim is harmless (the
  * next launcher replaces it); removing it keeps a reset from leaving anything
- * of the profile behind. Returns how many were removed.
+ * of the profile behind. A claim whose retire lock another launcher holds is
+ * left to that launcher, which is replacing it. Returns how many were removed.
  */
 export async function releaseAgentToolsPortClaims(
   developmentRoot: string,
   profile: string,
+  hooks: RetireHooks = {},
 ): Promise<number> {
   const directory = agentToolsPortClaimsDir(developmentRoot);
   let names: string[];
@@ -87,7 +104,10 @@ export async function releaseAgentToolsPortClaims(
     if (!/^\d+\.json$/.test(name)) continue;
     const file = path.join(directory, name);
     const existing = await readClaim(file);
-    if (existing?.claim?.profile === profile && (await retire(file, existing.raw))) {
+    if (
+      existing?.claim?.profile === profile &&
+      (await retire(file, existing.raw, hooks)) === "retired"
+    ) {
       released += 1;
     }
   }
@@ -105,6 +125,11 @@ export async function claimAgentToolsPort(
   const outcome = await tryClaim(options, options.port);
   if (outcome.ok) return options.port;
   if (outcome.reason === "in-use") throw outcome.error;
+  if (outcome.reason === "busy") {
+    throw new Error(
+      `--agent-tools-port ${options.port} has a stale claim another launcher is still retiring; try again shortly or pass --agent-tools-port auto`,
+    );
+  }
   throw new Error(
     `--agent-tools-port ${options.port} is claimed by the running profile ${outcome.by}; choose another port in the range or pass --agent-tools-port auto`,
   );
@@ -137,7 +162,11 @@ export async function chooseAgentToolsPort(
     const outcome = await tryClaim(options, port);
     if (outcome.ok) return port;
     reasons.push(
-      outcome.reason === "claimed" ? `${port} claimed by ${outcome.by}` : `${port} in use`,
+      outcome.reason === "claimed"
+        ? `${port} claimed by ${outcome.by}`
+        : outcome.reason === "busy"
+          ? `${port} being retired by another launcher`
+          : `${port} in use`,
     );
   }
   throw new Error(
@@ -165,7 +194,11 @@ async function tryClaim(options: AgentToolsPortClaimOptions, port: number): Prom
         return { ok: false, reason: "claimed", by: holder.profile };
       }
       // Stale, unreadable, or this profile's own earlier claim.
-      if (!(await retire(file, existing.raw))) continue;
+      const retired = await retire(file, existing.raw, options);
+      // Another launcher is checking this claim and may be about to publish
+      // its own; leave the port to it rather than waiting on it.
+      if (retired === "busy") return { ok: false, reason: "busy" };
+      if (retired === "changed") continue;
     }
     const temporary = path.join(directory, `.${port}.${randomUUID()}.tmp`);
     await writeFile(temporary, contents, { mode: 0o600, flag: "wx" });
@@ -183,7 +216,7 @@ async function tryClaim(options: AgentToolsPortClaimOptions, port: number): Prom
     try {
       await checkFree(port);
     } catch (error) {
-      await releaseIfOwned(file, contents);
+      await releaseIfOwned(file, contents, options, error);
       return { ok: false, reason: "in-use", error };
     }
     // Older launchers may still move a claim aside while checking its owner.
@@ -200,7 +233,7 @@ async function tryClaim(options: AgentToolsPortClaimOptions, port: number): Prom
   }
   // Out of attempts: whatever this launcher left published must not outlive
   // the decision to give the port up.
-  await releaseIfOwned(file, contents);
+  await releaseIfOwned(file, contents, options);
   return { ok: false, reason: "claimed", by: "another launcher" };
 }
 
@@ -253,8 +286,11 @@ function parseClaim(raw: string): Claim | null {
  * across processes. Publishers use an exclusive link, so they cannot replace
  * the file between the comparison and unlink. Moving it aside to check would
  * briefly expose a live port to a third launcher.
+ *
+ * `busy` when another launcher holds the lock past a short wait: it is
+ * retiring the same claim, so the caller decides whether to skip the port.
  */
-async function retire(file: string, expected: string): Promise<boolean> {
+async function retire(file: string, expected: string, hooks: RetireHooks): Promise<RetireOutcome> {
   const acquire = createProcessOwnerLock(
     path.dirname(file),
     `retire-${path.basename(file, ".json")}`,
@@ -263,9 +299,7 @@ async function retire(file: string, expected: string): Promise<boolean> {
     const unlock = acquire();
     if (unlock) {
       try {
-        if ((await readClaim(file))?.raw !== expected) return false;
-        await rm(file);
-        return true;
+        return await removeIfUnchanged(file, expected, hooks);
       } finally {
         unlock();
       }
@@ -273,10 +307,53 @@ async function retire(file: string, expected: string): Promise<boolean> {
     if (wait < SETTLE_READS)
       await new Promise((resolve) => setTimeout(resolve, SETTLE_INTERVAL_MS));
   }
-  throw new Error(`Timed out retiring agent tools port claim ${path.basename(file)}`);
+  return "busy";
 }
 
-async function releaseIfOwned(file: string, contents: string): Promise<void> {
+/**
+ * The compare and unlink, under the retire lock. A launcher from an older
+ * commit takes no lock and moves a claim aside to check it, so the file can
+ * vanish between the read and the unlink. It then either keeps it removed
+ * (it was stale to that launcher too) or links it back, so wait for it to
+ * settle and compare again rather than failing.
+ */
+async function removeIfUnchanged(
+  file: string,
+  expected: string,
+  hooks: RetireHooks,
+): Promise<"retired" | "changed"> {
+  for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt += 1) {
+    const current = attempt === 0 ? await readClaim(file) : await settledClaim(file);
+    if (current?.raw !== expected) return "changed";
+    await hooks.beforeRetireUnlink?.(file);
+    try {
+      await rm(file);
+      return "retired";
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return "changed";
+}
+
+/**
+ * Removes this launcher's own claim. Failing to is an error rather than a
+ * skip: the claim names a launcher that keeps running, so it would hold the
+ * port it gave up. `cause` is the reason the port was given up, kept in the
+ * error so the bind check's own message is not lost.
+ */
+async function releaseIfOwned(
+  file: string,
+  contents: string,
+  hooks: RetireHooks,
+  cause?: unknown,
+): Promise<void> {
   const current = await readClaim(file);
-  if (current?.raw === contents) await retire(file, contents);
+  if (current?.raw !== contents) return;
+  if ((await retire(file, contents, hooks)) !== "busy") return;
+  const reason = cause instanceof Error ? ` after: ${cause.message}` : "";
+  throw new Error(
+    `Could not release this launcher's claim ${path.basename(file)}: another launcher held its retire lock${reason}`,
+    { cause },
+  );
 }

@@ -11,6 +11,7 @@ import {
   agentToolsPortClaimsDir,
   chooseAgentToolsPort,
   claimAgentToolsPort,
+  releaseAgentToolsPortClaims,
   type AgentToolsPortOwner,
 } from "./agent-tools-port-claims.js";
 import { processStartTime } from "./profile-io.js";
@@ -121,22 +122,118 @@ describe("--agent-tools-port auto", () => {
     }
   });
 
-  test("a stale claim stays in place while another process checks its owner", async () => {
+  /** Holds `port`'s retire lock the way another launcher checking its claim would. */
+  function holdRetireLock(developmentRoot: string, port: number): () => void {
+    const unlock = createProcessOwnerLock(
+      agentToolsPortClaimsDir(developmentRoot),
+      `retire-${port}`,
+    )();
+    expect(unlock).not.toBeNull();
+    return unlock!;
+  }
+
+  test("a stale claim another launcher is retiring is skipped and left in place", async () => {
     const s = await setup();
     await chooseAgentToolsPort(s.base("old"));
     s.dead.add("old");
-    const unlock = createProcessOwnerLock(
-      agentToolsPortClaimsDir(s.developmentRoot),
-      `retire-${first}`,
-    )();
-    expect(unlock).not.toBeNull();
+    const unlock = holdRetireLock(s.developmentRoot, first);
     try {
-      await expect(chooseAgentToolsPort(s.base("new"))).rejects.toThrow("Timed out retiring");
+      expect(await chooseAgentToolsPort(s.base("new"))).toBe(first + 1);
+      expect(JSON.parse(await readFile(s.claimFile(first), "utf8")).profile).toBe("old");
+      // An exact request for that port says why instead of skipping it.
+      await expect(claimAgentToolsPort({ ...s.base("other"), port: first })).rejects.toThrow(
+        `--agent-tools-port ${first} has a stale claim another launcher is still retiring`,
+      );
+    } finally {
+      unlock();
+    }
+    expect(await chooseAgentToolsPort(s.base("other"))).toBe(first);
+  });
+
+  test("a retire lock held by another process is honoured the same way", async () => {
+    const s = await setup();
+    await chooseAgentToolsPort(s.base("old"));
+    s.dead.add("old");
+    // A separate launcher process holds the port's retire lock until its stdin closes.
+    const holder = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        [
+          'import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";',
+          "const unlock = createProcessOwnerLock(process.argv[1], process.argv[2])();",
+          "if (!unlock) process.exit(3);",
+          'console.log("locked");',
+          "for await (const _ of Bun.stdin.stream()) {}",
+          "unlock();",
+        ].join("\n"),
+        agentToolsPortClaimsDir(s.developmentRoot),
+        `retire-${first}`,
+      ],
+      { cwd: import.meta.dir, stdin: "pipe", stdout: "pipe", stderr: "inherit" },
+    );
+    try {
+      const reader = holder.stdout.getReader();
+      const { value } = await reader.read();
+      expect(new TextDecoder().decode(value)).toContain("locked");
+      expect(await chooseAgentToolsPort(s.base("new"))).toBe(first + 1);
       expect(JSON.parse(await readFile(s.claimFile(first), "utf8")).profile).toBe("old");
     } finally {
-      unlock!();
+      holder.stdin.end();
     }
-    expect(await chooseAgentToolsPort(s.base("new"))).toBe(first);
+    expect(await holder.exited).toBe(0);
+    expect(await chooseAgentToolsPort(s.base("other"))).toBe(first);
+  });
+
+  test("a range whose every stale claim is being retired refuses and says so", async () => {
+    const range = { first, last: first + 1 };
+    const s = await setup();
+    await chooseAgentToolsPort({ ...s.base("a"), range });
+    await chooseAgentToolsPort({ ...s.base("b"), range });
+    s.dead.add("a");
+    s.dead.add("b");
+    const unlocks = [
+      holdRetireLock(s.developmentRoot, first),
+      holdRetireLock(s.developmentRoot, first + 1),
+    ];
+    try {
+      await expect(chooseAgentToolsPort({ ...s.base("c"), range })).rejects.toThrow(
+        `--agent-tools-port auto found no free port in ${first}-${first + 1} (${first} being retired by another launcher, ${first + 1} being retired by another launcher)`,
+      );
+    } finally {
+      for (const unlock of unlocks) unlock();
+    }
+  });
+
+  test("a launcher that cannot release its own claim after a failed bind check says both", async () => {
+    const s = await setup({ busy: [first] });
+    const unlock = holdRetireLock(s.developmentRoot, first);
+    try {
+      await expect(claimAgentToolsPort({ ...s.base("a"), port: first })).rejects.toThrow(
+        `Could not release this launcher's claim ${first}.json: another launcher held its retire lock after: --agent-tools-port ${first} is already in use`,
+      );
+    } finally {
+      unlock();
+    }
+    // Once the lock is free the claim is released as usual.
+    await expect(claimAgentToolsPort({ ...s.base("a"), port: first })).rejects.toThrow(
+      `--agent-tools-port ${first} is already in use`,
+    );
+    await expect(readFile(s.claimFile(first), "utf8")).rejects.toThrow();
+  });
+
+  test("dev:reset leaves a claim another launcher is retiring to that launcher", async () => {
+    const s = await setup();
+    await chooseAgentToolsPort(s.base("gone"));
+    const unlock = holdRetireLock(s.developmentRoot, first);
+    try {
+      expect(await releaseAgentToolsPortClaims(s.developmentRoot, "gone")).toBe(0);
+      expect(JSON.parse(await readFile(s.claimFile(first), "utf8")).profile).toBe("gone");
+    } finally {
+      unlock();
+    }
+    expect(await releaseAgentToolsPortClaims(s.developmentRoot, "gone")).toBe(1);
+    await expect(readFile(s.claimFile(first), "utf8")).rejects.toThrow();
   });
 
   test("launchers replacing the same stale claims at the same time each get a different port", async () => {
@@ -219,6 +316,70 @@ describe("--agent-tools-port auto", () => {
       first + 3,
     );
     expect(JSON.parse(await readFile(s.claimFile(first + 3), "utf8")).profile).toBe("b");
+  });
+
+  // A launcher from an older commit takes no retire lock: it moves the claim
+  // aside between this launcher's locked read and its unlink.
+  test("a stale claim an older launcher moves aside and puts back is still retired", async () => {
+    const s = await setup();
+    await chooseAgentToolsPort(s.base("old"));
+    s.dead.add("old");
+    let putBack: Promise<void> | undefined;
+    const port = await chooseAgentToolsPort({
+      ...s.base("new"),
+      beforeRetireUnlink: async (file) => {
+        if (putBack) return;
+        const restore = await moveClaimAside(file);
+        putBack = new Promise((resolve) => setTimeout(resolve, 20)).then(restore);
+      },
+    });
+    await putBack;
+    expect(port).toBe(first);
+    expect(await readdir(agentToolsPortClaimsDir(s.developmentRoot))).toEqual([`${first}.json`]);
+    expect(JSON.parse(await readFile(s.claimFile(first), "utf8")).profile).toBe("new");
+  });
+
+  test("a stale claim an older launcher removes during retirement is replaced, not an error", async () => {
+    const s = await setup();
+    await claimAgentToolsPort({ ...s.base("old"), port: first + 2 });
+    s.dead.add("old");
+    let removed = false;
+    const port = await claimAgentToolsPort({
+      ...s.base("new"),
+      port: first + 2,
+      beforeRetireUnlink: async (file) => {
+        if (removed) return;
+        removed = true;
+        // The older launcher found it stale too and keeps it removed.
+        await rm(file);
+      },
+    });
+    expect(port).toBe(first + 2);
+    expect(removed).toBe(true);
+    expect(await readdir(agentToolsPortClaimsDir(s.developmentRoot))).toEqual([
+      `${first + 2}.json`,
+    ]);
+    expect(JSON.parse(await readFile(s.claimFile(first + 2), "utf8")).profile).toBe("new");
+  });
+
+  test("a launcher's own claim an older launcher moves aside and puts back is still released", async () => {
+    const s = await setup({ busy: [first] });
+    let putBack: Promise<void> | undefined;
+    const port = await chooseAgentToolsPort({
+      ...s.base("a"),
+      beforeRetireUnlink: async (file) => {
+        if (putBack) return;
+        const restore = await moveClaimAside(file);
+        putBack = new Promise((resolve) => setTimeout(resolve, 20)).then(restore);
+      },
+    });
+    await putBack;
+    expect(port).toBe(first + 1);
+    // The busy port is not left claimed by a launcher that moved on.
+    await expect(readFile(s.claimFile(first), "utf8")).rejects.toThrow();
+    expect(await readdir(agentToolsPortClaimsDir(s.developmentRoot))).toEqual([
+      `${first + 1}.json`,
+    ]);
   });
 
   test("the default liveness check follows the launcher's PID and start time", async () => {

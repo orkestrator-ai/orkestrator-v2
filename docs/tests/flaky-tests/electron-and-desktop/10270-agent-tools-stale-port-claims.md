@@ -33,6 +33,12 @@ claim replacement. The specific file-operation interleaving is unconfirmed.
   regression did show that the old code replaced a claim during an exclusive
   check. The new test verifies the claim survives and is reusable after unlock.
 - **Stress.** All 100 runs passed on macOS with six competing profiles per run.
+- **Review follow-up.** A contended retire lock no longer fails the whole
+  `auto` choice: that port is skipped and named in the exhausted-range
+  message, while an exact `--agent-tools-port` and a launcher that cannot
+  release its own claim still fail explicitly. A claim that a launcher from
+  an older commit (no lock) moves aside between the locked read and the
+  unlink is re-read once it settles instead of escaping as `ENOENT`.
 
 ```sh
 mise run test:logged -- --name ports-stress --show-output -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts ./scripts/dev/agent-tools-port-claims.test.ts --parallel=1 --rerun-each=100 --test-name-pattern='replacing the same stale' --only-failures

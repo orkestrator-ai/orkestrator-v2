@@ -35,7 +35,13 @@ import { outlivingProcessEnv } from "../../tests/private-tmpdir";
  */
 
 test.use({ actionTimeout: 15_000 });
-test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
+// Every journey here uses local environments, which can continue without
+// Docker; the launch and approval journeys reload and re-expand the project
+// just as the list journey does, so all of them need the handler.
+test.beforeEach(async ({ page }) => {
+  await acknowledgeDockerReachabilityWarning(page);
+  await continueWithoutDocker(page);
+});
 
 function devJson(command: string, profile: string) {
   return JSON.parse(
@@ -52,7 +58,6 @@ async function openEnvironment(page: Page, projectName: string, environmentName:
 test("the Graphs designer lists the environment's runs from the backend", async ({
   page,
 }, testInfo) => {
-  await continueWithoutDocker(page);
   const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
   const status = devJson("dev:status", profile);
   expect(status.status).toBe("ready");

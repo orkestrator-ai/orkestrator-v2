@@ -91,3 +91,21 @@ env -u NODE_ENV mise run dev:test --profile wui500221 --fixture --no-agent-crede
 export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
 env -u NODE_ENV ORKESTRATOR_AGENT_TEST_PROFILE=wui500221 ORKESTRATOR_AGENT_TEST_RUN_ID=wui500221-b mise run test:logged -- --name wlocal -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/{cli-ui,graph-designer-editing,graph-designer-mock,graph-run-view}.spec.ts -g 'CLI changes reach|builds the design bake-off|starts a mock run|lists the environment' --workers=1 --retries=0 --output=output/playwright/wlocal --repeat-each=2
 ```
+
+## Review follow-up (2026-12-16)
+
+Multi Review noted that the 8/8 run above filtered `graph-run-view` to the
+list journey, the only one that registered the handler. The launch and
+approval journeys (`a graph launched from Run graph…`, `a human approval
+waits…`) failed in `ensureProjectExpanded` after reload during review
+validation. Every journey in the file uses local environments, so the
+handler now sits in the file's `beforeEach`.
+
+On a host where `docker info` is denied, profile `gr-run-view-500221`
+(`mise run dev:test --fixture --no-agent-credentials --headless`), the
+complete file passed with `--repeat-each=2` (exit 0) and again once more:
+3 passed, 1 skipped (the opt-in profile-restart journey). A probe with the
+handler removed failed the launch journey in `ensureProjectExpanded`. Its
+screenshot shows the overlay was the "Docker permission required" dialog.
+The profile was stopped and reset. This case stays open because the
+original blank-document symptom was not reproduced.

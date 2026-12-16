@@ -374,10 +374,12 @@ for (const scenario of [
     }
     if (ensures) {
       // The pane's session-ID write-back is this connection's own echo: it
-      // must not reconnect and adopt the session that was just ensured.
+      // must not reconnect and adopt the session that was just ensured. A
+      // reconnect calls adopt synchronously from the effect that the
+      // write-back's render runs, so flushing that render is enough.
       const tab = appCommandStore(paneLayoutStore).getState().getActivePane("env-1")?.tabs[0];
       expect(tab?.nativeAgentData?.sessionId).toBe(identity.providerSessionId);
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+      await act(async () => {});
       expect(events.filter((event) => event === "ensure")).toHaveLength(1);
       expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(0);
       expect(getNativeAgentSessionStateUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);

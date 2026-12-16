@@ -53,6 +53,23 @@ test("never signals when the client exits before observing", async () => {
   expect(captured).toContain("error [busy]");
 });
 
+test("missing JSON reports the client exit and signal", async () => {
+  const spawn = spyOn(Bun, "spawn").mockReturnValue({
+    pid: fakePid(1),
+    exitCode: null,
+    signalCode: "SIGKILL",
+    exited: Promise.resolve(137),
+  } as unknown as ReturnType<typeof Bun.spawn>);
+  try {
+    const cli = new CliDriver("empty output", {}, new RunManifest(null));
+    await expect(cli.run(["--json", "project", "add"], { stage: "project add" })).rejects.toThrow(
+      "[project add] JSON mode printed 0 lines on stdout (exit 137, signal SIGKILL)",
+    );
+  } finally {
+    spawn.mockRestore();
+  }
+});
+
 test("a command whose child never settles fails as its own stage", async () => {
   const deadline = installControlledTimeout(60_000, { label: "command deadline" });
   const clock = installControlledTimeout(60_000 + 5_000, { label: "unsettled command" });

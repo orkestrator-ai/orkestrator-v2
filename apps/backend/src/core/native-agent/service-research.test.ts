@@ -161,9 +161,7 @@ for (const agent of ["codex", "opencode"] as const) {
         expect(saved?.policy?.approvals).toBe("deny");
         const prompt = (send.mock.calls.at(-1) as unknown as [string, string])[1];
         expect(prompt).toContain(
-          mode === "off"
-            ? "Web search and research servers are also off"
-            : "For research you may use your web search tool",
+          mode === "off" ? "Web search and research servers are also off" : "Use web search",
         );
         expect(prompt.includes("research MCP servers context7")).toBe(
           mode === undefined || mode === "search-and-mcp",

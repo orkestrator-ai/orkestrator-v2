@@ -436,10 +436,27 @@ describe("release-linux-remote.sh", () => {
   test("build returns only once the finished build has released the checkout lock", async () => {
     gateLockRemoval();
     const head = commit("second");
-    const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
+    // Only the follower's repeated lock reads prove it is waiting for unlock.
+    // The writer also checks ownership once before calling the gated rm.
+    const reads = path.join(home, "lock-reads");
+    stub(
+      "readlink",
+      [
+        'if [ -z "${ORKESTRATOR_RELEASE_LOCK:-}" ] && [ "$1" = "$FAKE_LOCK_PATH" ]; then',
+        '  printf x >> "$HOME/lock-reads"',
+        "fi",
+        'exec /usr/bin/readlink "$@"',
+      ].join("\n"),
+    );
+    const running = startScript(["build", CHECKOUT, head, VERSION], {
+      FAKE_UNLOCK_GATE: gate,
+      FAKE_LOCK_PATH: path.join(stateDir(), "lock"),
+    });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held.
-    await Bun.sleep(600);
+    await waitFor(
+      "the follower to recheck the lock",
+      () => existsSync(reads) && readFileSync(reads).length >= 2,
+    );
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

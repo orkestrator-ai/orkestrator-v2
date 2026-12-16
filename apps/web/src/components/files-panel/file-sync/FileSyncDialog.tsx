@@ -314,7 +314,10 @@ export function FileSyncDialog({
               {machines.machines.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No other machine is attached.</p>
               ) : (
-                <ul aria-label="Machines" className="divide-y divide-border rounded-md border">
+                <ul
+                  aria-label="Machines"
+                  className="divide-y divide-border rounded-md border border-border"
+                >
                   {machines.machines.map((machine) => {
                     const disabled =
                       Boolean(machine.unavailableReason) ||
@@ -463,7 +466,7 @@ export function FileSyncDialog({
               has now; the right side is what a sync writes there.
             </DialogDescription>
           </DialogHeader>
-          <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
+          <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border">
             {!preview || preview.state === "loading" ? (
               <div role="status" aria-label="Loading the comparison" className="p-4">
                 <Skeleton className="h-full min-h-40 w-full" />

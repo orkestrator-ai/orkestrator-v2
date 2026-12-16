@@ -1,7 +1,7 @@
 # Claude two-reviewer resend: the second reviewer's resend never reached the model under load
 
 - **ID:** 9968
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-17
 - **Test:** `automatic switching on the pinned claude > two reviewers on one bridge each continue once, still read-only`
 - **File:** `apps/backend/tests/account-switch-claude-live.test.ts` (scenarios in
@@ -127,3 +127,47 @@ mise run test:logged -- --name claude-account-switch-owner --show-output -- mise
 This run does not establish why the second resend missed the deadline.
 The same backend group also had the Codex all-accounts-out assertion
 tracked in [10183](10183-codex-all-accounts-out-resend-missing.md).
+
+## Resolution (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+Used `mise run download:claude` and `mise run download:codex`, temporary
+homes and the scripted loopback provider. The recurrence check returned open.
+
+- **Root cause:** The first reviewer hit its limit while its sibling was
+  running, so the switcher returned `wait`. The sibling then got `resend`
+  and replaced the bridge. The replacement reported the first session as
+  idle, losing the error that triggered the next check. The branch runner
+  sent a missing-result reminder instead. Coordinator mail also launched
+  a separate CLI whose mode polluted the reviewer's launch evidence.
+- **Fix:** The provider exposes the switcher's existing bounded wait by
+  request ID. The branch runner rechecks that exact stop on settled idle,
+  preserving the switcher's limits and the submitted-result check. A new
+  request has no such proof. The fixture counts launches from the observed
+  environment bridges and requires evidence on both accounts.
+- **Reproduced:** yes. One of four reviewer panels in the two-copy run
+  described in 9967 failed (Claude, 187.9 s). Both calls were refused and
+  only one later call was a workflow resend. Claude alone passed 10/10.
+  Temporarily delaying the second Claude refusal by 3,500 ms in
+  `startScriptedProvider` reproduced it alone (0/1, 121.4 s). Status and
+  verdict tracing showed wait, replacement, idle and a reminder. The new
+  graph test failed before the runner fix because there was no second
+  decision. With the fix both resends arrived. The mode check then caught
+  the coordinator launch (0/1). With scoped evidence the delayed panel
+  passed on both platforms (2/2), including four Claude launches in
+  `dontAsk` mode. The injection and tracing were removed.
+- **Stress:** The final seven-file check passed 940/940 including five runs of
+  the graph regression. The final background runs passed all four panels.
+
+```sh
+mise run test:logged -- --name switch-focused-final --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/graph/node-agent.test.ts ./src/core/agent-accounts/auto-switch.test.ts ./src/core/native-agent/workflow-account-handoff.test.ts ./src/core/native-agent/usage-limit-resend.test.ts ./tests/account-switch-evidence.test.ts ./src/core/review/fanout-usage-limit.test.ts ./src/core/agent-accounts/auto-switch-five-hour.test.ts --parallel=3 --only-failures --rerun-each=5
+```
+
+Run these two commands concurrently from the repository root. Both passed
+20/20 with no skips (165.0 s and 166.5 s) after the fixes.
+
+```sh
+export ORKESTRATOR_POLICY_CLAUDE_PATH="$PWD/binaries/claude" ORKESTRATOR_POLICY_CODEX_PATH="$PWD/binaries/codex"
+mise run test:logged -- --name switch-final-a --show-output -- taskpolicy -b env -u NODE_ENV bun test --cwd apps/backend ./tests/account-switch-claude-live.test.ts ./tests/account-switch-codex-live.test.ts --preload ../../tests/setup-node.ts --parallel=2 --only-failures
+mise run test:logged -- --name switch-final-b --show-output -- taskpolicy -b env -u NODE_ENV bun test --cwd apps/backend ./tests/account-switch-claude-live.test.ts ./tests/account-switch-codex-live.test.ts --preload ../../tests/setup-node.ts --parallel=2 --only-failures
+```

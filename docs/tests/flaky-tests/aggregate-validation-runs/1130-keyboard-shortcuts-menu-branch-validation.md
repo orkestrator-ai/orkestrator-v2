@@ -203,3 +203,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   only file-level dispositions), or a lead decision
   that an unnamed pre-2026-11-16 timing failure in a file without explicit
   budgets counts as a 5 s default deadline fixed by `6302f96c6`.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. MessageRenderBoundary passed at three workers.
+Backend-core passed in a two-worker batch with design lifecycle. Recover the
+missing test titles and elapsed times to check whether either actually hit the old
+default.

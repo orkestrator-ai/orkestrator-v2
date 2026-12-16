@@ -114,3 +114,11 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** owning cases in web-ui (or the feature group that owns these
   components) with the isolated reruns recorded above, or fixes for the two
   waits; this case can then close.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Both notice and popover specs ran in the five-worker
+Chromium selection without failure. Need the scroll position and focus target at
+the two missed locators to establish whether their waits share a cause. The
+17-spec Chromium run used five workers and zero retries (223 passed, 32 skipped,
+one failure in 10326).

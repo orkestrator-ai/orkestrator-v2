@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { newSessionState } from "./agent-session.js";
+import { coordinatorProcessPolicy, newSessionState } from "./agent-session.js";
 import {
   denyAllApprovals,
   publicApprovals,
@@ -36,6 +36,21 @@ function park(state: SessionState, toolName: string, input: Record<string, unkno
   });
   return { id, decisions };
 }
+
+test("only coordinators offer workers on read-only refusals", async () => {
+  const state = newSessionState();
+  state.readOnly = true;
+  expect(await requestToolApproval(state, "review", "bash", {})).toEqual({
+    block: true,
+    reason:
+      "This review session is read-only. Read the supplied package; commands, edits, and extension tools are disabled.",
+  });
+  state.policy = coordinatorProcessPolicy();
+  expect(await requestToolApproval(state, "coordinator", "bash", {})).toEqual({
+    block: true,
+    reason: expect.stringContaining("offer to create a worker environment"),
+  });
+});
 
 describe("permissive default", () => {
   test("runs the tool without parking anything", async () => {

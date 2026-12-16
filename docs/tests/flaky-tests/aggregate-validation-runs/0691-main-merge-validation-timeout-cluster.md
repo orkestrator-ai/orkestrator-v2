@@ -205,3 +205,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   backend-services-and-tooling (run-logged) with an isolated rerun, or a lead
   decision that a host stall longer than 60 s on the 5 s default needs no
   further tracking.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The logged-runner heartbeat case passed and pane
+persistence passed at three workers. The aggregate and admission checks passed
+127/127. Need queue and execution timestamps for the 456 s wait and the first
+failure preceding the short pane assertions.

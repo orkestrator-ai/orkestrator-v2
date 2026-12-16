@@ -287,3 +287,10 @@ native branch-picker failures matched isolated main runs on the macOS host.
   `orkestrator-test-run.jGpDAB` (outer log `orkestrator-test-run.fvkjWz`),
   enumerate all 55 failures, and record a disposition for each. Rerun
   unmatched owners individually before assigning a flake case.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Sampled six backend owners at three workers including
+commands-environment and change tracking. The batch passed. The final run omitted
+the complete mapping of 55 failures. Need that report and the first failing
+fixture before assigning a run-level cause.

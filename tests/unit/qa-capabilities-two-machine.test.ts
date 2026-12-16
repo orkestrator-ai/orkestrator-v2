@@ -141,16 +141,15 @@ test("the cleanup script leaves recovery evidence if an owned session will not s
     async (host, command, input, ms, signal) => {
       let script = String(input);
       if (refuseTermination) {
-        // Keep the actual cleanup shell, replacing only its Linux process probes,
-        // signal and sleep.
+        // Stub the whole liveness probe. Faking ps alone still launches awk
+        // 43 times per attempt, risking the fake SSH deadline before KILL.
         script = script.replace(
-          "session_live() {",
+          /^session_live\(\) \{[\s\S]*?^\}/m,
           `
 worker_is_ours() { return 0; }
-ps() { printf '%s S\\n' "${pid}"; }
+session_live() { [[ "$1" == "${pid}" ]]; }
 kill() { printf '%s\\n' "$*" >>"$R/signal-attempts"; return 1; }
-sleep() { :; }
-session_live() {`,
+sleep() { :; }`,
         );
       }
       return fakeSsh(host, command, script, ms, signal);
@@ -162,7 +161,9 @@ session_live() {`,
   try {
     await writeFile(pidFile, `${pid} 42\n`);
     await writeFile(token, "fixture-token");
-    await expect(remote.cleanup(false)).rejects.toThrow(remote.root);
+    const cleanup = remote.cleanup(false);
+    await expect(cleanup).rejects.toThrow(remote.root);
+    await expect(cleanup).rejects.toThrow("remote backend session still exists");
     // Each attempt escalates TERM to KILL; the no-op sleep skips the waits
     // between them rather than letting the SSH deadline end the attempt.
     expect(
@@ -175,6 +176,62 @@ session_live() {`,
     expect(await readFile(token, "utf8")).toBe("fixture-token");
   } finally {
     refuseTermination = false;
+    await rm(pidFile, { force: true });
+    await remote.cleanup(false);
+  }
+});
+
+test.each([
+  ["a live session is recognised and keeps its recovery evidence", "S", true],
+  ["a zombie-only session is not live, so cleanup removes the run", "Z", false],
+] as const)("the unmodified session probe: %s", async (_name, state, live) => {
+  // The escalation test above stubs session_live whole. This one runs the real
+  // ps/awk predicate once per attempt against a fake process table, with no
+  // worker to signal, so it covers live-session recognition without escalation.
+  const pid = fakePid(16);
+  const other = fakePid(17);
+  let fakeTable = true;
+  const remote = new RemoteCapabilityRun(
+    "fixture",
+    id(),
+    async (host, command, input, ms, signal) => {
+      let script = String(input);
+      if (fakeTable) {
+        script = script.replace(
+          "session_live() {",
+          `
+worker_is_ours() { return 1; }
+ps() {
+  [[ "$*" == "-eo sid=,stat=" ]] || return 1
+  printf '%7s %s\\n' "${other}" S "${pid}" "${state}" "${pid}" Z
+}
+kill() { printf '%s\\n' "$*" >>"$R/signal-attempts"; return 1; }
+session_live() {`,
+        );
+      }
+      return fakeSsh(host, command, script, ms, signal);
+    },
+  );
+  await remote.allocate();
+  const pidFile = path.join(remote.root, "backend.pid");
+  const token = path.join(remote.root, "token");
+  try {
+    await writeFile(pidFile, `${pid} 42\n`);
+    await writeFile(token, "fixture-token");
+    if (live) {
+      await expect(remote.cleanup(false)).rejects.toThrow("remote backend session still exists");
+      expect(await readFile(token, "utf8")).toBe("fixture-token");
+      expect(await readFile(pidFile, "utf8")).toBe(`${pid} 42\n`);
+    } else {
+      expect(await remote.cleanup(false)).toBe("removed");
+      await expect(readFile(token)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    // worker_is_ours is false, so nothing escalates.
+    await expect(readFile(path.join(remote.root, "signal-attempts"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  } finally {
+    fakeTable = false;
     await rm(pidFile, { force: true });
     await remote.cleanup(false);
   }

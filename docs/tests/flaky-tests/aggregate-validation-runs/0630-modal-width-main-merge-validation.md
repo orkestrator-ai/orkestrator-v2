@@ -282,3 +282,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case for the OpenCode execution-policy conformance
   timeout in agent-bridges or backend-services-and-tooling, with an isolated
   rerun, or a note there that no recurrence has been seen since 2026-10-21.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Checked vendor CLI selection. The PATH installation is
+under 2.2.5 and the manifest requires 2.5.1. Default discovery reads the installed
+app toolchain, excluded here. Repeat the offline policy owner with a disposable
+pinned executable and measure CLI startup separately from the 20 s operation.

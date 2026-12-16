@@ -148,3 +148,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   (backend-services-and-tooling) and the BuildLaunchDialog worker kill
   (web-ui or coordinator-and-multi-review). Then this record can be
   resolved.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. release-desktop passed twice with three workers and
+BuildLaunchDialog passed 186/186 in three one-worker runs. Need Git exit signal
+and worker termination provenance for the empty stderr and SIGKILL observations.

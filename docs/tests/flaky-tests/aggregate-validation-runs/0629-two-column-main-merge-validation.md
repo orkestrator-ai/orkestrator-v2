@@ -116,3 +116,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   [Electron and desktop](../electron-and-desktop/0000-index.md) for the
   artifact-shell rate bound, each with an isolated rerun; or evidence that
   neither recurred, to close this case.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The desktop queue and rate assertion passed in a
+two-worker selection. Need the offending payload counts and the exact two public
+mobile navigation titles. Component Chromium results cannot establish public-site
+behavior.

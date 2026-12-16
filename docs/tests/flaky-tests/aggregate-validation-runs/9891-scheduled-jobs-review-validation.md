@@ -165,3 +165,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   `performance.now()` would close it), owning cases in agent-bridges for the
   two Claude bridge failures with isolated reruns, and a lead decision on the
   unnamed browser-infrastructure failures.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Schedule-time passed 69/69 over three runs pinned to
+core 8 with six burners. SDK compatibility and lifecycle passed in the two-worker
+Claude batch. Need measured search time under a failing load and the missing
+browser network and worker-exit diagnostics.

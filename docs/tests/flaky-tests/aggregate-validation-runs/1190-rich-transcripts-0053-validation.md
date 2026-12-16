@@ -126,3 +126,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   (or Coordinator and Multi Review) for the `launch_environment` failure,
   with the aggregate symptom and an isolated rerun; then this case can close
   as covered.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The operator-tools owner passed in the 133-test
+backend selection with two workers. Need elapsed launch and receipt replay times
+when the 29.8 s symptom occurs to tell which step stalled.

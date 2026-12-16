@@ -142,3 +142,14 @@
 - **Not explained:** the original 2026-10-26 failure (`project add` printing
   no stdout 2.6 s in) has not recurred in any CI failure log since
   2026-11-16 and was not reproduced. This case stays open for that symptom.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off. Three runs passed before the diagnostic changes (42 passed each) and three with the harness tests included afterwards (54 passed each).
+
+No empty project-add response. The line-count assertion now includes the client exit code and signal before manifest recording, with a synthetic empty-output regression test. The next real failure needs those values to distinguish a terminated client from a normal exit without JSON.
+
+```sh
+mise run test:logged -- --name cli-load --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts --parallel=2 --only-failures; done'
+mise run test:logged -- --name cli-after --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts ./tests/scenario-harness.test.ts --parallel=2 --only-failures; done'
+```

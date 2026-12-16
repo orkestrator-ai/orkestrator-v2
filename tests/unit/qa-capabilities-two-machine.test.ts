@@ -141,16 +141,15 @@ test("the cleanup script leaves recovery evidence if an owned session will not s
     async (host, command, input, ms, signal) => {
       let script = String(input);
       if (refuseTermination) {
-        // Keep the actual cleanup shell, replacing only its Linux process probes,
-        // signal and sleep.
+        // Stub the whole liveness probe. Faking ps alone still launches awk
+        // 43 times per attempt, risking the fake SSH deadline before KILL.
         script = script.replace(
-          "session_live() {",
+          /^session_live\(\) \{[\s\S]*?^\}/m,
           `
 worker_is_ours() { return 0; }
-ps() { printf '%s S\\n' "${pid}"; }
+session_live() { [[ "$1" == "${pid}" ]]; }
 kill() { printf '%s\\n' "$*" >>"$R/signal-attempts"; return 1; }
-sleep() { :; }
-session_live() {`,
+sleep() { :; }`,
         );
       }
       return fakeSsh(host, command, script, ms, signal);
@@ -162,7 +161,9 @@ session_live() {`,
   try {
     await writeFile(pidFile, `${pid} 42\n`);
     await writeFile(token, "fixture-token");
-    await expect(remote.cleanup(false)).rejects.toThrow(remote.root);
+    const cleanup = remote.cleanup(false);
+    await expect(cleanup).rejects.toThrow(remote.root);
+    await expect(cleanup).rejects.toThrow("remote backend session still exists");
     // Each attempt escalates TERM to KILL; the no-op sleep skips the waits
     // between them rather than letting the SSH deadline end the attempt.
     expect(

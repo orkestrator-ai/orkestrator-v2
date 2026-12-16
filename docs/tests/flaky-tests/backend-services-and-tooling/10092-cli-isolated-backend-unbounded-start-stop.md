@@ -98,3 +98,14 @@ enough clean runs pass.
 - **Status stays open:** close it when a recurrence names its step, or when
   enough CI runs pass. If a recurrence names the ready read, move it to a
   capture file.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, host reachability checks off. Three runs passed before the diagnostic changes (42 passed each) and three with the harness tests included afterwards (54 passed each).
+
+Neither readiness nor shutdown hung. The isolated environment case reads readiness while the backend is still running. A CI recurrence must name the bounded ready read, command stage or stop watchdog before changing the transport.
+
+```sh
+mise run test:logged -- --name cli-load --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts --parallel=2 --only-failures; done'
+mise run test:logged -- --name cli-after --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts ./tests/scenario-harness.test.ts --parallel=2 --only-failures; done'
+```

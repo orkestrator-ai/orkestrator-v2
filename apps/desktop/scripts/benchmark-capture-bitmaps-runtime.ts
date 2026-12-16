@@ -36,8 +36,7 @@ export interface Measurement extends TrialSample {
 
 function measure(fixture: string): Measurement {
   const [width, height, scale] = fixture.split(/[x@]/).map(Number);
-  // Exercise the common hot loop and native reads equally. Warming the
-  // variants themselves leaves extra resident pages in the copied baseline.
+  // Warm the pixel loop and native reads before measuring the capture helper.
   const warm = pair(256, 256, 1);
   for (let i = 0; i < 5; i++) {
     const layout = { ...warm.viewport, channels: 4 };

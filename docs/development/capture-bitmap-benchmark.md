@@ -1,10 +1,30 @@
 # Desktop capture bitmap comparison
 
-**Recommendation — adopt direct reads for motion detection.** At 2,000 × 2,000, passing both `toBitmap()` results straight to the comparison saved about 31 MiB of peak resident memory and 6.7–7.0 ms of main-thread time. Both runs found the same masks. The smallest case used less memory but took 0.3–0.4 ms longer. The benefit on larger captures and the simpler read path justify removing the two copies without a size threshold.
-
-This is a benchmark and a proposed change. The shipped [image helper](../../apps/desktop/electron/browser-preview-capture-image.ts) still makes the copies. Keep the private writable copy in `maskCaptureImage` even if the comparison changes. The evidence comes from one Mac: to-do [8379](../todo/previews-and-annotations/8379-direct-capture-comparison-reads.md) reruns the parity checks on Linux and Windows and tracks the change itself.
+The [image helper](../../apps/desktop/electron/browser-preview-capture-image.ts) reads both snapshots directly for motion detection. At 2,000 × 2,000 this saved about 31 MiB of median peak resident memory on both Linux and macOS. Median main-thread time fell by 5.72 ms on Linux and 6.7–7.0 ms on macOS. The smallest Mac case took 0.3–0.4 ms longer. Redaction still paints a private copy. [8379](../todo/previews-and-annotations/8379-direct-capture-comparison-reads.md) tracks the outstanding Windows ownership check.
 
 ## Results
+
+### Linux
+
+16 December 2026, Intel Core Ultra 9 285H, Linux 7.2.15-1-omarchy x86_64, Electron 45.4.1 (Node 24.22.3), Bun 1.4.4. At `5c9024ac5`, both commands below exited 0 on disposable Xvfb 21.1.25 displays. The verification run reported zero timed trials. Both runs passed the ownership checks and produced the same [parity results](#ownership-and-parity) for both variants.
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE XDG_SESSION_TYPE=x11 xvfb-run -a mise run test:logged -- --name capture-bitmaps --show-output -- mise run bench:capture-bitmaps -- --verify
+env -u DISPLAY -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE XDG_SESSION_TYPE=x11 xvfb-run -a mise run test:logged -- --name capture-bitmaps --show-output -- mise run bench:capture-bitmaps
+```
+
+Each pair is **copied → direct**, medians of ten fresh processes per variant. All 80 timed masks matched their fixture baseline.
+
+| Native pixels and scale | Peak RSS (MiB) | Main thread (ms) | Growth (MiB) | External increase (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| 800 × 500 at 1× | 157.96 → 155.45 | 8.40 → 6.27 | 7.12 → ≤4.04 | 6,462,222 → 3,262,222 |
+| 1,600 × 1,000 at 2× | 188.97 → 175.72 | 18.80 → 15.15 | 27.75 → 15.43 | 25,662,222 → 12,862,222 |
+| 2,000 × 2,000 at 1× | 244.11 → 213.54 | 30.23 → 24.52 | 64.17 → 33.60 | 64,062,222 → 32,062,222 |
+| 2,560 × 1,600 at 2× | 241.42 → 223.22 | 39.70 → 35.14 | 61.15 → 42.12 | 40,062,222 → 20,062,222 |
+
+Only 2 of 10 direct 800 × 500 trials set a new RSS peak, so 4.04 MiB is an upper bound. Every other row set a new peak in all ten trials. The final fixture compares at 2,000 × 1,250. After adoption, both commands passed again with the shipping helper alone (40 timed trials, 213.66 MiB and 25.23 ms at the ceiling).
+
+### macOS
 
 12 December 2026, Apple M5 Pro, macOS 27.2 arm64, Electron 45.4.1 (Node 24.22.3), Bun 1.4.4. The capture helper, its caller and [raster comparison](../../packages/protocol/src/web-annotations-diff.ts) at `1df104514` match the [efficiency review](../reports/2026-12-12-repository-efficiency.md#additional-opportunities-to-measure) baseline `81d6da004`.
 
@@ -43,22 +63,12 @@ Both variants agreed on the following results, with a document scroll offset of 
 
 ## Reproduce
 
-From a checkout with dependencies installed and a display available to Electron, run the following twice for the two tables' source measurements. On Linux use an isolated display as described in [agent testing](agent-testing.md#electron-specs-and-their-display).
+With dependencies installed and a display available, use the two commands above on Linux. On other platforms start each command at `mise run test:logged`. Use `--verify` for ownership and expected masks alone, or omit it for verification followed by timed trials.
 
-```sh
-mise run test:logged -- --name capture-bitmaps --show-output -- mise run bench:capture-bitmaps
-```
+The [launcher](../../apps/desktop/scripts/benchmark-capture-bitmaps.ts) builds one temporary bundle using the shipping helper, checks each fixture against its first timed result and removes the bundle and disposable profile on exit. To reproduce the historical comparison, use `5c9024ac5` where the launcher also built a direct variant by removing the two comparison copies, checked parity between bundles and alternated trial order.
 
-To run only the parity and ownership checks in both variants, which takes seconds, pass `--verify`:
-
-```sh
-mise run bench:capture-bitmaps -- --verify
-```
-
-The parts that need no display run in the default suite: [`benchmark-capture-bitmaps.test.ts`](../../apps/desktop/tests/benchmark-capture-bitmaps.test.ts) checks that the helper still has exactly the two copy sites the launcher rewrites, that the direct variant leaves the redaction copy alone, and how the summary treats trials that kept an earlier RSS peak. The Electron checks themselves are not a validation gate; rerun them with `--verify` after changing the capture helper or upgrading Electron.
-
-The [launcher](../../apps/desktop/scripts/benchmark-capture-bitmaps.ts) builds two temporary bundles from the same source. Only the direct bundle unwraps the two `Buffer.from` returns in `comparableBitmap`. It fails if those exact sites change. It compares the verification outputs, alternates which variant runs first in each pair of trials and checks every timed result against the first copied result. It removes the bundles and disposable profile on exit.
+The default suite covers [RSS summaries](../../apps/desktop/tests/benchmark-capture-bitmaps.test.ts) and [direct reads, returned geometry and redaction isolation](../../apps/desktop/tests/browser-preview-capture-unstable.test.ts) without a display. Rerun Electron verification after changing the helper or upgrading Electron.
 
 Each process warms the same native reads and pixel loop five times on 256 × 256 images, prepares the synthetic pair, then requests two collections. `performance.now()` brackets one synchronous `unstableRegionsBetween` call, including sizing, optional resize, extraction, copies where applicable, one memory probe, comparison and coordinate conversion. `process.resourceUsage().maxRSS` records the kernel peak through the end of that call. The launcher prints medians, timing ranges and how often the peak rose (`newPeaks` of `trials`).
 
-These are main-thread wall times on one machine. Individual ranges overlap, including 25.69–38.56 ms copied and 22.60–27.79 ms direct at the ceiling in the first run. The fixture uses real Electron images created from synthetic pixels. It excludes page capture, the wait between frames, redaction time, PNG encoding, other app activity and long-running allocator pressure. Recheck on other platforms or when changing Electron's image API. Treat these results as evidence for the comparison alone, without a CI timing threshold.
+These are machine-specific main-thread wall times. Individual ranges overlap, including 25.69–38.56 ms copied and 22.60–27.79 ms direct at the ceiling in the first Mac run. The fixture uses real Electron images created from synthetic pixels. It excludes page capture, the wait between frames, redaction time, PNG encoding, other app activity and long-running allocator pressure. Recheck on other platforms or when changing Electron's image API. Treat these results as evidence for the comparison alone, without a CI timing threshold.

@@ -1075,6 +1075,12 @@ test("environment switch timing", async ({ browser }) => {
     }
     await controlPage.goto("about:blank");
 
+    // A sidebar click opens the tab with an unread result. Setup has already
+    // read a2's reply, but its acknowledgement can race leaving A. Dismiss
+    // that result before a fresh page loads so a1 opens first and a2 stays
+    // unvisited until the timed chat click.
+    await invoke("set_environment_unread", { environmentId: environments.a.id, unread: false });
+
     for (let run = 1; run <= RUNS; run += 1) {
       progress(`environment switch: run ${run} of ${RUNS}`);
       for (const key of SWITCH_KEYS) {

@@ -31,6 +31,10 @@ test("timer-less streams advance only on external ticks and stop accepting ticks
     streamChars: initial.streamChars + 36,
   });
   // Multiple ticks in one browser task must accumulate in the rendered row.
+  // The store includes all 3,000 messages even when the virtualizer is
+  // showing history. Bring the appended row into the render window before
+  // checking its contents. Automatic follow has separate coverage.
+  await page.evaluate((index) => window.__richPerf!.scrollToIndex(index), initial.messages);
   const row = page.locator('[data-chat-message-key^="perf-stream-"]').last();
   await expect(row).toContainText("Here is the generated module:");
   await expect(row).toContainText("export interface Sample999 {\n  id: s");

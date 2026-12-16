@@ -26,3 +26,23 @@ that check to read the busy-turn, pending-report and queued-prompt
 transitions from a record the backend keeps (its dispatch journal or the
 conversation's agent-mail history) instead of sampling, then a live run with
 the user's approval for the provider calls.
+
+## Sweep note (2026-12-16) — open
+
+Base `fc552f5ce`, macOS arm64, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+`deliverAsyncReport` opens the finish gate after enqueueing. The reporter
+still has to finish its turn. The coordinator has three sequential reads,
+but nothing holds it busy until the observer sees a finished delegation,
+pending mail and a nonempty queue. The observer samples every two seconds.
+The final row order alone cannot distinguish a missed sample from a report
+that became eligible only after the queue drained.
+
+`mise run test:logged -- --name overlap --show-output -- bun --cwd=apps/desktop test ./scripts/dev/coordinator-live-observer.test.ts ./scripts/dev/coordinator-live-delegation.test.ts --parallel=2 --rerun-each=5 --only-failures`
+passed 185/185. The synthetic positive case holds the overlap for two samples.
+The evaluator rejects a missing overlap even with correct row order. These
+tests exercise the harness without reproducing provider scheduling.
+
+No live runs before or after. The ticket excludes account access and paid
+turns. A live Codex async run with approval and a record of when the reporter
+settled relative to queue drain is needed to distinguish the two outcomes.
+Keep the overlap requirement intact.

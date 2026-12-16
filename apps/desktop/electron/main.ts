@@ -74,6 +74,7 @@ import { SshPromptBroker } from "./ssh-prompt-broker.js";
 import { createSshAdapterContext, SshTunnelSupervisor } from "./ssh/index.js";
 import { createUnavailableLocalBackend } from "./unavailable-local-backend.js";
 import { installRemoteGatewayRequestAuth } from "./remote-gateway-request-auth.js";
+import { createServiceWindowRefresh } from "./service-window-refresh.js";
 import { createWindowRequestAuthorization } from "./window-request-authorization.js";
 import { removeRealmPartitions } from "./realm-partition-cleanup.js";
 import { ensurePinnedToolchains } from "@orkestrator/toolchain/manager";
@@ -1031,6 +1032,9 @@ function windowAttachment(
     manager,
     { scope, nodes },
     (url) => backend?.directTransportAuthorization(url) ?? null,
+    // The client the window was handed its origin from (`gatewaySnapshot`),
+    // which can be a reconnecting service client before `backend` is set.
+    (url) => (backend ?? backendProcess.currentClient)?.directTransportBlocked(url) ?? false,
   );
   return { scope, slot, activeConnectionId, nodes, requestAuth };
 }
@@ -1047,7 +1051,7 @@ function attachWindow(createdWindow: BrowserWindow, attachment: WindowAttachment
   installRemoteGatewayRequestAuth(
     createdWindow.webContents.session.webRequest,
     requestAuth.authorization,
-    { requestOrigin: requestAuth.requestOrigin },
+    { requestOrigin: requestAuth.requestOrigin, blockRequest: requestAuth.blocked },
   );
   const browserPreviewRuntime = createWindowBrowserPreviews(
     createdWindow,
@@ -1473,7 +1477,8 @@ function registerIpc(): void {
       const context = contextForEvent(event);
       const identity = manager().getBackendIdentity(context.scope);
       // A service may be reconnecting when the document reloads. Keep its
-      // verified origin, with authorization suspended until recovery.
+      // verified origin; until recovery the window's requests to it are
+      // cancelled before they are sent (`directTransportBlocked`).
       const localClient =
         identity.connectionId === LOCAL_CONNECTION_ID ? backendProcess.currentClient : null;
       return {
@@ -1672,26 +1677,17 @@ async function startApplication(): Promise<void> {
   };
   // A service can restart on a different verified control port. The page
   // holds its origin for the document lifetime, so rebind only Local pages.
-  let serviceOrigin: string | undefined;
-  const refreshServiceWindows = () => {
-    if (!backend || !connectionManager || quitReopen.isQuitting()) return;
-    const changed = serviceOrigin && serviceOrigin !== backend.origin;
-    serviceOrigin = backend.origin;
-    if (!changed) return;
-    for (const context of windowContexts.values()) {
-      if (
-        !context.window.isDestroyed() &&
-        connectionManager.getBoundConnectionId(context.scope) === LOCAL_CONNECTION_ID
-      ) {
-        context.window.reload();
-      }
-    }
-  };
+  const serviceWindows = createServiceWindowRefresh({
+    currentOrigin: () => (connectionManager ? backend?.origin : undefined),
+    windows: () => windowContexts.values(),
+    boundConnectionId: (scope) => connectionManager?.getBoundConnectionId(scope) ?? null,
+    isQuitting: () => quitReopen.isQuitting(),
+  });
   const startLocal = () =>
     backendProcess.start({
       mode,
       onServiceRestart: () => {
-        refreshServiceWindows();
+        serviceWindows.refresh();
         void connectionManager?.refreshLocal().catch(() => undefined);
       },
       onServiceRecovered: () => {
@@ -1708,7 +1704,7 @@ async function startApplication(): Promise<void> {
         localExit.error = undefined;
         backend = client;
         connectionManager?.markLocalBackendAvailable();
-        refreshServiceWindows();
+        serviceWindows.refresh();
         void connectionManager?.refreshLocal().catch(() => undefined);
         if (localHandoffStarted) publishConnectionLists();
       },
@@ -1830,7 +1826,7 @@ async function startApplication(): Promise<void> {
       if (localExit.error) throw localExit.error;
       if (quitReopen.isQuitting()) return;
       backend = client;
-      if (service) serviceOrigin = client.origin;
+      if (service) serviceWindows.record(client.origin);
     } catch (error) {
       if (quitReopen.isQuitting()) return;
       localStartError = await handleLocalStartFailure(error);

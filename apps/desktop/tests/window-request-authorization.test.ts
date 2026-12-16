@@ -127,6 +127,37 @@ describe("createWindowRequestAuthorization", () => {
     expect(auth.requestOrigin("http://127.0.0.1:34999/__orkestrator/invoke")).toBeNull();
   });
 
+  test("cancels a blocked local request only for a window on Local and a URL no scope authorizes", () => {
+    const { scopes, manager } = fakeManager();
+    scopes.set("w", "local");
+    scopes.set("w:node:bk_a", { baseUrl: "http://127.0.0.1:50123", token: "a" });
+    const blockedUrls = new Set([
+      "http://127.0.0.1:50123/__orkestrator/invoke",
+      "http://127.0.0.1:34999/__orkestrator/invoke",
+    ]);
+    const auth = createWindowRequestAuthorization(
+      manager,
+      { scope: "w", nodes: new Map([["bk_a", { scope: "w:node:bk_a" }]]) },
+      () => null,
+      (url) => blockedUrls.has(url),
+    );
+    expect(auth.blocked("http://127.0.0.1:34999/__orkestrator/invoke")).toBe(true);
+    expect(auth.blocked("http://127.0.0.1:34999/__orkestrator/events")).toBe(false);
+    // A node scope now listening on a retired port keeps its own requests.
+    expect(auth.blocked("http://127.0.0.1:50123/__orkestrator/invoke")).toBe(false);
+
+    scopes.set("w", { baseUrl: "https://command.example", token: "command" });
+    expect(auth.blocked("http://127.0.0.1:34999/__orkestrator/invoke")).toBe(false);
+
+    const withoutBlocking = createWindowRequestAuthorization(
+      manager,
+      { scope: "w", nodes: new Map() },
+      null,
+    );
+    scopes.set("w", "local");
+    expect(withoutBlocking.blocked("http://127.0.0.1:34999/__orkestrator/invoke")).toBe(false);
+  });
+
   test("a released window authorizes nothing and never throws", () => {
     const { scopes, manager } = fakeManager();
     scopes.set("w", { baseUrl: "https://command.example", token: "command" });

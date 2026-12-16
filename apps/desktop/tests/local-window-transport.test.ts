@@ -46,6 +46,53 @@ describe("direct transport authorization", () => {
   });
 });
 
+describe("direct transport blocking", () => {
+  const invoke = (port: number) => `http://127.0.0.1:${port}/__orkestrator/invoke`;
+  const events = (port: number) => `http://127.0.0.1:${port}/__orkestrator/events?since=4`;
+
+  test("a verified route sends; a suspended one cancels its command and event requests", () => {
+    const backend = new BackendHttpClient("http://127.0.0.1:50123/", "local-token");
+    expect(backend.directTransportBlocked(invoke(50123))).toBe(false);
+    expect(backend.directTransportBlocked(events(50123))).toBe(false);
+    backend.suspend();
+    expect(backend.directTransportBlocked(invoke(50123))).toBe(true);
+    expect(backend.directTransportBlocked(events(50123))).toBe(true);
+    // Only the direct transport's own routes, and only this backend's origin.
+    expect(
+      backend.directTransportBlocked("http://127.0.0.1:50123/__orkestrator/gateway-settings"),
+    ).toBe(false);
+    expect(backend.directTransportBlocked(invoke(50124))).toBe(false);
+    expect(backend.directTransportBlocked("not a url")).toBe(false);
+  });
+
+  test("a retarget to a new port cancels requests to the superseded one until it is current again", () => {
+    const backend = new BackendHttpClient("http://127.0.0.1:50123/", "local-token");
+    backend.suspend();
+    backend.retarget("http://127.0.0.1:50999/", "local-token", { preserveCursor: false });
+    expect(backend.directTransportBlocked(invoke(50999))).toBe(false);
+    expect(backend.directTransportAuthorization(invoke(50999))).toBe("Bearer local-token");
+    // A document that has not reloaded yet still holds the old origin.
+    expect(backend.directTransportBlocked(invoke(50123))).toBe(true);
+    expect(backend.directTransportBlocked(events(50123))).toBe(true);
+    expect(backend.directTransportAuthorization(invoke(50123))).toBeNull();
+
+    backend.retarget("http://127.0.0.1:50123/", "local-token", { preserveCursor: false });
+    expect(backend.directTransportBlocked(invoke(50123))).toBe(false);
+    expect(backend.directTransportBlocked(invoke(50999))).toBe(true);
+  });
+
+  test("keeps a bounded list of superseded origins", () => {
+    const backend = new BackendHttpClient("http://127.0.0.1:40000/", "local-token");
+    for (let port = 40001; port <= 40020; port++) {
+      backend.retarget(`http://127.0.0.1:${port}/`, "local-token", { preserveCursor: false });
+    }
+    expect(backend.directTransportBlocked(invoke(40019))).toBe(true);
+    expect(backend.directTransportBlocked(invoke(40012))).toBe(true);
+    expect(backend.directTransportBlocked(invoke(40011))).toBe(false);
+    expect(backend.directTransportBlocked(invoke(40020))).toBe(false);
+  });
+});
+
 /** The stream main keeps for itself once no window takes terminal output from it. */
 const filteredDesktopAdapter: EventStreamContractAdapter = {
   start(server, observe, onEvent) {

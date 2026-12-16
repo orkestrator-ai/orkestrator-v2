@@ -504,10 +504,19 @@ legacy opt-out under the packaged `file://` policy.
   `webRequest` hook add it for exactly this origin and the `invoke` and `events`
   routes, and the request presents the backend's own origin, which any launch
   answers whatever `--allowed-origins` lists.
+- While a service route is suspended (not verified again since a disconnect)
+  or after a retarget moved it to another origin, the same hook cancels the
+  window's `invoke` and `events` requests to that origin before they are sent
+  (`directTransportBlocked`). Withholding only the credential would still send
+  a command body to, and accept answers from, whatever now listens on the port.
+  A request one of the window's own scopes authorizes (a tunnel that took the
+  port) is not affected.
 - Main keeps its own stream for host updates, logging policy and profile
   changes. It always excludes terminal output (`excludeEvents=terminal-output-`).
-  If the service restarts on another port, main verifies the new route and
-  reloads Local windows so their documents receive the new origin.
+  If the service comes back on another port (a restart, or a same-generation
+  route move), main verifies the new route and reloads Local windows so their
+  documents receive the new origin (`service-window-refresh.ts`). The origin the
+  service started on is recorded at launch, so the first move reloads too.
 - Remote connections still use main's event relay, including the filtered
   stream for [watched nodes](command-nodes.md).
 

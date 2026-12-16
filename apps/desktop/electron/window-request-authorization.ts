@@ -64,21 +64,32 @@ export function resolveWindowRequestAuthorization(
  * One request authorizer per window, over its command scope and every node
  * scope. Request hooks can outlive their window; a released scope authorizes
  * nothing.
+ *
+ * `localBlocked` names the local direct transport requests that must not be
+ * sent at all (a suspended or superseded service route). It applies only to
+ * a window on Local, and never to a URL one of the window's scopes
+ * authorizes: a tunnel that now listens on a retired port is that scope's.
  */
 export function createWindowRequestAuthorization(
   manager: RequestAuthorizationManager,
   context: RequestAuthorizationWindow,
   localAuthorization: ((url: string) => string | null) | null,
+  localBlocked: ((url: string) => boolean) | null = null,
 ): {
   authorization: (url: string) => string | null;
   requestOrigin: (url: string) => string | null;
+  blocked: (url: string) => boolean;
 } {
+  const onLocal = () => manager.getBoundConnectionId(context.scope) === LOCAL_CONNECTION_ID;
   const local = (url: string): string | null =>
-    localAuthorization && manager.getBoundConnectionId(context.scope) === LOCAL_CONNECTION_ID
-      ? localAuthorization(url)
-      : null;
+    localAuthorization && onLocal() ? localAuthorization(url) : null;
   return {
     authorization: (url) => resolveWindowRequestAuthorization(manager, context, url) ?? local(url),
     requestOrigin: (url) => (local(url) ? new URL(url).origin : null),
+    blocked: (url) =>
+      Boolean(localBlocked) &&
+      onLocal() &&
+      resolveWindowRequestAuthorization(manager, context, url) === null &&
+      localBlocked!(url),
   };
 }

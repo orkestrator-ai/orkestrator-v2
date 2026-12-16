@@ -472,6 +472,9 @@ const DIRECT_TRANSPORT_PATHS: ReadonlySet<string> = new Set([
   "/__orkestrator/events",
 ]);
 
+/** How many superseded origins a client keeps refusing direct transport to. */
+const MAX_RETIRED_ORIGINS = 8;
+
 export type BackendStreamState = "open" | "closed" | "unauthorized";
 
 export type BackendListenOptions = {
@@ -622,6 +625,13 @@ export class BackendHttpClient {
   /** Keep-alive pool for a remote gateway (`remote-gateway-dispatcher.ts`). */
   private readonly dispatcher: FetchDispatcher | undefined;
   private suspended = false;
+  /**
+   * Origins this client served before a retarget moved it, newest last and
+   * at most {@link MAX_RETIRED_ORIGINS}. Direct transport requests to them are
+   * refused (`directTransportBlocked`). Windows reload onto the new origin, so
+   * only a recent one can still be in use.
+   */
+  private retiredOrigins: string[] = [];
   /** Undefined for ordinary routes, null for a service without HTTPS publication. */
   private serviceWebUrl?: string | null;
   /** Local renderers subscribe to terminal output themselves. */
@@ -886,6 +896,32 @@ export class BackendHttpClient {
     }
   }
 
+  private retireOrigin(previous: string, next: string): void {
+    const kept = this.retiredOrigins.filter((origin) => origin !== previous && origin !== next);
+    if (previous !== next) kept.push(previous);
+    this.retiredOrigins = kept.slice(-MAX_RETIRED_ORIGINS);
+  }
+
+  /**
+   * Whether a local window's direct transport request must not leave the
+   * machine at all, rather than go out without a bearer: a command or event
+   * request to this client's origin while it is suspended (the route is not
+   * verified, and the port may now belong to another listener), or to an
+   * origin a retarget moved this client away from (a document that has not
+   * reloaded yet still holds it). Withholding the bearer alone would still
+   * send the command body, and accept the response, from whoever listens.
+   */
+  directTransportBlocked(urlValue: string): boolean {
+    try {
+      const url = new URL(urlValue);
+      if (!DIRECT_TRANSPORT_PATHS.has(url.pathname)) return false;
+      if (url.origin === this.origin) return this.suspended;
+      return this.retiredOrigins.includes(url.origin);
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Point this client at another route to the same backend without
    * replacing it, so the terminal input sequencer and its ambiguous-send
@@ -900,6 +936,7 @@ export class BackendHttpClient {
   ): void {
     this.suspended = false;
     this.serviceWebUrl = options.serviceWebUrl;
+    this.retireOrigin(this.origin, new URL(baseUrl).origin);
     this.baseUrl = baseUrl;
     this.token = token;
     this.relayGrant = options.relayGrant;
@@ -1481,6 +1518,7 @@ export class BackendProcess {
 
   async start(options: {
     mode?: "desktop" | "service";
+    /** The service came back as a new process, or on another origin (after the retarget). */
     onServiceRestart?: () => void;
     /** A service connection reported unavailable is serving again. */
     onServiceRecovered?: () => void;

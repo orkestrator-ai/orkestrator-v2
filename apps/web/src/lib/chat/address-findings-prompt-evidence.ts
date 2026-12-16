@@ -25,8 +25,11 @@ export function attachAddressFindingsPromptEvidence(
   const openingIndex = messages.findIndex(
     (message) =>
       message.role === "user" &&
-      userPromptSources(message).some((source) =>
-        isAddressFindingsOpeningPrompt(source, message.promptPresentation),
+      userPromptSources(message).some((source, index, sources) =>
+        isAddressFindingsOpeningPrompt(source, message.promptPresentation, {
+          // As in the bubble: text after the first visible prose never starts the prompt.
+          continuation: sources.slice(0, index).some((earlier) => earlier.trim() !== ""),
+        }),
       ),
   );
   if (openingIndex < 0) return messages;

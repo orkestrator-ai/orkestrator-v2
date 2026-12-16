@@ -565,6 +565,11 @@ function renderMessageParts(
   const promptPresentationPartIndex = message.promptPresentation
     ? message.parts.findIndex((part) => part.type === "text")
     : -1;
+  // Text after the user's first visible prose never starts their prompt.
+  const firstPromptProseIndex =
+    message.role === "user"
+      ? message.parts.findIndex((part) => part.type === "text" && part.content.trim() !== "")
+      : -1;
   const identities = partIdentities(message, options.identityScope);
   const renderPart = (part: NativeMessagePart, index: number) => (
     <MessagePart
@@ -575,6 +580,7 @@ function renderMessageParts(
       promptPresentation={
         index === promptPresentationPartIndex ? message.promptPresentation : undefined
       }
+      promptContinuation={firstPromptProseIndex >= 0 && index > firstPromptProseIndex}
       renderJsonPayload={message.role !== "user"}
       containerId={options.containerId}
       eagerImagePreview={message.role === "user"}

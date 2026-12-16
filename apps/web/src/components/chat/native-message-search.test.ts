@@ -74,9 +74,35 @@ describe("getNativeMessageSearchText", () => {
     expect(text).not.toContain("hidden-project");
     expect(text).not.toContain("hidden-coordinator");
 
-    expect(getNativeMessageSearchText({ ...message, promptPresentation: undefined })).toBe(
-      "Implement the visible feature.",
-    );
+    // An unmarked launch is indexed exactly as the attested one is shown.
+    expect(getNativeMessageSearchText({ ...message, promptPresentation: undefined })).toBe(text);
+  });
+
+  test("indexes a delegation the user quoted in a later text part", () => {
+    const quoted = createCoordinatorDelegatedPrompt(
+      {
+        projectId: "quoted-project",
+        coordinatorId: "quoted-coordinator",
+        conversationId: "quoted-conversation",
+        instruction: COORDINATOR_JOB_DELEGATION_INSTRUCTION,
+      },
+      "Quoted request.",
+    ).source;
+    const text = getNativeMessageSearchText({
+      id: "user-quoted",
+      role: "user",
+      content: "",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      parts: [
+        { type: "text", content: "Explain this example:" },
+        { type: "file", content: "/workspace/example.txt" },
+        { type: "text", content: quoted },
+      ],
+    });
+
+    expect(text).toContain("Explain this example:");
+    expect(text).toContain("quoted-project");
+    expect(text).not.toContain(COORDINATOR_DELEGATION_OMISSION_TEXT);
   });
 
   test("indexes only the kickoff sentence of a review-package discovery prompt", () => {

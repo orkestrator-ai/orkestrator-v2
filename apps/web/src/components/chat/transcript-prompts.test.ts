@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { createCoordinatorDelegatedPrompt } from "@orkestrator/protocol/review-evidence-frames";
+import {
+  COORDINATOR_DELEGATION_OMISSION_TEXT,
+  COORDINATOR_JOB_DELEGATION_INSTRUCTION,
+  createCoordinatorDelegatedPrompt,
+} from "@orkestrator/protocol/review-evidence-frames";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import {
   collectTranscriptPrompts,
@@ -23,12 +27,12 @@ describe("collectTranscriptPrompts", () => {
         projectId: "project",
         coordinatorId: "coordinator",
         conversationId: "conversation",
-        instruction: "Worker instructions. ".repeat(120),
+        instruction: `${COORDINATOR_JOB_DELEGATION_INSTRUCTION}\n${"Worker instructions. ".repeat(120)}`,
       },
       "Check the result.",
     );
     const [prompt] = collectTranscriptPrompts([row("launch", "user", source)], []);
-    expect(prompt?.text).toBe("Check the result.");
+    expect(prompt?.text).toBe(`${COORDINATOR_DELEGATION_OMISSION_TEXT} Check the result.`);
   });
 
   test("lists what the user typed, in order, flattened to plain text", () => {

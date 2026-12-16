@@ -351,6 +351,7 @@ export interface NativeMessagePartRendererProps {
   showTextCopy?: boolean;
   truncateUserPrompt?: boolean;
   promptPresentation?: NativeMessageType["promptPresentation"];
+  promptContinuation?: boolean;
   renderJsonPayload?: boolean;
   containerId?: string;
   eagerImagePreview?: boolean;

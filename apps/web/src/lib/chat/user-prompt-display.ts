@@ -5,6 +5,7 @@
  * is presentation-only: copy actions continue to use the original source.
  */
 import {
+  COORDINATOR_DELEGATION_FRAME_CLOSE,
   COORDINATOR_DELEGATION_FRAME_OPEN,
   COORDINATOR_DELEGATION_OMISSION_TEXT,
   COORDINATOR_DELEGATION_PRESENTATION,
@@ -16,6 +17,7 @@ import {
   STRUCTURED_REVIEW_FINDINGS_FRAME_INSTRUCTION,
   STRUCTURED_REVIEW_FINDINGS_PROMPT_CONTINUATION,
   SYSTEM_INSTRUCTIONS_FRAME_CLOSE,
+  SYSTEM_INSTRUCTIONS_FRAME_OPEN,
   createCoordinatorMailOriginPrompt,
   isReviewValidationDiscoveryPrompt,
   parseCoordinatorDelegatedPrompt,
@@ -209,32 +211,107 @@ function isAddressFindingsInstructionDisplay(displayText: string): boolean {
 const MAIL_ORIGIN_FRAME = createCoordinatorMailOriginPrompt("").frame;
 
 /**
+ * The sentence every launch producer's instruction starts with
+ * (`COORDINATOR_JOB_DELEGATION_INSTRUCTION` and
+ * `COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION`). It has not changed since
+ * the frame was introduced, so a frame written by an older node still matches.
+ */
+export const COORDINATOR_DELEGATION_INSTRUCTION_LEAD =
+  "This is a server-attested same-project worker delegation. ";
+
+/**
+ * The header lines a launch frame carries before its instruction, in producer
+ * order: three required lines, then the optional base revision lines.
+ */
+const LAUNCH_FRAME_HEADER =
+  /^\nProject: .+\nCoordinator: .+\nConversation: .+\n(?:Base branch: .+\n)?(?:Base commit: .+\n)?/;
+
+/** Where the user's options say a text part sits within its message. */
+export interface UserPromptPresentationOptions {
+  /**
+   * The part follows earlier visible prose in the same message. A delegation
+   * frame there is something the user quoted, never a producer's preamble.
+   */
+  continuation?: boolean;
+}
+
+interface PromptDisplaySource {
+  source: string;
+  /** Hidden content the reader should be told about. */
+  omitted: boolean;
+}
+
+/**
+ * Index of a coordinator delegation opener that starts the prompt, allowing
+ * only whitespace and complete system-instructions frames before it; -1 when
+ * the prompt does not start with one. A marker quoted inside one of those
+ * system frames is skipped with the frame rather than mistaken for the start.
+ */
+function leadingDelegationOffset(source: string): number {
+  let index = 0;
+  for (;;) {
+    while (index < source.length && /\s/.test(source[index]!)) index += 1;
+    if (source.startsWith(COORDINATOR_DELEGATION_FRAME_OPEN, index)) return index;
+    if (!source.startsWith(SYSTEM_INSTRUCTIONS_FRAME_OPEN, index)) return -1;
+    // Pair markers the way stripSystemInstructions does, so a nested opener
+    // does not end the frame early. An unclosed frame keeps the whole source.
+    let depth = 0;
+    let cursor = index;
+    while (cursor < source.length) {
+      if (source.startsWith(SYSTEM_INSTRUCTIONS_FRAME_OPEN, cursor)) {
+        depth += 1;
+        cursor += SYSTEM_INSTRUCTIONS_FRAME_OPEN.length;
+      } else if (source.startsWith(SYSTEM_INSTRUCTIONS_FRAME_CLOSE, cursor)) {
+        depth -= 1;
+        cursor += SYSTEM_INSTRUCTIONS_FRAME_CLOSE.length;
+        if (depth === 0) break;
+      } else {
+        cursor += 1;
+      }
+    }
+    if (depth !== 0) return -1;
+    index = cursor;
+  }
+}
+
+/** True when an unmarked frame's body is exactly what a launch producer writes. */
+function isProducerLaunchFrameBody(body: string): boolean {
+  // An unmatched opener must not borrow the close of a later example.
+  if (body.includes(COORDINATOR_DELEGATION_FRAME_OPEN)) return false;
+  const header = LAUNCH_FRAME_HEADER.exec(body);
+  if (!header) return false;
+  const closeLine = `\n${COORDINATOR_DELEGATION_FRAME_CLOSE}`;
+  if (!body.endsWith(closeLine)) return false;
+  const instruction = body.slice(header[0].length, body.length - closeLine.length);
+  return instruction.startsWith(COORDINATOR_DELEGATION_INSTRUCTION_LEAD);
+}
+
+/**
  * A remote job can lose its in-process presentation marker, and follow-up
- * prompts from mail never have one. Recognize the two producer shapes for
- * display only. A quoted example after user prose stays visible. Strip only
+ * prompts from mail never have one. Recognize the producer shapes for display
+ * only: the exact mail-origin frame, and a launch frame whose instruction is a
+ * producer's. Anything hidden beyond the fixed mail note is announced with the
+ * omission notice, so an unattested frame never disappears silently. A frame
+ * after user prose, in this part or an earlier one, stays visible. Strip only
  * the prefix here: the review presenters still need the original body frames.
  */
 function promptDisplaySource(
   source: string,
-  promptPresentation?: UserPromptPresentationKind,
-): string {
-  const start = source.indexOf(COORDINATOR_DELEGATION_FRAME_OPEN);
-  if (start < 0) return source;
-  if (start > 0 && stripSystemInstructions(source.slice(0, start)).trim()) return source;
+  promptPresentation: UserPromptPresentationKind | undefined,
+  options: UserPromptPresentationOptions,
+): PromptDisplaySource {
+  const unchanged = { source, omitted: false };
+  if (options.continuation) return unchanged;
+  const start = leadingDelegationOffset(source);
+  if (start < 0) return unchanged;
   const delegation = parseCoordinatorDelegatedPrompt(source.slice(start));
-  if (!delegation) return source;
-  if (
-    promptPresentation === COORDINATOR_DELEGATION_PRESENTATION ||
-    delegation.frame === MAIL_ORIGIN_FRAME
-  ) {
-    return delegation.source;
+  if (!delegation) return unchanged;
+  if (promptPresentation === COORDINATOR_DELEGATION_PRESENTATION) {
+    return { source: delegation.source, omitted: true };
   }
-  // An unmatched opener must not borrow the close of a later example.
+  if (delegation.frame === MAIL_ORIGIN_FRAME) return { source: delegation.source, omitted: false };
   const body = delegation.frame.slice(COORDINATOR_DELEGATION_FRAME_OPEN.length);
-  if (body.includes(COORDINATOR_DELEGATION_FRAME_OPEN)) return source;
-  return /^\nProject: .+\nCoordinator: .+\nConversation: .+\n/.test(body)
-    ? delegation.source
-    : source;
+  return isProducerLaunchFrameBody(body) ? { source: delegation.source, omitted: true } : unchanged;
 }
 
 /**
@@ -247,11 +324,12 @@ function promptDisplaySource(
 export function isAddressFindingsOpeningPrompt(
   source: string,
   promptPresentation?: UserPromptPresentationKind,
+  options: UserPromptPresentationOptions = {},
 ): boolean {
-  const displaySource = promptDisplaySource(source, promptPresentation);
+  const displaySource = promptDisplaySource(source, promptPresentation, options).source;
   if (customAddressFindingsPresentation(displaySource) !== null) return true;
   if (generatedReviewInstructionPresentation(displaySource) !== null) return true;
-  const presentation = userPromptPresentation(source, promptPresentation);
+  const presentation = userPromptPresentation(source, promptPresentation, options);
   if (presentation.evidencePayload !== null) return true;
   if (isAddressFindingsInstructionDisplay(presentation.displayText)) return true;
   const contract = STRUCTURED_REVIEW_FINDINGS_DISPLAY_CONTRACT;
@@ -294,10 +372,13 @@ function attachAddressFindings(
 export function userPromptPresentation(
   source: string,
   promptPresentation?: UserPromptPresentationKind,
+  options: UserPromptPresentationOptions = {},
 ): UserPromptPresentation {
-  const displaySource = promptDisplaySource(source, promptPresentation);
-  const showDelegationNotice =
-    promptPresentation === COORDINATOR_DELEGATION_PRESENTATION && displaySource !== source;
+  const { source: displaySource, omitted: showDelegationNotice } = promptDisplaySource(
+    source,
+    promptPresentation,
+    options,
+  );
   const finish = (presentation: UserPromptPresentation): UserPromptPresentation => {
     const withFindings = attachAddressFindings(displaySource, presentation);
     return showDelegationNotice ? withCoordinatorDelegationNotice(withFindings) : withFindings;
@@ -330,6 +411,7 @@ export function userPromptPresentation(
 export function userPromptDisplayText(
   source: string,
   promptPresentation?: UserPromptPresentationKind,
+  options: UserPromptPresentationOptions = {},
 ): string {
-  return userPromptPresentation(source, promptPresentation).displayText;
+  return userPromptPresentation(source, promptPresentation, options).displayText;
 }

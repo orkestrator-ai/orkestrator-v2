@@ -258,6 +258,7 @@ function MessagePartContent({
   showTextCopy = true,
   truncateUserPrompt = false,
   promptPresentation,
+  promptContinuation = false,
   renderJsonPayload = true,
   containerId,
   eagerImagePreview = false,
@@ -273,6 +274,8 @@ function MessagePartContent({
   showTextCopy?: boolean;
   truncateUserPrompt?: boolean;
   promptPresentation?: import("@/lib/chat/native-message-types").NativeMessage["promptPresentation"];
+  /** A user text part after earlier prose in its message (see `TextPart`). */
+  promptContinuation?: boolean;
   renderJsonPayload?: boolean;
   containerId?: string;
   eagerImagePreview?: boolean;
@@ -352,6 +355,7 @@ function MessagePartContent({
           showCopy={showTextCopy}
           truncateUserPrompt={truncateUserPrompt}
           promptPresentation={promptPresentation}
+          promptContinuation={promptContinuation}
           renderJsonPayload={renderJsonPayload}
           expansionKey={`${partKey}/json`}
           richPartId={part.sourcePartId ?? partKey}

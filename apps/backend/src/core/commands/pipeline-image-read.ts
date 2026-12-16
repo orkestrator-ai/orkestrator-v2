@@ -27,10 +27,11 @@ export async function readPipelineImage(
     logicalSessionKey: string;
     messageId: string;
     index: number;
+    partIndex: number;
     filePath: string;
   },
 ): Promise<TranscriptMediaFileRead> {
-  const { environmentId, logicalSessionKey, messageId, index, filePath } = input;
+  const { environmentId, logicalSessionKey, messageId, index, partIndex, filePath } = input;
   const denied = new Error("Temporary image preview unavailable");
   const mime = rasterTypes.get(path.extname(filePath).toLowerCase());
   const separator = logicalSessionKey.indexOf(":");
@@ -40,7 +41,9 @@ export async function readPipelineImage(
     path.resolve(filePath) !== filePath ||
     separator < 1 ||
     !Number.isSafeInteger(index) ||
-    index < 0
+    index < 0 ||
+    !Number.isSafeInteger(partIndex) ||
+    partIndex < 0
   )
     throw denied;
 
@@ -68,14 +71,17 @@ export async function readPipelineImage(
   if (window.status !== "found" || window.substituted) throw denied;
   const row = window.messages[0] as Record<string, unknown> | undefined;
   if (row?.role !== "assistant" || row.id !== messageId || !Array.isArray(row.parts)) throw denied;
-  const image: { createdAt?: unknown } | undefined = row.parts.find(
-    (part) =>
-      part?.type === "image" &&
-      part.imageSource === "viewed" &&
-      part.filename === filePath &&
-      part.fileUrl === `file://${filePath}`,
-  );
-  if (!image) throw denied;
+  // The addressed part, not the first one naming the path: a row can view
+  // the same scratch file twice, rewritten in between, and each view keeps
+  // its own clock (and its own pin).
+  const image = row.parts[partIndex] as Record<string, unknown> | null | undefined;
+  if (
+    image?.type !== "image" ||
+    image.imageSource !== "viewed" ||
+    image.filename !== filePath ||
+    image.fileUrl !== `file://${filePath}`
+  )
+    throw denied;
 
   // A shared scratch name can be reused. Refuse a replacement, even when
   // the first display is long after the original stage finished.

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:8b49bc340d8b9aade82669e5b0aecbe1bddd0b3c3f57d00b7aa4370319eb1c97",
+  "digest": "sha256:fd2b23316f6915370e23a042c0d11b766b66ab244baa5240bb1a2e57487c2fa6",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -12,7 +12,7 @@
         "logicalSessionKey": {},
         "messageId": {},
         "path": {},
-        "pipelineMessageIndex": {}
+        "pipelineImage": {}
       },
       "type": "object"
     }

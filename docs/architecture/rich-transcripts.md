@@ -502,16 +502,26 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   screenshots in the workspace, under `.orkestrator/previews/` or the project's
   Git-ignored preview folder, with a fresh name each time. A pipeline stage
   reads stored messages without the native tab's tool detail references. For
-  a viewed image under `/tmp/`, the renderer supplies the original message
-  id and a row index before display splitting. The index is only a lookup
-  hint. On a path outside the usual roots, `commands/pipeline-image-read.ts`
-  checks one committed row in the same local environment and stage. Its
-  assistant image part must report the exact file name and URL as viewed.
+  a viewed image under `/tmp/`, the renderer adds a `pipelineImage` hint: the
+  stored row's id and index and the image part's index in that row, all from
+  before display splitting, and sends the provider's literal file name rather
+  than the parsed `file://` URL (a `#`, `?` or `%` in the name would not
+  survive parsing). The hint is only a lookup aid. The pin is first tried
+  under the display message's ordinary workspace identity, so a worktree
+  hosted under `/tmp` keeps the pins its messages already hold. Only when the
+  normal reader refuses the path as outside its roots does
+  `commands/pipeline-image-read.ts` check that one committed row in the same
+  local environment and stage. The addressed assistant image part must report
+  the exact file name and URL as viewed, and its own clock bounds the file's
+  change time, so two views of one rewritten scratch file each show their
+  own version.
   The bounded host reader rejects symbolic links. The opened file must have
   one link, belong to the backend user, have a change time between stage
   start and the recorded view, and match a supported raster signature.
   This keeps a reused scratch name from silently substituting a newer file.
-  The pin has its own key. Markdown, container reads and general file commands
+  That pin has its own key (stored row and part), which neither a Markdown
+  reference nor another view of the same path can reuse. Markdown, container
+  reads and general file commands
   gain no access to the host temporary directory. If the file disappeared
   before first display, the preview stays unavailable.
 - **Static HTML documents**: a published `html-static` card displays its

@@ -38,7 +38,9 @@ import {
 import { registerProtectedRichCache } from "@/lib/chat/rich-content-reset";
 import type { NativeAgentToolDetails } from "@orkestrator/protocol/native-agent";
 import type {
+  TranscriptMediaPinRequest,
   TranscriptMediaPinResponse,
+  TranscriptMediaPipelineImage,
   TranscriptMediaSnapshot,
 } from "@orkestrator/protocol/transcript-media-pins";
 import { declaredMime } from "./media-types";
@@ -137,10 +139,16 @@ export function mediaStreamTarget(
  * message keeps showing that version after the file is overwritten.
  */
 export interface MediaPinScope {
-  pipelineMessageIndex?: number;
   environmentId: string;
   logicalSessionKey: string;
   messageId: string;
+  /**
+   * A pipeline stage's viewed `/tmp/` image (`NativeBasePart.pipelineImageRow`).
+   * `path` is the provider's literal file name, used in place of the parsed
+   * `file://` URL when the URL is exactly its raw form; the rest is a lookup
+   * hint the backend verifies.
+   */
+  pipelineImage?: TranscriptMediaPipelineImage & { path: string };
 }
 
 /** Resolved bytes and, for a local file, where they came from. */
@@ -172,15 +180,23 @@ export function mediaCacheKey(reference: MediaReference, pin?: MediaPinScope): s
     reference.fileUrl,
     reference.detailRef,
   );
-  return pin
-    ? JSON.stringify([
-        pin.pipelineMessageIndex === undefined ? "pinned" : "pipeline-image",
-        pin.environmentId,
-        pin.logicalSessionKey,
-        pin.messageId,
-        key,
-      ])
-    : key;
+  if (!pin) return key;
+  const { pipelineImage } = pin;
+  return JSON.stringify(
+    pipelineImage
+      ? [
+          "pipeline-image",
+          pin.environmentId,
+          pin.logicalSessionKey,
+          pin.messageId,
+          // Two views of one scratch path in a row are separate pins.
+          pipelineImage.messageId,
+          pipelineImage.messageIndex,
+          pipelineImage.partIndex,
+          key,
+        ]
+      : ["pinned", pin.environmentId, pin.logicalSessionKey, pin.messageId, key],
+  );
 }
 
 /**
@@ -334,7 +350,14 @@ async function resolveUncached(
     return directMediaResolution(mime, base64);
   }
 
-  const filePath = localFilePath ?? (isAbsoluteHostPath(path) ? path : null);
+  // A provider interpolates its raw path into `file://`, so a literal `#`,
+  // `?` or `%` in a scratch file name does not survive URL parsing. The
+  // backend compares the literal name with the stored row exactly.
+  const literalPipelinePath =
+    options.pin?.pipelineImage && resolvedFileUrl === `file://${options.pin.pipelineImage.path}`
+      ? options.pin.pipelineImage.path
+      : null;
+  const filePath = literalPipelinePath ?? localFilePath ?? (isAbsoluteHostPath(path) ? path : null);
   if (!filePath) throw new Error("No readable local media path available");
   const mime = mimeFor(filePath, options.asImage);
   const pinned = await readPinned(node, options.pin, { path: filePath }, mime);
@@ -364,7 +387,24 @@ async function readPinned(
   if (!pin) return null;
   let response: TranscriptMediaPinResponse;
   try {
-    response = await node.pinTranscriptMedia({ ...pin, ...file });
+    const request: TranscriptMediaPinRequest = {
+      environmentId: pin.environmentId,
+      logicalSessionKey: pin.logicalSessionKey,
+      messageId: pin.messageId,
+      ...file,
+      // Only a host read can use the pipeline fallback; the literal path
+      // already went into `file`.
+      ...(pin.pipelineImage && !file.containerId
+        ? {
+            pipelineImage: {
+              messageId: pin.pipelineImage.messageId,
+              messageIndex: pin.pipelineImage.messageIndex,
+              partIndex: pin.pipelineImage.partIndex,
+            },
+          }
+        : {}),
+    };
+    response = await node.pinTranscriptMedia(request);
   } catch {
     return null;
   }

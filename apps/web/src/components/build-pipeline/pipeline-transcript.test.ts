@@ -1875,3 +1875,69 @@ describe("toPipelineTranscript across backend versions", () => {
     ]);
   });
 });
+
+describe("pipeline image read addresses", () => {
+  const viewed = (filename: string) => ({
+    type: "image",
+    imageSource: "viewed",
+    filename,
+    fileUrl: `file://${filename}`,
+    content: "shot",
+  });
+  const rowsOf = (rows: NativeMessage[]) =>
+    rows.flatMap((row) =>
+      row.parts.flatMap((part) => (part.pipelineImageRow ? [part.pipelineImageRow] : [])),
+    );
+
+  test("names the stored row and raw part, whatever display hides or drops", () => {
+    const rows = toPipelineTranscriptRows(
+      [
+        { id: "prompt", role: "user", content: "fixture" },
+        // Unrecognized entries become one notice but keep their stored indices.
+        {},
+        {},
+        {
+          // No id: the row is addressed by its stored index instead.
+          role: "assistant",
+          parts: [
+            { type: "mystery-part", content: "dropped" },
+            null,
+            { type: "text", content: "first" },
+            viewed("/tmp/shot.png"),
+            { type: "text", content: "again" },
+            viewed("/tmp/shot.png"),
+          ],
+        },
+      ],
+      "codex",
+      FALLBACK,
+    );
+    expect(rows.some((row) => row.id.startsWith("transcript-skew:"))).toBe(true);
+    expect(rowsOf(rows)).toEqual([
+      { messageId: "pipeline-message-3", messageIndex: 3, partIndex: 3, path: "/tmp/shot.png" },
+      { messageId: "pipeline-message-3", messageIndex: 3, partIndex: 5, path: "/tmp/shot.png" },
+    ]);
+  });
+
+  test("addresses only viewed /tmp images whose URL is the raw file name", () => {
+    const rows = toPipelineTranscriptRows(
+      [
+        {
+          id: "row",
+          role: "assistant",
+          parts: [
+            viewed("/tmp/chart#2.png"),
+            { ...viewed("/tmp/attached.png"), imageSource: "attachment" },
+            viewed("/worktrees/app/shot.png"),
+            { ...viewed("/tmp/encoded b.png"), fileUrl: "file:///tmp/encoded%20b.png" },
+          ],
+        },
+      ],
+      "codex",
+      FALLBACK,
+    );
+    expect(rowsOf(rows)).toEqual([
+      { messageId: "row", messageIndex: 0, partIndex: 0, path: "/tmp/chart#2.png" },
+    ]);
+  });
+});

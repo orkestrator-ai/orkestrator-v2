@@ -37,17 +37,26 @@ beforeEach(async () => {
   workspace = await mkdtemp(path.join(os.tmpdir(), "orkestrator-media-pin-workspace-"));
   readerCalls.length = 0;
   containerBytes = "container round 1";
+  pipelineLookups = 0;
 });
 afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
   await rm(workspace, { recursive: true, force: true });
 });
 
+let pipelineLookups = 0;
+
 function invoke(args: Record<string, unknown>, containerId: string | null = null): Promise<any> {
   const context = {
     storage: {
       getDataDir: () => dataDir,
-      getEnvironment: async (id: string) => (id === "env-1" ? { id, containerId } : null),
+      getEnvironment: async (id: string) =>
+        id === "env-1" ? { id, containerId, environmentType: "local" } : null,
+      // The temporary-image fallback's first read; counted, never answered.
+      getBuildPipeline: async () => {
+        pipelineLookups += 1;
+        return null;
+      },
     },
   } as unknown as CommandContext;
   return Promise.resolve(commands.get(TRANSCRIPT_MEDIA_PIN_COMMAND)!(args as never, context));
@@ -128,6 +137,45 @@ describe("transcript_media_pin", () => {
       invoke({ ...scope, environmentId: "env-missing", messageId: "m1", path: "/w/a.png" }),
     ).rejects.toThrow("Environment not found");
     expect(readerCalls).toEqual([]);
+  });
+
+  test("a pipeline row hint keeps the display message's workspace pin under /tmp", async () => {
+    // A managed worktree can itself live under /tmp.
+    const tmpWorkspace = await mkdtemp("/tmp/orkestrator-media-pin-worktree-");
+    try {
+      const shot = path.join(tmpWorkspace, "shot.png");
+      await writeFile(shot, "round 1");
+      const hint = { messageId: "stored-row", messageIndex: 3, partIndex: 1 };
+      // Pinned before the hint existed, under the display message.
+      expect(decode(await invoke({ ...scope, messageId: "row:block:2", path: shot }))).toBe(
+        "round 1",
+      );
+      await writeFile(shot, "round 2!");
+      expect(
+        decode(
+          await invoke({ ...scope, messageId: "row:block:2", path: shot, pipelineImage: hint }),
+        ),
+      ).toBe("round 1");
+      await rm(shot);
+      expect(
+        decode(
+          await invoke({ ...scope, messageId: "row:block:2", path: shot, pipelineImage: hint }),
+        ),
+      ).toBe("round 1");
+      expect(readerCalls).toHaveLength(1);
+      // A refusal inside the roots is the reader's own; it never falls through.
+      await expect(
+        invoke({
+          ...scope,
+          messageId: "row:block:3",
+          path: path.join(tmpWorkspace, "missing.png"),
+          pipelineImage: hint,
+        }),
+      ).rejects.toThrow("ENOENT");
+      expect(pipelineLookups).toBe(0);
+    } finally {
+      await rm(tmpWorkspace, { recursive: true, force: true });
+    }
   });
 
   test("reader errors reach the caller unchanged", async () => {

@@ -436,6 +436,39 @@ function hasRenderableContent(message: NativeMessage): boolean {
   return message.parts.length > 0 || message.content.trim().length > 0;
 }
 
+/**
+ * A provider row's parts for display, recording where each viewed `/tmp/`
+ * image sits in its stored row before the display split can give it a new
+ * message id. The backend reads exactly that row and part to verify a
+ * temporary image read, so the indices are the stored ones: `index` counts
+ * every stored entry (skipped and hidden ones too), and the part index counts
+ * the raw parts, including any this renderer drops. The file name is kept
+ * literally, as the provider reported it.
+ */
+function toPipelineNativeParts(
+  rawParts: unknown,
+  rowId: string,
+  index: number,
+): NativeMessagePart[] {
+  if (!Array.isArray(rawParts)) return [];
+  const parts: NativeMessagePart[] = [];
+  rawParts.forEach((value, partIndex) => {
+    const part = toNativePart(value);
+    if (!part) return;
+    const filename = part.type === "image" ? part.filename : undefined;
+    if (
+      part.type === "image" &&
+      part.imageSource === "viewed" &&
+      filename?.startsWith("/tmp/") &&
+      part.fileUrl === `file://${filename}`
+    ) {
+      part.pipelineImageRow = { messageId: rowId, messageIndex: index, partIndex, path: filename };
+    }
+    parts.push(part);
+  });
+  return parts;
+}
+
 function messageId(raw: Record<string, unknown>, index: number): string {
   return asString(raw.id) ?? `pipeline-message-${index}`;
 }
@@ -587,26 +620,16 @@ export function toPipelineTranscriptRows(
       return;
     }
 
+    const id = messageId(raw, index);
     const message: NativeMessage = {
-      id: messageId(raw, index),
+      id,
       role,
       content,
-      parts: toNativeParts(raw.parts),
+      parts: toPipelineNativeParts(raw.parts, id, index),
       createdAt,
       ...(modelId ? { modelId } : {}),
       ...(asString(raw.turnId) ? { turnId: asString(raw.turnId) } : {}),
     };
-    // A display block may get a new id. Keep the original row address for
-    // temporary image reads so the backend can check a single stored row.
-    for (const part of message.parts) {
-      if (
-        part.type === "image" &&
-        part.imageSource === "viewed" &&
-        part.fileUrl?.startsWith("file:///tmp/")
-      ) {
-        part.pipelineImageRow = { messageId: message.id, pipelineMessageIndex: index };
-      }
-    }
     const rows = normalizeNativeMessages([message]).filter(hasRenderableContent);
     transcript.push(...rows);
   });

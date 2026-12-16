@@ -5,7 +5,7 @@
  * shown stale. Images that may not match their message say so.
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
 import { invoke } from "@/lib/native/backend";
@@ -131,13 +131,104 @@ describe("pinned transcript images", () => {
         {
           environmentId: "env-1",
           logicalSessionKey: "tab-1",
-          messageId: "original",
-          pipelineMessageIndex: 1,
+          // The display block keeps its own workspace pin identity.
+          messageId: "original:text-block:1",
           path: "/tmp/m.png",
+          pipelineImage: { messageId: "original", messageIndex: 1, partIndex: 1 },
         },
       ],
     ]);
     expect(calls("read_file_base64")).toEqual([]);
+  });
+
+  /** The image part of a one-row pipeline transcript viewing `filename`. */
+  function pipelineImagePart(filename: string) {
+    const rows = toPipelineTranscriptRows(
+      [
+        { id: "prompt", role: "user", content: "fixture" },
+        {
+          id: "original",
+          role: "assistant",
+          parts: [
+            {
+              type: "image",
+              imageSource: "viewed",
+              filename,
+              // As Codex and Cursor report it: the raw path after `file://`.
+              fileUrl: `file://${filename}`,
+              content: "chart",
+            },
+          ],
+        },
+      ],
+      "codex",
+      MESSAGE_AT,
+    );
+    const row = rows.at(-1)!;
+    const part = row.parts[0]!;
+    if (part.type !== "image") throw new Error("Expected an image");
+    return { id: row.id, part };
+  }
+
+  test.each(["/tmp/chart#2.png", "/tmp/a%20b?.png"])(
+    "a pipeline image read keeps the provider's literal file name %s",
+    async (filename) => {
+      const { id, part } = pipelineImagePart(filename);
+      invokeMock.mockImplementation((name: string) =>
+        Promise.resolve(name === TRANSCRIPT_MEDIA_PIN_COMMAND ? pinResponse(png(91)) : undefined),
+      );
+      render(
+        <InMessage messageId={id}>
+          <ImagePart part={part} />
+        </InMessage>,
+      );
+      await waitFor(() => expect(imageSource()).toBe(`data:image/png;base64,${png(91)}`));
+      expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toEqual([
+        [
+          TRANSCRIPT_MEDIA_PIN_COMMAND,
+          {
+            environmentId: "env-1",
+            logicalSessionKey: "tab-1",
+            messageId: id,
+            path: filename,
+            pipelineImage: { messageId: "original", messageIndex: 1, partIndex: 0 },
+          },
+        ],
+      ]);
+    },
+  );
+
+  test("an unavailable pipeline image is not read again when the transcript is projected again", async () => {
+    invokeMock.mockImplementation(() => Promise.reject(new Error("unavailable")));
+    const first = pipelineImagePart("/tmp/gone.png");
+    const view = render(
+      <InMessage messageId={first.id}>
+        <ImagePart part={first.part} />
+      </InMessage>,
+    );
+    await waitFor(() => expect(calls("read_file_base64")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole("button").getAttribute("aria-busy")).toBe("false"));
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
+    // A streaming refresh rebuilds every row: a new, equivalent hint object.
+    for (let refresh = 0; refresh < 3; refresh += 1) {
+      const next = pipelineImagePart("/tmp/gone.png");
+      expect(next.part.pipelineImageRow).not.toBe(first.part.pipelineImageRow);
+      view.rerender(
+        <InMessage messageId={next.id}>
+          <ImagePart part={next.part} />
+        </InMessage>,
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    }
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
+    expect(calls("read_file_base64")).toHaveLength(1);
+    // An explicit click still retries.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button"));
+    });
+    await waitFor(() => expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(2));
   });
 
   test("a Markdown image in a message is read through its pin and cached by it", async () => {

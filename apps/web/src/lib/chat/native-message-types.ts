@@ -22,6 +22,12 @@ import type { StructuredReviewReport } from "@orkestrator/protocol/structured-re
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import type { AgentMailKind, AgentMailNotice } from "@orkestrator/protocol/agent-mail";
 import type { TranscriptArtifactRef } from "@orkestrator/protocol/transcript-artifacts";
+import type { TranscriptMediaPipelineImage } from "@orkestrator/protocol/transcript-media-pins";
+
+/** See `NativeBasePart.pipelineImageRow`. */
+export interface PipelineImageRow extends TranscriptMediaPipelineImage {
+  path: string;
+}
 
 export interface NativeToolDiffMetadata {
   filePath?: string;
@@ -261,8 +267,12 @@ export interface NativeBasePart {
    * the same way but mean different things in a transcript.
    */
   imageSource?: "attachment" | "generated" | "viewed";
-  /** Stored pipeline row before splitting into display blocks. */
-  pipelineImageRow?: { messageId: string; pipelineMessageIndex: number };
+  /**
+   * A pipeline stage's viewed `/tmp/` image: where its stored provider row
+   * and part are, before display splitting, and the provider's literal file
+   * name (URL parsing would alter a `#`, `?` or `%` in it).
+   */
+  pipelineImageRow?: PipelineImageRow;
   /** How long a `progress` sub-line's tool call has been running. */
   elapsedMs?: number;
   /** Severity of a `status` row, and of an advisory rendered as one. */

@@ -17,6 +17,17 @@
 
 export const TRANSCRIPT_MEDIA_PIN_COMMAND = "transcript_media_pin";
 
+/**
+ * Where a pipeline stage's stored provider row reported viewing an image:
+ * the row's own id and index in the stage transcript, and the image part's
+ * index in that row, all before display splitting.
+ */
+export interface TranscriptMediaPipelineImage {
+  messageId: string;
+  messageIndex: number;
+  partIndex: number;
+}
+
 /** One message's reference to one image file. */
 export interface TranscriptMediaPinRequest {
   environmentId: string;
@@ -25,8 +36,12 @@ export interface TranscriptMediaPinRequest {
   messageId: string;
   /** Absolute host path, or with `containerId` a `/workspace` path. */
   path: string;
-  /** Untrusted lookup hint for a pipeline image read. The backend verifies the stored row. */
-  pipelineMessageIndex?: number;
+  /**
+   * Untrusted lookup hint for a local pipeline image read under `/tmp/`. The
+   * backend verifies the stored row and part and uses it only when the normal
+   * reader refuses the path as outside its roots.
+   */
+  pipelineImage?: TranscriptMediaPipelineImage;
   /** Must name the environment's own container when given. */
   containerId?: string;
 }

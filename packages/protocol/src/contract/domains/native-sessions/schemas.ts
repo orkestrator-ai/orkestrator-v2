@@ -638,9 +638,22 @@ export const ModelSubstitutionSchema = Schema.Struct({
   message: Schema.String,
 });
 
+const establishedSessionFields = {
+  ...nativeAgentSessionFields,
+  /** Response-only generation fence on ensure and adopt. */
+  viewGeneration: Schema.optionalKey(
+    Schema.Struct({
+      backendInstanceId: Schema.String,
+      sourceGeneration: Generation,
+    }),
+  ),
+};
+export const AdoptedNativeAgentSessionSchema = openRecord(establishedSessionFields);
+export type EstablishedNativeAgentSession = Mutable<typeof AdoptedNativeAgentSessionSchema.Type>;
+
 /** `EnsuredNativeAgentSession`: the record plus a substitution reported to the caller only. */
 export const EnsuredNativeAgentSessionSchema = openRecord({
-  ...nativeAgentSessionFields,
+  ...establishedSessionFields,
   modelSubstitution: Schema.optional(ModelSubstitutionSchema),
 });
 

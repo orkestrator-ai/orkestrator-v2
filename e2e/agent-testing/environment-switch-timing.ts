@@ -144,7 +144,7 @@ export function agentPaintDependencies(
         (event) =>
           (event.kind === "ensure" || event.kind === "adopt") &&
           event.answeredAt === firstRead.establishedAt &&
-          event.answeredAt <= firstRead.startedAt,
+          (firstRead.command === "open_environment" || event.answeredAt <= firstRead.startedAt),
       )
     : undefined;
   // The fixture mounts from its saved layout. A layout answer already available
@@ -154,7 +154,9 @@ export function agentPaintDependencies(
     awaitedEstablishment &&
     "startedAt" in awaitedEstablishment &&
     layout.answeredAt <= awaitedEstablishment.startedAt
-      ? Number(layout.answeredAt > 0) + 2 + Number(priorProjection !== undefined)
+      ? Number(layout.answeredAt > 0) +
+        (firstRead?.command === "open_environment" ? 1 : 2) +
+        Number(priorProjection !== undefined)
       : null;
   return {
     events,
@@ -196,7 +198,7 @@ export function switchFocus(key: SwitchEnvironmentKey): SwitchFocus {
  * no tab attribution. Add a kind here in the change
  * that builds its seed (to-do 8373 tasks 2 and 3).
  */
-export const SEEDED_FOCUS_KINDS: ReadonlySet<SwitchFocus> = new Set(["terminal"]);
+export const SEEDED_FOCUS_KINDS: ReadonlySet<SwitchFocus> = new Set(["terminal", "agent"]);
 
 /** The file every fixture's file tab shows, relative to its worktree. */
 export const SWITCH_FILE_PATH = "server.ts";

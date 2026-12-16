@@ -61,6 +61,20 @@ describe("agent paint dependencies", () => {
     expect(trace.dependentRoundTrips).toBe(3);
   });
 
+  test("a seed overlaps layout and waits for establishment before being accepted", () => {
+    const trace = agentPaintDependencies(
+      [
+        events[0],
+        events[1],
+        { ...events[3], command: "open_environment", startedAt: 5 },
+        events[4],
+      ],
+      500,
+    );
+    expect(trace.awaitedEstablishment).toEqual(events[1]);
+    expect(trace.dependentRoundTrips).toBe(2);
+  });
+
   test("follows the projection that enabled a state read during adoption", () => {
     const projection = {
       kind: "projection",
@@ -276,8 +290,7 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
         timestamp: (1_000 + index) / 1000,
       });
     }
-    // Only a terminal is seeded today, so the agent and file fixtures' call is no tab's.
-    expect(requests.map(({ subject }) => subject)).toEqual(["switch-b-t1", null, null]);
+    expect(requests.map(({ subject }) => subject)).toEqual(["switch-b-t1", "switch-d-a1", null]);
   });
 
   test("a file tab's reads are attributed by worktree and file, and by draft key", () => {

@@ -16,7 +16,7 @@ import type {
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import * as realBackend from "@/lib/backend";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
-import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
 
 interface TestMessage {
@@ -52,6 +52,7 @@ const transcriptSnapshot = (): NativeAgentTranscriptUpdate<TestMessage> => ({
 let settleAdopt: { resolve: () => void; reject: (error: Error) => void } | null = null;
 let transcriptGate: Promise<void> | null = null;
 const events: string[] = [];
+let seedAnswer: unknown;
 
 const getNativeAgentTranscriptUpdateMock = mock(
   async (): Promise<NativeAgentTranscriptUpdate<TestMessage>> => {
@@ -84,7 +85,7 @@ const adoptNativeAgentSessionMock = mock(() => {
     settleAdopt = {
       resolve: () => {
         events.push("adopt-resolved");
-        resolve({ providerSessionId: identity.providerSessionId });
+        resolve({ providerSessionId: identity.providerSessionId, viewGeneration: identity });
       },
       reject,
     };
@@ -93,6 +94,7 @@ const adoptNativeAgentSessionMock = mock(() => {
 
 mock.module("@/lib/backend", () => ({
   ...realBackendSnapshot,
+  openEnvironment: async () => seedAnswer,
   getNativeAgentSyncCapabilities: async () => ({
     historyPagingVersions: [1],
     progressiveViewVersions: [1],
@@ -105,16 +107,26 @@ mock.module("@/lib/backend", () => ({
     token: "discovery",
     identity,
   }),
-  ensureNativeAgentSession: async () => ({
-    providerSessionId: "session-1",
-    logicalSessionKey: "env-env-1:tab-1",
-    environmentId: "env-1",
-    agent: "codex",
-  }),
+  ensureNativeAgentSession: async () => {
+    events.push("ensure");
+    return {
+      viewGeneration: identity,
+      providerSessionId: "session-1",
+      logicalSessionKey: "env-env-1:tab-1",
+      environmentId: "env-1",
+      agent: "codex",
+    };
+  },
   adoptNativeAgentSession: adoptNativeAgentSessionMock,
   dispatchNativeAgentIntent: dispatchNativeAgentIntentMock,
 }));
 
+const { getWindowScope } = await import("@/lib/node-scope/app-window-scope");
+const {
+  startOpenEnvironmentSeed,
+  setOpenEnvironmentSeedClockForTests,
+  OPEN_ENVIRONMENT_SEED_TTL_MS,
+} = await import("@/lib/open-environment-seed");
 const { useNativeAgentSession, resetNativeAgentSyncCapabilityForTests } =
   await import("./useNativeAgentSession");
 const { resetReadCoordinatorForTests } = await import("@/lib/read-coordinator");
@@ -125,15 +137,17 @@ afterAll(() => {
   mock.module("@/lib/backend", () => realBackendSnapshot);
 });
 
-function renderSavedSessionTab(heldPrompt?: string) {
+function renderSavedSessionTab(heldPrompt?: string, saved = true) {
   return renderHookInAppCommandScope(() => {
+    const tab = usePaneLayoutStore((state) => state.getActivePane("env-1")?.tabs[0]);
     const session = useNativeAgentSession<TestMessage>({
       platform: "codex",
       environmentId: "env-1",
       tabId: "tab-1",
       isActive: true,
       enabled: true,
-      initialProviderSessionId: "session-1",
+      initialAgentModel: tab?.initialAgentModel,
+      initialProviderSessionId: saved ? "session-1" : tab?.nativeAgentData?.sessionId,
     });
     const connection = session.projection?.connection;
     const { sessionStateAvailability, send } = session;
@@ -146,7 +160,14 @@ function renderSavedSessionTab(heldPrompt?: string) {
   });
 }
 
+// A seed no connection consumed stays held until it ages out; each test starts
+// past the previous test's seeds.
+let seedClockOffset = 0;
+
 beforeEach(() => {
+  seedClockOffset += 2 * OPEN_ENVIRONMENT_SEED_TTL_MS;
+  const offset = seedClockOffset;
+  setOpenEnvironmentSeedClockForTests(getWindowScope().commandScope(), () => Date.now() + offset);
   settleAdopt = null;
   transcriptGate = null;
   events.length = 0;
@@ -249,3 +270,124 @@ describe("a saved session's first open with nothing cached", () => {
     expect(result.current.runtimeError).toBe("Bridge unavailable");
   });
 });
+
+for (const scenario of [
+  "match",
+  "ensure",
+  "revision",
+  "generation",
+  "older",
+  "switched",
+  "timeout",
+  "controls",
+  "ensure-older",
+  "ensure-timeout",
+] as const) {
+  test(`agent seed after establishment, case ${scenario}`, async () => {
+    const state = await getNativeAgentSessionStateUpdateMock();
+    getNativeAgentSessionStateUpdateMock.mockClear();
+    if (scenario === "generation" && state.status === "snapshot")
+      state.value.identity = { ...identity, sourceGeneration: "retired" };
+    const seededTranscript = transcriptSnapshot();
+    // Views read before an adopt that rewrites the controls must never show.
+    if (scenario === "controls" && seededTranscript.status === "snapshot")
+      seededTranscript.value.messages = [{ id: "m0", text: "before adoption" }];
+    const ensures = scenario === "ensure" || scenario.startsWith("ensure-");
+    const saved = !ensures;
+    const withTab = scenario === "ensure" || ensures || scenario === "controls";
+    const launchModel = scenario === "ensure" || scenario === "controls";
+    seedAnswer =
+      scenario === "timeout" || scenario === "ensure-timeout"
+        ? new Promise(() => {})
+        : {
+            layout: null,
+            focusedTabId: "tab-1",
+            focused:
+              scenario === "older" || scenario === "ensure-older"
+                ? { kind: "none" }
+                : {
+                    kind: "agent",
+                    state,
+                    transcript: seededTranscript,
+                    layoutRevision: scenario === "revision" ? 2 : 1,
+                  },
+          };
+    appCommandStore(paneLayoutStore).setState({
+      activeEnvironmentId: "env-1",
+      environments: new Map([
+        [
+          "env-1",
+          {
+            activePaneId: "pane",
+            backendRevision: 1,
+            containerId: null,
+            root: {
+              kind: "leaf",
+              id: "pane",
+              activeTabId: "tab-1",
+              tabs: withTab
+                ? [
+                    {
+                      id: "tab-1",
+                      type: "agent-native",
+                      ...(launchModel ? { initialAgentModel: "test-model" } : {}),
+                      nativeAgentData: {
+                        platform: "codex",
+                        environmentId: "env-1",
+                        ...(saved ? { sessionId: identity.providerSessionId } : {}),
+                      },
+                    },
+                  ]
+                : [],
+            },
+          },
+        ],
+      ]),
+    });
+    expect(startOpenEnvironmentSeed("env-1", getWindowScope().commandScope())).toBe(true);
+    const { result } = renderSavedSessionTab(undefined, saved);
+    // An open answer without views, a late one, or one a control-writing adopt
+    // makes unusable all leave the transcript read beside the adopt.
+    const overlapsAdopt = scenario === "older" || scenario === "timeout" || scenario === "controls";
+    if (saved) {
+      await waitFor(() => expect(settleAdopt).not.toBeNull());
+      expect(result.current.projection).toBeNull();
+      if (overlapsAdopt) {
+        await waitFor(() => expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(1));
+        expect(events).not.toContain("adopt-resolved");
+      }
+      if (scenario === "switched")
+        appCommandStore(paneLayoutStore).setState({ activeEnvironmentId: "env-2" });
+      await act(async () => settleAdopt!.resolve());
+    }
+    const seeded = scenario === "match" || scenario === "ensure";
+    await waitFor(() => expect(result.current.projection?.connection).toBe("connected"));
+    await waitFor(() =>
+      expect(result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]),
+    );
+    expect(getNativeAgentSessionStateUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
+    expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
+    if (scenario === "controls") {
+      expect(adoptNativeAgentSessionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "test-model" }),
+      );
+    }
+    if (ensures) {
+      // The pane's session-ID write-back is this connection's own echo: it
+      // must not reconnect and adopt the session that was just ensured. A
+      // reconnect calls adopt synchronously from the effect that the
+      // write-back's render runs, so flushing that render is enough.
+      const tab = appCommandStore(paneLayoutStore).getState().getActivePane("env-1")?.tabs[0];
+      expect(tab?.nativeAgentData?.sessionId).toBe(identity.providerSessionId);
+      await act(async () => {});
+      expect(events.filter((event) => event === "ensure")).toHaveLength(1);
+      expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(0);
+      expect(getNativeAgentSessionStateUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
+      expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
+      expect(result.current.sessionStateAvailability).toBe("current");
+      if (launchModel) expect(tab?.initialAgentModel).toBeUndefined();
+    } else {
+      expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(1);
+    }
+  });
+}

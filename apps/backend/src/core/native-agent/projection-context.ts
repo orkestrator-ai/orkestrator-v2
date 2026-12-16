@@ -152,6 +152,8 @@ export interface ProjectedTranscriptMessage {
 }
 
 export type ProgressiveTranscriptEntry = {
+  /** A first-open read cannot write a checkpoint. The next provider read can. */
+  seedOnly?: boolean;
   token: string;
   sourceToken?: string;
   value: NativeAgentTranscriptView;

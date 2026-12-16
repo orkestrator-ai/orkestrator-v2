@@ -106,7 +106,7 @@ export function registerNativeAgentCommands(
     if (!context.nativeAgents) {
       throw new Error("Native agent service is unavailable");
     }
-    return context.nativeAgents.ensureSession({
+    const session = await context.nativeAgents.ensureSession({
       environmentId: asNonBlankString(args.environmentId, "environmentId"),
       agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
       logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
@@ -138,13 +138,14 @@ export function registerNativeAgentCommands(
           ? undefined
           : asNativeAgentParameterValues(args.parameterValues),
     });
+    return { ...session, viewGeneration: context.nativeAgents.viewGeneration(session) };
   });
 
   register(adoptNativeAgentSessionCommand, async (args, context) => {
     if (!context.nativeAgents) {
       throw new Error("Native agent service is unavailable");
     }
-    return context.nativeAgents.adoptSession({
+    const session = await context.nativeAgents.adoptSession({
       environmentId: asNonBlankString(args.environmentId, "environmentId"),
       agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
       logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),
@@ -179,6 +180,7 @@ export function registerNativeAgentCommands(
             ),
           }),
     });
+    return { ...session, viewGeneration: context.nativeAgents.viewGeneration(session) };
   });
 
   register(dispatchNativeAgentPromptCommand, async (args, context) => {

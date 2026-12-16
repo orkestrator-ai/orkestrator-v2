@@ -106,6 +106,7 @@ import {
   type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
 import {
+  DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
   type NativeAgentCommandRefreshOutcome,
   type NativeAgentDefaultModelResolution,
   type NativeAgentModelSubstitution,
@@ -265,6 +266,64 @@ export class NativeAgentService {
   private readonly providerRegistry: ProviderRegistry;
   /** Admits each prompt against a replacement or move of its environment. */
   private readonly environmentFence: NonNullable<NativeAgentServiceOptions["environmentFence"]>;
+
+  viewGeneration(session: PersistedNativeAgentSession) {
+    return this.projections.viewGeneration(
+      {
+        environmentId: session.environmentId,
+        agent: session.agent,
+        logicalSessionKey: session.logicalSessionKey,
+        viewVersion: 1,
+      },
+      session.providerSessionId,
+    );
+  }
+
+  /** Only a resident provider and an existing mapping can answer a first open. */
+  async readAgentSeed(input: NativeAgentProjectionInput) {
+    this.assertProjectionInput(input);
+    const { environmentId, agent, logicalSessionKey } = input;
+    const key = nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey);
+    const cacheKey = providerCacheKey(environmentId, agent);
+    const provider = this.providerRegistry.cached(cacheKey);
+    if (!provider) return null;
+    const session = await this.storage.getNativeAgentSession(key);
+    if (!session || (await heldCoordinatorConversation(this.storage, environmentId))) return null;
+    this.assertSessionIdentity(session, input, key);
+    const generation = this.viewGeneration(session);
+    const read: NativeAgentProgressiveInput = {
+      environmentId,
+      agent,
+      logicalSessionKey,
+      viewVersion: 1,
+      seedSession: { key, session, provider, transient: false },
+    };
+    const [state, transcript] = await Promise.all([
+      this.projections.getSessionStateUpdate(read),
+      this.projections.getTranscriptUpdate({
+        ...read,
+        liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+      }),
+    ]);
+    if (state.status !== "snapshot" || transcript.status !== "snapshot") return null;
+    const current = await this.storage.getNativeAgentSession(key);
+    if (
+      current?.providerSessionId !== session.providerSessionId ||
+      this.providerRegistry.cached(cacheKey) !== provider ||
+      this.viewGeneration(session).sourceGeneration !== generation.sourceGeneration
+    )
+      return null;
+    for (const { value } of [state, transcript]) {
+      const identity = value.identity;
+      if (
+        identity.backendInstanceId !== generation.backendInstanceId ||
+        identity.sourceGeneration !== generation.sourceGeneration ||
+        identity.providerSessionId !== session.providerSessionId
+      )
+        return null;
+    }
+    return { state, transcript };
+  }
 
   getTranscriptUpdate(
     input: NativeAgentTranscriptUpdateInput,

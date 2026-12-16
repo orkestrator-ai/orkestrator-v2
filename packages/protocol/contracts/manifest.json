@@ -74,7 +74,7 @@
       "min": 1
     },
     "native-sessions": {
-      "version": 7,
+      "version": 8,
       "min": 1
     },
     "node-files": {
@@ -313,7 +313,7 @@
       "read": false,
       "critical": ["executionProfileId", "expectedProviderSessionId", "interactionPolicy"],
       "argsDigest": "sha256:d0b2eb336ad3835362b1321dec8dc8153c4457778c79b7c868222b0817d1cbdb",
-      "resultDigest": "sha256:638bd6e48db4c372913dd39e5d8d76fceddbb8eda9eb18860a3060c55bc02aa3"
+      "resultDigest": "sha256:34388351bdfaa4e7f3fa468ada9e8c80d5aae8ce50760cf30585d6aa21c8b8b4"
     },
     "allow_controller": {
       "domain": "nodes",
@@ -2821,7 +2821,7 @@
       "read": false,
       "critical": ["executionProfileId", "interactionPolicy"],
       "argsDigest": "sha256:3576b4142c833df64f049cd2edf63e9686e4373962904a67a6c61655f4f3b35a",
-      "resultDigest": "sha256:257503145df411ed1c44b63b24ab6c499ece7b443be0b84d05826baee5e779a5"
+      "resultDigest": "sha256:4d73d1ffe6484bbd724151eafe59184fdc000c4b1a02c28fb44f112699854c9f"
     },
     "ensure_project_coordinator": {
       "domain": "coordinator",
@@ -6627,7 +6627,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:e43dd82442c57281cde217907f4fd4c5a27029d844be59dd05cac9bd242f1b05",
-      "resultDigest": "sha256:a5eb38407b42ebf4d08a64c015dbdce935ccd40d7e1959d4f954a3da1ecfd9dd"
+      "resultDigest": "sha256:f6b1f6420e83b8c5dd2749be40005338cf37a9b4d50202a508832e90abc233d1"
     },
     "open_in_browser": {
       "domain": "native-sessions",

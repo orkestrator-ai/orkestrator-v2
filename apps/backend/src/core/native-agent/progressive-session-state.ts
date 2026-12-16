@@ -124,7 +124,7 @@ export class NativeAgentProgressiveSessionState {
     timer: ProgressiveReadPhaseTimer,
     awaitModelCatalog: boolean,
   ): Promise<NativeAgentSessionStateView | null> {
-    const resolved = await this.host.resolveProjectionSession(input);
+    const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
     const advertisedCapabilities = nativeCapabilities(input.agent);
     // Until Codex has its first thread, runtime health probes global inventory
@@ -140,25 +140,30 @@ export class NativeAgentProgressiveSessionState {
       !resolved.session.dispatchedRequestIds?.length &&
       !resolved.session.resumeIdentity;
     timer?.sourceStarted();
+    const readSnapshot = () =>
+      resolved.provider.sessionStateSnapshot
+        ? resolved.provider.sessionStateSnapshot(
+            resolved.session.providerSessionId,
+            deferRuntimeHealth ? { deferRuntimeHealth: true } : undefined,
+          )
+        : resolved.provider.interactiveSnapshot
+          ? this.context.reads.sharedInteractiveSnapshot(
+              input,
+              resolved.provider,
+              resolved.session.providerSessionId,
+            )
+          : readProviderStatus(resolved.provider, resolved.session.providerSessionId);
     const sourceReads = Promise.all([
-      this.context.resumeIdentity.read(
-        resolved.session,
-        () =>
-          resolved.provider.sessionStateSnapshot
-            ? resolved.provider.sessionStateSnapshot(
-                resolved.session.providerSessionId,
-                deferRuntimeHealth ? { deferRuntimeHealth: true } : undefined,
-              )
-            : resolved.provider.interactiveSnapshot
-              ? this.context.reads.sharedInteractiveSnapshot(
-                  input,
-                  resolved.provider,
-                  resolved.session.providerSessionId,
-                )
-              : readProviderStatus(resolved.provider, resolved.session.providerSessionId),
-        deferRuntimeHealth ? { awaitCapture: false } : undefined,
+      input.seedSession
+        ? readSnapshot()
+        : this.context.resumeIdentity.read(
+            resolved.session,
+            readSnapshot,
+            deferRuntimeHealth ? { awaitCapture: false } : undefined,
+          ),
+      this.context.parts.pendingInteractions(
+        input.seedSession ? { ...resolved, transient: true } : resolved,
       ),
-      this.context.parts.pendingInteractions(resolved),
       advertisedCapabilities.queue
         ? this.storage.getPromptQueue(`${input.agent}\0${input.logicalSessionKey}`)
         : Promise.resolve(null),
@@ -174,7 +179,7 @@ export class NativeAgentProgressiveSessionState {
     );
     if (snapshot.status === "missing") return null;
     const commandRevision = (snapshot as ProviderSessionStateSnapshot).commandCatalogueRevision;
-    if (commandRevision !== undefined) {
+    if (!input.seedSession && commandRevision !== undefined) {
       this.catalogs.observeCommandRevision(
         input,
         resolved.provider,
@@ -221,9 +226,11 @@ export class NativeAgentProgressiveSessionState {
         sessionReasoningId: stateSnapshot.sessionReasoningId,
         // A body-free OpenCode state view may see session.model before the
         // stronger last-assistant evidence arrives with transcript hydration.
+        readOnly: !!input.seedSession,
         persistSelection:
-          !nativeAgentPlatformPolicy(input.agent).infersComposerSelection ||
-          !!(stateSnapshot.lastAssistantModelId ?? lastAssistant.modelId),
+          !input.seedSession &&
+          (!nativeAgentPlatformPolicy(input.agent).infersComposerSelection ||
+            !!(stateSnapshot.lastAssistantModelId ?? lastAssistant.modelId)),
       },
     );
     // Body-free: it shows the title already chosen, never chooses one.
@@ -233,7 +240,7 @@ export class NativeAgentProgressiveSessionState {
       agent: input.agent,
       ...(stateSnapshot.title ? { providerTitle: stateSnapshot.title } : {}),
       reachesStart: false,
-      transient: resolved.transient,
+      transient: !!input.seedSession || resolved.transient,
       ...(resolved.provider.setSessionTitle
         ? {
             setProviderTitle: (id: string, value: string) =>
@@ -262,7 +269,8 @@ export class NativeAgentProgressiveSessionState {
     // The provider's own report only: the stored fallback came from a full
     // projection, which already recorded it. A CLI-driven session may never
     // get one, so this read is what counts its turns.
-    this.context.observeSessionUsage(resolved.session, stateSnapshot.contextUsage);
+    if (!input.seedSession)
+      this.context.observeSessionUsage(resolved.session, stateSnapshot.contextUsage);
     const blocked = interactionSnapshot.requests.some((request) => request.blocking !== false);
     const providerGeneration = this.host.providerGeneration(input) ?? `in-process:${input.agent}`;
     const sourceGeneration = providerGeneration;
@@ -271,7 +279,7 @@ export class NativeAgentProgressiveSessionState {
       input.agent,
       input.logicalSessionKey,
     );
-    if (resolved.session.pendingDispatch) {
+    if (!input.seedSession && resolved.session.pendingDispatch) {
       this.host.scheduleAmbiguousDispatchSettle(
         input,
         sessionKey,
@@ -279,7 +287,7 @@ export class NativeAgentProgressiveSessionState {
         resolved.provider,
       );
     }
-    if (resolved.session.pendingSteer) {
+    if (!input.seedSession && resolved.session.pendingSteer) {
       this.host.scheduleAmbiguousSteerSettle(
         input,
         sessionKey,
@@ -452,7 +460,11 @@ export class NativeAgentProgressiveSessionState {
     }
     const viewKey = this.context.reads.progressiveKey(input, "state");
     // Validation cannot join a source read that may return before discovery.
-    const key = awaitModelCatalog ? `${viewKey}\0catalogue` : viewKey;
+    const key = input.seedSession
+      ? viewKey + "\0seed"
+      : awaitModelCatalog
+        ? `${viewKey}\0catalogue`
+        : viewKey;
     const sessionKey = nativeAgentSessionStorageKey(
       input.environmentId,
       input.agent,

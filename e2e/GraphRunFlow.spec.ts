@@ -93,11 +93,25 @@ test("Graph Run follows a newer snapshot while collapsed and restores keyboard a
   const selected = page.getByRole("tab", { name: /^consolidate,/ });
   await expect(selected).toHaveAttribute("aria-selected", "true");
   // An untrusted keydown has no browser default. This also covers hosts
-  // where Shift+F10 does not generate a native context menu.
-  await selected.dispatchEvent("keydown", { key: "F10", shiftKey: true });
-  await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  // where Shift+F10 or the ContextMenu key does not generate a native
+  // context menu. Either opens the menu at the node's bottom-left corner
+  // (the menu may flip to the corner's other side to stay on screen).
+  const node = (await selected.boundingBox())!;
+  const anchor = { x: node.x, y: node.y + node.height };
+  const touches = (start: number, size: number, point: number) =>
+    Math.min(Math.abs(start - point), Math.abs(start + size - point));
+  for (const key of [
+    { key: "F10", shiftKey: true },
+    { key: "ContextMenu", shiftKey: false },
+  ]) {
+    await selected.dispatchEvent("keydown", key);
+    await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
+    const menu = (await page.getByRole("menu").boundingBox())!;
+    expect(touches(menu.x, menu.width, anchor.x), key.key).toBeLessThanOrEqual(2);
+    expect(touches(menu.y, menu.height, anchor.y), key.key).toBeLessThanOrEqual(2);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
   await selected.press("Shift+F10");
   await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
   await page.keyboard.press("Escape");

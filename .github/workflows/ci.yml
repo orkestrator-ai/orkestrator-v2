@@ -314,6 +314,12 @@ jobs:
         env: *component-fixture
         run: mise run test:logged -- --name overview-scroll-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/PipelineFlow.spec.ts e2e/GraphRunFlow.spec.ts --grep 'overview.*scroll position' --workers=1
 
+      # Whether Shift+F10 opens a native context menu differs by engine and
+      # OS, so the graph opens its menu from keydown; check it in each engine.
+      - name: Test graph keyboard context menu
+        env: *component-fixture
+        run: mise run test:logged -- --name graph-context-keys-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/GraphRunFlow.spec.ts --grep 'restores keyboard actions' --workers=1
+
       - name: Test inspector transcript preservation and settling
         env: *component-fixture
         run: mise run test:logged -- --name inspector-transcript-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=1

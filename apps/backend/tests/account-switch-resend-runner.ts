@@ -11,6 +11,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { policyQualificationCli } from "../../../tests/conformance/execution-policy/vendor-cli";
+import { createScenarioAdmission } from "./account-switch-admission";
 import { scenarioFailureOutput } from "./account-switch-evidence";
 import {
   createStackPaths,
@@ -30,8 +31,7 @@ export const SCENARIO_TIMEOUT_MS = 240_000;
 // Two workers can otherwise cold-start twenty backends, bridges and CLIs
 // together. Limit just the active part per worker, leaving the settle windows
 // concurrent and the two reviewers or tabs inside a scenario on the same bridge.
-const MAX_ACTIVE_SCENARIOS = 3;
-const active = new Set<Promise<void>>();
+const admission = createScenarioAdmission(3);
 
 export const CLIS: Record<StackPlatform, string | undefined> = {
   claude: policyQualificationCli("claude"),
@@ -70,18 +70,7 @@ export async function runScenario(
   scenario: StackScenario,
 ): Promise<StackEvidence> {
   const deadline = Date.now() + SCENARIO_TIMEOUT_MS - 5_000;
-  while (active.size >= MAX_ACTIVE_SCENARIOS) await Promise.race(active);
-  if (Date.now() >= deadline) throw new Error("Timed out waiting to start account-switch scenario");
-  const slot = Promise.withResolvers<void>();
-  active.add(slot.promise);
-  const release = () => {
-    if (active.delete(slot.promise)) slot.resolve();
-  };
-  try {
-    return await runHost(platform, scenario, deadline, release);
-  } finally {
-    release();
-  }
+  return admission.run(deadline, (release) => runHost(platform, scenario, deadline, release));
 }
 
 async function runHost(

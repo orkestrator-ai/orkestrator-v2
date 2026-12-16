@@ -143,7 +143,13 @@ homes and the scripted loopback provider. The recurrence check returned open.
 - **Fix:** The provider exposes the switcher's existing bounded wait by
   request ID. The branch runner rechecks that exact stop on settled idle,
   preserving the switcher's limits and the submitted-result check. A new
-  request has no such proof. The fixture counts launches from the observed
+  request has no such proof. A Multi Review review round's first fix pass
+  applied the same recheck (`pendingUsageLimitStop` in
+  `apps/backend/src/core/usage-limit-pending.ts`) to Multi Review steps,
+  build-pipeline consolidation and build-pipeline stage sessions. On every
+  path a `stop` still accepts a result the turn already submitted and fails
+  only without one, and a `resend` with a submitted result delivers queued
+  worker mail before accepting it. The fixture counts launches from the observed
   environment bridges and requires evidence on both accounts.
 - **Reproduced:** yes. One of four reviewer panels in the two-copy run
   described in 9967 failed (Claude, 187.9 s). Both calls were refused and

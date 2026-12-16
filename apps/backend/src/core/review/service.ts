@@ -58,6 +58,7 @@ import {
 } from "./validation-prompts.js";
 import { validationPreparation } from "./validation-service.js";
 import { managedProvider, retainProvider, retireProvider } from "../provider-retirement.js";
+import { pendingUsageLimitStop } from "../usage-limit-pending.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   MULTI_REVIEW_REPLACED_ADDRESS_FINDINGS_SESSION_NOTICE,
@@ -5172,8 +5173,15 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     const restartInterrupted = status === "error" && observation.interruption === "restart";
     // A 5-hour or weekly limit stopping the turn is not the model's failure either, when
     // automatic switching moved this machine to another account.
+    // A sibling's resend can replace the bridge while this request's limit
+    // decision waits; the replacement reports idle without the old error.
+    const limitPending = pendingUsageLimitStop(provider, {
+      status,
+      settled: observation.backgroundWorkLive !== true,
+      requestId: request.requestId,
+    });
     let usageLimitResend = false;
-    if (status === "error" && !restartInterrupted) {
+    if ((status === "error" && !restartInterrupted) || limitPending) {
       const verdict = await provider.usageLimitStop?.({
         environmentId: workflow.environmentId,
         requestId: request.requestId,
@@ -5198,6 +5206,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         ? ((await this.options.workflowResults?.structured<unknown>(request.requestId)) ?? null)
         : await provider.structured<unknown>(session.providerSessionId, request.requestId);
     await this.assertFence(workflow.id, token);
+    // A pending decision that ended in stop keeps only a submitted result.
+    if (limitPending && !usageLimitResend && result?.ok !== true) throw sessionFailure();
     // An interrupted structured-output turn records a provider failure, not a
     // result; only an accepted result outlives the restart.
     if (usageLimitResend && result?.ok !== true) {

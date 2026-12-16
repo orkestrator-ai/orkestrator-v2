@@ -570,7 +570,7 @@ export async function runCopyStep(
     // Named so a helper stopped from outside can be looked up afterwards.
     const volumeHelper = `orkestrator-copy-${crypto.randomUUID().slice(0, 12)}`;
     // Which daemon start the copy began on, so a restart during it is seen
-    // even when nothing reports one (to-do 8322 task 2).
+    // even when nothing reports one (#2544).
     const daemonBefore = await dockerDaemonStart();
     const startedAt = Date.now();
     let failure: unknown;

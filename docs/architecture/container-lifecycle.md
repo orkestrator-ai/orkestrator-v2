@@ -1283,7 +1283,7 @@ restricted container's root phase, so the seed is what keeps boots off
 `api.github.com/meta`'s 60-an-hour, per-address allowance. The one
 authenticated fetch is the Container live qualification workflow's unseeded
 C23 step, which sets `ORKESTRATOR_QUALIFICATION_GITHUB_META_TOKEN` to the job
-token for that step only (to-do 8322 task 1); nothing in the product sets it.
+token for that step only (#2544); nothing in the product sets it.
 The hourly refresh sends the last answer's `ETag` as `If-None-Match` and, on a
 `304`, re-dates the seed it already holds (the validator is kept in memory, so
 a restarted backend's first refresh is unconditional).
@@ -1921,7 +1921,7 @@ security options on a non-Desktop daemon revoke subnet permissions. Changing
 from rootful Engine to Desktop or rootless therefore clears any previous list.
 A rootless peer arriving outside loopback stays refused. None has been seen:
 through RootlessKit's host loopback (slirp4netns and gvisor-tap-vsock) every
-container arrives as `127.0.0.1` (todos 6820 and 7548, 2026-11-09 and
+container arrives as `127.0.0.1` (6820 (retired) and 7548 (retired), 2026-11-09 and
 2026-11-10), so rootless needs no topology-specific
 permission.
 
@@ -1952,8 +1952,8 @@ The peer address a container's call arrives from, by topology:
 | Topology | Peer seen by the server | Admitted by | Evidence |
 | --- | --- | --- | --- |
 | Docker Desktop (macOS) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike | Loopback | Run 2026-11-05 on Docker Desktop 4.98.0 (Engine 29.9.2, arm64) with `apps/backend/scripts/agent-tools-peer-evidence.ts` |
-| Linux Engine (rootful) | The container's own address on its network (no NAT for traffic to a host address): `172.30.0.2` on the environment network, `10.213.0.2` on the default bridge; an unowned network's `172.30.1.2` is refused | The network's subnet | Run twice 2026-11-10 on beelink with the same script, inside the network namespace of `docker:disposable`'s nested rootful daemon (Engine 29.9.3, linux/amd64) on the host's rootful Engine 29.9.2; [todo 6820](../todo/containers-and-environments/6820-agent-tools-peer-gate-linux-evidence.md) task 1 |
-| Rootless, slirp4netns, host loopback on (`10.0.2.2`) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike | Loopback | Run 2026-11-09 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, slirp4netns 1.3.3, linux/amd64) with the same script; [todo 6820](../todo/containers-and-environments/6820-agent-tools-peer-gate-linux-evidence.md) task 2 |
+| Linux Engine (rootful) | The container's own address on its network (no NAT for traffic to a host address): `172.30.0.2` on the environment network, `10.213.0.2` on the default bridge; an unowned network's `172.30.1.2` is refused | The network's subnet | Run twice 2026-11-10 on beelink with the same script, inside the network namespace of `docker:disposable`'s nested rootful daemon (Engine 29.9.3, linux/amd64) on the host's rootful Engine 29.9.2; 6820 (retired) task 1 |
+| Rootless, slirp4netns, host loopback on (`10.0.2.2`) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike | Loopback | Run 2026-11-09 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, slirp4netns 1.3.3, linux/amd64) with the same script; 6820 (retired) task 2 |
 | Rootless, gvisor-tap-vsock, host loopback on (`10.0.2.1`) | `127.0.0.1`, for the default bridge, an environment network and an unowned network alike; `10.0.2.2` is unreachable | Loopback | Run 2026-11-10 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, linux/amd64) with the same script; todo 7548, [evidence](../development/container-qualification.md#rootless-host-loopback-and-docker-cp-refusals-on-beelink-2026-11-10) |
 | Rootless, VPNKit, host loopback on (`192.168.65.2`) | `127.0.0.1`, for the default bridge and an environment network (the backend's check and the live suites; the peer-evidence script was not run) | Loopback | Run 2026-11-18 on a disposable rootless daemon (Engine 29.9.2, RootlessKit 3.3.0, vpnkit `7f0eff0d`, linux/amd64) with the production agent tools server; to-do 8305 (retired), [evidence](../development/container-qualification.md#vpnkit-host-loopback-in-the-reachability-check-8305-2026-11-18) |
 | Rootless, `host-gateway` | Nothing: the gateway is RootlessKit's own bridge, which refuses the connection | — | Same runs; the host check then switches to whichever host loopback address answers |
@@ -1969,7 +1969,7 @@ before and after removal, with zero leftover resources. The captured result
 is `output/agent-testing/s0170-address/desktop-peer-evidence.json` (local,
 git-ignored); it does not establish native Linux or rootless behavior.
 
-On rootful Linux Engine (todo 6820 task 1, 2026-11-10) the admitted list was
+On rootful Linux Engine (6820 (retired) task 1, 2026-11-10) the admitted list was
 the default bridge's and the environment network's subnets, and only the
 default bridge's once the environment network was removed. Requests from the
 daemon's host to its own addresses (its outer address and every bridge
@@ -1983,7 +1983,7 @@ would give a local process nothing it does not already have on loopback.
 
 A host firewall is not part of this boundary. The gate refuses outside peers
 whatever the firewall does, so whether a typical host's firewall would also
-hide the port no longer decides anything (todo 6820 task 5, closed
+hide the port no longer decides anything (6820 (retired) task 5, closed
 2026-11-09). What stays visible without one is the instant open-then-close of
 the TCP handshake: a LAN port scan sees the port as open, and every request
 it sends is closed with no bytes. Binding per-gateway listeners instead, so

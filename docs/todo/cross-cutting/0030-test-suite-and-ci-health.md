@@ -25,7 +25,7 @@ Current state).
 6. **Watch the workspace group margin and the runner shutdowns** (Needs verification). Status: blocked (waits on 7568: 0030 task 1, which the user declined for now on 2026-11-26; the shutdown item closes after the ruleset has been active for two weeks, a clock that has not started; the margin is currently comfortable).
 7. **Deferred measurement work**: ACP transcript matrix, longest-first bridge scheduling, splitting backend `test:workspace`, and any resumed speed work. Status: deferred (until measured). The root allowance was measured on 2026-12-06 (efficiency item 1005, D22): root stays at one worker on large hosts. Two overlapped complete runs were measured on 2026-12-06 (efficiency item 3004, D23): no crash class, 42 % longer per run, 26 % less time for two. Decided by the user on 2026-12-09 (D23): a second run may overlap under the opt-in pressure gate on hosts of 16 or more logical cores; built by item 3004, so the overlap part of this task is done.
 
-Item 1's evidence, items 2 to 6 and 8 to 10, and the flake triage are done; 0145 owns the stock-Ubuntu sandbox qualification.
+Item 1's evidence, items 2 to 6 and 8 to 10, and the flake triage are done; [Ubuntu CI evidence](../../architecture/coordinator.md#ubuntu-2404-apparmor-evidence) is recorded and the desktop check is in 7568.
 
 ### 2. Open CI flakes 0182 and 0672
 
@@ -217,7 +217,7 @@ one live check (an Electron spec with a hung `close()`).
   | Failure | Runs | Cause | Fix on this branch |
   | --- | ---: | --- | --- |
   | `mermaid rendering > enforces source bytes, edges and SVG limits at and over the boundary` | 26 | Five Chromium layouts on four cores took the 2,000-note diagram past the 5 s render deadline, so it failed as `render_timeout` before its SVG was counted. | That runner gets a 20 s render budget; every limit and the production deadline stay ([flake 0879](../../tests/flaky-tests/design-canvas-and-artifacts/0879-mermaid-limits-render-deadline-on-ci.md)). |
-  | `Claude coordinator sandbox qualification > default-sandbox-writes` and `coordinator-sandbox-reads` | 20 | Every completed run since the test landed (#1217, 2026-10-24 17:43). Ubuntu's AppArmor bwrap profile strips capabilities from the nested user namespace the CLI's `apply-seccomp` creates, so every sandboxed command fails. The older live test only ever expected sandboxed commands to fail, so it never noticed. | CI removes the two AppArmor profiles and checks a nested namespace before the tests. The test now prints why a command failed. The product side is [0145](../agent-engines/0145-claude-linux-sandbox-apparmor-nested-userns.md). |
+  | `Claude coordinator sandbox qualification > default-sandbox-writes` and `coordinator-sandbox-reads` | 20 | Every completed run since the test landed (#1217, 2026-10-24 17:43). Ubuntu's AppArmor bwrap profile strips capabilities from the nested user namespace the CLI's `apply-seccomp` creates, so every sandboxed command fails. The older live test only ever expected sandboxed commands to fail, so it never noticed. | CI removes the two AppArmor profiles and checks a nested namespace before the tests. The test now prints why a command failed. The product side is 0145 (retired). |
   | Runner "received a shutdown signal" about 5 minutes in | 8 | Started with #1227's own pull-request run (22:01) and stopped once #1236 changed the same tool-group animation code; pull-request runs in that window died the same way. The likely cause is a test from #1227 exhausting the runner; no runner diagnostics exist to confirm it. | None needed: gone since #1236. |
   | `native shell completion execution > zsh bashcompinit …` | 6 | Since #1246. The runner has no `zsh`; with it installed, `compinit` aborts on the world-writable completion directories because it cannot prompt. | CI installs `zsh` and `fish`; the test runs `compinit -u` and skips on a host without `zsh`. The fish test now runs on CI and checks short flags in a way fish 3.7 and 4 both answer. |
   | `interactive preview in Chromium > resource escape …` (`Page crashed`) | 2 | Unknown ([flake 9876](../../tests/flaky-tests/design-canvas-and-artifacts/9876-preview-interactive-chromium-page-crash.md)). | Registered recurrence; open. |
@@ -518,7 +518,7 @@ one live check (an Electron spec with a hung `close()`).
 - Three consecutive green `CI` runs on `main` after the branch merges (item 1).
   The branch's evidence is one GitHub Actions run of the same jobs on the same
   runner image, not `main`.
-- 0145 needs stock Ubuntu 24.04 and 26.04 hosts; CI only proves the runner.
+- 7568 retains the stock Ubuntu desktop check; CI only proves the runner.
 - If speed work resumes, start from the CI timings above and one quiet warm
   local run. Record queue and execution time separately (the aggregate
   `elapsedMs` includes admission waiting), peak process-tree memory, and a
@@ -626,14 +626,14 @@ Decisions made on 2026-10-25 for this round, with the options weighed.
     accept a failing command; (c) change the runner's AppArmor policy so the
     CLI's nested namespace works, and check it in the setup step; (d) run the
     test in a privileged container.
-  - Choice: (c), with the product gap filed as 0145.
+  - Choice: (c), with the product gap filed as 0145 (retired).
   - Why: (a) and (b) hide a real defect. Probe run 40195484352 showed neither
     sysctl is enough; only removing `bwrap-userns-restrict` and
     `unprivileged_userns` lets the nested namespace work, so CI applies exactly
     the tested combination.
   - Pros: the qualification proves real containment on Linux again; a policy
     regression fails at setup with a clear message. Cons: CI no longer matches
-    a stock Ubuntu host, which is exactly where 0145's users fail.
+    a stock Ubuntu host, which is exactly where users encountered the failure.
 - **D3. Mermaid size-limit case.**
   - Options: (a) render the five diagrams one at a time; (b) give that runner
     a longer render budget; (c) shrink the 2,000-note diagram; (d) raise the
@@ -830,7 +830,7 @@ were unavailable. Decision D23 was taken by the user on 2026-12-09 (above).
   1172 (deleted 2026-11-10; fixed in `ec35a99b3`, flake 0723 resolved after an
   aggregate confirmation),
   1173 and 1174 (deleted 2026-11-06).
-- [0145-claude-linux-sandbox-apparmor-nested-userns.md](../agent-engines/0145-claude-linux-sandbox-apparmor-nested-userns.md):
+- [Ubuntu 24.04 AppArmor evidence](../../architecture/coordinator.md#ubuntu-2404-apparmor-evidence) (0145 retired):
   the product side of the CI sandbox failure.
 - [Testing guide, "Agent CLIs on `PATH`"](../../development/testing-guide.md#agent-clis-on-path):
   the stub rule for tests that would run the real Codex naming call, moved

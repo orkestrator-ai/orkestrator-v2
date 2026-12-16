@@ -66,7 +66,7 @@ cited as `0026 (retired)`.
   disagree, and a request body cannot change it.
 - Pros: fail-closed by default; an older launcher keeps the sandbox required;
   workers never receive the variable (the launcher clears an inherited one).
-- Cons: the probe is a necessary condition only. Since to-do 0145
+- Cons: the probe is a necessary condition only. Since the [sandbox probe change](coordinator.md#ubuntu-2404-apparmor-evidence)
   (2026-10-26) it runs bubblewrap with a nested user namespace on Linux, and
   `unavailable` leaves the sandbox off.
 

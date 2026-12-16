@@ -141,7 +141,7 @@ export const IMAGE_CAPABILITIES = {
    * names, refuses a denylist and anything an install would bring in from it,
    * and installs under Restricted only behind an egress gateway. The image's
    * apt sources are HTTPS. An older image has neither, so the backend opens
-   * Debian's archive only for a runtime whose image declares this (to-do 7770).
+   * Debian's archive only for a runtime whose image declares this (#2220).
    */
   "apt-packages": 1,
 } as const;

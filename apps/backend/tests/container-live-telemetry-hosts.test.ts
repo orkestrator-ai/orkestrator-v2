@@ -10,7 +10,7 @@
  * is billed: Claude Code in print mode, in the stream-json mode the Agent SDK
  * drives (the native tab) and on a provider error, Codex on a reply and on a
  * provider error, OpenCode, Pi, Grok, and the Cursor SDK (the Cursor bridge's
- * own vendored copy) on a reply and on a provider error (to-do 7420). Cursor
+ * own vendored copy) on a reply and on a provider error (#2298). Cursor
  * has no CLI and no provider setting: its fake is a loopback Cursor backend
  * named by `CURSOR_BACKEND_URL`, answering the few Connect RPCs a local
  * agent's turn makes. Claude's nonessential traffic is left on, as the backend
@@ -86,7 +86,7 @@ afterAll(async () => {
  * counts only.
  *
  * Under `/cursor` it is a Cursor backend, as far as a local SDK agent's turn
- * needs one (observed against `@cursor/sdk` 1.3.1, to-do 7420): the API-key
+ * needs one (observed against `@cursor/sdk` 1.3.1, #2298): the API-key
  * exchange and model list are JSON, every other unary RPC gets an empty
  * protobuf message (proto3's all-defaults value), and `AgentService/RunSSE`
  * streams two Connect frames once the run request has arrived through

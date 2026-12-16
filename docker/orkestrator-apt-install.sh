@@ -3,7 +3,7 @@
 #
 # Installs the Debian packages a project declares in orkestrator-ai.json's
 # "aptPackages" field, as root, without running any of the project's own
-# commands as root (to-do 7770). node reaches it only through its sudoers
+# commands as root (#2220). node reaches it only through its sudoers
 # grant; workspace-setup.sh passes each declared name as one argument.
 #
 #   sudo /usr/local/bin/orkestrator-apt-install <package>...

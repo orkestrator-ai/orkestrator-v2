@@ -204,7 +204,7 @@ jobs:
       # The backend fetches and writes the seed itself here. Its request
       # carries the job token (this step only; production fetches
       # anonymously), because the runner's shared address has usually spent
-      # the anonymous quota (to-do 8322 task 1).
+      # the anonymous quota (#2544).
       - name: Live firewall without workflow seed
         if: ${{ !cancelled() }}
         env:
@@ -232,14 +232,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/container-live-egress-filter.test.ts --parallel=1
 
-      # Declared Debian packages (aptPackages, to-do 7770): a restricted runtime
+      # Declared Debian packages (aptPackages, #2220): a restricted runtime
       # behind its gateway installs one from deb.debian.org and refuses denied ones.
       - name: Live declared Debian packages
         if: ${{ !cancelled() }}
         run: bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/container-live-apt-packages.test.ts --parallel=1
 
       # Claude Code, Codex, OpenCode, Pi, Grok and the Cursor SDK (a loopback
-      # Cursor backend, 7420) finish fake-provider turns with the telemetry
+      # Cursor backend, #2298) finish fake-provider turns with the telemetry
       # hosts refused (6100).
       - name: Live agent CLIs without telemetry hosts
         if: ${{ !cancelled() }}

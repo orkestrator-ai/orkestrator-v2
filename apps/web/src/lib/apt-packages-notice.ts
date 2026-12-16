@@ -20,7 +20,7 @@ function listNames(names: readonly string[]): string {
 
 /**
  * What a container launcher says about the Debian packages a project's
- * default branch declares in `aptPackages` (to-do 7770): that setup will stop
+ * default branch declares in `aptPackages` (#2220): that setup will stop
  * on a list the installer refuses, or which packages it installs and, under
  * Restricted, that the environment can then reach Debian's archive. `null`
  * when the project declares none or the machine cannot tell.

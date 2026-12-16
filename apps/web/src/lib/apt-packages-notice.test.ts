@@ -3,7 +3,7 @@ import { aptPackagesNotice } from "./apt-packages-notice";
 
 const none = { packages: [], refused: [], invalid: false };
 
-describe("what launchers say about declared Debian packages (to-do 7770)", () => {
+describe("what launchers say about declared Debian packages (#2220)", () => {
   test("nothing when none are declared or the machine cannot tell", () => {
     expect(aptPackagesNotice(null, "restricted")).toBeNull();
     expect(aptPackagesNotice(undefined, "full")).toBeNull();

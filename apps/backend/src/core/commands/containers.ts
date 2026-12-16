@@ -410,7 +410,7 @@ export async function createDockerContainer(
   });
   // A restricted runtime behind a gateway, for a project that declares
   // Debian packages, also reaches Debian's archive so setup can install them
-  // (to-do 7770). Recorded as a label, so later allowlist revisions agree.
+  // (#2220). Recorded as a label, so later allowlist revisions agree.
   const debianArchive =
     runtimeInstallsAptPackages({
       networkMode: environment.networkAccessMode === "full" ? "full" : "restricted",

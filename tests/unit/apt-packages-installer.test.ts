@@ -12,7 +12,7 @@ import { CONTRACT_FILES } from "../../docker/image-manifest";
 
 /**
  * The root-owned installer for orkestrator-ai.json's "aptPackages"
- * (`docker/orkestrator-apt-install.sh`, to-do 7770) and how the image ships
+ * (`docker/orkestrator-apt-install.sh`, #2220) and how the image ships
  * it. The cases that run it stop at its argument checks, which come before
  * anything reads the system; the live suite
  * (`apps/backend/tests/container-live-apt-packages.test.ts`) installs for real.

@@ -1,11 +1,11 @@
 name: Claude AppArmor qualification
 
 # Claude's Linux command sandbox on Ubuntu 24.04's stock AppArmor policy
-# (docs/todo/agent-engines/0145-claude-linux-sandbox-apparmor-nested-userns.md,
-# task 3). CI's test shard already runs the paired qualification on
+# (docs/architecture/coordinator.md, Ubuntu 24.04 AppArmor evidence).
+# CI's test shard already runs the paired qualification on
 # `ubuntu-latest` (26.04), where Ubuntu's bwrap-userns-restrict profile is
-# known to refuse the CLI's nested namespace. 24.04's answer was never
-# observed, so its first phase, `stock`, requires no particular answer: it
+# known to refuse the CLI's nested namespace. Runner policy can change,
+# so the first phase, `stock`, requires no particular answer: it
 # records the probe's and fails when the backend tier or the pinned CLI
 # disagrees with it. The second phase repeats CI's remediation and requires
 # a working sandbox. Every CLI turn talks to a local scripted endpoint with

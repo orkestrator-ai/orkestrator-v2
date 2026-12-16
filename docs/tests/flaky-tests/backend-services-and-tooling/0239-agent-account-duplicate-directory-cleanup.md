@@ -124,7 +124,7 @@ The owning implementation, assertions, timeouts and skips were unchanged.
   ordering symptom. Account implementation, assertions, timeouts and skips
   remain unchanged; the root cause is still unproved.
 
-## Claude Linux sandbox probe (todo 0145) — 2026-10-26
+## Claude Linux sandbox probe (0145 (retired)) — 2026-10-26
 
 - **Command:** `mise run test`, macOS, Bun 1.4.4, on branch `todo-0145-claude-linux-sandbox-39a58b878dd6` (no account change), with other worktrees active.
 - **Failure:** the duplicate-login assertion at `apps/backend/src/core/agent-accounts.test.ts:835` observed a second account directory after rejecting the duplicate (131.30 ms).

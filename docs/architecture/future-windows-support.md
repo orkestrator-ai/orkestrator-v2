@@ -423,7 +423,7 @@ already handles it:
 - Git for Windows accepting `core.hooksPath=/dev/null`, the `!f(){…}`
   credential helper, and `core.longpaths` for deep worktrees.
 - Bubblewrap and the Claude sandbox under the WSL2 kernel
-  ([0145](../todo/agent-engines/0145-claude-linux-sandbox-apparmor-nested-userns.md)).
+  ([Ubuntu sandbox evidence](coordinator.md#ubuntu-2404-apparmor-evidence)).
 - How reliable WSL2's localhost forwarding (NAT or mirrored mode) is for the
   gateway's HTTP, WebSocket and preview-tunnel traffic over long sessions.
 - Whether Windows on arm64 would be in scope. Cursor ships no win32 arm64 SDK.

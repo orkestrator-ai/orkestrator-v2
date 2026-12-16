@@ -559,7 +559,7 @@ describe("CI workflow contracts", () => {
       (step) => step.name === "Live firewall without workflow seed",
     );
     expect(unseeded?.env?.ORKESTRATOR_LIVE_GITHUB_RANGES_SEED).toBe("");
-    // The backend's own fetch authenticates on this step only (to-do 8322).
+    // The backend's own fetch authenticates on this step only (#2544).
     expect(unseeded?.env?.ORKESTRATOR_QUALIFICATION_GITHUB_META_TOKEN).toBe("${{ github.token }}");
     expect(
       (parsed.jobs.engine?.steps ?? []).filter(

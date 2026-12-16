@@ -191,7 +191,7 @@ describe("coordinator provider qualification", () => {
 
   test("a host whose AppArmor refuses the nested namespace is not reported as enforced", () => {
     // Ubuntu 26.04 with bwrap and socat installed: the CLI's sandbox starts,
-    // then every command fails in its seccomp helper (todo 0145).
+    // then every command fails in its seccomp helper (#1291).
     const host = defaultCoordinatorHostCapabilities("linux", () =>
       probeClaudeLinuxSandbox({
         onPath: () => true,

@@ -733,8 +733,8 @@ run_project_root_setup() {
     return "$root_exit"
 }
 
-# Debian packages orkestrator-ai.json's "aptPackages" field declares (to-do
-# 7770), one per line: the non-empty strings of an array. Prints nothing for an
+# Debian packages orkestrator-ai.json's "aptPackages" field declares (#2220),
+# one per line: the non-empty strings of an array. Prints nothing for an
 # absent or null field, and returns 1 when the field is not an array of
 # strings, or when a string holds a control character. The names travel one
 # per line, so a newline inside one ("hello\nffmpeg") would otherwise reach the

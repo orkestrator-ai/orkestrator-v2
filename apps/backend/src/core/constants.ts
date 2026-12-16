@@ -21,7 +21,7 @@ export const DOCKER_LABEL_RUNTIME_GENERATION = "orkestrator-runtime-generation";
 export const DOCKER_LABEL_NETWORK_POLICY = "orkestrator-network-policy";
 /**
  * `1` on a restricted runtime created for a project that declared Debian
- * packages (`aptPackages`, to-do 7770): its allowlist also names Debian's
+ * packages (`aptPackages`, #2220): its allowlist also names Debian's
  * archive (`DEBIAN_ARCHIVE_DOMAINS`). Fixed at creation, like the policy.
  */
 export const DOCKER_LABEL_DEBIAN_ARCHIVE = "orkestrator-debian-archive";

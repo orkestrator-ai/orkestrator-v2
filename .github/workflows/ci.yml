@@ -566,7 +566,13 @@ jobs:
       # The restricted phase must run before any sysctl/profile remediation.
       - name: Install Claude sandbox and completion shell dependencies
         run: |
-          sudo apt-get update
+          # These tools all come from Ubuntu. A broken third-party feed on
+          # the hosted image (Microsoft returned 403) must not block them.
+          sources=()
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${sources[@]}" update
           sudo apt-get install --yes --no-install-recommends bubblewrap socat zsh fish
 
       - name: Qualify Claude under stock AppArmor policy

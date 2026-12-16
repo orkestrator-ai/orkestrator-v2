@@ -92,6 +92,12 @@ test("Graph Run follows a newer snapshot while collapsed and restores keyboard a
   await toggle.press("Enter");
   const selected = page.getByRole("tab", { name: /^consolidate,/ });
   await expect(selected).toHaveAttribute("aria-selected", "true");
+  // An untrusted keydown has no browser default. This also covers hosts
+  // where Shift+F10 does not generate a native context menu.
+  await selected.dispatchEvent("keydown", { key: "F10", shiftKey: true });
+  await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await selected.press("Shift+F10");
   await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
   await page.keyboard.press("Escape");

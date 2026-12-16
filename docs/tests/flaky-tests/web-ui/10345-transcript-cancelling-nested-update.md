@@ -1,0 +1,29 @@
+# Transcript row recorded a nested update while cancelling
+
+- **ID:** 10345
+- **Status:** open
+- **Test:** `rows hold still whatever else the list is showing`
+- **File:** `e2e/TranscriptListRenders.spec.ts:150`
+
+## Observation (2026-12-16)
+
+On macOS, branch base `7da8e2f13f55518e20f7e927d162fd6c0a043048`,
+the six-worker Chromium run below saw one nested update instead of zero
+at line 60 from line 166, just after setting the turn to cancelling.
+The component suite finished in 24.2 minutes with 2,198 passes, 169 skips
+and nine failures. Two were Graph Run keyboard cases and six were missing
+trace files when a second invocation used the same output directory.
+
+```sh
+ORKESTRATOR_E2E_HOST_NETWORK=1 ORKESTRATOR_E2E_PORT=24629 ORKESTRATOR_PUBLIC_E2E_PORT=24630 mise run test:logged -- --name ci-browser-private-ports --show-output -- mise run test:browser
+```
+
+The owner passed alone in 85.2 seconds with 17 passes and 17 skips.
+
+```sh
+ORKESTRATOR_E2E_PORT=24635 mise run test:logged -- --name transcript-rerun --show-output -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptListRenders.spec.ts --workers=1 --output=output/playwright/transcript-recheck
+```
+
+The count alone does not identify the component that scheduled the update.
+Capture the commit source around the running-to-cancelling transition on
+the next reproduction.

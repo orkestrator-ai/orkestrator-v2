@@ -1,7 +1,11 @@
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
 import { resolveEnvironmentActionDefault } from "../action-default-selection.js";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
-import { createPRPrompt, createResolveConflictsPrompt } from "@orkestrator/protocol/pr-prompt";
+import {
+  createPRPrompt,
+  createResolveConflictsPrompt,
+  type PRStagingPolicy,
+} from "@orkestrator/protocol/pr-prompt";
 import type { StorageService } from "../storage/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -250,6 +254,22 @@ export type AutoPrLaunchOutcome =
   | { kind: "retry"; message: string };
 
 /**
+ * What the automatic PR may add beyond the reviewed commits. Unlike a Create
+ * PR click, nobody asked for the tree's local edits: a clean review publishes
+ * only the reviewed commits, and after Address Findings an uncommitted change
+ * needs evidence that it belongs to that work. Both name the review package,
+ * whose `uncommittedFiles` record what preparation left out of review.
+ */
+export function multiReviewAutoPrStagingPolicy(
+  workflow: Pick<MultiReviewWorkflow, "autoPrLaunch" | "reviewPackage">,
+): PRStagingPolicy {
+  const reviewPackagePath = workflow.reviewPackage?.filePath;
+  const kind =
+    workflow.autoPrLaunch?.basis === "clean-review" ? "reviewed-commits" : "address-findings";
+  return reviewPackagePath ? { kind, reviewPackagePath } : { kind };
+}
+
+/**
  * Starts the ordinary PR agent for a workflow whose Address Findings completed, or whose
  * consolidated report found nothing to fix.
  */
@@ -269,6 +289,7 @@ export async function launchMultiReviewAutoPr(
       targetBranch: workflow.targetBranch,
       requestId,
       missingEnvironmentMessage: "Review environment no longer exists",
+      stagingPolicy: multiReviewAutoPrStagingPolicy(workflow),
     },
     beforeLaunch,
   );
@@ -292,6 +313,8 @@ export async function launchPrAgent(
     targetBranch: string;
     requestId: string;
     missingEnvironmentMessage?: string;
+    /** Absent for a Create PR request, which stages as the button does. */
+    stagingPolicy?: PRStagingPolicy;
   },
   beforeLaunch?: () => Promise<AutoPrLaunchOutcome | undefined>,
 ): Promise<AutoPrLaunchOutcome> {
@@ -316,7 +339,7 @@ export async function launchPrAgent(
       requestId,
       environmentId,
       agent: action.agent,
-      prompt: createPRPrompt(targetBranch),
+      prompt: createPRPrompt(targetBranch, input.stagingPolicy),
       title: MULTI_REVIEW_AUTO_PR_TAB_TITLE,
       conversationMode: "build",
       // Automatic follow-ups never take focus; only a foreground click does.

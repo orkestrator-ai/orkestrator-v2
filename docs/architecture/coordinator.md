@@ -3865,6 +3865,13 @@ runs end to end through the button's own code path in `MultiReviewService`:
    (`queueAutoPr`).
 3. The supervisor launches the ordinary `PR` tab: the Create PR prompt and the
    `pr` action default, under the stable request id `multi-review-pr:<id>`.
+   Only the prompt's staging policy differs from the button's
+   (`multiReviewAutoPrStagingPolicy` in `review/auto-pr.ts`): after a clean
+   report the PR is exactly the reviewed commits, and after Address Findings an
+   uncommitted path needs evidence that it belongs to that work. Both point the
+   agent at the review package's `uncommittedFiles`, which it never stages, and
+   neither gives `.orkdes` design files or `orkestrator-ai.json` the default
+   relevance a Create PR click does.
 
 Consolidation with nothing to fix skips Address Findings: with `autoPr` on, the save
 that settles it at `ready` records `autoPrLaunch: { basis: "clean-review",

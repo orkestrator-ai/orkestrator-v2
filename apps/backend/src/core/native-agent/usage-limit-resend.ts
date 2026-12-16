@@ -61,6 +61,7 @@ function sessionTabId(session: PersistedNativeAgentSession): { tabId?: string } 
 
 /** The part of the auto-switcher a session needs; absent in tests and older wiring. */
 export interface UsageLimitStops {
+  hasPendingLimitStop?(requestId: string): boolean;
   automatic(platform: "claude" | "codex"): Promise<boolean>;
   noteTurnEnded(platform: "claude" | "codex"): void;
   handleLimitStop(input: {

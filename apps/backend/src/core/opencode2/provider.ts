@@ -100,6 +100,7 @@ import {
 } from "./workflow-results.js";
 import { OpenCode2SessionFeatures, type OpenCode2PreparedSend } from "./features.js";
 import { openCode2ResumeSessionId } from "./sessions.js";
+import { openCode2ContextUsage } from "./usage.js";
 import { openCode2TurnConnections, type OpenCode2WorkerMailbox } from "./turn-connections.js";
 import {
   OPENCODE2_COORDINATOR_AGENT,
@@ -463,16 +464,23 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     });
     if (!session) return "missing";
     // Checked before the outcome, which still names the run before the cut one.
+    // A failed or cut turn still consumed tokens; the read already has them.
+    const contextUsage = openCode2ContextUsage(session);
     const cut = await this.restartCut(sessionId, session);
     if (cut) {
       throw new ProviderSessionFailedError("opencode", OPENCODE2_RESTART_CUT_MESSAGE, {
         interruption: "restart",
         ...(cut.requestId ? { interruptedRequestId: cut.requestId } : {}),
+        ...(contextUsage ? { contextUsage } : {}),
       });
     }
     if (session.outcome === "failed" || session.outcome === "interrupted") {
       const state = await this.reads.sessionState(sessionId, "idle");
-      throw new ProviderSessionFailedError("opencode", state.error ?? TURN_STOPPED_BY_USER_MESSAGE);
+      throw new ProviderSessionFailedError(
+        "opencode",
+        state.error ?? TURN_STOPPED_BY_USER_MESSAGE,
+        contextUsage ? { contextUsage } : {},
+      );
     }
     return "idle";
   }
@@ -523,13 +531,21 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     sessionId: string,
     options?: { fresh?: boolean },
   ): Promise<ProviderSessionObservation> {
-    const status = options?.fresh
-      ? await this.statusOf(sessionId, undefined, true)
-      : await this.status(sessionId);
-    if (status !== "idle") return { status };
-    return (await this.background.live(sessionId))
-      ? { status, backgroundWorkLive: true }
-      : { status };
+    const round = this.sessionRound(sessionId);
+    const status = await this.statusOf(sessionId, round, options?.fresh);
+    if (status === "missing") return { status };
+
+    // Workflows meter from the observation. Reuse the idle status read, and
+    // keep a failed meter read from changing a known running or blocked status.
+    const session = await round.session().catch(() => undefined);
+    const contextUsage = openCode2ContextUsage(session);
+    return {
+      status,
+      ...(contextUsage ? { contextUsage } : {}),
+      ...(status === "idle" && (await this.background.live(sessionId))
+        ? { backgroundWorkLive: true }
+        : {}),
+    };
   }
 
   /**

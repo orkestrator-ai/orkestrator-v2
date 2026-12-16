@@ -146,6 +146,7 @@ import {
   type ReviewerPollGate,
 } from "../review/fanout.js";
 import { buildPipelineStage, buildPipelineStageTurn } from "./stages.js";
+import { pendingUsageLimitStop } from "../usage-limit-pending.js";
 import { readTranscriptProgressSample } from "../native-agent/index.js";
 import { multiReviewDuplicateReviewerCount } from "@orkestrator/protocol/multi-review-launch";
 import { reviewLensField } from "@orkestrator/protocol/review-lens";
@@ -1537,8 +1538,15 @@ export class BuildPipelineReviewFanout {
       );
     }
     const restartInterrupted = status === "error" && interruption === "restart";
+    // A sibling's resend can replace the bridge while this request's limit
+    // decision waits; the replacement reports idle without the old error.
+    const limitPending = pendingUsageLimitStop(provider, {
+      status,
+      settled: true,
+      requestId: consolidation.requestId,
+    });
     let usageLimitResend = false;
-    if (status === "error" && !restartInterrupted) {
+    if ((status === "error" && !restartInterrupted) || limitPending) {
       const verdict = await provider.usageLimitStop?.({
         environmentId: pipeline.environmentId,
         requestId: consolidation.requestId,
@@ -1551,19 +1559,24 @@ export class BuildPipelineReviewFanout {
       if (verdict === "wait") return { kind: "working" };
       usageLimitResend = verdict === "resend";
     }
+    const sessionFailed = {
+      kind: "failed" as const,
+      error:
+        status === "missing"
+          ? "The consolidation session no longer exists"
+          : statusDetail
+            ? `The consolidation session failed: ${statusDetail}`
+            : "The consolidation session failed",
+    };
     if ((status === "error" && !restartInterrupted && !usageLimitResend) || status === "missing") {
-      return {
-        kind: "failed",
-        error:
-          status === "missing"
-            ? "The consolidation session no longer exists"
-            : statusDetail
-              ? `The consolidation session failed: ${statusDetail}`
-              : "The consolidation session failed",
-      };
+      return sessionFailed;
     }
 
-    if (status === "idle" && (await this.prepareWorkerMail(pipeline, consolidation)))
+    if (
+      status === "idle" &&
+      !limitPending &&
+      (await this.prepareWorkerMail(pipeline, consolidation))
+    )
       return { kind: "working" };
     const result =
       consolidation.resultTransport === "tool-v1"
@@ -1572,6 +1585,16 @@ export class BuildPipelineReviewFanout {
             consolidation.providerSessionId,
             consolidation.requestId,
           );
+    // A pending decision that ended in stop keeps only a submitted report.
+    if (limitPending && !usageLimitResend && result?.ok !== true) return sessionFailed;
+    // Queued mail precedes a submitted report once an account can run it.
+    if (
+      limitPending &&
+      usageLimitResend &&
+      result?.ok === true &&
+      (await this.prepareWorkerMail(pipeline, consolidation))
+    )
+      return { kind: "working" };
     if (usageLimitResend && result?.ok !== true) {
       consolidation.usageLimitResends = (consolidation.usageLimitResends ?? 0) + 1;
       await this.prepareConsolidationFollowUp(

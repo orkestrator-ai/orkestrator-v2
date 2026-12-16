@@ -96,7 +96,10 @@ export type ProviderDependencies = HttpBridgeProviderDependencies &
     /** Platform-specific dependencies are derived from this; explicit ones win. */
     environment?: NativeAgentProviderEnvironment;
     /** Automatic account switching, which turns a workflow's weekly-limit stop into a resend. */
-    usageLimitStops?: Pick<UsageLimitStops, "handleLimitStop" | "noteUnresentStop">;
+    usageLimitStops?: Pick<
+      UsageLimitStops,
+      "handleLimitStop" | "noteUnresentStop" | "hasPendingLimitStop"
+    >;
     /**
      * The environment's OpenCode server (`opencode2/environment-provider.ts`).
      * The interactive native-agent service passes it for one environment.
@@ -315,6 +318,8 @@ export function createNativeAgentProvider(
     }
   }
   if (dependencies.usageLimitStops && isAgentAccountPlatform(platform)) {
+    provider.hasPendingLimitStop = (requestId) =>
+      dependencies.usageLimitStops!.hasPendingLimitStop?.(requestId) ?? false;
     provider.usageLimitStop = (input) =>
       dependencies.usageLimitStops!.handleLimitStop({
         ...input,

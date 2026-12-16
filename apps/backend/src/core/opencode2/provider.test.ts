@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { withService } from "../native-agent/service-projection-test-support.js";
 import { readProviderStatus } from "../agent-provider-contract.js";
 import { AmbiguousPromptDispatchError, PromptRejectedError } from "../agent-provider-contract.js";
@@ -19,13 +19,14 @@ afterEach(async () => {
 
 function setup(options: { monitorEvents?: boolean; now?: () => number } = {}) {
   server = new FakeOpenCode2Server();
-  provider = new OpenCode2Provider(server.client(), {
+  const client = server.client();
+  provider = new OpenCode2Provider(client, {
     monitorEvents: options.monitorEvents ?? false,
     stopSettleMs: 250,
     monitorRetryMs: 5,
     now: options.now,
   });
-  return { server, provider };
+  return { server, client, provider };
 }
 
 describe("parseOpenCode2Model", () => {
@@ -226,6 +227,44 @@ describe("OpenCode2Provider", () => {
     expect(await provider.activity(id)).toBe("idle");
     await provider.dispose();
     expect(provider.observationStreamLive()).toBe(false);
+  });
+
+  test("review observations carry the cumulative session meter while running and after settlement", async () => {
+    const { server, provider } = setup();
+    const id = await provider.createSession("review", "Reviewer 3");
+    await provider.send(id, "review", { requestId: "r" });
+    const session = server.sessions.get(id)!;
+    expect(await readProviderStatus(provider, id)).toEqual({ status: "running" });
+
+    session.info.tokens = { input: 12_000, output: 345, cache: { read: 600, write: 50 } };
+    expect(await readProviderStatus(provider, id)).toMatchObject({
+      status: "running",
+      contextUsage: { sessionTokens: 12_995, cacheReadTokens: 600, source: "opencode" },
+    });
+
+    server.finishRun(id);
+    session.info.tokens = { input: 15_000, output: 400, cache: { read: 900, write: 50 } };
+    const before = server.calls.length;
+    expect(await readProviderStatus(provider, id)).toMatchObject({
+      status: "idle",
+      contextUsage: { sessionTokens: 16_350, cacheReadTokens: 900 },
+    });
+    const calls = server.calls.slice(before);
+    expect(calls.filter((call) => call.path === `/api/session/${id}`)).toHaveLength(1);
+    expect(calls.some((call) => call.path.endsWith("/message"))).toBe(false);
+  });
+
+  test("an unavailable usage read preserves the running status and retries on the next observation", async () => {
+    const { server, client, provider } = setup();
+    const id = await provider.createSession("review", "Reviewer 1");
+    await provider.send(id, "review", { requestId: "r" });
+    server.sessions.get(id)!.info.tokens = { input: 50, output: 10 };
+    spyOn(client, "getSession").mockRejectedValueOnce(new Error("unavailable"));
+    expect(await readProviderStatus(provider, id)).toEqual({ status: "running" });
+    expect(await readProviderStatus(provider, id)).toMatchObject({
+      status: "running",
+      contextUsage: { sessionTokens: 60 },
+    });
   });
 
   test("a fresh observation bypasses cached activity while the event stream is open", async () => {

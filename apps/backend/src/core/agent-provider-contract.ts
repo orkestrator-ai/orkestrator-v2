@@ -309,6 +309,12 @@ export class ProviderSessionFailedError extends Error {
    */
   readonly failureKind?: TurnFailureKind;
   readonly activity?: ProviderSessionActivity;
+  /**
+   * The session's cumulative meter when the read that found the failure
+   * already had it, so a workflow keeps the turn's tokens (an OpenCode
+   * restart that cut a turn whose result was already submitted).
+   */
+  readonly contextUsage?: NativeAgentContextUsage;
 
   constructor(
     agent: ProviderAgent,
@@ -318,6 +324,7 @@ export class ProviderSessionFailedError extends Error {
       interruptedRequestId?: string;
       failureKind?: TurnFailureKind;
       activity?: ProviderSessionActivity;
+      contextUsage?: NativeAgentContextUsage;
     } = {},
   ) {
     super(`The ${agent} session failed: ${detail}`);
@@ -326,6 +333,7 @@ export class ProviderSessionFailedError extends Error {
     this.detail = detail;
     if (options.failureKind) this.failureKind = options.failureKind;
     if (options.activity) this.activity = options.activity;
+    if (options.contextUsage) this.contextUsage = options.contextUsage;
     if (options.interruption) this.interruption = options.interruption;
     if (options.interruption && options.interruptedRequestId) {
       this.interruptedRequestId = options.interruptedRequestId;
@@ -430,6 +438,7 @@ export async function readProviderStatus(
       const failed: ProviderSessionObservation = {
         status: "error",
         ...(error.activity ? { activity: error.activity } : {}),
+        ...(error.contextUsage ? { contextUsage: error.contextUsage } : {}),
         ...(error.interruption ? { interruption: error.interruption } : {}),
         ...(error.interruptedRequestId ? { interruptedRequestId: error.interruptedRequestId } : {}),
       };
@@ -892,6 +901,8 @@ export type ProviderSessionStateSnapshot = Omit<ProviderInteractiveSnapshot, "me
 /** Provider operations shared by workflows and interactive native-agent tabs. */
 export interface AgentSessionProvider {
   readonly agent: ProviderAgent;
+  /** Whether the switcher already classified this request and returned "wait". */
+  hasPendingLimitStop?(requestId: string): boolean;
   /**
    * What a workflow's turn that ended in an error does next, under automatic
    * account switching (`AgentAccountAutoSwitcher.handleLimitStop`). A provider

@@ -214,12 +214,10 @@ try {
     case "native-five-hour":
       await startNativeTurn("build", "build");
       await until(() => resends() >= 1, "the resend");
-      await Bun.sleep(SETTLE_MS);
       break;
     case "native-plan-turn":
       await startNativeTurn("build", "plan");
       await until(() => resends() >= 1, "the resend");
-      await Bun.sleep(SETTLE_MS);
       break;
     case "native-two-tabs":
       await Promise.all([
@@ -227,35 +225,40 @@ try {
         startNativeTurn("build", "build", "tab-2"),
       ]);
       await until(() => resends() >= 2, "both tabs' resends");
-      await Bun.sleep(SETTLE_MS);
       break;
     case "native-other-limit":
-    case "native-all-out":
       await startNativeTurn("build", "build");
       await until(() => refusals() >= 1, "the refusal");
-      await Bun.sleep(SETTLE_MS);
+      break;
+    case "native-all-out":
+      await startNativeTurn("build", "build");
+      // Bridge replacement can take the whole observation window. Start
+      // watching for an unwanted third call only after the resend was refused.
+      await until(
+        () => provider.calls.some((call) => call.refused && isResendTurn(call)),
+        "the refused resend",
+      );
       break;
     case "multi-review":
       await startMultiReview();
       await until(() => resends() >= 1, "a reviewer's resend");
-      await Bun.sleep(SETTLE_MS);
       break;
     case "build-pipeline":
       await startBuildPipeline();
       await until(() => resends() >= 1, "the stage's resend");
-      await Bun.sleep(SETTLE_MS);
       break;
     case "graph-run":
       await startGraphRun();
       await until(() => resends() >= 1, "the agent node's resend");
-      await Bun.sleep(SETTLE_MS);
       break;
     case "graph-panel":
       await startReviewerPanel();
       await until(() => resends() >= 2, "both reviewers' resends");
-      await Bun.sleep(SETTLE_MS);
       break;
   }
+  // Another scenario can boot while this one watches for duplicate calls.
+  process.send?.("settling");
+  await Bun.sleep(SETTLE_MS);
   noteBridge();
   clearInterval(bridgeWatch);
 
@@ -297,22 +300,27 @@ function readLaunches(): Array<{ home: string; permissionMode?: string; resumed:
   } catch {
     return [];
   }
-  return text
-    .split("\n")
-    .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line) as { home: string; args: string[] })
-    .filter(({ args }) => args[0] !== "--version" && args[0] !== "-v")
-    .map(({ home, args }) => ({
-      home,
-      ...(args.find((arg) => arg.startsWith("--permission-mode="))
-        ? {
-            permissionMode: args
-              .find((arg) => arg.startsWith("--permission-mode="))!
-              .slice("--permission-mode=".length),
-          }
-        : {}),
-      resumed: args.some((arg) => arg.startsWith("--resume")),
-    }));
+  return (
+    text
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as { bridgePid: number; home: string; args: string[] })
+      .filter(({ args }) => args[0] !== "--version" && args[0] !== "-v")
+      // The coordinator can also start a CLI to read the usage notice. Its
+      // permission mode says nothing about the two reviewers on this bridge.
+      .filter(({ bridgePid }) => bridgePids.includes(bridgePid))
+      .map(({ home, args }) => ({
+        home,
+        ...(args.find((arg) => arg.startsWith("--permission-mode="))
+          ? {
+              permissionMode: args
+                .find((arg) => arg.startsWith("--permission-mode="))!
+                .slice("--permission-mode=".length),
+            }
+          : {}),
+        resumed: args.some((arg) => arg.startsWith("--resume")),
+      }))
+  );
 }
 
 async function startMultiReview(): Promise<void> {

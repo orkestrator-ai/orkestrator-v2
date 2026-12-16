@@ -1,7 +1,7 @@
 # OpenCode execution-policy probe killed at its spawn timeout in the aggregate
 
 - **ID:** 10340
-- **Status:** open
+- **Status:** resolved
 - **Test:** `execution policy conformance: opencode > host-auto-approve: host default: no sandbox, auto-approve`
 - **File:** `apps/backend/src/core/conformance-execution-policy.test.ts:164`
   (probe at `tests/conformance/execution-policy/vendor-cli.ts:87`)
@@ -66,3 +66,40 @@ reproduction under load has been run, and no code, test or budget changed.
 Reproduce under contention (`bun scripts/test-under-contention.ts`) with and
 without `OPENCODE_DISABLE_FILEWATCHER=1` in the fixture environment before
 changing anything.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4. Used `mise run download:opencode`
+and `ORKESTRATOR_POLICY_OPENCODE2_PATH="$PWD/binaries/opencode2"` (2.5.1)
+with host reachability off. The recurrence check returned open.
+
+- **Root cause:** The one-shot `debug config --standalone` probe did
+  unnecessary filesystem work under contention. Unlike the host launch it
+  enabled live reload on ancestor directories. Each policy shape also
+  created and removed a second project the CLI never saw.
+- **Fix:** Use the host's `OPENCODE2_DISABLE_FILEWATCHER` setting on the
+  private CLI fixture and share only the project actually read by the CLI.
+  Keep the version and project-instruction checks, all 70 cases and both
+  deadlines.
+- **Reproduced:** yes, under background scheduling alongside the paired
+  9967 load run, with 110 extra temporary ancestors to stress directory
+  traversal. Before, the first owner passed and the second failed 4/70
+  (two outer timeouts and failed shared config reads including exit 143,
+  at the config call on line 140). The loop stopped there. Isolated
+  rerun passed 70/70 in 0.6 s. After, 3/3 owners passed (210/210 tests)
+  alongside the capped 9967 pair. The competing workload also changed.
+- **Attribution limit:** A separate alternating config-only probe under
+  six burners read the marker 8/8 times, in 277–305 ms with watchers off
+  and 399–417 ms on. At background priority the ranges overlapped
+  (8.75–8.89 s off, 5.37–11.53 s on, 4/4 reads). This demonstrates
+  avoidable work, without isolating watchers as the only source of delay.
+- **Stress:** At normal depth, 6/6 owners passed under six unpinned burners
+  before and after (420/420 each). Six additional baseline owners beside
+  normal-priority account-switch load passed, the slowest taking 12.09 s.
+  Use fresh processes because the probe is cached within a file.
+
+```sh
+export ORKESTRATOR_POLICY_OPENCODE2_PATH="$PWD/binaries/opencode2"
+mise run test:logged -- --name deep-after --show-output -- taskpolicy -b bash -ec 'base=$(mktemp -d); deep=$base$(printf "/d%.0s" {1..110}); mkdir -p "$deep"; export TMPDIR=$deep; trap "find \"$base\" -depth -type d -empty -delete" EXIT; for i in {1..3}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/conformance-execution-policy.test.ts --parallel=1 --only-failures; done'
+mise run test:logged -- --name policy-after --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bash -ec 'for i in {1..6}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/conformance-execution-policy.test.ts --parallel=1 --only-failures; done'
+```

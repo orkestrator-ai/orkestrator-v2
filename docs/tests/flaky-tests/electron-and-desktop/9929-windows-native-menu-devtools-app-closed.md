@@ -117,3 +117,28 @@ Linux too; the cause is still unconfirmed. "Next evidence" above still
 applies: a failing run needs the main process's exit code or a crash dump,
 which neither platform's artifacts hold. This sweep could not run the spec on
 `windows-latest` or a Linux display, so nothing changed.
+
+## macOS investigation (2026-12-16, still open)
+
+Base `fc552f5ce`, macOS arm64, Electron 45.4.1. The Help case passed
+15/15 before and 20/20 after adding diagnostics. The other case in the
+file is Windows/Linux native input and skipped 15 and 20 times respectively.
+
+```sh
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+ORKESTRATOR_AGENT_TEST_RUN_ID=c28e-menu mise run test:logged -- --name menu -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts application-menu-electron.spec.ts --workers=1 --repeat-each=15 --retries=0
+ORKESTRATOR_AGENT_TEST_RUN_ID=c28e-menu-after mise run test:logged -- --name menu-after -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts application-menu-electron.spec.ts --workers=1 --repeat-each=20 --retries=0
+```
+
+The spec now uses the existing failure attachment fixture and records
+Electron's process output, exit code and signal from launch. It marks the
+start of cleanup. In a separate diagnostic check, temporarily calling
+`app.exit(23)` after the DevTools-open assertion made the next evaluation
+fail with a missing window. The attachment contained `exited (code 23,
+signal none)`. That exit event arrived **after** the cleanup marker, so
+event ordering alone cannot tell who initiated an exit. Removed the probe.
+
+No spontaneous target loss occurred. Keep open for an isolated
+`--repeat-each=20 --retries=0` on Windows or Ubuntu Xvfb. Compare the
+failure's `electron-diagnostics.txt` with the trace and any crash dump
+before attributing it to the process, its window or the debugger connection.

@@ -388,7 +388,7 @@ async function runScenario(temporaryRoot: string): Promise<Counts> {
     expect(composed.gateway, "a local window is never a remote gateway client").toBe(false);
     expect(composed.host).toBe(true);
     expect(composed.connection).toBe(true);
-    expect(composed.hostKeys).toEqual(["api", "baseUrl"]);
+    expect(composed.hostKeys).toEqual(["api", "baseUrl", "resolveBaseUrl"]);
 
     const invoke = <T>(command: string, args: Record<string, unknown> = {}) =>
       window.evaluate(

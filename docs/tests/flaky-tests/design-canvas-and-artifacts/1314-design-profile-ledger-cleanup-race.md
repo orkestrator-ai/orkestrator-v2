@@ -1,7 +1,7 @@
 # Design startup profile removal precedes ledger cleanup
 
 - **ID:** 1314
-- **Status:** open
+- **Status:** resolved
 - **Test:** `design service startup > removes the recorded profile of a backend that was killed`
 - **File:** `apps/backend/src/core/design/browser-profiles.test.ts:483`
 
@@ -438,3 +438,11 @@ timeout, skip, or unrelated implementation changed.
 The test already waits for both cleanup steps. The aggregate failure and
 isolated pass establish a recurrence of the test failure. They leave the
 reason the cleanup condition missed its deadline unconfirmed.
+
+## Resolution (2026-12-16)
+
+- **Base:** `fc552f5ce0`, Linux. The recurrence check against origin/main reported open.
+- **Root cause:** The five-second poll races the entire background sweep, including the live process scan. Initialization schedules this work and returns. Even a successful sweep can miss the poll, which already checks both files. The earlier aggregate had no scan timings, so its precise delay is unknown.
+- **Fix:** In `browser-profiles.test.ts`, join the tracked startup work through `DesignService.close()` before asserting profile and ledger removal separately. Close drains the pending work without starting a second sweep. The real process checks and filesystem assertions remain in place.
+- **Reproduced:** yes — temporarily inserted `await Bun.sleep(5200)` before `const lines = await commandLines` in the ledger sweep. With `mise run test:logged -- --name profiles1314 -- bun scripts/test-under-contention.ts --core 9 --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/design/browser-profiles.test.ts --parallel=1 --rerun-each=2 -t "removes the recorded profile"`, both attempts failed at line 506 (5411 and 5418 ms, `orkestrator-test-run.Bn6rkn/profiles1314.log.gz`). The same delay passed 2/2 after the fix. Removed the injection.
+- **Stress:** `mise run test:logged -- --name profiles1314 -- bun scripts/test-under-contention.ts --core 9 --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/design/browser-profiles.test.ts --parallel=1 --rerun-each=30 --only-failures` passed 30/30 full-file repetitions (16.9 s). Before the fix, the same command with 10 repetitions passed 10/10 without the delay. Host reachability checks were off throughout.

@@ -501,15 +501,12 @@ describe("design service startup", () => {
     const service = new DesignService(dataDir, () => undefined);
     try {
       await service.initialize();
-      // The background sweep removes the profile, then its artifacts, then
-      // the record, so the profile vanishing does not mean the sweep is done.
-      expect(await until(() => !existsSync(profile) && readdirSync(ledgerDir).length === 0)).toBe(
-        true,
-      );
-      expect(existsSync(profile)).toBe(false);
-      expect(readdirSync(ledgerDir)).toEqual([]);
     } finally {
       await service.close();
     }
+    // close() joins the startup sweep, including the live-process scan and
+    // both removals. A fixed polling deadline can expire during the scan.
+    expect(existsSync(profile)).toBe(false);
+    expect(readdirSync(ledgerDir)).toEqual([]);
   });
 });

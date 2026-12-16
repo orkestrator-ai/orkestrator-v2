@@ -64,3 +64,18 @@ Not changed. The 30 s `waitForStopped` after `app.quit()` is a deliberate qualif
   yet.
 - **Needed:** the next failure's message, which now says which process
   outlived `app.quit()`.
+
+## Investigation (2026-12-16)
+
+Linux, base `fc552f5ce0`, host reachability check off. Ran
+`env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=design-2a31ba7a mise run test:logged -- --name electron1131 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=3 --retries=0`
+alongside Chromium and gateway tests. Neither the quit timeout nor Vite
+`EPERM` occurred in three cleanups. The journey passed once and failed twice
+before shutdown at the frame drag (x stayed zero for 15 s, line 364 of
+`design-canvas-electron-journey.ts`, `orkestrator-test-run.JtfOHl/electron1131.log.gz`).
+A separate focused run with `--repeat-each=1` and run ID
+`design-2a31ba7a-single` passed in 162.9 s, including shutdown.
+`mise run test:logged -- --name design-cleanup -- bun test ./tests/unit/design-qualification-processes.test.ts --parallel=1 --rerun-each=5 --only-failures`
+also passed 5/5. The drag failure is separate from this open case.
+
+The graceful deadline remains a qualification requirement. A recurrence needs the watched PIDs and survivor states from the timeout diagnostic to distinguish a live descendant from an unreaped process.

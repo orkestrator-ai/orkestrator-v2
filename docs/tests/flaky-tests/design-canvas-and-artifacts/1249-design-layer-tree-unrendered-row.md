@@ -310,3 +310,22 @@ not the deadline the 2026-11-15 resolution covered; the case stays open.
 - **Needed:** time the service host's `hierarchy` call (start, renderer
   launch, reply) in a failing run; the trace of a failing attempt shows only
   the missing row.
+
+## Investigation (2026-12-16)
+
+Linux, base `fc552f5ce0`, host reachability check off. The unchanged mobile
+journey passed 12/12 in 72.6 s alongside the Electron, gateway and contended
+backend owners. Command:
+`mise run test:logged -- --name layer1249 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/DesignCanvasAccessibility.spec.ts --project mobile-chromium -g "unrendered frame" --repeat-each=12 --retries=0 --workers=4`.
+
+A temporary copy with two workers intercepted frame hierarchy replies,
+scheduled delivery 1.6 s later and sampled the mounted rows after End.
+It passed 12/12 in 219.6 s. Another three attempts gated large replies
+until End (3/3 in 90.0 s). The first two logged no held reply at End, so
+this does not prove the gate controlled the backend path. Neither experiment
+reproduced the missing row. Removed the diagnostic copy.
+
+Keep open. On a failing run capture whether focus reached Pricing, whether
+it expanded, when `design_hierarchy` started and finished, and which rows
+were mounted. The tree pins the focused row even outside the virtual window,
+so seeing Pricing alone would not establish whether its child was loaded.

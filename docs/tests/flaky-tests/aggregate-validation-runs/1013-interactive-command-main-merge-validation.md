@@ -212,3 +212,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   (docker-image topology gate) and design-canvas-and-artifacts (content-server
   browser) with an isolated rerun, or a lead decision that reports above the
   60 s watchdog from a stalled host need no further tracking.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Ran the literal prompt and rootless budget cases in a
+two-worker backend selection with nine passes. Need the browser sandbox error and
+tmux and Tailscale process timelines to distinguish rejection from an expired
+watchdog.

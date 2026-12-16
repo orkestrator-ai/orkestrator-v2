@@ -152,3 +152,10 @@ budget. The owning links and isolated failures below cover the named cases.
     unnamed. Only two design-canvas failures are identified in the record.
 - **Tried:** the existing rerun notes identify the two design-canvas failures.
 - **Needed:** Recover the nine names and symptoms from the original rerun and record their owner results or disposition.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Repeated the current native popup owner twice with two
+Chromium workers, 4/4 passed. The incomplete run identifies only two of eleven
+failures. Need the other nine titles and owner results before assigning a shared
+cause.

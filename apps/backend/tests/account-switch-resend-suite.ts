@@ -5,9 +5,8 @@
  *
  * Each platform has its own `account-switch-<platform>-live.test.ts` that calls
  * `defineAccountSwitchSuite`, so `bun test --parallel` runs the platforms on separate
- * workers. Within a platform the scenarios are `test.concurrent`: each one boots its
- * own host (own temp root, HOME, data dir, port 0), so they overlap, and the 20 s
- * settle window that proves "no second resend" is waited out by all of them at once.
+ * workers. Each concurrent scenario boots its own isolated host. The runner
+ * bounds concurrent starts and overlaps the 20 s duplicate checks with new work.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 
@@ -41,13 +40,16 @@ function expectContinuedOnNewAccount(evidence: StackEvidence, expectedResends = 
 }
 
 function expectOneModeAcrossTheMove(evidence: StackEvidence): void {
+  expect(new Set(evidence.launches.map((launch) => launch.account))).toEqual(
+    new Set(["soonest", "later"]),
+  );
   const modes = new Set(evidence.launches.map((launch) => launch.permissionMode));
   expect(modes.size).toBe(1);
 }
 
 export function defineAccountSwitchSuite(platform: StackPlatform): void {
   describe(`automatic switching on the pinned ${platform}`, () => {
-    // Concurrent tests all start together, so a missing CLI skips them all alike.
+    // A missing CLI affects every scenario on this platform.
     const scenarioTest = CLIS[platform] ? test.concurrent : test.skip;
 
     beforeAll(() => {

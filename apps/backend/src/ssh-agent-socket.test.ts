@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import * as shell from "./core/shell.js";
 import { commandOutput } from "./ssh-agent-socket.js";
 
 const directories: string[] = [];
@@ -22,10 +23,33 @@ async function fakeCommand(body: string): Promise<string> {
 
 describe("commandOutput", () => {
   test("returns trimmed stdout", async () => {
-    expect(await commandOutput(await fakeCommand("printf ' /tmp/agent.sock\\n'"), [])).toBe(
+    // Exercise normalization independently of process scheduling. The timeout
+    // and output-limit cases below still run real commands.
+    const run = spyOn(shell, "runCommand").mockResolvedValue({
+      stdout: " /tmp/agent.sock\n",
+      stderr: "",
+    });
+    try {
+      expect(await commandOutput("probe", ["socket"])).toBe("/tmp/agent.sock");
+      expect(run).toHaveBeenCalledWith("probe", ["socket"], {
+        timeoutMs: 3_000,
+        maxOutputBytes: 256 * 1024,
+      });
+    } finally {
+      run.mockRestore();
+    }
+  });
+
+  test("a real command's stdout reaches the caller trimmed", async () => {
+    // The same success path through a real subprocess. The explicit deadline is
+    // only an upper bound for a command that exits at once: the default three
+    // seconds is what a busy host missed (flake 10331), and the default limits
+    // are pinned by the test above.
+    const command = await fakeCommand("printf ' %s\\n' \"$1\"");
+    expect(await commandOutput(command, ["/tmp/agent.sock"], { timeoutMs: 20_000 })).toBe(
       "/tmp/agent.sock",
     );
-  });
+  }, 25_000);
 
   test("empty output is no answer", async () => {
     expect(await commandOutput(await fakeCommand("exit 0"), [])).toBeUndefined();

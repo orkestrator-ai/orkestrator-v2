@@ -65,3 +65,12 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   renewal) and previews-annotations-and-gateway (the `:defined` check's
   120 ms wall-clock window), which can cite these isolated passes; both are
   wall-clock assertions the 60 s floor does not touch.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Boot probes passed the contention exercise. The
+desktop shadow owner passed 48/48 over three one-worker runs. Need timer callback
+times during the 120 ms assertion and a shell renewal timeline. Neither wait is
+controlled by the aggregate watchdog. The complete container-readiness-boot-wait
+owner passed three times each on cores 9 and 7 with three burners and one Bun
+worker (24/24 on core 7). These are real shell probes against fake Docker.

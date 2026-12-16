@@ -11,6 +11,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { policyQualificationCli } from "../../../tests/conformance/execution-policy/vendor-cli";
+import { createScenarioAdmission } from "./account-switch-admission";
 import { scenarioFailureOutput } from "./account-switch-evidence";
 import {
   createStackPaths,
@@ -24,8 +25,13 @@ import {
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../..");
 
-/** Each scenario waits out a 20 s settle window, so the budget covers boot plus that. */
+/** Covers waiting for a slot, boot, the scenario and the 20 s settle window. */
 export const SCENARIO_TIMEOUT_MS = 240_000;
+
+// Two workers can otherwise cold-start twenty backends, bridges and CLIs
+// together. Limit just the active part per worker, leaving the settle windows
+// concurrent and the two reviewers or tabs inside a scenario on the same bridge.
+const admission = createScenarioAdmission(3);
 
 export const CLIS: Record<StackPlatform, string | undefined> = {
   claude: policyQualificationCli("claude"),
@@ -63,6 +69,16 @@ export async function runScenario(
   platform: StackPlatform,
   scenario: StackScenario,
 ): Promise<StackEvidence> {
+  const deadline = Date.now() + SCENARIO_TIMEOUT_MS - 5_000;
+  return admission.run(deadline, (release) => runHost(platform, scenario, deadline, release));
+}
+
+async function runHost(
+  platform: StackPlatform,
+  scenario: StackScenario,
+  deadline: number,
+  release: () => void,
+): Promise<StackEvidence> {
   const paths = await createStackPaths(platform, CLIS[platform]!);
   try {
     const host = Bun.spawn(
@@ -77,9 +93,12 @@ export async function runScenario(
         env: stackEnvironment(paths),
         stdout: "pipe",
         stderr: "pipe",
+        ipc(message) {
+          if (message === "settling") release();
+        },
       },
     );
-    const timer = setTimeout(() => host.kill("SIGKILL"), SCENARIO_TIMEOUT_MS - 5_000);
+    const timer = setTimeout(() => host.kill("SIGKILL"), Math.max(0, deadline - Date.now()));
     const [stdout, stderr, status] = await Promise.all([
       new Response(host.stdout).text(),
       new Response(host.stderr).text(),

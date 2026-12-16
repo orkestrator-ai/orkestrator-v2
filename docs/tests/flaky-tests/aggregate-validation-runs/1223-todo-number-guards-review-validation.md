@@ -80,3 +80,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case in native-agents-and-transcripts for the
   NativeMessage copy-button lookup, which can cite this isolated pass and
   the 2026-10-28 aggregate failure.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. NativeMessage passed with three workers. Capture the
+metadata row and accessible button name at the missed lookup. The original 308 ms
+failure was inside the test, well before a run deadline.

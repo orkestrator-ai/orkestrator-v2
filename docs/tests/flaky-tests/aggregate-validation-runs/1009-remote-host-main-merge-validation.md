@@ -94,3 +94,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   coordinator-and-multi-review (registry dedupe) with an isolated rerun; for
   the two SIGKILLs, a recurrence that captures the killing signal source, or a
   lead decision that an unexplained one-off worker kill needs no tracking.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The registry-coordinator and artifact service-gaps
+owners passed with three and two workers respectively. DiskUsageSettings passed at
+two workers. Need sender or memory-pressure evidence for the Claude task and
+worker kills. Exit 137 alone cannot establish a timeout.

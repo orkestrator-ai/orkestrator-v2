@@ -1,7 +1,7 @@
 # Pipeline reviewer sign-in: first controlled auth poll is missing
 
 - **ID:** 10152
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-08
 - **Base:** `922113751a42ebfbb30e5f03656ec6ccb55abcf6`
 - **Observed head:** `c23a6825f` on `flaky-sweep-backend-1ba4c1b7af1f-r1`.
@@ -44,3 +44,13 @@ Evidence: `review-validation-e52940ed-ac1a-493c-989c-41a8b55e8251/validation-05.
 
 On a future failure, check when the poll was scheduled and whether its delay
 matched the delay intercepted by the test.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+Same test and failure as [10190](10190-pipeline-reviewer-switch-auth-poll.md). The counts below are shared.
+
+- **Root cause:** The code appears when React commits the details. A passive effect arms the initial poll later. Finding the text did not guarantee a timer was ready to advance.
+- **Fix:** Already in `a539bacb1` (#2714). The test waits for exactly one pending timer before advancing. Both advance counts and the check for two auth reads remain. No further code change.
+- **Reproduced:** yes — delayed initial timer registration by 150 ms in a temporary local probe. With just the first pending-count wait removed to restore the old sequence, `mise run test:logged -- --name poll-delay --show-output -- bun --cwd=apps/web test ./src/components/build-pipeline/PipelineFlowView.test.tsx --parallel=1 --rerun-each=5 -t 'switching reviewers'` failed 5/5 (expected 1, received 0). Restoring the wait under the same delay passed 5/5. Removed the delay.
+- **Stress:** `mise run test:logged -- --name poll-owner --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bun --cwd=apps/web test ./src/components/build-pipeline/PipelineFlowView.test.tsx --parallel=1 --rerun-each=5 --only-failures` passed 345/345 (five full runs, three unpinned burners). The node client was fake throughout.

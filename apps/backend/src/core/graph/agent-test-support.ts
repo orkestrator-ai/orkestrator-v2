@@ -176,6 +176,7 @@ export class FakeAgentProvider {
 
   /** The account-switching verdict; only a test exercising it sets one. */
   usageLimitStop?: BuildPipelineProvider["usageLimitStop"];
+  hasPendingLimitStop?: BuildPipelineProvider["hasPendingLimitStop"];
 
   /** Called at each status read: a test may crash there. */
   beforeObserve?: (sessionId: string) => Promise<void> | void;
@@ -192,6 +193,7 @@ export class FakeAgentProvider {
     return {
       agent: this.agent,
       ...(this.usageLimitStop ? { usageLimitStop: this.usageLimitStop } : {}),
+      ...(this.hasPendingLimitStop ? { hasPendingLimitStop: this.hasPendingLimitStop } : {}),
       createSession: async (
         _phase: string,
         _label: string,

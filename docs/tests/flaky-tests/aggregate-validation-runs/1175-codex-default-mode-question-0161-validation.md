@@ -137,3 +137,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   no rerun.
 - **Needed:** the failure symptom and an owning case in agent-bridges with an
   isolated rerun, or a recurrence.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. The complete catalogue steer owner passed in a
+two-worker Claude run with 105 passes overall. Need the missing coalescing error
+and UUID counts from a failure. Its old isolated file duration does not identify a
+deadline.

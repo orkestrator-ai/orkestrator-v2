@@ -151,3 +151,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case in native-agents-and-transcripts (or web-ui) for
   the spec, with its symptom and an isolated rerun, when it recurs; this case
   can then close.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Included CodexSubagentCards in the five-worker
+Chromium batch. The cold restart case did not fail. Need the nine-worker failure
+trace to distinguish card count from restore timing. The 17-spec Chromium run used
+five workers and zero retries (223 passed, 32 skipped, one failure in 10326).

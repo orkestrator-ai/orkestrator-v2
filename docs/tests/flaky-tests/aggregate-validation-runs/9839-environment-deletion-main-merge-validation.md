@@ -344,3 +344,12 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   failures with owner reruns recorded against owning cases, or a lead
   decision that unnamed, never-rerun preparation failures need no further
   tracking.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Boot probes passed the contention exercise. The
+tracked-file owner already waits for capacity. Need elapsed Git and shell phases
+on a failing host and names of the interrupted preparation tests. The complete
+container-readiness-boot-wait owner passed three times each on cores 9 and 7 with
+three burners and one Bun worker (24/24 on core 7). These are real shell probes
+against fake Docker.

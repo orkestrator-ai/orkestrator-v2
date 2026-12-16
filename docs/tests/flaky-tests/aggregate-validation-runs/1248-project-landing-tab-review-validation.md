@@ -161,3 +161,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   gateway-token copy, ideally with the 9918 fix applied to it (await
   `findByRole` for `Gateway token copied`); then this case can close as
   covered.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. GlobalSettings passed twice at three workers. Need
+clipboard completion and the copied-label render order at the failed lookup before
+changing the assertion. A suite timeout cannot explain the 157 ms miss.

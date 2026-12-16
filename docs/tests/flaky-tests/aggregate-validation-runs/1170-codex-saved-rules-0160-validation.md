@@ -134,3 +134,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case for `queues a local stop behind a background
   start` in environments-and-containers with the failure symptom, or a
   recurrence after the 60 s floor showing it was a starved default deadline.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. commands-registry-environments passed in the
+two-worker backend selection. The old queued-stop failure also occurred twice
+alone. Need the original start and stop sequence and rejection before attributing
+it to parallelism.

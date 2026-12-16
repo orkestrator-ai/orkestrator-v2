@@ -73,6 +73,18 @@ describe("the contention-sensitive list", () => {
     }
   });
 
+  test.each(["default", "all"] as const)(
+    "%s admits the SIGKILL recovery fixture only after waiting for capacity",
+    (tier) => {
+      const file = "src/core/build-pipeline/service-recovery.test.ts";
+      const paths = ["src", "tests"];
+      const select = (group: "tolerant" | "sensitive") =>
+        tierArguments(tier, repositoryRoot, "apps/backend", paths, group);
+      expect(select("tolerant")).toContain(`--path-ignore-patterns=${file}`);
+      expect(select("sensitive")).toContain(`./${file}`);
+    },
+  );
+
   test("the root sweep keeps both deadline-driven owners out of the tolerant pool", () => {
     const bandwidthMeter = "e2e/agent-testing/remote-bandwidth-meter.test.ts";
     const uiPerf = "tests/unit/multi-environment-ui-perf.integration.test.ts";

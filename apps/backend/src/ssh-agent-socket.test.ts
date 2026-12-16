@@ -40,6 +40,17 @@ describe("commandOutput", () => {
     }
   });
 
+  test("a real command's stdout reaches the caller trimmed", async () => {
+    // The same success path through a real subprocess. The explicit deadline is
+    // only an upper bound for a command that exits at once: the default three
+    // seconds is what a busy host missed (flake 10331), and the default limits
+    // are pinned by the test above.
+    const command = await fakeCommand("printf ' %s\\n' \"$1\"");
+    expect(await commandOutput(command, ["/tmp/agent.sock"], { timeoutMs: 20_000 })).toBe(
+      "/tmp/agent.sock",
+    );
+  }, 25_000);
+
   test("empty output is no answer", async () => {
     expect(await commandOutput(await fakeCommand("exit 0"), [])).toBeUndefined();
   });

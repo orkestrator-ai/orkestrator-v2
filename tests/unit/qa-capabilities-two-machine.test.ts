@@ -181,6 +181,62 @@ sleep() { :; }`,
   }
 });
 
+test.each([
+  ["a live session is recognised and keeps its recovery evidence", "S", true],
+  ["a zombie-only session is not live, so cleanup removes the run", "Z", false],
+] as const)("the unmodified session probe: %s", async (_name, state, live) => {
+  // The escalation test above stubs session_live whole. This one runs the real
+  // ps/awk predicate once per attempt against a fake process table, with no
+  // worker to signal, so it covers live-session recognition without escalation.
+  const pid = fakePid(16);
+  const other = fakePid(17);
+  let fakeTable = true;
+  const remote = new RemoteCapabilityRun(
+    "fixture",
+    id(),
+    async (host, command, input, ms, signal) => {
+      let script = String(input);
+      if (fakeTable) {
+        script = script.replace(
+          "session_live() {",
+          `
+worker_is_ours() { return 1; }
+ps() {
+  [[ "$*" == "-eo sid=,stat=" ]] || return 1
+  printf '%7s %s\\n' "${other}" S "${pid}" "${state}" "${pid}" Z
+}
+kill() { printf '%s\\n' "$*" >>"$R/signal-attempts"; return 1; }
+session_live() {`,
+        );
+      }
+      return fakeSsh(host, command, script, ms, signal);
+    },
+  );
+  await remote.allocate();
+  const pidFile = path.join(remote.root, "backend.pid");
+  const token = path.join(remote.root, "token");
+  try {
+    await writeFile(pidFile, `${pid} 42\n`);
+    await writeFile(token, "fixture-token");
+    if (live) {
+      await expect(remote.cleanup(false)).rejects.toThrow("remote backend session still exists");
+      expect(await readFile(token, "utf8")).toBe("fixture-token");
+      expect(await readFile(pidFile, "utf8")).toBe(`${pid} 42\n`);
+    } else {
+      expect(await remote.cleanup(false)).toBe("removed");
+      await expect(readFile(token)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    // worker_is_ours is false, so nothing escalates.
+    await expect(readFile(path.join(remote.root, "signal-attempts"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  } finally {
+    fakeTable = false;
+    await rm(pidFile, { force: true });
+    await remote.cleanup(false);
+  }
+});
+
 test("forward spawn errors reach cleanup with a nonzero exit, with multiplexing and backgrounding disabled", async () => {
   let args: string[] = [];
   const failures: string[] = [];

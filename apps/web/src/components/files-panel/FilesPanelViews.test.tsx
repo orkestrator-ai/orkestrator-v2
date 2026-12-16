@@ -671,7 +671,9 @@ describe("files panel views", () => {
     // The callback starts the mutation. Only dismissal marks the end of the
     // interaction and makes it safe to open another context menu.
     const waitForDismissal = () =>
-      waitFor(() => expect(screen.queryByRole("dialog", { name: "New folder" })).toBeNull());
+      waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "New folder" }) === null).toBe(true),
+      );
     await waitFor(() => expect(onCreateFolder).toHaveBeenCalledWith("src", "hooks"));
     await waitForDismissal();
     expect(appCommandStore(filesPanelStore).getState().expandedFolders).toContain("src");

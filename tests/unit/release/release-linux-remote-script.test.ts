@@ -433,28 +433,17 @@ describe("release-linux-remote.sh", () => {
     );
   }
 
-  // Counts every read of the checkout lock (`lock_holder`, and the build's own
-  // check before releasing it) so a test can wait for real polls, not a timer.
+  // Counts every `readlink` the script and its build make, which is how both
+  // read the lock's holder. The follower reads it once per wait for the lock.
   function countLockReads(): () => number {
+    const real = Bun.which("readlink");
+    if (!real) throw new Error("readlink is not on PATH");
     const reads = path.join(dir, "lock-reads");
-    const readlink = Bun.which("readlink");
-    if (!readlink) throw new Error("readlink is not on PATH");
     stub(
       "readlink",
-      [
-        'for arg in "$@"; do',
-        `  case "$arg" in */lock) printf 'x\\n' >>${JSON.stringify(reads)} ;; esac`,
-        "done",
-        `exec ${JSON.stringify(readlink)} "$@"`,
-      ].join("\n"),
+      [`echo read >> ${JSON.stringify(reads)}`, `exec ${JSON.stringify(real)} "$@"`].join("\n"),
     );
-    return () => {
-      try {
-        return readFileSync(reads, "utf8").length / 2;
-      } catch {
-        return 0;
-      }
-    };
+    return () => (existsSync(reads) ? readFileSync(reads, "utf8").split("\n").length - 1 : 0);
   }
 
   test("build returns only once the finished build has released the checkout lock", async () => {
@@ -463,11 +452,12 @@ describe("release-linux-remote.sh", () => {
     const head = commit("second");
     const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held. At
-    // most one of these reads is the build's own check before its gated release,
-    // so the follower has polled at least twice.
-    const before = lockReads();
-    await waitFor("the follower to poll the held lock", () => lockReads() >= before + 3);
+    // Several of the follower's lock checks pass with the result recorded and
+    // the lock still held. After the result the build itself reads the lock
+    // once more (just before its gated removal), so four reads include at
+    // least three of the follower's.
+    const readsAtResult = lockReads();
+    await waitFor("the follower to check the lock", () => lockReads() >= readsAtResult + 4);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

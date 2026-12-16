@@ -21,7 +21,9 @@ setMermaidRenderer(async () => ({
   edges: 1,
   renderDigest: "width-fixture",
 }));
-const image = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+// An intrinsic size larger than the viewport exercises the gallery's fit scale.
+const gallerySvg = svg.replace("<svg ", '<svg width="1600" height="800" ');
+const image = `data:image/svg+xml,${encodeURIComponent(gallerySvg)}`;
 const galleryItems = [{ title: "Width fixture", element: () => null, load: async () => image }];
 const tableCell = "Old  Town, UK\tEast";
 

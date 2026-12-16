@@ -82,3 +82,68 @@ test("CSV copy pastes an HTML table with intact cells and whitespace", async ({
     'Name,Value\n"Old  Town, UK\tEast",Contents\n',
   );
 });
+
+test("gallery pinches around the cursor, pans on both axes and resets to fit", async ({ page }) => {
+  await page.goto("/expanded-viewers?viewer=gallery");
+  await page.getByRole("button", { name: "Open gallery" }).click();
+  const dialog = page.getByRole("dialog");
+  const image = dialog.getByRole("img");
+  await expect(dialog).toContainText("1600 × 800");
+  await dialog.evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished));
+  });
+  const before = (await image.boundingBox())!;
+  const clientX = Math.round(before.x + before.width / 4);
+  const clientY = Math.round(before.y + before.height / 3);
+  const wheel = (init: Pick<WheelEventInit, "ctrlKey" | "deltaX" | "deltaY">) =>
+    image.evaluate((el, options) => el.dispatchEvent(new WheelEvent("wheel", options)), {
+      bubbles: true,
+      cancelable: true,
+      clientX,
+      clientY,
+      ...init,
+    });
+  expect(await wheel({ ctrlKey: true, deltaY: -100 * Math.log(2) })).toBe(false);
+  await expect
+    .poll(async () => (await image.boundingBox())?.width)
+    .toBeCloseTo(before.width * 2, 0);
+  const enlarged = (await image.boundingBox())!;
+  expect(enlarged.x).toBeCloseTo(2 * before.x - clientX, 0);
+  expect(enlarged.y).toBeCloseTo(2 * before.y - clientY, 0);
+  expect(await wheel({ deltaX: 24, deltaY: -14 })).toBe(false);
+  await expect.poll(async () => (await image.boundingBox())?.x).toBeCloseTo(enlarged.x - 24, 0);
+  const panned = (await image.boundingBox())!;
+  expect(panned.y).toBeCloseTo(enlarged.y + 14, 0);
+  expect(panned.width).toBe(enlarged.width);
+  expect(await wheel({ ctrlKey: true, deltaY: 100 * Math.log(2) })).toBe(false);
+  await expect.poll(async () => (await image.boundingBox())?.width).toBeCloseTo(before.width, 0);
+  expect(await wheel({ deltaX: 10000, deltaY: 10000 })).toBe(false);
+  await expect.poll(async () => (await image.boundingBox())!.x).toBeLessThan(0);
+  await expect(image).toBeInViewport();
+  await dialog.getByRole("button", { name: "Fit to window" }).click();
+  await expect.poll(() => image.boundingBox()).toEqual(before);
+
+  // A two-finger swipe can also start directly from fit.
+  expect(await wheel({ deltaX: -12, deltaY: 18 })).toBe(false);
+  await expect.poll(async () => (await image.boundingBox())?.x).toBeCloseTo(before.x + 12, 0);
+  expect((await image.boundingBox())!.width).toBeCloseTo(before.width, 0);
+  // Safari gives cumulative scale, including when several changes arrive in one frame.
+  await image.evaluate(
+    (el, point) => {
+      for (const scale of [1, 1.5, 2]) {
+        const event = new MouseEvent(scale === 1 ? "gesturestart" : "gesturechange", {
+          bubbles: true,
+          cancelable: true,
+          ...point,
+        });
+        el.dispatchEvent(Object.assign(event, { scale }));
+      }
+    },
+    { clientX, clientY },
+  );
+  await expect
+    .poll(async () => (await image.boundingBox())?.width)
+    .toBeCloseTo(before.width * 2, 0);
+  await page.keyboard.press("0");
+  await expect.poll(() => image.boundingBox()).toEqual(before);
+});

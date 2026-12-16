@@ -33,8 +33,15 @@ const STEP = 1.25;
 
 type Zoom = { mode: "fit" } | { mode: "free"; scale: number; x: number; y: number };
 
-function clamp(scale: number): number {
-  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+function clamp(scale: number, fit = 1): number {
+  // Very large images may already fit below the usual minimum.
+  return Math.min(MAX_SCALE, Math.max(Math.min(fit, MIN_SCALE), scale));
+}
+
+// Leave a grab area visible after inertial scrolling, even for a tiny image.
+function panOffset(offset: number, imageSize: number, stageSize: number): number {
+  const visible = Math.min(32, imageSize, stageSize);
+  return Math.max(visible - imageSize, Math.min(stageSize - visible, offset));
 }
 
 function canCopyImages(): boolean {
@@ -137,7 +144,7 @@ export function MediaGalleryDialog({
   const setScale = (scale: number) => {
     const stage = stageRef.current;
     if (!natural || !stage) return;
-    const next = clamp(scale);
+    const next = clamp(scale, fitScale);
     setZoom({
       mode: "free",
       scale: next,
@@ -145,6 +152,76 @@ export function MediaGalleryDialog({
       y: (stage.clientHeight - natural.height * next) / 2,
     });
   };
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!open || !stage || !natural || !natural.width || !natural.height) return;
+
+    const move = (clientX: number, clientY: number, factor: number, dx = 0, dy = 0) => {
+      const { left, top, width, height } = stage.getBoundingClientRect();
+      const anchorX = clientX - left;
+      const anchorY = clientY - top;
+      // Fit follows the current window, which may have resized since load.
+      const fit = Math.min(1, width / natural.width, height / natural.height);
+      if (fit <= 0) return;
+      setZoom((previous) => {
+        const start =
+          previous.mode === "free"
+            ? previous
+            : {
+                scale: fit,
+                x: (width - natural.width * fit) / 2,
+                y: (height - natural.height * fit) / 2,
+              };
+        const scale = clamp(start.scale * factor, fit);
+        const ratio = scale / start.scale;
+        // Keep the same image point under the cursor, even at the zoom limits.
+        const x = anchorX + (start.x - anchorX) * ratio - dx;
+        const y = anchorY + (start.y - anchorY) * ratio - dy;
+        return {
+          mode: "free",
+          scale,
+          x: panOffset(x, natural.width * scale, width),
+          y: panOffset(y, natural.height * scale, height),
+        };
+      });
+    };
+
+    // Chromium delivers trackpad pinch as Ctrl+wheel. React's passive wheel
+    // listener cannot prevent page zoom or scrolling the transcript underneath.
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : 1;
+      const dx = event.deltaX * (event.deltaMode === 2 ? stage.clientWidth : unit);
+      const dy = event.deltaY * (event.deltaMode === 2 ? stage.clientHeight : unit);
+      if (event.ctrlKey || event.metaKey) {
+        if (dy) move(event.clientX, event.clientY, Math.exp(-dy / 100));
+      } else if (dx || dy) {
+        move(event.clientX, event.clientY, 1, dx, dy);
+      }
+    };
+    // Safari reports cumulative scale from the beginning of each pinch.
+    let lastScale = 1;
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      lastScale = 1;
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      const { scale, clientX, clientY } = event as MouseEvent & { scale: number };
+      if (!Number.isFinite(scale) || scale <= 0) return;
+      move(clientX, clientY, scale / lastScale);
+      lastScale = scale;
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    stage.addEventListener("gesturestart", onGestureStart);
+    stage.addEventListener("gesturechange", onGestureChange);
+    return () => {
+      stage.removeEventListener("wheel", onWheel);
+      stage.removeEventListener("gesturestart", onGestureStart);
+      stage.removeEventListener("gesturechange", onGestureChange);
+    };
+  }, [open, natural]);
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.target instanceof HTMLButtonElement && (event.key === " " || event.key === "Enter"))
@@ -248,7 +325,7 @@ export function MediaGalleryDialog({
         <DialogTitle className="sr-only">Image preview: {title}</DialogTitle>
         <DialogDescription className="sr-only">
           Use the arrow keys for previous and next, plus and minus to zoom, 0 to fit and 1 for
-          original size.
+          original size. On a trackpad, pinch to zoom and slide two fingers to pan.
         </DialogDescription>
         <div
           className="flex min-w-0 items-center gap-1"

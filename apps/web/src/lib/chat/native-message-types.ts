@@ -261,6 +261,8 @@ export interface NativeBasePart {
    * the same way but mean different things in a transcript.
    */
   imageSource?: "attachment" | "generated" | "viewed";
+  /** Stored pipeline row before splitting into display blocks. */
+  pipelineImageRow?: { messageId: string; pipelineMessageIndex: number };
   /** How long a `progress` sub-line's tool call has been running. */
   elapsedMs?: number;
   /** Severity of a `status` row, and of an advisory rendered as one. */

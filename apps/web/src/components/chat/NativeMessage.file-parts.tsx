@@ -162,6 +162,7 @@ export function FilePart({
   containerId,
   eagerPreview = false,
   detailRef,
+  pipelineImageRow,
   alwaysImage = false,
   hideThumbnailCaption = false,
   onLoadUnavailable,
@@ -184,6 +185,7 @@ export function FilePart({
    * the filename-extension heuristic must not decide for it.
    */
   alwaysImage?: boolean;
+  pipelineImageRow?: Extract<NativeMessagePart, { type: "image" }>["pipelineImageRow"];
   /**
    * Show a thumbnail tile as the image alone. A user's own attachment needs no
    * filename caption; the name stays available to assistive technology.
@@ -211,10 +213,13 @@ export function FilePart({
         ? {
             environmentId: scope.environmentId,
             logicalSessionKey: scope.logicalSessionKey,
-            messageId,
+            messageId: pipelineImageRow?.messageId ?? messageId,
+            ...(pipelineImageRow && {
+              pipelineMessageIndex: pipelineImageRow.pipelineMessageIndex,
+            }),
           }
         : undefined,
-    [messageId, scope],
+    [messageId, scope, pipelineImageRow],
   );
   const cacheKey = mediaCacheKey({ path, fileUrl, detailRef, containerId }, pin);
   // The transcript's node: its files are read and cached for it (plan item 4007).

@@ -137,6 +137,7 @@ export function mediaStreamTarget(
  * message keeps showing that version after the file is overwritten.
  */
 export interface MediaPinScope {
+  pipelineMessageIndex?: number;
   environmentId: string;
   logicalSessionKey: string;
   messageId: string;
@@ -172,7 +173,13 @@ export function mediaCacheKey(reference: MediaReference, pin?: MediaPinScope): s
     reference.detailRef,
   );
   return pin
-    ? JSON.stringify(["pinned", pin.environmentId, pin.logicalSessionKey, pin.messageId, key])
+    ? JSON.stringify([
+        pin.pipelineMessageIndex === undefined ? "pinned" : "pipeline-image",
+        pin.environmentId,
+        pin.logicalSessionKey,
+        pin.messageId,
+        key,
+      ])
     : key;
 }
 

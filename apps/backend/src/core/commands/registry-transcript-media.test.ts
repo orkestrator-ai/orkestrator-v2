@@ -1,5 +1,5 @@
 /**
- * `transcript_media_pin` reads a file only through the registered readers,
+ * `transcript_media_pin` uses the registered readers for workspace files,
  * refuses another environment's container, and answers with the first bytes
  * a message showed after the file is overwritten.
  */

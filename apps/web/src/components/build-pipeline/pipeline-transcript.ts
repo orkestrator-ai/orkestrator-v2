@@ -596,6 +596,17 @@ export function toPipelineTranscriptRows(
       ...(modelId ? { modelId } : {}),
       ...(asString(raw.turnId) ? { turnId: asString(raw.turnId) } : {}),
     };
+    // A display block may get a new id. Keep the original row address for
+    // temporary image reads so the backend can check a single stored row.
+    for (const part of message.parts) {
+      if (
+        part.type === "image" &&
+        part.imageSource === "viewed" &&
+        part.fileUrl?.startsWith("file:///tmp/")
+      ) {
+        part.pipelineImageRow = { messageId: message.id, pipelineMessageIndex: index };
+      }
+    }
     const rows = normalizeNativeMessages([message]).filter(hasRenderableContent);
     transcript.push(...rows);
   });

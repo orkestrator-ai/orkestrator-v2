@@ -77,7 +77,7 @@ Use that, as follows:
    Opening the file with a Read tool is not enough; the image must be in the
    message.
 
-Path rules the renderer enforces: the path must be absolute and inside
+For Markdown images, the path must be absolute and inside
 Orkestrator-managed workspace storage (your worktree) or the container's
 `/workspace`. Files under `/tmp`, other directories outside the workspace, and
 project-home checkouts show a placeholder instead of the image. Use PNG, JPEG,

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:8b49bc340d8b9aade82669e5b0aecbe1bddd0b3c3f57d00b7aa4370319eb1c97",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "containerId": {},
+        "environmentId": {},
+        "logicalSessionKey": {},
+        "messageId": {},
+        "path": {},
+        "pipelineMessageIndex": {}
+      },
+      "type": "object"
+    }
+  }
+}

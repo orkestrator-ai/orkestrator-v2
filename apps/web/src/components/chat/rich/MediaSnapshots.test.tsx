@@ -15,6 +15,8 @@ import { RichMessageContext, RichTranscriptScopeContext } from "@/lib/chat/rich-
 import { clearMediaResolverInflight } from "@/lib/chat/rich-markdown/media-resolver";
 import { cachedToolDetails, ToolDetailLoaderContext } from "@/components/chat/NativeMessage.shared";
 import { mediaCacheKey } from "@/lib/chat/rich-markdown/media-resolver";
+import { toPipelineTranscriptRows } from "@/components/build-pipeline/pipeline-transcript";
+import { ImagePart } from "@/components/chat/NativeMessage.notice-parts";
 import { FilePart } from "@/components/chat/NativeMessage.file-parts";
 import { MarkdownImage } from "./MediaBlock";
 
@@ -88,6 +90,56 @@ afterEach(() => {
 });
 
 describe("pinned transcript images", () => {
+  test("a pipeline image tool read names the original stored row even after display splitting", async () => {
+    const rows = toPipelineTranscriptRows(
+      [
+        { id: "prompt", role: "user", content: "fixture" },
+        {
+          id: "original",
+          role: "assistant",
+          parts: [
+            { type: "text", content: "Preview" },
+            {
+              type: "image",
+              imageSource: "viewed",
+              filename: "/tmp/m.png",
+              fileUrl: "file:///tmp/m.png",
+              content: "m.png",
+            },
+          ],
+        },
+      ],
+      "codex",
+      MESSAGE_AT,
+    );
+    const block = rows.at(-1)!;
+    expect(block.id).toBe("original:text-block:1");
+    const part = block.parts[0]!;
+    if (part.type !== "image") throw new Error("Expected an image");
+    invokeMock.mockImplementation((name: string) =>
+      Promise.resolve(name === TRANSCRIPT_MEDIA_PIN_COMMAND ? pinResponse(png(90)) : undefined),
+    );
+    render(
+      <InMessage messageId={block.id}>
+        <ImagePart part={part} />
+      </InMessage>,
+    );
+    await waitFor(() => expect(imageSource()).toBe(`data:image/png;base64,${png(90)}`));
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toEqual([
+      [
+        TRANSCRIPT_MEDIA_PIN_COMMAND,
+        {
+          environmentId: "env-1",
+          logicalSessionKey: "tab-1",
+          messageId: "original",
+          pipelineMessageIndex: 1,
+          path: "/tmp/m.png",
+        },
+      ],
+    ]);
+    expect(calls("read_file_base64")).toEqual([]);
+  });
+
   test("a Markdown image in a message is read through its pin and cached by it", async () => {
     let onDisk = png(100);
     invokeMock.mockImplementation((command: string) =>

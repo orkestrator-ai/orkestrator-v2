@@ -3,12 +3,14 @@
  * bytes of a local image as the naming message first showed it.
  *
  * A saved pin answers without reading anything. Otherwise the file is read
- * ONLY through the backend's existing readers, invoked as the registered
+ * through the backend's existing readers, invoked as the registered
  * commands so their confinement applies unchanged (as
  * `transcript_media_pdf_preview` does):
  * - `read_file_base64` for an absolute host path;
  * - `read_container_file_base64` for a `/workspace` path of the environment's
  *   own container (any other container id is refused).
+ * A local pipeline image read can also use the exact temporary file named
+ * by its stored provider row (see readPipelineImage).
  * Reader errors propagate unchanged, so the renderer reports the same
  * outside-workspace, denied and too-large states it does for a direct read.
  */
@@ -16,6 +18,8 @@ import { stat } from "node:fs/promises";
 import { transcriptMediaPinCommand } from "@orkestrator/protocol/contract/domains/transcripts";
 import type { TranscriptMediaPinResponse } from "@orkestrator/protocol/transcript-media-pins";
 import type { CommandContext } from "./context.js";
+import { isOutsideReadableRootsError } from "../path-safety.js";
+import { readPipelineImage } from "./pipeline-image-read.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { containerRelativePath, type CommandLookup } from "../transcript-artifacts/index.js";
 import { transcriptMediaPins, type TranscriptMediaFileRead } from "../native-agent/index.js";
@@ -94,9 +98,30 @@ export function registerTranscriptMediaCommands(
       });
     } else {
       if (!filePath.startsWith("/")) throw new Error("A host path must be absolute");
-      reference = `host:${filePath}`;
+      const index = args.pipelineMessageIndex;
+      const pipelineImage =
+        typeof index === "number" &&
+        filePath.startsWith("/tmp/") &&
+        environment.environmentType === "local" &&
+        !environment.projectHome &&
+        !environment.containerId;
+      // A plain Markdown reference cannot reuse a pipeline tool's saved copy.
+      reference = pipelineImage ? `pipeline-image:${filePath}` : `host:${filePath}`;
       read = async () => {
-        const bytes = await invokeReader(lookup, "read_file_base64", { filePath }, context);
+        // Prefer the normal reader even in a worktree hosted under /tmp.
+        let bytes: Uint8Array;
+        try {
+          bytes = await invokeReader(lookup, "read_file_base64", { filePath }, context);
+        } catch (error) {
+          if (!pipelineImage || !isOutsideReadableRootsError(error)) throw error;
+          return readPipelineImage(context.storage, {
+            environmentId,
+            logicalSessionKey,
+            messageId,
+            index,
+            filePath,
+          });
+        }
         const modifiedAt = await hostModifiedAt(filePath);
         return { bytes, ...(modifiedAt ? { modifiedAt } : {}) };
       };

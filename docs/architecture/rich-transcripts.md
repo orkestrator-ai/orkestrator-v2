@@ -473,8 +473,9 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   (`commands/registry-transcript-media.ts`, protocol
   `transcript-media-pins.ts`) instead of `read_file_base64` /
   `read_container_file_base64`. The backend invokes those same registered
-  readers on first use, so confinement and error states are unchanged. It
-  then saves the bytes as a pin keyed by environment, conversation, source
+  readers on first use. A local build stage also has a narrow fallback
+  for tool reads of temporary images (see below). The backend saves the
+  bytes as a pin keyed by environment, conversation, source
   message and reference (`native-agent/transcript-media-pins.ts`), and returns the saved
   copy from then on without touching the file. A provider-reported image
   behind a detail reference (a Read or view tool, an image part with a
@@ -493,10 +494,26 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   showing an earlier copy. A failed pin falls back to the direct read, which
   reports its own error as before.
   Pins are made on first display, not when the agent wrote the file. A
-  message first shown after its file was overwritten therefore holds the
+  workspace image first shown after its file was overwritten therefore holds the
   newer bytes. When the file's modification time (known for host files) is
   later than the row's clock, the image is labelled **Changed since**; a
   live copy is labelled **Current file** (`lib/chat/media-snapshot.ts`).
+- **Temporary pipeline images**: agents are instructed to keep even intermediate
+  screenshots in the workspace, under `.orkestrator/previews/` or the project's
+  Git-ignored preview folder, with a fresh name each time. A pipeline stage
+  reads stored messages without the native tab's tool detail references. For
+  a viewed image under `/tmp/`, the renderer supplies the original message
+  id and a row index before display splitting. The index is only a lookup
+  hint. On a path outside the usual roots, `commands/pipeline-image-read.ts`
+  checks one committed row in the same local environment and stage. Its
+  assistant image part must report the exact file name and URL as viewed.
+  The bounded host reader rejects symbolic links. The opened file must have
+  one link, belong to the backend user, have a change time between stage
+  start and the recorded view, and match a supported raster signature.
+  This keeps a reused scratch name from silently substituting a newer file.
+  The pin has its own key. Markdown, container reads and general file commands
+  gain no access to the host temporary directory. If the file disappeared
+  before first display, the preview stays unavailable.
 - **Static HTML documents**: a published `html-static` card displays its
   verified effective HTML. See [Static document presentation](#static-document-presentation).
 - **Diffs**: edit and shell rows render backend-prepared change projections

@@ -824,3 +824,26 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
 - **Status:** stays `open`. The service fallback behaved as designed; what the
   test still needs is Git finishing one enabled `status` within 30 s, which
   this host did not do under load. No fsmonitor code, test or budget changed.
+
+## Recurrence (2026-12-16): PR prompt staging branch
+
+- **Base:** `40cc2609cdb139d82f22ff67e1886b02716354cd`, which contains the
+  second fix (`b509c4a92`); `mise run flaky:recurrence -- 1253 --base 40cc2609cdb139d82f22ff67e1886b02716354cd`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's
+  `mise run test:logged -- --name review-default-tests -- mise run test` at
+  `a4712556c`, review package `review-validation-1fc95836-6a72-4a3e-9565-3cdbb0e34cd4`
+  (`validation-02.stderr.txt`), contention-sensitive workspace group. The
+  branch changed the PR prompt string only; triage marked the test
+  `undetermined` (reaches the changed file through 5 imports, passed on the
+  merge base).
+- **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon`
+  failed after 41,651.68 ms with the same message as the 2026-12-14
+  recurrence: the initial status read timed out after 10 s, fell back with
+  fsmonitor off, the enabled read without the service deadline also timed
+  out, and the daemon was not watching 30 s after status. The aggregate's
+  single-file rerun also failed (`FAILED ALONE`, 50.0 s).
+- **Isolated rerun:** later in the same worktree, the complete owner passed
+  alone (26 of 26):
+  `mise run test:files -- apps/backend/src/core/git/fsmonitor.test.ts`.
+- **Status:** stays `open`; no fsmonitor code, test or budget changed.

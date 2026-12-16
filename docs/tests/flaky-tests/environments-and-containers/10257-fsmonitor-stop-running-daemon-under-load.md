@@ -67,6 +67,25 @@
 - `mise run flaky:recurrence -- 10257 --base 132e3f1f8` reported the case
   open and asked for the recurrence to be recorded.
 
+## Recurrence (2026-12-16)
+
+- **Run:** branch `pr-file-detection-f147cd4ebf27-r1`, base `40cc2609c`
+  (merge base with `origin/main`), macOS host, worktree on an external volume.
+  An Address Findings round ran
+  `mise run test:logged -- --name changed-tests -- mise run test:changed`
+  against `c8b6bc1cd` (57,429 tests executed).
+- **Aggregate:** the contention-sensitive workspace group failed
+  `git fsmonitor > migration stops the daemon and concurrent/later scans migrate only once`
+  after 7078.60 ms with the same assertion (`fsmonitor.test.ts:235`):
+  `fsmonitor--daemon status` resolved after the migration's stop. Every other
+  group passed.
+- **Alone:** the aggregate runner's single-file rerun passed
+  (`PASSED ALONE`, 10.2 s).
+- The observing branch does not change `apps/backend/src/core/git/`; it
+  changes the PR prompt's staging rules and the Multi Review auto-PR launch.
+- `mise run flaky:recurrence -- 10257 --base 40cc2609cdb139d82f22ff67e1886b02716354cd`
+  reported the case open and asked for the recurrence to be recorded.
+
 ## Hypothesis
 
 The 5.7 s duration is just above `DAEMON_STOP_TIMEOUT_MS` (5 s).

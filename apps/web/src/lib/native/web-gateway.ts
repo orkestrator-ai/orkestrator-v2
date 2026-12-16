@@ -6,6 +6,8 @@
  */
 import { resolveGatewayApiUrl } from "@/lib/gateway-url";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
+import { LOCAL_GATEWAY_MOVED_EVENT } from "@orkestrator/protocol/connections";
+import { PUSH_STREAM_STATE_EVENT } from "@orkestrator/protocol/push-events";
 import { isPerNodeRelayedEvent } from "@orkestrator/protocol/node-events";
 import {
   createNodeTransport,
@@ -32,6 +34,7 @@ type GatewayWindow = Pick<
 >;
 
 const browserGatewayDisposers = new WeakMap<object, (reason?: unknown) => void>();
+const browserGatewayRetargets = new WeakMap<object, (baseUrl: string) => boolean>();
 
 export interface BrowserGatewayOptions {
   unavailableReason?: string;
@@ -166,10 +169,21 @@ export function createBrowserGatewayApi(options: BrowserGatewayOptions = {}) {
     ...shell.api,
   };
   browserGatewayDisposers.set(api, (reason = new Error("Browser gateway disposed")) => {
+    browserGatewayRetargets.delete(api);
     transport.dispose(reason);
     shell.dispose();
   });
+  browserGatewayRetargets.set(api, transport.retarget);
   return api;
+}
+
+/**
+ * Moves a gateway from `createBrowserGatewayApi` to another base on the same
+ * backend in place (`NodeTransport.retarget`). False when it cannot: a
+ * disposed gateway, anything else, or a move the transport refuses.
+ */
+export function retargetBrowserGatewayApi(api: object, baseUrl: string): boolean {
+  return browserGatewayRetargets.get(api)?.(baseUrl) ?? false;
 }
 
 /**
@@ -220,8 +234,7 @@ export function installBrowserGatewayApi(
 }
 
 /**
- * A local Electron window on the direct gateway transport (the
- * `localWindowGatewayTransport` setting). Commands and backend events go
+ * A local Electron window. Commands and backend events go
  * straight to the local backend, with terminal output on its own filtered
  * stream; main adds the credential at the network layer, so the page never
  * holds it. Everything else stays the preload's: native APIs, and the events
@@ -243,14 +256,31 @@ export function installLocalDesktopGateway(
     keepaliveOnPageHide: true,
     ...overrides,
   });
+  // A local service that comes back on another port moves the gateway with it
+  // (`LOCAL_GATEWAY_MOVED_EVENT`). Following it in place keeps the document,
+  // and whatever the user has typed, rather than reloading. Main cancels this
+  // page's requests to the old port, so a page that cannot follow reloads.
+  const followLocalGateway = () => {
+    const next = host.resolveBaseUrl?.();
+    if (!next) return;
+    if (!retargetBrowserGatewayApi(gateway, next)) targetWindow.location.reload();
+  };
+  host.api.listen(LOCAL_GATEWAY_MOVED_EVENT, followLocalGateway);
+  // The preload read its origin before this listener existed; a move in
+  // between would otherwise leave the page on the old port.
+  followLocalGateway();
   targetWindow.orkestrator = {
     ...host.api,
     invoke: gateway.invoke,
     hello: gateway.hello,
     listen<T = unknown>(event: string, callback: EventCallback<T>): () => void {
       const unlistenGateway = gateway.listen(event, callback);
-      // Main raises neither itself, so its relay has nothing to add here.
-      if (event.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX) || isPerNodeRelayedEvent(event)) {
+      // Only the gateway owns these subscriptions in a Local renderer.
+      if (
+        event === PUSH_STREAM_STATE_EVENT ||
+        event.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX) ||
+        isPerNodeRelayedEvent(event)
+      ) {
         return unlistenGateway;
       }
       const unlistenHost = host.api.listen(event, callback);

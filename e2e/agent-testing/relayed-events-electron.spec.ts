@@ -30,7 +30,6 @@ import {
 } from "./electron-launch-switches";
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment } from "./electron-spec-environment";
-import { seedLocalWindowTransport } from "./local-window-transport-config";
 import { watchElectronStartup } from "./electron-startup-recovery";
 import {
   finishRelayedEventsCleanup,
@@ -39,18 +38,15 @@ import {
 } from "./relayed-events-failure";
 
 /**
- * The desktop's relay of another node's events through the real main process,
- * preload and IPC (docs/architecture/command-nodes.md): each window says which
- * per-node events it listens to, and main opens one filtered stream for their
- * union. The leaf is a second backend on loopback. The window is pinned to the
- * relay (`localWindowGatewayTransport: false`): a window on the direct gateway
- * transport reads these events on its own stream.
+ * Local windows watch a loopback leaf through their own gateway streams.
+ * Switching to the remote connection moves delivery to main and IPC.
  */
 
 type Project = { id: string; name: string };
 type Frame = { nodeId?: string; kind?: string; event?: string };
 type RendererGlobals = typeof globalThis & {
   __relayed?: Frame[];
+  __dropStream?: AbortController;
   __leafTerminalFrames?: Record<string, TerminalFrames>;
   __pushProbe?: { streamId?: string; status?: string; stop(): Promise<void> };
   orkestrator: {
@@ -70,7 +66,6 @@ type RendererGlobals = typeof globalThis & {
 type MainGlobals = typeof globalThis & {
   __listensResetFailure?: string | null;
   __relayedStreams?: string[];
-  __pushDrops?: Set<AbortController>;
   __activeRelayedStreams?: Array<{ origin: string; filter: string; aborted: boolean }>;
 };
 
@@ -174,9 +169,6 @@ test("main takes a node's relayed events only for the windows listening", async 
     },
   });
   const profilePath = await initializeProfile(profile);
-  // This spec is about main's relay, which a local window takes only with the
-  // direct transport turned off (on by default since to-do 4501 task 2).
-  await seedLocalWindowTransport(profile.dataDir, false);
   const projectPath = await prepareFixtureRepository(
     profile,
     path.join(repositoryRoot, "test-fixtures", "agent-project"),
@@ -268,23 +260,12 @@ await import(${JSON.stringify(mainUrl)});
       const main = globalThis as MainGlobals;
       main.__relayedStreams = [];
       main.__activeRelayedStreams = [];
-      main.__pushDrops = new Set();
       const originalFetch = globalThis.fetch;
       globalThis.fetch = ((input, init) => {
         const url = new URL(String(input));
         const filter = url.searchParams.get("includeEvents");
-        if (url.pathname === "/__orkestrator/events" && filter === "push." && init?.signal) {
-          const forceDrop = new AbortController();
-          main.__pushDrops?.add(forceDrop);
-          const retire = () => main.__pushDrops?.delete(forceDrop);
-          init.signal.addEventListener("abort", retire, { once: true });
-          forceDrop.signal.addEventListener("abort", retire, { once: true });
-          return originalFetch(input, {
-            ...init,
-            signal: AbortSignal.any([init.signal, forceDrop.signal]),
-          });
-        }
-        if (url.pathname === "/__orkestrator/events" && filter) {
+
+        if (url.pathname === "/__orkestrator/events" && filter?.startsWith("relayed-node-event:")) {
           main.__relayedStreams?.push(filter);
           const stream = { origin: url.origin, filter, aborted: false };
           main.__activeRelayedStreams?.push(stream);
@@ -343,16 +324,31 @@ await import(${JSON.stringify(mainUrl)});
     const hasEventFrame = (frames: Frame[]) =>
       frames.some((frame) => frame.nodeId === leaf.nodeId && frame.kind === "event");
 
-    // The window asks, and main's filter names that node and no other.
+    // The window asks on its own stream.
     await listenInWindow(window);
-    await expect.poll(relayedStreams, { timeout: 30_000 }).toContainEqual(leafEvent);
+    expect(await relayedStreams()).toEqual([]);
     await changeLeaf();
     await expect
       .poll(async () => hasEventFrame(await framesIn(window)), { timeout: 30_000 })
       .toBe(true);
 
-    // A reload starts empty and asks again, in that order over the real IPC pipe.
-    const streamsBeforeReload = (await relayedStreams()).length;
+    // Capture just this renderer's main stream so the push check below can
+    // drop it without disconnecting the second window.
+    await window.addInitScript(() => {
+      const original = globalThis.fetch;
+      globalThis.fetch = ((input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+        if (
+          url.pathname !== "/__orkestrator/events" ||
+          url.searchParams.has("includeEvents") ||
+          !init?.signal
+        )
+          return original(input, init);
+        const drop = new AbortController();
+        (globalThis as RendererGlobals).__dropStream = drop;
+        return original(input, { ...init, signal: AbortSignal.any([init.signal, drop.signal]) });
+      }) as typeof fetch;
+    });
     await window.reload();
     await expect(
       window
@@ -360,9 +356,7 @@ await import(${JSON.stringify(mainUrl)});
         .first(),
     ).toBeVisible({ timeout: 60_000 });
     await listenInWindow(window);
-    await expect
-      .poll(async () => (await relayedStreams()).length, { timeout: 30_000 })
-      .toBeGreaterThan(streamsBeforeReload);
+    expect(await relayedStreams()).toEqual([]);
     await expect
       .poll(
         async () => {
@@ -378,7 +372,7 @@ await import(${JSON.stringify(mainUrl)});
       )
       .toBe(true);
 
-    // A second window on the same command node, on the same one stream.
+    // A second window on the same command node, with its own stream.
     const opened = electronApp.waitForEvent("window");
     await window.evaluate(() =>
       (globalThis as RendererGlobals).orkestrator.connections.openWindow("local"),
@@ -464,8 +458,8 @@ await import(${JSON.stringify(mainUrl)});
       subscriptionsByTopic: { environment: 2 },
       observedKeysByTopic: { environment: 1 },
     });
-    await electronApp.evaluate(() => {
-      (globalThis as MainGlobals).__pushDrops?.values().next().value?.abort();
+    await window.evaluate(() => {
+      (globalThis as RendererGlobals).__dropStream!.abort();
     });
     await expect
       .poll(async () => {
@@ -481,47 +475,31 @@ await import(${JSON.stringify(mainUrl)});
     await window.evaluate(() => (globalThis as RendererGlobals).__pushProbe?.stop());
     await second.evaluate(() => (globalThis as RendererGlobals).__pushProbe?.stop());
 
-    // Give only the second window a second name, so closing it must narrow
-    // main's stream even while the first keeps its original subscription.
-    const secondOnlyEvent = relayedNodeEventName("bk_second_only" as never);
-    await second.evaluate((name) => {
-      const renderer = globalThis as RendererGlobals;
-      renderer.orkestrator.listen(name, () => undefined);
-      return renderer.orkestrator.eventStreamReady(name);
-    }, secondOnlyEvent);
+    expect(await relayedStreams()).toEqual([]);
     const activeFilters = () =>
       electronApp.evaluate(
         () =>
           (globalThis as MainGlobals).__activeRelayedStreams?.filter((stream) => !stream.aborted) ??
           [],
       );
-    await expect
-      .poll(async () =>
-        (await activeFilters()).some((stream) =>
-          stream.filter.split(",").includes(secondOnlyEvent),
-        ),
-      )
-      .toBe(true);
-    // Closes the BrowserWindow: main's real close path drops its listens.
-    const secondWindow = await electronApp.browserWindow(second);
-    await secondWindow.evaluate((browserWindow) => browserWindow.close());
-    await expect
-      .poll(async () =>
-        (await activeFilters()).some((stream) =>
-          stream.filter.split(",").includes(secondOnlyEvent),
-        ),
-      )
-      .toBe(false);
-    await changeLeaf();
-    await expect.poll(async () => hasEventFrame(await framesIn(window))).toBe(true);
-
-    // Drive main's real connection callbacks with a live subscribed window.
-    // The listens follow the window to the new client and back to Local.
+    // Reload after rebinding, as the app does. Only the remote connection
+    // should now ask main for a per-node stream.
     await window.evaluate(
       ({ address, token }) =>
         (globalThis as RendererGlobals).orkestrator.connections.connect({ address, token }),
       { address: leaf.origin, token: leaf.token },
     );
+    const reloadOn = async (page: Page, local: boolean) => {
+      await page.reload();
+      await page.waitForFunction(
+        (expected) =>
+          Boolean((globalThis as RendererGlobals).orkestrator) &&
+          "orkestratorDesktopHost" in window === expected,
+        local,
+      );
+    };
+    await reloadOn(window, false);
+    await listenInWindow(window);
     await expect
       .poll(async () =>
         (await activeFilters()).some(
@@ -529,12 +507,31 @@ await import(${JSON.stringify(mainUrl)});
         ),
       )
       .toBe(true);
+    const secondOnlyEvent = relayedNodeEventName("bk_second_only" as never);
+    await second.evaluate(
+      ({ address, token }) =>
+        (globalThis as RendererGlobals).orkestrator.connections.connect({ address, token }),
+      { address: leaf.origin, token: leaf.token },
+    );
+    await reloadOn(second, false);
+    await second.evaluate((name) => {
+      const renderer = globalThis as RendererGlobals;
+      renderer.orkestrator.listen(name, () => undefined);
+      return renderer.orkestrator.eventStreamReady(name);
+    }, secondOnlyEvent);
+    const hasSecondFilter = async () =>
+      (await activeFilters()).some((stream) => stream.filter.split(",").includes(secondOnlyEvent));
+    await expect.poll(hasSecondFilter).toBe(true);
+    const secondWindow = await electronApp.browserWindow(second);
+    await secondWindow.evaluate((browserWindow) => browserWindow.close());
+    await expect.poll(hasSecondFilter).toBe(false);
     await window.evaluate(() =>
       (globalThis as RendererGlobals).orkestrator.connections.use("local"),
     );
     await expect
       .poll(async () => (await activeFilters()).some((stream) => stream.origin === leaf.origin))
       .toBe(false);
+    await reloadOn(window, true);
     await listenInWindow(window);
     await changeLeaf();
     await expect

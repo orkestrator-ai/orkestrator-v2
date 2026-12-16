@@ -477,19 +477,13 @@ them, or found expired), through the `onGrantRevoked` node hook, so a terminal
 socket or event stream it authorized closes at once rather than at the grant's
 original deadline.
 
-A local desktop window on main's relay takes everything through Electron main:
-every backend event, terminal output included, is parsed in main and relayed to
-each window, and each command is cloned, stringified, fetched, parsed and cloned
-back. Service-managed windows use this relay so main can verify a new port
-after a restart. By default a desktop-managed window uses the gateway directly. The
-choice is `global.localWindowGatewayTransport` (Settings → Experimental, read
-once as each window is created): unset or `true` is the direct transport, and
-only an explicit `false` keeps the relay, so a user who turned it off before the
-default moved stays off (to-do 4501). The packaged `file://` renderer is
-qualified on it by `packaged-security-electron.spec.ts`. On the direct
-transport:
+Local desktop windows use the gateway directly, including when a service
+owns the backend. The former opt-out is ignored. After the default shipped in
+2.37.6-beta and held through 2.41.4-beta, task 3 of 4501 (retired) removed the
+local relay. `packaged-security-electron.spec.ts` covers a fresh profile and a
+legacy opt-out under the packaged `file://` policy.
 
-- `readLocalWindowGatewayTransport` decides at creation, and `gateway-sync` hands
+- `gateway-sync` hands
   the preload the backend's origin. The preload then exposes
   `orkestratorDesktopHost` instead of `orkestrator`, because a context-bridge
   property cannot be replaced. `installLocalDesktopGateway` composes
@@ -510,15 +504,32 @@ transport:
   `webRequest` hook add it for exactly this origin and the `invoke` and `events`
   routes, and the request presents the backend's own origin, which any launch
   answers whatever `--allowed-origins` lists.
-- Main relays no backend event to such a window (`relayBackendEvent`), and asks for
-  its own stream with `excludeEvents=terminal-output-` while no open window takes
-  terminal output from it (`setTerminalOutputRelay`). A window's transport stays as
-  it was created, so mixed windows are normal: a relay window keeps main's stream
-  unfiltered, and a change restarts that stream from its cursor. Opening it again
-  announces `terminal-event-stream-connected`, so a relay window reads its exact
-  snapshot. Relayed node events are never on that stream: main takes them on a
-  filtered one, for what relay windows listen to
-  ([command-nodes.md](command-nodes.md)).
+- While a service route is suspended (not verified again since a disconnect)
+  or after a retarget moved it to another origin, the same hook cancels the
+  window's `invoke` and `events` requests to that origin before they are sent
+  (`directTransportBlocked`). Withholding only the credential would still send
+  a command body to, and accept answers from, whatever now listens on the port.
+  This holds even when a node scope of the same window now authorizes that URL
+  (a tunnel that took the port): its bearer is never attached to a stale Local
+  command. A desktop window's node scopes reach their nodes over main's IPC,
+  never through these two routes, so only stale Local requests are refused;
+  their other gateway paths (files, previews) are unaffected.
+- Main keeps its own stream for host updates, logging policy and profile
+  changes. It always excludes terminal output (`excludeEvents=terminal-output-`).
+  If the service comes back on another port (a restart, or a same-generation
+  route move), main verifies the new route and tells each Local window
+  (`local-gateway-moved`, `service-window-refresh.ts`). The page asks its
+  preload for the current origin (`resolveBaseUrl`, which reads `gateway-sync`
+  again) and moves its gateway transport there in place
+  (`NodeTransport.retarget`): later requests use the new origin and every
+  stream reopens there from its cursor, as after a restart on the same port.
+  The document is not reloaded, so nothing typed into it is lost. The page
+  checks once more after it starts listening, so a move between the preload's
+  read and that listener is not missed, and reloads only when its transport
+  cannot move in place (a terminal WebSocket). The origin the service started
+  on is recorded at launch, so the first move counts too.
+- Remote connections still use main's event relay, including the filtered
+  stream for [watched nodes](command-nodes.md).
 
 Measured on macOS with nothing attached over the DevTools protocol (2026-11-06,
 `local-gateway-transport-cpu-electron.spec.ts`), a direct window costs Electron

@@ -12,7 +12,8 @@ import { publishInstanceDescriptor } from "../../backend/src/instance-descriptor
 import { requestKey } from "../../backend/src/core/public-api/operation-ledger";
 import { cascadeSummary } from "../../backend/src/core/public-api/actions-projects";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
-import { BackendProcess } from "../electron/backend-process";
+import { BackendProcess, type BackendHttpClient } from "../electron/backend-process";
+import { createServiceWindowRefresh } from "../electron/service-window-refresh";
 import { localBackendMode, serviceRoute } from "../electron/service-backend";
 import { registerBackendShutdown } from "../electron/backend-lifecycle";
 import { registerWindowAllClosedQuit } from "../electron/quit-policy";
@@ -118,6 +119,8 @@ async function fixture() {
     });
     expect(backend.getPid()).toBeUndefined();
     expect(backend.serviceManaged).toBe(true);
+    const stream = transport.mock.calls.find(([input]) => String(input).includes("/events"));
+    expect(new URL(String(stream?.[0])).searchParams.get("excludeEvents")).toBe("terminal-output-");
     return { client, backend };
   };
   return {
@@ -327,6 +330,10 @@ test("an outage longer than the retry window is reported, then the same client r
   f.dropStreams();
   await until(() => lost.length === 1);
   // Rediscovery carries on past the window instead of stranding the client.
+  const events = client.origin + "/__orkestrator/events";
+  expect(client.directTransportAuthorization(events)).toBeNull();
+  // A Local page's own requests to the unverified port never leave the machine.
+  expect(client.directTransportBlocked(events)).toBe(true);
   const reportedAt = attempts;
   await until(() => attempts >= reportedAt + 3);
   expect(recovered).toBe(0);
@@ -335,8 +342,99 @@ test("an outage longer than the retry window is reported, then the same client r
   expect(lost).toHaveLength(1);
   expect(backend.currentClient).toBe(client);
   expect(client.isSuspended).toBe(false);
+  expect(client.directTransportAuthorization(events) !== null).toBe(true);
+  expect(client.directTransportBlocked(events)).toBe(false);
   expect(await client.getWebClientStatus()).toMatchObject({ running: true });
 }, 15000);
+
+test("a service restart on a new port moves Local windows onto it in place and cancels the old port's direct requests", async () => {
+  const f = await fixture();
+  await f.publish();
+  let current: BackendHttpClient | null = null;
+  /**
+   * A Local window's document as `installLocalDesktopGateway` keeps it: the
+   * origin its transport names, and a draft the user is typing. Told the
+   * gateway moved, it reads the origin main hands out (`gatewaySnapshot`) and
+   * moves there; reloading would lose the draft.
+   */
+  const localDocument = { origin: "", draft: "Problem: the build stalls", reloads: 0, moves: 0 };
+  const remoteDocument = { moves: 0, reloads: 0 };
+  const windows = [
+    {
+      scope: "local-window",
+      window: {
+        isDestroyed: () => false,
+        reload: () => localDocument.reloads++,
+        moved: () => {
+          localDocument.moves++;
+          localDocument.origin = current!.origin;
+        },
+      },
+    },
+    {
+      scope: "remote-window",
+      window: {
+        isDestroyed: () => false,
+        reload: () => remoteDocument.reloads++,
+        moved: () => remoteDocument.moves++,
+      },
+    },
+  ];
+  // Wired as main wires it (`main.ts`, `startLocal`).
+  const serviceWindows = createServiceWindowRefresh({
+    currentOrigin: () => current?.origin,
+    windows: () => windows,
+    boundConnectionId: (scope) => (scope === "local-window" ? "local" : "remote:desk"),
+    isQuitting: () => false,
+    notifyMoved: (window) => window.moved(),
+  });
+  const restartOrigins: string[] = [];
+  let recovered = 0;
+  const { client } = await f.connect({
+    onServiceRestart: () => {
+      restartOrigins.push(current?.origin ?? "none");
+      serviceWindows.refresh();
+    },
+    onServiceRecovered: () => {
+      recovered++;
+      serviceWindows.refresh();
+    },
+  });
+  current = client;
+  serviceWindows.record(client.origin);
+  localDocument.origin = client.origin;
+  const oldInvoke = client.origin + "/__orkestrator/invoke";
+  expect(client.directTransportBlocked(oldInvoke)).toBe(false);
+
+  await f.restart();
+  await until(() => localDocument.moves === 1, 10000);
+  // The hook runs after the retarget, so the document moves onto the new port.
+  expect(restartOrigins).toEqual(["http://127.0.0.1:48002"]);
+  expect(localDocument).toMatchObject({
+    origin: "http://127.0.0.1:48002",
+    draft: "Problem: the build stalls",
+    reloads: 0,
+    moves: 1,
+  });
+  expect(remoteDocument).toEqual({ moves: 0, reloads: 0 });
+  expect(recovered).toBe(0);
+  // A request still in flight to the old port cannot reach whoever has it now.
+  expect(client.directTransportBlocked(oldInvoke)).toBe(true);
+  expect(client.directTransportAuthorization(oldInvoke)).toBeNull();
+  // The moved document's next command goes to the new port with the bearer
+  // main's request hook adds there, and the restarted backend answers it.
+  const newInvoke = localDocument.origin + "/__orkestrator/invoke";
+  expect(client.directTransportBlocked(newInvoke)).toBe(false);
+  const authorization = client.directTransportAuthorization(newInvoke);
+  expect(authorization).not.toBeNull();
+  const response = await fetch(newInvoke, {
+    method: "POST",
+    headers: { authorization: authorization! },
+    body: JSON.stringify({ command: "get_projects", args: {} }),
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toHaveProperty("result");
+}, 30000);
 
 test("only a verified service or foreground owner refuses the desktop; an owner-less descriptor defers to the child's fence", async () => {
   const f = await fixture();

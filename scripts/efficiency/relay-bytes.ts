@@ -51,7 +51,9 @@ const repositoryRoot = path.resolve(import.meta.dir, "../..");
 // (git show 57152c1e1:docs/reports/2026-12-05-efficiency.md) with its 21 links into the
 // retired plans/ folder rewritten as `git show 57152c1e1:plans/...` references, so the
 // file is 100,980 bytes rather than the report's 100,765. Never edit it: before and after
-// runs compare only when both read these exact bytes.
+// runs compare only when both read these exact bytes. That includes a link in it to a file
+// later retired (4501 (retired), for one): it is benchmark input, not documentation, so the
+// "Keep references current" rule does not reach it and no guard reads it as a reference.
 export const RELAY_SAMPLE_PATH = path.join(import.meta.dir, "fixtures", "relay-sample.txt");
 
 export function readRelaySample(samplePath = RELAY_SAMPLE_PATH): {

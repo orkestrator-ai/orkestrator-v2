@@ -50,7 +50,6 @@ export const SETTING_TIMING_LABELS: Record<SettingTiming, string> = {
   "new-environments": "Applies to new or rebuilt environments",
   "new-terminals": "Applies to terminals opened afterwards",
   restart: "Applies after Orkestrator restarts",
-  "new-windows": "Applies to windows opened afterwards",
 };
 
 /** Short form for save feedback: "applies to new agent sessions". */
@@ -60,7 +59,6 @@ export const SETTING_TIMING_SHORT: Record<SettingTiming, string> = {
   "new-environments": "applies to new or rebuilt environments",
   "new-terminals": "applies to new terminals",
   restart: "applies after a restart",
-  "new-windows": "applies to new windows",
 };
 
 /**

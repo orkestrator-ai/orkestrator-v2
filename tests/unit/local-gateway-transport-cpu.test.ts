@@ -58,7 +58,6 @@ test("initial direct stream readiness precedes snapshot acknowledgement and READ
   });
   const page = {
     window: {
-      orkestratorDesktopHost: {},
       orkestrator: {
         listen: () => {
           calls.push("listen");
@@ -96,6 +95,7 @@ test("one desync recovers once and does not poll snapshots in later measurements
   const page = {
     window: {
       orkestrator: {
+        eventStreamReady: async () => undefined,
         listen: (_: string, listener: typeof callback) => {
           callback = listener;
           return () => {};
@@ -108,6 +108,8 @@ test("one desync recovers once and does not poll snapshots in later measurements
     },
   };
   await runInNewContext(listenCode("test"), page);
+  expect(snapshots).toBe(1); // Initial gateway snapshot.
+  snapshots = 0;
   const first = runInNewContext(waitCode("test", "FIRST"), page) as Promise<number>;
   callback({ desynced: true });
   await tick();

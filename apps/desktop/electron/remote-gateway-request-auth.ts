@@ -22,6 +22,12 @@ export interface RemoteGatewayRequestAuthOptions {
    * origins this launch allowed.
    */
   requestOrigin?: (url: string) => string | null | undefined;
+  /**
+   * Requests that are cancelled before they are sent, rather than sent
+   * without a credential: a local window's command or event request to a
+   * service route that is not verified now (`directTransportBlocked`).
+   */
+  blockRequest?: (url: string) => boolean;
 }
 
 /**
@@ -90,7 +96,8 @@ function gatewayResponseHeaders(
  * does: its request stays unanswered and main gets an uncaught exception. A
  * session outlives its window, so a closed window's last requests reach these
  * hooks after its connection was released (flake 0622). A failed lookup sends
- * the request with no credential, and reads the response as it came.
+ * the request with no credential, and reads the response as it came; a
+ * `blockRequest` that throws is a failed lookup too, so it never blocks.
  */
 export function installRemoteGatewayRequestAuth(
   webRequest: Pick<WebRequest, "onBeforeSendHeaders" | "onHeadersReceived">,
@@ -102,9 +109,10 @@ export function installRemoteGatewayRequestAuth(
     filter,
     answering<OnBeforeSendHeadersListenerDetails, BeforeSendResponse>(
       "gateway-request-auth.before-send-headers",
-      (details) => ({
-        requestHeaders: gatewayRequestHeaders(details, getAuthorization, options),
-      }),
+      (details): BeforeSendResponse =>
+        options.blockRequest?.(details.url)
+          ? { cancel: true }
+          : { requestHeaders: gatewayRequestHeaders(details, getAuthorization, options) },
       (details) => {
         // Do not log the exception: option callbacks may put URLs or credentials in it.
         log.debug("request-auth.fallback", { phase: "request" });

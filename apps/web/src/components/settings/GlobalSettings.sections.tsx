@@ -9,7 +9,6 @@ import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { AutoSteerSetting } from "./AutoSteerSetting";
 import { AddressFindingsPreExistingSetting } from "./AddressFindingsPreExistingSetting";
 import { SettingField, SettingExplanation } from "./search/SettingField";
-import { isLocalDesktopWindow } from "@/lib/native/window";
 import { DataSavingSetting } from "./DataSavingSetting";
 import { DebugButtonSetting } from "./DebugButtonSetting";
 import { PreviewSettings } from "./PreviewSettings";
@@ -357,8 +356,6 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     setTerminalHistoryRetentionDays,
     experimentalScheduling,
     setExperimentalScheduling,
-    localWindowGatewayTransport,
-    setLocalWindowGatewayTransport,
     experimentalGraphs,
     setExperimentalGraphs,
     experimentalSelfImprovement,
@@ -2556,10 +2553,6 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     </SettingsPageLayout>
   );
 
-  // Electron reads this setting from its own data directory, so a window on
-  // another machine would be editing a config nothing reads it from.
-  const showDirectTransport = isLocalDesktopWindow();
-
   const renderExperimental = () => (
     <SettingsPageLayout title="Experimental">
       {isWindowMachine(machine) ? (
@@ -2646,25 +2639,6 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
               />
             </SettingsRow>
           </SettingField>
-          {showDirectTransport && (
-            <SettingField
-              setting="experimental.direct-transport"
-              explanationClassName="px-4 pb-3 -mt-1"
-            >
-              <SettingsRow
-                label="Direct transport for new windows"
-                htmlFor="local-window-gateway-transport"
-                description="On by default. A new window sends commands and receives events and terminal output directly from this computer's backend, not through the app's main process. Windows already open keep their transport, so a window that misbehaves can be replaced by turning this off and opening a new one, which then goes through the main process."
-              >
-                <Switch
-                  id="local-window-gateway-transport"
-                  checked={localWindowGatewayTransport}
-                  onCheckedChange={setLocalWindowGatewayTransport}
-                  aria-label="Use the direct transport for new windows"
-                />
-              </SettingsRow>
-            </SettingField>
-          )}
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">

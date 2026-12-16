@@ -127,6 +127,45 @@ describe("createWindowRequestAuthorization", () => {
     expect(auth.requestOrigin("http://127.0.0.1:34999/__orkestrator/invoke")).toBeNull();
   });
 
+  test("cancels a blocked local request only for a window on Local, even when a node scope matches it", () => {
+    const { scopes, manager } = fakeManager();
+    scopes.set("w", "local");
+    scopes.set("w:node:bk_a", { baseUrl: "http://127.0.0.1:50123", token: "a" });
+    const blockedUrls = new Set([
+      "http://127.0.0.1:50123/__orkestrator/invoke",
+      "http://127.0.0.1:34999/__orkestrator/invoke",
+    ]);
+    const auth = createWindowRequestAuthorization(
+      manager,
+      { scope: "w", nodes: new Map([["bk_a", { scope: "w:node:bk_a" }]]) },
+      () => null,
+      (url) => blockedUrls.has(url),
+    );
+    expect(auth.blocked("http://127.0.0.1:34999/__orkestrator/invoke")).toBe(true);
+    expect(auth.blocked("http://127.0.0.1:34999/__orkestrator/events")).toBe(false);
+    // A node tunnel that took a retired Local port: the stale Local command is
+    // cancelled, and is never handed the node's bearer.
+    expect(auth.blocked("http://127.0.0.1:50123/__orkestrator/invoke")).toBe(true);
+    expect(auth.authorization("http://127.0.0.1:50123/__orkestrator/invoke")).toBeNull();
+    // The node's other gateway paths keep its bearer.
+    expect(auth.blocked("http://127.0.0.1:50123/__orkestrator/files/x.png")).toBe(false);
+    expect(auth.authorization("http://127.0.0.1:50123/__orkestrator/files/x.png")).toBe("Bearer a");
+
+    // A remote-bound window is not cancelled; its own scopes decide.
+    scopes.set("w", { baseUrl: "https://command.example", token: "command" });
+    expect(auth.blocked("http://127.0.0.1:34999/__orkestrator/invoke")).toBe(false);
+    expect(auth.blocked("http://127.0.0.1:50123/__orkestrator/invoke")).toBe(false);
+    expect(auth.authorization("http://127.0.0.1:50123/__orkestrator/invoke")).toBe("Bearer a");
+
+    const withoutBlocking = createWindowRequestAuthorization(
+      manager,
+      { scope: "w", nodes: new Map() },
+      null,
+    );
+    scopes.set("w", "local");
+    expect(withoutBlocking.blocked("http://127.0.0.1:34999/__orkestrator/invoke")).toBe(false);
+  });
+
   test("a released window authorizes nothing and never throws", () => {
     const { scopes, manager } = fakeManager();
     scopes.set("w", { baseUrl: "https://command.example", token: "command" });
@@ -213,7 +252,10 @@ function connectionManager() {
   });
 }
 
-function hookedSession(authorization: (url: string) => string | null) {
+function hookedSession(
+  authorization: (url: string) => string | null,
+  blockRequest?: (url: string) => boolean,
+) {
   let beforeSend: ((details: unknown, callback: (response: unknown) => void) => void) | null = null;
   installRemoteGatewayRequestAuth(
     {
@@ -223,25 +265,29 @@ function hookedSession(authorization: (url: string) => string | null) {
       onHeadersReceived: () => undefined,
     } as never,
     authorization,
+    { blockRequest },
   );
-  /** The headers the window renderer's image request is sent with. */
-  return (url: string) => {
-    let headers: Record<string, string> | undefined;
+  /** What main answers for the window renderer's request: cancelled, or its headers. */
+  const answer = (url: string, resourceType = "image") => {
+    let response: { cancel?: boolean; requestHeaders?: Record<string, string> } | undefined;
     beforeSend!(
       {
         url,
-        resourceType: "image",
+        resourceType,
         frame: { url: "file:///app/web/index.html", parent: null },
         referrer: "",
         webContentsId: 1,
         requestHeaders: { Accept: "image/*" },
       },
-      (response) => {
-        headers = (response as { requestHeaders: Record<string, string> }).requestHeaders;
+      (value) => {
+        response = value as typeof response;
       },
     );
-    return headers!;
+    return response!;
   };
+  /** The headers the window renderer's image request is sent with. */
+  const send = (url: string) => answer(url).requestHeaders!;
+  return Object.assign(send, { answer });
 }
 
 test("an image a leaf serves through the relay loads in the window with the leaf's grant", async () => {
@@ -280,6 +326,55 @@ test("an image a leaf serves through the relay loads in the window with the leaf
     expect(send(image)).toMatchObject({ Authorization: "Bearer command-grant-123456" });
     connections.release("window");
     expect(send(image).Authorization).toBeUndefined();
+  } finally {
+    connections.dispose();
+  }
+});
+
+test("a node tunnel on a retired Local port gets no stale Local command, and keeps its own traffic", async () => {
+  installHangingGateways();
+  const connections = connectionManager();
+  try {
+    await connections.initialize();
+    // The window stays on Local; its node scope's tunnel took the port the
+    // local service had before it moved.
+    await connections.bind("window", "local");
+    await connections.bind("window:node:bk_leaf", "local");
+    connections.retargetScopeToWorkspace("window:node:bk_leaf", {
+      workspaceId: "leaf",
+      nodeId: "bk_leaf",
+      baseUrl: "http://127.0.0.1:50123",
+      token: "leaf-grant-123456",
+    });
+    const nodes = new Map([["bk_leaf", { scope: "window:node:bk_leaf" }]]);
+    const retiredLocal = "http://127.0.0.1:50123";
+    const auth = createWindowRequestAuthorization(
+      connections,
+      { scope: "window", nodes },
+      () => null,
+      // `BackendHttpClient.directTransportBlocked` for a client moved off that port.
+      (url) => {
+        const parsed = new URL(url);
+        return (
+          parsed.origin === retiredLocal &&
+          ["/__orkestrator/invoke", "/__orkestrator/events"].includes(parsed.pathname)
+        );
+      },
+    );
+    const session = hookedSession(auth.authorization, auth.blocked);
+
+    // The old Local document's command and event stream are cancelled before
+    // they are sent: no body reaches the node, and no node bearer is chosen.
+    expect(session.answer(`${retiredLocal}/__orkestrator/invoke`, "xhr")).toEqual({
+      cancel: true,
+    });
+    expect(session.answer(`${retiredLocal}/__orkestrator/events`, "xhr")).toEqual({
+      cancel: true,
+    });
+    // The node's own gateway paths still carry its grant.
+    expect(session(`${retiredLocal}/__orkestrator/files/screenshot.png`)).toMatchObject({
+      Authorization: "Bearer leaf-grant-123456",
+    });
   } finally {
     connections.dispose();
   }

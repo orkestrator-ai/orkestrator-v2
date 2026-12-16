@@ -22,9 +22,7 @@ export type SettingTiming =
   /** For terminals opened afterwards. */
   | "new-terminals"
   /** After Orkestrator restarts on that machine. */
-  | "restart"
-  /** For windows opened afterwards. */
-  | "new-windows";
+  | "restart";
 
 /**
  * Who owns a setting that is not one of the global config keys, so search can

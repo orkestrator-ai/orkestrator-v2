@@ -14,19 +14,16 @@ export function listenCode(sessionId: string): string {
       }
       for (const waiter of state.waiters.splice(0)) waiter();
     });
-    // As a terminal view does: the direct transport's terminal socket holds a
-    // channel's frames until the page has applied a snapshot.
-    if ("orkestratorDesktopHost" in window) {
-      await window.orkestrator.eventStreamReady(${JSON.stringify(`terminal-output-${sessionId}`)});
-      const snapshot = await window.orkestrator.invoke("get_terminal_output_snapshot", {
-        sessionId: ${JSON.stringify(sessionId)},
-      });
-      await window.orkestrator.invoke("terminal_snapshot_applied", {
-        sessionId: ${JSON.stringify(sessionId)},
-        generation: snapshot.generation,
-        revision: snapshot.revision,
-      });
-    }
+    // Wait for the gateway stream before taking the initial snapshot.
+    await window.orkestrator.eventStreamReady(${JSON.stringify(`terminal-output-${sessionId}`)});
+    const snapshot = await window.orkestrator.invoke("get_terminal_output_snapshot", {
+      sessionId: ${JSON.stringify(sessionId)},
+    });
+    await window.orkestrator.invoke("terminal_snapshot_applied", {
+      sessionId: ${JSON.stringify(sessionId)},
+      generation: snapshot.generation,
+      revision: snapshot.revision,
+    });
     return true;
   })()`;
 }

@@ -49,7 +49,6 @@ const NON_DEFAULT_VALUES: Record<ResettableGlobalSettingKey, unknown> = {
   experimentalScheduling: true,
   experimentalSelfImprovement: true,
   experimentalTmux: true,
-  localWindowGatewayTransport: false,
   debugLogging: true,
 };
 

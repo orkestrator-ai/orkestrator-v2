@@ -367,6 +367,17 @@ export interface NodeTransport {
    * changes nothing. Used when a grant lapses and the node is reopened.
    */
   setCredential(token: string): void;
+  /**
+   * Moves a transport with a base URL to another base on the same backend
+   * (a local service that came back on another port), without a document
+   * reload: later requests go to the new base, and every open or waiting
+   * stream is reopened there now, resuming from its cursor exactly as after
+   * a backend restart on the same base. Returns false, changing nothing, when
+   * the move cannot be made in place: a page-relative transport, a disposed
+   * one, a terminal WebSocket (whose socket names its base), or a base whose
+   * request credentials mode would differ. The same base again returns true.
+   */
+  retarget(baseUrl: string): boolean;
   /** Closes every stream, timer and lifecycle subscription. Idempotent. */
   dispose(reason?: unknown): void;
 }
@@ -535,7 +546,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
   /** The in-place filter change in flight, if any; one at a time per connection. */
   let sharedTerminalFilterUpdate: { cancel(): void } | null = null;
   let bearerToken = options.credential?.trim() || undefined;
-  const baseUrl = options.baseUrl === null ? undefined : normalizedBaseUrl(options.baseUrl);
+  let baseUrl = options.baseUrl === null ? undefined : normalizedBaseUrl(options.baseUrl);
   if (options.baseUrl !== null && !baseUrl) {
     throw new TypeError("A node transport needs a base URL");
   }
@@ -560,8 +571,9 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
 
   // The page's own location, not a gateway setting: a base on another origin
   // must not be sent this page's cookies.
-  const crossOrigin =
-    baseUrl && new URL(baseUrl, window.location.href).origin !== window.location.origin;
+  const isCrossOrigin = (base: string | undefined): boolean =>
+    Boolean(base) && new URL(base!, window.location.href).origin !== window.location.origin;
+  const crossOrigin = isCrossOrigin(baseUrl);
   const credentials = bearerToken || crossOrigin ? ("omit" as const) : ("same-origin" as const);
   const websocketTerminalsEnabled = options.terminalTransport === "websocket";
   let terminalSocket: TerminalWebSocketClient | null = null;
@@ -1545,13 +1557,13 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
   };
 
   /**
-   * A new credential: nothing may keep running on the old one, and a stream
+   * A new credential or base: nothing may keep running on the old one, and a stream
    * that was refused or is waiting out its backoff can open now. Each stream
    * is replaced, not failed, so its ladder counts no failure (a refused one
    * starts afresh) and each resumes from its own cursor; a terminal on the
    * replaced shared stream reconciles its snapshot as after any reopen.
    */
-  const reopenStreamsWithNewCredential = () => {
+  const reopenStreams = () => {
     if (disposed) return;
     if (eventSource || streamAbortController || reconnectTimer) {
       const wasRefused = mainStreamCredentialRefused;
@@ -1852,7 +1864,9 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       },
     },
 
-    baseUrl: baseUrl ?? null,
+    get baseUrl(): string | null {
+      return baseUrl ?? null;
+    },
     requestCredentials: credentials,
     url: apiUrl,
     requestHeaders,
@@ -1863,7 +1877,18 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       if ((normalizedToken || undefined) === bearerToken) return;
       bearerToken = normalizedToken || undefined;
       terminalSocket?.updateToken(normalizedToken);
-      reopenStreamsWithNewCredential();
+      reopenStreams();
+    },
+    retarget(next: string): boolean {
+      const normalized = normalizedBaseUrl(next);
+      if (disposed || baseUrl === undefined || !normalized) return false;
+      if (normalized === baseUrl) return true;
+      if (websocketTerminalsEnabled || terminalSocket) return false;
+      // `credentials` is fixed for the transport's lifetime.
+      if (isCrossOrigin(normalized) !== crossOrigin) return false;
+      baseUrl = normalized;
+      reopenStreams();
+      return true;
     },
 
     dispose(reason: unknown = new Error("Node transport disposed")): void {

@@ -341,12 +341,10 @@ the epoch.
 
 ### Events
 
-A connection's events go to (`relayBackendEvent`, `desktop-window-contexts.ts`):
+A remote connection's events go to (`relayBackendEvent`, `desktop-window-contexts.ts`):
 
 - every window whose scope is bound to that connection and listens to the
-  event, over `orkestrator:event`. A window on the direct gateway transport to
-  Local already has Local's events from its own stream, so they are not
-  relayed twice;
+  event, over `orkestrator:event`. Local windows receive backend events on their own gateway streams;
 - every window node scope on that connection, over `orkestrator:node-event`,
   tagged with the node (`mapNodeConnection`), for event names that window's
   document listens to on that node. The preload reports its first and last

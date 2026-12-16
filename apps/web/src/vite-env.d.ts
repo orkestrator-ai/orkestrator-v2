@@ -64,6 +64,12 @@ interface Window {
   orkestratorDesktopHost?: {
     api: NonNullable<Window["orkestrator"]>;
     baseUrl: string;
+    /**
+     * The local backend's origin now (main's gateway snapshot, read again), or
+     * null when this window is no longer on Local. A service that restarts on
+     * another port changes it; `LOCAL_GATEWAY_MOVED_EVENT` says when.
+     */
+    resolveBaseUrl?: () => string | null;
   };
   orkestrator?: {
     /** Electron owns physical shortcut input and restores native-view focus. */

@@ -92,7 +92,7 @@ type LocalBackend = Pick<
 > & {
   /** Authenticated hello of the local backend; absent on test doubles. */
   hello?: (timeoutMs: number) => Promise<BackendHello | null>;
-} & Partial<Pick<BackendHttpClient, "setRelayedEvents" | "relayedEventReady" | "listenPush">>;
+};
 
 export type SecureStorage = {
   isAsyncEncryptionAvailable(): Promise<boolean>;
@@ -118,6 +118,7 @@ export type ConnectionManagerOptions = {
   platform?: NodeJS.Platform;
   connectionTimeoutMs?: number;
   onEvent: (event: string, payload: unknown) => void;
+  /** Remote backend events for the windows bound to that connection. */
   onConnectionEvent?: (connectionId: string, event: string, payload: unknown) => void;
   /** Machine state (transport, identity, profile) changed; republish lists. */
   onStateChange?: () => void;
@@ -1034,7 +1035,8 @@ export class ConnectionManager {
         // A malformed profile event changes nothing; the next hello reconciles.
       }
     }
-    this.dispatchConnectionEvent(LOCAL_CONNECTION_ID, event, payload);
+    if (this.connectionIdForScope(DEFAULT_CONNECTION_SCOPE) === LOCAL_CONNECTION_ID)
+      this.onEvent(event, payload);
   }
 
   markLocalBackendUnavailable(): void {
@@ -1882,14 +1884,17 @@ export class ConnectionManager {
 
   /** The per-node relayed events windows listen to on this connection. */
   setRelayedEvents(connectionId: string, events: readonly string[]): void {
+    if (connectionId === LOCAL_CONNECTION_ID) return;
     if (events.length > 0) this.relayedEvents.set(connectionId, events);
     else this.relayedEvents.delete(connectionId);
-    this.relayedEventClient(connectionId)?.setRelayedEvents?.(events);
+    this.remoteConnections.get(connectionId)?.client.setRelayedEvents(events);
   }
 
   /** Settles once that event's stream is open, at once for a connection with no client. */
   relayedEventReady(connectionId: string, event: string): Promise<void> {
-    return this.relayedEventClient(connectionId)?.relayedEventReady?.(event) ?? Promise.resolve();
+    return (
+      this.remoteConnections.get(connectionId)?.client.relayedEventReady(event) ?? Promise.resolve()
+    );
   }
 
   /**
@@ -1912,20 +1917,15 @@ export class ConnectionManager {
   }
 
   pushStreamClient(connectionId: string): Pick<BackendHttpClient, "listenPush"> | null {
-    if (connectionId === LOCAL_CONNECTION_ID && !this.localBackendAvailable) return null;
-    const client = this.relayedEventClient(connectionId);
-    return client?.listenPush ? (client as Pick<BackendHttpClient, "listenPush">) : null;
-  }
-
-  private relayedEventClient(connectionId: string): LocalBackend | null {
-    return connectionId === LOCAL_CONNECTION_ID
-      ? this.localBackend
-      : (this.remoteConnections.get(connectionId)?.client ?? null);
+    return this.remoteConnections.get(connectionId)?.client ?? null;
   }
 
   private handleRemoteEvent(connectionId: string, event: string, payload: unknown): void {
     if (event === BACKEND_PROFILE_CHANGED_EVENT) this.applyProfileEvent(connectionId, payload);
-    this.dispatchConnectionEvent(connectionId, event, payload);
+    this.onConnectionEvent?.(connectionId, event, payload);
+    if (this.connectionIdForScope(DEFAULT_CONNECTION_SCOPE) === connectionId) {
+      this.onEvent(event, payload);
+    }
   }
 
   private applyProfileEvent(connectionId: string, payload: unknown): void {
@@ -1944,13 +1944,6 @@ export class ConnectionManager {
       this.emitStateChange();
     } catch {
       // Malformed profile events change nothing; the next hello reconciles.
-    }
-  }
-
-  private dispatchConnectionEvent(connectionId: string, event: string, payload: unknown): void {
-    this.onConnectionEvent?.(connectionId, event, payload);
-    if (this.connectionIdForScope(DEFAULT_CONNECTION_SCOPE) === connectionId) {
-      this.onEvent(event, payload);
     }
   }
 

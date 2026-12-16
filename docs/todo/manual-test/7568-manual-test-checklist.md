@@ -454,16 +454,16 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 87 | 2 |
+| Agent engines and provider SDKs | 90 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
-| Cross-cutting | 114 | 5 |
+| Cross-cutting | 115 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
-| Service previews and web annotations | 19 | 1 |
-| Transcripts, observation and bandwidth | 34 | 2 |
-| **Total** | 394 | 14 |
+| Service previews and web annotations | 20 | 1 |
+| Transcripts, observation and bandwidth | 39 | 2 |
+| **Total** | 404 | 14 |
 
 
 ## Outstanding work
@@ -1047,7 +1047,8 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **[5181](../cross-cutting/5181-sqlite-cache-sizes.md) task 1 (user part): read latency on a busy real profile.** (Background: [commits and reads](../../architecture/storage.md#commits-and-reads); the read timings landed on 2026-11-11.) Run a busy real profile (real agents, real projects) for an hour. Read `database.activity.files.main.reads` (by store family) and the database waits (`database.leaseWaits`, `database.slowOperations`) from `/__orkestrator/metrics` at the start and end. Record in 5181 task 1's Investigation: p50 and p95 for the hot reads (environment list, transcript pages, diff pages), and whether any read is slow for want of page cache. This unblocks 5181 task 2.
 - [ ] **5840 (retired) task 3: production profile of the gateway frame costs (only if needed).** Background: a gateway frame is encoded once and every client is written the same `Buffer` (`encodeGatewayFrame`, `apps/backend/src/gateway-event-replay.ts`). The synthetic measurement (`apps/backend/scripts/gateway-frame-costs.ts`, 2026-11-04) put frame encodes per emit at 0 with 4 subscribers and the time inside `emit` at 258–426 µs per 64 KiB event; no real workload has been profiled. The source recommends taking a profile only if gateway fan-out shows up in another investigation, so leave this unticked until then. When it does, on the install where it showed up, with several clients (desktop windows, browser tabs or a phone) watching busy environments, take a CPU profile of the backend over a few minutes of normal use. Record as a reply to the coordinator: the date, the number of clients, events per minute, the share of backend time in the gateway's `emit` and in frame encoding, and how that compares with the synthetic figures. Share no prompts, terminal output or file contents from the profile.
 - [ ] **5840 (retired) task 2: older peers on real releases.** (Background: [command nodes, older peers](../../architecture/command-nodes.md#portal-aggregated-interface); the wire behaviour of both directions passed on two profiles on 2026-11-13 with `mise run test:agent:federation:two-profile`.) On isolated profiles or spare machines, run the last release before per-node relayed names (E18) against this build once each way: an older desktop or browser client against an upgraded command node, and a current client against a command node on the older release, each watching a leaf. In each, change a leaf environment and check the command node's badge for it updates; then break the client's connection for a minute while the leaf changes again and check the badge is right when it reconnects. On the upgraded command node, check `relayed-node-event.legacy-stream` in `get_compatibility_path_usage` moves only for the older client. Record: the result of each direction and the counter values, as a reply to the coordinator.
-- [ ] **5840 (retired) task 4: the desktop's relayed events between two real machines.** Run a desktop window on one machine with a leaf attached from another machine, with `localWindowGatewayTransport` turned off (Settings → Experimental → Direct transport for new windows; on by default since to-do 4501 task 2, so turn it off and open a new window).
+- [ ] **4501 (retired) task 3: verify packaged Local windows after relay removal.** On Linux, run `mise run test:package:security` and confirm both packaged `file://` cases use the gateway, including when an old profile opted out. Before release, run the full `mise run test:package:security` suite on macOS, where the shipping binary’s L3 fuse test opens a visible window. Use isolated profiles for both runs. Record: build, platform, both Linux transport results and the full macOS result, including the L3 fuse check.
+- [ ] **5840 (retired) task 4: the desktop's relayed events between two real machines.** Connect a desktop window to a remote command node that has a leaf attached. Remote windows receive events through main.
   - Watch the leaf's badges and open a second window that also watches the leaf.
   - Change a fixture environment on the leaf, and check on `/__orkestrator/metrics` that only the watched node's frames are written.
   - Close one window: the filter must keep what the other window listens to, and narrow once neither does.

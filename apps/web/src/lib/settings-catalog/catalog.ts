@@ -21,7 +21,6 @@ import {
   normalizeNotificationSoundSettings,
   type NotificationSoundSettings,
 } from "@orkestrator/protocol/notification-sounds";
-import { isLocalDesktopWindow } from "@/lib/native/window";
 import { platformOwnsSpeed } from "@/lib/agent-launch";
 import { desktopNotificationPermission } from "@/lib/question-desktop-notification";
 import { DEFAULT_AGENT_MESSAGING_SETTINGS } from "@orkestrator/protocol/agent-mail";
@@ -1251,19 +1250,6 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     "tmux",
     "terminal multiplexer",
   ]),
-  {
-    id: "experimental.direct-transport",
-    section: "experimental",
-    label: "Direct transport for new windows",
-    description: "Connect new windows straight to the backend instead of through the desktop.",
-    aliases: ["transport", "gateway", "connection", "performance"],
-    appliesWhen: "new-windows",
-    value: stored("localWindowGatewayTransport", true, onOff),
-    availability: {
-      isAvailable: ({ isWindowMachine }) => isWindowMachine && isLocalDesktopWindow(),
-      reason: "Only shown in the desktop app, for the machine this window runs on.",
-    },
-  },
 
   // --- Debug ----------------------------------------------------------------------------------
   {

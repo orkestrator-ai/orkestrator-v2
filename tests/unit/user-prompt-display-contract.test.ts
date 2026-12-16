@@ -32,6 +32,7 @@ import {
 import { createMultiReviewConsolidationPrompt } from "../../apps/backend/src/core/review/index.js";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "../../apps/web/src/components/build-pipeline/structured-review-test-fixture";
 import {
+  COORDINATOR_DELEGATION_INSTRUCTION_LEAD,
   userPromptDisplayText,
   userPromptPresentation,
 } from "../../apps/web/src/lib/chat/user-prompt-display";
@@ -65,7 +66,16 @@ const findings: StructuredReviewFindings = {
 const report = findings as StructuredReviewReport;
 
 describe("backend prompt display contract", () => {
-  test("filters both coordinator delegation producer variants only with trusted provenance", () => {
+  test("recognizes unmarked launches by the lead every producer instruction starts with", () => {
+    expect(COORDINATOR_JOB_DELEGATION_INSTRUCTION).toStartWith(
+      COORDINATOR_DELEGATION_INSTRUCTION_LEAD,
+    );
+    expect(COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION).toStartWith(
+      COORDINATOR_DELEGATION_INSTRUCTION_LEAD,
+    );
+  });
+
+  test("filters both coordinator delegation producers and announces the hidden frame", () => {
     const prompt = "Implement the requested behavior.";
     const variants = [
       createCoordinatorDelegatedPrompt(
@@ -91,7 +101,10 @@ describe("backend prompt display contract", () => {
     ];
 
     for (const variant of variants) {
-      expect(userPromptDisplayText(variant.source)).toBe(variant.source);
+      // An unmarked launch reads exactly like an attested one: hidden, and said so.
+      expect(userPromptDisplayText(variant.source)).toBe(
+        `${COORDINATOR_DELEGATION_OMISSION_TEXT}\n\n${prompt}`,
+      );
       expect(userPromptDisplayText(variant.source, COORDINATOR_DELEGATION_PRESENTATION)).toBe(
         `${COORDINATOR_DELEGATION_OMISSION_TEXT}\n\n${prompt}`,
       );

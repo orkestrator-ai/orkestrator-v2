@@ -565,6 +565,7 @@ export const TextPart = memo(function TextPart({
   showCopy = true,
   truncateUserPrompt = false,
   promptPresentation,
+  promptContinuation = false,
   renderJsonPayload = true,
   expansionKey,
   richPartId,
@@ -574,6 +575,11 @@ export const TextPart = memo(function TextPart({
   showCopy?: boolean;
   truncateUserPrompt?: boolean;
   promptPresentation?: UserPromptPresentationKind;
+  /**
+   * The part follows earlier visible prose in the same user message, so a
+   * delegation frame it starts with is quoted text and stays visible.
+   */
+  promptContinuation?: boolean;
   /**
    * Fold a block that is nothing but JSON into a structured view. Off for the
    * user's own messages, which are shown back as written.
@@ -602,9 +608,11 @@ export const TextPart = memo(function TextPart({
   const presentedPrompt = useMemo(
     () =>
       truncateUserPrompt
-        ? userPromptPresentation(displaySource, promptPresentation)
+        ? userPromptPresentation(displaySource, promptPresentation, {
+            continuation: promptContinuation,
+          })
         : { displayText: displaySource, evidencePayload: null },
-    [displaySource, promptPresentation, truncateUserPrompt],
+    [displaySource, promptContinuation, promptPresentation, truncateUserPrompt],
   );
   const mediaScope = useMemo(() => ({ containerId }), [containerId]);
   const evidencePayload = promptEvidence ? null : presentedPrompt.evidencePayload;

@@ -258,8 +258,9 @@ function userTextPartSearchProjection(
   promptPresentation?: NativeMessage["promptPresentation"],
   promptEvidence?: StructuredReviewReport,
   part = 0,
+  continuation = false,
 ): SearchProjection {
-  const presentation = userPromptPresentation(source, promptPresentation);
+  const presentation = userPromptPresentation(source, promptPresentation, { continuation });
   const evidence = promptEvidence
     ? structuredReviewJsonPayload(promptEvidence)
     : presentation.evidencePayload;
@@ -330,6 +331,8 @@ export function getNativeMessageSearchProjection(message: NativeMessage): Search
 
   let promptPresentationAvailable = message.promptPresentation;
   let promptEvidenceAvailable = message.promptEvidence;
+  // As in the bubble: text after the first visible prose never starts the prompt.
+  let promptProseSeen = false;
   return joinProjections(
     sources.map(({ source, rich, literal, root: key, publicationId }, part) => {
       const root = publicationId ? { key, publicationId } : { key };
@@ -342,8 +345,16 @@ export function getNativeMessageSearchProjection(message: NativeMessage): Search
       const promptEvidence = promptEvidenceAvailable;
       promptPresentationAvailable = undefined;
       promptEvidenceAvailable = undefined;
+      const continuation = promptProseSeen;
+      if (source.trim()) promptProseSeen = true;
       return {
-        projection: userTextPartSearchProjection(source, promptPresentation, promptEvidence, part),
+        projection: userTextPartSearchProjection(
+          source,
+          promptPresentation,
+          promptEvidence,
+          part,
+          continuation,
+        ),
         part,
         root,
       };

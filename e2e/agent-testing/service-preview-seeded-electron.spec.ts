@@ -31,9 +31,7 @@
 import type { Page, TestInfo } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { isEnvironmentSetupSettled } from "@orkestrator/protocol/environment-readiness";
@@ -49,6 +47,7 @@ import { certificates, TEST_PREVIEW_DOMAIN } from "../../apps/backend/src/previe
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
 import { recordProcessOutput, withElectronDiagnostics } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
+import { leaseEntryPort, type EntryPortLease } from "./seeded-entry-port-lease";
 import {
   alive,
   bundleElectron,
@@ -84,6 +83,7 @@ interface Stack {
   windowId: number;
   projectId: string;
   entryPort: number;
+  entryPortLease: EntryPortLease;
   /** The fixture project's `run` command (also typed to restart a server). */
   runCommand: string;
   environments: Partial<Record<Name, SeededEnvironment>>;
@@ -113,25 +113,6 @@ const invoke = <T>(command: string, args: Record<string, unknown> = {}) =>
     ({ command, args }) => (globalThis as any).orkestrator.invoke(command, args),
     { command, args },
   ) as Promise<T>;
-
-/** Leave room for the fixture's four fallback ports even on hosts whose
- * ephemeral allocator hands out a sequence near 65535. Only A needs a
- * specific port. B reports its actual choice in the terminal. */
-async function freeEntryPort(): Promise<number> {
-  const start = randomInt(16_000, 32_000);
-  for (let port = start; port < start + 20; port++) {
-    const available = await new Promise<boolean>((resolve, reject) => {
-      const server = net.createServer();
-      server.once("error", (error: NodeJS.ErrnoException) => {
-        if (error.code === "EADDRINUSE") resolve(false);
-        else reject(error);
-      });
-      server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
-    });
-    if (available) return port;
-  }
-  throw new Error("No free fixture entry port");
-}
 
 function bunExecutable(): string {
   const found = spawnSync("sh", ["-c", "command -v bun"], { encoding: "utf8" });
@@ -484,7 +465,11 @@ test.beforeAll(async () => {
   });
   const profilePath = await initializeProfile(profile);
   const rendererUrl = `http://127.0.0.1:${rendererPort}`;
-  const entryPort = await freeEntryPort();
+  // Held through teardown, so a concurrent seeded fixture cannot give its A
+  // the same port (or one of this fixture's fallbacks). Only B may move; it
+  // reports its actual choice in the terminal.
+  const entryPortLease = await leaseEntryPort();
+  const entryPort = entryPortLease.port;
   const vite = spawn("bun", ["run", "dev"], {
     cwd: webRoot,
     detached: true,
@@ -508,6 +493,7 @@ test.beforeAll(async () => {
     rendererUrl,
     vite,
     entryPort,
+    entryPortLease,
     runCommand,
     environments: {},
     devServerPids: new Set<number>(),
@@ -568,6 +554,8 @@ test.afterAll(async () => {
   stack = null;
   for (const pid of current.devServerPids) if (alive(pid)) stopDevServer(pid);
   if (current.vite) await stopProcessGroup(current.vite).catch(() => undefined);
+  // Every server that could hold the block has stopped.
+  await current.entryPortLease?.release();
   await rm(current.temporaryRoot, { recursive: true, force: true });
 });
 

@@ -12,10 +12,9 @@ import {
 } from "@orkestrator/protocol/pane-layout";
 import type { Page } from "@playwright/test";
 
-// These journeys route thousands of modules per reload. Even without DOM
-// snapshots, tracing copied 360 MiB of response data in one test, far above
-// the sanitizer limit. Keep the failure screenshot and Playwright step log.
-test.use({ actionTimeout: 15_000, trace: "off" });
+// Lighter journeys keep the config's retain-on-failure trace: request order
+// (enqueue against dispatch, for example) is visible only there.
+test.use({ actionTimeout: 15_000 });
 
 test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
 
@@ -62,248 +61,256 @@ async function openDesignFixture(page: Page, environmentName: string) {
   return { invoke, project, env };
 }
 
-test("real gateway saves a design and rehydrates another client's edits", async ({ page }) => {
-  // Four real reloads plus the initial navigation. On a contended host
-  // the fourth reload alone started 114 s into the 120 s suite default.
-  // Keep each action and assertion bounded independently.
-  test.setTimeout(240_000);
-  const { invoke, project, env } = await openDesignFixture(page, "design-canvas-smoke");
-  try {
-    await invoke("start_environment", { environmentId: env.id });
-    const action = <T>(action: string, input: Record<string, unknown>) =>
-      invoke<T>("design_action", { environmentId: env.id, action, input });
-    const canvas = await action<DesignCanvas>("create_canvas", { name: "Gateway design" });
-    const { frame } = await action<{ frame: DesignFrame }>("create_frame", {
-      canvasId: canvas.id,
-      expectedRevision: 1,
-      name: "Screen",
-      x: 0,
-      y: 0,
-      width: 480,
-      height: 320,
-      html: "<h1 id='title'>Shared design</h1>",
-    });
-    // Designs are .orkdes files in the repository: save one, then open it from the file tree.
-    const exportPath = `designs/gateway-design-${canvas.id.replaceAll("-", "").slice(0, 8)}.orkdes`;
-    await invoke("design_export_save", {
-      environmentId: env.id,
-      canvasId: canvas.id,
-      relativePath: exportPath,
-      revision: 2,
-    });
-    await page.reload();
-    await ensureProjectExpanded(page, project.name);
-    await page.getByText(env.name, { exact: true }).first().click();
-    await page.getByRole("button", { name: "Show file panel", exact: true }).click();
-    // The panel starts on Changes; explicitly select the tree before routing.
-    await page.getByRole("tab", { name: "All files", exact: true }).click();
-    await page.getByRole("button", { name: "designs", exact: true }).click();
-    await page.getByRole("button", { name: exportPath.split("/")[1]!, exact: true }).click();
+// The two reload-heavy journeys route thousands of modules per load. Even
+// without DOM snapshots, tracing copied 360 MiB of response data in one
+// test, far above the artifact sanitizer's 64 MiB limit, so only they run
+// untraced and keep the failure screenshot and Playwright step log.
+test.describe("gateway reloads (untraced)", () => {
+  test.use({ trace: "off" });
 
-    const embedded = page.frameLocator('iframe[title="Screen"]');
-    await expect(embedded.getByRole("heading")).toHaveText("Shared design");
-    // Links rehydrate through the real gateway. An unsent conversation must
-    // never offer an endpoint action that requires a saved resume identity.
-    const linkConversation = async (tabId: string, label: string, sessionId?: string) => {
-      const result = await invoke<{ ok: true; value: { id: string } }>("design_session_link", {
-        environmentId: env.id,
-        canvasId: canvas.id,
-        link: { tabId, label, sessionId, platform: "codex", role: "design" },
-      });
-      expect(result.ok).toBe(true);
-      return result.value;
-    };
-    const unsent = await linkConversation("unsent-design-tab", "Unsent design chat");
-    const savedLink = await linkConversation(
-      "closed-design-tab",
-      "Saved design chat",
-      "saved-thread",
-    );
-    expect(
-      await invoke("design_session_resume", {
-        environmentId: env.id,
-        canvasId: canvas.id,
-        linkId: unsent.id,
-        expectedTabId: "unsent-design-tab",
-        tabId: "must-not-open",
-      }),
-    ).toMatchObject({ ok: false, failure: { code: "invalid-input" } });
-    await page.reload();
-    await ensureProjectExpanded(page, project.name);
-    await page.getByText(env.name, { exact: true }).first().click();
-    await expect(embedded.getByRole("heading")).toHaveText("Shared design");
-    await page.getByRole("button", { name: "Ask agent about the selection" }).click();
-    const agentDialog = page.getByRole("dialog", { name: "Ask agent about this design" });
-    await expect(agentDialog.getByTestId(`design-link-${unsent.id}`)).toContainText(
-      "Closed — no conversation to resume",
-    );
-    await expect(
-      agentDialog.getByRole("button", { name: "Resume Unsent design chat" }),
-    ).toHaveCount(0);
-    await expect(
-      agentDialog.getByRole("button", { name: "Resume Saved design chat" }),
-    ).toBeVisible();
-    await agentDialog.getByRole("button", { name: "Close", exact: true }).click();
-    const unsupportedCheck = async (route: import("@playwright/test").Route) => {
-      if (route.request().postDataJSON()?.command === "design_session_link_states")
-        await route.fulfill({
-          status: 500,
-          json: { error: "Unknown backend command: design_session_link_states" },
-        });
-      else await route.fallback();
-    };
-    await page.route("**/__orkestrator/invoke", unsupportedCheck);
-    await page.getByRole("button", { name: "Ask agent about the selection" }).click();
-    await expect(agentDialog.getByTestId(`design-link-${savedLink.id}`)).toContainText(
-      "Closed — conversation ended",
-    );
-    await expect(agentDialog.getByRole("button", { name: "Resume Saved design chat" })).toHaveCount(
-      0,
-    );
-    await agentDialog.getByRole("button", { name: "Close", exact: true }).click();
-    await page.unroute("**/__orkestrator/invoke", unsupportedCheck);
-    for (const link of [unsent, savedLink])
-      await invoke("design_session_unlink", {
-        environmentId: env.id,
-        canvasId: canvas.id,
-        linkId: link.id,
-      });
-    // Save as remembers the file the design was opened from.
-    await page.getByRole("button", { name: "Export design to repository" }).click();
-    const exportDialog = page.getByRole("dialog", { name: "Export design to repository" });
-    await expect(exportDialog.getByLabel("Folder")).toHaveValue("designs");
-    await expect(exportDialog.getByText(`${exportPath} is your previous export`)).toBeVisible();
-    // Hold the real preview request to check the reserved layout and disabled controls.
-    await exportDialog.getByLabel("File name").fill("preview.orkdes");
-    await expect(
-      exportDialog.getByText("New file: designs/preview.orkdes will be created."),
-    ).toBeVisible();
-    const revisionLabel = exportDialog.getByText("Exports committed revision 2.");
-    const settledY = (await revisionLabel.boundingBox())!.y;
-    let releasePreview!: () => void;
-    const heldPreview = new Promise<void>((resolve) => {
-      releasePreview = resolve;
-    });
-    const holdPreview = async (route: import("@playwright/test").Route) => {
-      if (route.request().postDataJSON()?.command === "design_export_preview") await heldPreview;
-      await route.fallback();
-    };
-    await page.route("**/__orkestrator/invoke", holdPreview);
+  test("real gateway saves a design and rehydrates another client's edits", async ({ page }) => {
+    // Four real reloads plus the initial navigation. On a contended host
+    // the fourth reload alone started 114 s into the 120 s suite default.
+    // Keep each action and assertion bounded independently.
+    test.setTimeout(240_000);
+    const { invoke, project, env } = await openDesignFixture(page, "design-canvas-smoke");
     try {
-      await exportDialog.getByLabel("File name").fill("next.orkdes");
-      const loading = exportDialog.getByText("Checking designs/next.orkdes…");
-      await expect(loading).toBeVisible();
-      const previewLayout = await loading.evaluate((node) => ({
-        height: node.parentElement!.getBoundingClientRect().height,
-        lineHeight: parseFloat(getComputedStyle(node).lineHeight),
-      }));
-      expect(previewLayout.height).toBeGreaterThanOrEqual(previewLayout.lineHeight * 2);
-      expect((await revisionLabel.boundingBox())!.y).toBe(settledY);
+      await invoke("start_environment", { environmentId: env.id });
+      const action = <T>(action: string, input: Record<string, unknown>) =>
+        invoke<T>("design_action", { environmentId: env.id, action, input });
+      const canvas = await action<DesignCanvas>("create_canvas", { name: "Gateway design" });
+      const { frame } = await action<{ frame: DesignFrame }>("create_frame", {
+        canvasId: canvas.id,
+        expectedRevision: 1,
+        name: "Screen",
+        x: 0,
+        y: 0,
+        width: 480,
+        height: 320,
+        html: "<h1 id='title'>Shared design</h1>",
+      });
+      // Designs are .orkdes files in the repository: save one, then open it from the file tree.
+      const exportPath = `designs/gateway-design-${canvas.id.replaceAll("-", "").slice(0, 8)}.orkdes`;
+      await invoke("design_export_save", {
+        environmentId: env.id,
+        canvasId: canvas.id,
+        relativePath: exportPath,
+        revision: 2,
+      });
+      await page.reload();
+      await ensureProjectExpanded(page, project.name);
+      await page.getByText(env.name, { exact: true }).first().click();
+      await page.getByRole("button", { name: "Show file panel", exact: true }).click();
+      // The panel starts on Changes; explicitly select the tree before routing.
+      await page.getByRole("tab", { name: "All files", exact: true }).click();
+      await page.getByRole("button", { name: "designs", exact: true }).click();
+      await page.getByRole("button", { name: exportPath.split("/")[1]!, exact: true }).click();
+
+      const embedded = page.frameLocator('iframe[title="Screen"]');
+      await expect(embedded.getByRole("heading")).toHaveText("Shared design");
+      // Links rehydrate through the real gateway. An unsent conversation must
+      // never offer an endpoint action that requires a saved resume identity.
+      const linkConversation = async (tabId: string, label: string, sessionId?: string) => {
+        const result = await invoke<{ ok: true; value: { id: string } }>("design_session_link", {
+          environmentId: env.id,
+          canvasId: canvas.id,
+          link: { tabId, label, sessionId, platform: "codex", role: "design" },
+        });
+        expect(result.ok).toBe(true);
+        return result.value;
+      };
+      const unsent = await linkConversation("unsent-design-tab", "Unsent design chat");
+      const savedLink = await linkConversation(
+        "closed-design-tab",
+        "Saved design chat",
+        "saved-thread",
+      );
+      expect(
+        await invoke("design_session_resume", {
+          environmentId: env.id,
+          canvasId: canvas.id,
+          linkId: unsent.id,
+          expectedTabId: "unsent-design-tab",
+          tabId: "must-not-open",
+        }),
+      ).toMatchObject({ ok: false, failure: { code: "invalid-input" } });
+      await page.reload();
+      await ensureProjectExpanded(page, project.name);
+      await page.getByText(env.name, { exact: true }).first().click();
+      await expect(embedded.getByRole("heading")).toHaveText("Shared design");
+      await page.getByRole("button", { name: "Ask agent about the selection" }).click();
+      const agentDialog = page.getByRole("dialog", { name: "Ask agent about this design" });
+      await expect(agentDialog.getByTestId(`design-link-${unsent.id}`)).toContainText(
+        "Closed — no conversation to resume",
+      );
+      await expect(
+        agentDialog.getByRole("button", { name: "Resume Unsent design chat" }),
+      ).toHaveCount(0);
+      await expect(
+        agentDialog.getByRole("button", { name: "Resume Saved design chat" }),
+      ).toBeVisible();
+      await agentDialog.getByRole("button", { name: "Close", exact: true }).click();
+      const unsupportedCheck = async (route: import("@playwright/test").Route) => {
+        if (route.request().postDataJSON()?.command === "design_session_link_states")
+          await route.fulfill({
+            status: 500,
+            json: { error: "Unknown backend command: design_session_link_states" },
+          });
+        else await route.fallback();
+      };
+      await page.route("**/__orkestrator/invoke", unsupportedCheck);
+      await page.getByRole("button", { name: "Ask agent about the selection" }).click();
+      await expect(agentDialog.getByTestId(`design-link-${savedLink.id}`)).toContainText(
+        "Closed — conversation ended",
+      );
+      await expect(
+        agentDialog.getByRole("button", { name: "Resume Saved design chat" }),
+      ).toHaveCount(0);
+      await agentDialog.getByRole("button", { name: "Close", exact: true }).click();
+      await page.unroute("**/__orkestrator/invoke", unsupportedCheck);
+      for (const link of [unsent, savedLink])
+        await invoke("design_session_unlink", {
+          environmentId: env.id,
+          canvasId: canvas.id,
+          linkId: link.id,
+        });
+      // Save as remembers the file the design was opened from.
+      await page.getByRole("button", { name: "Export design to repository" }).click();
+      const exportDialog = page.getByRole("dialog", { name: "Export design to repository" });
+      await expect(exportDialog.getByLabel("Folder")).toHaveValue("designs");
+      await expect(exportDialog.getByText(`${exportPath} is your previous export`)).toBeVisible();
+      // Hold the real preview request to check the reserved layout and disabled controls.
+      await exportDialog.getByLabel("File name").fill("preview.orkdes");
+      await expect(
+        exportDialog.getByText("New file: designs/preview.orkdes will be created."),
+      ).toBeVisible();
+      const revisionLabel = exportDialog.getByText("Exports committed revision 2.");
+      const settledY = (await revisionLabel.boundingBox())!.y;
+      let releasePreview!: () => void;
+      const heldPreview = new Promise<void>((resolve) => {
+        releasePreview = resolve;
+      });
+      const holdPreview = async (route: import("@playwright/test").Route) => {
+        if (route.request().postDataJSON()?.command === "design_export_preview") await heldPreview;
+        await route.fallback();
+      };
+      await page.route("**/__orkestrator/invoke", holdPreview);
+      try {
+        await exportDialog.getByLabel("File name").fill("next.orkdes");
+        const loading = exportDialog.getByText("Checking designs/next.orkdes…");
+        await expect(loading).toBeVisible();
+        const previewLayout = await loading.evaluate((node) => ({
+          height: node.parentElement!.getBoundingClientRect().height,
+          lineHeight: parseFloat(getComputedStyle(node).lineHeight),
+        }));
+        expect(previewLayout.height).toBeGreaterThanOrEqual(previewLayout.lineHeight * 2);
+        expect((await revisionLabel.boundingBox())!.y).toBe(settledY);
+        await expect(
+          exportDialog.getByRole("button", { name: "Export revision 2", exact: true }),
+        ).toBeDisabled();
+      } finally {
+        releasePreview();
+        await page.unroute("**/__orkestrator/invoke", holdPreview);
+      }
+      await expect(
+        exportDialog.getByText("New file: designs/next.orkdes will be created."),
+      ).toBeVisible();
       await expect(
         exportDialog.getByRole("button", { name: "Export revision 2", exact: true }),
-      ).toBeDisabled();
-    } finally {
-      releasePreview();
-      await page.unroute("**/__orkestrator/invoke", holdPreview);
-    }
-    await expect(
-      exportDialog.getByText("New file: designs/next.orkdes will be created."),
-    ).toBeVisible();
-    await expect(
-      exportDialog.getByRole("button", { name: "Export revision 2", exact: true }),
-    ).toBeEnabled();
-    await page.setViewportSize({ width: 390, height: 844 });
-    // The open dialog survives the swap to the phone layout. Wait for that
-    // layout (by CSS: the modal dialog hides the rest of the page from roles)
-    // so the bounds are measured after it, not before.
-    await expect(page.locator(MOBILE_TOOLS_TRIGGER)).toBeVisible();
-    await expect(exportDialog).toBeVisible();
-    const exportBounds = (await exportDialog.boundingBox())!;
-    expect(exportBounds.x).toBeGreaterThanOrEqual(0);
-    expect(exportBounds.x + exportBounds.width).toBeLessThanOrEqual(390);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await exportDialog.getByRole("button", { name: "Cancel" }).click();
-    const environment = await invoke<{ worktreePath: string }>("get_environment", {
-      environmentId: env.id,
-    });
-    const saved = await invoke<{ content: string }>("read_local_file", {
-      worktreePath: environment.worktreePath,
-      filePath: exportPath,
-    });
-    expect(JSON.parse(saved.content)).toMatchObject({
-      id: canvas.id,
-      format: "orkdes",
-      revision: 2,
-    });
-    // Path shapes rejected by design validation remain available in the editor.
-    const textPaths = [
-      "UPPER.ORKDES",
-      "has space.orkdes",
-      "a".repeat(102) + ".orkdes",
-      ".private/hidden.orkdes",
-      "b".repeat(65) + "/overlong.orkdes",
-      "d1/d2/d3/d4/d5/d6/d7/d8/deep.orkdes",
-    ];
-    for (const filePath of textPaths) {
-      await invoke("write_local_file", {
-        worktreePath: environment.worktreePath,
-        filePath,
-        base64Data: Buffer.from("plain text fallback").toString("base64"),
+      ).toBeEnabled();
+      await page.setViewportSize({ width: 390, height: 844 });
+      // The open dialog survives the swap to the phone layout. Wait for that
+      // layout (by CSS: the modal dialog hides the rest of the page from roles)
+      // so the bounds are measured after it, not before.
+      await expect(page.locator(MOBILE_TOOLS_TRIGGER)).toBeVisible();
+      await expect(exportDialog).toBeVisible();
+      const exportBounds = (await exportDialog.boundingBox())!;
+      expect(exportBounds.x).toBeGreaterThanOrEqual(0);
+      expect(exportBounds.x + exportBounds.width).toBeLessThanOrEqual(390);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await exportDialog.getByRole("button", { name: "Cancel" }).click();
+      const environment = await invoke<{ worktreePath: string }>("get_environment", {
+        environmentId: env.id,
       });
+      const saved = await invoke<{ content: string }>("read_local_file", {
+        worktreePath: environment.worktreePath,
+        filePath: exportPath,
+      });
+      expect(JSON.parse(saved.content)).toMatchObject({
+        id: canvas.id,
+        format: "orkdes",
+        revision: 2,
+      });
+      // Path shapes rejected by design validation remain available in the editor.
+      const textPaths = [
+        "UPPER.ORKDES",
+        "has space.orkdes",
+        "a".repeat(102) + ".orkdes",
+        ".private/hidden.orkdes",
+        "b".repeat(65) + "/overlong.orkdes",
+        "d1/d2/d3/d4/d5/d6/d7/d8/deep.orkdes",
+      ];
+      for (const filePath of textPaths) {
+        await invoke("write_local_file", {
+          worktreePath: environment.worktreePath,
+          filePath,
+          base64Data: Buffer.from("plain text fallback").toString("base64"),
+        });
+      }
+      await page.reload();
+      await ensureProjectExpanded(page, project.name);
+      await page.getByText(env.name, { exact: true }).first().click();
+      await page.getByRole("button", { name: "Show file panel", exact: true }).click();
+      await page.getByRole("tab", { name: "All files", exact: true }).click();
+      for (const filePath of textPaths) {
+        const segments = filePath.split("/");
+        const name = segments.pop()!;
+        for (const folder of segments)
+          await page.getByRole("button", { name: folder, exact: true }).click();
+        await page.getByRole("button", { name, exact: true }).click();
+        // The renderer writes the layout as soon as the tab opens, but the write
+        // is a backend round trip a loaded host can hold past the 5 s default
+        // (case 0380). Waiting for the saved layout is the signal; the bound is a
+        // hang watchdog.
+        await expect
+          .poll(
+            async () => JSON.stringify(await invoke("get_pane_layout", { environmentId: env.id })),
+            { timeout: 30_000 },
+          )
+          .toContain(`"filePath":"${filePath}"`);
+        await page.getByRole("button", { name: `Close ${name}`, exact: true }).click();
+      }
+      // Return to the design after editing other tabs and reconcile missed updates.
+      // A design tab is titled with its design's name (`DraggableTab`), so this
+      // one reads "Gateway design N"; "Design N" is only the unnamed fallback.
+      await page
+        .getByRole("tablist", { name: "Environment tabs" })
+        .getByRole("tab", { name: /^Gateway design\b/ })
+        .click();
+      await action("replace_frame_html", {
+        canvasId: canvas.id,
+        frameId: frame.id,
+        expectedRevision: 1,
+        html: "<h1 id='title'>Updated by another client</h1>",
+      });
+      await expect(embedded.getByRole("heading")).toHaveText("Updated by another client");
+      await page.getByRole("button", { name: "Undo design change" }).click();
+      await expect(embedded.getByRole("heading")).toHaveText("Shared design");
+      await page.getByRole("button", { name: "Redo design change" }).click();
+      await expect(embedded.getByRole("heading")).toHaveText("Updated by another client");
+      await page.reload();
+      await ensureProjectExpanded(page, project.name);
+      await page.getByText(env.name, { exact: true }).first().click();
+      await expect(embedded.getByRole("heading")).toHaveText("Updated by another client");
+      const layout = await invoke<{ root: unknown }>("get_pane_layout", { environmentId: env.id });
+      const serialized = JSON.stringify(layout.root);
+      expect(serialized).toContain(canvas.id);
+      expect(serialized).not.toContain("<h1");
+    } finally {
+      await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
+      await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
     }
-    await page.reload();
-    await ensureProjectExpanded(page, project.name);
-    await page.getByText(env.name, { exact: true }).first().click();
-    await page.getByRole("button", { name: "Show file panel", exact: true }).click();
-    await page.getByRole("tab", { name: "All files", exact: true }).click();
-    for (const filePath of textPaths) {
-      const segments = filePath.split("/");
-      const name = segments.pop()!;
-      for (const folder of segments)
-        await page.getByRole("button", { name: folder, exact: true }).click();
-      await page.getByRole("button", { name, exact: true }).click();
-      // The renderer writes the layout as soon as the tab opens, but the write
-      // is a backend round trip a loaded host can hold past the 5 s default
-      // (case 0380). Waiting for the saved layout is the signal; the bound is a
-      // hang watchdog.
-      await expect
-        .poll(
-          async () => JSON.stringify(await invoke("get_pane_layout", { environmentId: env.id })),
-          { timeout: 30_000 },
-        )
-        .toContain(`"filePath":"${filePath}"`);
-      await page.getByRole("button", { name: `Close ${name}`, exact: true }).click();
-    }
-    // Return to the design after editing other tabs and reconcile missed updates.
-    // A design tab is titled with its design's name (`DraggableTab`), so this
-    // one reads "Gateway design N"; "Design N" is only the unnamed fallback.
-    await page
-      .getByRole("tablist", { name: "Environment tabs" })
-      .getByRole("tab", { name: /^Gateway design\b/ })
-      .click();
-    await action("replace_frame_html", {
-      canvasId: canvas.id,
-      frameId: frame.id,
-      expectedRevision: 1,
-      html: "<h1 id='title'>Updated by another client</h1>",
-    });
-    await expect(embedded.getByRole("heading")).toHaveText("Updated by another client");
-    await page.getByRole("button", { name: "Undo design change" }).click();
-    await expect(embedded.getByRole("heading")).toHaveText("Shared design");
-    await page.getByRole("button", { name: "Redo design change" }).click();
-    await expect(embedded.getByRole("heading")).toHaveText("Updated by another client");
-    await page.reload();
-    await ensureProjectExpanded(page, project.name);
-    await page.getByText(env.name, { exact: true }).first().click();
-    await expect(embedded.getByRole("heading")).toHaveText("Updated by another client");
-    const layout = await invoke<{ root: unknown }>("get_pane_layout", { environmentId: env.id });
-    const serialized = JSON.stringify(layout.root);
-    expect(serialized).toContain(canvas.id);
-    expect(serialized).not.toContain("<h1");
-  } finally {
-    await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
-    await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
-  }
+  });
 });
 
 test("a guided design keeps the brief in its transcript across reload", async ({
@@ -445,177 +452,190 @@ test("macOS Control+0 reveals the last tab at 50% app zoom without resetting a d
   }
 });
 
-test("private canvases survive reload and reopen beside after rename", async ({ page }) => {
-  // Three full reloads plus import, two durable closes and a narrow-layout
-  // rename exceeded 120 s under load even without the quota setup.
-  test.setTimeout(240_000);
-  const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
-  const status = JSON.parse(
-    spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], { encoding: "utf8" })
-      .stdout,
-  );
-  const login = JSON.parse(
-    spawnSync("mise", ["run", "dev:login", "--profile", profile, "--json"], { encoding: "utf8" })
-      .stdout,
-  );
-  await page.route("**/__orkestrator/invoke", async (route) => {
-    if (route.request().postDataJSON()?.command === "check_claude_cli")
-      await route.fulfill({ json: { result: false } });
-    else await route.continue();
-  });
-  await page.goto(login.loginUrl);
-  const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
-    const response = await page.request.post(
-      new URL("/__orkestrator/invoke", status.browserUrl).href,
-      { data: { command, args } },
+// Untraced for the same reason as the gateway journey: three reloads plus an
+// import, and a traced run of it timed out before reaching Saved designs.
+test.describe("private canvas reloads (untraced)", () => {
+  test.use({ trace: "off" });
+
+  test("private canvases survive reload and reopen beside after rename", async ({ page }) => {
+    // Three full reloads plus import, two durable closes and a narrow-layout
+    // rename exceeded 120 s under load even without the quota setup.
+    test.setTimeout(240_000);
+    const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
+    const status = JSON.parse(
+      spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], { encoding: "utf8" })
+        .stdout,
     );
-    expect(response.ok(), command).toBe(true);
-    return (await response.json()).result;
-  };
-  const projects =
-    await invoke<Array<{ id: string; name: string; localPath: string }>>("get_projects");
-  const project = projects.find((project) => project.localPath === status.testProject)!;
-  const env = await invoke<{ id: string; name: string }>("create_environment", {
-    projectId: project.id,
-    name: "design-private-smoke",
-    environmentType: "local",
-    networkAccessMode: "restricted",
-  });
-  const action = <T>(action: string, input: Record<string, unknown>) =>
-    invoke<T>("design_action", { environmentId: env.id, action, input });
-  const selectEnvironment = async () => {
-    await ensureProjectExpanded(page, project.name);
-    await page.getByText(env.name, { exact: true }).first().click();
-  };
-  // Reload reads the persisted layout. Observe both transitions so a stale
-  // pre-open layout cannot satisfy the close check and restore the tab later.
-  const closeBeforeReload = async (name: string, canvasId: string, closeName: RegExp) => {
-    const hasTab = async () => {
-      const layout = await invoke<{ root: unknown } | null>("get_pane_layout", {
-        environmentId: env.id,
+    const login = JSON.parse(
+      spawnSync("mise", ["run", "dev:login", "--profile", profile, "--json"], { encoding: "utf8" })
+        .stdout,
+    );
+    await page.route("**/__orkestrator/invoke", async (route) => {
+      if (route.request().postDataJSON()?.command === "check_claude_cli")
+        await route.fulfill({ json: { result: false } });
+      else await route.continue();
+    });
+    await page.goto(login.loginUrl);
+    const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
+      const response = await page.request.post(
+        new URL("/__orkestrator/invoke", status.browserUrl).href,
+        { data: { command, args } },
+      );
+      expect(response.ok(), command).toBe(true);
+      return (await response.json()).result;
+    };
+    const projects =
+      await invoke<Array<{ id: string; name: string; localPath: string }>>("get_projects");
+    const project = projects.find((project) => project.localPath === status.testProject)!;
+    const env = await invoke<{ id: string; name: string }>("create_environment", {
+      projectId: project.id,
+      name: "design-private-smoke",
+      environmentType: "local",
+      networkAccessMode: "restricted",
+    });
+    const action = <T>(action: string, input: Record<string, unknown>) =>
+      invoke<T>("design_action", { environmentId: env.id, action, input });
+    const selectEnvironment = async () => {
+      await ensureProjectExpanded(page, project.name);
+      await page.getByText(env.name, { exact: true }).first().click();
+    };
+    // Reload reads the persisted layout. Observe both transitions so a stale
+    // pre-open layout cannot satisfy the close check and restore the tab later.
+    const closeBeforeReload = async (name: string, canvasId: string, closeName: RegExp) => {
+      const hasTab = async () => {
+        const layout = await invoke<{ root: unknown } | null>("get_pane_layout", {
+          environmentId: env.id,
+        });
+        return layout ? JSON.stringify(layout.root).includes(`"canvasId":"${canvasId}"`) : null;
+      };
+      await expect.poll(hasTab, { message: `Saved open tab for ${name}` }).toBe(true);
+      await page.getByRole("button", { name: closeName }).click();
+      await expect.poll(hasTab, { message: `Saved close for ${name}` }).toBe(false);
+    };
+    const openLibrary = async () => {
+      const tools = page.getByRole("button", { name: "Open tools", exact: true });
+      if ((page.viewportSize()?.width ?? 1440) < 768) {
+        // The phone layout opens its projects drawer only on a phone-sized first
+        // load, so wait for the layout before checking for the drawer.
+        await expect(page.locator(MOBILE_TOOLS_TRIGGER)).toBeVisible();
+        const closeProjects = page
+          .getByRole("button", { name: "Close projects and environments", exact: true })
+          .first();
+        if (await closeProjects.isVisible()) await closeProjects.click();
+        await tools.click();
+      }
+      await page.getByRole("button", { name: "New design workspace" }).click();
+      await page.getByRole("tab", { name: "Saved designs" }).click();
+    };
+    try {
+      await invoke("start_environment", { environmentId: env.id });
+      // An existing private record models an upgrade before repository exports.
+      const existing = await action<DesignCanvas>("create_canvas", {
+        name: "Existing private canvas",
       });
-      return layout ? JSON.stringify(layout.root).includes(`"canvasId":"${canvasId}"`) : null;
-    };
-    await expect.poll(hasTab, { message: `Saved open tab for ${name}` }).toBe(true);
-    await page.getByRole("button", { name: closeName }).click();
-    await expect.poll(hasTab, { message: `Saved close for ${name}` }).toBe(false);
-  };
-  const openLibrary = async () => {
-    const tools = page.getByRole("button", { name: "Open tools", exact: true });
-    if ((page.viewportSize()?.width ?? 1440) < 768) {
-      // The phone layout opens its projects drawer only on a phone-sized first
-      // load, so wait for the layout before checking for the drawer.
-      await expect(page.locator(MOBILE_TOOLS_TRIGGER)).toBeVisible();
-      const closeProjects = page
-        .getByRole("button", { name: "Close projects and environments", exact: true })
-        .first();
-      if (await closeProjects.isVisible()) await closeProjects.click();
-      await tools.click();
+      await page.reload();
+      await selectEnvironment();
+      await page.getByRole("button", { name: "New design workspace" }).click();
+      await page.getByRole("textbox", { name: "Name", exact: true }).fill("Private canvas");
+      await page.getByRole("combobox", { name: "Design agent", exact: true }).click();
+      await page.getByRole("option", { name: "Blank canvas (no agent)", exact: true }).click();
+      await page.getByRole("button", { name: "Create blank canvas" }).click();
+      await expect(page.getByText("Private canvas", { exact: true })).toBeVisible();
+      const privatePage = await invoke<{ value: { entries: Array<{ id: string }> } }>(
+        "design_library",
+        {
+          environmentId: env.id,
+          query: { search: "Private canvas" },
+        },
+      );
+      const privateId = privatePage.value.entries.find((entry) => entry.id !== existing.id)!.id;
+      await action("create_frame", {
+        canvasId: privateId,
+        expectedRevision: 1,
+        name: "Private screen",
+        x: 0,
+        y: 0,
+        width: 480,
+        height: 320,
+        html: "<h1>Private changes</h1>",
+      });
+      await expect(
+        page.frameLocator('iframe[title="Private screen"]').getByRole("heading"),
+      ).toHaveText("Private changes");
+      await closeBeforeReload("Private canvas", privateId, /^Close Private canvas \d+$/);
+      await page.reload();
+      await selectEnvironment();
+      await openLibrary();
+      await page.getByRole("button", { name: /^Private canvas/ }).click();
+      await page.getByRole("button", { name: "Open beside", exact: true }).click();
+      await expect(page.getByText("Private canvas", { exact: true })).toBeVisible();
+      await expect(
+        page.frameLocator('iframe[title="Private screen"]').getByRole("heading"),
+      ).toHaveText("Private changes");
+      await page.getByRole("button", { name: /^Close Private canvas \d+$/ }).click();
+      await openLibrary();
+      await page.getByRole("button", { name: /^Existing private canvas/ }).click();
+      await page.getByRole("button", { name: "Open beside", exact: true }).click();
+      await expect(page.getByText("Existing private canvas", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: /^Close Existing private canvas \d+$/ }).click();
+      await page.getByRole("button", { name: "New design workspace" }).click();
+      await page.getByRole("tab", { name: "Open design", exact: true }).click();
+      const importPath = join(status.testProject, "private-import.orkdes");
+      await writeFile(importPath, "{");
+      const chooseFile = async () => {
+        await page.getByRole("button", { name: "Choose .orkdes file…" }).click();
+        const picker = page.getByRole("dialog", { name: "Open design (.orkdes)", exact: true });
+        await expect(picker).toBeVisible();
+        await picker.getByLabel("Path", { exact: true }).fill(importPath);
+        await picker.getByLabel("Path", { exact: true }).press("Enter");
+        await expect(
+          picker.getByRole("button", { name: "Select file", exact: true }),
+        ).toBeEnabled();
+        await picker.getByRole("button", { name: "Select file", exact: true }).click();
+        await expect(picker).toHaveCount(0);
+      };
+      await chooseFile();
+      await expect(
+        page.getByRole("dialog", { name: "Design workspace" }).getByRole("alert"),
+      ).toBeVisible();
+      await writeFile(importPath, JSON.stringify({ ...existing, name: "Imported private canvas" }));
+      await chooseFile();
+      await expect(page.getByText("Imported private canvas", { exact: true })).toBeVisible();
+      const imported = await invoke<{ value: { entries: Array<{ id: string }> } }>(
+        "design_library",
+        {
+          environmentId: env.id,
+          query: { search: "Imported private canvas" },
+        },
+      );
+      expect(imported.value.entries).toHaveLength(1);
+      await closeBeforeReload(
+        "Imported private canvas",
+        imported.value.entries[0]!.id,
+        /^Close Imported private canvas \d+$/,
+      );
+      await page.reload();
+      await selectEnvironment();
+      await page.setViewportSize({ width: 720, height: 900 });
+      await openLibrary();
+      await page.getByRole("searchbox", { name: "Search designs" }).fill("Imported private");
+      await page.getByRole("button", { name: /^Imported private canvas/ }).click();
+      await page.getByRole("button", { name: "Rename", exact: true }).click();
+      await page
+        .getByLabel("New name for Imported private canvas")
+        .fill("Imported private renamed");
+      await page.getByRole("button", { name: "Save name", exact: true }).click();
+      await page.getByRole("button", { name: /^Imported private renamed/ }).click();
+      await page.getByRole("button", { name: "Open beside", exact: true }).click();
+      await expect(page.getByText("Imported private renamed", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: /^Close Imported private renamed \d+$/ }).click();
+      await page.setViewportSize({ width: 1440, height: 900 });
+    } finally {
+      await rm(join(status.testProject, "private-import.orkdes"), { force: true });
+      await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
+      await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
     }
-    await page.getByRole("button", { name: "New design workspace" }).click();
-    await page.getByRole("tab", { name: "Saved designs" }).click();
-  };
-  try {
-    await invoke("start_environment", { environmentId: env.id });
-    // An existing private record models an upgrade before repository exports.
-    const existing = await action<DesignCanvas>("create_canvas", {
-      name: "Existing private canvas",
-    });
-    await page.reload();
-    await selectEnvironment();
-    await page.getByRole("button", { name: "New design workspace" }).click();
-    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Private canvas");
-    await page.getByRole("combobox", { name: "Design agent", exact: true }).click();
-    await page.getByRole("option", { name: "Blank canvas (no agent)", exact: true }).click();
-    await page.getByRole("button", { name: "Create blank canvas" }).click();
-    await expect(page.getByText("Private canvas", { exact: true })).toBeVisible();
-    const privatePage = await invoke<{ value: { entries: Array<{ id: string }> } }>(
-      "design_library",
-      {
-        environmentId: env.id,
-        query: { search: "Private canvas" },
-      },
-    );
-    const privateId = privatePage.value.entries.find((entry) => entry.id !== existing.id)!.id;
-    await action("create_frame", {
-      canvasId: privateId,
-      expectedRevision: 1,
-      name: "Private screen",
-      x: 0,
-      y: 0,
-      width: 480,
-      height: 320,
-      html: "<h1>Private changes</h1>",
-    });
-    await expect(
-      page.frameLocator('iframe[title="Private screen"]').getByRole("heading"),
-    ).toHaveText("Private changes");
-    await closeBeforeReload("Private canvas", privateId, /^Close Private canvas \d+$/);
-    await page.reload();
-    await selectEnvironment();
-    await openLibrary();
-    await page.getByRole("button", { name: /^Private canvas/ }).click();
-    await page.getByRole("button", { name: "Open beside", exact: true }).click();
-    await expect(page.getByText("Private canvas", { exact: true })).toBeVisible();
-    await expect(
-      page.frameLocator('iframe[title="Private screen"]').getByRole("heading"),
-    ).toHaveText("Private changes");
-    await page.getByRole("button", { name: /^Close Private canvas \d+$/ }).click();
-    await openLibrary();
-    await page.getByRole("button", { name: /^Existing private canvas/ }).click();
-    await page.getByRole("button", { name: "Open beside", exact: true }).click();
-    await expect(page.getByText("Existing private canvas", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /^Close Existing private canvas \d+$/ }).click();
-    await page.getByRole("button", { name: "New design workspace" }).click();
-    await page.getByRole("tab", { name: "Open design", exact: true }).click();
-    const importPath = join(status.testProject, "private-import.orkdes");
-    await writeFile(importPath, "{");
-    const chooseFile = async () => {
-      await page.getByRole("button", { name: "Choose .orkdes file…" }).click();
-      const picker = page.getByRole("dialog", { name: "Open design (.orkdes)", exact: true });
-      await expect(picker).toBeVisible();
-      await picker.getByLabel("Path", { exact: true }).fill(importPath);
-      await picker.getByLabel("Path", { exact: true }).press("Enter");
-      await expect(picker.getByRole("button", { name: "Select file", exact: true })).toBeEnabled();
-      await picker.getByRole("button", { name: "Select file", exact: true }).click();
-      await expect(picker).toHaveCount(0);
-    };
-    await chooseFile();
-    await expect(
-      page.getByRole("dialog", { name: "Design workspace" }).getByRole("alert"),
-    ).toBeVisible();
-    await writeFile(importPath, JSON.stringify({ ...existing, name: "Imported private canvas" }));
-    await chooseFile();
-    await expect(page.getByText("Imported private canvas", { exact: true })).toBeVisible();
-    const imported = await invoke<{ value: { entries: Array<{ id: string }> } }>("design_library", {
-      environmentId: env.id,
-      query: { search: "Imported private canvas" },
-    });
-    expect(imported.value.entries).toHaveLength(1);
-    await closeBeforeReload(
-      "Imported private canvas",
-      imported.value.entries[0]!.id,
-      /^Close Imported private canvas \d+$/,
-    );
-    await page.reload();
-    await selectEnvironment();
-    await page.setViewportSize({ width: 720, height: 900 });
-    await openLibrary();
-    await page.getByRole("searchbox", { name: "Search designs" }).fill("Imported private");
-    await page.getByRole("button", { name: /^Imported private canvas/ }).click();
-    await page.getByRole("button", { name: "Rename", exact: true }).click();
-    await page.getByLabel("New name for Imported private canvas").fill("Imported private renamed");
-    await page.getByRole("button", { name: "Save name", exact: true }).click();
-    await page.getByRole("button", { name: /^Imported private renamed/ }).click();
-    await page.getByRole("button", { name: "Open beside", exact: true }).click();
-    await expect(page.getByText("Imported private renamed", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /^Close Imported private renamed \d+$/ }).click();
-    await page.setViewportSize({ width: 1440, height: 900 });
-  } finally {
-    await rm(join(status.testProject, "private-import.orkdes"), { force: true });
-    await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
-    await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
-  }
+  });
 });
 
 // Filling the profile-wide quota can require 255 backend writes. Give that

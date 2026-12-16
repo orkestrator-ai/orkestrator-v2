@@ -100,3 +100,18 @@ failing attempt's `trace.zip` from its output directory, which shows what
 held focus at the deadline. The deadline part
 of this case stays resolved by the 2026-11-15 config change; the focus failure
 keeps the case open.
+
+## Sweep note (2026-12-16) — focus failure still open
+
+Base `fc552f5ce`, macOS arm64, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+All runs used Chromium without retries. The previous navigation fix remains
+in place. The outstanding failure is focus after Minimize.
+
+- `NODE_ENV=development ORKESTRATOR_E2E_PORT=26713 mise run test:logged -- --name coord-browser --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bunx playwright test --config e2e/playwright.config.ts --retries=0 e2e/AutoPipeline.spec.ts e2e/FloatingNotices.spec.ts e2e/CoordinatorPaneTree.spec.ts --workers=6 --repeat-each=3` passed 156 with 42 existing viewport skips and zero failures, including 3/3 desktop split-notice checks. The three CPU burners ran unpinned.
+- `NODE_ENV=development ORKESTRATOR_E2E_PORT=26713 mise run test:logged -- --name coord-browser --show-output -- bunx playwright test --config e2e/playwright.config.ts --retries=0 e2e/FloatingNotices.spec.ts --project=desktop-chromium -g 'coordinator splits keep notices' --workers=6 --repeat-each=24` passed 24/24.
+- A temporary probe delayed `importNativeAgentTab` by 1.2 s. After minimizing the first notice, it waited for both loading indicators to disappear, then checked focus after another 300 ms. `NODE_ENV=development ORKESTRATOR_E2E_PORT=26713 mise run test:logged -- --name coord-browser --show-output -- bunx playwright test --config e2e/playwright.config.ts --retries=0 e2e/FloatingNotices.spec.ts --project=desktop-chromium -g 'coordinator splits keep notices' --workers=2 --repeat-each=4` passed 4/4. Both panes were still loading when minimized. After mounting there were zero textboxes and focus stayed on the button. Removed the probe.
+
+No focus loss in 31 attempts. There is no evidence to justify changing the
+focus behavior or assertion. Keep the trace from a failing attempt and
+capture focus events and the notice anchor's width around Minimize to
+distinguish another control taking focus from the focused pill being replaced.

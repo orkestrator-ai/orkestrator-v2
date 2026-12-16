@@ -1,7 +1,7 @@
 # Auto-pipeline long description: the last line is not in the viewport after scrolling it into view
 
 - **ID:** 10279
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-12
 - **Branch base:** `ba5c2c8e3` (branch `20261212-013955-fb7f76b14144`, network-bytes batches 7 and 8; its only renderer change is in `apps/web/src/lib/native/node-transport.ts`, which this fixture page does not reach)
 - **Test:** `the description fills the page and is never cut off` (desktop-chromium)
@@ -64,3 +64,12 @@ viewport ratio 0, as before. The complete owner, run together with
 passed (128.9 s). `mise run flaky:recurrence -- 10279 --base 5b0c948ee --registry-ref origin/main`
 reported `open`. No trace was kept, so the late-growth hypothesis above is
 still unconfirmed. No assertion, deadline, retry or skip changed.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+
+- **Root cause:** The substring locator matched the single paragraph containing all the raw Markdown while the lazy renderer loaded. Scrolling that tall paragraph could succeed before React replaced it. The next lookup then found the actual last paragraph off screen. Replacement during the scroll also explains the detached target.
+- **Fix:** In this change, `e2e/AutoPipeline.spec.ts` waits for an exact match on the final paragraph and uses that locator for the scroll and viewport assertion. The fallback cannot satisfy the match.
+- **Reproduced:** yes — temporarily delayed the lazy Markdown import in `AutoPipelineDescriptionField` by 900 ms. Delay alone allowed the assertion to finish early (4/4 passed). To force replacement between scroll and assertion, waited for the rendered Context heading immediately after scrolling. With both probes, `NODE_ENV=development ORKESTRATOR_E2E_PORT=26713 mise run test:logged -- --name coord-browser --show-output -- bunx playwright test --config e2e/playwright.config.ts --retries=0 e2e/AutoPipeline.spec.ts -g 'description fills' --workers=2 --repeat-each=2` failed 4/4 before (viewport ratio 0) and passed 4/4 after, two per viewport. Removed both probes.
+- **Stress:** `NODE_ENV=development ORKESTRATOR_E2E_PORT=26713 mise run test:logged -- --name coord-browser --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bunx playwright test --config e2e/playwright.config.ts --retries=0 e2e/AutoPipeline.spec.ts e2e/FloatingNotices.spec.ts e2e/CoordinatorPaneTree.spec.ts --workers=6 --repeat-each=3` passed 156, skipped 42 by existing viewport rules, failed 0. The long-description case passed 6/6. Burners ran unpinned on macOS.

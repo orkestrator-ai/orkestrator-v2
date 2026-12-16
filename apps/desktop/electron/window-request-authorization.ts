@@ -67,8 +67,12 @@ export function resolveWindowRequestAuthorization(
  *
  * `localBlocked` names the local direct transport requests that must not be
  * sent at all (a suspended or superseded service route). It applies only to
- * a window on Local, and never to a URL one of the window's scopes
- * authorizes: a tunnel that now listens on a retired port is that scope's.
+ * a window on Local, and it wins over the window's node scopes: a node tunnel
+ * that now listens on a retired Local port must not be handed a stale Local
+ * command with its own bearer. A desktop window's node scopes reach their
+ * nodes over main's IPC, never through the local `invoke` and `events`
+ * routes `localBlocked` names, so no request of theirs is refused here; their
+ * other gateway paths (files, previews) keep their bearer.
  */
 export function createWindowRequestAuthorization(
   manager: RequestAuthorizationManager,
@@ -83,13 +87,15 @@ export function createWindowRequestAuthorization(
   const onLocal = () => manager.getBoundConnectionId(context.scope) === LOCAL_CONNECTION_ID;
   const local = (url: string): string | null =>
     localAuthorization && onLocal() ? localAuthorization(url) : null;
+  const blocked = (url: string): boolean => localBlocked !== null && onLocal() && localBlocked(url);
   return {
-    authorization: (url) => resolveWindowRequestAuthorization(manager, context, url) ?? local(url),
+    // Checked before any scope's bearer is chosen, so a blocked URL gets none
+    // even if a hook ever asked for one without cancelling first.
+    authorization: (url) =>
+      blocked(url)
+        ? null
+        : (resolveWindowRequestAuthorization(manager, context, url) ?? local(url)),
     requestOrigin: (url) => (local(url) ? new URL(url).origin : null),
-    blocked: (url) =>
-      Boolean(localBlocked) &&
-      onLocal() &&
-      resolveWindowRequestAuthorization(manager, context, url) === null &&
-      localBlocked!(url),
+    blocked,
   };
 }

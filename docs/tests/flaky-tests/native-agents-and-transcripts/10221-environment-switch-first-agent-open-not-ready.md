@@ -151,3 +151,22 @@
   agent tab is seeded straight into the pane layout as an `agent-native`
   tab and goes through none of the reviewed-prompt, fork or tab-launch paths
   the branch changes.
+
+## Recurrence on 2026-12-16
+
+The isolated `interaction-timing.spec.ts >> environment switch timing` spec
+on beelink reproduced `SwitchFixtureNotReady (agent)` on run 1, before any
+first-visit measurement, on both the clean base `5c9024ac5` (report
+`76c10d63`, 425 s) and the initial agent seed (`9c7c18cc`, 454 s).
+The final pane feedback fix (`2004e8b8`, 428 s) reproduced the same run 1 failure.
+Each invocation had one Playwright worker, 11 passed, 1 failed, 1 skipped.
+Runs 2–4 completed, as did the inactive return and reload checks.
+`mise run flaky:recurrence -- 10221 --base 5c9024ac5` found the case open.
+All three runs used the owning spec in isolation with the same flags.
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
+  ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS=900000 \
+  mise run test:logged -- --name timing8373 -- mise run timing:interactions -- \
+  --environment-switch --focused-tabs --slow-link --production-renderer --runs 4
+```

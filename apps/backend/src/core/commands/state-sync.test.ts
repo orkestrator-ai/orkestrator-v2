@@ -3750,6 +3750,7 @@ describe("native agent controller commands", () => {
       input,
     }));
     const nativeAgents = {
+      viewGeneration: () => ({ backendInstanceId: "backend", sourceGeneration: "bridge" }),
       ensureSession,
       adoptSession,
       dispatchPrompt,
@@ -3769,7 +3770,10 @@ describe("native agent controller commands", () => {
             reasoningEffort: "high",
             phase: "review",
           }),
-        ).resolves.toMatchObject({ operation: "ensure" });
+        ).resolves.toMatchObject({
+          operation: "ensure",
+          viewGeneration: { backendInstanceId: "backend", sourceGeneration: "bridge" },
+        });
         expect(ensureSession).toHaveBeenCalledWith({
           environmentId: "e1",
           agent: "codex",
@@ -3800,7 +3804,10 @@ describe("native agent controller commands", () => {
             reasoningEffort: "high",
             executionProfileId: "plan",
           }),
-        ).resolves.toMatchObject({ operation: "adopt" });
+        ).resolves.toMatchObject({
+          operation: "adopt",
+          viewGeneration: { backendInstanceId: "backend", sourceGeneration: "bridge" },
+        });
         expect(adoptSession).toHaveBeenCalledWith({
           environmentId: "e1",
           agent: "opencode",

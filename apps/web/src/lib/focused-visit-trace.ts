@@ -1,5 +1,6 @@
 export interface FocusedVisitRead {
   command:
+    | "open_environment"
     | "get_native_agent_transcript_update"
     | "get_native_agent_session_state_update"
     | "get_native_agent_live_update";

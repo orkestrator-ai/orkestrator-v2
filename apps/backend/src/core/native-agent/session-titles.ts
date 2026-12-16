@@ -123,7 +123,7 @@ export class NativeAgentSessionTitles {
     const providerTitle =
       reported && !isPlaceholderSessionTitle(read.agent, reported) ? reported : undefined;
 
-    if (backend && !backend.pushed && providerTitle === backend.title) {
+    if (backend && !backend.pushed && !read.transient && providerTitle === backend.title) {
       // The provider holds it now, whoever put it there.
       this.recordAccepted(read.sessionKey, stateKey, backend);
     } else if (backend && !backend.pushed && !read.transient) {

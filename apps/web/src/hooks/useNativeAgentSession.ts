@@ -1,3 +1,4 @@
+import type { EstablishedNativeAgentSession } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { unreadResultActivityAt, type UnreadResultRead } from "@/lib/unread-result-view";
 import { hostTimeZone } from "@orkestrator/protocol/schedule-time";
@@ -52,6 +53,7 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { UnconfirmedComposerControlsError } from "@/lib/native-composer-controls";
 import { getNativeAgentLiveUpdate } from "@/lib/backend";
+import { pendingAgentSeed, type AgentSeed } from "@/lib/open-environment-seed";
 import { focusedVisitTrace, type FocusedVisitRead } from "@/lib/focused-visit-trace";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import type { PromptQueueEditFinish } from "@/lib/prompt-queue-edit";
@@ -663,6 +665,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       initialExecutionProfileId,
     ),
   );
+  // Saving a seeded session ID and clearing its one-shot launch options
+  // feed the result of this very connection back through the tab props.
+  const seededEstablishmentRef = useRef<NativeAgentViewIdentity | null>(null);
   const isInitializedRef = useRef(false);
   const lastInitTimeRef = useRef(0);
   const forkInFlightRef = useRef(false);
@@ -2088,6 +2093,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       reconcileAfterInFlight?: boolean;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
+      seed?: () => Promise<AgentSeed<TMessage> | null>;
       earlyTranscript?: Promise<NativeAgentTranscriptUpdate<TMessage> | null>;
       tracedEstablishmentAt?: number;
       tracedProjectionAt?: number;
@@ -2178,6 +2184,11 @@ export function useNativeAgentSession<TMessage = unknown>({
         const stillCurrent = () =>
           sequence === refreshSequenceRef.current &&
           operationEpoch === projectionOperationEpochRef.current;
+        const seed = !readUnread && options?.seed ? await options.seed() : null;
+        if (options?.seed && !stillCurrent()) return null;
+        // The launch-option echo may already have arrived while waiting.
+        // A fallback must handle later session-ID changes normally.
+        if (options?.seed && !seed) seededEstablishmentRef.current = null;
         let transcriptMissing = false;
         let stateMissing = false;
         let messagesAtRequest = projectionRef.current?.messages;
@@ -2188,7 +2199,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           trace.projection = { sessionId, acceptedAt };
           trace.record({ kind: "projection", acceptedAt, ...read });
         };
-        let transcriptStartedAt: number | undefined;
+        let transcriptStartedAt: number | undefined = seed?.startedAt;
         /*
          * An unread confirmation that already holds a token asks the provider
          * with it (network-bytes 2004): a fresh `unchanged` or a non-cached
@@ -2237,7 +2248,7 @@ export function useNativeAgentSession<TMessage = unknown>({
          */
         const liveTranscriptToken = progressiveTranscriptTokenRef.current;
         const liveStateToken = progressiveStateTokenRef.current;
-        let stateStartedAt = trace ? performance.now() : 0;
+        let stateStartedAt = seed?.startedAt ?? (trace ? performance.now() : 0);
         /*
          * Lean parts (network-bytes 2006, 2010) leave out what the held views
          * already say, so they are asked for only while both are held, and
@@ -2292,7 +2303,7 @@ export function useNativeAgentSession<TMessage = unknown>({
             );
             if (transcriptStartedAt !== undefined) {
               traceProjection(applied?.sessionId, {
-                command: "get_native_agent_transcript_update",
+                command: seed ? "open_environment" : "get_native_agent_transcript_update",
                 startedAt: transcriptStartedAt,
                 establishedAt: options?.tracedEstablishmentAt,
               });
@@ -2395,25 +2406,28 @@ export function useNativeAgentSession<TMessage = unknown>({
           });
           return "failed";
         };
-        const firstTranscript = liveUpdate
-          ? liveUpdate.then(({ transcript }) => {
-              const part = leanBase
-                ? expandNativeAgentLeanTranscriptPart(transcript, leanBase)
-                : (transcript as NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate);
-              return part === null || part.status === "pending" ? requestTranscript(false) : part;
-            })
-          : options?.earlyTranscript && !readUnread
-            ? options.earlyTranscript.then((early) =>
-                early?.status === "snapshot" &&
-                early.value.freshness !== "cached" &&
-                stillCurrent() &&
-                identityBelongsToView(early.value.identity)
-                  ? early
-                  : stillCurrent()
-                    ? requestTranscript(false)
-                    : null,
-              )
-            : requestTranscript(false);
+        const firstTranscript = seed
+          ? Promise.resolve(seed.transcript)
+          : liveUpdate
+            ? liveUpdate.then(({ transcript }) => {
+                const part = leanBase
+                  ? expandNativeAgentLeanTranscriptPart(transcript, leanBase)
+                  : (transcript as
+                      NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate);
+                return part === null || part.status === "pending" ? requestTranscript(false) : part;
+              })
+            : options?.earlyTranscript && !readUnread
+              ? options.earlyTranscript.then((early) =>
+                  early?.status === "snapshot" &&
+                  early.value.freshness !== "cached" &&
+                  stillCurrent() &&
+                  identityBelongsToView(early.value.identity)
+                    ? early
+                    : stillCurrent()
+                      ? requestTranscript(false)
+                      : null,
+                )
+              : requestTranscript(false);
         const transcriptRead = firstTranscript
           .then(async (update) => {
             if (!update || !stillCurrent()) return;
@@ -2472,8 +2486,9 @@ export function useNativeAgentSession<TMessage = unknown>({
           ...(readUnread ? { freshSource: true } : {}),
           ...(readUnread || options?.manual === true ? { forceSnapshot: true } : {}),
         };
-        let stateCommand = "get_native_agent_live_update" as
-          "get_native_agent_live_update" | "get_native_agent_session_state_update";
+        let stateCommand: FocusedVisitRead["command"] = seed
+          ? "open_environment"
+          : "get_native_agent_live_update";
         const requestState = () => {
           if (trace) stateStartedAt = performance.now();
           stateCommand = "get_native_agent_session_state_update";
@@ -2481,14 +2496,16 @@ export function useNativeAgentSession<TMessage = unknown>({
             backendForScope(scope).getNativeAgentSessionStateUpdate(stateInput),
           );
         };
-        const firstState = liveUpdate
-          ? liveUpdate.then(({ state }) => {
-              const part = leanBase
-                ? expandNativeAgentLeanStatePart(state, leanBase)
-                : (state as NativeAgentSessionStateUpdate | NativeAgentPendingUpdate);
-              return part === null || part.status === "pending" ? requestState() : part;
-            })
-          : requestState();
+        const firstState = seed
+          ? Promise.resolve(seed.state)
+          : liveUpdate
+            ? liveUpdate.then(({ state }) => {
+                const part = leanBase
+                  ? expandNativeAgentLeanStatePart(state, leanBase)
+                  : (state as NativeAgentSessionStateUpdate | NativeAgentPendingUpdate);
+                return part === null || part.status === "pending" ? requestState() : part;
+              })
+            : requestState();
         const stateRead = firstState
           .then((update) => {
             if (!stillCurrent()) return;
@@ -2800,10 +2817,14 @@ export function useNativeAgentSession<TMessage = unknown>({
       cached?.platform === platform &&
       cached.sessionId === initialProviderSessionId,
     );
+    const seed =
+      cached === null ? pendingAgentSeed<TMessage>(scope, environmentId, tabId) : undefined;
+    const seedEpoch = projectionOperationEpochRef.current;
+    let established: EstablishedNativeAgentSession | undefined;
     // Read only the transcript on a cold open. Until adoption succeeds, the
     // reply stays private to this attempt and cannot authorize composer actions.
     const earlyTranscript =
-      initialProviderSessionId && cached === null
+      initialProviderSessionId && cached === null && !seed
         ? requireNativeAgentProgressiveSync(scope)
             .then(() =>
               backendForScope(scope).getNativeAgentTranscriptUpdate<TMessage>({
@@ -2869,6 +2890,7 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...(initialExecutionProfileId ? { executionProfileId: initialExecutionProfileId } : {}),
           });
           adoptedOriginalSession = adopted?.providerSessionId === initialProviderSessionId;
+          if (adoptedOriginalSession) established = adopted;
           if (trace && adopted) {
             tracedEstablishmentAt = performance.now();
             trace.record({ kind: "adopt", startedAt, answeredAt: tracedEstablishmentAt });
@@ -2906,10 +2928,32 @@ export function useNativeAgentSession<TMessage = unknown>({
         }
       } else {
         const ensured = await ensureTabSession();
+        established = ensured;
         if (ensured.modelSubstitution) onModelSubstituted?.(ensured.modelSubstitution);
       }
       isInitializedRef.current = true;
       lastInitTimeRef.current = Date.now();
+      const expected = established?.viewGeneration && {
+        ...established.viewGeneration,
+        environmentId,
+        platform,
+        logicalSessionKey: sessionKey,
+        providerSessionId: established.providerSessionId,
+      };
+      const consumeSeed =
+        seed &&
+        expected &&
+        seedEpoch === projectionOperationEpochRef.current &&
+        !projectionRef.current
+          ? () => seed(expected)
+          : undefined;
+      if (
+        consumeSeed &&
+        expected &&
+        (!initialProviderSessionId || initialLaunchOptionsPendingRef.current)
+      ) {
+        seededEstablishmentRef.current = expected;
+      }
       acknowledgeInitialLaunchOptions();
       establishmentFailureRef.current = false;
       setRuntimeError(null);
@@ -2930,6 +2974,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         }
       }
       return await refresh({
+        seed: consumeSeed,
         earlyTranscript: adoptedOriginalSession ? earlyTranscript : undefined,
         tracedEstablishmentAt,
       });
@@ -2949,6 +2994,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       setHasCompletedRead(true);
       return null;
     } finally {
+      if (seed && !projectionRef.current) seededEstablishmentRef.current = null;
       // Backstop for a path that returned before the settle above, and the
       // point where a reconciliation coalesced during establishment is run.
       settleEstablishing();
@@ -2957,6 +3003,7 @@ export function useNativeAgentSession<TMessage = unknown>({
   }, [
     scope,
     acknowledgeInitialLaunchOptions,
+    sessionKey,
     defaultAgentModel,
     defaultFastMode,
     defaultParameterValues,
@@ -2984,11 +3031,28 @@ export function useNativeAgentSession<TMessage = unknown>({
     tabId,
   ]);
 
+  const isSeedEcho = useCallback(() => {
+    const opened = seededEstablishmentRef.current;
+    return (
+      enabled &&
+      opened !== null &&
+      opened.environmentId === environmentId &&
+      opened.platform === platform &&
+      opened.logicalSessionKey === sessionKey &&
+      (!initialProviderSessionId ||
+        (opened.providerSessionId === initialProviderSessionId &&
+          (!progressiveIdentityRef.current ||
+            sameProgressiveIdentity(progressiveIdentityRef.current, opened))))
+    );
+  }, [enabled, environmentId, platform, sessionKey, initialProviderSessionId]);
+
   // A new identity, or a session this hook is no longer allowed to read, has
   // nothing settled about it yet. Without this reset a completed read would
   // keep vouching for a platform or environment it never covered — a deferred
   // tab resolves its platform after mount, which is exactly that case.
   useEffect(() => {
+    if (initialProviderSessionId && isSeedEcho()) return;
+    seededEstablishmentRef.current = null;
     // The reset is one unit with the ref and shared projection-cache reads
     // below, which only an effect may touch: the restored availability and
     // errors come from that external cache, so they cannot be derived while
@@ -3088,6 +3152,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     }
   }, [
     projectionStore,
+    isSeedEcho,
     discoverySchedule,
     discoveryReads,
     enabled,
@@ -3105,6 +3170,7 @@ export function useNativeAgentSession<TMessage = unknown>({
 
   useEffect(() => {
     if (!enabled || !isActive) {
+      seededEstablishmentRef.current = null;
       // Connecting is the external system this effect owns, and its indicators
       // start and stop with it: `connect()` raises them synchronously, so going
       // inactive clears them here rather than in a separate render-time path.
@@ -3113,8 +3179,20 @@ export function useNativeAgentSession<TMessage = unknown>({
       setTranscriptRefreshing(false);
       return;
     }
+    if (!sendingHeld && isSeedEcho()) {
+      if (initialProviderSessionId) seededEstablishmentRef.current = null;
+      return;
+    }
     void connect().then(() => undefined);
-  }, [connect, enabled, isActive, setIsRefreshing]);
+  }, [
+    connect,
+    enabled,
+    isActive,
+    initialProviderSessionId,
+    isSeedEcho,
+    sendingHeld,
+    setIsRefreshing,
+  ]);
 
   /*
    * Background reads — the 500/1,500 ms cadence, resource-change hints, resync

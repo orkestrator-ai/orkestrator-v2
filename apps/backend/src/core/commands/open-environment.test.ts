@@ -180,7 +180,7 @@ describe("openEnvironment", () => {
     }
   });
 
-  test("an agent or file focus, and no layout, have no seed", async () => {
+  test("an agent without a platform, a file focus, and no layout, have no seed", async () => {
     const agentFocused = layout("agents", SAVED.root);
     const { context: ctx, stateSnapshot } = context({
       layout: agentFocused,
@@ -258,5 +258,38 @@ describe("openEnvironment", () => {
     const { context: ctx, getPaneLayout } = context({});
     await openEnvironment({ environmentId: ENV }, ctx, unconditional);
     expect(getPaneLayout).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("the focused native tab alone receives both views, even when layout is omitted", async () => {
+  const saved = layout("p", {
+    ...leaf("p", "a1", []),
+    tabs: ["a1", "a2"].map((id) => ({
+      id,
+      type: "agent-native",
+      nativeAgentData: { platform: "codex", environmentId: ENV },
+    })),
+  });
+  const { context: ctx } = context({ layout: saved });
+  const views = {
+    state: { status: "snapshot", token: "s" },
+    transcript: { status: "snapshot", token: "t" },
+  };
+  const readAgentSeed = mock(async () => views);
+  const result = await openEnvironment(
+    { environmentId: ENV, omitLayout: true },
+    { ...ctx, nativeAgents: { readAgentSeed } as unknown as CommandContext["nativeAgents"] },
+    unconditional,
+  );
+  expect(readAgentSeed).toHaveBeenCalledTimes(1);
+  expect(readAgentSeed).toHaveBeenCalledWith({
+    environmentId: ENV,
+    agent: "codex",
+    logicalSessionKey: "env-env-1:a1",
+  });
+  expect(Schema.decodeUnknownSync(OpenEnvironmentResultSchema)(result)).toEqual({
+    layout: null,
+    focusedTabId: "a1",
+    focused: { kind: "agent", layoutRevision: 3, ...views },
   });
 });

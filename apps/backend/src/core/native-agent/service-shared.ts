@@ -341,6 +341,8 @@ export interface NativeAgentProgressiveInput {
   forceSnapshot?: boolean;
   /** Confirm a rendered unread result using source work started after this request. */
   freshSource?: boolean;
+  /** Internal only. Never resolve or start a provider for a first-open seed. */
+  seedSession?: import("./projection-context.js").ResolvedProjectionSession;
   /** Internal push observer source read. */
   pushObservation?: boolean;
 }

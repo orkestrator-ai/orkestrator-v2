@@ -93,3 +93,73 @@ describe("native agent display-tail checkpoints", () => {
     );
   });
 });
+
+test("a first open only reads a mapped resident session and never checkpoints its seed", async () => {
+  const stub = transcriptProvider("seed");
+  let resolutions = 0;
+  await withService(
+    {
+      prefix: "orkestrator-agent-seed-",
+      provider: async () => {
+        resolutions++;
+        return stub.provider;
+      },
+    },
+    async ({ service, storage }) => {
+      expect(await service.readAgentSeed(identity)).toBeNull();
+      expect(resolutions).toBe(0);
+      const session = await service.ensureSession(identity);
+      const before = await storage.getNativeAgentSession(sessionKey);
+      expect(await service.readAgentSeed({ ...identity, logicalSessionKey: "other" })).toBeNull();
+      const seed = await service.readAgentSeed(identity);
+      expect(seed?.state.value.identity).toEqual(seed!.transcript.value.identity);
+      expect(seed?.state.value.identity).toMatchObject(service.viewGeneration(session));
+      expect(seed?.transcript.value.messages).toMatchObject([{ id: "m1" }]);
+      expect((await service.readAgentSeed(identity))?.transcript.value.freshness).toBe("cached");
+      await collaborators(service).projections.flushDisplayTailPersist(sessionKey);
+      expect(await storage.getNativeAgentDisplayTail(sessionKey)).toBeNull();
+      expect(await storage.getNativeAgentSession(sessionKey)).toEqual(before);
+      expect(stub.createSession).toHaveBeenCalledTimes(1);
+      const followUp = await service.getTranscriptUpdate({
+        ...identity,
+        viewVersion: 1,
+        liveWindow,
+        knownToken: seed!.transcript.token,
+      });
+      expect(followUp.status).toBe("unchanged");
+      await collaborators(service).projections.flushDisplayTailPersist(sessionKey);
+      expect((await storage.getNativeAgentDisplayTail(sessionKey))?.messages).toMatchObject([
+        { id: "m1" },
+      ]);
+    },
+  );
+});
+
+test("a mapping removed during a seed read cannot supply either view", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const stub = createProviderStub("cursor", {
+    sessionStateSnapshot: async () => {
+      started.resolve();
+      await release.promise;
+      return { status: "idle" as const };
+    },
+  });
+  await withService(
+    { prefix: "orkestrator-seed-replaced-", provider: async () => stub.provider },
+    async ({ service, storage }) => {
+      const session = await service.ensureSession(identity);
+      const pending = service.readAgentSeed(identity);
+      try {
+        await started.promise;
+        expect(
+          await storage.invalidateNativeAgentSession(sessionKey, session.providerSessionId),
+        ).toBe(true);
+      } finally {
+        release.resolve();
+      }
+      expect(await pending).toBeNull();
+      expect(await service.readAgentSeed(identity)).toBeNull();
+    },
+  );
+});

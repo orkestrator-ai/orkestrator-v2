@@ -17,10 +17,10 @@ each part only if a measurement shows it pays.
 ### Tasks
 
 1. **Measure the focused agent tab's and file tab's first-visit waterfalls.** Status: done (2026-12-11).
-2. **Build the agent seed if its chain is at least three round trips.** Status: open. The measured composer path has at least four dependent round trips, so the seed qualifies for implementation.
+2. **Build the agent seed if its chain is at least three round trips.** Status: done (2026-12-16). The focused tab consumes a read-only seed after establishment.
 3. **Build the file seed on the same rule.** Status: done (2026-12-11), closed without a seed. Layout and the parallel file/draft wave are below the three-round-trip rule.
-4. **Add the negotiated first transcript window.** Status: open (depends on 2).
-5. **Add the focus hint, the focused cursor and the `others` cursors where a seed needs them.** Status: open (depends on 2; task 3 closed without a seed).
+4. **Add the negotiated first transcript window.** Status: open. Measure a populated transcript before deciding whether to shrink the window.
+5. **Add the focus hint, the focused cursor and the `others` cursors where a seed needs them.** Status: open. Check whether a held layout or cursor can remove work beyond the cold first visit.
 
 ### 1. Measure the focused agent tab's and file tab's first-visit waterfalls
 
@@ -90,9 +90,9 @@ figures.
   about 0.95 s and 1.05 s respectively amid roughly 50 requests. A combined
   seed available with layout could remove one post-layout request wave.
   The measured request durations are not a prediction of the time saved.
-- **Same rule for every fixture: `open_environment` seeds only a terminal.**
-  For the agent- and file-focused fixtures it answers `focused: none`, so the
-  harness leaves the request without tab attribution (`SEEDED_FOCUS_KINDS`).
+- **At the time of task 1, only a terminal received a seed.**
+  For the agent- and file-focused fixtures it answered `focused: none`, so the
+  harness left the request without tab attribution (`SEEDED_FOCUS_KINDS`).
   The renderer requests layout separately. A visit sent about 50 reads and
   75 KB either way.
   Without the terminal seed, the unfocused terminal paints last, at a median
@@ -160,7 +160,7 @@ after run 1 hit the same fixture-readiness case.
 on a slow link, and the full first transcript window costs up to 2.6 s of
 transfer at 1.6 Mbit/s.
 
-**Context.** `open_environment`
+**Context.** Before task 2, `open_environment`
 (`apps/backend/src/core/commands/open-environment.ts`; contract in
 `packages/protocol/src/contract/domains/native-sessions/commands-sessions.ts`,
 `native-sessions` `since: 6`) answers `layout`, `focusedTabId` and `focused`,
@@ -217,6 +217,54 @@ every usable slow-link projection trace. Build the agent seed in task 2.
 Keep the seed read-only and measure which edges it can remove, since
 session establishment still belongs to the tab.
 
+**Task 2 measurement (2026-12-16).** On beelink (Linux x64, Core Ultra 9
+285H, 16 CPUs, 62.3 GiB), headless Chromium 159.0.8154.6 used a production
+renderer, a disposable profile without credentials or host seeding, and
+the loopback fake model. The slow link was the same as task 1. Run with
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
+  ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS=900000 \
+  mise run test:logged -- --name timing8373 -- mise run timing:interactions -- \
+  --environment-switch --focused-tabs --slow-link --production-renderer --runs 4
+```
+
+The first pair of attempts hit the logged runner's five-minute silence
+watchdog while Playwright buffered output. Both were discarded. The longer
+watchdog changes no browser or fixture timeout. Reports are under
+`output/interaction-timing/` and identified by their filename suffixes.
+
+The baseline on `5c9024ac5` (report `76c10d63`) needed four dependent
+requests in each measured visit. In the first implementation (`9c7c18cc`),
+the median fell from 3009 to 2761 ms. Run 2 accepted the seed at 802 ms,
+committed connected at 825 ms and disconnected at 837 ms. Clearing launch
+options and writing the established ID back to the pane started another
+connection. The hook now recognizes those updates for the session it just
+established. A different session or a return after going inactive still
+connects normally.
+
+Run 1 failed before measurement with `SwitchFixtureNotReady (agent)`
+([10221](../../tests/flaky-tests/native-agents-and-transcripts/10221-environment-switch-first-agent-open-not-ready.md))
+in all three reports. Each invocation exited 1 with 11 passed, 1 failed
+and 1 skipped. The comparison uses only runs 2–4. The inactive terminal
+and agent finished and both results survived reload in each report.
+
+| Report | Focused composer first paint, runs 2–4 (ms) | Median (ms) | Dependent rounds | Timing upper bound (median) | One-minute load, start → end |
+| --- | --- | --- | --- | --- | --- |
+| Base `76c10d63` | 2976, 3013, 3009 | 3009 | 4 | 5 | 2.69 → 10.54 |
+| Seed with pane feedback handled `2004e8b8` | 870, 862, 854 | 862 | 2 | 2 | 1.70 → 1.36 |
+
+Median first paint fell by 2147 ms (71%). Host load differed, but all
+three final traces show the same change in dependencies. The seed arrived
+at 392–395 ms alongside layout hydration, before the single ensure
+answered at 827–845 ms on the waterfall clock. The composer used
+`open_environment` for both views, without a separate first state or
+transcript request or an adoption. Layout then establishment still gate
+paint. The focused terminal median went from 446.5 to 418.5 ms and file from
+1653 to 1652 ms. D's entire encoded open response was only 2208–2211
+bytes. This measures an empty conversation and says nothing about the
+transfer cost of a populated window.
+
 **Decisions.**
 
 - **Whether to build it.** Task 1 verified four dependent round trips. Proceed with the read-only seed in task 2.
@@ -243,9 +291,8 @@ file and draft before it paints.
 on the same `open_environment` answer, with the same staleness and fallback
 rules as the agent seed.
 
-**Investigation.** The file tab is not on the slowest path today (about
-1.5 s against the agent's 3.0 s), so its seed only matters once the agent
-tab is no longer last, or when a file tab is focused.
+**Investigation.** In task 1 the file tab was off the slowest path (about
+1.5 s against the agent's 3.0 s), so the decision used the file-focused measurement.
 
 Task 1 (2026-12-11) measured a 1603 ms median with file focus. The
 layout is followed by one parallel file/draft wave, so the path is below
@@ -286,7 +333,12 @@ across the two reads. The small read uses a read-only path with checkpoint
 scheduling disabled for every outcome, including empty and cached tails;
 the full read keeps its checkpoint behaviour.
 
-**Investigation.** None beyond 3004's design; it was never built.
+**Investigation.** The switch fixture sends a turn in A and opens D without
+sending a turn there. D measures the dependency on the state and transcript
+responses, but cannot establish that transferring a long conversation holds
+up first paint. Repeat with enough rows in D to fill the normal window.
+Measure encoded bytes and time waiting for the seed after establishment
+before adding a second read.
 
 **Decisions.**
 
@@ -313,7 +365,11 @@ with a valid active tab. A focused cursor is used only when its tab and
 projection identity match the resolved seed. For each other mounted tab,
 `others` holds only the cursor.
 
-**Investigation.** No client uses them yet.
+**Investigation.** The first-open caller has no transcript base. It starts
+the seed beside layout hydration, and cached remounts already use the
+conditional progressive reads. Measure how often saved and local focus
+differ and whether returning views have a usable base before adding fields.
+The file fixture has no seed and the terminal already resumes by cursor.
 
 **Decisions.**
 
@@ -330,36 +386,30 @@ projection identity match the resolved seed. For each other mounted tab,
 Built by 3004 (2026-12-09): `open_environment` with the layout (conditional
 form, optional `omitLayout`) and a seed for a focused plain terminal; the
 terminal replays the seed only while it has no output and no resume owner,
-then its own reconcile reads a delta. No seed in this file is built.
+then its own reconcile reads a delta. Task 2 now also serves the focused agent when its mapping and provider are resident.
 
 Task 1 (2026-12-11) measured agent-focused and file-focused first visits
 on the slow link. The focused composer median was 3122 ms in the original
 run and 2907 ms in the five-run follow-up. The projection trace verified
 four dependent requests through the accepted state and connected composer
-paint. Task 2 meets the three-round-trip rule and remains open for
-implementation. Task 3 is closed without a file seed because the layout
+paint. Task 2 met the three-round-trip rule and is implemented here.
+Task 3 is closed without a file seed because the layout
 and parallel file/draft reads take two rounds.
 
 ## Outstanding work
 
-Tests each built part needs:
-
-- An old client that asks for the 100-message window still gets it, and the
-  backend accepts `firstWindow` only from a client on the domain version that
-  carries it.
-- A new client against a backend without the seed kind falls back to the
-  tab's own reads.
-- The agent seed preserves the `unchanged`, `delta`, `snapshot` and `cached`
-  answers, and touches the bridge's liveness only as the tab's own read does.
-- A seed for a session or generation no longer on screen is dropped, and the
-  tab reads as it does today.
+- Task 4 needs the populated-window measurement above. If it qualifies,
+  test that an old client still gets the 100-message window and only a
+  negotiated client can request the smaller one.
+- Task 5 needs evidence for a caller with a held base. Test conditional
+  `unchanged` and `delta` replies against that base and reject a cursor
+  whose focus, projection or generation no longer matches.
 - For the first window: a restored 100-message tail above 64 KiB and an
   equivalent provider-backed tail check both caps, history paging and detail
   reads; requesting a seed, flushing pending checkpoints and restarting keeps
   the full recovery tail; the follow-up starts without the small cursor,
   accounts for repeated bytes and reconciles a generation change.
-- Measure again and record before and after figures here: each seed and the
-  first window is built with its figures, or closed with its figure.
+- Record before and after figures for each additional optimization.
 
 Validation: `mise run format:check`, `mise run lint`, `mise run typecheck`,
 `mise run contract:check`, the owning tests through `mise run test:files`,
@@ -395,10 +445,10 @@ focus restoration and the heap readings for all five environments.
 ### Task 1: what counts as a focused tab's link
 
 `open_environment` is attributed to the focused tab only for a focus kind it
-seeds (a terminal today); for the agent and file fixtures it answers
+seeded at measurement time (a terminal). For the agent and file fixtures it answered
 `focused: none`, and counting it as their first link would credit the tab with
-a seed it never got. Task 2 or 3 adds a kind to `SEEDED_FOCUS_KINDS` in the
-change that builds its seed. A file tab's reads name no tab, so they are
+a seed it never got. Task 2 added the agent to `SEEDED_FOCUS_KINDS`.
+A file tab's reads name no tab, so they are
 attributed by the fixture file and worktree (`read_local_file`) and by draft
 key (`get_file_draft`). The first invocation lacked this, which is why its
 file chain is not used.
@@ -418,6 +468,24 @@ slow-link projection traces count four dependent round trips. Adoption
 overlapped the state read. The agent seed meets task 2's threshold and
 stays read-only. Task 3 is closed because file and draft reads share one
 wave after layout. Task 5 depends on task 2.
+
+### Task 2: resident provider and one cold snapshot
+
+A stored mapping alone cannot justify launching a bridge during a read.
+Use the provider already in memory and the existing progressive projection
+code. Read state and transcript together, suppressing checkpoint, title,
+permission, usage, catalogue and recovery writes. A later normal provider
+read still schedules recovery and checkpointing. The cold caller has no
+token, so a successful transcript is a snapshot, possibly marked cached.
+Conditional reads after it retain their normal token and delta semantics.
+
+Version 8 of `native-sessions` keeps the version 6 command and adds the
+pane revision to the agent seed and a response-only generation to ensure
+and adopt. Use the result only after matching the current pane, tab,
+provider session, backend instance and source generation. Allow up to
+250 ms of additional waiting after establishment before falling back.
+An older peer, unread confirmation, failed read or stale seed takes the
+ordinary progressive path. The seed never establishes a session.
 
 ## Related
 

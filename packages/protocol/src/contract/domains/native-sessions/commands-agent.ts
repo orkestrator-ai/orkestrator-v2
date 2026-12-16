@@ -24,6 +24,7 @@ import {
   AuthStatusSchema,
   CommandRefreshResultSchema,
   DispatchOutcomeSchema,
+  AdoptedNativeAgentSessionSchema,
   EnsuredNativeAgentSessionSchema,
   ForkOutcomeSchema,
   SessionBranchListSchema,
@@ -103,7 +104,7 @@ export const adoptNativeAgentSessionCommand = defineCommand({
     fastMode: optionalUnknown,
     executionProfileId: optionalUnknown,
   }),
-  result: NativeAgentSessionSchema,
+  result: AdoptedNativeAgentSessionSchema,
   // expectedProviderSessionId: the compare-and-swap guard; ignoring it would
   // replace a session the caller did not mean to.
   critical: ["expectedProviderSessionId", "interactionPolicy", "executionProfileId"],

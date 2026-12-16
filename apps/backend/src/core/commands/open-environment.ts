@@ -10,10 +10,11 @@
  * own attachment still runs and resumes from the snapshot's cursor.
  *
  * It is a read. It never creates, starts or adopts a session, never resizes,
- * and never touches a bridge: the layout comes from the store, and the
- * terminal snapshot from the backend's own terminal history, exactly as
- * `get_pane_layout` and `get_terminal_state_snapshot` answer them.
+ * and only the focused agent may read its already resident provider. The
+ * terminal snapshot comes from the backend’s own terminal history.
  */
+import { isNativeAgentTabData } from "@orkestrator/protocol/native-agent";
+import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import type { openEnvironmentCommand } from "@orkestrator/protocol/contract/domains/native-sessions";
 import type { CommandContext } from "./context.js";
@@ -31,6 +32,8 @@ const TERMINAL_SEED_TAB_TYPES: ReadonlySet<string> = new Set(["plain"]);
 interface LayoutTab {
   id: string;
   type: string | null;
+  agent?: AgentPlatform;
+  environmentId?: string;
 }
 
 interface LayoutLeaf {
@@ -47,13 +50,17 @@ function leavesOf(root: unknown, depth = 0, leaves: LayoutLeaf[] = []): LayoutLe
   if (!isRecord(root) || depth > 32) return leaves;
   if (root.kind === "leaf") {
     if (typeof root.id !== "string") return leaves;
-    const tabs = Array.isArray(root.tabs)
-      ? root.tabs.flatMap((tab) =>
-          isRecord(tab) && typeof tab.id === "string"
-            ? [{ id: tab.id, type: typeof tab.type === "string" ? tab.type : null }]
-            : [],
-        )
-      : [];
+    const tabs: LayoutTab[] = [];
+    for (const tab of Array.isArray(root.tabs) ? root.tabs : []) {
+      if (!isRecord(tab) || typeof tab.id !== "string") continue;
+      const type = typeof tab.type === "string" ? tab.type : null;
+      const data = tab.nativeAgentData;
+      if (type === "agent-native" && isNativeAgentTabData(data) && data.platform) {
+        tabs.push({ id: tab.id, type, agent: data.platform, environmentId: data.environmentId });
+      } else {
+        tabs.push({ id: tab.id, type });
+      }
+    }
     leaves.push({
       id: root.id,
       activeTabId: typeof root.activeTabId === "string" ? root.activeTabId : null,
@@ -137,7 +144,32 @@ export async function openEnvironment(
       }
     }
   }
-  const focused = focusedTabOf(saved);
+  const snapshot = saved as PersistedPaneLayout | null;
+  const focused = focusedTabOf(snapshot);
+  if (
+    snapshot &&
+    focused?.agent &&
+    focused.environmentId === environmentId &&
+    context.nativeAgents
+  ) {
+    const views = await context.nativeAgents
+      .readAgentSeed({
+        environmentId,
+        agent: focused.agent,
+        logicalSessionKey: `env-${environmentId}:${focused.id}`,
+      })
+      .catch(() => null);
+    if (views)
+      return {
+        layout: layout as OpenEnvironmentResult["layout"],
+        focusedTabId: focused.id,
+        focused: {
+          kind: "agent",
+          layoutRevision: snapshot.revision,
+          ...views,
+        } as FocusedSeed,
+      };
+  }
   const seed: FocusedSeed =
     focused && focused.type !== null && TERMINAL_SEED_TAB_TYPES.has(focused.type)
       ? await terminalSeed(context, environmentId, focused.id)

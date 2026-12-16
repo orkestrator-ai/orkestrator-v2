@@ -1,3 +1,12 @@
+import {
+  NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES,
+  isNativeAgentSessionStateUpdate,
+  isNativeAgentTranscriptUpdate,
+  type NativeAgentTranscriptUpdate,
+  type NativeAgentSessionStateUpdate,
+  type NativeAgentViewIdentity,
+} from "@orkestrator/protocol/native-agent";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createFilesSessionsApi, type OpenEnvironmentResult } from "@/lib/backend/files-sessions";
@@ -18,8 +27,8 @@ import type { TerminalStateSnapshot } from "@orkestrator/protocol/terminal-histo
  * cursor on it (`terminal-resume-cursor.ts`), so its own attachment, which
  * still runs, asks only for the output after it.
  *
- * The seed is purely additive. Layout hydration and every tab's own reads run
- * exactly as before; a missing, failed or late seed changes nothing. A node
+ * A focused agent can use both views after establishment. Missing, failed
+ * or late seeds fall back to the ordinary progressive reads. A node
  * without the command (an older build) answers `unknown-command`, after which
  * this window stops asking it for a while.
  */
@@ -42,6 +51,7 @@ export interface TerminalSeed {
 interface SeedEntry {
   read: Promise<OpenEnvironmentResult | null>;
   startedAt: number;
+  traceStart: number;
 }
 
 interface SeedState {
@@ -84,6 +94,7 @@ export function startOpenEnvironmentSeed(environmentId: string, scope: NodeScope
   if (now < state.unsupportedUntil) return false;
   const held = state.entries.get(environmentId);
   if (held && now - held.startedAt < OPEN_ENVIRONMENT_SEED_TTL_MS) return false;
+  const traceStart = performance.now();
   let read: Promise<OpenEnvironmentResult | null>;
   try {
     read = openEnvironmentReader(scope)(environmentId);
@@ -101,6 +112,7 @@ export function startOpenEnvironmentSeed(environmentId: string, scope: NodeScope
       return null;
     }),
     startedAt: now,
+    traceStart,
   };
   state.entries.delete(environmentId);
   state.entries.set(environmentId, entry);
@@ -154,6 +166,79 @@ export function takeTerminalSeed(
     if (seed) state.entries.delete(environmentId);
     return seed;
   });
+}
+
+export interface AgentSeed<TMessage> {
+  state: NativeAgentSessionStateUpdate;
+  transcript: NativeAgentTranscriptUpdate<TMessage>;
+  startedAt: number;
+}
+
+/** Capture only the first visit's read. Establishment runs concurrently, and
+ * authorizes both views together. A slow seed cannot stall a normal refresh. */
+export function pendingAgentSeed<TMessage>(scope: NodeScope, environmentId: string, tabId: string) {
+  const state = seedState(scope);
+  const entry = state.entries.get(environmentId);
+  const layout = () => scope.store(paneLayoutStore).getState();
+  const focused = () =>
+    layout().activeEnvironmentId === environmentId &&
+    layout().getActivePane(environmentId)?.activeTabId === tabId;
+  if (!entry || state.now() - entry.startedAt >= OPEN_ENVIRONMENT_SEED_TTL_MS || !focused())
+    return undefined;
+  const revision = layout().environments.get(environmentId)?.backendRevision;
+  if (!revision) return undefined;
+  return async (expected: NativeAgentViewIdentity): Promise<AgentSeed<TMessage> | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const answer = await Promise.race([
+        entry.read,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 250);
+        }),
+      ]);
+      if (state.entries.get(environmentId) !== entry) return null;
+      if (!answer || answer.focusedTabId === tabId) state.entries.delete(environmentId);
+      if (
+        !answer ||
+        answer.focusedTabId !== tabId ||
+        answer.focused.kind !== "agent" ||
+        state.now() - entry.startedAt >= OPEN_ENVIRONMENT_SEED_TTL_MS ||
+        scope.disposed ||
+        !focused() ||
+        revision !== answer.focused.layoutRevision ||
+        revision !== layout().environments.get(environmentId)?.backendRevision
+      )
+        return null;
+      const { state: session, transcript } = answer.focused;
+      if (
+        !isNativeAgentSessionStateUpdate(session) ||
+        session.status !== "snapshot" ||
+        !isNativeAgentTranscriptUpdate(transcript) ||
+        transcript.status !== "snapshot" ||
+        new TextEncoder().encode(JSON.stringify(transcript)).byteLength >
+          NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES
+      )
+        return null;
+      for (const candidate of [session.value.identity, transcript.value.identity]) {
+        if (
+          candidate.backendInstanceId !== expected.backendInstanceId ||
+          candidate.sourceGeneration !== expected.sourceGeneration ||
+          candidate.environmentId !== environmentId ||
+          candidate.logicalSessionKey !== expected.logicalSessionKey ||
+          candidate.platform !== expected.platform ||
+          candidate.providerSessionId !== expected.providerSessionId
+        )
+          return null;
+      }
+      return {
+        state: session,
+        transcript: transcript as NativeAgentTranscriptUpdate<TMessage>,
+        startedAt: entry.traceStart,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }
 
 /** Test seam: replace the clock of `scope`'s seeds. */

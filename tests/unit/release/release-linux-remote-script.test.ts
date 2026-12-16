@@ -415,14 +415,19 @@ describe("release-linux-remote.sh", () => {
   }, 60_000);
 
   // Holds the build's removal of the checkout lock (the last thing it does,
-  // after recording its result) until `gate` appears or the build dies.
-  function gateLockRemoval(): void {
+  // after recording its result) until `gate` appears or the build dies. While
+  // it is held, every read of the lock (the follower's poll) is logged, so a
+  // test can await polls rather than sleep through them.
+  function gateLockRemoval(): { lockPolls: () => number } {
+    const held = `${gate}.held`;
+    const pollLog = path.join(dir, "lock-polls");
     stub(
       "rm",
       [
         'if [ -n "${FAKE_UNLOCK_GATE:-}" ]; then',
         '  for arg in "$@"; do',
         '    case "$arg" in */lock)',
+        '      : > "$FAKE_UNLOCK_GATE.held"',
         // A build killed meanwhile never gets to remove the lock.
         '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do kill -0 "$PPID" 2>/dev/null || exit 1; sleep 0.05; done ;;',
         "    esac",
@@ -431,15 +436,30 @@ describe("release-linux-remote.sh", () => {
         'exec /bin/rm "$@"',
       ].join("\n"),
     );
+    // Resolved before the stub exists, so it is the system's readlink.
+    const readlink = Bun.which("readlink");
+    if (!readlink) throw new Error("readlink is needed to observe lock polls");
+    stub(
+      "readlink",
+      [
+        `if [ -e ${JSON.stringify(held)} ] && [ ! -e ${JSON.stringify(gate)} ]; then`,
+        `  echo poll >> ${JSON.stringify(pollLog)}`,
+        "fi",
+        `exec ${JSON.stringify(readlink)} "$@"`,
+      ].join("\n"),
+    );
+    const lockPolls = () =>
+      existsSync(pollLog) ? readFileSync(pollLog, "utf8").split("\n").length - 1 : 0;
+    return { lockPolls };
   }
 
   test("build returns only once the finished build has released the checkout lock", async () => {
-    gateLockRemoval();
+    const { lockPolls } = gateLockRemoval();
     const head = commit("second");
     const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
     // Several polls pass with the result recorded and the lock still held.
-    await Bun.sleep(600);
+    await waitFor("the follower to poll the held lock", () => lockPolls() >= 3);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

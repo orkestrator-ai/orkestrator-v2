@@ -433,13 +433,31 @@ describe("release-linux-remote.sh", () => {
     );
   }
 
+  // Counts every `readlink` the script and its build make, which is how both
+  // read the lock's holder. The follower reads it once per wait for the lock.
+  function countLockReads(): () => number {
+    const real = Bun.which("readlink");
+    if (!real) throw new Error("readlink is not on PATH");
+    const reads = path.join(dir, "lock-reads");
+    stub(
+      "readlink",
+      [`echo read >> ${JSON.stringify(reads)}`, `exec ${JSON.stringify(real)} "$@"`].join("\n"),
+    );
+    return () => (existsSync(reads) ? readFileSync(reads, "utf8").split("\n").length - 1 : 0);
+  }
+
   test("build returns only once the finished build has released the checkout lock", async () => {
     gateLockRemoval();
+    const lockReads = countLockReads();
     const head = commit("second");
     const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held.
-    await Bun.sleep(600);
+    // Several of the follower's lock checks pass with the result recorded and
+    // the lock still held. After the result the build itself reads the lock
+    // once more (just before its gated removal), so four reads include at
+    // least three of the follower's.
+    const readsAtResult = lockReads();
+    await waitFor("the follower to check the lock", () => lockReads() >= readsAtResult + 4);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

@@ -10,6 +10,7 @@ import {
   removeTree,
   RunManifest,
   startIsolatedBackend,
+  type IsolatedBackend,
   type ScenarioContext,
 } from "../scenarios/harness.js";
 
@@ -195,6 +196,14 @@ function withStageTimeline(error: unknown, readyAfterMs: number, manifest: RunMa
   return error;
 }
 
+async function expectCleanStop(backend: IsolatedBackend): Promise<void> {
+  const code = await backend.stop();
+  expect(
+    code,
+    `Backend pid ${backend.process.pid} stopped with signal ${backend.process.signalCode}`,
+  ).toBe(0);
+}
+
 describe("packaged client against a real backend", () => {
   test.concurrent(
     "publishes a private instance descriptor without the credential and removes it on shutdown",
@@ -212,7 +221,7 @@ describe("packaged client against a real backend", () => {
         expect(text).not.toContain(token);
         expect(backend.descriptor.pid).toBe(backend.process.pid);
       } finally {
-        expect(await backend.stop()).toBe(0);
+        await expectCleanStop(backend);
       }
       await expect(stat(path.join(backend.dataDir, "backend-instance.json"))).rejects.toThrow();
     },
@@ -298,7 +307,7 @@ async function runPackagedScenario(
   } finally {
     context.cli.stopCommandsAt(startedAt + SCENARIO_CLEANUP_BUDGET_MS);
     for (const step of context.cleanup) await step.run().catch(() => undefined);
-    expect(await backend.stop()).toBe(0);
+    await expectCleanStop(backend);
     expect(await readdir(backend.worktreeDir).catch(() => [])).toEqual([]);
     await removeTree(root);
   }
@@ -363,7 +372,7 @@ exec "$ORKESTRATOR_SCENARIO_BUN" -e '
         mcpToken: false,
       });
     } finally {
-      expect(await backend.stop()).toBe(0);
+      await expectCleanStop(backend);
     }
   },
 );

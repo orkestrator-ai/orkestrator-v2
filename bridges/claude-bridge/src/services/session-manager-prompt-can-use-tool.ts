@@ -1,3 +1,5 @@
+import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
+import { readOnlyRefusalRole } from "./read-only-policy.js";
 import type { CanUseTool } from "@anthropic-ai/claude-agent-sdk";
 import { InteractionDeadline } from "@orkestrator/protocol/agent-interaction-deadline";
 import { AGENT_INTERACTION_LIMITS } from "@orkestrator/protocol/agent-interactions";
@@ -456,8 +458,15 @@ export async function turnCanUseTool(
   // An unchecked Auto mode call also requires a person, including workflow tools.
   const needsPerson = hasRuleReason || claudeAskAutoModeUnchecked(permissionContext);
   const toolDenied = session.executionPolicy?.toolPolicy?.deny?.includes(toolName);
+  const refusalMessage = (message: string) =>
+    readOnlyRefusalRole(session.executionPolicy, turn.options?.readOnly === true) === "coordinator"
+      ? `${message} ${COORDINATOR_WORKER_OFFER}`
+      : message;
   if (needsPerson && toolDenied) {
-    return { behavior: "deny", message: `${toolName} is denied by this session's tool policy.` };
+    return {
+      behavior: "deny",
+      message: refusalMessage(`${toolName} is denied by this session's tool policy.`),
+    };
   }
   if (
     !needsPerson &&
@@ -490,7 +499,9 @@ export async function turnCanUseTool(
   if (approvals === "deny") {
     return {
       behavior: "deny" as const,
-      message: `${toolName} is not allowed: this session's policy denies approvals.`,
+      message: refusalMessage(
+        `${toolName} is not allowed: this session's policy denies approvals.`,
+      ),
     };
   }
 

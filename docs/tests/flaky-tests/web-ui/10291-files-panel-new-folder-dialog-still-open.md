@@ -1,7 +1,7 @@
 # Files panel New folder dialog still open after create under load
 
 - **ID:** 10291
-- **Status:** open
+- **Status:** resolved
 - **Test:** `files panel views > creates a folder from a folder, file, or empty workspace location`
 - **File:** `apps/web/src/components/files-panel/FilesPanelViews.test.tsx:673`
 
@@ -29,3 +29,18 @@
   synchronously right after the `waitFor` for the call. Under parallel load
   that re-render may not have flushed. Waiting for the dialog to disappear
   would remove the ordering assumption. Not reproduced.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+
+- **Root cause:** The mock records a call before its promise resolves. The next assertion or context menu could run with the previous dialog still open.
+- **Fix:** `FilesPanelViews.test.tsx` waits for dismissal after each of the three calls before checking state or opening the next menu.
+- **Reproduced:** yes — Temporarily delayed the create mock by 120 ms. The dismissal assertion failed 3/3 before and passed 3/3 after with that delay.
+- **Stress:** Both complete files passed three times each without instrumentation (201/201 combined). The first two commands used the temporary delays.
+
+```bash
+mise run test:logged -- --name wbefore --show-output -- taskset -c 0,1 bun --cwd=apps/web test src/components/files-panel/FilesPanelViews.test.tsx src/components/settings/SelfImprovementSettings.test.tsx --parallel=2 --rerun-each=3 --only-failures -t 'creates a folder from|a switch flips before'
+mise run test:logged -- --name wafter --show-output -- taskset -c 0,1 bun --cwd=apps/web test src/components/files-panel/FilesPanelViews.test.tsx src/components/settings/SelfImprovementSettings.test.tsx --parallel=2 --rerun-each=3 --only-failures -t 'creates a folder from|a switch flips before'
+mise run test:logged -- --name wowners --show-output -- taskset -c 0,1 bun --cwd=apps/web test src/components/files-panel/FilesPanelViews.test.tsx src/components/settings/SelfImprovementSettings.test.tsx --parallel=2 --rerun-each=3 --only-failures
+```

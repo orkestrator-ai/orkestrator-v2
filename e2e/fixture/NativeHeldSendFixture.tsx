@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   nativeAgentCapabilities,
+  NATIVE_AGENT_LIVE_UPDATE_VERSION,
   type NativeAgentSessionStateUpdate,
   type NativeAgentViewIdentity,
   type NativeAgentPendingSignIn,
@@ -84,8 +85,11 @@ function installBackend(initiallyReady: boolean) {
             ? snapshot()
             : await new Promise<NativeAgentSessionStateUpdate>((resolve) => waiting.add(resolve));
           break;
-        case "get_native_agent_transcript_update":
-          result = {
+        case "get_native_agent_live_update":
+        case "get_native_agent_transcript_update": {
+          // Background refresh combines the two reads once both tokens exist.
+          // A missing command here invalidates session state before a slow send.
+          const transcript = {
             viewVersion: 1,
             status: "snapshot",
             token: "transcript-1",
@@ -107,7 +111,26 @@ function installBackend(initiallyReady: boolean) {
               historyComplete: true,
             },
           };
+          if (command === "get_native_agent_live_update") {
+            // Lets a spec await the combined background refresh instead of
+            // racing it with a send.
+            sessionStorage.setItem(
+              "held-live-update-reads",
+              String(Number(sessionStorage.getItem("held-live-update-reads") ?? "0") + 1),
+            );
+          }
+          result =
+            command === "get_native_agent_live_update"
+              ? {
+                  viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION,
+                  transcript,
+                  state: ready
+                    ? snapshot()
+                    : { viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION, status: "pending" },
+                }
+              : transcript;
           break;
+        }
         case "get_native_agent_discovery_update":
           result = {
             viewVersion: 1,

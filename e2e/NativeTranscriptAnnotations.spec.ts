@@ -91,6 +91,32 @@ for (const key of ["Enter", "Escape"]) {
   });
 }
 
+test("an annotated draft sends once after the combined background refresh", async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem("held-send-ready", "true"));
+  await page.goto("/native-held-send?annotations");
+  const composer = page.getByRole("textbox", { name: "Message Codex" });
+  await composer.fill("Please revise this");
+  await selectSource(page.getByText("The header needs more spacing", { exact: true }));
+  await page.getByRole("button", { name: "Add to chat", exact: true }).click();
+  await page.getByRole("textbox", { name: "Optional comment for annotation 1" }).press("Escape");
+  await expect(composer).toBeFocused();
+
+  // An unusable combined answer turns the combined read off for good, so a
+  // second read proves the first was accepted rather than merely sent.
+  const liveReads = () =>
+    page.evaluate(() => Number(sessionStorage.getItem("held-live-update-reads") ?? "0"));
+  await expect.poll(liveReads, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+  await expect(page.getByTestId("compose-annotation-count")).toContainText("1 annotation");
+  expect(await page.evaluate(() => sessionStorage.getItem("held-send-count"))).toBeNull();
+
+  await composer.press("Enter");
+  await expect(composer).toBeEmpty();
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem("held-send-count"))).toBe("1");
+  const prompt = await page.evaluate(() => sessionStorage.getItem("held-send-prompt"));
+  expect(prompt).toContain("Please revise this");
+  expect(prompt).toContain('"selectedText": "The header needs more spacing"');
+});
+
 test("annotation pins use the primary colors and keep an opaque tail on hover", async ({
   page,
 }, testInfo) => {

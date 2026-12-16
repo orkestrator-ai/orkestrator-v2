@@ -99,3 +99,11 @@ the browser process it owns.
 The same day's CI failure in this file's `stalled failure` case is a
 different symptom and is recorded as
 [10148](10148-multi-environment-ui-perf-stalled-window-no-invoke.md).
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Four owner runs without a hook timeout (232/232 combined). Still open. Capture the named launch, warm-up or close deadline from a failing CI run. The original anonymous hook does not distinguish them.
+
+```bash
+mise run test:logged -- --name wroot --show-output -- taskset -c 4,5 bun test tests/unit/components/FeaturesView.test.tsx tests/unit/multi-environment-ui-perf.integration.test.ts --parallel=2 --rerun-each=4 --only-failures
+```

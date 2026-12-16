@@ -301,9 +301,12 @@ test("content updates and another append preserve an active entrance and followi
     await frame();
     const row = document.querySelector<HTMLElement>(selector)!;
     const animation = row.getAnimations()[0]!;
+    // The 300ms entrance can finish in fewer than five paints on a busy
+    // worker. Keep the real animation running on a stationary clock through
+    // both commits so that cancellation or a restart is still observable.
+    animation.playbackRate = 0;
     await animation.ready;
     const startTime = animation.startTime;
-    // Keep both mutations inside the real 300ms entrance, across commits.
     click("Update turn");
     await frame();
     const afterUpdate =
@@ -312,10 +315,21 @@ test("content updates and another append preserve an active entrance and followi
     await frame();
     const afterAppend =
       row.getAnimations()[0] === animation && row.hasAttribute("data-transcript-arrival");
+    const sameStart = animation.startTime === startTime;
+    // Step through the entrance once per sampled paint. The probe discards
+    // late callbacks, so a frame request alone cannot certify a sample.
+    const duration = Number(animation.effect!.getComputedTiming().duration);
+    const samples = window.__arrivalProbe!.samples;
+    for (let step = 1; step <= 5 && row.getAnimations()[0] === animation; step++) {
+      animation.currentTime = (step * duration) / 6;
+      const before = samples.length;
+      while (samples.length === before && row.getAnimations()[0] === animation) await frame();
+    }
+    animation.playbackRate = 1;
     return {
       afterUpdate,
       afterAppend,
-      sameStart: animation.startTime === startTime,
+      sameStart,
       text: row.textContent,
     };
   }, arrivingRow);

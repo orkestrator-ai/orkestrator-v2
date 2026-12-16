@@ -1,7 +1,7 @@
 # Self-improvement save-failure message not found in time under load
 
 - **ID:** 10317
-- **Status:** open
+- **Status:** resolved
 - **Test:** `Settings → Self-improvement > a switch flips before the save answers and rolls back when it fails (ui-performance 2006, FB-10a)`
 - **File:** `apps/web/src/components/settings/SelfImprovementSettings.test.tsx:293`
 
@@ -28,3 +28,18 @@
   the component re-renders; under parallel load that can take longer than the
   default wait after the rollback `waitFor` already spent part of the
   budget. Not reproduced.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+
+- **Root cause:** The 10 ms interval kept polling. Only the first response was held, so a second success could clear the error in `showStatus` before the assertion.
+- **Fix:** After verifying the concurrent settings update, `SelfImprovementSettings.test.tsx` holds every later poll response through the rollback and error assertions.
+- **Reproduced:** yes — Temporarily waited 80 ms after rejecting the save. The message was absent 3/3 before and present 3/3 after with that wait.
+- **Stress:** Both complete files passed three times each without instrumentation (201/201 combined). The first two commands used the temporary delays.
+
+```bash
+mise run test:logged -- --name wbefore --show-output -- taskset -c 0,1 bun --cwd=apps/web test src/components/files-panel/FilesPanelViews.test.tsx src/components/settings/SelfImprovementSettings.test.tsx --parallel=2 --rerun-each=3 --only-failures -t 'creates a folder from|a switch flips before'
+mise run test:logged -- --name wafter --show-output -- taskset -c 0,1 bun --cwd=apps/web test src/components/files-panel/FilesPanelViews.test.tsx src/components/settings/SelfImprovementSettings.test.tsx --parallel=2 --rerun-each=3 --only-failures -t 'creates a folder from|a switch flips before'
+mise run test:logged -- --name wowners --show-output -- taskset -c 0,1 bun --cwd=apps/web test src/components/files-panel/FilesPanelViews.test.tsx src/components/settings/SelfImprovementSettings.test.tsx --parallel=2 --rerun-each=3 --only-failures
+```

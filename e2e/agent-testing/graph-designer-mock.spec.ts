@@ -1,5 +1,5 @@
 import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-warning";
-import { ensureProjectExpanded } from "./sidebar-project";
+import { continueWithoutDocker, ensureProjectExpanded } from "./sidebar-project";
 import { expect, test, type Page } from "./browser-test";
 import { spawnSync } from "node:child_process";
 import { graphTemplateExample } from "@orkestrator/protocol/graphs/examples";
@@ -62,6 +62,7 @@ function bakeOff(): GraphTemplateV1 {
 test("Graphs designer starts a mock run: no provider, no pull request, would-have-run records", async ({
   page,
 }, testInfo) => {
+  await continueWithoutDocker(page);
   test.setTimeout(240_000);
   const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
   const status = devJson("dev:status", profile);

@@ -119,3 +119,9 @@ passed 80 of 80 (254 s, load average 15 to 47).
   message gives `row`, `expanded`, `body`, `renderedRows` and `bottomGap`:
   `row: false` points at the restored Virtuoso range (snapshot `scrollTop` or
   sizes), `row: true, expanded: "false"` at the expansion store.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Restored groups passed 16/16, including 8/8 with no motion preference.
+
+Still open. Capture the existing restored group diagnostic on a failure to separate a missing virtual row from missing expansion state or a missing body.

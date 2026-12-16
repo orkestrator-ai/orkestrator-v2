@@ -52,3 +52,9 @@ whether the touch emulation was missing for the whole page (a browser-side
 emulation race on page creation) or the page was replaced, before deciding
 between a harness fix (for example waiting for the emulated media state before
 the first navigation) and a Chromium report.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Mobile touch geometry passed 4/4.
+
+Still open. Capture the failing context’s touch capability and pointer media state before and after navigation to distinguish missing emulation from a page replacement.

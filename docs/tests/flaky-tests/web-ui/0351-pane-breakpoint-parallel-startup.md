@@ -366,3 +366,9 @@ was 36 and the observed message was 35. The retry passed in 12.4 s.
 `ORKESTRATOR_REVIEW_VALIDATION=1 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/PaneBreakpoint.spec.ts --project=mobile-chromium --workers=1 --output=output/agent-testing/create-lag-202b3a/PaneBreakpoint`
 passed the six mobile cases in 37.3 s through the logged runner. The
 one-row shift matches the earlier observations. Its cause remains unknown.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. All 32 split-pane runs passed, including both mobile fallback paths.
+
+Still open. A failing frame trace needs to pair the first visible row offset with the scroll position and measured heights across the breakpoint. The one-row shift did not recur.

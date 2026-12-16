@@ -54,3 +54,9 @@ current fixture the pointer rests on the `Signal …` buttons above the list.
 Not reproduced; cause not established. Stays `open`. Needed: a failing trace
 on the current fixture showing whether the row blurred, was remounted or
 received a mouse-leave between `row.focus()` and the open delay.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Remote waiting passed 8/8 across both layouts.
+
+Still open. A failing trace needs the row identity and focus, blur and pointer events during the tooltip delay to identify what cancelled it.

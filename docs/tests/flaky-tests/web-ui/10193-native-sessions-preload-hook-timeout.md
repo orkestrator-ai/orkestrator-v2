@@ -26,3 +26,20 @@ The owner file defines no local beforeEach/afterEach hook. A hook from the
 shared web test preload is a possibility, but Bun did not identify the hook.
 The workspace group passed on the previous aggregate attempt in the same
 worktree.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Five owner runs without a hook timeout (375/375 combined). Still open. The owner defines no such hook. Capture individual preload hook durations during the macOS workspace run to identify which one stalled.
+
+```bash
+mise run test:logged -- --name wweb --show-output -- taskset -c 2,3 bun --cwd=apps/web test src/components/build-pipeline/PipelineFlowView.test.tsx src/lib/node-scope/domains/native-sessions.test.ts --parallel=2 --rerun-each=5 --only-failures
+```
+
+The four explicit beforeEach registrations in `tests/setup.ts` reset mocks,
+hydration, draft timers and the flow reader synchronously. None names a
+seven-second wait. With three busy loops on the same core the unchanged
+owner also passed 20/20 runs (120 tests).
+
+```bash
+mise run test:logged -- --name whook --show-output -- bun scripts/test-under-contention.ts --core 1 --burners 3 -- bun --cwd=apps/web test src/lib/node-scope/domains/native-sessions.test.ts --parallel=2 --rerun-each=20 --only-failures
+```

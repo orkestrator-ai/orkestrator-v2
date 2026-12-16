@@ -1237,3 +1237,85 @@ Enter case failed on both mobile and desktop. The complete owner, run together
 with `e2e/AutoPipeline.spec.ts` with `--workers=1`, passed on both projects
 (128.9 s). `mise run flaky:recurrence -- 0382 --base 5b0c948ee --registry-ref origin/main`
 reported the case open.
+
+## Web UI sweep (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The recurrence check against origin/main reported open.
+The six-worker Chromium selection (`wcase`, four cores, four repetitions,
+no retries) passed 124, skipped 24 by project and failed 12 in 8.9 minutes.
+The logged failure was `/tmp/orkestrator-test-run.P7SStM/wcase.log.gz`.
+The load average exceeded 80 during the run.
+
+- **Annotation send.** 12/16 passed. On mobile Escape twice and desktop
+  Enter and Escape once each, the draft stayed after Enter for 30 seconds.
+  The trace showed a session read refusal. After the first two tokens,
+  background refresh asks for state and transcript together. The held-send
+  fixture threw on that command, invalidating session state before dispatch.
+  A temporary probe delayed typing six seconds and recorded rejected
+  command names. Both mobile paths failed before with
+  `get_native_agent_live_update` rejected and both passed after
+  `NativeHeldSendFixture.tsx` answered it from the same snapshots as the
+  separate reads. The probe was removed.
+- **Arrival.** 1/8 passed. The other runs counted zero to three animating
+  samples against a minimum of five. The painted-frame probe discards late
+  callbacks, so 300 ms of wall time does not guarantee five usable paints.
+  `TranscriptArrival.spec.ts` holds the animation clock across both commits,
+  checks identity and start time, steps the entrance through five sampled
+  paints, then lets it finish. The sample minimum and every bottom-gap
+  assertion remain in place.
+- **Stress.** After rebuilding the fixture, `wfix` passed 48/48 including
+  12/12 annotation sends and 6/6 arrivals under six-worker contention.
+  The complete annotation, held-send and arrival files passed 72/72 with
+  three workers and two repetitions.
+- **Still open.** Mobile Machine Switcher passed 3/4. Escape restored focus
+  but after the outside tap at (35, 67), the closed combobox remained
+  inactive for 30 seconds at line 58. The unchanged mobile owner passed
+  twice (6 passes, 2 desktop skips). A temporary event probe with four
+  workers on two cores passed 10/10. In every passing probe the compatibility
+  mousedown preceded combobox focus. The failing trace lacks that order.
+  Capture focus, blur and pointer targets during a failing dismissal before
+  changing focus restoration. The older aggregate startup and deadline
+  failures also remain unattributed.
+
+### Reproduction commands
+
+Run the build and exports for each revision, then run `wcase` on the base
+and the other selections on the repaired tree. Other cases in this folder
+cite this setup. Each invocation has its own Playwright output directory.
+
+```bash
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+D=$(mktemp -d)
+RUNNER_TEMP=$D GITHUB_OUTPUT=$D/build mise run test:logged -- --name wfixture -- bash scripts/build-component-fixture.sh
+source "$D/build"
+export ORKESTRATOR_E2E_FIXTURE_SERVER=prebuilt ORKESTRATOR_E2E_FIXTURE_OUT_DIR=$directory ORKESTRATOR_E2E_FIXTURE_DIGEST=$digest
+mise run test:logged -- --name wcase --show-output -- taskset -c 6-9 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --repeat-each=4 --output=output/playwright/wcase --reporter=list e2e/{GlobalStyles,MobileAppShellLayout,MergeReadyShimmer,PaneBreakpoint,ToolGroupFold,ChangeTracking,ProjectMachineSwitcher,NativeTranscriptAnnotations,TranscriptArrival,TranscriptListRenders,CloseRetention}.spec.ts -g 'connecting NativeChatShell|real 16px|long mobile titles|remote waiting|split panes keep|nearby inner scrolling|short and restored|a waiting group that fits|unreachable image|touch opens the Machine|in an annotation comment returns|content updates and another append|rows hold still|closing a Pi tab'
+mise run test:logged -- --name wfix --show-output -- taskset -c 6-9 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --repeat-each=3 --output=output/playwright/wfix --reporter=list e2e/{TranscriptArrival,NativeTranscriptAnnotations,ComposerNarrowTools,NativeHeldSend}.spec.ts -g 'content updates and another append|in an annotation comment returns|chat column|a held send survives|a held send refused'
+mise run test:logged -- --name wfullowners --show-output -- taskset -c 2-5 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=3 --retries=0 --repeat-each=2 --output=output/playwright/wfullowners --reporter=list e2e/{TranscriptArrival,NativeTranscriptAnnotations,NativeHeldSend}.spec.ts
+mise run test:logged -- --name wfocus --show-output -- taskset -c 10-12 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --repeat-each=2 --output=output/playwright/wfocus --reporter=list e2e/ProjectMachineSwitcher.spec.ts --project=mobile-chromium
+```
+
+### Rework recurrence (2026-12-16)
+
+On Linux at `5f3a059d8`, base `fc552f5ce`, the six-worker run on four CPUs
+passed 130/132 in 195.1 s. Both failures were in mobile Chromium in
+`e2e/TranscriptArrival.spec.ts`. The repaired content-update test at line
+288 passed all six executions. The complete file passed 24/24 alone in
+57.5 s. `mise run flaky:recurrence -- 0382 --base fc552f5ce` returned open.
+
+- “a row arriving for a follower grows in while the transcript stays at its end”
+  (line 151) counted three animating samples where it expected more than
+  four. Capture discarded frame timestamps alongside animation progress to
+  distinguish delayed probe samples from a shortened entrance.
+- “a short tool body handles an arriving call when crossing” (line 373)
+  missed `data-transcript-arrival` at line 428 within 30 s. Trace snapshots
+  showed the marker at 33453 and 33676 ms around the assertion start at
+  33585 ms. The marker can disappear between browser and runner reads.
+  Check the entry identity and mutation timing in the page during a miss
+  before changing the crossing test.
+
+```bash
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+mise run test:logged -- --name webui-r2-repeat --show-output -- taskset -c 6-9 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --repeat-each=3 --output=output/playwright/webui-r2-repeat --reporter=dot e2e/{ComposerNarrowTools,NativeTranscriptAnnotations,NativeHeldSend,TranscriptArrival}.spec.ts
+mise run test:logged -- --name webui-r2-arrival --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output=output/playwright/webui-r2-arrival --reporter=dot e2e/TranscriptArrival.spec.ts
+```

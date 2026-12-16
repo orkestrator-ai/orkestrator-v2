@@ -286,7 +286,9 @@ describe("Settings → Self-improvement", () => {
     });
     await waitFor(() => expect(conversation.getAttribute("aria-checked")).toBe("false"));
     expect(daily.getAttribute("aria-checked")).toBe("true");
-    api.getSelfImprovementStatus.mockImplementationOnce(() => new Promise(() => {}));
+    // Every successful poll clears the error. Hold all subsequent replies
+    // while checking rollback, even if several intervals fire during act.
+    api.getSelfImprovementStatus.mockImplementation(() => new Promise(() => {}));
     await act(async () => reject(new Error("offline")));
     await waitFor(() => expect(daily.getAttribute("aria-checked")).toBe("false"));
     expect(conversation.getAttribute("aria-checked")).toBe("false");

@@ -166,3 +166,23 @@ env -u NODE_ENV ORKESTRATOR_AGENT_TEST_PROFILE=findings-9dd57a63-graph \
   mise run test:logged -- --name graph-designer-editing -- bunx playwright test \
   --config e2e/agent-testing/playwright.browser.config.ts graph-designer-editing.spec.ts
 ```
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. `docker info` reported permission denied.
+The graph editing journey passed 2/2 before extracting its optional Docker dialog handler. It already waits for the extra edge before undo. Neither an incorrect count nor the missing `describe-pr.brief` input recurred. Capture the dialog selection and saved graph immediately after that connection on a failing run to distinguish a missing edit from a delayed edge render.
+
+The first four-journey run passed 2 and failed 6 in 8.9 minutes
+(`/tmp/orkestrator-test-run.nO6XIW/wlive.log.gz`). The fresh invocation
+after the shared handler change passed 8/8 in 262.9 seconds, including
+2/2 for this case. The local profile was stopped and reset. This case
+stays open because the original symptom was not reproduced.
+
+```bash
+# Start in a separate terminal with the CLI built and a fresh profile name.
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+env -u NODE_ENV mise run dev:test --profile wui500221 --fixture --no-agent-credentials --no-host-seed --agent-platforms codex --headless
+# In the test terminal after dev:status reports ready
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+env -u NODE_ENV ORKESTRATOR_AGENT_TEST_PROFILE=wui500221 ORKESTRATOR_AGENT_TEST_RUN_ID=wui500221-b mise run test:logged -- --name wlocal -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/{cli-ui,graph-designer-editing,graph-designer-mock,graph-run-view}.spec.ts -g 'CLI changes reach|builds the design bake-off|starts a mock run|lists the environment' --workers=1 --retries=0 --output=output/playwright/wlocal --repeat-each=2
+```

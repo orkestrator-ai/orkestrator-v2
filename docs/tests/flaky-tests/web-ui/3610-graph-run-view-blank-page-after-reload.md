@@ -71,3 +71,23 @@ not investigated (7 failed, 4 skipped). The profile
 was stopped and reset with `dev:stop`/`dev:reset`. Needed: a run of the
 unchanged owner on a host session with Docker access, or through
 `mise run test:agent:browser:isolated`.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. `docker info` reported permission denied.
+Both attempts timed out clicking the project after reload with the Docker permission dialog over the sidebar. The local run list journey now chooses Continue without Docker, sharing the graph editing handler. The historical blank document did not recur. A failing reload needs the document and module response statuses plus the first renderer error to identify why the app did not mount.
+
+The first four-journey run passed 2 and failed 6 in 8.9 minutes
+(`/tmp/orkestrator-test-run.nO6XIW/wlive.log.gz`). The fresh invocation
+after the shared handler change passed 8/8 in 262.9 seconds, including
+2/2 for this case. The local profile was stopped and reset. This case
+stays open because the original symptom was not reproduced.
+
+```bash
+# Start in a separate terminal with the CLI built and a fresh profile name.
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+env -u NODE_ENV mise run dev:test --profile wui500221 --fixture --no-agent-credentials --no-host-seed --agent-platforms codex --headless
+# In the test terminal after dev:status reports ready
+export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
+env -u NODE_ENV ORKESTRATOR_AGENT_TEST_PROFILE=wui500221 ORKESTRATOR_AGENT_TEST_RUN_ID=wui500221-b mise run test:logged -- --name wlocal -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/{cli-ui,graph-designer-editing,graph-designer-mock,graph-run-view}.spec.ts -g 'CLI changes reach|builds the design bake-off|starts a mock run|lists the environment' --workers=1 --retries=0 --output=output/playwright/wlocal --repeat-each=2
+```

@@ -107,3 +107,13 @@ per-sample assertions were moved ahead of the count on 2026-11-13.
   fixture served outside the contention would make that possible.
 
 Status stays open; nothing in this test or its assertions was changed.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. WebKit passed 12/12 Graph Run returns with three workers on two cores. The prebuilt fixture setup is in [0382](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16).
+
+```bash
+PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name wwk --show-output -- taskset -c 10-11 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=3 --retries=0 --repeat-each=6 --output=output/playwright/wwk --reporter=list e2e/InspectorTranscriptHide.spec.ts -g 'Graph Run shows the newest message'
+```
+
+Still open. Capture per-frame scroll height, offset and list writes on a nonzero gap. All sampled returns here met the end check.

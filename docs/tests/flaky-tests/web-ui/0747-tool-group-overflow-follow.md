@@ -442,3 +442,8 @@ Branch `flaky-web-ui-9dd57a63722b-r1`, base `922113751` (`main`). No commit on
   then belong in the inner list's follow (re-pin while `following` after a
   compensation) or in the patch's clamp rule.
 
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Overflow follow passed 8/8 across both layouts.
+
+Still open. Capture scroll writes around the upward gesture on a miss to distinguish follow from size compensation. No pull back to 704 or shortfall appeared.

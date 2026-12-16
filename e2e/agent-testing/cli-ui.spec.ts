@@ -1,7 +1,7 @@
 import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-warning";
 import { expect, test, type Page } from "./browser-test";
 import { pendingInteractionIds, waitPastResolved } from "./cli-ui-waits";
-import { ensureProjectExpanded } from "./sidebar-project";
+import { continueWithoutDocker, ensureProjectExpanded } from "./sidebar-project";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -241,6 +241,7 @@ async function prBaseBranchInDialog(page: Page, projectName: string): Promise<st
 test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
 
 test("CLI changes reach an open renderer and survive a reload", async ({ page }) => {
+  await continueWithoutDocker(page);
   const status = profileStatus();
   expect(status.status).toBe("ready");
   expect(status.testProject).toBeTruthy();

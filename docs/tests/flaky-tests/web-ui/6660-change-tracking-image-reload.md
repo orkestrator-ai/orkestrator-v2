@@ -84,3 +84,9 @@ The runner reached 1,344 of 2,330 cases before the 30-minute deadline,
 with two failures and six interruptions. There was no final pass count.
 The failure log was `orkestrator-test-run.XukkVM/persistent-test-browser-retry.log.gz`
 under the host temporary directory.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Stream fallback passed 8/8, including the three-read check after reload.
+
+Still open. Record each stream generation and invalidation beside the base64 calls on a fourth read. A total count cannot distinguish a duplicate retry from a fresh projection.

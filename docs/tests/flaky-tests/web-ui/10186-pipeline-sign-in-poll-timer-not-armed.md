@@ -1,7 +1,7 @@
 # Pipeline inspector sign-in poll timer not armed under load
 
 - **ID:** 10186
-- **Status:** open
+- **Status:** resolved
 - **Test:** `sign-in recovery in the pipeline inspector > switching reviewers drops the device code and fences an in-flight auth poll`
 - **File:** `apps/web/src/components/build-pipeline/PipelineFlowView.test.tsx:1135`
 
@@ -36,3 +36,17 @@ visible before the passive effect that schedules the poll had run. The test
 now waits for the controlled timer to be pending and still requires both
 advances and the in-flight read before switching reviewers. The owning file
 passed 63 of 63 tests after this change.
+
+## Resolution (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+
+- **Root cause:** The code appeared before the passive effect armed the controlled poll. Advancing at that point fired zero callbacks.
+- **Fix:** `a539bacb1` already waits for one pending timer in `PipelineFlowView.test.tsx` before advancing. Verified that fix here.
+- **Reproduced:** no — already repaired at this base. The December 8 review recorded one failure before repair and 63/63 passing afterwards. The current owner passed five runs with the native sessions owner (375/375 combined) and the affected test passed 10/10 with two CPU burners.
+- **Stress:** Five owner runs plus ten focused passes under contention as above.
+
+```bash
+mise run test:logged -- --name wweb --show-output -- taskset -c 2,3 bun --cwd=apps/web test src/components/build-pipeline/PipelineFlowView.test.tsx src/lib/node-scope/domains/native-sessions.test.ts --parallel=2 --rerun-each=5 --only-failures
+mise run test:logged -- --name wpoll --show-output -- bun scripts/test-under-contention.ts --core 0 --burners 2 -- bun --cwd=apps/web test src/components/build-pipeline/PipelineFlowView.test.tsx --parallel=2 --rerun-each=10 --only-failures -t 'switching reviewers drops'
+```

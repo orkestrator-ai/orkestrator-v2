@@ -1,5 +1,5 @@
 import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-warning";
-import { ensureProjectExpanded } from "./sidebar-project";
+import { continueWithoutDocker, ensureProjectExpanded } from "./sidebar-project";
 import { expect, test, type Locator, type Page } from "./browser-test";
 import { spawnSync } from "node:child_process";
 import { enableExperimentalGraphs } from "./experimental-graphs";
@@ -18,15 +18,7 @@ import { enableExperimentalGraphs } from "./experimental-graphs";
 test.use({ actionTimeout: 15_000 });
 test.beforeEach(async ({ page }) => {
   await acknowledgeDockerReachabilityWarning(page);
-  // This journey uses a local worktree and can run without Docker.
-  await page.addLocatorHandler(
-    page.getByRole("alertdialog").filter({
-      has: page.getByRole("button", { name: "Continue without Docker", exact: true }),
-    }),
-    async (dialog) => {
-      await dialog.getByRole("button", { name: "Continue without Docker", exact: true }).click();
-    },
-  );
+  await continueWithoutDocker(page);
 });
 
 function devJson(command: string, profile: string) {

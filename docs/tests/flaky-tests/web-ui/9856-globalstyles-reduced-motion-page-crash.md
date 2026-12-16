@@ -46,3 +46,9 @@ recorded measurement. Stays `open`. Needed: a recurrence with the host's
 memory state (free memory, the browser's exit reason or the kernel OOM log)
 captured, which would either support reclassifying it `environmental` or,
 on an idle host, point at a renderer bug.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Desktop logo navigation passed 4/4.
+
+Still open. A browser crash needs renderer exit and host memory evidence. CPU contention alone did not crash the page.

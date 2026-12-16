@@ -1,6 +1,18 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { REACHABILITY_DIALOG, STARTUP_DIALOG_BUTTONS } from "./electron-startup-dialogs";
 
+/** Only local worktree journeys can continue when Docker is unavailable. */
+export async function continueWithoutDocker(page: Page) {
+  await page.addLocatorHandler(
+    page.getByRole("alertdialog").filter({
+      has: page.getByRole("button", { name: "Continue without Docker", exact: true }),
+    }),
+    async (dialog) => {
+      await dialog.getByRole("button", { name: "Continue without Docker", exact: true }).click();
+    },
+  );
+}
+
 /**
  * Leaves a project expanded by the user's own choice. A project the sidebar has
  * not finished hydrating shows expanded, and once its environments load an empty

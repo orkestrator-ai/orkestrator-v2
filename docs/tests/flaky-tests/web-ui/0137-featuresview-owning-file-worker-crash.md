@@ -54,3 +54,11 @@ from. If this recurs, record which process sent `SIGTERM` (for example, the
 aggregate runner's own termination log, or `auditd`/`bpftrace` on
 `kill`). After almost four months without a recurrence, it could also be
 marked `environmental`.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Four owner runs without SIGTERM (232/232 combined). Still open. The next crash needs the sender PID and worker shutdown timeline to distinguish an external signal from a runner cancellation.
+
+```bash
+mise run test:logged -- --name wroot --show-output -- taskset -c 4,5 bun test tests/unit/components/FeaturesView.test.tsx tests/unit/multi-environment-ui-perf.integration.test.ts --parallel=2 --rerun-each=4 --only-failures
+```

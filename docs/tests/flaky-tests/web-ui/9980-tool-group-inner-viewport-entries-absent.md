@@ -163,3 +163,8 @@ stays `open`.
   release. A count that is merely slow would need a wait on the group's own
   open state, not a longer budget.
 
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Focus and selection passed 16/16 in the long list.
+
+Still open. A miss needs the pointerdown and pointerup targets, intervening scroll writes and expanded state to distinguish a lost click from delayed rendering.

@@ -668,9 +668,13 @@ describe("files panel views", () => {
     fireEvent.change(nameInput, { target: { value: "hooks" } });
     fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
 
+    // The callback starts the mutation. Only dismissal marks the end of the
+    // interaction and makes it safe to open another context menu.
+    const waitForDismissal = () =>
+      waitFor(() => expect(screen.queryByRole("dialog", { name: "New folder" })).toBeNull());
     await waitFor(() => expect(onCreateFolder).toHaveBeenCalledWith("src", "hooks"));
+    await waitForDismissal();
     expect(appCommandStore(filesPanelStore).getState().expandedFolders).toContain("src");
-    expect(screen.queryByRole("dialog", { name: "New folder" }) === null).toBe(true);
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "App.tsx" }));
     const fileMenuItems = await screen.findAllByText("New folder");
@@ -678,11 +682,13 @@ describe("files panel views", () => {
     fireEvent.change(screen.getByLabelText("Folder name"), { target: { value: "legacy" } });
     fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
     await waitFor(() => expect(onCreateFolder).toHaveBeenCalledWith("src", "legacy"));
+    await waitForDismissal();
 
     fireEvent.contextMenu(screen.getByLabelText("Workspace empty space"));
     fireEvent.click(await screen.findByRole("menuitem", { name: "New folder" }));
     fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
     await waitFor(() => expect(onCreateFolder).toHaveBeenLastCalledWith(".", "New Folder"));
+    await waitForDismissal();
   });
 
   test("opens only the leaf context menu for a nested file", async () => {

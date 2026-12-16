@@ -58,3 +58,9 @@ Not reproduced; cause not established. Stays `open`. Needed: a failing trace,
 to tell whether the Space keyup produced no click (the title lost its active
 state between keydown and keyup), the bubble reopened after closing, or the
 bubble stayed in its exit animation without an `animationend`.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Mobile title dismissal passed 4/4.
+
+Still open. Capture the focused element and Space keydown, keyup and click targets on a miss to distinguish a lost click from a reopened tooltip.

@@ -27,3 +27,9 @@ ORKESTRATOR_E2E_PORT=24635 mise run test:logged -- --name transcript-rerun --sho
 The count alone does not identify the component that scheduled the update.
 Capture the commit source around the running-to-cancelling transition on
 the next reproduction.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Desktop row stability passed 4/4, including cancellation.
+
+Still open. The original macOS run needs a profiler trace identifying which component scheduled the nested commit. Linux produced no extra commit to attribute.

@@ -56,3 +56,9 @@ Not reproduced; cause not established. Stays `open`. Needed: a failing run
 that keeps the page snapshot and the close-retention host's Pi bridge log, to
 tell whether the Pi tab never received its first snapshot (bridge or host
 start) or the renderer never mounted the composer after it did.
+
+## Sweep note (2026-12-16)
+
+Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Desktop Pi close and resume passed 4/4 against the fixture provider.
+
+Still open. A timeout still needs the Pi fixture’s first state response and the matching composer mount time to locate the stalled side.

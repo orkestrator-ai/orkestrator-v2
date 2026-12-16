@@ -1,5 +1,9 @@
 import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-warning";
-import { ensureProjectExpanded, sidebarEnvironmentRow } from "./sidebar-project";
+import {
+  continueWithoutDocker,
+  ensureProjectExpanded,
+  sidebarEnvironmentRow,
+} from "./sidebar-project";
 import { expect, test, type Page } from "./browser-test";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
@@ -48,6 +52,7 @@ async function openEnvironment(page: Page, projectName: string, environmentName:
 test("the Graphs designer lists the environment's runs from the backend", async ({
   page,
 }, testInfo) => {
+  await continueWithoutDocker(page);
   const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
   const status = devJson("dev:status", profile);
   expect(status.status).toBe("ready");

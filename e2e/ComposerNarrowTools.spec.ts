@@ -24,12 +24,10 @@ for (const [width, narrow] of [
       await expect(page.getByRole("button", { name: "Record a demonstration" })).toBeHidden();
       // + is the first control of the toolbar row.
       const primary = page.locator('[data-native-compose-controls="primary"]');
-      const firstVisible = await primary.evaluate((row) =>
-        Array.from(row.querySelectorAll("button"))
-          .find((button) => button.getBoundingClientRect().width > 0)
-          ?.getAttribute("aria-label"),
+      await expect(primary.locator("button:visible").first()).toHaveAttribute(
+        "aria-label",
+        "Add attachment",
       );
-      expect(firstVisible).toBe("Add attachment");
     } else {
       await expect(page.getByRole("button", { name: "Session deliverables" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Record a demonstration" })).toBeVisible();

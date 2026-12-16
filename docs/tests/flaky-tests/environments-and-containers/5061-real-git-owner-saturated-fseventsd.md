@@ -1,7 +1,7 @@
 # `real Git through the shared owner` loses events on a saturated `fseventsd`
 
 - **ID:** 5061
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-04
 - **File:** `apps/backend/src/core/worktrees/snapshots-git.test.ts`
 - **Host:** arktech-mini, macOS arm64, external APFS volume, Bun 1.4.4. `fseventsd` was using 100–138% of a core with 8–11 GB resident after seven days of uptime, load average 6 to 10.
@@ -163,3 +163,28 @@ which event path produced it, for example with the watcher's debug log of
 the hint path and its event. That shows whether a late event from the
 `node_modules` setup write, delivered after the test started listening,
 explains it.
+
+## Investigation (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0. The recurrence check against
+`origin/main` reported open. CPU burners on this host run unpinned.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** The negative assertion searched all paths since fixture creation. A
+  trace showed native rename events for `node_modules` and `node_modules/pkg` before the
+  first readiness notification, with one dependency hint already counted before the test
+  write. The actual write’s native event was correctly withheld.
+- **Fix:** In `snapshots-git.test.ts`, check both paths against hints since the
+  pre-write baseline. The zero-scan and zero-hint assertions and positive source control
+  still run. This addresses the November recurrence. The earlier delivery repairs remain
+  in place, and host-wide FSEvents delays are tracked separately in 6613 and 9821.
+- **Reproduced:** yes —
+  `mise run test:logged -- --name snap0 --show-output -- bash -ec 'for i in {1..5}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/worktrees/snapshots-git.test.ts; done'`
+  stopped on run 3, with 7 passes and this one failure (782 ms). A temporary trace of
+  native names and the pre-write count reproduced it again on the first run with three
+  burners (806 ms). All five traced reruns passed after the change, including a run with
+  the same prior hint.
+- **Stress:**
+  `mise run test:logged -- --name snap-final --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bash -ec 'for i in {1..12}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/worktrees/snapshots-git.test.ts; done'`
+  passed 12/12 complete owners, 96/96 tests.

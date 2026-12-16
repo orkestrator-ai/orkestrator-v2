@@ -346,8 +346,8 @@ describe("git fsmonitor", () => {
         expect(status.branch).toBe("main");
         // The user's checkout keeps its daemon: the first read consults it.
         expect(statusReads[0]).toMatchObject({ fsmonitorDisabled: false });
-        const deadline = performance.now() + 30_000;
-        let lostStart = "";
+        const windowMs = 30_000;
+        let enabledRead: Promise<string> | undefined;
         if (porcelainTimeout) {
           // The service's 10 s deadline can kill Git before the daemon it is
           // starting detaches, and on a loaded host every later enabled read
@@ -358,17 +358,25 @@ describe("git fsmonitor", () => {
           // the preserved setting names is then checked without the service
           // deadline: one enabled read, bounded by this test's window.
           expect(statusReads[1]).toEqual({ fsmonitorDisabled: true, timedOut: false });
-          lostStart = await runCommand("git", ["-C", project, "status", "--porcelain=v2"], {
-            timeoutMs: Math.max(1, Math.floor(deadline - performance.now())),
+          enabledRead = runCommand("git", ["-C", project, "status", "--porcelain=v2"], {
+            timeoutMs: windowMs,
           }).then(
             () => "; an enabled read without the service deadline then completed",
             (error: unknown) =>
               `; an enabled read without the service deadline then failed (${error instanceof CommandFailedError && error.timedOut ? "timed out" : "error"})`,
           );
         }
-        if (!(await daemonWatchingWithin(project, deadline - performance.now()))) {
+        // Git can start the daemon and then block waiting for a filesystem
+        // event. Observe readiness during the read: if it takes the entire
+        // window, a sequential check never even probes the daemon (1253).
+        // Join both operations before cleanup, including on timeout.
+        const [watching, readOutcome] = await Promise.all([
+          daemonWatchingWithin(project, windowMs),
+          enabledRead,
+        ]);
+        if (!watching) {
           throw new Error(
-            `fsmonitor daemon not watching 30 s after status; ${porcelainTimeout ?? "initial porcelain status read did not time out"}${lostStart}; status reads: ${JSON.stringify(statusReads)}`,
+            `fsmonitor daemon did not report watching within 30 s of status; ${porcelainTimeout ?? "initial porcelain status read did not time out"}${readOutcome ?? ""}; status reads: ${JSON.stringify(statusReads)}`,
           );
         }
         await expect(

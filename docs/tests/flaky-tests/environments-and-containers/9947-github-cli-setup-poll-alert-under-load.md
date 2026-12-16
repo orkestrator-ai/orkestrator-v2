@@ -1,7 +1,7 @@
 # GitHub setup's poll-failure alert is not shown in time in the browser aggregate
 
 - **ID:** 9947
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-12
 - **Base:** `acc3d6834cafd02e76729958b25078c7337253b0` (`main`).
 - **Observed head:** `83984fd3d` on branch `fix-flaky-tests-400972eda2c6-r1`.
@@ -144,3 +144,28 @@ bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwri
 `mise run flaky:recurrence -- 9947 --base 7b7788268 --registry-ref origin/main`
 reported the case open. The order of `get_github_cli_login` calls was not
 captured, so the candidate cause above is still unconfirmed.
+
+## Investigation (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0. The recurrence check against
+`origin/main` reported open. CPU burners on this host run unpinned.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** The fixture failed exactly one pending read. The next successful
+  pending response cleared the alert, so a delayed observer could miss it for the entire
+  remaining assertion window.
+- **Fix:** In `GitHubCliSetupFixture.tsx`, pending reads fail until the existing
+  Complete sign-in action changes the fixture state. The next poll must still recover,
+  clear the alert and survive reload. The unmounted flow remains covered. Only the fake
+  service changed.
+- **Reproduced:** yes — temporarily delayed the assertion by 1.8 s after the code
+  appeared.
+  `mise run test:logged -- --name gh-before --show-output -- env ORKESTRATOR_E2E_PORT=29386 bunx playwright test --config e2e/playwright.config.ts e2e/GitHubCliSetup.spec.ts --workers=2 --retries=0 -g 'retries status'`
+  missed the alert for 30 s on both layouts (0/2). The same delay passed on both after
+  the change (2/2). No delay remains. This reproduces a missed observation without
+  assuming which poll failed in the original CI run.
+- **Stress:**
+  `mise run test:logged -- --name gh-stress --show-output -- bun scripts/test-under-contention.ts --burners 2 -- env ORKESTRATOR_E2E_PORT=29386 bunx playwright test --config e2e/playwright.config.ts e2e/GitHubCliSetup.spec.ts --workers=2 --retries=0 --repeat-each=6`
+  passed 24/24 tests across desktop and mobile Chromium, including all 12 polling cases,
+  with no retries.

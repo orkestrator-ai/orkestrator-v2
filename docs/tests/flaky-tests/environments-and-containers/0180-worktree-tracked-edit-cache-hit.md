@@ -1,7 +1,7 @@
 # Worktree tracked-edit cache hit
 
 - **ID:** 0180
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-03
 - **Snapshot:** based on `19cf6535`, with the workflow-result submission and review-nudge fixes staged. No watcher, diff-statistics or Git-snapshot implementation or tests changed.
 - **Original command:** `mise run test:logged -- --name full-suite-gnu -- mise run test`, with the GNU-tool PATH prescribed in `docs/development/testing-guide.md`.
@@ -356,3 +356,28 @@ regression assertion that the scan leaves the index untouched passed, which
 rules out the index-write cause that was fixed. Needed: on the next
 recurrence, the scan timeline (`DiffScanEvent` hooks), to show which hint made
 the read join a rescan instead of hitting the cache.
+
+## Investigation (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0. The recurrence check against
+`origin/main` reported open. CPU burners on this host run unpinned.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** A published revision proves the edit is visible. Another event during
+  that scan can already have advanced the dirty epoch, so the next read correctly joins
+  a pending scan instead of hitting the cache.
+- **Fix:** In `snapshots-git.test.ts`, both cache assertions wait for
+  `fileListCurrency("env").current` without triggering a read or refresh. Both platforms
+  must then record a hit. The index mtime check still guards the earlier product fix.
+- **Reproduced:** yes — temporarily enabled the previously Linux-only hit assertion on
+  macOS. After the first Git result containing `a.txt`, delivered another root change
+  for that path and held the result for 100 ms, longer than the watcher’s 50 ms settling
+  interval.
+  `mise run test:logged -- --name cache-before --show-output -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/worktrees/snapshots-git.test.ts -t 'a tracked edit'`
+  failed 1/1 (expected 2 hits, saw 1). The same injection passed 4/4 in fresh processes
+  with three burners after the fix. This demonstrates the ordering, though the October
+  run did not capture which event arrived.
+- **Stress:**
+  `mise run test:logged -- --name snap-final --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bash -ec 'for i in {1..12}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/worktrees/snapshots-git.test.ts; done'`
+  passed 12/12 complete owners, 96/96 tests.

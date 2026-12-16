@@ -79,3 +79,18 @@ rollback that exited 0. Nothing in that path prunes. Not reproduced, and
 nothing changed. Needed: CI's own configuration (backend group, two worker
 slots on a four-CPU runner), with `git worktree list --porcelain` and the
 existence of `.git/worktrees/<name>` logged around the rollback.
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+Both rejected-commit variants passed 40/40 with one worker and
+`-t 'rejected path commit' --rerun-each=20`. With temporary observations around the real
+rollback command,
+`mise run test:logged -- --name move-checkpoints --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/environments/move.recovery.test.ts -t 'rejected path commit.*false' --rerun-each=20`
+passed 20/20. Every rollback exited successfully. The expected path in
+`git worktree list --porcelain` and its admin directory were present before and after
+rollback, on rejection and after recovery. Removed the instrumentation.
+`mise run test:logged -- --name move-final --show-output -- bun scripts/test-under-contention.ts --burners 2 -- bash -ec 'for i in {1..2}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/environments/move.recovery.test.ts; done'`
+passed 56/56. Needs the same checkpoints on the two-worker Linux CI shard during a
+failure. There is no evidence here to justify a repair or prune.

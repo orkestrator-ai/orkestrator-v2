@@ -56,3 +56,14 @@ aggregate can still stall. The suspected cause remains unconfirmed. Ten fresh
 processes of `tests/unit/workspace-setup-preserve.test.ts` under
 `mise run test:contention -- --burners 6` passed 10 of 10. Needed: the same
 `ps` sample of the stuck child as before, on a macOS recurrence.
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+The shared Bash harness still uses a synchronous child process. Ten fresh complete
+owners passed (260/260 tests) and
+`mise run test:logged -- --name preserve-stress --show-output -- bun scripts/test-under-contention.ts --burners 2 -- bash -ec 'for i in {1..5}; do bun test ./tests/unit/workspace-setup-preserve.test.ts --parallel=1 --only-failures; done'`
+passed another 130/130 with two unpinned burners. No null status or stuck child to
+inspect. Needs the child state and elapsed time during a macOS recurrence to distinguish
+a lost exit from a slow shell. A budget change would not establish either.

@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseCopyOutput } from "../../apps/backend/src/core/containers/replacement.js";
-import { read, withCallerPath } from "./firewall-test-support";
+import { read, SHELL_FIXTURE_TEST_TIMEOUT_MS, withCallerPath } from "./firewall-test-support";
 import { gnuToolPath, missingGnuTools, titleWithSkip } from "./gnu-shell-tools";
 
 /**
@@ -134,9 +134,11 @@ describe.skipIf(NO_GNU_TAR !== undefined)(titleWithSkip("verified copy helper", 
           "-c",
           [
             'mktemp() { printf "%s\\n" "$COPY_TEST_WORK"; }',
-            // Join the asynchronous consumers before advancing the wait loop,
-            // then count its polls without spending 60 seconds on real sleeps.
-            'sleep() { wait; printf "%s\\n" "$1" >> "$COPY_TEST_WAIT_LOG"; }',
+            // Join once and keep the log open across all 600 simulated sleeps.
+            // Fail on an extra poll even if the helper never leaves its loop.
+            'exec 3>"$COPY_TEST_WAIT_LOG"',
+            "polls=0",
+            'sleep() { (( polls == 0 )) && wait; (( ++polls <= 600 )) || exit 99; printf "%s\\n" "$1" >&3; }',
             'source "$1" "${@:2}"',
             "status=$?",
             // Preserve the markers for assertions; afterEach owns cleanup.
@@ -155,7 +157,9 @@ describe.skipIf(NO_GNU_TAR !== undefined)(titleWithSkip("verified copy helper", 
         {
           input: archiveOf(root),
           env: { ...SHELL_ENV, COPY_TEST_WORK: work, COPY_TEST_WAIT_LOG: waitLog },
-          timeout: 5_000,
+          // Real tar consumers and all 600 polls took up to 8 s under
+          // contention (10009). Bound the shell separately from the poll count.
+          timeout: SHELL_FIXTURE_TEST_TIMEOUT_MS,
         },
       );
       expect(run.error).toBeUndefined();

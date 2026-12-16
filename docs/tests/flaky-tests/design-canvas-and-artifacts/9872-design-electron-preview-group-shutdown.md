@@ -34,3 +34,18 @@ succeeds, so this host cannot show the original condition. The mitigation alread
 needs a macOS run of the same command that captures
 `ps -axo pid,ppid,pgid,stat,comm` for the Vite group at the moment `SIGKILL`
 returns `EPERM`.
+
+## Investigation (2026-12-16)
+
+Linux, base `fc552f5ce0`, host reachability check off. Ran
+`env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=design-2a31ba7a mise run test:logged -- --name electron1131 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=3 --retries=0`
+alongside Chromium and gateway tests. Neither the quit timeout nor Vite
+`EPERM` occurred in three cleanups. The journey passed once and failed twice
+before shutdown at the frame drag (x stayed zero for 15 s, line 364 of
+`design-canvas-electron-journey.ts`, `orkestrator-test-run.JtfOHl/electron1131.log.gz`).
+A separate focused run with `--repeat-each=1` and run ID
+`design-2a31ba7a-single` passed in 162.9 s, including shutdown.
+`mise run test:logged -- --name design-cleanup -- bun test ./tests/unit/design-qualification-processes.test.ts --parallel=1 --rerun-each=5 --only-failures`
+also passed 5/5. The drag failure is separate from this open case.
+
+Linux did not exhibit the macOS group-signalling error. A macOS recurrence needs the Vite group membership and process states at EPERM. The existing guard must continue to fail when the group has live members.

@@ -1,7 +1,7 @@
 # Design text fallback tab missing from persisted pane layout
 
 - **ID:** 0380
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-17
 - **Test:** `real gateway saves a design and rehydrates another client's edits`.
 - **Owning file:** `e2e/agent-testing/design-canvas.spec.ts:12`.
@@ -210,3 +210,12 @@ at teardown, so a recurrence needs `--trace off` plus screenshots, or a run
 outside the sanitizer), and a decision whether this test's 120 s budget,
 which covers six reloads, several dialogs and two designs, is a hang watchdog
 or a speed check.
+
+## Resolution (2026-12-16)
+
+- **Base:** Linux `fc552f5ce0`, one worker, disposable credential-free Codex profiles, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Recurrence check against origin/main returned open.
+- **Reproduced:** yes — the whole-test deadline, at a different step. `mise run test:logged -- --name gateway0380 -- mise run test:agent:design:isolated --no-agent-credentials --no-host-seed --agent-platforms codex` failed 1/1 for this case, 2 passed and 3 failed overall (925.7 s, `orkestrator-test-run.fwlMbz/gateway0380.log.gz`). The deadline fired at the project expansion after the fourth reload, before the guided design. The other failures were private quota setup (9868) and the separate inactive image brief expecting one renderer dispatch and seeing zero.
+- **Root cause:** The test charged two designs, five reloads and thousands of routed module responses against one 120 s budget. The fourth reload started at 114.6 s on the trace clock. By timeout Playwright had recorded 7,794 route fulfilments and a 505 MB trace stream. Its 195 MiB archive exceeded the 64 MiB sanitizer limit. Even with DOM snapshots disabled, another attempt recorded 360 MiB and expired during the saved-layout poll. There was no evidence of a missing text tab or lost brief in either attempt.
+- **Fix:** Give the guided design its own fixture and reload assertion in `design-canvas.spec.ts`. Avoid copying the routed modules into traces the sanitizer discards. Keep failure screenshots, action logs and all per-action and assertion deadlines. The gateway watchdog covers four actual reloads plus the initial page load (240 s), including file routing, persisted layout, undo and redo. This is a completion check, not a latency target.
+- **Stress:** Gateway 2/2 (149.0 and 108.8 s), guided brief 2/2 (49.1 and 23.3 s). The first successful gateway duration alone exceeded the old watchdog.
+  Shared command: `ORKESTRATOR_AGENT_TEST_PROFILE=qa-design-2a31ba7a-b ORKESTRATOR_AGENT_TEST_RUN_ID=qa-design-2a31ba7a-b-focused mise run test:logged -- --name design-repeat -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/design-canvas.spec.ts -g 'real gateway|a guided design|private canvases survive' --repeat-each=2 --workers=1 --retries=0` passed 6/6 (454.2 s) under concurrent browser load. Profiles used `mise run dev:test --profile <profile> --fixture --no-agent-credentials --no-host-seed --agent-platforms codex --headless` and were stopped and reset.

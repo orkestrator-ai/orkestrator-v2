@@ -12,7 +12,10 @@ import {
 } from "@orkestrator/protocol/pane-layout";
 import type { Page } from "@playwright/test";
 
-test.use({ actionTimeout: 15_000 });
+// These journeys route thousands of modules per reload. Even without DOM
+// snapshots, tracing copied 360 MiB of response data in one test, far above
+// the sanitizer limit. Keep the failure screenshot and Playwright step log.
+test.use({ actionTimeout: 15_000, trace: "off" });
 
 test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
 
@@ -59,9 +62,11 @@ async function openDesignFixture(page: Page, environmentName: string) {
   return { invoke, project, env };
 }
 
-test("real gateway saves a design and rehydrates another client's edits", async ({
-  page,
-}, testInfo) => {
+test("real gateway saves a design and rehydrates another client's edits", async ({ page }) => {
+  // Four real reloads plus the initial navigation. On a contended host
+  // the fourth reload alone started 114 s into the 120 s suite default.
+  // Keep each action and assertion bounded independently.
+  test.setTimeout(240_000);
   const { invoke, project, env } = await openDesignFixture(page, "design-canvas-smoke");
   try {
     await invoke("start_environment", { environmentId: env.id });
@@ -295,6 +300,21 @@ test("real gateway saves a design and rehydrates another client's edits", async 
     const serialized = JSON.stringify(layout.root);
     expect(serialized).toContain(canvas.id);
     expect(serialized).not.toContain("<h1");
+  } finally {
+    await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
+    await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
+  }
+});
+
+test("a guided design keeps the brief in its transcript across reload", async ({
+  page,
+}, testInfo) => {
+  const { invoke, project, env } = await openDesignFixture(page, "design-guided-smoke");
+  try {
+    await invoke("start_environment", { environmentId: env.id });
+    await page.reload();
+    await ensureProjectExpanded(page, project.name);
+    await page.getByText(env.name, { exact: true }).first().click();
     await page.getByRole("button", { name: "New design workspace" }).click();
     await page.getByRole("textbox", { name: "Name", exact: true }).fill("Guided design");
     await page.getByRole("combobox", { name: "Design agent", exact: true }).click();
@@ -425,7 +445,10 @@ test("macOS Control+0 reveals the last tab at 50% app zoom without resetting a d
   }
 });
 
-test("private canvases survive reload and can be retired to recover quota", async ({ page }) => {
+test("private canvases survive reload and reopen beside after rename", async ({ page }) => {
+  // Three full reloads plus import, two durable closes and a narrow-layout
+  // rename exceeded 120 s under load even without the quota setup.
+  test.setTimeout(240_000);
   const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
   const status = JSON.parse(
     spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], { encoding: "utf8" })
@@ -463,6 +486,19 @@ test("private canvases survive reload and can be retired to recover quota", asyn
   const selectEnvironment = async () => {
     await ensureProjectExpanded(page, project.name);
     await page.getByText(env.name, { exact: true }).first().click();
+  };
+  // Reload reads the persisted layout. Observe both transitions so a stale
+  // pre-open layout cannot satisfy the close check and restore the tab later.
+  const closeBeforeReload = async (name: string, canvasId: string, closeName: RegExp) => {
+    const hasTab = async () => {
+      const layout = await invoke<{ root: unknown } | null>("get_pane_layout", {
+        environmentId: env.id,
+      });
+      return layout ? JSON.stringify(layout.root).includes(`"canvasId":"${canvasId}"`) : null;
+    };
+    await expect.poll(hasTab, { message: `Saved open tab for ${name}` }).toBe(true);
+    await page.getByRole("button", { name: closeName }).click();
+    await expect.poll(hasTab, { message: `Saved close for ${name}` }).toBe(false);
   };
   const openLibrary = async () => {
     const tools = page.getByRole("button", { name: "Open tools", exact: true });
@@ -514,7 +550,7 @@ test("private canvases survive reload and can be retired to recover quota", asyn
     await expect(
       page.frameLocator('iframe[title="Private screen"]').getByRole("heading"),
     ).toHaveText("Private changes");
-    await page.getByRole("button", { name: /^Close Private canvas \d+$/ }).click();
+    await closeBeforeReload("Private canvas", privateId, /^Close Private canvas \d+$/);
     await page.reload();
     await selectEnvironment();
     await openLibrary();
@@ -551,7 +587,16 @@ test("private canvases survive reload and can be retired to recover quota", asyn
     await writeFile(importPath, JSON.stringify({ ...existing, name: "Imported private canvas" }));
     await chooseFile();
     await expect(page.getByText("Imported private canvas", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /^Close Imported private canvas \d+$/ }).click();
+    const imported = await invoke<{ value: { entries: Array<{ id: string }> } }>("design_library", {
+      environmentId: env.id,
+      query: { search: "Imported private canvas" },
+    });
+    expect(imported.value.entries).toHaveLength(1);
+    await closeBeforeReload(
+      "Imported private canvas",
+      imported.value.entries[0]!.id,
+      /^Close Imported private canvas \d+$/,
+    );
     await page.reload();
     await selectEnvironment();
     await page.setViewportSize({ width: 720, height: 900 });
@@ -566,21 +611,56 @@ test("private canvases survive reload and can be retired to recover quota", asyn
     await expect(page.getByText("Imported private renamed", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: /^Close Imported private renamed \d+$/ }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
+  } finally {
+    await rm(join(status.testProject, "private-import.orkdes"), { force: true });
+    await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
+    await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
+  }
+});
 
+// Filling the profile-wide quota can require 255 backend writes. Give that
+// journey its own fixture, independent of the import and reload sequence.
+test("private canvases can be retired to recover quota", async ({ page }) => {
+  const { invoke, project, env } = await openDesignFixture(page, "design-quota-smoke");
+  try {
+    await invoke("start_environment", { environmentId: env.id });
+    const action = (action: string, input: Record<string, unknown>) =>
+      invoke("design_action", { environmentId: env.id, action, input });
+    await action("create_canvas", { name: "Private canvas" });
+    await page.reload();
+    await ensureProjectExpanded(page, project.name);
+    await page.getByText(env.name, { exact: true }).first().click();
     const result = await invoke<{ value: { quota: { live: number; liveLimit: number } } }>(
       "design_library",
       { environmentId: env.id, query: {} },
     );
     for (let i = result.value.quota.live; i < result.value.quota.liveLimit; i++)
       await action("create_canvas", { name: `Quota canvas ${i}` });
-    await openLibrary();
+    await page.getByRole("button", { name: "New design workspace" }).click();
+    await page.getByRole("tab", { name: "Saved designs" }).click();
     await expect(page.getByText(/Design limit reached/)).toBeVisible();
     await page.getByRole("tab", { name: "New design", exact: true }).click();
     await page.getByRole("textbox", { name: "Name", exact: true }).fill("Blocked by quota");
     await page.getByRole("combobox", { name: "Design agent", exact: true }).click();
     await page.getByRole("option", { name: "Blank canvas (no agent)", exact: true }).click();
     await page.getByRole("button", { name: "Create blank canvas", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("Canvas limit reached");
+    // The launch service returns a generic failure. Check the actual refusal
+    // at reservation and confirm the full library contains no new canvas.
+    await expect(page.getByRole("alert")).toHaveText(
+      "The design launch failed. Check Saved designs.",
+    );
+    const launches = await invoke<{ operations: unknown[] }>("design_get_launch", {
+      environmentId: env.id,
+    });
+    expect(launches.operations).toContainEqual(
+      expect.objectContaining({ state: "failed", stage: "reserve", canvasId: null }),
+    );
+    const blocked = await invoke<{ value: { entries: unknown[]; quota: { live: number } } }>(
+      "design_library",
+      { environmentId: env.id, query: { search: "Blocked by quota" } },
+    );
+    expect(blocked.value.entries).toEqual([]);
+    expect(blocked.value.quota.live).toBe(result.value.quota.liveLimit);
     await page.getByRole("tab", { name: "Saved designs", exact: true }).click();
     await page.getByRole("searchbox", { name: "Search designs" }).fill("Private canvas");
     await page.getByRole("button", { name: /^Private canvas/ }).click();
@@ -594,7 +674,6 @@ test("private canvases survive reload and can be retired to recover quota", asyn
     await page.getByRole("button", { name: "Create blank canvas" }).click();
     await expect(page.getByText("After quota recovery", { exact: true })).toBeVisible();
   } finally {
-    await rm(join(status.testProject, "private-import.orkdes"), { force: true });
     await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
     await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
   }

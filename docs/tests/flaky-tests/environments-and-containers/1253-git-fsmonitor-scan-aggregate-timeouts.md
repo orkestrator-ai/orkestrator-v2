@@ -847,3 +847,20 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
   alone (26 of 26):
   `mise run test:files -- apps/backend/src/core/git/fsmonitor.test.ts`.
 - **Status:** stays `open`; no fsmonitor code, test or budget changed.
+
+## Recurrence (2026-12-16): loading-indicator review preparation
+
+- **Base:** `40cc2609cdb139d82f22ff67e1886b02716354cd`, which contains the
+  second fix; `mise run flaky:recurrence -- 1253 --base 40cc2609cdb139d82f22ff67e1886b02716354cd`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's `mise run test` at `5e01ec423` (review
+  package `review-validation-1bb4b2b3-e018-4664-a84f-9fccd9832986`,
+  `validation-05.stdout.txt`). The branch changed the native agent tab's
+  loading state and one native-agent backend file; nothing under `core/git/`.
+- **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon`
+  failed after 41,528 ms with the same message as the 2026-12-14 entry and the
+  same status reads (`[{false,timedOut:true},{true,false},{false,timedOut:true}]`).
+- **Isolated rerun:** the aggregate's single-file rerun passed
+  (`PASSED ALONE`, 7.3 s); the backend's merge-base rerun of the file also
+  passed (`passed-on-merge-base` in the package's failure triage).
+- **Status:** stays `open`. No fsmonitor code, test or budget changed.

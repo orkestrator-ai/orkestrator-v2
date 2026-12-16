@@ -161,6 +161,28 @@ The startup-button observations remain covered by case 0471. Two later failures 
     not receive the second, held prompt.
   - `a Grok tab that started its own session closes it when a resume replaces
     it` (same spec), 2026-11-18. Session selection succeeded but the restored
-    answer did not appear within the 30 s assertion window.
+    answer did not appear within the 30 s assertion window. Recurred
+    2026-12-16 (see below).
 - **Tried:** The OpenCode owners passed with one worker. The Grok retry and isolated owner both passed.
 - **Needed:** An owning case or verified repair for each CloseRetention symptom.
+
+## Recurrence (2026-12-16): loading-indicator review preparation
+
+- **Base:** `40cc2609cdb139d82f22ff67e1886b02716354cd`;
+  `mise run flaky:recurrence -- 6460 --base 40cc2609cdb139d82f22ff67e1886b02716354cd`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's `mise run test:browser` at `5e01ec423`
+  (review package `review-validation-1bb4b2b3-e018-4664-a84f-9fccd9832986`,
+  `validation-06.stdout.txt`), eight workers. The run hit Playwright's global
+  timeout after 1,737 s with 12 tests not run.
+- **Failure:** `[desktop-chromium] a Grok tab that started its own session closes it when a resume replaces it`
+  (`e2e/CloseRetention.spec.ts:289`) failed after 38.5 s at
+  `CloseRetention.spec.ts:320`: `Answer to: Remember the harbour …` never
+  appeared within 30 s after the resume. The other three platforms passed.
+- **Reruns:** Playwright's retry passed (6.6 s). The reviewed branch touched
+  this path (a tab that started its own session briefly showed the history
+  skeleton); its review fix removed that. With the fix, the case for every
+  platform and project, repeated three times with retries off, passed:
+  `mise run test:logged -- --name close-retention-own-session -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --grep "started its own session closes it" --repeat-each 3 --retries 0`
+  (exit 0, 25.8 s).
+- **Status:** stays `open`; no CloseRetention code or test changed.

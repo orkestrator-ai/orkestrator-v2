@@ -614,6 +614,9 @@ export function SharedNativeAgentController({
     transcriptAvailability,
     transcriptRefreshing,
     transcriptError,
+    unreadResultPending,
+    transcriptHistoryStalled,
+    freshTabSessionId,
     unreadRead,
     sessionStateAvailability,
     sessionStateRefreshing,
@@ -4101,6 +4104,35 @@ export function SharedNativeAgentController({
       transcriptInteractions,
     ],
   );
+  /*
+   * A tab reopening a conversation that already exists has history on its
+   * way: drawing the empty centered layout until it lands would move the
+   * composer to the bottom a moment later. Such a tab starts in the bottom
+   * layout with a skeleton where the transcript goes (LZ-8a).
+   *
+   * Session state can identify such a conversation before the tab knows its
+   * id. A conversation this tab has just started itself is not one: it has no
+   * history, and loading it would drop the centered composer for a moment.
+   */
+  const historyExpected = Boolean(
+    requestedResumeSessionId ||
+    (projection?.sessionId && projection.sessionId !== freshTabSessionId),
+  );
+  // An empty answer read before an unread result arrived does not cover it:
+  // the view waits until a read made for that result has answered.
+  const transcriptSettled =
+    transcriptAvailability === "current" ||
+    (transcriptAvailability === "empty" && !unreadResultPending);
+  const transcriptLoading =
+    historyExpected &&
+    (!hasCompletedRead || transcriptRefreshing || unreadResultPending) &&
+    messages.length === 0 &&
+    connectionState !== "error" &&
+    !transcriptSettled;
+  // The history a preview promised never arrived: say so and offer a retry
+  // rather than presenting the empty preview as the whole conversation.
+  const showHistoryRetry =
+    transcriptHistoryStalled && !transcriptLoading && messages.length === 0 && historyExpected;
   const messageWindow = projection?.messageWindow;
   const showBytesNotice =
     messageWindow?.truncated === true && messageWindow.truncationReason === "bytes";
@@ -4110,13 +4142,15 @@ export function SharedNativeAgentController({
   // back. Showing the remainder as if it were the whole conversation would
   // read as data loss.
   const showOmittedNotice =
+    !transcriptLoading &&
+    !showHistoryRetry &&
     messageWindow?.truncated === true &&
     !showLoadEarlier &&
     (!showBytesNotice || messageWindow.historyUnavailable === true);
   const scrollController = scrollProps.controller;
   const transcriptHeader = useMemo(
     () =>
-      showBytesNotice || showLoadEarlier || showOmittedNotice ? (
+      showBytesNotice || showLoadEarlier || showOmittedNotice || showHistoryRetry ? (
         <div className="relative mx-auto flex max-w-3xl flex-col items-center justify-center gap-2 px-2 py-3 text-xs text-muted-foreground">
           {showBytesNotice ? (
             <span>
@@ -4129,6 +4163,24 @@ export function SharedNativeAgentController({
               Earlier messages in this conversation are not available here. The conversation itself
               is kept.
             </span>
+          ) : null}
+          {showHistoryRetry ? (
+            <>
+              <span>
+                This conversation&apos;s messages did not load. The conversation itself is kept.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={transcriptRefreshing}
+                onClick={() => {
+                  void refresh({ manual: true });
+                }}
+              >
+                Try again
+              </Button>
+            </>
           ) : null}
           {showLoadEarlier ? (
             // Out of flow, so it adds no gap to the header's layout.
@@ -4174,9 +4226,12 @@ export function SharedNativeAgentController({
       loadingEarlier,
       scrollController,
       sessionKey,
+      refresh,
       showBytesNotice,
+      showHistoryRetry,
       showLoadEarlier,
       showOmittedNotice,
+      transcriptRefreshing,
     ],
   );
   const openResumeDialog = useCallback(() => setResumeDialogOpen(true), []);
@@ -4357,22 +4412,11 @@ export function SharedNativeAgentController({
     !sendingHeld &&
     !authenticationRequired &&
     connectionState !== "error";
-  /*
-   * A tab reopening a conversation that already exists has history on its
-   * way: drawing the empty centered layout until it lands would move the
-   * composer to the bottom a moment later. Such a tab starts in the bottom
-   * layout with a skeleton where the transcript goes (LZ-8a).
-   */
-  const transcriptLoading =
-    Boolean(requestedResumeSessionId) &&
-    !hasCompletedRead &&
-    messages.length === 0 &&
-    connectionState !== "error" &&
-    transcriptAvailability !== "current" &&
-    transcriptAvailability !== "empty";
   const composerCentered =
     (messages.length === 0 || onlyOptimisticFirstPrompt) &&
     !transcriptLoading &&
+    // The centered layout hides the transcript, and with it the retry.
+    !showHistoryRetry &&
     !isProviderTurnActive &&
     transcriptInteractions.length === 0;
   const provisionalQueueRows = provisionalQueueItems.flatMap((item) =>
@@ -4852,7 +4896,7 @@ export function SharedNativeAgentController({
       pushRecovering={pushRecovering}
       sessionEstablished={hasEstablishedSession}
       transcriptRefreshing={transcriptRefreshing}
-      transcriptSettled={transcriptAvailability === "current" || transcriptAvailability === "empty"}
+      transcriptSettled={transcriptSettled}
       transcriptLoading={transcriptLoading}
       displayAvailable={
         Boolean(projection?.messages.length) ||
@@ -4895,7 +4939,11 @@ export function SharedNativeAgentController({
       finalElapsedSeconds={finalElapsedSeconds}
       centerCompose={composerCentered}
       emptyStateMessage={
-        sendingHeld ? "No saved messages to show." : `Ask ${label} to work on this repository.`
+        sendingHeld
+          ? "No saved messages to show."
+          : showHistoryRetry
+            ? "No messages to show."
+            : `Ask ${label} to work on this repository.`
       }
       transcriptHeader={transcriptHeader}
       isAtBottom={isAtBottom}

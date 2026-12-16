@@ -90,7 +90,7 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
    */
   transcriptSettled?: boolean;
   /**
-   * An established conversation whose transcript has not been read yet. The
+   * An established conversation still waiting for its first visible rows. The
    * empty transcript is a skeleton shaped like messages, not "No messages
    * yet", so the bottom layout is what the loaded history replaces (LZ-8a).
    */
@@ -859,8 +859,11 @@ function TranscriptSkeleton() {
       role="status"
       aria-label="Loading conversation"
       data-testid="native-transcript-skeleton"
-      className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6"
+      className="native-transcript-skeleton mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6"
     >
+      <span aria-hidden="true" className="text-center text-sm text-muted-foreground">
+        Loading conversation…
+      </span>
       <Skeleton className="ml-auto h-10 w-2/3 rounded-2xl bg-foreground/10" />
       <div className="flex flex-col gap-2">
         <Skeleton className="h-4 w-11/12 bg-foreground/10" />

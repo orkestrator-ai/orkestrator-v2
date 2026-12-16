@@ -41,3 +41,7 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** `mise run flaky:stale` reports the owning spec unchanged since the last observation; nothing on `main` at `922113751` targets this symptom.
 - **Tried:** Not run in this sweep: the two-engine preview run needs the Vite fixture directory and browser builds prepared; the sweep spent its runs on cases reproducible at unit and component level.
 - **Needed:** the network log for `/assets/app.js` in a failing run, to show whether the request was sent, answered or reset by the upstream pool.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Chromium IPv6 and HMR passed 6/6 (three each). `ORKESTRATOR_TEST_PREVIEW_VITE_DIR=/tmp/tmp.0yPWXGrB6P/vite mise run test:logged -- --name private --show-output -- bunx playwright test --config e2e/preview/playwright.preview.config.ts --project=chromium private-origin --repeat-each=3 --grep 'IPv6-only|Vite HMR updates'` Used a temporary installed copy of test-fixtures/preview-vite. Need the script request and response status on a failing Chromium or WebKit load.

@@ -266,31 +266,24 @@ test.describe("host path browsing", () => {
               exact: true,
             });
             await drawer.getByText(fixture.name, { exact: true }).first().click();
-            // Repository settings open from the drawer's bottom bar. Selecting
-            // the project can close the drawer or finish after it, so retry
-            // the complete user action with bounded clicks while it settles.
-            await expect(async () => {
-              const repository = page.getByRole("dialog", {
-                name: "Repository settings",
-                exact: true,
-              });
-              if (!(await repository.isVisible())) {
-                if (!(await drawer.isVisible())) {
-                  await page
-                    .getByRole("button", { name: "Open projects and environments", exact: true })
-                    .click({ timeout: 1_000 });
-                }
-                await drawer
-                  .getByRole("button", { name: "Repository settings", exact: true })
-                  .click({ timeout: 1_000 });
-              }
-              await expect(repository).toBeVisible({ timeout: 1_000 });
-            }).toPass({ timeout: 15_000 });
+            // Selection may dismiss the drawer. Wait for either the selected
+            // project or the closed drawer, then open Settings only once.
+            const open = page.getByRole("button", {
+              name: "Open projects and environments",
+              exact: true,
+            });
+            const selected = drawer.locator('button[aria-current="page"]').filter({
+              has: page.getByText(fixture.name, { exact: true }),
+            });
+            await expect(open.or(selected).first()).toBeVisible();
+            if (await open.isVisible()) await open.click();
+            await drawer.getByRole("button", { name: "Repository settings", exact: true }).click();
           } else {
             await page.getByText(fixture.name, { exact: true }).first().click({ button: "right" });
             await page.getByRole("menuitem", { name: "Repository settings", exact: true }).click();
           }
           const repository = page.getByRole("dialog", { name: "Repository settings", exact: true });
+          await expect(repository).toBeVisible();
           await repository.getByRole("button", { name: "Browse for local path" }).click();
           const picker = await assertPickerLayers(
             "Select repository directory",

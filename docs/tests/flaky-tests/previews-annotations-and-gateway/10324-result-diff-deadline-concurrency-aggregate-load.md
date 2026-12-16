@@ -1,7 +1,7 @@
 # Result diff deadline test: failed under aggregate load
 
 - **ID:** 10324
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-13
 
 Test: `advisory result diffs > stops at the deadline and refuses diffs past
@@ -48,3 +48,12 @@ Reproduce under `scripts/test-under-contention.ts` with `--rerun-each`, and
 check whether the service attaches a handler to the decode promise before the
 deadline can fire. If it does not, the abandoned decode's rejection is a
 product-side unhandled rejection, not only a test timing issue.
+
+## Resolution (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The original owner passed 170/170 under contention without injection.
+
+- **Root cause:** Both service reads await asset I/O before calling the decoder. The test could reject its deferred promise after the 30 ms deadline but before either read reached the decoder. The service already observes both reads with allSettled.
+- **Fix:** Signal when both decoders have started, reject only then, and drain cleanup microtasks before testing slot reuse. Only the separate decode-failure probe returns to the default read budget. The timeout and both busy assertions remain.
+- **Reproduced:** yes — temporarily delay the first two reads 100 ms before store.readAsset on the 30 ms service. 0/3 before (error: stopped), 3/3 after, same injection, removed afterwards. `NODE_ENV=test mise run test:logged -- --name diff --show-output -- bun scripts/test-under-contention.ts --burners 4 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/web-annotations/result-diff.test.ts --parallel=1 --rerun-each=3 -t 'stops at the deadline'`. Failure log `/tmp/orkestrator-test-run.auDhPB/diff.log.gz`.
+- **Stress:** `NODE_ENV=test mise run test:logged -- --name diff --show-output -- bun scripts/test-under-contention.ts --burners 4 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/web-annotations/result-diff.test.ts --parallel=1 --rerun-each=10` passed 170/170 after the fix, including ten deadline runs.

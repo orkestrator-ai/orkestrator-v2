@@ -1209,6 +1209,7 @@ export const ROOT_TEST_PATHS = [
   "./e2e/agent-testing/refused-login-model.test.ts",
   "./e2e/agent-testing/failed-turn-bell-support.test.ts",
   "./e2e/agent-testing/schedules-two-backends-support.test.ts",
+  "./e2e/agent-testing/seeded-entry-port-lease.test.ts",
   "./e2e/agent-testing/remote-bandwidth-meter.test.ts",
   "./e2e/agent-testing/remote-bandwidth-qualification.test.ts",
   "./e2e/agent-testing/auto-pipeline-fake-model.test.ts",

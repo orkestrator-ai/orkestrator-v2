@@ -106,6 +106,22 @@ test("comparison ignores font- and display-dependent geometry but not the rest",
   expect(comparableNativeCapture(lostRect)).not.toEqual(base);
 });
 
+test("comparison accepts a border snapped to device pixels but not a changed border", () => {
+  const bordered = (border: string, dpr: number) => {
+    const input = capture({ dpr });
+    input.evidence!.styles = { ...input.evidence!.styles, border, "border-radius": "0px" };
+    return comparableNativeCapture(recordNativeCapture(team.route, team.selector, input));
+  };
+  const recorded = bordered("2px outset rgb(0, 0, 0)", 1);
+  // floor(2 × 2.03125) / 2.03125, as a fractional-scale display run read it.
+  expect(bordered("1.96923px outset rgb(0, 0, 0)", 2.03125)).toEqual(recorded);
+  // floor(2 × 1.25) / 1.25.
+  expect(bordered("1.6px outset rgb(0, 0, 0)", 1.25)).toEqual(recorded);
+  expect(bordered("3px outset rgb(0, 0, 0)", 1)).not.toEqual(recorded);
+  expect(bordered("1px outset rgb(0, 0, 0)", 1)).not.toEqual(recorded);
+  expect(bordered("2px solid rgb(0, 0, 0)", 1)).not.toEqual(recorded);
+});
+
 test("a written recording reads back, and a target without one is refused by name", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "native-captures-"));
   try {

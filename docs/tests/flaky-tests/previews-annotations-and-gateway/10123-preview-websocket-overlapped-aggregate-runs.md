@@ -103,3 +103,7 @@ for (const name of ["write", "end", "destroy"] as const) {
   };
 }
 ```
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The owner passed 120/120. `mise run test:logged -- --name ws --show-output -- bun scripts/test-under-contention.ts --core 8 --burners 2 -- bun test ./packages/protocol/src/node/preview-websocket.test.ts --parallel=1 --rerun-each=10` No failing assertion to compare with the unidentified aggregate failure. Keep the failing test name and socket event order on the next overlapping run.

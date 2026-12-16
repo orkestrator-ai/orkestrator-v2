@@ -100,3 +100,7 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** the owning test changed only by the terminals-domain move (#2533) after the last observation.
 - **Tried:** a stress run of the unchanged owner on this sweep's branch (base `922113751`; the branch does not touch preview discovery): `NODE_ENV=test mise run test:logged -- --name stress-1145 --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/previews/local-discovery.test.ts --parallel=1 --rerun-each=10` passed 190 of 190 (macOS, burners unpinned, host load average about 24). Not reproduced.
 - **Needed, unchanged from 2026-11-10:** on a recurrence, keep the fixture script's stderr in the failure message; the `; true` wrapper turns any early exit of the script into `terminal exited 0`, so the symptom alone does not say why it exited.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The owner passed 80 checks and skipped 15 in five repeats. `NODE_ENV=test mise run test:logged -- --name discovery --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/previews/local-discovery.test.ts --parallel=1 --rerun-each=5` The real process-tree block explicitly requires Darwin, so this does not exercise the failing terminal. Still needs a loaded Mac with the fixture child's stderr captured before the shell masks its exit status.

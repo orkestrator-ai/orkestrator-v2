@@ -123,3 +123,7 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 - **Checked:** Nothing on `main` at `922113751` targets this symptom; the 2026-12-03 investigation's local attempts with system Chrome did not reproduce it.
 - **Tried:** Not run in this sweep: it has failed only in CI with the runner's system Chrome.
 - **Needed:** a CI run of the frame cases with the capture's selection events recorded, as the case's next step says.
+
+## Sweep note (2026-12-16)
+
+Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Both Chromium owners passed together under contention, 165/165 across five runs per file. `NODE_ENV=test mise run test:logged -- --name frames --show-output -- bun scripts/test-under-contention.ts --burners 2 -- bun test --cwd apps/desktop --preload ../../tests/setup-node.ts ./tests/browser-preview-frame-targets.integration.test.ts ./tests/browser-preview-shadow-text.integration.test.ts --parallel=2 --rerun-each=5` The sandboxed clicks passed 5/5. Need event delivery and frame hit-test evidence on the CI system Chrome build when selection stalls.

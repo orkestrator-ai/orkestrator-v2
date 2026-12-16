@@ -75,6 +75,8 @@ export function recordNativeCapture(
  * Element geometry depends on the host's fonts and display (the same button is
  * wider on macOS than on Linux), and the display sets the pixel ratio. These
  * values must be present and numeric; only the rest of the record is compared.
+ * Border widths are compared at their authored, whole-pixel width, since the
+ * display's scale snaps them (`nominalBorderWidths`).
  */
 export function comparableNativeCapture(record: RecordedNativeCapture): unknown {
   const { rect, ...target } = record.target as RecordedNativeCapture["target"] & {
@@ -88,9 +90,35 @@ export function comparableNativeCapture(record: RecordedNativeCapture): unknown 
     geometry: { ...geometry, devicePixelRatio: typeof devicePixelRatio },
     evidence: {
       ...record.evidence,
-      styles: { ...styles, width: pixelShape(width), height: pixelShape(height) },
+      styles: {
+        ...nominalBorderWidths(styles),
+        width: pixelShape(width),
+        height: pixelShape(height),
+      },
     },
   };
+}
+
+const BORDER_WIDTH_STYLE = /^border(?:-(?:top|right|bottom|left))?(?:-width)?$/;
+
+/**
+ * Chromium snaps a border's width to whole device pixels, `floor(width ×
+ * scale) / scale`, so the computed width depends on the display: a 2px border
+ * reads 1.96923px at a scale of 2.03125 (a fractional desktop scale times the
+ * page's own ratio). A snapped width is less than one device pixel, so at most
+ * one CSS pixel, below the authored one; rounding up gives back an
+ * integer-pixel width on every display without hiding a changed border.
+ */
+function nominalBorderWidths(styles: Record<string, string>): Record<string, string> {
+  const nominal: Record<string, string> = {};
+  for (const [name, value] of Object.entries(styles))
+    nominal[name] = BORDER_WIDTH_STYLE.test(name)
+      ? value.replace(
+          /(\d+(?:\.\d+)?)px/g,
+          (_match, width: string) => `${Math.ceil(Number(width) - 1e-6)}px`,
+        )
+      : value;
+  return nominal;
 }
 
 function rectShape(rect: unknown): string {

@@ -23,3 +23,15 @@ the failure needs a macOS host with a saturated `fseventsd`, and Linux uses
 inotify. Needed: the same run on arktech-mini after the reboot listed in the
 [manual-test checklist](../../../todo/manual-test/7568-manual-test-checklist.md)
 (the 8171 task 1 item), with `fseventsd`'s CPU recorded.
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+`mise run test:logged -- --name watch --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./tests/worktree-watcher-real.test.ts --rerun-each=3`
+passed 54 tests with 9 existing Linux-only skips and no failures in 19.92 s. The three
+burners ran unpinned. The affected cases ran in all three iterations and notices took
+one or two writes. The initial `fseventsd` sample was 1.2% CPU on this internal-disk
+Mac, far below the reported saturation. No late whole-tree event here. Needs first-event
+latency and daemon CPU on the affected Mac when delivery stalls. This run cannot
+establish a safe delivery deadline.

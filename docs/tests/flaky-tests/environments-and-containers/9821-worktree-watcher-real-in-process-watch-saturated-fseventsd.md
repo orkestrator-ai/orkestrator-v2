@@ -77,3 +77,16 @@ failing test injects an in-process `fs.watch` on macOS, and Linux uses
 inotify. The next step above still stands. It needs arktech-mini after a
 reboot, a person's action listed in the
 [manual-test checklist](../../../todo/manual-test/7568-manual-test-checklist.md).
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+`mise run test:logged -- --name watch --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./tests/worktree-watcher-real.test.ts --rerun-each=3`
+passed 54 tests with 9 existing Linux-only skips and no failures in 19.92 s. The three
+burners ran unpinned. The affected cases ran in all three iterations and notices took
+one or two writes. The initial `fseventsd` sample was 1.2% CPU on this internal-disk
+Mac, far below the reported saturation. Neither the cleanup stall nor the following
+qualification failure occurred. Needs watch close and fixture removal times on the
+affected external volume alongside daemon CPU, and the healthy-host comparison described
+above. No host restart was attempted.

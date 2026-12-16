@@ -118,3 +118,15 @@ Left `open` by the Playwright default-deadline triage. The first observation is 
   15 passed (3.4 min).
 - **Needed:** a recurrence-free `mise run test:agent:docker:isolated` under
   load on a host where the restricted fixture starts.
+
+## Investigation (2026-12-16, stays open)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0.
+
+Reviewed the settings and rebuild specs and the lifecycle snapshot helper. Settings
+waits for the prior operation to clear before opening the panel, and the rebuild spec
+waits before reloading. Neither proves how quickly the recovery-copy read completes. The
+live profile provisions a Docker network and applies its policy, outside this sweep. No
+live rerun. Needs the restricted fixture under load with the operation snapshot and
+recovery-copy response time at panel open, to distinguish a busy refusal from a slow
+Resources section.

@@ -415,9 +415,12 @@ describe("release-linux-remote.sh", () => {
   }, 60_000);
 
   // Holds the build's removal of the checkout lock (the last thing it does,
-  // after recording its result) until `gate` appears or the build dies.
-  // `FAKE_UNLOCK_REACHED` names a file created once the removal is held.
-  function gateLockRemoval(): void {
+  // after recording its result) until `gate` appears or the build dies. While
+  // it is held, every read of the lock (the follower's poll) is logged, so a
+  // test can await polls rather than sleep through them.
+  function gateLockRemoval(): { lockPolls: () => number } {
+    const held = `${gate}.held`;
+    const pollLog = path.join(dir, "lock-polls");
     stub(
       "rm",
       [
@@ -425,6 +428,7 @@ describe("release-linux-remote.sh", () => {
         '  for arg in "$@"; do',
         '    case "$arg" in */lock)',
         '      if [ -n "${FAKE_UNLOCK_REACHED:-}" ]; then : > "$FAKE_UNLOCK_REACHED"; fi',
+        '      : > "$FAKE_UNLOCK_GATE.held"',
         '      : > "$FAKE_UNLOCK_GATE.waiting.$PPID"',
         // A build killed meanwhile never gets to remove the lock; say so
         // rather than exiting silently, so the test can wait for it.
@@ -441,27 +445,30 @@ describe("release-linux-remote.sh", () => {
         'exec /bin/rm "$@"',
       ].join("\n"),
     );
+    // Resolved before the stub exists, so it is the system's readlink.
+    const readlink = Bun.which("readlink");
+    if (!readlink) throw new Error("readlink is needed to observe lock polls");
+    stub(
+      "readlink",
+      [
+        `if [ -e ${JSON.stringify(held)} ] && [ ! -e ${JSON.stringify(gate)} ]; then`,
+        `  echo poll >> ${JSON.stringify(pollLog)}`,
+        "fi",
+        `exec ${JSON.stringify(readlink)} "$@"`,
+      ].join("\n"),
+    );
+    const lockPolls = () =>
+      existsSync(pollLog) ? readFileSync(pollLog, "utf8").split("\n").length - 1 : 0;
+    return { lockPolls };
   }
 
   test("build returns only once the finished build has released the checkout lock", async () => {
-    gateLockRemoval();
-    // Count the follower's own polls: its sleeps run as its direct children,
-    // so their parent PID is the script's, unlike the gated rm's.
-    const sleeps = path.join(dir, "sleeps");
-    stub("sleep", [`echo "$PPID" >>${JSON.stringify(sleeps)}`, 'exec /bin/sleep "$@"'].join("\n"));
-    const followerSleeps = () =>
-      existsSync(sleeps)
-        ? readFileSync(sleeps, "utf8")
-            .split("\n")
-            .filter((line) => line === String(running.child.pid)).length
-        : 0;
+    const { lockPolls } = gateLockRemoval();
     const head = commit("second");
     const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_UNLOCK_GATE: gate });
     await waitFor("the result to be recorded", () => recordedResult() === "0");
-    // Several polls pass with the result recorded and the lock still held. At
-    // most one of them is the log poll that was already under way.
-    const polled = followerSleeps();
-    await waitFor("the follower to poll the held lock", () => followerSleeps() >= polled + 4);
+    // Several polls pass with the result recorded and the lock still held.
+    await waitFor("the follower to poll the held lock", () => lockPolls() >= 3);
     expect(running.child.exitCode).toBeNull();
     expect(lockExists()).toBe(true);
 

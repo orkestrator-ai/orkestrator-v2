@@ -1,7 +1,7 @@
 # Git fsmonitor scans exceed the aggregate test deadline
 
 - **ID:** 1253
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **File:** `apps/backend/src/core/git/fsmonitor.test.ts`
 - **Original command:** `mise run test` during review preparation at `05737aff0133f4d7a377ec30d1cfb37f514b71de`.
@@ -864,3 +864,31 @@ status returns. The earlier deadline timeouts were resolved on 2026-11-15.
   (`PASSED ALONE`, 7.3 s); the backend's merge-base rerun of the file also
   passed (`passed-on-merge-base` in the package's failure triage).
 - **Status:** stays `open`. No fsmonitor code, test or budget changed.
+
+## Investigation (2026-12-16)
+
+Base `fc552f5ce`, macOS arm64, Bun 1.4.4, Git 2.55.0. The recurrence check against
+`origin/main` reported open. CPU burners on this host run unpinned.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** When the extra porcelain read timed out it had used all 30 seconds.
+  `daemonWatchingWithin` then returned false before its first probe, even if Git had
+  successfully started the daemon. The recorded timeout cannot by itself establish
+  whether a daemon was alive on the original host.
+- **Fix:** In `fsmonitor.test.ts`, observe the daemon during the enabled read and await
+  both before cleanup. The test still requires a live daemon, the preserved setting and
+  the correct fallback. Both deadlines are unchanged. A daemon that genuinely fails to
+  start will still fail the test.
+- **Reproduced:** yes — a temporary Git wrapper ran the real command, then slept 32 s
+  after each successful fsmonitor-enabled porcelain status. Both reads reached the
+  sleep. With that wrapper first on PATH,
+  `mise run test:logged -- --name daemon-before --show-output -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/git/fsmonitor.test.ts -t 'project-home status auto-starts'`
+  failed 1/1 before (40.48 s, both timeouts and the recorded diagnostic).
+  The same delay passed 1/1 under two burners after the change (41.81 s).
+- **Stress:**
+  `mise run test:logged -- --name fsmonitor-stress --show-output -- bun scripts/test-under-contention.ts --burners 3 -- bash -ec 'for i in {1..10}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/git/fsmonitor.test.ts; done'`
+  passed 10/10 complete owners, 260/260 tests. The initial four-run in-process
+  experiment passed both target scenarios every time but failed the unrelated preload
+  assertion on runs 2–4 (101 pass, 3 fail). The preload removes its private Git config
+  after the first run. Fresh processes preserve the isolation contract.

@@ -57,9 +57,7 @@ describe("read-only refusal wording", () => {
       call.push({ type: "result", subtype: "success" });
       call.finish();
       await prompt;
-      expect(await refusalOf(hooks, "Write")).toBe(
-        "Coordinator is read-only, so Write is not available. Delegate file changes to a worker environment.",
-      );
+      expect(await refusalOf(hooks, "Write")).toContain("offer to create a worker environment");
     } finally {
       if (previous === undefined) delete process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
       else process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY = previous;

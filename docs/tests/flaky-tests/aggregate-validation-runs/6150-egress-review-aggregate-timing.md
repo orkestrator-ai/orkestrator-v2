@@ -236,3 +236,12 @@ The second run's other backend, web and protocol failures are counted only.
     [4843](4843-e8-recorded-backend-failures.md).
 - **Tried:** The readiness and listener owners passed alone (3.8 s and 1.2 s respectively).
 - **Needed:** Matching ownership or a verified repair for the two boot-wait cases and the running-listener mismatch.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Boot probes passed the contention exercise and
+listener ownership passed at three workers. Need a failing probe timeline and
+listener attribution result on the affected host. The earlier writer scan repair
+does not explain these waits. The complete container-readiness-boot-wait owner
+passed three times each on cores 9 and 7 with three burners and one Bun worker
+(24/24 on core 7). These are real shell probes against fake Docker.

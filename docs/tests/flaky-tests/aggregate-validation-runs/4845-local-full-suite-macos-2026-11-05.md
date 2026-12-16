@@ -123,3 +123,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   case in design-canvas-and-artifacts with an isolated rerun of
   `content-server.engines-webkit-1.test.ts`, or a fix; this case can then
   close.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Tried the current WebKit lane 1 owner on Linux. Launch
+failed before any assertion because Playwright reported missing libicu74 and
+libxml2 (log /tmp/orkestrator-test-run.6qeB1y/webkit.log.gz). Need a provisioned
+WebKit host and the received sink entries from the macOS mismatch.

@@ -1,7 +1,7 @@
 # Focused-switch review default suite needed isolated retries
 
 - **ID:** 10254
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-11
 
 The Address Findings rerun of
@@ -213,3 +213,37 @@ The same 40-way concurrent run of the fixed test passed 40 of 40 (2 pass,
 0 fail each). The `apps/backend/src/core/build-pipeline/service-recovery.test.ts`
 held-dispatch timeout in this case is not addressed by that fix, so the case
 stays open.
+
+## Resolution (2026-12-16)
+
+- **Root cause:** The aggregate classified recovery as safe to start on a
+  saturated host. The parent started the eight-second dispatch clock at spawn,
+  charging a cold Bun import, storage initialization and service startup to
+  dispatch. In the same case the mail tests had a separate child-start race
+  already repaired in `7f8f4f949` (40/40 failures to 40/40 passes above).
+- **Fix:** The runner reserves capacity for this owner in both default and
+  full runs. The fixture emits a ready marker after initialization, immediately
+  before advancing the pipeline. Only then does the parent arm the unchanged
+  eight-second dispatch deadline. The held marker still requires a committed
+  request before SIGKILL. Cold startup has its own 40 s guard inside the
+  standard 60 s watchdog, leaving time to reap the child and verify recovery.
+  The loaded passing case took 38.24 s, well beyond the old 15 s outer limit.
+- **Reproduced:** yes on Linux at base `fc552f5` (recurrence verdict open).
+  The first command below failed 1/1 before (9.65 s, held-dispatch timeout)
+  and passed 1/1 after. Both new admission checks failed before the list
+  change. With scheduling alone, running the owner directly still failed
+  2/171 (two of three SIGKILL cases at 8.32 and 8.20 s). The same direct run
+  passed 171/171 with the startup handshake. Local failure logs are under
+  `/tmp/orkestrator-test-run.5Rz4Io`, `/tmp/orkestrator-test-run.rI5byg`
+  and `/tmp/orkestrator-test-run.LUvTuc`.
+- **Stress:** The complete recovery file passed three runs on one core with
+  four burners, contention selection passed five runs (75/75), and mail
+  passed three runs (60/60). The one-worker recovery baseline also passed
+  alone before the change. All commands used `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+
+```sh
+mise run test:logged -- --name held-after --show-output -- bun scripts/test-under-contention.ts --core 11 --burners 24 -- bun --cwd=apps/backend test ./src/core/build-pipeline/service-recovery.test.ts --preload ../../tests/setup-node.ts --parallel=1 -t "SIGKILL before"
+mise run test:logged -- --name stress --show-output -- bun scripts/test-under-contention.ts --core 11 --burners 4 -- bun --cwd=apps/backend test ./src/core/build-pipeline/service-recovery.test.ts --preload ../../tests/setup-node.ts --parallel=1 --only-failures --rerun-each=3
+mise run test:logged -- --name focus0 --show-output -- bun scripts/test-under-contention.ts --core 10 --burners 4 -- bun test ./tests/unit/test-contention-classes.test.ts --parallel=1 --rerun-each=5 --only-failures
+mise run test:logged -- --name mail --show-output -- bun test ./tests/unit/tmux-mail-benchmark.test.ts --parallel=1 --rerun-each=3 --only-failures
+```

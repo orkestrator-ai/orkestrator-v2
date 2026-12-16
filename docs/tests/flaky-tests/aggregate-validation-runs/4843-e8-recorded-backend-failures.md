@@ -218,3 +218,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   deadline under load) and environments-and-containers
   (the `runCommand` termination signal), or a fix for the checker's fixed
   2 s `lsof` deadline in tests.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Listener ownership passed in the three-worker backend
+batch. It already runs in the sensitive group. Need macOS listener enumeration
+duration and exit status for the unchecked and unattributed results plus the
+signal observed by the shell fixture.

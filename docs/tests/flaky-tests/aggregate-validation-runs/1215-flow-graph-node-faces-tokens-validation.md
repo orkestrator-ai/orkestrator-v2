@@ -115,3 +115,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   alias watcher case, and the names and budgets of the command-registry hook
   failures (which failed alone, so they need a fix or a non-flake
   classification).
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. acceptance-sharing passed in the three-worker backend
+selection. Need the V09 alias watcher event sequence and lifecycle hook failures
+from the isolated reproduction. Those also occurred outside aggregate admission.

@@ -270,6 +270,8 @@ export const CONTENTION_SENSITIVE_TESTS: Readonly<Record<string, readonly string
     // Real Git, subprocess, socket or timer waits against deadlines; each
     // failed only in loaded aggregate runs (flake cases cited).
     "src/core/build-pipeline/scheduling.test.ts", // 0205
+    // A cold child must commit its dispatch before the parent can SIGKILL it (10254).
+    "src/core/build-pipeline/service-recovery.test.ts",
     "tests/commands-registry-coverage.test.ts", // 0633
     "src/core/git/fsmonitor.test.ts", // 1253
     "src/core/commands/review.test.ts", // 0711

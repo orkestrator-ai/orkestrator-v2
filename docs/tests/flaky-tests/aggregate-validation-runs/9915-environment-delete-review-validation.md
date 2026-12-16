@@ -55,3 +55,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** owning cases (coordinator-and-multi-review or web-ui for the
   Coordinator panel, native-agents-and-transcripts for the launch commit
   count, web-ui for the file viewer) with isolated reruns.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. CoordinatorPanel.outcome passed with three workers.
+AgentNativeTab.render-count and FileViewerTab passed in the two-worker web batch.
+Need the React commit and DOM state at each failure. The existing slow-reply fix
+does not cover those assertions.

@@ -30,3 +30,11 @@ far longer than their assertion budgets. The successful retries establish
 intermittency for this run. The logs do not establish a common cause.
 The two other retries are tracked as [9947](../environments-and-containers/9947-github-cli-setup-poll-alert-under-load.md)
 and [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md).
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. Ran all five named specs in the five-worker Chromium
+batch with retries disabled. None failed. Need an eight-worker failing trace with
+browser and runner timestamps to explain the multi-minute gaps around 30 s
+assertions. The 17-spec Chromium run used five workers and zero retries (223
+passed, 32 skipped, one failure in 10326).

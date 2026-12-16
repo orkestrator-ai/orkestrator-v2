@@ -193,3 +193,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 - **Needed:** an owning case in web-ui for the App startup-diagnostic test
   with an isolated rerun, and an owning case (or a fix) for the native
   branch-picker failure that reproduced in its owner.
+
+## Sweep note (2026-12-16)
+
+Open on Linux at `fc552f5`. App and gateway passed 171/171 with two workers. The
+keyboard branch scenario now lives in AgentLaunchDialogNativePopup and passed both
+projects twice. Need probe and keyboard event order if either symptom returns.

@@ -225,3 +225,25 @@ Open on Linux at `fc552f5`. Listener ownership passed in the three-worker backen
 batch. It already runs in the sensitive group. Need macOS listener enumeration
 duration and exit status for the unchecked and unattributed results plus the
 signal observed by the shell fixture.
+
+## 2026-12-16 · Beta 2.41.6 validation on macOS arm64
+
+On `release/v2.41.6-beta` at `89f791e6a` (base `d25af9262`),
+`mise run test:logged -- --name all-2416 -- mise run test:all` failed in
+one of nine groups. The contention-sensitive workspace group had four
+worker slots. Its backend task ran Bun 1.4.4 with two workers and reported
+4,619 passed, 195 skipped and one failure across 291 files in 607.33 s.
+The runner stopped before iOS.
+
+`LoopbackListenerOwnership on this host > attributes a real :: listener and refuses another environment`
+in `apps/backend/src/core/previews/listener-ownership.test.ts:509` received
+`unattributed` where it expected `this-environment` after 93.91 ms.
+The child had bound a port and accepted the IPv4 connection. The failure
+occurred during attribution. The log did not capture the listener enumeration
+duration or exit status, so the cause remains open.
+
+The runner's one-worker retry passed all 26 tests in 839 ms.
+An independent `mise run test:logged -- --name listener-2416 --show-output -- bun --cwd=apps/backend test ./src/core/previews/listener-ownership.test.ts --parallel=1 --only-failures`
+also passed all 26 tests with 83 assertions in 891 ms.
+`mise run flaky:recurrence -- 4843 --base d25af9262 --registry-ref origin/main`
+confirmed the case is open.

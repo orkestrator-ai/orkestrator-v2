@@ -1,3 +1,4 @@
+import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
 import {
   coordinatorWebResearchSetting,
   normalizeCoordinatorResearchMcpServers,
@@ -35,20 +36,19 @@ export async function loadCoordinatorResearch(storage: {
 /**
  * The coordinator context line that says what research is available.
  *
- * Search and research servers are described as "if your tools include it":
+ * Search and research servers are described as optional:
  * Grok and Pi have no hosted search a coordinator may use, Grok loads no
  * research servers, and a server that did not connect is simply absent, so
  * the agent has to check rather than be promised a tool it does not have.
  */
 export function coordinatorResearchLine(research: CoordinatorResearch): string {
-  const base =
-    "Network: commands you run have no network access, and fetching live web pages is off.";
+  const base = `Network: commands have no network access and fetching live web pages is off. ${COORDINATOR_WORKER_OFFER}`;
   if (research.mode === "off") {
-    return `${base} Web search and research servers are also off in this installation.\n`;
+    return `${base} Web search and research servers are also off.\n`;
   }
   const servers =
     research.mode === "search-and-mcp" && research.servers.length > 0
       ? ` and the research MCP servers ${research.servers.map((server) => server.name).join(", ")}`
       : "";
-  return `${base} For research you may use your web search tool${servers}, if your tools include them; use them for documentation and facts, not as a substitute for delegating work.\n`;
+  return `${base} Use web search${servers} if available for documentation and facts only.\n`;
 }

@@ -1190,7 +1190,8 @@ hosted X search tools (`x_keyword_search`, `x_semantic_search`,
 `--disallowed-tools` removes on 1.0.67. Grok
 1.0.52 ends its turn on any answer except allow, so the bridge then sends the
 same session a fixed continuation saying the call was refused and must not be
-retried (`POLICY_DENIAL_CONTINUATION`, `acp-prompt.ts`). The continuation
+retried (`POLICY_DENIAL_CONTINUATION`, `acp-prompt.ts`). Only a coordinator
+also gets the worker offer in that continuation. The continuation
 counts as part of the same turn, and a turn gets at most eight. Without it, a
 Grok coordinator stopped at its first refused tool and never answered.
 Nothing keeps a Grok coordinator's own reading tools out of the data
@@ -1209,6 +1210,13 @@ stays Codex-shaped and is also the user-override surface, so it cannot carry
 the translation.
 
 ### Network and web research
+
+In every research mode the coordinator's `Network:` line tells it to offer a
+worker environment for work that needs commands or network access it lacks.
+It describes the task and any need for full network access, then launches
+once the user agrees or has already clearly requested the work. Quick reads
+and available research stay with the coordinator. The offer requires worker
+controls. Read-only reviewers get no such instruction.
 
 A sandbox or firewall on this machine only sees what the agent's own commands
 send. Hosted web tools run on the vendor's servers, so they reach the internet

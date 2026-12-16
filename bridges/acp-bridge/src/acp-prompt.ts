@@ -1,3 +1,4 @@
+import { COORDINATOR_WORKER_OFFER } from "@orkestrator/protocol/coordinator";
 import { randomBytes } from "node:crypto";
 import {
   capacityRetryDelayMs,
@@ -333,7 +334,11 @@ export async function requestPromptWithRetriableProviderRetries(
       }
       resetEndedAttempt(state);
       policyContinuations += 1;
-      prompt = continuationPrompt(state, POLICY_DENIAL_CONTINUATION, schema);
+      const guidance =
+        state.policy?.id === "coordinator-read-only"
+          ? `${POLICY_DENIAL_CONTINUATION} ${COORDINATOR_WORKER_OFFER}`
+          : POLICY_DENIAL_CONTINUATION;
+      prompt = continuationPrompt(state, guidance, schema);
       continue;
     }
     if (!retryStillOwned(state, child, promptSequence)) {

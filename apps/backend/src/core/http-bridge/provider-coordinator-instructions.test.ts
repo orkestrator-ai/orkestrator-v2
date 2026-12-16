@@ -12,6 +12,7 @@ import {
   buildCoordinatorRules,
   type CoordinatorContextInput,
 } from "@orkestrator/protocol/coordinator-context";
+import { coordinatorResearchLine } from "../coordinator/research-context.js";
 import { claudeConnection, codexConnection, httpProvider } from "../agent-provider-test-support.js";
 
 const delegation = {
@@ -24,8 +25,7 @@ const input: CoordinatorContextInput = {
   project: { id: "project-1", name: "Orkestrator", checkoutPath: "/home/me/orkestrator" },
   coordinatorId: "coordinator-1",
   repository: { contextRevision: 3, branch: "main", headCommit: "a".repeat(40) },
-  researchLine:
-    "Network: commands you run have no network access, and fetching live web pages is off. For research you may use your web search tool, if your tools include them; use them for documentation and facts, not as a substitute for delegating work.\n",
+  researchLine: coordinatorResearchLine({ mode: "search", servers: [] }),
   nodeLine: "",
   checkoutUpdate: "",
   delegation,
@@ -184,6 +184,7 @@ describe("coordinator rules through the Claude bridge", () => {
     const block = second.slice(0, second.length - ask.length - 2);
     expect(Buffer.byteLength(block)).toBeLessThan(1_000);
     expect(Buffer.byteLength(first)).toBeGreaterThan(8_000);
+    expect(second).toContain("offer to create a worker environment");
     expect(second).toContain("Waiting on 2 workers:");
     expect(second).not.toContain("Role: read-only coordinator.");
   });

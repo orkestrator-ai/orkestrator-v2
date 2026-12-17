@@ -189,6 +189,46 @@ describe("leaf to command node", () => {
     expect(await f.commandTicket(before.id)).toBeNull();
   });
 
+  test("tickets created on both machines while apart get board-unique numbers on each", async () => {
+    const f = await fleet();
+    await f.sync.sync(LEAF_ID);
+    f.link.connected = false;
+    const onCommand = [];
+    for (const title of ["C1", "C2", "C3"]) {
+      onCommand.push(await f.command.kanban.addKanbanTask(f.commandProject.id, title, ""));
+    }
+    const onLeaf = [];
+    for (const title of ["L1", "L2"]) {
+      onLeaf.push(await f.leaf.kanban.addKanbanTask(f.leafProject.id, title, ""));
+    }
+    f.link.connected = true;
+    await f.sync.sync(LEAF_ID);
+    await f.sync.sync(LEAF_ID);
+
+    const numbers = async (board: "command" | "leaf") => {
+      const tasks =
+        board === "command"
+          ? await f.command.kanban.getKanbanTasks(f.commandProject.id)
+          : await f.leaf.kanban.getKanbanTasks(f.leafProject.id);
+      return new Map(tasks.map((task) => [task.title, task.ticketNumber!]));
+    };
+    const command = await numbers("command");
+    const leaf = await numbers("leaf");
+    for (const board of [command, leaf]) {
+      expect([...board.keys()].sort()).toEqual(["C1", "C2", "C3", "L1", "L2"]);
+      // One stub per board, every number used once, none skipped.
+      const stubs = new Set([...board.values()].map((number) => number.replace(/-\d+$/, "")));
+      expect(stubs.size).toBe(1);
+      const suffixes = [...board.values()].map((number) => Number(number.split("-").pop()));
+      expect(suffixes.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+    }
+    // Each machine keeps the numbers it gave its own tickets.
+    for (const ticket of onCommand) expect(command.get(ticket.title)).toBe(ticket.ticketNumber);
+    for (const ticket of onLeaf) expect(leaf.get(ticket.title)).toBe(ticket.ticketNumber);
+    // Numbers are not synced: the same ticket can carry another number elsewhere.
+    expect([...command].some(([title, number]) => leaf.get(title) !== number)).toBe(true);
+  });
+
   test("criteria results and work on the leaf merge without conflicts and show where the work runs", async () => {
     const f = await fleet();
     const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Verify me", "", {

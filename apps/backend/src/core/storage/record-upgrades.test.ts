@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { StorageDatabase } from "./database.js";
+import { StorageService } from "./service.js";
 import { openBackendDatabase, STORAGE_MIGRATIONS, storeLayout } from "./stores.js";
 import {
   BUILD_PIPELINE_REVIEW_REPORT_UPGRADE_VERSION,
@@ -358,6 +359,23 @@ describe("Kanban ticket sections upgrade", () => {
       ]);
     } finally {
       upgraded.close();
+    }
+
+    // Reopened, a new ticket continues from the backfilled maximum and keeps
+    // the saved stub, and the backfilled numbers survive the reopen.
+    const storage = new StorageService(directory);
+    await storage.init();
+    try {
+      const created = await storage.kanban.addKanbanTask(legacyRow.projectId, "After upgrade", "");
+      expect(created.ticketNumber).toBe("angela-3");
+      const board = await storage.kanban.getKanbanTasks(legacyRow.projectId);
+      expect(Object.fromEntries(board.map((task) => [task.id, task.ticketNumber]))).toEqual({
+        [legacyRow.id]: "angela-1",
+        newer: "angela-2",
+        [created.id]: "angela-3",
+      });
+    } finally {
+      storage.close();
     }
   });
 

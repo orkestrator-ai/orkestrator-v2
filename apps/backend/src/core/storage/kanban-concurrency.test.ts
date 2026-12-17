@@ -1,9 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createProject, StorageService } from "./service.js";
-import { storageInternals } from "./test-support.js";
+import type { KanbanTask } from "./shared.js";
+import { hasStore, readStoredValue, seedStore, storageInternals } from "./test-support.js";
+
+/** Makes every whole-board save of the Kanban store fail until restored. */
+function failWholeBoardSaves(storage: StorageService): () => void {
+  const { context } = storageInternals(storage);
+  const save = context.saveJson.bind(context);
+  const spy = spyOn(context, "saveJson").mockImplementation(async (file, ...rest) => {
+    if (path.basename(file) === "kanban.json") throw new Error("injected board save failure");
+    return save(file, ...rest);
+  });
+  return () => spy.mockRestore();
+}
 
 async function withStoragePair<T>(
   run: (first: StorageService, second: StorageService, dataDir: string) => Promise<T>,
@@ -38,6 +50,49 @@ describe("StorageService Kanban mutation serialization", () => {
       expect((await second.kanban.addKanbanTask(project.id, "Next", "")).ticketNumber).toBe(
         "ork-2",
       );
+    });
+  });
+
+  test("a create that fails on the whole-board path consumes no number", async () => {
+    await withStoragePair(async (storage, second, dataDir) => {
+      // A fresh database has no board rows yet, so the first create saves the
+      // board whole.
+      expect(hasStore(dataDir, "kanban.json")).toBe(false);
+      const restore = failWholeBoardSaves(storage);
+      try {
+        await expect(storage.kanban.addKanbanTask("project-1", "Lost", "")).rejects.toThrow(
+          "injected board save failure",
+        );
+      } finally {
+        restore();
+      }
+      expect(hasStore(dataDir, "kanban.json")).toBe(false);
+      expect(hasStore(dataDir, "kanban-numbers.json")).toBe(false);
+      const created = await second.kanban.addKanbanTask("project-1", "Kept", "");
+      expect(created.ticketNumber).toBe("task-1");
+
+      // A legacy board repeating an id is held whole as a document.
+      const [row] = readStoredValue<KanbanTask[]>(dataDir, "kanban.json")!;
+      seedStore(dataDir, "kanban.json", [row, row]);
+      const numbers = readStoredValue(dataDir, "kanban-numbers.json");
+      const restoreAgain = failWholeBoardSaves(second);
+      try {
+        await expect(second.kanban.addKanbanTask("project-2", "Lost", "")).rejects.toThrow(
+          "injected board save failure",
+        );
+      } finally {
+        restoreAgain();
+      }
+      expect(readStoredValue(dataDir, "kanban-numbers.json")).toEqual(numbers);
+      const retried = await storage.kanban.addKanbanTask("project-2", "Retried", "");
+      expect(retried.ticketNumber).toBe("task2-1");
+      expect((await storage.kanban.addKanbanTask("project-1", "Next", "")).ticketNumber).toBe(
+        "task-2",
+      );
+      expect(readStoredValue(dataDir, "kanban-numbers.json")).toEqual([
+        { projectId: "project-1", stub: "task", last: 2 },
+        { projectId: "project-2", stub: "task2", last: 1 },
+      ]);
     });
   });
 

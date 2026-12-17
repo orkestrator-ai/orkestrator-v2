@@ -5,6 +5,7 @@ import path from "node:path";
 import { createCommandRegistry } from "./registry.js";
 import type { CommandContext } from "./context.js";
 import { StorageService } from "../storage/service.js";
+import { storageInternals } from "../storage/test-support.js";
 import { BackendRuntime } from "../backend-runtime.js";
 
 /*
@@ -14,8 +15,12 @@ import { BackendRuntime } from "../backend-runtime.js";
 
 type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 
-async function withCommands(run: (invoke: Invoke, storage: StorageService) => Promise<void>) {
-  const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-kanban-board-"));
+async function withCommands(
+  run: (invoke: Invoke, storage: StorageService) => Promise<void>,
+  options: { dataDir?: string; keepDataDir?: boolean } = {},
+) {
+  const dataDir =
+    options.dataDir ?? (await fs.mkdtemp(path.join(tmpdir(), "orkestrator-kanban-board-")));
   const storage = new StorageService(dataDir);
   await storage.init();
   const commands = createCommandRegistry({});
@@ -38,7 +43,9 @@ async function withCommands(run: (invoke: Invoke, storage: StorageService) => Pr
     context.runtime.shutdown();
     await context.runtime.terminals.history.settled();
     storage.close();
-    await fs.rm(dataDir, { recursive: true, force: true });
+    if (!options.dataDir && !options.keepDataDir) {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -72,6 +79,7 @@ describe("get_kanban_tasks for the renderer's board", () => {
         comments: [],
         commentCount: 1,
         bodyOmitted: true,
+        ticketNumber: "task-1",
       });
       const sections = row.sections as Record<string, string>;
       expect(sections.summary!.length).toBeLessThanOrEqual(280);
@@ -111,7 +119,46 @@ describe("get_kanban_tasks for the renderer's board", () => {
       expect(changed.status).toBe("changed");
       expect(changed.revision).not.toBe(first.revision);
       expect(changed.snapshot![0]!.title).toBe("Renamed");
+      expect(changed.snapshot![0]!.ticketNumber).toBe("task-1");
     });
+  });
+
+  test("a stored ticket number reaches the board rows and the ticket after a restart", async () => {
+    let dataDir = "";
+    await withCommands(
+      async (_invoke, storage) => {
+        dataDir = storageInternals(storage).context.dataDir;
+        await storage.kanban.addKanbanTask("p1", "First", body);
+        await storage.kanban.addKanbanTask("p1", "Second", body);
+      },
+      { keepDataDir: true },
+    );
+    try {
+      // A fresh backend over the same data directory: what a renderer reload
+      // after a restart reads.
+      await withCommands(
+        async (invoke) => {
+          const board = (await invoke("get_kanban_tasks", {
+            projectId: "p1",
+            omitBodies: true,
+            ...UNKNOWN,
+          })) as BoardAnswer;
+          const rows = board.snapshot!;
+          expect(rows.map((row) => [row.title, row.ticketNumber, row.bodyOmitted])).toEqual([
+            ["First", "task-1", true],
+            ["Second", "task-2", true],
+          ]);
+          const opened = (await invoke("get_kanban_task", {
+            taskId: rows[1]!.id,
+            projectId: "p1",
+          })) as Record<string, unknown>;
+          expect(opened).toMatchObject({ title: "Second", ticketNumber: "task-2" });
+        },
+        { dataDir },
+      );
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   test("callers that ask for neither keep the whole list", async () => {

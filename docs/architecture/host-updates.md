@@ -456,7 +456,7 @@ same name that is already there (a `--keep` run) rather than claim it. Every
 Docker call is pinned to the validated socket with `--host`, and
 `DOCKER_CONTEXT` and the TLS selectors are cleared from its environment, so
 no context can send the `--privileged` container to another daemon. The image
-pins Bun 1.4.4 and 1.4.3 for x64 and arm64 (from Bun's `SHASUMS256.txt`); only
+pins Bun 1.4.5 and 1.4.3 for x64 and arm64 (from Bun's `SHASUMS256.txt`); only
 x64 has been run.
 `scripts/qualify-standalone-service.ts` is the service part on its own, for a
 disposable VM or a spare macOS account.

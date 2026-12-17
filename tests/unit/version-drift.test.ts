@@ -61,7 +61,7 @@ function lockfileRootDependencies(
   rel: string,
   section: "dependencies" | "devDependencies",
 ): Record<string, string> {
-  const lock = JSON.parse(read(rel).replace(/,(\s*[}\]])/g, "$1")) as {
+  const lock = Bun.JSONC.parse(read(rel)) as {
     workspaces?: Record<
       string,
       {
@@ -97,7 +97,7 @@ function expectExactVersion(pkgJsonRel: string, depName: string): string {
 
 /** The resolved version bun actually installs, not the range package.json declares. */
 function lockfileResolvedVersion(rel: string, name: string): string {
-  const lock = JSON.parse(read(rel).replace(/,(\s*[}\]])/g, "$1")) as {
+  const lock = Bun.JSONC.parse(read(rel)) as {
     packages?: Record<string, unknown[]>;
   };
   const entry = lock.packages?.[name]?.[0];
@@ -521,9 +521,7 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     // below the runtime patch may omit APIs the bridges use. `~x.y.z` rather
     // than an exact dependency pin still permits compatible type fixes.
     //
-    // The manifests are discovered rather than listed. Four declare the
-    // dependency today and the rest inherit the root pin, so listing them would
-    // reproduce the drift this guards against the moment a package adds its own.
+    // Discover declarations so a new workspace cannot silently use older types.
     const misePin = getMiseToolVersion("bun");
     const [major, minor] = misePin.split(".");
     const expected = `~${misePin}`;
@@ -561,6 +559,7 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     const workflow = read(".github/workflows/validate-bun-runtime.yml");
     const publishWorkflow = read(".github/workflows/publish-container.yml");
     const ciWorkflow = read(".github/workflows/ci.yml");
+    expect(ciWorkflow).toContain(`oven/bun:${getMiseToolVersion("bun")} sh`);
     const configuredRunners = workflow
       .split("\n")
       .map((line) => line.trim())
@@ -666,7 +665,7 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     // Bun rewrites stale workspace metadata as soon as a validation command
     // resolves the install. That turns a previously clean build worktree dirty
     // and prevents the review package from being anchored to a commit.
-    const lock = JSON.parse(read("bun.lock").replace(/,(\s*[}\]])/g, "$1")) as {
+    const lock = Bun.JSONC.parse(read("bun.lock")) as {
       workspaces?: Record<string, { version?: string }>;
     };
 
@@ -852,7 +851,9 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     const key = `@cursor/sdk@${version}`;
     const path = `patches/@cursor%2Fsdk@${version}.patch`;
     for (const file of ["package.json", "bun.lock"]) {
-      const manifest = JSON.parse(read(file).replace(/,(\s*[}\]])/g, "$1"));
+      const manifest = Bun.JSONC.parse(read(file)) as {
+        patchedDependencies: Record<string, string>;
+      };
       expect(
         Object.keys(manifest.patchedDependencies).filter((name) => name.startsWith("@cursor/sdk@")),
       ).toEqual([key]);

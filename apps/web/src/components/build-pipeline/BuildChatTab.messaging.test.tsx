@@ -1301,11 +1301,11 @@ describe("BuildChatTab graph", () => {
       "Build",
       "Review",
       "Verify",
-      "Ship",
       "PR",
+      "PR status",
       "Notes",
     ]);
-    for (const title of ["Build", "Review", "Verify", "Ship", "PR"]) {
+    for (const title of ["Build", "Review", "Verify", "PR", "PR status"]) {
       expect(graphNode(title).hasAttribute("data-flow-placeholder")).toBe(true);
     }
     // Address, Fix and conflict resolution only appear once they start.
@@ -1333,9 +1333,9 @@ describe("BuildChatTab graph", () => {
       currentSessionIndex: 2,
     });
 
-    expect(selectedTitle()).toBe("Ship");
-    expect(nodeTitles().slice(-3)).toEqual(["Ship", "PR", "Notes"]);
-    expect(graphNode("PR").hasAttribute("data-flow-placeholder")).toBe(true);
+    expect(selectedTitle()).toBe("PR");
+    expect(nodeTitles().slice(-3)).toEqual(["PR", "PR status", "Notes"]);
+    expect(graphNode("PR status").hasAttribute("data-flow-placeholder")).toBe(true);
     expect(queryGraphNode("Resolve conflicts") === null).toBe(true);
   });
 
@@ -1347,7 +1347,10 @@ describe("BuildChatTab graph", () => {
     });
 
     selectNode("Verify");
-    expect(within(inspector()).getByText("Verdict: passed")).toBeTruthy();
+    const report = within(inspector()).getByRole("article", { name: "Verification report" });
+    expect(within(report).getByRole("heading", { name: "Verification passed" })).toBeTruthy();
+    expect(within(report).getByText("Every criterion holds.")).toBeTruthy();
+    expect(within(report).getByText("No acceptance criteria were specified.")).toBeTruthy();
   });
 
   test("ticks a running node's runtime and stops its clock when paused", () => {
@@ -1587,7 +1590,7 @@ describe("BuildChatTab graph", () => {
     expect(screen.queryByText(/You are building a feature/) === null).toBe(true);
   });
 
-  test("the PR node shows the environment's pull request once the pipeline shipped", () => {
+  test("the PR status node shows the environment's pull request once the pipeline shipped", () => {
     buildChatScope()
       .store(environmentStore)
       .setState({
@@ -1610,9 +1613,9 @@ describe("BuildChatTab graph", () => {
         currentSessionIndex: 2,
       });
 
-      expect(graphNode("PR").getAttribute("data-flow-state")).toBe("complete");
-      expect(within(graphNode("PR")).getByText("acme/widget/pull/7")).toBeTruthy();
-      selectNode("PR");
+      expect(graphNode("PR status").getAttribute("data-flow-state")).toBe("complete");
+      expect(within(graphNode("PR status")).getByText("acme/widget/pull/7")).toBeTruthy();
+      selectNode("PR status");
       expect(screen.getByTestId("pipeline-pr-state").textContent).toBe("Open");
     } finally {
       buildChatScope()

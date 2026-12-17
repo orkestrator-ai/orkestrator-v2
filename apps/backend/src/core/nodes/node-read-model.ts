@@ -699,7 +699,12 @@ export class NodeReadModel {
     }
     if (event === NATIVE_AGENT_ACTIVITY_EVENT) {
       const hint = parseNativeAgentActivityAnnouncement(payload);
-      if (hint && hint.reason !== "content" && coordinatorIdFromRuntimeId(hint.environmentId)) {
+      // Inline questions change the indicator without changing turn state.
+      if (
+        hint &&
+        (hint.reason !== "content" || hint.cause === "content-revision") &&
+        coordinatorIdFromRuntimeId(hint.environmentId)
+      ) {
         void this.requestHydrate(nodeId, "activity");
       }
       return;

@@ -766,7 +766,7 @@ export function PipelineFlowView({
                   </p>
                 </details>
               )}
-              <InspectorNotes node={selected} pipeline={pipeline} visibleError={visibleError} />
+              <InspectorNotes node={selected} visibleError={visibleError} />
               {!showTranscript ? (
                 <div className="min-h-0 flex-1 overflow-y-auto pb-4">
                   <InspectorBody
@@ -853,15 +853,7 @@ export function PipelineFlowView({
 }
 
 /** What the record says about a stage beyond its status: substitutions, declines, retries. */
-function InspectorNotes({
-  node,
-  pipeline,
-  visibleError,
-}: {
-  node: PipelineFlowNode;
-  pipeline: BuildPipeline;
-  visibleError?: string;
-}) {
+function InspectorNotes({ node, visibleError }: { node: PipelineFlowNode; visibleError?: string }) {
   const session = node.session;
   const notes: ReactNode[] = [];
   if (session?.supersededBy) {
@@ -938,24 +930,6 @@ function InspectorNotes({
     notes.push(
       <PipelineAddressFindingsReport key="address-report" result={session.addressFindingsResult} />,
     );
-  }
-  if (
-    node.kind === "verify" &&
-    session &&
-    pipeline.verificationFeedback &&
-    node.state === "complete"
-  ) {
-    // The last verdict's feedback belongs to the newest live verification.
-    const newest = [...pipeline.sessions]
-      .reverse()
-      .find((entry) => entry.phase === "verify" && !isSupersededPipelineSession(entry));
-    if (newest === session) {
-      notes.push(
-        <p key="verdict">
-          Verdict: {pipeline.verificationResult === "pass" ? "passed" : "failed"}
-        </p>,
-      );
-    }
   }
   if (notes.length === 0) return null;
   return <div className="mb-3 flex flex-col gap-1 text-xs text-muted-foreground">{notes}</div>;
@@ -1074,7 +1048,7 @@ const RESTART_STEP_LABEL: Record<string, string> = {
   review: "Review",
   address: "Address Findings",
   verify: "Verify",
-  pr: "Ship",
+  pr: "PR",
   "resolve-conflicts": "Resolve conflicts",
 };
 

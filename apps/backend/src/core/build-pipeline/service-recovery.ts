@@ -21,6 +21,8 @@ import {
   pipelineDeliverySummary,
   pipelineDeliveryTooLateNote,
   pipelineReachedPullRequestStage,
+  pendingPrPublication,
+  latestPrSession,
   MAX_PIPELINE_SESSION_VERIFICATION_FEEDBACK_LENGTH,
   taskSnapshotCriteria,
   verificationCriterionResults,
@@ -31,7 +33,10 @@ import {
 import type { ReviewContractValidationError } from "@orkestrator/protocol/structured-review";
 import { workflowResultToolName } from "@orkestrator/protocol/workflow-results";
 import { boundPipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
-import { verifySessionJudgedCode } from "@orkestrator/protocol/build-pipeline-criteria";
+import {
+  unmetCriteriaFeedback,
+  verifySessionJudgedCode,
+} from "@orkestrator/protocol/build-pipeline-criteria";
 import {
   effectiveDeliveryPolicy,
   type DeliveryPolicy,
@@ -55,7 +60,7 @@ import {
   verificationPassed,
   type PullRequestDetection,
 } from "./service-helpers.js";
-import { applyLongCheckEvidence } from "./long-checks.js";
+import { applyLongCheckEvidence, longCheckOverrideReason } from "./long-checks.js";
 import {
   UNATTENDED_AGENT_INTERACTION_POLICY,
   AGENT_INTERACTION_JOURNAL_VERSION,
@@ -72,6 +77,13 @@ import {
   structuredReportRepairPrompt,
 } from "./prompts.js";
 import type { BuildPipelineContext } from "./context.js";
+import {
+  MAX_PR_CONFLICT_HANDOFFS,
+  prConflictHandoffs,
+  publicationWaitExpired,
+  recordPublication,
+  trackedChangesDigest,
+} from "./pr-publication.js";
 import type { BuildPipelineSupervisor } from "./service-supervisor.js";
 import {
   LAST_ASSISTANT_TEXT_READ_LIMIT,
@@ -270,9 +282,14 @@ export class BuildPipelineRecovery {
     const criteria = taskSnapshotCriteria(pipeline.taskSnapshot);
     const criterionResults = verificationCriterionResults(criteria, result.value);
     const blockedByLongChecks = applyLongCheckEvidence(pipeline, session, criterionResults);
-    const feedback = feedbackWithUnmetCriteria(rationale, criteria, criterionResults);
+    const agentPassed = verificationPassed(result.value);
+    const passed = !blockedByLongChecks && agentPassed;
+    // A verdict the long checks overturned must say why it failed: the
+    // agent's own rationale argues for the opposite outcome.
+    const reason =
+      agentPassed && !passed ? longCheckOverrideReason(pipeline, session, rationale) : rationale;
+    const feedback = reason + unmetCriteriaFeedback(criteria, criterionResults);
     session.structuredResultStatus = "accepted";
-    const passed = !blockedByLongChecks && verificationPassed(result.value);
     pipeline.verificationResult = passed ? "pass" : "fail";
     pipeline.verificationFeedback = feedback;
     // The pipeline keeps only the newest verdict. The session's own copy is
@@ -285,7 +302,7 @@ export class BuildPipelineRecovery {
     session.acceptanceCriteriaResults = criterionResults;
     recordVerdictInKeyInformation(pipeline, session, {
       passed,
-      rationale,
+      rationale: reason,
       criteria,
       results: criterionResults,
     });
@@ -298,9 +315,7 @@ export class BuildPipelineRecovery {
       return;
     }
     if (pipeline.iteration >= pipeline.maxIterations) {
-      throw new Error(
-        `Verification failed after ${pipeline.maxIterations} iterations: ${rationale}`,
-      );
+      throw new Error(`Verification failed after ${pipeline.maxIterations} iterations: ${reason}`);
     }
     // Read before archiving: the stall check compares this round's package
     // with the previous round's archived summary.
@@ -474,17 +489,78 @@ export class BuildPipelineRecovery {
       return;
     }
     const target = this.requireShipTarget(pipeline);
-    const detection = await this.detectPullRequest(pipeline);
-    // GitHub can index a PR later. The durable supervisor retries detection
-    // without giving the PR monitor permission to publish a pending result.
-    if (!detection) return;
+    let detection = await this.detectPullRequest(pipeline);
+    const session = pipeline.sessions[pipeline.currentSessionIndex]!;
+    const check = this.ctx.options.publicationState;
+    if (check) {
+      // Branch discovery lists every state, so a reused branch can answer
+      // with a pull request an earlier run merged. Only a merge of this
+      // workspace's commit is this run's merge.
+      if (detection?.state === "merged" && !(await this.mergedWorkspaceCommit(pipeline, detection)))
+        detection = null;
+      // A missing PR may just be indexing. An existing PR may still point at
+      // the previous push. Check Git before deciding which worker owns the next turn.
+      if (detection?.state !== "merged" && session.prPublication !== "conflict") {
+        const matchingHead =
+          detection?.state === "open" && !pullRequestBaseMismatch(detection, target)
+            ? (detection.headSha ?? null)
+            : null;
+        const proven = session.prPublication === "pushed" ? session.prPublishedHead : undefined;
+        const evidence = await check(pipeline.environmentId, target, proven ?? matchingHead);
+        let changed = recordPublication(session, evidence, new Date().toISOString());
+        if (evidence.state === "conflict") {
+          const resolution = await this.ctx.options.localResolutionState?.(pipeline.environmentId);
+          if (resolution) {
+            session.prTrackedBaseline = resolution.trackedChanges;
+            changed = true;
+          }
+        }
+        if (changed) await this.ctx.save(pipeline, pipeline.backendRevision);
+      }
+      if (session.prPublication === "conflict" && detection?.state !== "merged") {
+        if (prConflictHandoffs(pipeline) > MAX_PR_CONFLICT_HANDOFFS)
+          throw new Error(
+            "The branch still conflicts after three resolution attempts. Check the target branch and retry or restart the PR stage.",
+          );
+        await this.stageSupervisor.startStage(pipeline, "resolve-conflicts", "resolving-conflicts");
+        return;
+      }
+    }
+    if (!detection) {
+      if (publicationWaitExpired(session)) {
+        throw new Error(
+          "GitHub has not shown a pull request for the pushed commit after 10 minutes. The PR session may have stopped before creating it. Retry the PR stage to create or update the pull request.",
+        );
+      }
+      return;
+    }
     if (detection.state === "closed") {
-      throw new Error("The pull request is still closed. Reopen it before completing Ship.");
+      throw new Error(
+        "The pull request is still closed. Reopen it before completing the PR stage.",
+      );
     }
     const mismatch = pullRequestBaseMismatch(detection, target);
     if (mismatch) throw new Error(mismatch);
+    // An open PR can be indexed before GitHub computes its mergeability, or
+    // still report the previous push's head: either answer is about another
+    // commit. Let another supervisor pass check it without dispatching a
+    // second turn.
+    const staleHead =
+      detection.state === "open" &&
+      session.prPublishedHead !== undefined &&
+      detection.headSha !== session.prPublishedHead;
+    if (detection.state === "open" && (detection.hasMergeConflicts === null || staleHead)) {
+      if (pipeline.shippedPullRequestUrl !== detection.url)
+        await this.persistPullRequest(pipeline, detection);
+      if (publicationWaitExpired(session)) {
+        throw new Error(
+          `GitHub has not reported whether ${detection.url} can merge commit ${session.prPublishedHead!.slice(0, 12)} after 10 minutes. Retry the PR stage to check it again.`,
+        );
+      }
+      return;
+    }
     await this.persistPullRequest(pipeline, detection);
-    if (pullRequestNeedsConflictResolution(detection)) {
+    if (detection.state === "open" && pullRequestNeedsConflictResolution(detection)) {
       await this.stageSupervisor.startStage(pipeline, "resolve-conflicts", "resolving-conflicts");
       return;
     }
@@ -492,7 +568,21 @@ export class BuildPipelineRecovery {
   }
 
   /**
-   * Completes a `push-no-pr` Ship. A turn that ended without the push must not
+   * Whether a merged pull request carried the workspace's commit. GitHub keeps
+   * a merged PR's head after its branch is deleted, so this holds after a
+   * genuine merge; an older PR of a reused branch reports an older head.
+   * Without Git evidence the observation is taken as it stands.
+   */
+  private async mergedWorkspaceCommit(
+    pipeline: BuildPipeline,
+    detection: PullRequestDetection,
+  ): Promise<boolean> {
+    const state = await this.ctx.options.branchPushState?.(pipeline.environmentId);
+    return !state || (!!detection.headSha && detection.headSha === state.head);
+  }
+
+  /**
+   * Completes a `push-no-pr` session. A turn that ended without the push must not
    * read as "the branch was pushed", so origin is asked; there is no pull
    * request to look for, no conflict stage to reach and nothing to monitor.
    */
@@ -508,6 +598,13 @@ export class BuildPipelineRecovery {
 
   async finishConflictResolution(pipeline: BuildPipeline): Promise<void> {
     const target = this.requireShipTarget(pipeline);
+    if (pendingPrPublication(pipeline)) {
+      await this.requireFinishedLocalResolution(pipeline);
+      // The resolver commits locally. The PR worker repeats both publication
+      // checks, including when the target has moved during resolution.
+      await this.stageSupervisor.startStage(pipeline, "pr", "creating-pr");
+      return;
+    }
     const detection = await this.detectPullRequest(pipeline);
     if (!detection) {
       throw new Error("The pull request could not be found after conflict resolution");
@@ -526,6 +623,42 @@ export class BuildPipelineRecovery {
       return;
     }
     await this.complete(pipeline);
+  }
+
+  /**
+   * A local resolution is finished when Git has no operation in progress, no
+   * entry is still conflicted, and the tracked paths left uncommitted are the
+   * ones that were already uncommitted when the conflict was handed over.
+   * Untracked files (local settings, validation output) never block it.
+   */
+  private async requireFinishedLocalResolution(pipeline: BuildPipeline): Promise<void> {
+    const read = this.ctx.options.localResolutionState;
+    if (!read) {
+      const workspace = await this.stageSupervisor.probeWorktreeOnce(pipeline);
+      if (workspace.status !== "clean") {
+        throw new Error(
+          "Could not confirm a clean checkout after local conflict resolution. Finish the merge and retry the resolver.",
+        );
+      }
+      return;
+    }
+    const state = await read(pipeline.environmentId);
+    if (state.operation) {
+      throw new Error(
+        `A ${state.operation} is still in progress after local conflict resolution. Finish and commit it, then retry the resolver.`,
+      );
+    }
+    if (state.unmergedPaths > 0) {
+      throw new Error(
+        `${state.unmergedPaths} conflicted path${state.unmergedPaths === 1 ? "" : "s"} remain after local conflict resolution. Resolve and commit them, then retry the resolver.`,
+      );
+    }
+    const baseline = latestPrSession(pipeline)?.prTrackedBaseline ?? trackedChangesDigest([]);
+    if (state.trackedChanges !== baseline) {
+      throw new Error(
+        "Local conflict resolution left tracked changes uncommitted. Commit the resolution and retry the resolver.",
+      );
+    }
   }
 
   async detectPullRequest(pipeline: BuildPipeline): Promise<PullRequestDetection | null> {
@@ -554,12 +687,18 @@ export class BuildPipelineRecovery {
     ) {
       throw new Error("Pull request detection returned an invalid result");
     }
-    if (typeof result.baseBranch === "string" && result.baseBranch.trim()) return result;
-    if (result.state === "closed") return { ...result, baseBranch: undefined };
+    const withHead = (detection: PullRequestDetection): PullRequestDetection => {
+      const { headSha, ...rest } = detection;
+      return typeof headSha === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(headSha)
+        ? { ...rest, headSha }
+        : rest;
+    };
+    if (typeof result.baseBranch === "string" && result.baseBranch.trim()) return withHead(result);
+    if (result.state === "closed") return withHead({ ...result, baseBranch: undefined });
     // A branch listing can return an incomplete record. Ask for this exact
     // PR once before treating its base as unknown.
     const exact = await this.ctx.options.lookupPullRequest?.(environment, result.url);
-    return exact?.url === result.url ? exact : { ...result, baseBranch: undefined };
+    return withHead(exact?.url === result.url ? exact : { ...result, baseBranch: undefined });
   }
 
   async persistPullRequest(
@@ -576,7 +715,7 @@ export class BuildPipelineRecovery {
       hasMergeConflicts: detection.hasMergeConflicts,
       prBaseBranch: detection.baseBranch ?? null,
     });
-    // Re-detected after a merge (a conflict resolution or a Ship retry that
+    // Re-detected after a merge (a conflict resolution or a PR retry that
     // finishes once the pull request merged): the merge closes the ticket,
     // and the raised event must not move it back to review.
     const update = buildPipelineKanbanUpdate("pr-raised", {
@@ -1331,25 +1470,6 @@ export class BuildPipelineRecovery {
       resolvedAt,
     );
   }
-}
-
-/**
- * The fix step reads the verdict's feedback; failed criteria are appended by
- * id so it knows exactly which ones to address.
- */
-function feedbackWithUnmetCriteria(
-  rationale: string,
-  criteria: readonly TaskSnapshotCriterion[],
-  results: readonly PipelineCriterionResult[] | undefined,
-): string {
-  const failed = (results ?? []).filter((result) => result.status === "failed");
-  if (failed.length === 0) return rationale;
-  const text = new Map(criteria.map((criterion) => [criterion.id, criterion.text]));
-  const lines = failed.map((result) => {
-    const criterion = (text.get(result.id) ?? "").replace(/\s+/g, " ").slice(0, 300);
-    return `- ${result.id}: ${criterion}${result.evidence ? ` (${result.evidence})` : ""}`;
-  });
-  return `${rationale}\n\nUnmet acceptance criteria:\n${lines.join("\n")}`;
 }
 
 /**

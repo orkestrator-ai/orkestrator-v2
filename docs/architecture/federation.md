@@ -421,8 +421,9 @@ which runs with the command node's authority.
   ones. The reconnect read (`native-event-stream-connected`) is always whole,
   which is what finds a missed announcement.
 - **Coordinator activity.** Project summaries include working or waiting
-  alongside the last prompt time. Idle is absent. A coordinator transition
-  or workspace change refreshes the leaf's `list_coordinator_activity`
+  alongside the last prompt time. Idle is absent. A coordinator transition,
+  workspace change or observation with cause `content-revision` (including
+  an inline question appearing or clearing) refreshes the leaf's `list_coordinator_activity`
   snapshot without fetching environments. Full reads reconcile missed changes.
   A leaf that predates the summary field sends rows without it, which reads
   as idle, so a full read whose rows carry no activity also asks for the

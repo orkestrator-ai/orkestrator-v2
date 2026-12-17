@@ -13,7 +13,10 @@ export function KeyInformationProse({
   className,
   renderText = (value) => value,
   preserveListContinuations = false,
+  ...rest
 }: {
+  /** Find's search-root marker, when the prose is searchable. */
+  "data-agent-chat-search-content"?: string;
   text: string;
   /** Classes for the wrapper: text size, colour, width. */
   className?: string;
@@ -21,7 +24,7 @@ export function KeyInformationProse({
   preserveListContinuations?: boolean;
 }) {
   return (
-    <div className={cn("flex flex-col gap-2.5", className)}>
+    <div {...rest} className={cn("flex flex-col gap-2.5", className)}>
       {keyInformationBlocks(text, { preserveListContinuations }).map((block, index) => {
         if (block.kind === "paragraph") {
           return (

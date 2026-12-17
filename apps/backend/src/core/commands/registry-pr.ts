@@ -238,6 +238,7 @@ export function registerPullRequestCommands(
       hasMergeConflicts: detection.hasMergeConflicts,
       checkSummary: detection.checkSummary,
       ...(detection.baseBranch === undefined ? {} : { baseBranch: detection.baseBranch }),
+      ...(detection.headSha ? { headSha: detection.headSha } : {}),
     };
   });
   registerDefined(detectPrCommand, async ({ containerId, branch }) => {
@@ -259,6 +260,7 @@ export function registerPullRequestCommands(
       hasMergeConflicts: detection.hasMergeConflicts,
       checkSummary: detection.checkSummary,
       ...(detection.baseBranch === undefined ? {} : { baseBranch: detection.baseBranch }),
+      ...(detection.headSha ? { headSha: detection.headSha } : {}),
     };
   });
   registerDefined(mergePrCommand, async ({ containerId, method, deleteBranch }, context) => {

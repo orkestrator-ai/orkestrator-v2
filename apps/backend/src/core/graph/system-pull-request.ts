@@ -1,6 +1,6 @@
 /**
  * `open-pull-request` (plan P2.7, D12; report §6.6): the coordinator's PR job
- * and Ship's update-or-reopen rule as backend code. An agent wrote the
+ * and the PR stage's update-or-reopen rule as backend code. An agent wrote the
  * `pr-description@1`; this node acts on it:
  *
  * 1. checks the workspace against the pull request’s fresh base, then pushes
@@ -12,7 +12,7 @@
  *    reopens a closed pull request, or opens a new one when it was merged
  *    (a merged pull request cannot take new commits);
  * 4. sets the title and body when they differ (`gh pr edit`);
- * 5. records it on the environment as the pipeline's Ship does, and has the
+ * 5. records it on the environment as the pipeline's PR stage does, and has the
  *    PR monitor watch it;
  * 6. reports `pr-result@1` and, for 108's conflict gate,
  *    `pull-request-state@1` (`{url, state, hasMergeConflicts}`), re-reading a
@@ -28,7 +28,7 @@ import {
   parseKnownPrDetectionOutput,
 } from "../commands/review.js";
 import type { GhPrListEntry, PrDetectionResult } from "../commands/index.js";
-import { prMergeCheckArgs } from "../pull-request-merge-preflight.js";
+import { checkPullRequestMerge } from "../pull-request-merge-preflight.js";
 import { resolveGitHubRepository } from "../git/index.js";
 import {
   GraphSystemActionError,
@@ -151,31 +151,10 @@ async function openPullRequestFor(
   return open[0]?.result.url;
 }
 
-const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-
 class PublicationConflict extends Error {
   constructor(readonly base: string) {
     super(`Merge origin/${base} and resolve its conflicts before publishing the pull request.`);
   }
-}
-
-async function readRemoteCommit(
-  ctx: GraphSystemActionContext,
-  target: PullRequestTarget,
-  branch: string,
-) {
-  const ref = `refs/heads/${branch}`;
-  const output = await ctx.deps.shell.remoteGit(
-    target.environment,
-    "ls-remote",
-    ["--exit-code", "origin", ref],
-    { signal: ctx.signal },
-  );
-  const [sha, name, extra] = output.trim().split(/\s+/);
-  if (!sha || !FULL_COMMIT.test(sha) || name !== ref || extra) {
-    throw new Error("The remote did not return an exact branch commit");
-  }
-  return sha;
 }
 
 async function checkPublication(
@@ -186,36 +165,20 @@ async function checkPublication(
 ): Promise<void> {
   const { shell } = ctx.deps;
   const { environment, base, branch } = target;
-  const options = { signal: ctx.signal };
-  let result: string;
+  let result;
   try {
-    if (base === branch || !/^[A-Za-z0-9._/-]{1,200}$/.test(base)) {
+    // Graph publication keeps its narrower base rule; the shared check
+    // accepts every name a pull request may target.
+    if (!/^[A-Za-z0-9._/-]{1,200}$/.test(base)) {
       throw new Error("The pull request needs a valid base distinct from the workspace branch");
     }
-    await shell.git(environment, ["check-ref-format", `refs/heads/${base}`], options);
-    if (pushed && (await readRemoteCommit(ctx, target, branch)) !== head) {
-      throw new Error("The published head no longer matches the workspace commit");
-    }
-    const sha = await readRemoteCommit(ctx, target, base);
-    // An explicit, exact fetch paired with the advertised SHA avoids a stale
-    // tracking ref and detects a move during the fetch. Refuse if the server
-    // will no longer serve that commit.
-    await shell.remoteGit(
-      environment,
-      "fetch",
-      ["--no-tags", "--no-write-fetch-head", "--refmap=", "origin", sha],
-      options,
+    result = await checkPullRequestMerge(
+      { shell, environment, signal: ctx.signal },
+      base,
+      branch,
+      head,
+      pushed,
     );
-    result = (await shell.git(environment, prMergeCheckArgs(sha, head), options)).trim();
-    if (result !== "clean" && result !== "conflict") {
-      throw new Error("Unexpected merge check result");
-    }
-    if ((await readRemoteCommit(ctx, target, base)) !== sha) {
-      throw new Error("The base branch moved during the pull request check");
-    }
-    if (pushed && (await readRemoteCommit(ctx, target, branch)) !== head) {
-      throw new Error("The published head moved during the pull request check");
-    }
   } catch (error) {
     throw graphProviderError("Could not check pull request mergeability", error);
   }

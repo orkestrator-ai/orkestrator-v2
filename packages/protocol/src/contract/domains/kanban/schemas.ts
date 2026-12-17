@@ -72,6 +72,7 @@ export const KanbanImageSchema = openRecord({
 
 /** `KanbanTask`: one ticket on this node's board. */
 export const KanbanTaskSchema = openRecord({
+  ticketNumber: optionalString,
   id: Schema.String,
   projectId: Schema.optional(Schema.String),
   title: Schema.optional(Schema.String),

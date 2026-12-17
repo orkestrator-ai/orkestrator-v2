@@ -17,6 +17,12 @@ const BRIDGE_MANIFESTS = [
 ];
 
 describe("monorepo orchestration scripts", () => {
+  test("the format tasks use Bun and only the write task edits files", () => {
+    const tasks = miseTasks();
+    expect(tasks.format?.run).toBe("bun fmt .");
+    expect(tasks["format:check"]?.run).toBe("bun fmt --check .");
+  });
+
   test("Bun check rejects a type error and accepts the repaired project", () => {
     const fixture = mkdtempSync(path.join(os.tmpdir(), "orkestrator-typecheck-"));
     try {

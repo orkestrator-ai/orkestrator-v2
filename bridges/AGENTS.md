@@ -24,6 +24,11 @@ calls them (`apps/backend/src/core/http-bridge/provider*.ts`,
   computing it fail the read: omit the field instead. The backend announces a
   change on an idle session from it, and only a session that reports one may
   back off on the client.
+- A bridge that bounds `asyncQuestionItemIds` may also send an opaque
+  `asyncQuestionEpoch` (Codex does). It must change whenever an ID leaves the
+  list other than by newer IDs pushing it out (a rewind, a superseding
+  coordinator follow-up), and stay equal through overflow. The backend keeps
+  an unanswered ID a full list no longer names only while it is unchanged.
 - `GET /event/subscribe?observe=1` is the backend observer's stream, served
   by every bridge and the only stream any of them serves (no `observe=1` is a
   400). Claude and Codex serve it from their Hono routes; Cursor, Pi and the

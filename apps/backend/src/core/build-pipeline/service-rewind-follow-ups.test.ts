@@ -234,7 +234,7 @@ describe("package-only restart on the single-review path", () => {
       expect(provider.created.slice(created).map((entry) => entry.label)).toEqual([
         REVIEW_PACKAGE_SESSION_LABEL,
       ]);
-      // Every step after the plan is history: review, verify and Ship.
+      // Every step after the plan is history: review, verify and the PR stage.
       expect(live(restarted).map((session) => session.phase)).toEqual([
         "build",
         "package-preparation",
@@ -563,7 +563,7 @@ describe("rewinding the code to a step", () => {
         expect(repeated.rewinds).toHaveLength(1);
         expect(fake.calls.filter((call) => call[0] === "reset")).toHaveLength(1);
 
-        // The rewound branch dropped pushed commits, so Ship force-pushes.
+        // The rewound branch dropped pushed commits, so the PR stage force-pushes.
         const finished = await advanceUntil(
           service,
           storage,

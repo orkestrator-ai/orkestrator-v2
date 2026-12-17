@@ -22,6 +22,7 @@ import {
   type PipelineSessionPhase,
   isSupersededPipelineSession,
   pipelineReachedPullRequestStage,
+  pendingPrPublication,
   stepKeyForSessionPhase,
 } from "@orkestrator/protocol/build-pipeline";
 import {
@@ -33,7 +34,7 @@ import type { ReviewPackageReference } from "@orkestrator/protocol/review-workfl
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "@orkestrator/protocol/structured-review";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import { sessionAgent, VERIFICATION_SCHEMA } from "./service-helpers.js";
-import { forcePushUpstream } from "./code-rewind.js";
+import { forcePushExpectedHead, forcePushUpstream } from "./code-rewind.js";
 import {
   addressFindingsReportPrompt,
   addressFindingsValidationInstruction,
@@ -45,6 +46,7 @@ import {
   pullRequestFollowUpEvidence,
   pushBranchPrompt,
   resolveConflictsPrompt,
+  resolveConflictsLocallyPrompt,
   verificationPrompt,
   type ReviewWorktreeSnapshot,
   type ValidationAncestry,
@@ -245,20 +247,20 @@ export class BuildPipelineStagePrompts {
           images: [],
         };
       }
-      // A restart that ships again must update the pull request the earlier
-      // Ship opened, never open a second one. An environment PR without an
-      // earlier Ship belongs to a reused environment, not to this pipeline.
+      // A repeat PR session must update a known pull request. A local
+      // conflict alone does not claim an older PR on a reused environment.
       const shippedBefore = pipelineReachedPullRequestStage(pipeline);
       const existingPullRequestUrl = shippedBefore
         ? ((await this.ctx.storage.getEnvironment(pipeline.environmentId))?.prUrl ?? undefined)
         : undefined;
       const forcePush = forcePushUpstream(pipeline);
+      const forcePushExpected = forcePushExpectedHead(pipeline);
       const followUps = pipelineFollowUps(pipeline);
       const evidence = pullRequestFollowUpEvidence(followUps);
       let followUpsPath: string | undefined;
       if (evidence.omitted > 0) {
         const environment = await this.ctx.storage.getEnvironment(pipeline.environmentId);
-        if (!environment) throw new Error("Ship follow-up workspace is unavailable");
+        if (!environment) throw new Error("PR follow-up workspace is unavailable");
         const contents = Buffer.from(JSON.stringify(evidence.full, null, 2) + "\n");
         const digest = createHash("sha256").update(contents).digest("hex");
         followUpsPath = `.orkestrator/review-artifacts/ship-follow-ups/${digest}.json`;
@@ -273,6 +275,7 @@ export class BuildPipelineStagePrompts {
         prompt: prPrompt(pipeline.delivery?.targetBranch ?? target, {
           ...(existingPullRequestUrl ? { existingPullRequestUrl } : {}),
           ...(forcePush ? { forcePushUpstream: forcePush } : {}),
+          ...(forcePushExpected ? { forcePushExpected } : {}),
           followUps,
           followUpsPath,
         }),
@@ -280,11 +283,13 @@ export class BuildPipelineStagePrompts {
       };
     }
     const environment = await this.ctx.storage.getEnvironment(pipeline.environmentId);
+    const baseBranch =
+      pipeline.delivery?.targetBranch ??
+      resolvePrTargetBranch({ environmentBase: environment?.prBaseBranch, repository });
     return {
-      prompt: resolveConflictsPrompt(
-        pipeline.delivery?.targetBranch ??
-          resolvePrTargetBranch({ environmentBase: environment?.prBaseBranch, repository }),
-      ),
+      prompt: pendingPrPublication(pipeline)
+        ? resolveConflictsLocallyPrompt(baseBranch, "pr")
+        : resolveConflictsPrompt(baseBranch),
       images: [],
     };
   }

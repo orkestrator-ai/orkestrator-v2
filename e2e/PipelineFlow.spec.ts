@@ -178,7 +178,7 @@ test("draws the pipeline left to right, with definite steps ahead and faded", as
   expect(overlapping(await boxes(page))).toBe(0);
   const layout = await page.locator("[data-flow-layout]").getAttribute("data-flow-layout");
   expect(layout).toBe(isWide(page) ? "graph" : "stacked");
-  // Ticket and Setup first; Verify, Ship and the PR ahead as placeholders.
+  // Ticket and Setup first; Verify, PR and PR status ahead as placeholders.
   const titles = await graph(page)
     .getByRole("tab")
     .evaluateAll((nodes) =>
@@ -195,11 +195,11 @@ test("draws the pipeline left to right, with definite steps ahead and faded", as
     "Reviewer 4",
     "Consolidation",
     "Verify",
-    "Ship",
     "PR",
+    "PR status",
     "Notes",
   ]);
-  for (const title of ["Consolidation", "Verify", "Ship", "PR", "Notes"]) {
+  for (const title of ["Consolidation", "Verify", "PR", "PR status", "Notes"]) {
     await expect(node(page, title)).toHaveAttribute("data-flow-placeholder", "");
   }
   // Address and Fix only sometimes run, so nothing stands for them ahead.
@@ -272,9 +272,9 @@ test("unrolls repeated passes to the right instead of looping back", async ({ pa
     "Rework",
     "Review 2",
     "Verify 2",
-    "Ship",
-    "Resolve conflicts",
     "PR",
+    "Resolve conflicts",
+    "PR status",
     "Notes",
   ]);
   const list = await boxes(page);
@@ -381,9 +381,25 @@ test("the Ticket inspector tiles the ticket's sections and stacks them when narr
   }
 });
 
-test("the PR node shows the link, its state and CI checks", async ({ page }) => {
+test("an unpublished conflict shows the resolver and the next PR attempt after reload", async ({
+  page,
+}) => {
+  await page.goto("/pipeline-flow?scenario=publication-conflict");
+  await expect(node(page, "Resolve conflicts")).toHaveAttribute("aria-selected", "true");
+  await node(page, "PR").click();
+  await expect(page.getByTestId("pipeline-inspector")).toContainText("Transcript of publication.");
+  await page.reload();
+  await expect(node(page, "PR")).toContainText("Haiku");
+  await expect(node(page, "Resolve conflicts")).toContainText("opus");
+  await expect(node(page, "Resolve conflicts")).toHaveAttribute("data-flow-state", "running");
+  await expect(node(page, "PR 2")).toHaveAttribute("data-flow-placeholder", "");
+  await expect(node(page, "PR 2")).toContainText("Haiku");
+  await expect(node(page, "PR status")).toContainText("No pull request yet");
+});
+
+test("the PR status node shows the link, its state and CI checks", async ({ page }) => {
   await page.goto("/pipeline-flow?scenario=loops");
-  const pr = node(page, "PR");
+  const pr = node(page, "PR status");
   await expect(pr).toContainText("acme/app/pull/42");
   await expect(pr.locator("[data-pr-checks]")).toHaveAttribute("data-pr-checks", "failing");
   await expect(pr).toContainText("CI failing · 2/4");
@@ -1358,7 +1374,7 @@ test("Notes shows follow-ups and the full brief after reload", async ({ page }) 
   for (const reload of [false, true]) {
     if (reload) await page.reload();
     await expect(node(page, "Notes")).toHaveAttribute("aria-selected", "true");
-    await expect(node(page, "PR")).toHaveAttribute("aria-selected", "false");
+    await expect(node(page, "PR status")).toHaveAttribute("aria-selected", "false");
     const notes = page.getByTestId("pipeline-notes");
     const followUps = notes.getByRole("region", { name: "Needs a look" });
     const header = followUps.getByRole("button", { name: /^Needs a look/ });
@@ -1390,6 +1406,52 @@ test("Notes shows follow-ups and the full brief after reload", async ({ page }) 
     await expect(notes).toContainText("Show the pipeline's status at a glance.");
     await expect(notes).toContainText("On the pipeline record");
   }
+});
+
+test("finished Verify shows its result beside the transcript or below it in a narrow inspector", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 870 });
+  await page.goto("/pipeline-flow?scenario=verify-report");
+  await node(page, "Verify").click();
+  const report = page.getByRole("article", { name: "Verification report" });
+  const transcript = page.getByText(/The graph flows left/);
+  const beside = page.getByTestId("pipeline-report-beside");
+  await expect(beside.getByRole("heading", { name: "Verification failed" })).toBeVisible();
+  await expect(transcript).toBeVisible();
+  expect((await report.boundingBox())!.x).toBeGreaterThan((await transcript.boundingBox())!.x);
+  await expect(report).toContainText("1 of 3 passed");
+  await expect(report.getByRole("listitem")).toHaveCount(3);
+  await expect(report.getByText("Not checked")).toBeVisible();
+  await expect(report).toContainText("The controls obscure the last line");
+  // The accepted reason left the transcript for the report; Find still reaches it.
+  await page.keyboard.press("ControlOrMeta+f");
+  const find = page.getByRole("textbox", { name: "Find in chat" });
+  await find.fill("390 px");
+  await expect(page.getByText("1 of 1", { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      report.evaluate((element) => {
+        const current = Array.from(CSS.highlights.entries()).find(([name]) =>
+          name.startsWith("agent-chat-find-current"),
+        )?.[1];
+        const range = Array.from(current ?? [])[0] as Range | undefined;
+        return range && element.contains(range.startContainer) ? range.toString() : null;
+      }),
+    )
+    .toBe("390 px");
+  await find.press("Escape");
+  await beside.focus();
+  await expect(beside).toBeFocused();
+  await page.getByRole("button", { name: "Pipeline", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 960 });
+  await expect(beside).toHaveCount(0);
+  await expect(report).toBeVisible();
+  expect((await report.boundingBox())!.y).toBeGreaterThan((await transcript.boundingBox())!.y);
+  expect(await report.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 870 });
+  await expect(beside).toBeVisible();
+  await expect(report).toHaveCount(1);
 });
 
 test("review report scrolls beside the transcript and returns to its footer on narrow screens", async ({

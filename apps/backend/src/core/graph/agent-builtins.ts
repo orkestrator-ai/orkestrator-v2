@@ -554,8 +554,8 @@ function verifyText(inputs: BuiltInInputs, notes: string, target: string): strin
 
 /**
  * The feedback a pipeline Fix reads, from a verdict: the rationale, then the
- * failed criteria by id. The Build Pipeline's `feedbackWithUnmetCriteria`
- * (build-pipeline/service-recovery.ts) writes the same text.
+ * failed criteria by id. The Build Pipeline appends the same list with
+ * `unmetCriteriaFeedback` in @orkestrator/protocol/build-pipeline-criteria.
  */
 function verificationFeedback(
   verdict: VerificationVerdict,

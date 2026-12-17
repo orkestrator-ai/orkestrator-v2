@@ -287,6 +287,8 @@ import {
   authenticatePipelineWorkerMailCapability,
   BuildPipelineActivity,
   readEnvironmentBranchPushState,
+  readPublicationState,
+  readLocalResolutionState,
 } from "./build-pipeline/index.js";
 import {
   createSessionTitleService,
@@ -1764,6 +1766,11 @@ export class OrkestratorBackend {
     ).setLinearFileToolHost?.(linearFiles);
     // A GitHub-issue build's comment is posted with this machine's credential.
     const gitHubCommentTarget = (projectId: string) => requireGitHubProject(context, projectId);
+    const deliveryShell = createGraphEnvironmentShell(
+      context.runtime.environments.fence,
+      storage,
+      context.runtime.gitHubCli,
+    );
     this.buildPipelines = new BuildPipelineService(
       storage,
       async <T>(
@@ -1804,15 +1811,11 @@ export class OrkestratorBackend {
         },
         environmentGit: createPipelineEnvironmentGit(storage, context.runtime.environments.fence),
         branchPushState: (environmentId) =>
-          readEnvironmentBranchPushState(
-            storage,
-            createGraphEnvironmentShell(
-              context.runtime.environments.fence,
-              storage,
-              context.runtime.gitHubCli,
-            ),
-            environmentId,
-          ),
+          readEnvironmentBranchPushState(storage, deliveryShell, environmentId),
+        publicationState: (environmentId, target, acceptedHead) =>
+          readPublicationState(storage, deliveryShell, environmentId, target, acceptedHead),
+        localResolutionState: (environmentId) =>
+          readLocalResolutionState(storage, deliveryShell, environmentId),
         workspaceWriters,
         prepareLinearFiles: (pipeline, signal) =>
           linearFiles.prepareBuild(pipeline, undefined, signal),

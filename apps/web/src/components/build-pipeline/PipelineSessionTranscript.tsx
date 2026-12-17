@@ -15,6 +15,7 @@ import {
   hideReviewPackagePlanText,
   REVIEW_PACKAGE_PLAN_ROOT_KEYS,
   showOnlyFinalStructuredReviewMessage,
+  finalTranscriptPayload,
   showOnlyFinalVerificationMessage,
 } from "@orkestrator/protocol/structured-review-transcript";
 import { useVirtuosoScrollState } from "@/hooks";
@@ -32,7 +33,10 @@ import {
 import { TranscriptSignInOwnerContext } from "@/components/chat/transcript-sign-in-owner";
 import { PipelineSignInCard, type PipelineSignInCardProps } from "./PipelineSignInCard";
 import { stepSignInNeed } from "./pipeline-sign-in";
-import { VirtualizedMessageList } from "@/components/chat/VirtualizedMessageList";
+import {
+  VirtualizedMessageList,
+  type FindSupplement,
+} from "@/components/chat/VirtualizedMessageList";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";
 import {
   coalesceAdjacentToolMessages,
@@ -46,6 +50,11 @@ import { StructuredReviewReportView } from "@/components/review/StructuredReview
 import { INSPECTOR_SPLIT_MIN_WIDTH_PX } from "@/components/review/MultiReviewInspectorViews";
 import { useWidthAtLeast } from "@/hooks/useWidthAtLeast";
 import { PipelineMessageComposer, usePipelineMessageComposer } from "./PipelineMessageComposer";
+import {
+  PipelineVerificationReport,
+  sessionVerificationReport,
+  verificationReportSearchText,
+} from "./PipelineVerificationReport";
 import { toPipelineTranscriptRows } from "./pipeline-transcript";
 import { useWorkflowTranscriptArtifacts } from "@/hooks/useWorkflowTranscriptArtifacts";
 import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
@@ -89,11 +98,7 @@ export function reviewReportSession(pipeline: BuildPipeline): PipelineSession | 
  * exactly the record of an accepted outcome, and a retry clears both, so their
  * presence is that confirmation.
  */
-function hasAcceptedResultEvidence(
-  session: PipelineSession | undefined,
-  pipeline: BuildPipeline | undefined,
-): boolean {
-  if (!session || !pipeline) return false;
+function hasAcceptedResultEvidence(session: PipelineSession, pipeline: BuildPipeline): boolean {
   if (session.phase === "review") return pipeline.structuredReview !== undefined;
   if (session.phase === "verify")
     return (
@@ -274,6 +279,10 @@ export function PipelineSessionTranscript({
     pipeline.structuredReview && session && reportOwner?.sessionKey === session.sessionKey,
   );
   const reviewReport = session ? sessionReviewReport(pipeline, session) : undefined;
+  const savedVerificationReport = session
+    ? sessionVerificationReport(pipeline, session)
+    : undefined;
+  const hasReport = Boolean(reviewReport || savedVerificationReport);
   const sessionIndex = session ? pipeline.sessions.indexOf(session) : -1;
   // New snapshots state this authority explicitly. For old persisted builds,
   // an idle stage the pipeline has advanced past is the closest evidence, and
@@ -286,6 +295,9 @@ export function PipelineSessionTranscript({
       sessionIndex < pipeline.currentSessionIndex &&
       hasAcceptedResultEvidence(session, pipeline)),
   );
+  // Only fall back to the transcript payload when there is no saved report.
+  // Verify's accepted outcome can include checks absent from the model's answer.
+  const showFinalPayload = !hasReport && structuredResultAccepted;
   // The harness this session actually ran on, not the pipeline's build agent:
   // steps may choose different harnesses, and decoding a Codex transcript
   // through the Claude adapter silently drops its subagent and tool-group parts.
@@ -350,20 +362,45 @@ export function PipelineSessionTranscript({
       // the half-written drafts a provider streams into the text channel
       // while composing its answer.
       return hideMachineOutputText(
-        showOnlyFinalStructuredReviewMessage(transcript, structuredResultAccepted && !reviewReport),
+        showOnlyFinalStructuredReviewMessage(transcript, showFinalPayload),
         // A report the first pass retained as authoritative must survive the
         // second, which cannot tell an accepted result from a draft by shape.
         { retainPayloadKind: "structured-review" },
       );
     }
     if (session?.phase === "verify") {
-      return hideMachineOutputText(
-        showOnlyFinalVerificationMessage(transcript, structuredResultAccepted),
-        { retainPayloadKind: "verification" },
-      );
+      return hideMachineOutputText(showOnlyFinalVerificationMessage(transcript, showFinalPayload), {
+        retainPayloadKind: "verification",
+      });
     }
     return transcript;
-  }, [agentType, reviewReport, session?.phase, structuredResultAccepted, transcript]);
+  }, [agentType, session?.phase, showFinalPayload, transcript]);
+  // A saved verdict without its feedback takes the reason from the accepted
+  // answer itself. The saved verdict stays authoritative, and a provisional
+  // answer is never read.
+  const recoverReason =
+    savedVerificationReport !== undefined &&
+    savedVerificationReport.feedback === undefined &&
+    structuredResultAccepted;
+  const recoveredReason = useMemo(() => {
+    if (!recoverReason) return undefined;
+    const payload = finalTranscriptPayload(transcript, "verification");
+    return payload?.kind === "verification" ? payload.verdict.rationale : undefined;
+  }, [recoverReason, transcript]);
+  const verificationReport =
+    savedVerificationReport && recoveredReason !== undefined
+      ? { ...savedVerificationReport, feedback: recoveredReason }
+      : savedVerificationReport;
+  // Find searches the report too: it replaced the accepted answer in the
+  // transcript, and the reader expects to find what it says.
+  const reportRef = useRef<HTMLElement>(null);
+  const reportSearchText = verificationReport
+    ? verificationReportSearchText(verificationReport, pipeline.taskSnapshot)
+    : null;
+  const findSupplement = useMemo<FindSupplement | null>(
+    () => (reportSearchText === null ? null : { text: reportSearchText, root: reportRef }),
+    [reportSearchText],
+  );
   // Records are parsed afresh on every read, so a coalesced run's surviving id
   // is remembered by member id here. Merged after the rows above are hidden, so
   // tool runs either side of a withheld document become one block.
@@ -478,11 +515,18 @@ export function PipelineSessionTranscript({
   // A wide inspector shows the report beside the transcript rather than under
   // its last message, so both can be read at once.
   const [measureRef, wide] = useWidthAtLeast<HTMLDivElement>(INSPECTOR_SPLIT_MIN_WIDTH_PX);
-  const reportBeside = wide && reviewReport !== undefined;
-  const showReviewReport = visible && reviewReport !== undefined && !reportBeside;
-  const reviewReportView = reviewReport ? (
+  const reportBeside = wide && hasReport;
+  const reportClass = reportBeside ? undefined : "mx-auto max-w-3xl";
+  const reportView = verificationReport ? (
+    <PipelineVerificationReport
+      ref={reportRef}
+      report={verificationReport}
+      snapshot={pipeline.taskSnapshot}
+      className={reportClass}
+    />
+  ) : reviewReport ? (
     <StructuredReviewReportView
-      className={reportBeside ? undefined : "mx-auto max-w-3xl"}
+      className={reportClass}
       report={reviewReport}
       heading={
         (pipeline.reviewers?.length ?? 0) > 1
@@ -496,6 +540,7 @@ export function PipelineSessionTranscript({
       showRawJson={false}
     />
   ) : null;
+  const showReportBelow = visible && hasReport && !wide;
   return (
     <div
       ref={measureRef}
@@ -559,11 +604,11 @@ export function PipelineSessionTranscript({
                     ) : undefined
                   }
                   footer={
-                    showReviewReport || showThinking || signInCard ? (
+                    showReportBelow || showThinking || signInCard ? (
                       <>
                         {signInCard}
-                        {showReviewReport ? (
-                          <div className="px-3 py-3 @sm:px-6">{reviewReportView}</div>
+                        {showReportBelow ? (
+                          <div className="px-3 py-3 @sm:px-6">{reportView}</div>
                         ) : null}
                         {showThinking ? (
                           <AgentTurnStatusRow
@@ -593,6 +638,7 @@ export function PipelineSessionTranscript({
                   find={{
                     isActive: ownsGlobalShortcuts && visible,
                     getSearchText: getNativeMessageSearchText,
+                    supplement: findSupplement,
                   }}
                 />
               </TranscriptSignInOwnerContext.Provider>
@@ -623,7 +669,7 @@ export function PipelineSessionTranscript({
           </div>
         )}
       </div>
-      {reportBeside ? <ReportBeside>{reviewReportView}</ReportBeside> : null}
+      {reportBeside ? <ReportBeside key={sessionKey}>{reportView}</ReportBeside> : null}
     </div>
   );
 }
@@ -635,7 +681,7 @@ function currentStageSession(pipeline: BuildPipeline): PipelineSession | undefin
 }
 
 /**
- * The review report in its own column beside the transcript. It scrolls on
+ * The stage report in its own column beside the transcript. It scrolls on
  * its own and takes the transcript's height, never adding its own: a long
  * report must not grow the inspector past the window.
  */

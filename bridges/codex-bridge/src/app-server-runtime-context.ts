@@ -63,6 +63,17 @@ export interface CodexRuntimeCallbacks {
   recoverAfterGenerationChange: CodexRuntimeLifecycle["recoverAfterGenerationChange"];
 }
 
+/** One remembered steer: see `CodexRuntimeContext.steerRequests`. */
+export interface SteerRequestRecord {
+  threadId: string;
+  turnId: string;
+  inputDigest: string;
+  state: "accepted" | "unknown";
+  requestedAt: string;
+  /** Coordinator questions this steer supersedes, when it supersedes any. */
+  questionsBefore?: readonly string[];
+}
+
 export class CodexRuntimeContext {
   readonly options: AppServerRuntimeOptions;
   readonly registry: ThreadRegistry;
@@ -212,16 +223,7 @@ export class CodexRuntimeContext {
    * request here prevents a confirmed response from being dispatched twice and
    * tells an ambiguous retry that it must reconcile before doing anything.
    */
-  readonly steerRequests = new Map<
-    string,
-    {
-      threadId: string;
-      turnId: string;
-      inputDigest: string;
-      state: "accepted" | "unknown";
-      requestedAt: string;
-    }
-  >();
+  readonly steerRequests = new Map<string, SteerRequestRecord>();
   /**
    * Executable command catalogue: built-ins, prompt templates and the private
    * skill registry. Shared by the picker route, `/help` and prompt dispatch so

@@ -1,9 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { StorageService } from "./service.js";
-import { storageInternals } from "./test-support.js";
+import { createProject, StorageService } from "./service.js";
+import type { KanbanTask } from "./shared.js";
+import { hasStore, readStoredValue, seedStore, storageInternals } from "./test-support.js";
+
+/** Makes every whole-board save of the Kanban store fail until restored. */
+function failWholeBoardSaves(storage: StorageService): () => void {
+  const { context } = storageInternals(storage);
+  const save = context.saveJson.bind(context);
+  const spy = spyOn(context, "saveJson").mockImplementation(async (file, ...rest) => {
+    if (path.basename(file) === "kanban.json") throw new Error("injected board save failure");
+    return save(file, ...rest);
+  });
+  return () => spy.mockRestore();
+}
 
 async function withStoragePair<T>(
   run: (first: StorageService, second: StorageService, dataDir: string) => Promise<T>,
@@ -20,6 +32,70 @@ async function withStoragePair<T>(
 }
 
 describe("StorageService Kanban mutation serialization", () => {
+  test("numbers survive edits and project renames, and deletion never recycles a number", async () => {
+    await withStoragePair(async (first, second) => {
+      const project = await first.addProject(
+        createProject("https://github.com/acme/orkestrator-v2.git"),
+      );
+      const other = await first.addProject(createProject("https://github.com/acme/ork.git"));
+      const task = await first.kanban.addKanbanTask(project.id, "First", "");
+      expect(task.ticketNumber).toBe("ork-1");
+      expect((await second.kanban.addKanbanTask(other.id, "Other", "")).ticketNumber).toBe(
+        "ork2-1",
+      );
+      await first.updateProject(project.id, { name: "Renamed" });
+      const patch = { title: "Edited", ticketNumber: "fake-42" };
+      expect((await second.kanban.updateKanbanTask(task.id, patch)).ticketNumber).toBe("ork-1");
+      await first.kanban.deleteKanbanTask(task.id);
+      expect((await second.kanban.addKanbanTask(project.id, "Next", "")).ticketNumber).toBe(
+        "ork-2",
+      );
+    });
+  });
+
+  test("a create that fails on the whole-board path consumes no number", async () => {
+    await withStoragePair(async (storage, second, dataDir) => {
+      // A fresh database has no board rows yet, so the first create saves the
+      // board whole.
+      expect(hasStore(dataDir, "kanban.json")).toBe(false);
+      const restore = failWholeBoardSaves(storage);
+      try {
+        await expect(storage.kanban.addKanbanTask("project-1", "Lost", "")).rejects.toThrow(
+          "injected board save failure",
+        );
+      } finally {
+        restore();
+      }
+      expect(hasStore(dataDir, "kanban.json")).toBe(false);
+      expect(hasStore(dataDir, "kanban-numbers.json")).toBe(false);
+      const created = await second.kanban.addKanbanTask("project-1", "Kept", "");
+      expect(created.ticketNumber).toBe("task-1");
+
+      // A legacy board repeating an id is held whole as a document.
+      const [row] = readStoredValue<KanbanTask[]>(dataDir, "kanban.json")!;
+      seedStore(dataDir, "kanban.json", [row, row]);
+      const numbers = readStoredValue(dataDir, "kanban-numbers.json");
+      const restoreAgain = failWholeBoardSaves(second);
+      try {
+        await expect(second.kanban.addKanbanTask("project-2", "Lost", "")).rejects.toThrow(
+          "injected board save failure",
+        );
+      } finally {
+        restoreAgain();
+      }
+      expect(readStoredValue(dataDir, "kanban-numbers.json")).toEqual(numbers);
+      const retried = await storage.kanban.addKanbanTask("project-2", "Retried", "");
+      expect(retried.ticketNumber).toBe("task2-1");
+      expect((await storage.kanban.addKanbanTask("project-1", "Next", "")).ticketNumber).toBe(
+        "task-2",
+      );
+      expect(readStoredValue(dataDir, "kanban-numbers.json")).toEqual([
+        { projectId: "project-1", stub: "task", last: 2 },
+        { projectId: "project-2", stub: "task2", last: 1 },
+      ]);
+    });
+  });
+
   test("validates initial status and appends direct creations to each project column", async () => {
     await withStoragePair(async (storage) => {
       await expect(
@@ -83,6 +159,9 @@ describe("StorageService Kanban mutation serialization", () => {
 
       const tasks = await first.kanban.getKanbanTasks("project-1");
       expect(tasks).toHaveLength(12);
+      expect(new Set(tasks.map((task) => task.ticketNumber))).toEqual(
+        new Set(Array.from({ length: 12 }, (_, i) => `task-${i + 1}`)),
+      );
       expect(new Set(tasks.map((task) => task.title)).size).toBe(12);
       expect(new Set(tasks.map((task) => task.order))).toEqual(
         new Set(Array.from({ length: 12 }, (_, index) => index)),
@@ -103,6 +182,7 @@ describe("StorageService Kanban mutation serialization", () => {
         }),
       ]);
       expect(retried.id).toBe(created.id);
+      expect(retried.ticketNumber).toBe("task-1");
       expect(await first.kanban.getKanbanTasks("project-1")).toHaveLength(1);
 
       const [firstComment, secondComment] = await Promise.all([

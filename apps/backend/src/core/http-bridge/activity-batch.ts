@@ -81,6 +81,9 @@ export class HttpBridgeActivityBatchReader {
       entries.set(sessionId, {
         state: entry.activity,
         ...(asyncQuestionItemIds.length ? { asyncQuestionItemIds } : {}),
+        ...(entry.asyncQuestionEpoch !== undefined
+          ? { asyncQuestionEpoch: entry.asyncQuestionEpoch }
+          : {}),
         ...(entry.readyForInput !== undefined ? { readyForInput: entry.readyForInput } : {}),
         ...(entry.completionPending !== undefined
           ? { completionPending: entry.completionPending }

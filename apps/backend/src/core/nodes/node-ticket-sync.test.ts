@@ -39,6 +39,7 @@ describe("command node to leaf", () => {
       description: "Do the thing",
       status: "backlog",
     });
+    expect(copy?.ticketNumber).toMatch(/^[a-z]+-1$/);
     expect(copy?.sync?.replica).toMatchObject({
       controllerId: COMMAND_ID,
       sourceProjectId: f.commandProject.id,
@@ -48,6 +49,7 @@ describe("command node to leaf", () => {
     await f.command.kanban.addKanbanComment(ticket.id, "Looks good");
     await f.sync.sync(LEAF_ID);
     expect(await f.leafTicket(ticket.id)).toMatchObject({
+      ticketNumber: copy?.ticketNumber,
       title: "Ship it now",
       status: "review",
       comments: [expect.objectContaining({ text: "Looks good" })],
@@ -175,14 +177,56 @@ describe("leaf to command node", () => {
     await f.sync.sync(LEAF_ID);
     expect(await f.commandTicket(created.id)).toMatchObject({
       projectId: f.commandProject.id,
+      ticketNumber: expect.stringMatching(/^[a-z]+-1$/),
       title: "Made on the leaf",
       description: "Body",
     });
     const copy = await f.leafTicket(created.id);
+    expect(copy?.ticketNumber).toBe(created.ticketNumber);
     expect(copy?.sync?.replica?.pendingCreate).toBeUndefined();
     expect(copy?.sync?.replica?.seq).toBeGreaterThan(0);
     // Tickets from before sync stay on the leaf (not adopted).
     expect(await f.commandTicket(before.id)).toBeNull();
+  });
+
+  test("tickets created on both machines while apart get board-unique numbers on each", async () => {
+    const f = await fleet();
+    await f.sync.sync(LEAF_ID);
+    f.link.connected = false;
+    const onCommand = [];
+    for (const title of ["C1", "C2", "C3"]) {
+      onCommand.push(await f.command.kanban.addKanbanTask(f.commandProject.id, title, ""));
+    }
+    const onLeaf = [];
+    for (const title of ["L1", "L2"]) {
+      onLeaf.push(await f.leaf.kanban.addKanbanTask(f.leafProject.id, title, ""));
+    }
+    f.link.connected = true;
+    await f.sync.sync(LEAF_ID);
+    await f.sync.sync(LEAF_ID);
+
+    const numbers = async (board: "command" | "leaf") => {
+      const tasks =
+        board === "command"
+          ? await f.command.kanban.getKanbanTasks(f.commandProject.id)
+          : await f.leaf.kanban.getKanbanTasks(f.leafProject.id);
+      return new Map(tasks.map((task) => [task.title, task.ticketNumber!]));
+    };
+    const command = await numbers("command");
+    const leaf = await numbers("leaf");
+    for (const board of [command, leaf]) {
+      expect([...board.keys()].sort()).toEqual(["C1", "C2", "C3", "L1", "L2"]);
+      // One stub per board, every number used once, none skipped.
+      const stubs = new Set([...board.values()].map((number) => number.replace(/-\d+$/, "")));
+      expect(stubs.size).toBe(1);
+      const suffixes = [...board.values()].map((number) => Number(number.split("-").pop()));
+      expect(suffixes.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+    }
+    // Each machine keeps the numbers it gave its own tickets.
+    for (const ticket of onCommand) expect(command.get(ticket.title)).toBe(ticket.ticketNumber);
+    for (const ticket of onLeaf) expect(leaf.get(ticket.title)).toBe(ticket.ticketNumber);
+    // Numbers are not synced: the same ticket can carry another number elsewhere.
+    expect([...command].some(([title, number]) => leaf.get(title) !== number)).toBe(true);
   });
 
   test("criteria results and work on the leaf merge without conflicts and show where the work runs", async () => {

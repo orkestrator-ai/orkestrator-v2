@@ -69,7 +69,7 @@ const BUILDER_PHRASES: Record<GraphBuiltInPromptId, string> = {
   "pipeline-rework": "Rework this ticket: fix its unmet acceptance criteria:",
   verify: "Verify the committed branch changes against this ticket:",
   "pull-request-description": "Write the pull request title and description",
-  "resolve-conflicts": "Fetch origin, merge origin/main, and resolve every merge conflict",
+  "resolve-conflicts": 'Fetch the target with `git fetch --no-tags origin "refs/heads/main"`',
 };
 
 function example<T = unknown>(name: string): T {

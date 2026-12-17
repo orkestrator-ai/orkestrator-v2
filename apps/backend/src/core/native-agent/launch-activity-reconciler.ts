@@ -34,6 +34,7 @@ import {
   resolveStartupLaunchFromSettings,
 } from "./service-shared.js";
 import {
+  coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
   coordinatorRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -104,6 +105,18 @@ type NativeActivitySourceEntry = {
   state: AgentActivityState;
   updatedAt: string;
   inlineQuestion?: true;
+};
+
+/**
+ * The unanswered inline question IDs one session's last sweep found, before
+ * manual Done marks hid any, and the bridge epoch they were read under. Kept
+ * apart from what is shown so an ID a full bridge list no longer names
+ * survives a Done mark that is later cleared.
+ */
+type InlineQuestionMemory = {
+  providerSessionId: string;
+  unansweredIds: readonly string[];
+  epoch?: string;
 };
 
 type ObservedSessionActivity = {
@@ -201,6 +214,7 @@ export class NativeAgentLaunchActivityReconciler {
   private readonly activityAttempts = new Map<string, number>();
   /** Last provider-owned state per durable session, used for exact turn edges. */
   private readonly observedSessionActivity = new Map<string, ObservedSessionActivity>();
+  private readonly inlineQuestionMemory = new Map<string, InlineQuestionMemory>();
   /**
    * Environments whose exact completion edge has not yet reached the PR
    * monitor. Delivery is retried by later sweeps, while the set coalesces
@@ -1092,18 +1106,23 @@ export class NativeAgentLaunchActivityReconciler {
                 settledIdle = false;
                 return;
               }
+              const questionEpoch = observation?.asyncQuestionEpoch;
               const questionIds = this.inlineQuestionCandidates(
                 session,
                 observation?.asyncQuestionItemIds ?? [],
+                questionEpoch,
               );
-              const pendingIds = questionIds.length
-                ? await pendingAsyncQuestionIds(questionIds, session, (key) =>
-                    this.storage.getPromptQueue(key),
+              const questions = questionIds.length
+                ? await this.pendingInlineQuestions(
+                    session,
+                    environment.projectId,
+                    questionIds,
                   ).catch((error) => {
                     nonProviderReadFailed = true;
                     throw error;
                   })
-                : [];
+                : { unanswered: [], shown: [] };
+              const pendingIds = questions.shown;
               // A dispatch during the queue read (an answer, say) fences this
               // answer. Omitting the session would let the commit below
               // publish idle and clear its other questions' attention.
@@ -1111,6 +1130,11 @@ export class NativeAgentLaunchActivityReconciler {
                 fenceSession(session);
                 return;
               }
+              this.inlineQuestionMemory.set(session.key, {
+                providerSessionId: session.providerSessionId,
+                unansweredIds: questions.unanswered,
+                ...(questionEpoch !== undefined ? { epoch: questionEpoch } : {}),
+              });
               const taskInputDeclined =
                 (activity === "waiting" || pendingIds.length > 0) &&
                 (await this.declineOpeningTaskInput(session, groupProvider).catch(() => false));
@@ -1263,6 +1287,11 @@ export class NativeAgentLaunchActivityReconciler {
         this.observedSessionActivity.delete(key);
       }
     }
+    for (const [key, memory] of this.inlineQuestionMemory) {
+      if (liveSessionsByKey.get(key) !== memory.providerSessionId) {
+        this.inlineQuestionMemory.delete(key);
+      }
+    }
     this.observations.retainSessions(liveSessionsByKey);
     this.observations.retainGroups(new Set(groups.keys()));
 
@@ -1315,26 +1344,54 @@ export class NativeAgentLaunchActivityReconciler {
   }
 
   /**
+   * The unanswered IDs, and those of them still shown. Manual Done only
+   * dismisses that coordinator card: it never answers a parked request, and
+   * clearing the mark shows the card again.
+   */
+  private async pendingInlineQuestions(
+    session: PersistedNativeAgentSession,
+    projectId: string,
+    ids: readonly string[],
+  ): Promise<{ unanswered: string[]; shown: string[] }> {
+    const unanswered = await pendingAsyncQuestionIds(ids, session, (key) =>
+      this.storage.getPromptQueue(key),
+    );
+    const conversationId = coordinatorConversationIdFromRuntimeId(session.environmentId);
+    if (!unanswered.length || !conversationId) return { unanswered, shown: unanswered };
+    const { cardIds } = this.storage.clientState.getCoordinatorActionMarks(
+      projectId,
+      conversationId,
+    );
+    if (!cardIds.length) return { unanswered, shown: unanswered };
+    const done = new Set(cardIds);
+    return { unanswered, shown: unanswered.filter((id) => !done.has(id)) };
+  }
+
+  /**
    * The question IDs to check for answers this sweep, oldest first.
    *
    * A provider reports a bounded history of question cards (Codex keeps the
    * newest {@link SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds}).
    * Once that history is full, an ID missing from it may have been pushed out
    * by newer cards rather than withdrawn, and its card is still answerable in
-   * the transcript. Keep such an ID while it is unanswered. A history below
-   * the cap is complete, so an ID it no longer lists was withdrawn (a rewind).
+   * the transcript. Keep such an ID while it is unanswered, whether or not a
+   * Done mark hides it now. A history below the cap is complete, so an ID it
+   * no longer lists was withdrawn (a rewind). So was every ID the bridge no
+   * longer lists once its question epoch changes, full list or not.
    */
   private inlineQuestionCandidates(
     session: PersistedNativeAgentSession,
     reported: readonly string[],
+    epoch: string | undefined,
   ): string[] {
     if (reported.length < SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds) {
       return [...reported];
     }
-    const previous = this.observedSessionActivity.get(session.key);
-    if (previous?.providerSessionId !== session.providerSessionId) return [...reported];
+    const memory = this.inlineQuestionMemory.get(session.key);
+    if (memory?.providerSessionId !== session.providerSessionId) return [...reported];
+    if (memory.epoch !== epoch) return [...reported];
     const listed = new Set(reported);
-    const evicted = (previous.inlineQuestionIds ?? []).filter((id) => !listed.has(id));
+    const evicted = memory.unansweredIds.filter((id) => !listed.has(id));
     return [...evicted.slice(-MAX_EVICTED_INLINE_QUESTION_IDS), ...reported];
   }
 

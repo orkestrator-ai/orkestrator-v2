@@ -3,7 +3,7 @@
  *
  * The pipeline's loop is a sequence of rounds (`iteration`): Build or Rework,
  * the review package and its validation, Review, Address, Verify, and in the last
- * round Ship and conflict resolution. Restarting a step returns the pipeline
+ * round PR and conflict resolution. Restarting a step returns the pipeline
  * to that step's round and position; every session at or after that point is
  * superseded. The code is not rewound: the new run starts on the current
  * worktree, including what later rounds committed.
@@ -66,18 +66,26 @@ export function restartStepOrder(request: PipelineRestartRequest): number {
  */
 export function supersedeSessionsFrom(
   pipeline: Pick<BuildPipeline, "sessions">,
-  point: { iteration: number; order: number },
+  point: { iteration: number; order: number; deliverySession?: PipelineSession },
   rewindId: string,
   at: string,
   /** Sessions a restart keeps though they sit at the point: a reopened panel's reviewers. */
   keep: (session: PipelineSession) => boolean = () => false,
 ): number {
+  // PR and resolution can alternate within a single iteration. For a live
+  // delivery node, preserve earlier sessions and replace its exact suffix.
+  const deliveryStart =
+    point.deliverySession && !isSupersededPipelineSession(point.deliverySession)
+      ? pipeline.sessions.indexOf(point.deliverySession)
+      : -1;
   let superseded = 0;
-  for (const session of pipeline.sessions) {
+  for (const [index, session] of pipeline.sessions.entries()) {
     if (isSupersededPipelineSession(session) || keep(session)) continue;
     const after =
-      session.iteration > point.iteration ||
-      (session.iteration === point.iteration && sessionStepOrder(session) >= point.order);
+      deliveryStart >= 0
+        ? index >= deliveryStart
+        : session.iteration > point.iteration ||
+          (session.iteration === point.iteration && sessionStepOrder(session) >= point.order);
     if (!after) continue;
     session.supersededBy = rewindId;
     session.supersededAt = at;

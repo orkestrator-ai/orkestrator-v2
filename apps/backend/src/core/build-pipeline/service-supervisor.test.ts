@@ -1228,7 +1228,7 @@ describe("BuildPipelineService", () => {
         const resolved = provider.sent.find(
           (call) => provider.phases.get(call.sessionId) === "resolve-conflicts",
         );
-        expect(resolved?.prompt).toContain("merge origin/main");
+        expect(resolved?.prompt).toContain('git fetch --no-tags origin "refs/heads/main"');
         expect(
           invocations.some(
             ({ command }) =>

@@ -554,7 +554,7 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
       const entry = node(plan, id);
       if (!stage || (entry.kind !== "agent" && entry.kind !== "system")) continue;
       if (stage.key === "pr" || (stage.key === "resolve-conflicts" && entry.kind === "system")) {
-        // Today's Ship session pushes and opens the pull request, and conflict
+        // The pipeline's PR session publishes, and post-publication conflict
         // resolution pushes. Agent nodes never push (D12): the agent only
         // describes or commits, and a system node does the side effect.
         expect(stage.turn).toBe("write");
@@ -646,7 +646,7 @@ describe("Build Pipeline template ↔ build-pipeline supervisor", () => {
     expect(route(plan, { iteration: 2, values }).has("rework")).toBe(true);
   });
 
-  test("routing after Ship: conflicts open conflict resolution", () => {
+  test("routing after the PR stage: conflicts open conflict resolution", () => {
     expect(
       (template.types ?? []).find((type) => type.name === "pull-request-state")!.schema,
     ).toMatchObject({

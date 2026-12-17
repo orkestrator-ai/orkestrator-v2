@@ -139,6 +139,13 @@ interface VirtualizedMessageListProps<TMessage> {
     getSearchText: SearchTextGetter<TMessage> | ((message: TMessage) => string);
     /** Semantic projection whose `text` equals `getSearchText`'s result. */
     getSearchProjection?: (message: TMessage) => SearchProjection;
+    /**
+     * Searchable content outside the rows (a stage report beside or below the
+     * transcript), found after the last row. `text` must equal the text of
+     * the root's `[data-agent-chat-search-content]` elements in document
+     * order, joined by line breaks. Keep its identity while it is unchanged.
+     */
+    supplement?: FindSupplement | null;
   };
   annotation?: {
     enabled: boolean;
@@ -161,6 +168,17 @@ const VIRTUOSO_VIEWPORT_MARGIN = { top: 400, bottom: 200 };
 const VIRTUOSO_STYLE = { height: "100%" };
 
 const EMPTY_SEARCH_TEXT = () => "";
+
+export interface FindSupplement {
+  text: string;
+  root: RefObject<HTMLElement | null>;
+}
+
+/** The find item standing for a supplement; its `id` names it to the selection. */
+interface SupplementItem {
+  id: string;
+  text: string;
+}
 const SEARCH_CONTENT_SELECTOR = "[data-agent-chat-search-content]";
 const ROW_SELECTOR = "[data-chat-message-index]";
 /** Keys held as part of a press (shift-click, meta-click); they do not end it. */
@@ -486,6 +504,11 @@ export function VirtualizedMessageList<TMessage>({
   const findNavigationRef = useRef<number | null>(null);
   const handleFindNavigate = useCallback(
     (match: AgentChatFindMatch) => {
+      // A supplement match is past the rows. Its highlight pass scrolls to it.
+      if (match.itemIndex >= messagesRef.current.length) {
+        findNavigationRef.current = null;
+        return;
+      }
       const message = messagesRef.current[match.itemIndex];
       if (controller) {
         const navigated = controller.navigateTo(
@@ -514,10 +537,38 @@ export function VirtualizedMessageList<TMessage>({
   const getSearchProjection =
     find?.getSearchProjection ??
     (find?.getSearchText as SearchTextGetter<TMessage> | undefined)?.projection;
+  const supplement = find?.supplement ?? null;
+  const supplementItem = useMemo<SupplementItem | null>(
+    () => (supplement ? { id: "find-supplement", text: supplement.text } : null),
+    [supplement],
+  );
+  const baseGetSearchText = find?.getSearchText ?? EMPTY_SEARCH_TEXT;
+  const findItems = useMemo(
+    () => (supplementItem ? [...messages, supplementItem as TMessage] : messages),
+    [messages, supplementItem],
+  );
+  const findGetSearchText = useMemo(
+    () =>
+      supplementItem
+        ? (item: TMessage) =>
+            item === (supplementItem as TMessage) ? supplementItem.text : baseGetSearchText(item)
+        : baseGetSearchText,
+    [baseGetSearchText, supplementItem],
+  );
+  const findGetSearchProjection = useMemo(
+    () =>
+      supplementItem && getSearchProjection
+        ? (item: TMessage): SearchProjection =>
+            item === (supplementItem as TMessage)
+              ? { text: supplementItem.text, segments: [] }
+              : getSearchProjection(item)
+        : getSearchProjection,
+    [getSearchProjection, supplementItem],
+  );
   const chatFind = useAgentChatFind({
-    items: messages,
-    getSearchText: find?.getSearchText ?? EMPTY_SEARCH_TEXT,
-    getSearchProjection,
+    items: findItems,
+    getSearchText: findGetSearchText,
+    getSearchProjection: findGetSearchProjection,
     isActive: find?.isActive ?? false,
     ownerRef: rootRef,
     onNavigate: handleFindNavigate,
@@ -882,6 +933,7 @@ export function VirtualizedMessageList<TMessage>({
       return clearHighlights;
     }
 
+    const supplementRootRef = supplement?.root;
     let frame = 0;
     let attempts = 0;
     let passRequested = false;
@@ -1000,9 +1052,29 @@ export function VirtualizedMessageList<TMessage>({
         allRanges.push(...rowRanges.ranges);
         activeRange ??= rowRanges.activeRange;
       }
+      // The supplement is one plain search item after the rows.
+      const supplementRoot = supplementRootRef?.current ?? null;
+      const supplementMatches = matchesByItem.get(messages.length);
+      const supplementRanges =
+        supplementRoot && supplementMatches
+          ? collectRowRanges(supplementRoot, supplementMatches, null)
+          : null;
+      if (supplementRanges) {
+        allRanges.push(...supplementRanges.ranges);
+        activeRange ??= supplementRanges.activeRange;
+      }
 
       cssHighlights.set(matchHighlightName, new Highlight(...allRanges));
       cssHighlights.set(currentHighlightName, new Highlight(...(activeRange ? [activeRange] : [])));
+
+      if (activeRange && activeRange === supplementRanges?.activeRange) {
+        // Outside the rows the controller has no target: bring the match into
+        // its own scroll container, without moving a match already in view.
+        const node = activeRange.startContainer;
+        const element = node instanceof Element ? node : node.parentElement;
+        element?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        return;
+      }
 
       // A match in hidden rich content (a collapsed disclosure body, a
       // diagram's source behind its preview) is revealed first; the next
@@ -1107,6 +1179,7 @@ export function VirtualizedMessageList<TMessage>({
     getSearchProjection,
     matchHighlightName,
     messages,
+    supplement,
   ]);
 
   // Leaving the transcript ends its find session and its temporary reveals.

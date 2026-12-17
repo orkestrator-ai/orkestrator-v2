@@ -28,6 +28,8 @@ import {
   BRANCH_PUSH_SESSION_LABEL,
   isSupersededPipelineSession,
   pipelineReachedPullRequestStage,
+  pendingPrPublication,
+  clearPrPublication,
   reviewValidationStage,
   usesReviewFanout,
   MAX_PIPELINE_SESSION_VERIFICATION_FEEDBACK_LENGTH,
@@ -93,6 +95,7 @@ import {
   reviewPhaseOf,
 } from "./reviewer-rerun.js";
 import { pruneKeyInformationAfterRewind } from "./key-information.js";
+import { followsConflictHandoff } from "./pr-publication.js";
 import {
   codeRewindBackupRef,
   codeRewindRecord,
@@ -813,14 +816,17 @@ export class BuildPipelineLifecycle {
       // complete before it ever received the new prompt.
       if (session?.status !== "idle" || session.phase !== sessionPhaseFor(phase)) return;
       const targetBranch =
-        phase === "creating-pr" && candidate.delivery?.policy !== "push-no-pr"
+        (phase === "creating-pr" || phase === "resolving-conflicts") &&
+        candidate.delivery?.policy !== "push-no-pr"
           ? await this.recovery.selectShipTarget(candidate)
           : (candidate.reviewPackage?.targetBranch ??
             defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(candidate.projectId)));
+      if (phase === "creating-pr") clearPrPublication(session);
       const resumePrompt = resumePromptFor(phase, {
         targetBranch,
         addressFindingsResult: session?.addressFindingsReportKind !== undefined,
         deliveryPolicy: candidate.delivery?.policy,
+        localResolution: pendingPrPublication(candidate),
       });
       const prompt = resumePrompt ? withUnattendedPolicy(resumePrompt) : null;
       if (prompt) {
@@ -1491,7 +1497,19 @@ export class BuildPipelineLifecycle {
       const at = new Date().toISOString();
       const supersededSessions = supersedeSessionsFrom(
         candidate,
-        { iteration, order: restartStepOrder(restart) },
+        {
+          iteration,
+          order: restartStepOrder(restart),
+          // PR and resolver sessions alternate within one round: restarting
+          // a named one replaces it and what followed, never the conflict
+          // handoffs before it. A PR session with no handoff before it is the
+          // round's first publication, and its restart replaces the round's.
+          deliverySession:
+            selectedPhase === "resolve-conflicts" ||
+            (selectedPhase === "pr" && named && followsConflictHandoff(candidate, named))
+              ? named
+              : undefined,
+        },
         rewindId,
         at,
         (session) =>
@@ -1708,7 +1726,7 @@ export class BuildPipelineLifecycle {
   /**
    * Whether this pipeline shipped a pull request that has since merged. A
    * restart would then ship the work a second time. An environment PR with no
-   * Ship session belongs to a reused environment, not to this pipeline.
+   * PR session belongs to a reused environment, not to this pipeline.
    */
   private async pullRequestMerged(pipeline: BuildPipeline): Promise<boolean> {
     if (!pipeline.environmentId || !pipelineReachedPullRequestStage(pipeline)) {

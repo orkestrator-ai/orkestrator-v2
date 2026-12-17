@@ -50,7 +50,7 @@ export const BUILD_PIPELINE_TEMPLATE_STAGES = Object.freeze({
 } as const);
 
 /**
- * What the pipeline learns about its pull request after Ship
+ * What the pipeline learns about its pull request after publication
  * (`PullRequestDetection` in `build-pipeline/service-recovery.ts`). The
  * `open-pull-request` node reports it so a gate can route merge conflicts.
  */
@@ -157,7 +157,7 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
         multiplicity: "one",
         defaultsFrom: ["verify", "addressFindings"],
       },
-      { key: "describer", label: "Ship", multiplicity: "one", defaultsFrom: ["pr"] },
+      { key: "describer", label: "PR", multiplicity: "one", defaultsFrom: ["pr"] },
       {
         key: "resolver",
         label: "Resolve conflicts",
@@ -384,7 +384,7 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
         kind: "gate",
         label: "Verified?",
         description:
-          "Ship only after a passing verdict: complete, with no failed criterion. A run whose rounds end without one fails today.",
+          "Publish only after a passing verdict: complete, with no failed criterion. A run whose rounds end without one fails today.",
         inputs: [
           { name: "verdict", type: "verification-verdict@1" },
           { name: "code", type: "workspace@1" },
@@ -412,7 +412,7 @@ export function buildPipelineBuiltInTemplate(): GraphTemplateV1 {
         kind: "agent",
         label: "Describe pull request",
         description:
-          "Writes the title and body. Today's Ship session also pushes and opens or updates the pull request; agent nodes may not (D12), so the next node does.",
+          "Writes the title and body. The pipeline's PR session also pushes and opens or updates the pull request; agent nodes may not (D12), so the next node does.",
         role: "describer",
         capabilities: { profile: "reviewer" },
         workspaceAccess: "read",

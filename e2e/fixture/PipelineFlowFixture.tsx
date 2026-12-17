@@ -31,9 +31,11 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  * browser checks. `?scenario=` picks it:
  *
  * - `fanout`: a multi-model review in progress — a running reviewer, a failed
- *   one, one queued and one starting — with Verify, Ship and the PR ahead.
+ *   one, one queued and one starting — with Verify, PR and PR status ahead.
+ * - `verify-report`: Rework after a Verify with mixed criterion results.
  * - `live-findings`: `fanout` with a focused reviewer that has reported findings,
  *   in a review whose worktree moved.
+ * - `publication-conflict`: local resolution before the PR can open.
  * - `loops`: a finished pipeline that went round the fix loop once, with its
  *   pull request open and CI failing.
  * - `new`: a pipeline still setting up its environment.
@@ -236,7 +238,7 @@ function loops(): BuildPipeline {
         reviewIssueCounts: { P0: 0, P1: 0, P2: 0 },
       }),
       stage("verify", "verify-2", 1500, 80, { iteration: 1 }),
-      stage("pr", "ship", 1590, 60, { iteration: 1 }),
+      stage("pr", "pr", 1590, 60, { iteration: 1, model: "haiku" }),
       stage("resolve-conflicts", "conflicts", 1660, 90, { iteration: 1 }),
     ],
     verificationResult: "pass",
@@ -580,6 +582,66 @@ function scenario(): BuildPipeline {
     });
     return pipeline;
   }
+  if (name === "verify-report") {
+    const verificationFeedback =
+      "At **390 px**, the inspector covers the last line of the transcript. The desktop layout passes.";
+    return base({
+      phase: "reworking",
+      iteration: 1,
+      currentSessionIndex: 3,
+      taskSnapshot: {
+        ...SNAPSHOT,
+        acceptanceCriteria:
+          "- Lay out the graph from left to right.\n- Keep the full transcript readable on mobile.\n- Support keyboard navigation.",
+      },
+      verificationResult: "fail",
+      verificationFeedback,
+      sessions: [
+        stage("build", "build", 30, 600),
+        stage("review", "review", 640, 120),
+        stage("verify", "verify", 780, 90, {
+          structuredResultStatus: "accepted",
+          verificationResult: "fail",
+          verificationFeedback,
+          messages: [
+            {
+              ...message(
+                "ticket",
+                "Check the pipeline graph and inspector against the acceptance criteria.",
+              ),
+              role: "user",
+            },
+            message(
+              "desktop",
+              "The graph flows left to right at desktop width. I also checked the inspector at the narrow breakpoint.",
+            ),
+            message(
+              "mobile",
+              "I reproduced the overlap in `PipelineFlow.spec.ts` at 390 × 844. The last line stays behind the controls even after scrolling to the bottom.",
+            ),
+          ],
+          acceptanceCriteriaResults: [
+            {
+              id: "ac-1",
+              status: "passed",
+              evidence: "Each stage starts to the right of its predecessor.",
+            },
+            {
+              id: "ac-2",
+              status: "failed",
+              evidence: "The controls obscure the last line at 390 × 844.",
+            },
+            {
+              id: "ac-3",
+              status: "not-checked",
+              evidence: "The mobile check stopped before the keyboard test.",
+            },
+          ],
+        }),
+        stage("rework", "rework", 880, null, { iteration: 1 }),
+      ],
+    });
+  }
   if (name === "ticket-tiles") {
     // A finished run, so the Ticket node can show the last Verify's ticks.
     const pipeline = loops();
@@ -703,6 +765,24 @@ function scenario(): BuildPipeline {
     pipeline.sessions.findLast((session) => session.phase === "verify")!.acceptanceCriteriaResults =
       [{ id: "phone", status: "not-checked", evidence: "Needs a device." }];
     return pipeline;
+  }
+  if (name === "publication-conflict") {
+    return base({
+      phase: "resolving-conflicts",
+      currentSessionIndex: 4,
+      steps: {
+        pr: { agent: "claude", model: "haiku" },
+        "resolve-conflicts": { agent: "claude", model: "opus" },
+      },
+      sessions: [
+        stage("build", "build", 30, 600),
+        stage("review", "review", 640, 120),
+        stage("verify", "verify", 770, 90),
+        stage("pr", "publication", 870, 15, { model: "haiku", prPublication: "conflict" }),
+        stage("resolve-conflicts", "resolution", 890, null),
+      ],
+      verificationResult: "pass",
+    });
   }
   if (name === "loops") return loops();
   if (name === "new") return base({ phase: "waiting-for-setup", sessions: [] });
@@ -1134,7 +1214,9 @@ function seed(): BuildPipeline {
     pipelines: params.has("restore") ? new Map() : new Map([[pipeline.id, pipeline]]),
     buildEnvironmentIds: new Set([pipeline.environmentId]),
   });
-  const shipped = pipeline.sessions.some((session) => session.phase === "pr");
+  const shipped = pipeline.sessions.some(
+    (session) => session.phase === "pr" && session.prPublication !== "conflict",
+  );
   const prUrl = shipped ? "https://github.com/acme/app/pull/42" : null;
   appCommandStore(useEnvironmentStore.def).setState({
     environments: [

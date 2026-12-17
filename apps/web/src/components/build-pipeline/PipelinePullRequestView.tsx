@@ -54,7 +54,7 @@ const CHECK_TONE: Record<PipelineCheckState, string> = {
   pending: "text-amber-400",
 };
 
-/** The checks row on the PR node's face. */
+/** The checks row on the PR status node's face. */
 export function PipelinePullRequestChecks({ checks }: { checks: PrCheckSummary | null }) {
   if (!checks || checks.total === 0) {
     return (
@@ -78,7 +78,7 @@ export function PipelinePullRequestChecks({ checks }: { checks: PrCheckSummary |
 
 const STATE_LABEL = { open: "Open", merged: "Merged", closed: "Closed" } as const;
 
-/** The PR node's inspector: the link, its state and its CI checks. */
+/** The PR status node's inspector: the link, its state and its CI checks. */
 export function PipelinePullRequestView({
   environmentId,
   pullRequest,
@@ -86,7 +86,7 @@ export function PipelinePullRequestView({
 }: {
   environmentId: string;
   pullRequest: PipelinePullRequest | null;
-  /** The pipeline reached Ship, so the environment's PR is its own. */
+  /** The pipeline reached the PR stage, so the environment's PR is its own. */
   shipped: boolean;
 }) {
   const { viewPR } = usePullRequest({ environmentId });

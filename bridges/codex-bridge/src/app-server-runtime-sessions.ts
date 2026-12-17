@@ -30,7 +30,7 @@ import {
   executionPolicyWidenings,
   PolicyWideningRefusedError,
 } from "@orkestrator/protocol/execution-policy-narrowing";
-import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
+import type { CodexRuntimeContext, SteerRequestRecord } from "./app-server-runtime-context.js";
 import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
 import { openAssistantRow } from "./app-server-runtime-rows.js";
@@ -647,11 +647,18 @@ export class CodexRuntimeSessions {
           // The original attempt is when this steer reached app-server, so it,
           // not now, is the instant that divides the two rows. Using `now` here
           // would sweep everything Codex has produced since into the row above.
-          await this.appendAcceptedSteer(context, input, expectedTurnId, {
-            requestedAt: previous.requestedAt,
-            precedingItemIds: reconciled.precedingItemIds,
-            followingItemIds: reconciled.followingItemIds,
-          });
+          await this.appendAcceptedSteer(
+            context,
+            input,
+            expectedTurnId,
+            requestId,
+            {
+              requestedAt: previous.requestedAt,
+              precedingItemIds: reconciled.precedingItemIds,
+              followingItemIds: reconciled.followingItemIds,
+            },
+            previous.questionsBefore,
+          );
           return "accepted";
         }
         // A successful authoritative read found no matching client id, proving
@@ -710,6 +717,14 @@ export class CodexRuntimeSessions {
       return "unavailable";
     }
     const attemptedAt = new Date(this.ctx.now()).toISOString();
+    // Taken before the write: every question rendered by now is above the
+    // steer, wherever app-server places it. Undefined for a steer that
+    // supersedes no coordinator question.
+    const questionsBefore = this.ctx.registry.coordinatorQuestionsBeforeSteer(
+      context,
+      input,
+      requestId,
+    );
     try {
       await this.ctx.options.engine.steerTurn(
         session.threadId,
@@ -747,10 +762,14 @@ export class CodexRuntimeSessions {
         state: "accepted",
         requestedAt,
       });
-      await this.appendAcceptedSteer(context, input, expectedTurnId, {
-        requestedAt,
-        ...ordering,
-      });
+      await this.appendAcceptedSteer(
+        context,
+        input,
+        expectedTurnId,
+        requestId,
+        { requestedAt, ...ordering },
+        questionsBefore,
+      );
       return "accepted";
     } catch (error) {
       // A structured rejection that explicitly says the expected turn is stale
@@ -771,6 +790,7 @@ export class CodexRuntimeSessions {
         inputDigest,
         state: "unknown",
         requestedAt: attemptedAt,
+        ...(questionsBefore ? { questionsBefore } : {}),
       });
       return "unknown";
     }
@@ -817,24 +837,48 @@ export class CodexRuntimeSessions {
         session.threadId,
         requestId,
       );
-      return reconciled.result === "attach" || reconciled.result === "terminal"
-        ? "dispatched"
-        : "unknown";
+      if (reconciled.result !== "attach" && reconciled.result !== "terminal") return "unknown";
+      if (
+        previous?.threadId === session.threadId &&
+        previous.turnId === reconciled.turnId &&
+        previous.questionsBefore
+      ) {
+        this.settleConfirmedSteerQuestions(session.threadId, previous.questionsBefore, reconciled);
+      }
+      return "dispatched";
     } catch {
       return "unknown";
     }
   }
 
-  rememberSteerRequest(
-    requestId: string,
-    record: {
-      threadId: string;
-      turnId: string;
-      inputDigest: string;
-      state: "accepted" | "unknown";
-      requestedAt: string;
-    },
+  /**
+   * A steer whose lost response was confirmed only here still supersedes the
+   * coordinator questions above it. Touches only the question index: the
+   * steer record stays `unknown`, so a retry still reconciles and places the
+   * row, and this route still never attaches, hydrates or refreshes liveness.
+   */
+  private settleConfirmedSteerQuestions(
+    threadId: string,
+    questionsBefore: readonly string[],
+    ordering: { precedingItemIds?: readonly string[]; followingItemIds?: readonly string[] },
   ): void {
+    const context = this.ctx.registry.getThread(threadId);
+    if (!context) return;
+    if (
+      this.ctx.registry.supersedeCoordinatorQuestionsBeforeSteer(context, questionsBefore, ordering)
+    ) {
+      this.persistThreadSessions(context);
+    }
+  }
+
+  private persistThreadSessions(context: ThreadContext): void {
+    for (const sessionId of context.bridgeSessionIds) {
+      const session = this.ctx.registry.getSession(sessionId);
+      if (session) void this.ctx.callbacks.persistSession(session);
+    }
+  }
+
+  rememberSteerRequest(requestId: string, record: SteerRequestRecord): void {
     // Refresh insertion order so the cap retains the most recently used ids.
     this.ctx.steerRequests.delete(requestId);
     this.ctx.steerRequests.set(requestId, record);
@@ -849,7 +893,9 @@ export class CodexRuntimeSessions {
     context: ThreadContext,
     input: string,
     turnId: string,
+    requestId: string,
     ordering: SteerOrdering & { requestedAt: string },
+    questionsBefore?: readonly string[],
   ): Promise<void> {
     // app-server persists a successful steer as another user message inside the
     // active turn. Its live userMessage item is intentionally not rendered by
@@ -857,11 +903,26 @@ export class CodexRuntimeSessions {
     // item boundary and append the text between the two assistant rows. A
     // detach/re-attach reconstructs this same shape from rollout record order.
     const turn = context.activeTurn;
-    if (!turn || turn.turnId !== turnId) return;
+    if (!turn || turn.turnId !== turnId) {
+      // The turn finished first, so the live transcript gets no row for this
+      // steer (a reload rebuilds it from the rollout). Its supersession still
+      // applies, by item ID, keeping questions app-server ordered after it.
+      if (
+        questionsBefore &&
+        this.ctx.registry.supersedeCoordinatorQuestionsBeforeSteer(
+          context,
+          questionsBefore,
+          ordering,
+        )
+      ) {
+        this.persistThreadSessions(context);
+      }
+      return;
+    }
     const state = this.lifecycle.stateFor(context.threadId);
     const placement = turn.placeSteer(ordering);
     if (placement.kind === "before") {
-      this.insertSteerBefore(context, input, turnId, placement.assistantMessageId);
+      this.insertSteerBefore(context, input, turnId, placement.assistantMessageId, requestId);
       await state.coalescer.flushNow();
       this.lifecycle.emitStatus(context);
       return;
@@ -876,6 +937,7 @@ export class CodexRuntimeSessions {
 
     const userMessage = this.ctx.callbacks.appendUserMessage(context, input, []);
     userMessage.turnId = turnId;
+    this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
     const assistantMessage = openAssistantRow(context, state, turn, {
       boundary,
       startedAt: ordering.requestedAt,
@@ -919,6 +981,7 @@ export class CodexRuntimeSessions {
     input: string,
     turnId: string,
     rowId: string,
+    requestId: string,
   ): void {
     const userMessage = this.ctx.callbacks.appendUserMessage(context, input, []);
     userMessage.turnId = turnId;
@@ -931,6 +994,7 @@ export class CodexRuntimeSessions {
       userMessage.createdAt = context.messages[index]!.createdAt;
       context.messages.splice(index, 0, userMessage);
     }
+    this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
     this.ctx.callbacks.bumpMessageRevision(context);
     for (const id of context.bridgeSessionIds) {
       this.ctx.options.emit({
@@ -1205,10 +1269,7 @@ export class CodexRuntimeSessions {
     removed: readonly NormalizedMessage[],
   ): void {
     if (!this.ctx.registry.forgetAsyncQuestionMessages(context, removed)) return;
-    for (const sessionId of context.bridgeSessionIds) {
-      const session = this.ctx.registry.getSession(sessionId);
-      if (session) void this.ctx.callbacks.persistSession(session);
-    }
+    this.persistThreadSessions(context);
   }
 
   /**
@@ -1772,6 +1833,7 @@ export class CodexRuntimeSessions {
   getActivitySnapshot(sessionId: string): {
     activity: "idle" | "working" | "waiting" | "missing";
     asyncQuestionItemIds?: string[];
+    asyncQuestionEpoch?: string;
     contentRevision?: string;
     turnFailed?: true;
     contextGeneration?: string;
@@ -1790,8 +1852,14 @@ export class CodexRuntimeSessions {
     return {
       activity,
       ...(turnFailed ? { turnFailed: true as const } : {}),
+      // The epoch only qualifies a list, so it travels with one. Process-scoped
+      // like the content revision: a restarted bridge never repeats an epoch
+      // an older read saw.
       ...(session.asyncQuestionItemIds.length > 0
-        ? { asyncQuestionItemIds: [...session.asyncQuestionItemIds] }
+        ? {
+            asyncQuestionItemIds: [...session.asyncQuestionItemIds],
+            asyncQuestionEpoch: `${ACTIVITY_PROCESS}:${session.asyncQuestionEpoch ?? 0}`,
+          }
         : {}),
       /*
        * Opaque revision of what the session view shows beyond its activity:
@@ -1802,7 +1870,7 @@ export class CodexRuntimeSessions {
        * read less often. Process-scoped, so a restarted bridge never repeats
        * a revision an older read saw.
        */
-      contentRevision: `${ACTIVITY_PROCESS}:${session.contentEpoch}.${session.messageRevision}:${session.asyncQuestionItemIds.length}`,
+      contentRevision: `${ACTIVITY_PROCESS}:${session.contentEpoch}.${session.messageRevision}:${session.asyncQuestionItemIds.length}.${session.asyncQuestionEpoch ?? 0}`,
       // Only while the thread is attached: a detached thread's next context
       // object starts a new generation anyway.
       ...(thread

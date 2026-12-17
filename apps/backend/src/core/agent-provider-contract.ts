@@ -56,6 +56,8 @@ export interface ProviderActivityObservation {
   state: ProviderActivityState;
   /** Content-free provider item ids that require attention in this session. */
   asyncQuestionItemIds?: string[];
+  /** See `SessionActivityObservation.asyncQuestionEpoch`. */
+  asyncQuestionEpoch?: string;
   /** The composer can accept input even if background work keeps `state` working. */
   readyForInput?: boolean;
   /** A released root turn still owes a response, independently of composer readiness. */

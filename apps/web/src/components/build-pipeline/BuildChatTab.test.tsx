@@ -130,7 +130,9 @@ describe("BuildChatTab backend projection", () => {
       ),
     );
 
-    expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1);
+    // The list read schedules the point read without awaiting it, and the
+    // scoped command client dispatches it on a later tick.
+    await waitFor(() => expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1));
     expect(graphNode("Verify")).toBe(graph);
     expect(screen.getByText("All criteria pass")).toBeTruthy();
 
@@ -347,8 +349,8 @@ describe("BuildChatTab backend projection", () => {
       "Build",
       "Review",
       "Verify",
-      "Ship",
       "PR",
+      "PR status",
       "Notes",
     ]);
     expect(graphNode("Build").hasAttribute("data-flow-placeholder")).toBe(true);

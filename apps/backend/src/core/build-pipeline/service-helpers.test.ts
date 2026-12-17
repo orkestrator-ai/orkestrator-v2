@@ -1600,11 +1600,11 @@ describe("transcript fingerprints", () => {
 describe("pullRequestBaseMismatch", () => {
   const url = "https://github.com/acme/repo/pull/9";
 
-  test("an open pull request against another branch blocks Ship and names both", () => {
+  test("an open pull request against another branch blocks the PR stage and names both", () => {
     const reason = pullRequestBaseMismatch({ url, state: "open", baseBranch: "main" }, "dev");
     expect(reason).toContain(url);
     expect(reason).toContain("targets main, not this pipeline's target branch dev");
-    expect(reason).toContain("Retry Ship to retarget it to dev");
+    expect(reason).toContain("Retry the PR stage to retarget it to dev");
   });
 
   test("requires a known matching base for open and merged pull requests", () => {

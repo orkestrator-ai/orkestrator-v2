@@ -1,6 +1,6 @@
 {
   "name": "orkestrator",
-  "version": "2.41.6-beta",
+  "version": "2.41.7-beta",
   "description": "Run the Orkestrator backend service without the desktop application",
   "homepage": "https://orkestrator.dev",
   "repository": {
@@ -42,7 +42,7 @@
     "@orkestrator/toolchain": "workspace:*"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.4.5"
   },
   "//dependencies": "Only modules scripts/build.ts leaves unbundled belong here; everything else is inlined into dist/ and resources/. tests/cli.test.ts derives this list from the built artifacts and fails if it drifts."
 }

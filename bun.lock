@@ -13,7 +13,7 @@
         "@playwright/test": "^1.65.1",
         "@testing-library/dom": "10.4.2",
         "@testing-library/react": "^16.3.3",
-        "@types/bun": "~1.4.4",
+        "@types/bun": "~1.4.5",
         "@types/node": "^26.6.6",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
@@ -36,7 +36,7 @@
     },
     "apps/backend": {
       "name": "@orkestrator/backend",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@modelcontextprotocol/node": "2.1.2",
         "@modelcontextprotocol/server": "2.5.0",
@@ -62,7 +62,7 @@
     },
     "apps/desktop": {
       "name": "@orkestrator/desktop",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@orkestrator/backend": "workspace:*",
         "@orkestrator/protocol": "workspace:*",
@@ -89,7 +89,7 @@
     },
     "apps/web": {
       "name": "@orkestrator/web",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@dnd-kit/core": "^6.3.1",
         "@dnd-kit/sortable": "^10.0.0",
@@ -163,7 +163,7 @@
     },
     "apps/web-public": {
       "name": "@orkestrator/web-public",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@orkestrator/protocol": "workspace:*",
         "@orkestrator/web": "workspace:*",
@@ -183,20 +183,20 @@
     },
     "bridges/acp-bridge": {
       "name": "acp-bridge",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@agentclientprotocol/sdk": "2.15.0",
         "@orkestrator/protocol": "workspace:*",
       },
       "devDependencies": {
-        "@types/bun": "~1.4.4",
+        "@types/bun": "~1.4.5",
         "@types/node": "^26.6.6",
         "typescript": "~7.0.2",
       },
     },
     "bridges/claude-bridge": {
       "name": "claude-bridge",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.341",
         "@anthropic-ai/sdk": "1.20.0",
@@ -213,7 +213,7 @@
     },
     "bridges/codex-bridge": {
       "name": "codex-bridge",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@hono/node-server": "^2.1.11",
         "@orkestrator/protocol": "workspace:*",
@@ -226,21 +226,21 @@
     },
     "bridges/cursor-bridge": {
       "name": "cursor-bridge",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@cursor/sdk": "1.5.7",
         "@modelcontextprotocol/client": "2.5.0",
         "@orkestrator/protocol": "workspace:*",
       },
       "devDependencies": {
-        "@types/bun": "~1.4.4",
+        "@types/bun": "~1.4.5",
         "@types/node": "^26.6.6",
         "typescript": "~7.0.2",
       },
     },
     "bridges/pi-bridge": {
       "name": "pi-bridge",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@earendil-works/pi-agent-core": "1.9.1",
         "@earendil-works/pi-ai": "1.9.1",
@@ -249,14 +249,14 @@
         "@orkestrator/protocol": "workspace:*",
       },
       "devDependencies": {
-        "@types/bun": "~1.4.4",
+        "@types/bun": "~1.4.5",
         "@types/node": "^26.6.6",
         "typescript": "~7.0.2",
       },
     },
     "packages/cli": {
       "name": "orkestrator",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "bin": {
         "orkestrator": "bin/orkestrator.js",
       },
@@ -271,21 +271,21 @@
     },
     "packages/protocol": {
       "name": "@orkestrator/protocol",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "effect": "4.1.5",
       },
     },
     "packages/toolchain": {
       "name": "@orkestrator/toolchain",
-      "version": "2.41.6-beta",
+      "version": "2.41.7-beta",
       "dependencies": {
         "@orkestrator/protocol": "workspace:*",
         "tar-stream": "3.2.2",
         "yauzl": "3.4.0",
       },
       "devDependencies": {
-        "@types/bun": "~1.4.4",
+        "@types/bun": "~1.4.5",
         "@types/node": "^26.6.6",
         "@types/tar-stream": "3.1.5",
         "@types/yauzl": "3.4.0",
@@ -1115,7 +1115,7 @@
 
     "@types/babel__traverse": ["@types/babel__traverse@7.28.0", "", { "dependencies": { "@babel/types": "^7.28.2" } }, "sha512-8PvcXf70gTDZBgt9ptxJ8elBeBjcLOAcOtoO/mPJjtji1+CdGbHgm77om1GrsPxsiE+uXIpNSK64UYaIwQXd4Q=="],
 
-    "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
+    "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
     "@types/cacheable-request": ["@types/cacheable-request@6.0.3", "", { "dependencies": { "@types/http-cache-semantics": "*", "@types/keyv": "^3.1.4", "@types/node": "*", "@types/responselike": "^1.0.0" } }, "sha512-IQ3EbTzGxIigb1I3qPZc1rWJnH0BmSKv5QYTalEwweFvyBDLSAe24zP0le/hyi7ecGfZVlIVAg4BZqb8WBwKqw=="],
 
@@ -1375,7 +1375,7 @@
 
     "builder-util-runtime": ["builder-util-runtime@9.7.1", "", { "dependencies": { "debug": "^4.3.4", "sax": "^1.2.4" } }, "sha512-LLAn0Ddqz0YIyysCysBkg18qEdAzMASiADSZl5G8gpxsqu1RJrdFAqoAW9suwg0GHKMqrycISFSD/9RqSm5d6g=="],
 
-    "bun-types": ["bun-types@1.4.4", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-yjrJh5oGX7mMPKGd19YXyIjmEuj4G4zNC30bs7PM9Az7NQ3ndF3j6hbeRdvJTRQEhJ/FYQwW0a2moweEi2hMxQ=="],
+    "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
     "bytes": ["bytes@3.1.2", "", {}, "sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg=="],
 

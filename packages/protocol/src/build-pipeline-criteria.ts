@@ -11,6 +11,8 @@ import {
   isSupersededPipelineSession,
   taskSnapshotCriteria,
   type BuildPipeline,
+  type PipelineCriterionResult,
+  type TaskSnapshotCriterion,
   type PipelineSession,
 } from "./build-pipeline.js";
 import {
@@ -20,6 +22,24 @@ import {
   TICKET_SECTION_LIMITS,
   type AcceptanceCriterion,
 } from "./ticket-sections.js";
+
+/**
+ * Rework gets failed criteria appended to the rationale. The Verify report
+ * can omit this exact suffix when it displays the same checks separately.
+ */
+export function unmetCriteriaFeedback(
+  criteria: readonly TaskSnapshotCriterion[],
+  results: readonly PipelineCriterionResult[],
+): string {
+  const failed = results.filter((result) => result.status === "failed");
+  if (failed.length === 0) return "";
+  const text = new Map(criteria.map((criterion) => [criterion.id, criterion.text]));
+  const lines = failed.map((result) => {
+    const criterion = (text.get(result.id) ?? "").replace(/\s+/g, " ").slice(0, 300);
+    return `- ${result.id}: ${criterion}${result.evidence ? ` (${result.evidence})` : ""}`;
+  });
+  return `\n\nUnmet acceptance criteria:\n${lines.join("\n")}`;
+}
 
 export interface PipelineCriteriaView {
   /** The snapshot's criteria, each with the newest live Verify result for it. */

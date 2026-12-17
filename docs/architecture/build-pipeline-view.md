@@ -264,7 +264,7 @@ a transcript.
 - **Line.** Ticket, Setup, then every session in the order it ran, then the PR.
   Package preparation and the validation run make a Prepare node; fan-out
   reviewers of one pass share a column, followed by Consolidation; Address Findings,
-  Verify, Rework, Ship and conflict resolution are one node each. A repeated pass
+  Verify, Rework, PR and conflict resolution are one node each. A repeated pass
   is a new node to the right ("Review 2", "Verify 2", "Rework 2"), never a loop
   back, so the whole history is on the line. Sessions a restart superseded
   are one greyed "Previous attempt" node instead (see
@@ -280,10 +280,10 @@ a transcript.
   command output.
 - **Ahead.** Steps the pipeline will definitely reach are drawn faded
   (`placeholder`): Build, Prepare (fan-out or a configured preparation model),
-  the reviewers or Review, Consolidation (fan-out), Verify, Ship and the PR.
-  Address Findings, Rework, conflict resolution and extra passes are never drawn ahead and
-  never dimmed; they appear when they start. A finished or cancelled pipeline
-  has nothing ahead.
+  the reviewers or Review, Consolidation (fan-out), Verify, PR and PR status.
+  Address Findings, Rework, conflict resolution and extra review passes appear
+  when they start. During local resolution the next PR attempt is drawn ahead.
+  A finished or cancelled pipeline has nothing ahead.
 - **After review.** One rule routes both review paths (`stageAfterReview` in
   `build-pipeline/service-helpers.ts`): the accepted report, a single
   reviewer's or the panel's consolidated one, goes to Address Findings when it has
@@ -355,15 +355,15 @@ a transcript.
   rendered; empty sections omitted), never the bridge prompt. A pipeline without a snapshot shows a placeholder. When the
   board has already loaded the Kanban ticket and it now reads differently, a
   note says so; nothing is fetched for it.
-- **PR.** The environment's pull request (`prUrl`, `prState`) and the PR
-  monitor's `checkSummary`, shown only once the pipeline has a Ship session that
-  opens one (`pipelineReachedPullRequestStage`; an older PR on a reused
+- **PR status.** The environment's pull request (`prUrl`, `prState`) and the PR
+  monitor's `checkSummary`, shown only once the pipeline has a PR session that
+  did not hand off an unpublished conflict (`pipelineReachedPullRequestStage`; an older PR on a reused
   environment is not this pipeline's). The monitor owns polling and its bounds;
   the graph adds no read.
 - **Delivery without a PR.** The line follows the decided policy, or before
   Verify passes the last one seen, so the steps ahead match what the ticket says
   now ([Delivery after Verify](#delivery-after-verify)). `push-no-pr` titles the
-  Ship node and its column "Push". `commit-only` draws no Ship at all. Either way
+  PR node and its column "Push". `commit-only` draws no PR at all. Either way
   the last node reads "No PR" and says what happened ("Branch pushed, no PR
   opened", "Commits kept in the environment"); its inspector has the whole
   sentence (`pipelineDeliverySummary`).
@@ -427,7 +427,7 @@ The graph reads each node's tokens from `PipelineSession.tokenCount` on the
 pipeline record, never from a transcript. The backend writes it for every stage
 session: fan-out reviewers mirror their reviewer record, and every other stage
 (Build, Rework, review-package preparation, a single review, Consolidation,
-Address Findings, Verify, Ship, conflict resolution) is metered by
+Address Findings, Verify, PR, conflict resolution) is metered by
 `recordPipelineSessionUsage` from the same provider status read that drives
 the stage. The provider's cumulative `contextUsage.sessionTokens` is used
 when the status read carries it (the Claude and Codex bridges update it while
@@ -459,7 +459,7 @@ the same check.
   session-wide unattended-input note follows it. A step without instructions
   gets a prompt identical to before, byte for byte.
 - **Which step a stage reads.** Build, Review (single reviewer), Address Findings,
-  Verify, Ship and conflict resolution read their own step
+  Verify, PR and conflict resolution read their own step
   (`pipelineStepInstructions` with `stepKeyForSessionPhase`). Rework reads
   Build's, as it runs on Build's model. Each fan-out reviewer reads its own row
   in `reviewers` (`pipelineReviewerInstructions`), after the panel section, so
@@ -616,7 +616,7 @@ recorded stays. The narrative sections (summary, problem or objective,
 context, solution, what was done, decisions, not done), the tests and the
 update history are cleared only when Build itself runs again, since Build is
 the stage that writes them. Restarting Fix, Review, Address Findings, Verify,
-Ship or conflict resolution keeps them: those stages amend the brief in place,
+PR or conflict resolution keeps them: those stages amend the brief in place,
 and a restart does not rewind the code, so what they recorded still describes
 the worktree the restarted step continues on. "Rewind code to here" is the
 exception: it clears the narrative, tests and update history because they may
@@ -656,7 +656,7 @@ skip review.
 
 When the Build turn ends, the supervisor reads the report before package
 preparation starts (`build-pipeline/build-stop.ts`), so no preparation,
-validation, review, Address, Verify or Ship session is opened:
+validation, review, Address, Verify or PR session is opened:
 
 - `no-work-needed` (the default kind) completes the pipeline. The ticket moves
   to review with a comment giving the reason, as a GitHub or Linear source's
@@ -903,7 +903,7 @@ keeps it while the pipeline exists.
 "Restart from here" (`restart_build_pipeline_step`) on any live step — Build,
 Rework, Prepare or its validation, a reviewer (the whole review pass reruns),
 consolidation (it alone reruns while its round's reports survive, otherwise the
-whole pass), Review, Address Findings, Verify, Ship or conflict resolution — rewinds
+whole pass), Review, Address Findings, Verify, PR or conflict resolution — rewinds
 the pipeline to that step's own round and position and runs it again. The
 backend (`restartLocatedStage` in `build-pipeline/service-lifecycle.ts`, rules
 in `build-pipeline/rewind.ts`):
@@ -951,8 +951,8 @@ in `build-pipeline/rewind.ts`):
   In progress; a durable pending flag and retry deadline retry Kanban failures at
   most once every 30 seconds, including across backend reloads, without
   dispatching the restarted stage again or writing on each intervening tick. The next terminal outcome
-  reconciles it again and its comments dedupe. A Ship after an earlier Ship is told the existing PR URL and updates
-  (or reopens) that PR instead of creating one. Ship fails if the provider finishes
+  reconciles it again and its comments dedupe. When the pipeline already has a PR, the next PR session gets its URL
+  and updates or reopens it. The PR stage fails if the provider finishes
   with the PR still closed. A pipeline whose PR has merged
   refuses restarts.
 
@@ -1047,7 +1047,7 @@ action.
    workspace was recreated or the branch moved by hand. Pause and cancel still
    wait for the reset.
 4. **Pushed commits and the pull request.** When the upstream had commits the
-   reset dropped, every Ship until a live Ship completes after the rewind is
+   reset dropped, each PR or Push session until the first successful push is
    told to push with `git push --force-with-lease` (never plain `--force`, never
    pulling the remote commits back) and still updates, or reopens, the same
    pull request. The pull request then shows the rewound history.
@@ -1055,7 +1055,7 @@ action.
 The previous-attempt inspector says the code was reset, from and to which
 commits and how many commits it dropped, and names the backup ref. The
 pipeline never prunes the backup refs. A code rewind that ages out of the
-50-rewind record also stops telling Ship to force-push.
+50-rewind record also stops telling the PR or Push stage to force-push.
 
 `retry_build_pipeline_reviewer` reruns one failed reviewer of the current pass,
 keeps the rest of the panel, discards a started consolidation, and resumes a
@@ -1071,41 +1071,52 @@ describes; "Restart from here" on a reviewer still reruns the whole panel.
 `deliverVerifiedWork` (`build-pipeline/service-recovery.ts`) acts on the ticket's
 policy when Verify passes or is skipped; the policies and who chooses them are
 in [tickets.md](tickets.md#delivery). The decision is saved before creating a
-Ship session, so a failed session creation and retry keep the same policy.
-Resuming a paused push-only Ship explicitly forbids opening or editing a PR.
+delivery session, so a failed session creation and retry keep the same policy.
+Resuming a paused Push session explicitly forbids opening or editing a PR.
 
 - **`open-pr`** starts the PR stage, the only stage that opens a pull request:
   every other stage's prompt (`pullRequestStageOnlyRule` in
   `build-pipeline/prompts.ts`) forbids creating, retargeting, editing or
   merging one, because a bare `gh pr create` targets the repository's default
-  branch, which may be production rather than the project's target. Ship
+  branch, which may be production rather than the project's target. The PR stage
   records the project's PR base branch (else its default branch, else `main`)
   before dispatch. Retries, resumes, and conflict resolution use this same
-  target. An explicit Ship restart reads the current setting for the new
+  target. An explicit PR restart reads the current setting for the new
   attempt. An older in-flight turn with no recorded target needs a retry before
-  it can record delivery. Ship creates with `gh pr create --base <target>`, retargets existing
+  it can record delivery. The PR stage creates with `gh pr create --base <target>`, retargets existing
   PRs with `gh pr edit --base <target>`, and reopens a closed PR only after
-  GitHub confirms its base. Ship and conflict resolution require a matching
+  GitHub confirms its base. The PR stage and resolver require a matching
   base before recording a PR, including one already merged. The supervisor
-  keeps checking when GitHub has yet to list the PR. During Ship and its
-  conflict stage, monitor observations cannot update delivery metadata. Ship
-  fetches the exact
-  remote base before pushing and checks mergeability in a temporary Git
-  directory without the local merge drivers. On conflict, it merges the
-  fetched commit using the repository’s merge tooling, resolves and verifies
-  the result, and retries within three catch-up passes. Verified commits
-  stay in history. Ship repeats the check against the pushed commit and
-  current base immediately before creating, reopening or editing the PR.
+  keeps checking until GitHub lists the PR and reports whether the open PR
+  conflicts. A merged PR needs no mergeability result. During these stages,
+  monitor observations cannot update delivery metadata.
+
+  The PR model checks the exact remote base without local merge drivers before
+  pushing and again before each GitHub write. On conflict it stops without
+  merging. The backend checks the workspace head against origin. When there
+  is no matching open PR or the push is missing, it independently checks the
+  fetched base using the graph publisher's driver-free merge check.
+  A confirmed conflict is recorded on that PR session (`prPublication`).
+  Resolve conflicts uses its own configured model, commits locally with the
+  repository's merge tooling and validation, and hands a clean checkout back to a fresh PR
+  session on the same target. The graph shows the next PR attempt ahead.
+  If a conflict remains after three handoffs, the pipeline stops for intervention. A restart
+  from a local resolver supersedes any later publication attempts too.
+
+  If GitHub reports a conflict on the published PR, Resolve conflicts pushes
+  the resolution directly and the supervisor checks GitHub again. Neither
+  resolver may change the PR itself or rebase the verified commits.
+
   The Build Pipeline graph's publisher checks the configured base and asks
   for manual retargeting if an existing PR points elsewhere. It routes an unpublished conflict to its resolver and
   repeats publication with the resolved workspace, up to three publication
   attempts. The mergeability check and GitHub write are separate operations. Either ref
   can still move after the last check, and the existing post-publication
   conflict stage remains available.
-- **`push-no-pr`** starts the same Ship stage (`pr` session, `creating-pr` phase,
+- **`push-no-pr`** starts the Push stage (`pr` session, `creating-pr` phase,
   the Pull request step's model and instructions) under
   `BRANCH_PUSH_SESSION_LABEL`, with `pushBranchPrompt`: commit what remains, push,
-  open nothing. Retry, restart, pause, usage and the transcript are Ship's, and a
+  open nothing. Retry, restart, pause, usage and the transcript use the PR stage machinery, and a
   code rewind's force-with-lease rule still applies. It is an agent turn rather
   than a backend push because Verify allows uncommitted leftovers and only a turn
   can judge which are part of the work. It cannot be skipped. When the turn ends,
@@ -1120,9 +1131,8 @@ A run without a PR is a clean success: `phase` is `complete`, and the Kanban
 ticket moves to Review as usual, with a comment saying what happened. Compared
 with a run that opened a PR, it never reaches `detect_pr`, the conflict stage or
 `pr_monitor_watch`, and writes no `prUrl` to the ticket or the environment.
-Checks that a pull request belongs to this pipeline count only a Ship that opens
-one, so an older merged PR on a reused environment blocks neither a restart nor
-a code rewind. A later Ship that does open a PR still sees the existing URL.
+Checks that a pull request belongs to this pipeline exclude push-only sessions and unpublished conflicts, so an older merged PR on a reused environment blocks neither a restart nor
+a code rewind. A later PR stage still sees a PR previously published by this pipeline.
 A coordinator that started the build reads the same sentence in its completion
 notice.
 
@@ -1213,12 +1223,12 @@ or an environment change.
 Publishing the same or an older completion revision again is a backend no-op,
 including after the user has selected another tab.
 
-The Ship stage passes the same list to `prPrompt`, which has the description
+The PR stage passes the same list to `prPrompt`, which has the description
 carry a `## Needs a look` section, so the person merging sees it. Each item is
 copied word for word, kept even when the agent thinks it no longer applies
 (a note goes after it instead), after an agent reworded a required item it
 believed was out of date. Every prompt that writes a pull request description
-(Ship, the description step, the Create PR button and Multi Review's auto-PR)
+(PR, the description step, the Create PR button and Multi Review's auto-PR)
 carries `PR_CHECK_CLAIMS_RULE` (`packages/protocol/src/pr-prompt.ts`): a check
 is listed as passed only when command output from the writing session shows
 it passed. The test plan gives a reason for each listed check that session
@@ -1228,7 +1238,7 @@ workflow checks the drafted body before passing it explicitly to PR creation.
 Follow-up items go into
 the prompt whole or not at all, with test evidence first: at most 30 items,
 within 64 KiB of serialized JSON. Oversized items are skipped so shorter
-items can still fit. When entries overflow, Ship writes the complete list to
+items can still fit. When entries overflow, the PR stage writes the complete list to
 a read-only, Git-excluded artifact and names its path in the prompt. This keeps
 each log path and item intact. A graph's `pull-request-description` builder does
 not receive the list yet.
@@ -1239,7 +1249,7 @@ Every session on the line is a worker with its own agent mailbox, addressed
 `pipeline-worker:<sessionKey>` in the pipeline environment
 ([coordinator](coordinator.md#pipeline-worker-mailboxes) has the whole
 contract). A node is one worker: each reviewer of a pass, Prepare's package
-preparation, Consolidation, Address Findings, Verify, Rework, Ship and conflict
+preparation, Consolidation, Address Findings, Verify, Rework, PR and conflict
 resolution, in every round, and a "Previous attempt" node's sessions are
 cancelled workers. The pipeline tab adds no tab, control or read for them: the
 graph still reads only the record, and the workers list (`pipelineWorkers`,
@@ -1298,7 +1308,7 @@ session while the pipeline was `reworking`;
 ## Constraints
 
 - The graph reads the pipeline record (plus the environment's PR monitor state
-  for the PR node). Selection, zoom, pan and collapse never reach the record.
+  for the PR status node). Selection, zoom, pan and collapse never reach the record.
 - Transcripts are read as before: the shown stage's body through
   `get_build_pipeline` with `prioritySessionKey`, once per revision and only
   while the tab is active and the stage is shown, within the existing patch
@@ -1349,7 +1359,7 @@ session while the pipeline was `reworking`;
   certified against one.
 
 The graph's live qualification (to-do 0315, retired 2026-11-10) and the live
-rewind, re-Ship and phone checks (to-do 0405, retired 2026-11-10) are on the
+rewind, PR retry and phone checks (to-do 0405, retired 2026-11-10) are on the
 manual-test checklist (to-do 7568).
 
 ## Completed interactive Build attempts (internal foundation)

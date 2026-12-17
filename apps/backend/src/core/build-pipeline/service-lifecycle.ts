@@ -28,6 +28,7 @@ import {
   BRANCH_PUSH_SESSION_LABEL,
   isSupersededPipelineSession,
   pipelineReachedPullRequestStage,
+  pendingPrPublication,
   reviewValidationStage,
   usesReviewFanout,
   MAX_PIPELINE_SESSION_VERIFICATION_FEEDBACK_LENGTH,
@@ -813,14 +814,17 @@ export class BuildPipelineLifecycle {
       // complete before it ever received the new prompt.
       if (session?.status !== "idle" || session.phase !== sessionPhaseFor(phase)) return;
       const targetBranch =
-        phase === "creating-pr" && candidate.delivery?.policy !== "push-no-pr"
+        (phase === "creating-pr" || phase === "resolving-conflicts") &&
+        candidate.delivery?.policy !== "push-no-pr"
           ? await this.recovery.selectShipTarget(candidate)
           : (candidate.reviewPackage?.targetBranch ??
             defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(candidate.projectId)));
+      if (phase === "creating-pr") delete session.prPublication;
       const resumePrompt = resumePromptFor(phase, {
         targetBranch,
         addressFindingsResult: session?.addressFindingsReportKind !== undefined,
         deliveryPolicy: candidate.delivery?.policy,
+        localResolution: pendingPrPublication(candidate),
       });
       const prompt = resumePrompt ? withUnattendedPolicy(resumePrompt) : null;
       if (prompt) {
@@ -1491,7 +1495,11 @@ export class BuildPipelineLifecycle {
       const at = new Date().toISOString();
       const supersededSessions = supersedeSessionsFrom(
         candidate,
-        { iteration, order: restartStepOrder(restart) },
+        {
+          iteration,
+          order: restartStepOrder(restart),
+          deliverySession: selectedPhase === "resolve-conflicts" ? named : undefined,
+        },
         rewindId,
         at,
         (session) =>
@@ -1708,7 +1716,7 @@ export class BuildPipelineLifecycle {
   /**
    * Whether this pipeline shipped a pull request that has since merged. A
    * restart would then ship the work a second time. An environment PR with no
-   * Ship session belongs to a reused environment, not to this pipeline.
+   * PR session belongs to a reused environment, not to this pipeline.
    */
   private async pullRequestMerged(pipeline: BuildPipeline): Promise<boolean> {
     if (!pipeline.environmentId || !pipelineReachedPullRequestStage(pipeline)) {

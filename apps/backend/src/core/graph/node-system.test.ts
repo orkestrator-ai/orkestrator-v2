@@ -433,7 +433,7 @@ describe("open-pull-request", () => {
     });
   });
 
-  test("Ship's rule: the run's closed pull request is reopened and updated, a merged one replaced", async () => {
+  test("the PR stage's rule: the run's closed pull request is reopened and updated, a merged one replaced", async () => {
     const w = await world();
     outputsOf(await w.executor().start(w.context(w.activation("pr"))));
     w.shell.pulls[0]!.state = "CLOSED";

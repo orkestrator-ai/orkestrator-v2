@@ -2691,7 +2691,7 @@ describe("pipeline delivery", () => {
     ).toBeUndefined();
   });
 
-  test("a push session is a Ship, and only another Ship reached the pull request stage", () => {
+  test("a push session shares the PR phase without reaching the pull request stage", () => {
     const push = { phase: "pr" as const, label: BRANCH_PUSH_SESSION_LABEL };
     const ship = { phase: "pr" as const, label: "PR Creation Session" };
     expect(isBranchPushSession(push)).toBe(true);
@@ -2720,7 +2720,7 @@ describe("pipeline delivery", () => {
   });
 });
 
-test("legacy delivery warnings cover active Ship but exclude finished and pre-Verify runs", () => {
+test("legacy delivery warnings cover active delivery but exclude finished and pre-Verify runs", () => {
   for (const phase of ["creating-pr", "resolving-conflicts"] as const) {
     expect(pipelineDeliveryTooLateNote({ phase }, "commit-only")).toContain("Too late");
   }

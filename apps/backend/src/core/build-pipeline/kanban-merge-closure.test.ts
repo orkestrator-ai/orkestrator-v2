@@ -26,7 +26,7 @@ function seedTicket(storage: StorageService, taskId: string, fields: Partial<Kan
   );
 }
 
-/** Records that this pipeline's Ship opened a pull request (`pipelineReachedPullRequestStage`). */
+/** Records that this pipeline's PR stage opened a pull request (`pipelineReachedPullRequestStage`). */
 async function markShipped(storage: StorageService, pipelineId: string): Promise<void> {
   await mutateStored(storage, pipelineId, (snapshot) => {
     snapshot.sessions.push({

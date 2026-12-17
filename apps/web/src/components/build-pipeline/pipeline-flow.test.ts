@@ -588,8 +588,8 @@ describe("pipelineFlowModel", () => {
       ["Reviewer 1:complete", "Reviewer 2:complete"],
       ["Consolidation:complete"],
       ["Verify:running"],
-      ["Ship:not-started~"],
       ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
   });
@@ -712,8 +712,8 @@ describe("pipelineFlowModel", () => {
       ["Build:not-started~"],
       ["Review:not-started~"],
       ["Verify:not-started~"],
-      ["Ship:not-started~"],
       ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
     // Address, Fix and conflict resolution only appear once they start.
@@ -738,8 +738,8 @@ describe("pipelineFlowModel", () => {
       ["Reviewer 1:not-started~", "Reviewer 2:not-started~", "Reviewer 3:not-started~"],
       ["Consolidation:not-started~"],
       ["Verify:not-started~"],
-      ["Ship:not-started~"],
       ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
     const placeholderReviewer = model.nodes.find((node) => node.title === "Reviewer 2");
@@ -777,8 +777,8 @@ describe("pipelineFlowModel", () => {
       ["Rework:complete"],
       ["Review 2:complete"],
       ["Verify 2:running"],
-      ["Ship:not-started~"],
       ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
     expect(model.columns.map((column) => column.label)).toEqual([
@@ -791,8 +791,8 @@ describe("pipelineFlowModel", () => {
       "Rework",
       "Review 2",
       "Verify 2",
-      "Ship",
       "PR",
+      "PR status",
       "Notes",
     ]);
     // Every edge runs from one column to the next one.
@@ -852,8 +852,8 @@ describe("pipelineFlowModel", () => {
       ["Reviewer 1:running", "Reviewer 2:failed", "Reviewer 3:not-started"],
       ["Consolidation:not-started~"],
       ["Verify:not-started~"],
-      ["Ship:not-started~"],
       ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
     const prepare = model.nodes.find((node) => node.kind === "prepare")!;
@@ -1199,7 +1199,7 @@ describe("pipelineFlowModel", () => {
     },
   );
 
-  test("a completed final Ship stage without a successor start keeps its end unknown", () => {
+  test("a completed final PR stage without a successor start keeps its end unknown", () => {
     const model = pipelineFlowModel(
       build({
         phase: "complete",
@@ -1282,7 +1282,7 @@ describe("pipelineFlowModel", () => {
     expect(paused.nodes.some((node) => node.placeholder)).toBe(true);
   });
 
-  test("the PR node shows the environment's PR only once the pipeline reached Ship", () => {
+  test("the PR status node shows the environment's PR only once the pipeline reached the PR stage", () => {
     const pullRequest = {
       url: "https://github.com/acme/app/pull/12",
       state: "open" as const,
@@ -1310,8 +1310,8 @@ describe("pipelineFlowModel", () => {
       ["Ticket:complete"],
       ["Setup:complete"],
       ["Build:complete"],
-      ["Ship:complete"],
       ["PR:complete"],
+      ["PR status:complete"],
       ["Notes:complete"],
     ]);
     const closed = pipelineFlowModel(
@@ -1344,7 +1344,7 @@ describe("pipelineFlowModel", () => {
       expect(model.columns.find((column) => column.kind === "ship")?.label).toBe("Push");
     });
 
-    test("commit-only shows no Ship ahead and ends at the outcome", () => {
+    test("commit-only shows no PR stage ahead and ends at the outcome", () => {
       const model = pipelineFlowModel(
         build({ sessions: [session("build", "build", 0)], deliveryPolicy: "commit-only" }),
       );
@@ -1387,7 +1387,9 @@ describe("pipelineFlowModel", () => {
           delivery: { policy: "open-pr", decidedAt },
         }),
       );
-      expect(model.nodes.findLast((node) => node.kind === "pr")).toMatchObject({ title: "PR" });
+      expect(model.nodes.findLast((node) => node.kind === "pr")).toMatchObject({
+        title: "PR status",
+      });
       expect(model.nodes.findLast((node) => node.kind === "pr")?.noPullRequest).toBeUndefined();
     });
   });
@@ -1431,7 +1433,7 @@ describe("pipelineFlowModel", () => {
     });
   });
 
-  test("conflict resolution appears after Ship only once it runs", () => {
+  test("conflict resolution appears after the PR stage only once it runs", () => {
     const model = pipelineFlowModel(
       build({
         phase: "resolving-conflicts",
@@ -1447,9 +1449,9 @@ describe("pipelineFlowModel", () => {
       }),
     );
     expect(line(model).slice(3)).toEqual([
-      ["Ship:complete"],
+      ["PR:complete"],
       ["Resolve conflicts:running"],
-      ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
   });
@@ -1949,8 +1951,8 @@ describe("pipelineFlowModel after a restart rewound the pipeline", () => {
       ["Previous attempt:cancelled"],
       // The rerun is numbered as the live run's first Verify.
       ["Verify:running"],
-      ["Ship:not-started~"],
       ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
     const attempt = model.nodes.find((node) => node.kind === "attempt")!;
@@ -1988,8 +1990,8 @@ describe("pipelineFlowModel after a restart rewound the pipeline", () => {
       ["Review · round 2:complete"],
       ["Verify · round 2:failed"],
       ["Verify:running"],
-      ["Ship:not-started~"],
       ["PR:not-started~"],
+      ["PR status:not-started~"],
       ["Notes:not-started~"],
     ]);
     const superseded = model.nodes.filter((node) => node.superseded && node.kind !== "attempt");

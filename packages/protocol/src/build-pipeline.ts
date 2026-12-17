@@ -350,7 +350,7 @@ export interface PipelineCodeRewind {
   backupRef: string;
   /**
    * The branch's upstream when it had one, and how many of its commits are not
-   * in {@link to}. A non-zero count means the next Ship must force-push (with
+   * in {@link to}. A non-zero count means the next push must force-push (with
    * lease) to update the existing branch and pull request.
    */
   upstream?: string;
@@ -775,8 +775,8 @@ export function verificationCriterionResults(
 export const REVIEW_PACKAGE_SESSION_LABEL = "Package Preparation Session";
 
 /**
- * The label of a Ship session that only pushes (`push-no-pr`). It runs in the
- * `pr` phase, so retry, restart, pause and the transcript work as for any Ship,
+ * The label of a delivery session that only pushes (`push-no-pr`). It runs in the
+ * `pr` phase, so retry, restart, pause and the transcript work as for PR creation,
  * but it opens no pull request: {@link pipelineReachedPullRequestStage} is what
  * tells the two apart.
  */
@@ -787,7 +787,7 @@ export function isBranchPushSession(session: Pick<PipelineSession, "phase" | "la
 }
 
 /**
- * Whether this pipeline ever ran a Ship that opens a pull request. A pull
+ * Whether the pipeline ran a PR session beyond an unpublished conflict. A pull
  * request on the environment without one belongs to a reused environment, not
  * to this pipeline.
  */
@@ -795,7 +795,19 @@ export function pipelineReachedPullRequestStage(
   pipeline: Pick<BuildPipeline, "sessions">,
 ): boolean {
   return pipeline.sessions.some(
-    (session) => session.phase === "pr" && !isBranchPushSession(session),
+    (session) =>
+      session.phase === "pr" &&
+      session.prPublication !== "conflict" &&
+      !isBranchPushSession(session),
+  );
+}
+
+/** A local resolution must hand back to the PR stage, including across retries. */
+export function pendingPrPublication(pipeline: Pick<BuildPipeline, "sessions">): boolean {
+  return (
+    pipeline.sessions.findLast(
+      (session) => session.phase === "pr" && !isSupersededPipelineSession(session),
+    )?.prPublication === "conflict"
   );
 }
 
@@ -807,7 +819,7 @@ export function pipelineReachedPullRequestStage(
 export interface PipelineDelivery {
   policy: DeliveryPolicy;
   decidedAt: string;
-  /** The configured base selected for the current Ship attempt. */
+  /** The configured base selected for the current PR attempt. */
   targetBranch?: string;
   /** `commit-only`: uncommitted non-ignored paths left in the worktree. */
   uncommittedPaths?: number;
@@ -1117,6 +1129,8 @@ export interface PipelineSession {
    * reviewers and consolidation, and on records written before it existed.
    */
   headAtStart?: string;
+  /** PR preflight handoff, or proof of push while waiting for GitHub to index it. */
+  prPublication?: "conflict" | "pushed";
   /**
    * The verdict this verify session returned, kept so a rewind to the fix
    * that followed it can hand that fix its own round's feedback. The pipeline
@@ -1656,7 +1670,7 @@ export interface BuildPipeline {
   createdAt: string;
   taskTitle: string;
   taskSnapshot: TaskSnapshot;
-  /** PR observed by this pipeline's PR-opening Ship, never inherited from its environment. */
+  /** PR observed by this pipeline's PR stage, never inherited from its environment. */
   shippedPullRequestUrl?: string;
   source?: BuildPipelineSource;
   /** Optional feature-plan association maintained by the backend supervisor. */
@@ -2071,6 +2085,9 @@ function isPipelineSession(value: unknown): value is PipelineSession {
     (value.supersededBy === undefined ||
       (isNonBlankString(value.supersededBy) && value.supersededBy.length <= 128)) &&
     (value.supersededAt === undefined || isIsoDate(value.supersededAt)) &&
+    (value.prPublication === undefined ||
+      (value.phase === "pr" &&
+        (value.prPublication === "conflict" || value.prPublication === "pushed"))) &&
     (value.headAtStart === undefined || isCommitId(value.headAtStart)) &&
     (value.verificationResult === undefined ||
       (value.phase === "verify" &&

@@ -189,7 +189,7 @@ export class LinearMergedLabels {
 
   /**
    * Once per successful sweep: queues merges recorded on environments that
-   * still hold a Linear build with matching Ship evidence (including a merge
+   * still hold a Linear build with matching PR evidence (including a merge
    * seen while the backend was down), and restarts the drain for records
    * an earlier process left pending. Never throws.
    */

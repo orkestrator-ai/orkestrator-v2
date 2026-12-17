@@ -89,7 +89,7 @@ describe("code rewind rules", () => {
     await expect(inspectCodeRewind(atAncestry, "env-1", TARGET)).rejects.toBeInstanceOf(
       EnvironmentUnavailableError,
     );
-    // Not "no upstream", which would let the next Ship push without lease.
+    // Not "no upstream", which would let the next PR session push without lease.
     const atUpstream: EnvironmentGit = async (_id, args) => {
       if (args[0] === "rev-list") return "0\n";
       if (args[0] === "log") return "";
@@ -130,7 +130,7 @@ describe("code rewind rules", () => {
     );
   });
 
-  test("Ship force-pushes until a live Ship completes after the rewind", () => {
+  test("a rewind requires a force-push until a live PR session publishes the branch", () => {
     const rewind: PipelineRewind = {
       id: "rewind-1",
       at: "2026-10-28T10:00:00.000Z",
@@ -155,11 +155,11 @@ describe("code rewind rules", () => {
       sdkSessionId: "ship",
       status: "idle",
       startedAt: "2026-10-28T11:00:00.000Z",
-      label: "Ship",
+      label: "PR",
       ...overrides,
     });
     expect(forcePushUpstream({ rewinds: [rewind], sessions: [] })).toBe("origin/build");
-    // An older Ship, a superseded one and a failed one do not count.
+    // An older PR session, a superseded one and a failed one do not count.
     expect(
       forcePushUpstream({
         rewinds: [rewind],
@@ -167,6 +167,7 @@ describe("code rewind rules", () => {
           ship({ startedAt: "2026-10-28T09:00:00.000Z" }),
           ship({ supersededBy: "rewind-2" }),
           ship({ status: "error" }),
+          ship({ prPublication: "conflict" }),
         ],
       }),
     ).toBe("origin/build");

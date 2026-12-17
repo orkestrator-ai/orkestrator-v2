@@ -4,7 +4,7 @@
  *
  * Called by the supervisor when a Build turn ends, before review package
  * preparation starts, so a build that found nothing to change (or had to stop)
- * spends no preparation, validation, review, Address, Verify or Ship session.
+ * spends no preparation, validation, review, Address, Verify or PR session.
  */
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import { pipelineBuildStopSummary } from "@orkestrator/protocol/build-pipeline-build-outcome";

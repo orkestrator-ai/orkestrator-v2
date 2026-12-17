@@ -89,6 +89,23 @@ describe("build pipeline rewinds", () => {
     expect(new Set(order).size).toBe(order.length);
   });
 
+  test("restarting a local resolver also supersedes the later PR attempt", () => {
+    const first = session("pr", 0, { prPublication: "conflict" });
+    const local = session("resolve-conflicts", 0);
+    const later = session("pr", 0, { prPublication: "pushed" });
+    const pipeline = { sessions: [first, local, later] };
+    expect(
+      supersedeSessionsFrom(
+        pipeline,
+        { iteration: 0, order: 6, deliverySession: local },
+        "r",
+        new Date().toISOString(),
+      ),
+    ).toBe(2);
+    expect(first.supersededBy).toBeUndefined();
+    expect(later.supersededBy).toBe("r");
+  });
+
   test("supersedes the restarted step and everything after it, in every later round", () => {
     const pipeline = { sessions: loop(4) };
     pipeline.sessions.at(-1)!.status = "running";

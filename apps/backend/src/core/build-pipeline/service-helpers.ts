@@ -52,6 +52,7 @@ import {
 } from "./provider.js";
 import {
   MERGE_RESOLUTION_VALIDATION_INSTRUCTION,
+  PR_CONFLICT_HANDOFF,
   REVIEW_PREPARATION_OUTPUT_CONTRACT,
   pullRequestStageOnlyRule,
   shipPullRequestBaseRule,
@@ -530,6 +531,7 @@ export function resumePromptFor(
   options: {
     addressFindingsResult?: boolean;
     deliveryPolicy?: DeliveryPolicy;
+    localResolution?: boolean;
     targetBranch?: string;
   } = {},
 ): string | null {
@@ -551,9 +553,9 @@ export function resumePromptFor(
       if (options.deliveryPolicy === "push-no-pr") {
         return "Resume pushing the current branch to origin from where you left off. Incorporate messages sent while paused, commit the work as needed, and push the branch. Do not create, edit, or reopen a pull request. Do not merge. Do not ask questions; make sensible assumptions.";
       }
-      return `Resume creating the pull request from where you left off. Incorporate any messages sent while the pipeline was paused and recheck the exact remote base and head before every GitHub write. ${shipPullRequestBaseRule(options.targetBranch ?? "main")} Do not ask questions; make sensible assumptions.`;
+      return `Resume creating the pull request from where you left off. ${PR_CONFLICT_HANDOFF} Incorporate any messages sent while the pipeline was paused and recheck the exact remote base and head before every GitHub write. ${shipPullRequestBaseRule(options.targetBranch ?? "main")} Do not ask questions; make sensible assumptions.`;
     case "resolving-conflicts":
-      return `Resume resolving PR merge conflicts from where you left off. Incorporate any messages sent while the pipeline was paused and finish the conflict resolution.
+      return `Resume resolving PR merge conflicts from where you left off. Incorporate any messages sent while the pipeline was paused and finish the conflict resolution.${options.localResolution ? " Commit locally without bypassing hooks. Do not push or change any pull request. The PR stage will publish the branch." : ""}
 
 ${MERGE_RESOLUTION_VALIDATION_INSTRUCTION}
 
@@ -575,7 +577,7 @@ export type PullRequestDetection = {
   baseBranch?: string;
 };
 
-/** Why this observation cannot be recorded against Ship's pinned base. */
+/** Why this observation cannot be recorded against the PR stage's pinned base. */
 export function pullRequestBaseMismatch(
   detection: Pick<PullRequestDetection, "url" | "state" | "baseBranch">,
   targetBranch: string,
@@ -584,16 +586,16 @@ export function pullRequestBaseMismatch(
   const target = targetBranch.trim();
   if (base === target) return null;
   if (!base) {
-    return `Could not verify the base of pull request ${detection.url}. Ship requires ${target}. Retry after GitHub reports its base branch.`;
+    return `Could not verify the base of pull request ${detection.url}. The PR stage requires ${target}. Retry after GitHub reports its base branch.`;
   }
   if (detection.state === "merged") {
     return `The pull request ${detection.url} already merged into ${base}, not this pipeline's target branch ${target}.`;
   }
-  return `The pull request ${detection.url} targets ${base}, not this pipeline's target branch ${target}. Retry Ship to retarget it to ${target}, or change its base on GitHub.`;
+  return `The pull request ${detection.url} targets ${base}, not this pipeline's target branch ${target}. Retry the PR stage to retarget it to ${target}, or change its base on GitHub.`;
 }
 
 /**
- * After Ship: GitHub reports merge conflicts, so conflict resolution runs. An
+ * After publication: GitHub reports merge conflicts, so conflict resolution runs. An
  * unknown answer (null, still computing) is not a conflict.
  */
 export function pullRequestNeedsConflictResolution(

@@ -1048,7 +1048,7 @@ const RESTART_STEP_LABEL: Record<string, string> = {
   review: "Review",
   address: "Address Findings",
   verify: "Verify",
-  pr: "Ship",
+  pr: "PR",
   "resolve-conflicts": "Resolve conflicts",
 };
 

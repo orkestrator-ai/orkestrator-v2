@@ -240,7 +240,7 @@ describe("rewinding to an earlier step", () => {
     });
   });
 
-  test("Ship points to the complete follow-ups when a later failed check overflows", async () => {
+  test("The PR stage points to the complete follow-ups when a later failed check overflows", async () => {
     await withService(async (service, storage, provider, _invocations, controls) => {
       const worktree = path.join(controls.dataDir, "ship-follow-ups");
       await mkdir(worktree);
@@ -318,7 +318,7 @@ describe("rewinding to an earlier step", () => {
         restarted.sessions.find((session) => session.sessionKey === ship.sessionKey)?.supersededBy,
       ).toBe(restarted.rewinds?.[0]?.id);
 
-      // A restart rebuilds the brief. Ship must use the newly recorded follow-ups.
+      // A restart rebuilds the brief. The PR stage must use the newly recorded follow-ups.
       await mutateStored(storage, started.id, (snapshot) => {
         applyAgentKeyInformationUpdate(snapshot, {
           notDone: ["Recheck the cold-cache startup after the restart"],
@@ -354,7 +354,7 @@ describe("rewinding to an earlier step", () => {
   });
 
   test.each([true, false])(
-    "re-Ship of a closed PR only completes after confirmed reopen=%s",
+    "retrying publication of a closed PR only completes after confirmed reopen=%s",
     async (reopened) => {
       await withService(async (service, storage, provider, invocations, controls) => {
         const started = await service.start(

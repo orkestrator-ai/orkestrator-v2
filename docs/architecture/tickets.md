@@ -305,7 +305,7 @@ Each check written to the ticket names the code it judged: `commit` is the
 HEAD the Verify session's read-only guard held the worktree to for the whole
 turn (`validationHeadAtStart`), and `uncommittedChanges: true` says the
 worktree also had uncommitted paths then (`verifySessionJudgedCode` in
-`build-pipeline-criteria.ts`). Code can change after Verify (Ship's conflict
+`build-pipeline-criteria.ts`). Code can change after Verify (conflict
 resolution, a later fix round, the user's own commit), so the ticket view and
 `get_ticket` compare that commit with the build environment's HEAD when they
 read the ticket and say "the branch has moved since" when it differs
@@ -326,8 +326,8 @@ including after fix rounds. Skipping Verify is treated the same.
 
 | Policy | Label | After Verify passes |
 | --- | --- | --- |
-| `open-pr` (or none) | Open a PR, don't merge | The PR stage, then conflict resolution if needed. |
-| `push-no-pr` | Push, no PR | A push-only Ship; the pipeline completes once origin has the commit. No Multi Review starts on its own: the coordinator is told the branch is pushed and decides what follows. |
+| `open-pr` (or none) | Open a PR, don't merge | The PR stage hands conflicts to the resolver. If the PR has yet to open, the PR stage runs again after resolution. |
+| `push-no-pr` | Push, no PR | A Push session runs and the pipeline completes once origin has the commit. No Multi Review starts on its own: the coordinator is told the branch is pushed and decides what follows. |
 | `commit-only` | Commit, don't push | Nothing runs. The pipeline completes and says the commits stayed in the environment, and how many uncommitted paths remain, since no agent turn commits them. |
 
 The ticket's Delivery tile and the Build launcher's Pull request card share a
@@ -387,8 +387,8 @@ pipeline (`build-pipeline/service-supervisor.ts`, `-recovery.ts`) and the graph
 | The build is admitted (the Build button, a coordinator or the public API) | In progress | `BuildPipelineRecovery.moveTicketOnAdmission`, before its environment is created |
 | Build starts, including a restart | In progress | `startStage("build")`; the supervisor's reactivation after a restart |
 | A rework (fix) round | unchanged (In progress) | none |
-| Ship finds the pull request open | Review, PR linked | `persistPullRequest` (`pr-raised`) |
-| Ship finds the pull request already merged | Done | `persistPullRequest` closes it (below) instead of `pr-raised`'s Review |
+| The PR stage finds the pull request open | Review, PR linked | `persistPullRequest` (`pr-raised`) |
+| The PR stage finds the pull request already merged | Done | `persistPullRequest` closes it (below) instead of `pr-raised`'s Review |
 | The build completes with Notes (open PR, `commit-only` or `push-no-pr`) | Review | `reconcileTerminalState` (`complete`) |
 | The build fails or is cancelled | Backlog | `reconcileTerminalState` (`failed`) |
 | The pull request merges | Done | PR monitor, a build ending, startup sweep (below) |
@@ -461,7 +461,7 @@ revision has synced.
 
 **Why tickets stuck (2026-11).** Three causes, fixed together:
 
-- Ship or conflict resolution that found the pull request again after it
+- The PR or conflict resolution stage that found the pull request again after it
   merged applied `pr-raised`'s Review without the done check, moving a ticket
   the monitor had just closed back to Review. Its merge was already recorded
   (`prMergeDoneUrl`), so nothing closed it again.
@@ -482,8 +482,8 @@ every writer applies it through one storage method,
 | Writer | When |
 | --- | --- |
 | PR monitor (`git/pr-monitor.ts`, the `status` reconciliation step) | It sees the environment's pull request merge, or repairs a merge it recorded before a restart. |
-| Build pipeline (`updateKanbanLifecycle`, terminal events) | The build completes, fails, is cancelled or deleted after its Ship opened a pull request that has since merged. Without this the `complete` and `failed` events would move the ticket back to review or backlog. |
-| Build pipeline (`persistPullRequest`) | Ship or conflict resolution finds the pull request already merged. |
+| Build pipeline (`updateKanbanLifecycle`, terminal events) | The build completes, fails, is cancelled or deleted after its PR stage opened a pull request that has since merged. Without this the `complete` and `failed` events would move the ticket back to review or backlog. |
+| Build pipeline (`persistPullRequest`) | The PR or conflict resolution stage finds the pull request already merged. |
 | Environment deletion (`build-pipeline/kanban-environment-deleted.ts`) | The environment being deleted records its pull request as merged. |
 | Startup sweep (`git/pr-monitor-runtime.ts`, the first sync of each backend process) | A merge recorded on a ticket that never closed it: one an older build left in backlog or review, or one whose environment was deleted before the monitor applied the merge. |
 
@@ -1242,10 +1242,10 @@ in `linear/issue-labels.ts`.
   Linear is not overwritten either.
 - **Only on a merge, only for Linear builds.** A Kanban or GitHub-issue build
   never reaches Linear, and neither does a pull request closed without
-  merging. A pipeline must have run a PR-opening Ship and persisted that exact
+  merging. A pipeline must have run the PR stage and persisted that exact
   PR URL (`shippedPullRequestUrl`); a reused environment's previous PR is never
   evidence for its new build. Older pipelines without this evidence are safely
-  skipped until their own Ship re-detects the PR.
+  skipped until their own PR stage re-detects the PR.
 - **Who notices the merge.** Every merge writer only queues the label: the PR
   monitor's terminal follow-up for a confirmed merge
   (`PrMonitorRuntime.resumeTerminalEffects`), the build finding its pull

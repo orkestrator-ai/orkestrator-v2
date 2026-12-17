@@ -16,7 +16,7 @@
  * - the old tip is kept at a ref under `refs/orkestrator/`, so the dropped
  *   commits stay recoverable;
  * - when the upstream branch already has commits the reset drops, the next
- *   Ship is told to force-push with lease instead of a plain push.
+ *   PR or Push stage is told to force-push with lease instead of a plain push.
  *
  * The Git inspection and reset live in `workspace-code-rewind.ts`, shared
  * with graph runs' code rewinds (item 210); this module keeps the
@@ -73,8 +73,8 @@ export function codeRewindBackupRef(pipelineId: string, rewindId: string): strin
 }
 
 /**
- * The upstream a Ship must force-push to, when the newest code rewind dropped
- * commits the upstream already had and no live Ship has completed since.
+ * The upstream to force-push to, when the newest code rewind dropped
+ * commits the upstream already had and no live PR or Push session has pushed since.
  */
 export function forcePushUpstream(
   pipeline: Pick<BuildPipeline, "rewinds" | "sessions">,
@@ -85,6 +85,7 @@ export function forcePushUpstream(
   const shippedSince = pipeline.sessions.some(
     (session) =>
       session.phase === "pr" &&
+      session.prPublication !== "conflict" &&
       !isSupersededPipelineSession(session) &&
       session.status === "idle" &&
       session.skipped !== true &&

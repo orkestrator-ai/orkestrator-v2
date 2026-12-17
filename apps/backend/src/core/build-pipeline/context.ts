@@ -145,10 +145,16 @@ export type BuildPipelineServiceOptions = {
   environmentGit?: EnvironmentGit;
   /**
    * Reads whether origin's copy of the environment's branch has its HEAD, for
-   * a `push-no-pr` Ship, with the credentials an agent there would use. Absent:
+   * a `push-no-pr` session, with the credentials an agent there would use. Absent:
    * the push session's own report is taken as it stands.
    */
   branchPushState?: (environmentId: string) => Promise<BranchPushState>;
+  /** Distinguish a blocked publication from a PR GitHub has yet to index. */
+  publicationState?: (
+    environmentId: string,
+    target: string,
+    matchingPr: boolean,
+  ) => Promise<"pushed" | "conflict">;
   /** Rechecks an identified PR when the branch listing did not include its base. */
   lookupPullRequest?: (
     environment: Environment,

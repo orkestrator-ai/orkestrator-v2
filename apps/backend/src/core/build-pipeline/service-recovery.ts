@@ -21,6 +21,8 @@ import {
   pipelineDeliverySummary,
   pipelineDeliveryTooLateNote,
   pipelineReachedPullRequestStage,
+  pendingPrPublication,
+  isSupersededPipelineSession,
   MAX_PIPELINE_SESSION_VERIFICATION_FEEDBACK_LENGTH,
   taskSnapshotCriteria,
   verificationCriterionResults,
@@ -481,16 +483,50 @@ export class BuildPipelineRecovery {
     }
     const target = this.requireShipTarget(pipeline);
     const detection = await this.detectPullRequest(pipeline);
-    // GitHub can index a PR later. The durable supervisor retries detection
-    // without giving the PR monitor permission to publish a pending result.
+    const session = pipeline.sessions[pipeline.currentSessionIndex]!;
+    // A missing PR may just be indexing. An existing PR may still point at
+    // the previous push. Check Git before deciding which worker owns the next turn.
+    if (
+      detection?.state !== "merged" &&
+      !session.prPublication &&
+      this.ctx.options.publicationState
+    ) {
+      const matches = detection?.state === "open" && !pullRequestBaseMismatch(detection, target);
+      session.prPublication = await this.ctx.options.publicationState(
+        pipeline.environmentId,
+        target,
+        matches,
+      );
+      await this.ctx.save(pipeline, pipeline.backendRevision);
+    }
+    if (session.prPublication === "conflict" && detection?.state !== "merged") {
+      const attempts = pipeline.sessions.filter(
+        (entry) => entry.prPublication === "conflict" && !isSupersededPipelineSession(entry),
+      ).length;
+      if (attempts > 3)
+        throw new Error(
+          "The branch still conflicts after three resolution attempts. Check the target branch and restart the PR stage.",
+        );
+      await this.stageSupervisor.startStage(pipeline, "resolve-conflicts", "resolving-conflicts");
+      return;
+    }
     if (!detection) return;
     if (detection.state === "closed") {
-      throw new Error("The pull request is still closed. Reopen it before completing Ship.");
+      throw new Error(
+        "The pull request is still closed. Reopen it before completing the PR stage.",
+      );
     }
     const mismatch = pullRequestBaseMismatch(detection, target);
     if (mismatch) throw new Error(mismatch);
+    // An open PR can be indexed before GitHub computes its mergeability.
+    // Let another supervisor pass check it without dispatching a second turn.
+    if (detection.state === "open" && detection.hasMergeConflicts === null) {
+      if (pipeline.shippedPullRequestUrl !== detection.url)
+        await this.persistPullRequest(pipeline, detection);
+      return;
+    }
     await this.persistPullRequest(pipeline, detection);
-    if (pullRequestNeedsConflictResolution(detection)) {
+    if (detection.state === "open" && pullRequestNeedsConflictResolution(detection)) {
       await this.stageSupervisor.startStage(pipeline, "resolve-conflicts", "resolving-conflicts");
       return;
     }
@@ -498,7 +534,7 @@ export class BuildPipelineRecovery {
   }
 
   /**
-   * Completes a `push-no-pr` Ship. A turn that ended without the push must not
+   * Completes a `push-no-pr` session. A turn that ended without the push must not
    * read as "the branch was pushed", so origin is asked; there is no pull
    * request to look for, no conflict stage to reach and nothing to monitor.
    */
@@ -514,6 +550,18 @@ export class BuildPipelineRecovery {
 
   async finishConflictResolution(pipeline: BuildPipeline): Promise<void> {
     const target = this.requireShipTarget(pipeline);
+    if (pendingPrPublication(pipeline)) {
+      const workspace = await this.stageSupervisor.probeWorktreeOnce(pipeline);
+      if (workspace.status !== "clean") {
+        throw new Error(
+          "Could not confirm a clean checkout after local conflict resolution. Finish the merge and retry the resolver.",
+        );
+      }
+      // The resolver commits locally. The PR worker repeats both publication
+      // checks, including when the target has moved during resolution.
+      await this.stageSupervisor.startStage(pipeline, "pr", "creating-pr");
+      return;
+    }
     const detection = await this.detectPullRequest(pipeline);
     if (!detection) {
       throw new Error("The pull request could not be found after conflict resolution");
@@ -582,7 +630,7 @@ export class BuildPipelineRecovery {
       hasMergeConflicts: detection.hasMergeConflicts,
       prBaseBranch: detection.baseBranch ?? null,
     });
-    // Re-detected after a merge (a conflict resolution or a Ship retry that
+    // Re-detected after a merge (a conflict resolution or a PR retry that
     // finishes once the pull request merged): the merge closes the ticket,
     // and the raised event must not move it back to review.
     const update = buildPipelineKanbanUpdate("pr-raised", {

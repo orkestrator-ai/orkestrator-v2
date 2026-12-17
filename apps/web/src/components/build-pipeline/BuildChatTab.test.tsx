@@ -347,8 +347,8 @@ describe("BuildChatTab backend projection", () => {
       "Build",
       "Review",
       "Verify",
-      "Ship",
       "PR",
+      "PR status",
       "Notes",
     ]);
     expect(graphNode("Build").hasAttribute("data-flow-placeholder")).toBe(true);

@@ -1,6 +1,6 @@
 /**
  * A Build Pipeline's follow-ups: what a person still has to do or look at
- * once the pipeline has finished. The Notes step leads with them and the Ship
+ * once the pipeline has finished. The Notes step leads with them and the PR
  * step lists them in the pull request.
  *
  * Everything here is a pure reading of the pipeline record, so no agent has to

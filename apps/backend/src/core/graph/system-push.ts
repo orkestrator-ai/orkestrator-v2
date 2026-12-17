@@ -1,6 +1,6 @@
 /**
  * `push-branch` (plan P2.7): pushes a `workspace@1` commit to the run's
- * branch on origin, with Ship's push rules made backend code (D12):
+ * branch on origin, with the PR stage's push rules made backend code (D12):
  *
  * - a plain push, so a branch that moved on the remote is refused rather
  *   than overwritten;

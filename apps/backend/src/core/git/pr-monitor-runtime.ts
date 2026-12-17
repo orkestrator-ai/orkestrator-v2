@@ -629,7 +629,7 @@ export class PrMonitorRuntime {
               : latest.phase === "failed"
                 ? latest.failureContext?.phase
                 : latest.phase;
-          // Ship and its conflict stage persist their own verified reading.
+          // The PR and conflict resolution stages persist their own verified reading.
           // A pending watch can also come from a client or a pre-upgrade run.
           return phase !== "creating-pr" && phase !== "resolving-conflicts";
         },

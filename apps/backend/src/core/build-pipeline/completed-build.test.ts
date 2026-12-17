@@ -146,7 +146,7 @@ for (const source of ["kanban", "github"] as const) {
       const warning = spyOn(console, "warn").mockImplementation(() => {});
       const publication = spyOn(storage, "ensureBuildPipelineNotesTab").mockImplementation(
         async () => {
-          // Make the terminal transition observable even if Ship already moved
+          // Make the terminal transition observable even if publication already moved
           // the ticket to review, then fail before completion reconciliation.
           const task = controls.kanbanTasks.get("task-1");
           if (task) task.status = "in-progress";

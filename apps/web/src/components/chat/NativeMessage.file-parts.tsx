@@ -162,6 +162,7 @@ export function FilePart({
   containerId,
   eagerPreview = false,
   detailRef,
+  pipelineImageRow,
   alwaysImage = false,
   hideThumbnailCaption = false,
   onLoadUnavailable,
@@ -184,6 +185,7 @@ export function FilePart({
    * the filename-extension heuristic must not decide for it.
    */
   alwaysImage?: boolean;
+  pipelineImageRow?: Extract<NativeMessagePart, { type: "image" }>["pipelineImageRow"];
   /**
    * Show a thumbnail tile as the image alone. A user's own attachment needs no
    * filename caption; the name stays available to assistive technology.
@@ -205,16 +207,38 @@ export function FilePart({
   const scope = useRichTranscriptScope();
   // The message this image belongs to: its local file is pinned to the
   // version this message first showed.
+  // The pipeline row hint is a fresh object on every transcript projection,
+  // so the pin depends on its primitive fields: a new identity would rebuild
+  // `loadImage` and retry a failed read on every refresh.
+  const rowMessageId = pipelineImageRow?.messageId;
+  const rowMessageIndex = pipelineImageRow?.messageIndex;
+  const rowPartIndex = pipelineImageRow?.partIndex;
+  const rowPath = pipelineImageRow?.path;
   const pin = useMemo<MediaPinScope | undefined>(
     () =>
       scope && messageId
         ? {
             environmentId: scope.environmentId,
             logicalSessionKey: scope.logicalSessionKey,
+            // The display message keeps its workspace pins; the stored row
+            // only addresses the temporary-image fallback.
             messageId,
+            ...(rowMessageId !== undefined &&
+            rowMessageIndex !== undefined &&
+            rowPartIndex !== undefined &&
+            rowPath !== undefined
+              ? {
+                  pipelineImage: {
+                    messageId: rowMessageId,
+                    messageIndex: rowMessageIndex,
+                    partIndex: rowPartIndex,
+                    path: rowPath,
+                  },
+                }
+              : {}),
           }
         : undefined,
-    [messageId, scope],
+    [messageId, scope, rowMessageId, rowMessageIndex, rowPartIndex, rowPath],
   );
   const cacheKey = mediaCacheKey({ path, fileUrl, detailRef, containerId }, pin);
   // The transcript's node: its files are read and cached for it (plan item 4007).

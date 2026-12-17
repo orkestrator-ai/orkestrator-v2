@@ -90,6 +90,16 @@ describe("agentSystemInstructions", () => {
     expect(AGENT_IMAGE_PREVIEW_INSTRUCTION).not.toContain("chart");
   });
 
+  test("covers intermediate image reads before a reply or the first preview", () => {
+    const instructions = agentSystemInstructions();
+    expect(instructions).toContain("even for your own inspection");
+    expect(instructions).toContain(".orkestrator/previews/");
+    expect(instructions).toContain("Git-ignored");
+    expect(instructions).toContain("unique filename");
+    expect(instructions).toContain("Copy /tmp images there before using view_image or Read");
+    expect(instructions).toContain("absolute path for tools and Markdown");
+  });
+
   test("states the image preview storage boundary", () => {
     expect(AGENT_IMAGE_PREVIEW_INSTRUCTION).toContain("absolute path");
     expect(AGENT_IMAGE_PREVIEW_INSTRUCTION).toContain("/tmp");

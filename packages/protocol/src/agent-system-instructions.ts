@@ -25,12 +25,14 @@
  */
 
 /**
- * Markdown images render inline in the transcript, but only from storage the
- * host preview may read. Project-home checkouts are excluded even when they are
- * the working directory, so the storage boundary is stated explicitly.
+ * Tool reads also appear in the transcript. Keep scratch images in the
+ * workspace until first display, when the backend can pin their bytes.
  */
-export const AGENT_IMAGE_PREVIEW_INSTRUCTION =
-  "Orkestrator renders Markdown images inline in the transcript. When you show the user an image in your reply (a photograph, screenshot, rendered preview, or a requested image file) using Markdown image syntax, reference it by its absolute path. In a managed worktree or container environment, save the file inside the working directory, preferably in a git-ignored folder so preview files stay out of the change set. Local image previews are limited to Orkestrator-managed workspace storage or the container's /workspace. Project-home checkouts are excluded from host preview reads, even when they are the working directory, so images saved there cannot be previewed from a local Markdown path. Paths outside previewable storage, such as /tmp, also show a placeholder.";
+export const AGENT_IMAGE_PREVIEW_INSTRUCTION = [
+  "Orkestrator previews image tool reads and Markdown images in replies. In managed worktrees and containers, for each screenshot or scratch image, even for your own inspection, save the file inside the working directory under .orkestrator/previews/ (Git-ignored, create as needed) or the project's designated Git-ignored preview folder. Use a unique filename each time.",
+  "Copy /tmp images there before using view_image or Read. Use the copy's absolute path for tools and Markdown. Keep it for later viewing.",
+  "Preview roots are Orkestrator-managed workspace storage and the container's /workspace. Project-home checkouts are excluded from host preview reads, even when they are the working directory, so files there cannot be previewed from a local Markdown path.",
+].join(" ");
 
 /** Orkestrator shows files in the working directory; it opens no remote document service. */
 export const AGENT_DOCUMENT_INSTRUCTION =

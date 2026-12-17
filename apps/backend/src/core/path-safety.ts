@@ -1149,6 +1149,13 @@ async function openAnchoredHostFile(targetPath: string, root: Exclude<ReadableHo
   }
 }
 
+/** Distinguish a path outside all roots from a failed check inside one. */
+const outsideReadableRoots = Symbol("outside-readable-roots");
+
+export function isOutsideReadableRootsError(error: unknown): boolean {
+  return error instanceof Error && outsideReadableRoots in error;
+}
+
 async function resolveReadableHostTarget(
   filePath: string,
   allowedRoots: string[],
@@ -1167,7 +1174,12 @@ async function resolveReadableHostTarget(
   const lexicalRoots = allowedRoots.map((root) => path.resolve(root));
   const lexicalRoot = lexicalRoots.find((root) => isPathInsideRoot(targetPath, root));
   if (!lexicalRoot) {
-    throw new Error("Invalid file path: file is outside Orkestrator workspace storage");
+    throw Object.assign(
+      new Error("Invalid file path: file is outside Orkestrator workspace storage"),
+      {
+        [outsideReadableRoots]: true,
+      },
+    );
   }
 
   let currentPath = lexicalRoot;
@@ -1262,8 +1274,9 @@ export async function openReadableHostFile(
 export async function readReadableHostFile(
   filePath: string,
   allowedRoots: readonly ReadableHostRoot[] = defaultReadableHostRoots(),
-  testHooks?: {
-    afterInitialValidation?: () => void | Promise<void>;
+  options?: {
+    /** Check extra constraints on the same handle that supplies the bytes. */
+    afterInitialValidation?: (stats: Stats) => void | Promise<void>;
   },
 ): Promise<Buffer> {
   // A FIFO blocks during a read-only open until a writer appears. Open every
@@ -1280,7 +1293,7 @@ export async function readReadableHostFile(
     if (initialStats.size > MAX_BINARY_FILE_BYTES) {
       throw new Error(`File exceeds ${MAX_BINARY_FILE_BYTES} bytes`);
     }
-    await testHooks?.afterInitialValidation?.();
+    await options?.afterInitialValidation?.(initialStats);
 
     const chunks: Buffer[] = [];
     let totalBytes = 0;

@@ -64,7 +64,7 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   transcript_media_pdf_preview: ["environmentId", "source"],
   transcript_artifact_prepare_worker: [],
   // The strict handler's ARGUMENTS list.
-  transcript_media_pin: [...SCOPE, "messageId", "path", "containerId"],
+  transcript_media_pin: [...SCOPE, "messageId", "path", "containerId", "pipelineImage"],
 };
 
 describe("transcript artifact definitions", () => {

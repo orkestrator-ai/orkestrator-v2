@@ -441,6 +441,7 @@ export const transcriptMediaPinCommand = defineCommand({
     messageId: checked,
     path: checked,
     containerId: checked,
+    pipelineImage: checked,
   }),
   result: TranscriptMediaPinResponseSchema,
   // containerId: as for transcript_media_open_stream, ignoring it would pin the host file

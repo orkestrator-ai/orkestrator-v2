@@ -309,6 +309,7 @@ export function ImagePart({
         detailRef={part.detailRef}
         filename={part.filename}
         containerId={containerId}
+        pipelineImageRow={part.pipelineImageRow}
         alwaysImage={hasBytes}
         onLoadUnavailable={onUnavailable}
         // Provenance is the reason to show it at all, so it loads without a

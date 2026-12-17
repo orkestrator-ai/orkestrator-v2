@@ -6,7 +6,7 @@ curl --silent --output /dev/null --max-time 3 http://127.0.0.1:38443/ || {
 }
 umask 077
 cd "$XDG_RUNTIME_DIR"
-echo 'Use this once within two minutes in the command node’s Add machine token field.'
+echo "Use this once within two minutes in the command node’s Add machine token field."
 bun --no-env-file -e '
   const {createHash,randomBytes}=require("node:crypto"), fs=require("node:fs")
   const code="orkpair_"+randomBytes(32).toString("base64url")

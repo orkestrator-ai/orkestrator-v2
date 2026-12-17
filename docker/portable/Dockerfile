@@ -21,7 +21,13 @@ ENV PATH="/usr/local/bin:/opt/engine:/usr/bin:/bin:/usr/sbin:/sbin" \
     HOME=/home/bun XDG_RUNTIME_DIR=/dev/shm/ork-worker \
     DOCKER_HOST=unix:///dev/shm/ork-worker/docker.sock \
     ORKESTRATOR_PORTABLE_WORKER=1
-COPY --chmod=755 start worker-seed worker-login worker-pair preflight /usr/local/bin/
+# Moby seccomp/v0.3.0. The Docker client must supply the profile explicitly.
+ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 https://raw.githubusercontent.com/moby/profiles/4b8214fc4971e06172938a1f1554ccff6647ee80/LICENSE /usr/local/share/moby-profiles/LICENSE
+ADD --checksum=sha256:6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6 https://raw.githubusercontent.com/moby/profiles/4b8214fc4971e06172938a1f1554ccff6647ee80/seccomp/default.json /usr/local/share/moby-profiles/default.json
+COPY seccomp.jq /usr/local/share/moby-profiles/
+RUN cd /usr/local/share/moby-profiles && chmod 644 default.json LICENSE && \
+    jq -ce -f seccomp.jq default.json > /usr/local/share/worker-seccomp.json
+COPY --chmod=755 start worker-seed worker-login worker-pair worker-probe preflight /usr/local/bin/
 WORKDIR /opt/seed
 COPY cli/resources/release-runtime/ ./
 RUN bun install --frozen-lockfile --ignore-scripts --linker=hoisted && \

@@ -70,9 +70,9 @@ docker run --rm --pull=never --network none --device=/dev/net/tun \
 namespaces. A missing device, blocked namespace operation, daemon failure or
 failed child probe means the worker cannot run here. A refusal without the
 device can be tested with `docker run --rm "$image" start --check`.
-Do not attach the host socket, disable sandbox protections or use privileged
-mode. Ask the operator for a runtime suitable for nesting or use another
-machine. [Docker's rootless nesting example](https://docs.docker.com/engine/security/rootless/tips/)
+Do not attach the host socket, turn off seccomp or use privileged mode.
+Ask the operator for a runtime suitable for nesting or use another machine.
+[Docker's rootless nesting example](https://docs.docker.com/engine/security/rootless/tips/)
 requires privileges this recipe deliberately avoids.
 
 Startup repeats the check. It checks the non-root identity, private runtime
@@ -82,6 +82,44 @@ without networking. Only a zero exit with `Private engine ran an isolated
 container.` qualifies. TUN is for nested Docker networking. Tailscale itself
 uses userspace networking. The check does not prove registry access, the
 environment firewall, storage capacity or the host's trustworthiness.
+
+### Optional offline test on Docker Desktop
+
+Only with operator approval, try this if the standard sandbox refuses
+namespace creation and the nested runtime cannot mount `/proc`. The
+[custom seccomp profile](https://docs.docker.com/engine/security/seccomp/#pass-a-profile-for-a-container)
+replaces the daemon's profile for this container. It starts from a pinned
+[Moby default](https://github.com/moby/profiles/blob/4b8214fc4971e06172938a1f1554ccff6647ee80/seccomp/default.json)
+and [allows additional namespace and mount operations](../../docker/portable/seccomp.jq).
+It keeps `clone3` and `keyctl` denied with ENOSYS so the runtime can fall back.
+Preflight checks for an active filter. It cannot authenticate the policy.
+
+The separate [system paths exception](https://docs.docker.com/reference/cli/docker/container/run/#security-opt)
+removes Docker's usual masking and read-only restrictions on sensitive paths
+in the outer container. It weakens isolation even with seccomp active. Omit
+that flag if the runtime can mount the child's `/proc` without it.
+
+The Docker client needs a local file. Extract only the public policy from
+the same verified image and remove it on exit. No host directory is mounted.
+
+```sh
+(
+  set -eu
+  profile=$(mktemp)
+  trap 'rm -f "$profile"' EXIT
+  docker run --rm --pull=never --network none "$image" \
+    cat /usr/local/share/worker-seccomp.json > "$profile"
+  test -s "$profile"
+  docker run --rm --pull=never --network none --device=/dev/net/tun \
+    --security-opt "seccomp=$profile" --security-opt systempaths=unconfined \
+    --mount type=volume,dst=/home/bun "$image" start --check
+)
+```
+
+Stop after the offline check. The normal deployment below assumes the
+standard sandbox passed. Review any exceptions separately before allowing
+network access or signing in. If the private daemon lacks cgroup support,
+set memory, CPU and PID limits on the outer worker.
 
 ## Limit access before signing in
 
@@ -187,7 +225,8 @@ unclean stop, since removal may be delayed.
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
 It uses a disposable container with networking disabled and the standard
-sandbox. It checks refusal before setup, offline Tailscale, pairing and replay,
+sandbox. It checks the profile against its baseline, probe diagnostics,
+refusal before setup, offline Tailscale, pairing and replay,
 leaf status, the standalone updater, launcher restart and rejection of the
 old token after reseeding the worker on the same home. A successful
 nested environment, live tailnet and real release upgrade still require a

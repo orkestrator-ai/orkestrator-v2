@@ -15,6 +15,30 @@ test ! -u /usr/bin/newgidmap
 test "$(getcap /usr/bin/newuidmap)" = "/usr/bin/newuidmap cap_setuid=ep"
 test "$(getcap /usr/bin/newgidmap)" = "/usr/bin/newgidmap cap_setgid=ep"
 echo 'Writable worker volume and scoped UID/GID helper capabilities verified'
+# Check the full policy delta against the checksum-pinned input, including
+# architecture filters, capability gates and the clone3 ENOSYS fallback.
+jq -e --slurpfile base /usr/local/share/moby-profiles/default.json '
+  .defaultAction == "SCMP_ACT_ERRNO" and
+  (del(.syscalls[-2:]) == ($base[0] | del(.syscalls[] | select(.names == ["clone"])))) and
+  (.syscalls[-2] == {names:["keyctl"], action:"SCMP_ACT_ERRNO", errnoRet:38}) and
+  ((.syscalls[-1] | del(.comment)) == {
+    action:"SCMP_ACT_ALLOW", excludes:{caps:["CAP_SYS_ADMIN"]},
+    names:["clone","unshare","setns","sethostname","mount","umount2","pivot_root",
+           "open_tree","move_mount","mount_setattr","fsopen","fsconfig","fsmount"]
+  })' /usr/local/share/worker-seccomp.json >/dev/null
+echo 'Seccomp exceptions checked against the Moby baseline'
+check_hint() {
+  local message result=0
+  message=$(worker-probe Test bash -c 'echo "private-example $1" >&2; exit 125' _ "$1" 2>&1) || result=$?
+  [[ $result == 125 && $message == *"$2"* && $message != *private-example* ]]
+}
+check_hint 'fork/exec /proc/self/exe: operation not permitted' 'Namespace creation'
+check_hint 'newuidmap: write to uid_map failed: Operation not permitted' 'UID/GID'
+check_hint 'fstype: overlay, err: invalid argument' 'dedicated Docker volume'
+check_hint 'error mounting "proc" to rootfs at "/proc": operation not permitted' 'system path'
+check_hint 'unclassified failure' 'exit status 125'
+test -z "$(worker-probe Test echo noisy-success 2>&1)"
+echo 'Preflight diagnostics preserve the error status and suppress raw output'
 if start --check > /tmp/check 2>&1; then exit 1; fi
 grep -q 'Portable worker preflight' /tmp/check
 if DOCKER_HOST=tcp://127.0.0.1:2375 start --check > /tmp/deny 2>&1; then exit 1; fi

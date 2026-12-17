@@ -6,7 +6,7 @@ image=${1:?usage: bash docker/portable/build.sh IMAGE [ARCHIVE] or --context DIR
 context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
 bun run --cwd packages/cli build
-cp docker/portable/{Dockerfile,start,worker-seed,worker-login,worker-pair,preflight} "$context/"
+cp docker/portable/{Dockerfile,start,worker-seed,worker-login,worker-pair,worker-probe,preflight,seccomp.jq} "$context/"
 mkdir "$context/cli"
 cp -R packages/cli/{bin,dist,resources,package.json} "$context/cli/"
 # Buildx on the native GitHub runners needs the same minimal path context.

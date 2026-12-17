@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run only short, timed probes. Drain verbose diagnostics, retaining a bounded
+# prefix for classification. Never print raw errors, paths or daemon responses.
+set -euo pipefail
+stage=$1
+shift
+if output=$("$@" 2>&1 | { head -c 16384; cat >/dev/null; }); then
+  exit 0
+else
+  status=$?
+fi
+case $output in
+  *newuidmap*|*newgidmap*|*uid_map*|*gid_map*)
+    hint='UID/GID mapping failed. Check subordinate IDs and helper file capabilities.' ;;
+  *'/proc/self/exe: operation not permitted'*)
+    hint='Namespace creation denied. Check the outer seccomp profile and user namespace policy.' ;;
+  *'dst=/proc,'*|*'mounting "proc"'*)
+    hint='Nested /proc mount failed. Ask the operator to check system path restrictions.' ;;
+  *overlay*'invalid argument'*)
+    hint='Overlay mount failed. Check that /home/bun uses a dedicated Docker volume.' ;;
+  *'operation not permitted'*|*'permission denied'*)
+    hint='Operation denied. Check the runtime policy for rootless nesting.' ;;
+  *) hint="Probe failed with exit status $status." ;;
+esac
+if [[ $status == 124 ]]; then hint='Probe timed out.'; fi
+echo "Portable worker preflight: $stage. $hint" >&2
+exit "$status"

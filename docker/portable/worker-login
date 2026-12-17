@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -t 1 ]] || { echo 'Use docker exec -it from a private terminal.' >&2; exit 1; }
+ts=(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock")
+"${ts[@]}" up --hostname="$(hostname)" --advertise-tags=tag:ork-worker --accept-dns=false --accept-routes=false
+"${ts[@]}" serve --bg --https=443 http://127.0.0.1:38443
+worker-pair

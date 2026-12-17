@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+image=${1:?usage: bash docker/portable/build.sh IMAGE}
+# Do not send a worktree or the developer's Bun cache to the Docker daemon.
+context=$(mktemp -d)
+trap 'rm -rf -- "$context"' EXIT
+bun run --cwd packages/cli build
+cp docker/portable/{Dockerfile,start,worker-seed,worker-login,worker-pair,preflight} "$context/"
+mkdir "$context/cli"
+cp -R packages/cli/{bin,dist,resources,package.json} "$context/cli/"
+# Optional portable build input for a target that has only Docker. No host
+# binaries or credentials. Docker chooses the target's Linux architecture.
+if [[ -n ${2:-} ]]; then
+  COPYFILE_DISABLE=1 tar -C "$context" -czf "$2" .
+  docker build --tag "$image" - < "$2"
+else
+  docker build --tag "$image" "$context"
+fi

@@ -1,3 +1,4 @@
+import { assertPortableDispatch, workerSession } from "../portable-worker.js";
 import {
   BACKEND_CAPABILITIES,
   domainRange,
@@ -613,6 +614,7 @@ export class NodeLink {
     // Nothing has been sent yet, so a caller that already gave up gets its
     // own reason rather than a request the listener below would never stop.
     options.signal?.throwIfAborted();
+    if (workerSession(token)) assertPortableDispatch(command, args);
     const json = JSON.stringify(
       options.envelope ? { command, args, ...options.envelope } : { command, args },
     );

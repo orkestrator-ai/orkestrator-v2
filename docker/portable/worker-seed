@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+run=$XDG_RUNTIME_DIR
+data=$HOME/worker
+root=$data/backend
+mkdir -p "$root/releases"
+# Seed the same layout that the standalone updater manages. Never reset a
+# newer release to the image's version on a subsequent cold boot.
+if [[ ! -L $root/current ]]; then
+  version=$(jq -er .version /opt/seed/node_modules/orkestrator/package.json)
+  if [[ ! -d $root/releases/$version ]]; then
+    stage=$(mktemp -d "$root/releases/.seed.XXXXXX")
+    cp -R /opt/seed/. "$stage/"
+    mv -T "$stage" "$root/releases/$version"
+  fi
+  cp "$root/releases/$version/node_modules/orkestrator/bin/orkestrator-launcher.js" "$root/launcher.js"
+  jq -n --arg data "$data" --arg bun "$(command -v bun)" --arg ver "$(bun --version)" \
+    '{version:1,installedAt:(now|todate),dataDir:$data,bun:$bun,bunVersion:$ver,args:["--host","127.0.0.1","--port","38443","--allow-non-tailscale-bind","--strict-gateway-port"]}' > "$root/service.json"
+  ln -s "$root/releases/$version" "$root/current"
+fi
+# This directory is private tmpfs. Never inherit a gateway token from Docker.
+set -C
+bun --no-env-file -e 'process.stdout.write(JSON.stringify({token:"orkworker_"+require("node:crypto").randomBytes(32).toString("base64url")}))' > "$run/gateway-auth.json"

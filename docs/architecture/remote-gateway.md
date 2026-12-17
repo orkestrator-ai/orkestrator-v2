@@ -158,6 +158,8 @@ Copy these two values from startup output:
 - The token in the `gateway-auth.json` file shown by
   `[gateway] auth-token.stored file=`
 
+The [portable Docker worker](portable-worker.md) uses a per-boot token on private tmpfs and a one-time code for registration. Its token cannot be edited.
+
 Default token paths:
 
 - macOS: `~/Library/Application Support/orkestrator-v2/gateway-auth.json`

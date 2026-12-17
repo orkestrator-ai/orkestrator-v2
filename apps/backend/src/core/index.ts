@@ -1,3 +1,4 @@
+import { portableWorker } from "./portable-worker.js";
 import {
   detectEnvironmentPullRequest,
   environmentToPrMonitorTarget,
@@ -1056,6 +1057,7 @@ export class OrkestratorBackend {
       storage,
       emit,
       forceRegistration: options.commandNode === true,
+      portable: portableWorker(),
       portalOrigins: () => normalizePortalOrigins(this.portalOriginsSource()),
       selfAccess: () => this.selfAccessSource(),
       // Work this node's coordinators were waiting on there can no longer arrive.
@@ -2482,13 +2484,13 @@ export class OrkestratorBackend {
     const dataDir = this.context.storage.getDataDir();
     const { vault, vaults, status } = await openCredentialVault({
       dataDir,
-      preference: credentialVaultPreference(
-        process.env,
-        this.context.runtimeFlavor ?? "production",
-      ),
+      preference: portableWorker()
+        ? "memory"
+        : credentialVaultPreference(process.env, this.context.runtimeFlavor ?? "production"),
     });
     if (this.shuttingDown) return;
     const service = new CredentialService({
+      portable: portableWorker(),
       records: this.context.storage.credentialRecordStore(),
       vault,
       vaults,

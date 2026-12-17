@@ -1,0 +1,160 @@
+# A Docker-only Orkestrator worker
+
+This experimental image runs a standalone leaf, a private rootless Docker
+engine for its environments and userspace Tailscale. A trusted command node
+running a build with portable pairing support manages it. Nothing needs to be
+installed as a service on the Docker host.
+
+**Assume the operator and anyone with full Docker access can read and change
+everything on the worker.** That includes the live tailnet identity, session
+token, project files, provider sessions and every value you approve. Docker
+cannot protect you against its administrator. If those people must never see
+a credential or your source, keep it off this machine. Use a separately
+trusted machine for that work. See [Docker daemon security](https://docs.docker.com/engine/security/).
+
+## Check the host first
+
+Build on a trusted checkout using the repository's pinned Bun and Docker.
+The second argument writes a self-contained build context for transfer.
+
+```sh
+bash docker/portable/build.sh ork-worker:local worker-build.tar.gz
+```
+
+Copy just `worker-build.tar.gz` to the target. On the Docker-only machine
+build the Linux image and run the following check if the operator permits
+access to the TUN device. The build needs outbound access to the registries
+and package repositories. No Tailscale API key, auth key or user login is
+involved.
+
+```sh
+docker build -t ork-worker:local - < worker-build.tar.gz
+docker run --rm --device=/dev/net/tun ork-worker:local start --check
+```
+
+**Stop on any error.** Standard Docker sandboxes commonly block nested
+namespaces. A missing device, blocked namespace operation, daemon failure or
+failed child probe means the worker cannot run here. A refusal without the
+device can be tested with `docker run --rm ork-worker:local start --check`.
+Do not attach the host socket, disable sandbox protections or use privileged
+mode. Ask the operator for a runtime suitable for nesting or use another
+machine. [Docker's rootless nesting example](https://docs.docker.com/engine/security/rootless/tips/)
+requires privileges this recipe deliberately avoids.
+
+Startup repeats the check. It checks the non-root identity, private runtime
+directory and daemon address, exercises RootlessKit and slirp4netns, verifies
+the daemon reports rootless mode, then imports a local BusyBox and runs it
+without networking. Only a zero exit with `Private engine ran an isolated
+container.` qualifies. TUN is for nested Docker networking. Tailscale itself
+uses userspace networking. The check does not prove registry access, the
+environment firewall, storage capacity or the host's trustworthiness.
+
+## Limit access before signing in
+
+1. Enable MagicDNS and HTTPS certificates for [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+   Pick a non-sensitive hostname. Certificate names can appear in public
+   transparency logs.
+2. Define `tag:ork-worker` and restrict who can assign it. Allow only your
+   trusted command node to connect to that tag over TCP 443. Give the tag
+   no permission to start connections to your other machines. Remove any
+   overlapping broad grants, including the default allow-all rule, and
+   verify the effective policy. The worker cannot enforce this for you.
+3. Use a dedicated volume and unique names. Never share another node's
+   home directory, Docker socket, agent config, SSH agent or environment
+   file. No host port is published.
+
+```sh
+docker run -d --name ork-worker --hostname ork-worker \
+  --device=/dev/net/tun --stop-timeout 60 \
+  --mount type=volume,src=ork-worker-home,dst=/home/bun \
+  ork-worker:local
+docker logs --tail 20 ork-worker
+```
+
+Wait for the prompt to run `worker-login`. Run this in a private interactive
+terminal with recording disabled.
+
+```sh
+docker exec -it ork-worker worker-login
+```
+
+Approve the sign-in link on a trusted device. Check the machine name, tag and
+tailnet before proceeding. Serve forwards tailnet HTTPS on port 443 to the
+loopback gateway at `127.0.0.1:38443`. The helper prints a single-use code.
+If the backend is still provisioning tools, the code expires or pairing
+fails, issue a new code with `docker exec -it ork-worker worker-pair`.
+Only the latest code works, for up to two minutes.
+
+On the **trusted command node**, open **Settings → Machines → Add machine**.
+Register the machine on that node. Enter the exact HTTPS address Serve
+printed, with one enabled route and no custom port, and paste the code in
+**Gateway token of that machine**. Clear **Also save on this device** if
+shown. A second direct connection cannot reuse a consumed pairing code.
+Avoid device-only registration. Verify the address independently before
+sharing credentials. A `.ts.net` suffix alone cannot identify your tailnet.
+
+The command node exchanges the code over HTTPS without following redirects
+and stores the resulting bearer token in its normal sensitive registry.
+The worker holds the token in a private file on tmpfs. The token grants full
+access to this worker for this boot. Minting another code does not revoke
+existing sessions. The worker cannot register machines or accept a command
+handover.
+
+## Work and credentials
+
+Create a Docker environment on the worker as usual. Its engine stores its
+own images, networks and volumes. Start with a disposable public project
+and check the restricted environment actually starts before sending data.
+
+- **AI logins** stay separate. There is no provider proxy or forwarding of
+  the trusted machine's provider login. Normal [command node](command-nodes.md)
+  settings and usage sharing can expose account metadata such as email
+  addresses. The command node blocks provider key setters on the paired link.
+  Only use a worker's own
+  provider login if the provider permits that use and the operator may see
+  it. Such logins can persist on the volume. Otherwise leave it signed out.
+- **Development tokens** can be entered manually in a requested credential
+  approval on the trusted machine. Choose a temporary value, short lifetime
+  and minimal use count. The supported command bindings are `GH_TOKEN`,
+  `GITHUB_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN` and `DEV_*`. HTTP grants are
+  limited to `api.github.com`, `gitlab.com` and `registry.npmjs.org`.
+  Saved connections cannot be transferred through this flow. See
+  [agent credentials](agent-credentials.md) for revocation.
+- **Every approval sends the value to the worker.** A hostile worker can
+  lie about a request or retain a copy. The checks reject recognizable key
+  formats but cannot classify arbitrary strings. Never put provider secrets
+  in a development grant, prompt, terminal, project config or repository.
+  Grant expiry, revocation and a backend restart stop further managed use.
+  Revoke the underlying token at its issuer if exposure is possible.
+
+## Restart, update and retire
+
+| Event | What to do |
+| --- | --- |
+| Remote Orkestrator update | Use the machine's normal [Updates](host-updates.md) controls, preferably when idle. The launcher restarts the backend only. Tailscale, the boot token and private engine stay up. Reapprove temporary grants as needed. |
+| Outer container stopped or restarted | Run `docker start ork-worker` if stopped, then `worker-login` again. On the existing machine under **Address and connection**, save the new Serve address and fresh code together. The controller checks the installation ID. |
+| Outer image change | Rebuild for Docker, Tailscale, OS or bundled Bun changes. Stop the old container and replace it using the same dedicated volume, then sign in and pair again. Never run two installations on one volume. |
+| Retirement or suspected compromise | Withdraw tailnet access and remove the device from the admin console. Revoke all exposed credentials at their issuers. Forget the worker on the controller and stop the container. Treat retained volumes and copies as sensitive. |
+
+The home volume keeps the installation ID, projects, backend releases and
+nested engine data. A new container seeds the bundled release only for an
+empty installation. The standalone updater requires the CLI package's
+`dist/portable-worker-v1` compatibility marker before activating a release.
+That marker is a feature check. It offers no protection against a malicious
+host. The launcher retains its normal failed-boot rollback behavior.
+
+[Tailscale ephemeral state](https://tailscale.com/docs/features/ephemeral-nodes)
+and the gateway credential are recreated at every outer start. A stopped host
+cannot renew either automatically. Inspect the admin console after an
+unclean stop, since removal may be delayed.
+
+## Offline verification
+
+From a checkout with the built image, run
+`mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
+It uses a disposable container with networking disabled and the standard
+sandbox. It checks refusal before setup, offline Tailscale, pairing and replay,
+leaf status, the standalone updater, launcher restart and rejection of the
+old token after reseeding the worker on the same home. A successful
+nested environment, live tailnet and real release upgrade still require a
+suitable test host.

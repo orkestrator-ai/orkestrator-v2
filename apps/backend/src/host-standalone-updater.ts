@@ -1,3 +1,5 @@
+import path from "node:path";
+import { portableWorker } from "./core/portable-worker.js";
 import {
   HOST_UPDATE_CHANNEL_TAGS,
   HOST_UPDATE_RESTART_DELAY_MS,
@@ -72,6 +74,7 @@ export interface StandaloneUpdaterOptions {
   now?: () => number;
   restartDelayMs?: number;
   idlePollMs?: number;
+  portable?: boolean;
 }
 
 export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
@@ -187,6 +190,11 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
         );
       }
       const entry = releaseEntry(releaseDir);
+      if (
+        (options.portable ?? portableWorker()) &&
+        !(await Bun.file(path.resolve(path.dirname(entry), "../dist/portable-worker-v1")).exists())
+      )
+        throw new Error("This release lacks portable worker support. Keep the current release.");
       const smoke = await run(config.bun, [entry, "--version"], { timeoutMs: 60_000 });
       if (!smoke.stdout.includes(target)) throw new Error(`${target} did not run`);
       // Download the new pins now, so the restart only swaps processes.

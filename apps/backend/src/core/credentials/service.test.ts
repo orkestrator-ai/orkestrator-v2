@@ -1642,3 +1642,29 @@ test("cancelling an HTTPS use from another backend reaches the live request", as
   expect(done.state).toBe("outcome_unknown");
   expect(done.error).toContain("cancelled");
 });
+
+test("portable workers restrict task credentials to temporary development grants", async () => {
+  const h = await harness({ portable: true });
+  const request = (bindingName: string) =>
+    h.service.requestAccess(h.caller, {
+      label: "Development token",
+      purpose: "Test a package",
+      use: "command",
+      bindingName,
+    });
+  await expect(request("OPENAI_API_KEY")).rejects.toThrow("Portable workers");
+  const ticket = await request("NPM_TOKEN");
+  const approve = (source: unknown) =>
+    h.service.approve({ requestId: ticket.id, revision: ticket.revision, source, maxUses: 1 });
+  await expect(
+    approve({ kind: "value", value: TEST_SECRET, saveAs: { name: "saved" } }),
+  ).rejects.toThrow("temporary");
+  await expect(approve({ kind: "value", value: "sk-fake" })).rejects.toThrow("temporary");
+  const { grant } = await approve({ kind: "value", value: TEST_SECRET });
+  expect(grant.source.kind).toBe("temporary");
+  expect(grant.maxUses).toBe(1);
+  h.service.revokeGrant(grant.id);
+  await expect(
+    h.service.runCommand(h.caller, { grantId: grant.id, command: "./check" }),
+  ).rejects.toThrow();
+});

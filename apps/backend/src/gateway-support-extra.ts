@@ -1,3 +1,4 @@
+import { portableWorker, PORTABLE_RUNTIME, workerSession } from "./core/portable-worker.js";
 import * as support from "./gateway-support-core.js";
 import { GATEWAY_LOGIN_CONTENT_SECURITY_POLICY } from "@orkestrator/protocol/renderer-content-security-policy";
 import { MAX_CODED_INVOKE_BODY_RATIO } from "@orkestrator/protocol/backend-profile";
@@ -135,6 +136,15 @@ export async function loadOrCreateGatewayToken(
   dataDir: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<GatewayTokenSettings & { authFile: string }> {
+  if (portableWorker(env)) {
+    const authFile = path.join(PORTABLE_RUNTIME, "gateway-auth.json");
+    const token = await readFile(authFile, "utf8")
+      .then((raw) => JSON.parse(raw).token)
+      .catch(() => null);
+    if (!workerSession(token))
+      throw new Error("Missing portable worker session. Restart the worker.");
+    return { token, authFile, editable: false, source: "file" };
+  }
   const authFile = authFilePath(dataDir);
   const envToken = env.ORKESTRATOR_GATEWAY_TOKEN?.trim();
   if (envToken) {

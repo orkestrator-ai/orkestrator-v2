@@ -127,6 +127,10 @@ await Promise.all(
 
 const descriptors = await Promise.all(ON_DEMAND_BRIDGES.map((bridge) => stageRuntime(bridge.name)));
 
+// An outer worker keeps running across standalone upgrades. An older CLI
+// without the worker authentication policy must never be activated inside it.
+await writeFile(path.join(outputRoot, "portable-worker-v1"), "1\n");
+
 // The backend looks for its preview worker and pinned diagram/HTML bundles in
 // `artifact-runtime/` beside `dist/main.js`. Without them every Mermaid fence
 // and HTML artifact reports the renderer unavailable on a standalone host.

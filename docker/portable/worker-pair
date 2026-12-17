@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -t 1 ]] || { echo 'Use docker exec -it from a private terminal.' >&2; exit 1; }
+curl --silent --output /dev/null --max-time 3 http://127.0.0.1:38443/ || {
+  echo 'Backend still starting. Retry worker-pair when ready.' >&2; exit 1;
+}
+umask 077
+cd "$XDG_RUNTIME_DIR"
+echo 'Use this once within two minutes in the command node’s Add machine token field.'
+bun --no-env-file -e '
+  const {createHash,randomBytes}=require("node:crypto"), fs=require("node:fs")
+  const code="orkpair_"+randomBytes(32).toString("base64url")
+  const digest=createHash("sha256").update(code).digest("hex")
+  const file="pending-"+process.pid
+  fs.writeFileSync(file,JSON.stringify({digest,expires:Date.now()+120000}),{flag:"wx",mode:0o600})
+  fs.renameSync(file,"pair")
+  process.stdout.write(code+"\n")
+'

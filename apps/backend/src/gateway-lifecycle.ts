@@ -1,3 +1,4 @@
+import { portableWorker } from "./core/portable-worker.js";
 import { createServer } from "node:http";
 import { PREVIEW_TUNNEL_PATH } from "@orkestrator/protocol/preview-access";
 import { TERMINAL_WEBSOCKET_PATH } from "@orkestrator/protocol/terminal-websocket";
@@ -352,6 +353,10 @@ export class GatewayLifecycle {
 
   async setToken(value: string): Promise<GatewayTokenSettings> {
     return this.enqueueTokenOperation(async () => {
+      if (portableWorker(this.ctx.env))
+        throw new GatewayTokenValidationError(
+          "Restart the worker to rotate its temporary credential.",
+        );
       const envToken = this.ctx.env.ORKESTRATOR_GATEWAY_TOKEN?.trim();
       if (envToken) {
         throw new GatewayTokenValidationError(

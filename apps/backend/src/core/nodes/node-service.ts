@@ -1,4 +1,10 @@
 import {
+  assertHandoverTarget,
+  exchangePairCode,
+  workerOrigin,
+  workerSession,
+} from "../portable-worker.js";
+import {
   nodeStatusChangedEvent,
   nodesChangedEvent,
 } from "@orkestrator/protocol/contract/domains/events";
@@ -97,6 +103,7 @@ export interface NodeServiceOptions {
   emit: BackendEmit;
   /** `--command-node`: registration is always enabled (the desktop's local backend). */
   forceRegistration?: boolean;
+  portable?: boolean;
   /** Origins clients load this node's portal from; registered on each leaf. */
   portalOrigins?: () => string[];
   /** One SSH provider per node (tunnels and prompts are per node); `null` when SSH is unavailable. */
@@ -212,6 +219,10 @@ export class NodeService {
     await this.self();
     this.attachments = await this.storage.nodes.getNodeAttachments();
     this.registry = await this.storage.nodes.getNodeRegistry();
+    if (this.options.portable && (this.registry.nodes.length || this.registry.pendingHandover))
+      throw new Error(
+        "Portable workers require a dedicated data volume without a command registry.",
+      );
     await this.inheritedSettings.start();
     this.lastMode = this.mode();
     this.applyMode();
@@ -297,7 +308,10 @@ export class NodeService {
   }
 
   private registrationEnabled(registry: NodeRegistry): boolean {
-    return this.options.forceRegistration === true || registry.registrationEnabled;
+    return (
+      !this.options.portable &&
+      (this.options.forceRegistration === true || registry.registrationEnabled)
+    );
   }
 
   private assertHandoverEditable(registry: NodeRegistry): void {
@@ -312,6 +326,8 @@ export class NodeService {
   }
 
   async setRegistrationEnabled(enabled: boolean): Promise<NodeStatus> {
+    if (enabled && this.options.portable)
+      throw new Error("A portable worker cannot register machines.");
     if (!enabled && this.options.forceRegistration) {
       throw new Error("This node is the desktop's command node; registration stays enabled.");
     }
@@ -693,7 +709,11 @@ export class NodeService {
     const registry = await this.assertCanRegister();
     const routes = parseNodeRoutes(args.routes);
     const routeOrder = normalizeRouteOrder(routes, args.routeOrder);
-    const token = parseGatewayCredential(args.token);
+    const input = parseGatewayCredential(args.token);
+    const token = input.startsWith("orkpair_")
+      ? await exchangePairCode(input, routes, this.options.fetchImpl)
+      : input;
+    if (workerSession(token)) workerOrigin(routes);
     const fallbackName =
       args.displayName === undefined
         ? describeFirstRoute(routes)
@@ -756,7 +776,18 @@ export class NodeService {
   async updateNode(args: Record<string, unknown>): Promise<NodeView> {
     const nodeId = args.nodeId;
     const routes = args.routes === undefined ? undefined : parseNodeRoutes(args.routes);
-    const token = args.token === undefined ? undefined : parseGatewayCredential(args.token);
+    let token = args.token === undefined ? undefined : parseGatewayCredential(args.token);
+    let pairedOrigin: string | undefined;
+    if (token?.startsWith("orkpair_")) {
+      const node = (await this.currentRegistry()).nodes.find((entry) => entry.nodeId === nodeId);
+      if (!node) throw new Error("That node is not registered.");
+      const target = routes ?? node.routes;
+      pairedOrigin = workerOrigin(target).origin;
+      token = await exchangePairCode(token, target, this.options.fetchImpl);
+      const hello = await this.identify(target, [], token);
+      if (hello.installationId !== nodeId)
+        throw new Error("That code belongs to a different worker.");
+    }
     if (args.enabled !== undefined && typeof args.enabled !== "boolean") {
       throw new Error("Expected enabled to be a boolean.");
     }
@@ -766,7 +797,14 @@ export class NodeService {
       if (!node) {
         throw new NodeRefusalError(NODE_REFUSAL_CODES.unknownNode, "That node is not registered.");
       }
+      if (workerSession(node.credential?.token) && token && !workerSession(token))
+        throw new Error("Use worker-pair to reconnect a portable worker.");
       const nextRoutes = routes ?? node.routes;
+      if (workerSession(token ?? node.credential?.token)) {
+        const origin = workerOrigin(nextRoutes).origin;
+        if (origin !== (pairedOrigin ?? workerOrigin(node.routes).origin))
+          throw new Error("Pair the new worker address with a fresh code.");
+      }
       const updated: NodeRecord = {
         ...node,
         routes: nextRoutes,
@@ -868,6 +906,7 @@ export class NodeService {
         "This node is in leaf mode and cannot register nodes.",
       );
     }
+    if (this.options.portable) throw new Error("A portable worker cannot import machines.");
     return this.adoptEntries(entries, "desktop-migration");
   }
 
@@ -998,6 +1037,7 @@ export class NodeService {
     }
     const registry = await this.currentRegistry();
     const target = registry.nodes.find((node) => node.nodeId === nodeId) ?? null;
+    assertHandoverTarget(target?.credential?.token);
     const targetNodeIds = !target
       ? []
       : knownTargetNodeIds && !this.links.get(target.nodeId)?.connected
@@ -1294,6 +1334,7 @@ export class NodeService {
     needsCredential: number;
     detachedControllers: number;
   }> {
+    if (this.options.portable) throw new Error("A portable worker cannot accept handover.");
     if (this.acceptingHandover)
       throw new Error("A command handover is already being accepted. Retry shortly.");
     if (
@@ -1372,6 +1413,7 @@ export class NodeService {
     if (!target) {
       throw new NodeRefusalError(NODE_REFUSAL_CODES.unknownNode, "That node is not registered.");
     }
+    assertHandoverTarget(target.credential?.token);
     const link = this.links.get(target.nodeId);
     if (!link?.connected) {
       const name = this.view(target).displayName;

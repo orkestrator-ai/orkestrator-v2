@@ -1,3 +1,4 @@
+import { portableWorker, consumePairCode, PAIR_PATH } from "./core/portable-worker.js";
 import type { Duplex } from "node:stream";
 import { CONTROLLER_HEADER } from "@orkestrator/protocol/command-nodes";
 import {
@@ -315,6 +316,24 @@ export class GatewayAuth {
 
     if (url.pathname.startsWith(`${API_PREFIX}/`) && !this.applyCorsHeaders(request, response)) {
       jsonResponse(response, 403, { error: "Origin not allowed" });
+      return;
+    }
+
+    if (url.pathname === PAIR_PATH && portableWorker(this.ctx.env)) {
+      if (
+        listenerKind !== "browser" ||
+        request.method !== "POST" ||
+        request.headers.origin ||
+        !consumePairCode(getBearerToken(request.headers))
+      ) {
+        jsonResponse(response, 403, { error: "Worker pairing refused" });
+        return;
+      }
+      response.writeHead(204, {
+        "cache-control": "no-store",
+        "x-orkestrator-worker": this.ctx.token,
+      });
+      response.end();
       return;
     }
 

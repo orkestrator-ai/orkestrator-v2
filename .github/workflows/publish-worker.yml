@@ -173,7 +173,7 @@ jobs:
             echo
             echo "\`docker pull $IMAGE@$digest\`"
             echo
-            echo "\`docker run --rm --device=/dev/net/tun $IMAGE@$digest start --check\`"
+            echo "\`docker run --rm --pull=never --network none --mount type=volume,dst=/home/bun --device=/dev/net/tun $IMAGE@$digest start --check\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Attest worker provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

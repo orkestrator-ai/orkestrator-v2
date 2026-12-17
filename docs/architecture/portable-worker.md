@@ -55,9 +55,15 @@ image=ork-worker:local
 ## Check the host first
 
 For either image, run this only if the operator permits TUN device access.
+Use a fresh anonymous Docker volume at the same path as the deployed worker.
+This keeps the private engine's data off the outer container's writable layer.
+An overlay mount on that layer can fail with `invalid argument` even after the
+daemon starts. Docker [removes the anonymous volume](https://docs.docker.com/engine/storage/volumes/#remove-anonymous-volumes)
+with the test container. Leave the real worker's data volume out of this check.
 
 ```sh
-docker run --rm --device=/dev/net/tun "$image" start --check
+docker run --rm --pull=never --network none --device=/dev/net/tun \
+  --mount type=volume,dst=/home/bun "$image" start --check
 ```
 
 **Stop on any error.** Standard Docker sandboxes commonly block nested

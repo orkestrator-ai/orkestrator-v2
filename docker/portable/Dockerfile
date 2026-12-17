@@ -9,6 +9,11 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
       iptables iproute2 slirp4netns uidmap procps libcap2-bin && \
     rm -rf /var/lib/apt/lists/* && \
     grep -q '^bun:' /etc/subuid && grep -q '^bun:' /etc/subgid
+# Debian's setuid helpers can lose the capability needed to write the
+# child namespace maps. Give each helper only its own mapping capability.
+RUN chmod 0755 /usr/bin/newuidmap /usr/bin/newgidmap && \
+    setcap cap_setuid=ep /usr/bin/newuidmap && \
+    setcap cap_setgid=ep /usr/bin/newgidmap
 COPY --from=engine /usr/local/bin/ /opt/engine/
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=tailscale /usr/local/bin/tailscale* /usr/local/bin/

@@ -4,8 +4,17 @@
 set -euo pipefail
 image=${1:?usage: bash docker/portable/smoke.sh IMAGE}
 session_id=${SESSION_ID:-$(openssl rand -hex 16)}
-docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never -i "$image" bash -seu <<'CONTAINER'
+docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+  --mount type=volume,dst=/home/bun -i "$image" bash -seu <<'CONTAINER'
 umask 077
+test "$(id -un)" = bun
+test -w "$HOME"
+mountpoint -q "$HOME"
+test ! -u /usr/bin/newuidmap
+test ! -u /usr/bin/newgidmap
+test "$(getcap /usr/bin/newuidmap)" = "/usr/bin/newuidmap cap_setuid=ep"
+test "$(getcap /usr/bin/newgidmap)" = "/usr/bin/newgidmap cap_setgid=ep"
+echo 'Writable worker volume and scoped UID/GID helper capabilities verified'
 if start --check > /tmp/check 2>&1; then exit 1; fi
 grep -q 'Portable worker preflight' /tmp/check
 if DOCKER_HOST=tcp://127.0.0.1:2375 start --check > /tmp/deny 2>&1; then exit 1; fi

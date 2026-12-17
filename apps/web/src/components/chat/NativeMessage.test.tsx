@@ -3281,7 +3281,7 @@ describe("NativeMessage task list rendering", () => {
       />,
     );
 
-    await waitFor(() => expect(loadToolDetails).toHaveBeenCalledWith("detail-image-1"));
+    await waitFor(() => expect(loadToolDetails).toHaveBeenCalledWith("detail-image-1", true));
     const thumbnail = (await screen.findByAltText("Thumbnail: clipboard.png")) as HTMLImageElement;
     expect(thumbnail.src).toBe("data:image/png;base64,iVBORw0KGgo=");
   });
@@ -3305,7 +3305,7 @@ describe("NativeMessage task list rendering", () => {
       />,
     );
 
-    await waitFor(() => expect(loadToolDetails).toHaveBeenCalledWith("detail-image-missing"));
+    await waitFor(() => expect(loadToolDetails).toHaveBeenCalledWith("detail-image-missing", true));
     expect(await screen.findByText("preview unavailable")).toBeTruthy();
   });
 

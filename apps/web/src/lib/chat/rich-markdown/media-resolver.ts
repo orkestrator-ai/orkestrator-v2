@@ -23,6 +23,9 @@
  * does. Every read goes through the command node today (`@/lib/backend`), so
  * the node is the command scope's.
  */
+import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
+import { incompatibility } from "@orkestrator/protocol/contract/errors";
+import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
 import { backendForScope, type ScopeBackend } from "@/lib/backend/scope-backend";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope } from "@/lib/node-scope-slots";
@@ -52,7 +55,10 @@ export interface MediaReference {
   containerId?: string;
 }
 
-export type ToolDetailLoader = (detailRef: string) => Promise<NativeAgentToolDetails>;
+export type ToolDetailLoader = (
+  detailRef: string,
+  thumbnail?: boolean,
+) => Promise<NativeAgentToolDetails>;
 
 export interface ToolDetailCache {
   read: (detailRef: string) => NativeAgentToolDetails | undefined;
@@ -154,6 +160,8 @@ export interface MediaPinScope {
 /** Resolved bytes and, for a local file, where they came from. */
 export interface ResolvedMedia {
   url: string;
+  /** Absent for originals, including a response from a pre-thumbnail backend. */
+  thumbnail?: boolean;
   /** Provenance of a pinned file's bytes. Absent for inline and remote bytes and direct reads. */
   snapshot?: TranscriptMediaSnapshot;
 }
@@ -173,7 +181,14 @@ interface Resolution extends ResolvedMedia {
  * `Resolution.cacheable`), so a key never has to say which version it holds: a pinned
  * reference names its message, and a deferred detail is pinned by the backend.
  */
-export function mediaCacheKey(reference: MediaReference, pin?: MediaPinScope): string {
+export function mediaCacheKey(
+  reference: MediaReference,
+  pin?: MediaPinScope,
+  thumbnail = false,
+): string {
+  // Separate both in-flight and settled entries, even if the viewer opens
+  // while its tile is still being fetched.
+  if (thumbnail) return JSON.stringify(["thumbnail", mediaCacheKey(reference, pin)]);
   const key = imagePreviewCacheKey(
     reference.containerId,
     reference.path,
@@ -223,7 +238,28 @@ interface ResolveOptions {
   loadToolDetails?: ToolDetailLoader;
   detailCache?: ToolDetailCache;
   cacheImage?: boolean;
+  /** Request only a WebP tile from a pin or image detail. */
+  thumbnail?: boolean;
   pin?: MediaPinScope;
+}
+
+function cachedMedia(
+  nodeId: string,
+  key: string,
+  reference: MediaReference,
+  options: ResolveOptions,
+): ResolvedMedia | undefined {
+  if (!options.cacheImage) return;
+  let url = readImagePreviewCache(key, nodeId);
+  const thumbnail = options.thumbnail && Boolean(url);
+  if (!url && options.thumbnail) {
+    // Legacy servers can send the full image even on a thumbnail request.
+    key = mediaCacheKey(reference, options.pin);
+    url = readImagePreviewCache(key, nodeId);
+  }
+  if (!url) return;
+  const snapshot = readImagePreviewSnapshot(key, url, nodeId);
+  return { url, ...(thumbnail ? { thumbnail } : {}), ...(snapshot ? { snapshot } : {}) };
 }
 
 /**
@@ -234,12 +270,10 @@ export function resolveMediaUrl(
   reference: MediaReference,
   options: ResolveOptions = {},
 ): Promise<string> {
-  const key = mediaCacheKey(reference, options.pin);
+  const key = mediaCacheKey(reference, options.pin, options.thumbnail);
   const nodeId = (options.scope ?? appCommandScope()).nodeId;
-  if (options.cacheImage) {
-    const cached = readImagePreviewCache(key, nodeId);
-    if (cached) return Promise.resolve(cached);
-  }
+  const cached = cachedMedia(nodeId, key, reference, options);
+  if (cached) return Promise.resolve(cached.url);
   return startRead(nodeId, key, reference, options).url;
 }
 
@@ -248,15 +282,10 @@ export function resolveMedia(
   reference: MediaReference,
   options: ResolveOptions = {},
 ): Promise<ResolvedMedia> {
-  const key = mediaCacheKey(reference, options.pin);
+  const key = mediaCacheKey(reference, options.pin, options.thumbnail);
   const nodeId = (options.scope ?? appCommandScope()).nodeId;
-  if (options.cacheImage) {
-    const cached = readImagePreviewCache(key, nodeId);
-    if (cached) {
-      const snapshot = readImagePreviewSnapshot(key, cached, nodeId);
-      return Promise.resolve(snapshot ? { url: cached, snapshot } : { url: cached });
-    }
-  }
+  const cached = cachedMedia(nodeId, key, reference, options);
+  if (cached) return Promise.resolve(cached);
   return startRead(nodeId, key, reference, options).resolved;
 }
 
@@ -278,7 +307,11 @@ function startRead(
   }).then(({ cacheable, ...resolved }): ResolvedMedia => {
     if (!read.current) throw new DOMException("Superseded media read", "AbortError");
     if (options.cacheImage && cacheable && resolved.url.startsWith("data:")) {
-      writeImagePreviewCache(key, resolved.url, resolved.snapshot, nodeId);
+      // An older backend can ignore the hint and send the original. Keep
+      // that usable by the viewer without another transfer.
+      const destination =
+        options.thumbnail && !resolved.thumbnail ? mediaCacheKey(reference, options.pin) : key;
+      writeImagePreviewCache(destination, resolved.url, resolved.snapshot, nodeId);
     }
     return resolved;
   });
@@ -318,10 +351,23 @@ async function resolveUncached(
   ) {
     let details = options.detailCache?.read(detailRef);
     if (!details) {
-      details = await options.loadToolDetails(detailRef);
+      details = options.thumbnail
+        ? await options.loadToolDetails(detailRef, true)
+        : await options.loadToolDetails(detailRef);
       if (!options.isCurrent()) throw new DOMException("Superseded media read", "AbortError");
       // A live copy of a file must be read again next time.
-      if (details.fileSnapshot?.status !== "live") options.detailCache?.write(details);
+      if (!details.thumbnail && details.fileSnapshot?.status !== "live")
+        options.detailCache?.write(details);
+    }
+    if (details.thumbnail) {
+      if (!options.thumbnail || !details.fileDataUrl?.startsWith("data:image/webp;base64,"))
+        throw new Error("Invalid thumbnail response");
+      return {
+        url: details.fileDataUrl,
+        thumbnail: true,
+        snapshot: details.fileSnapshot,
+        cacheable: details.fileSnapshot?.status !== "live",
+      };
     }
     resolvedFileUrl = details.fileDataUrl;
     snapshot = details.fileSnapshot;
@@ -344,7 +390,13 @@ async function resolveUncached(
     const relativePath = getSafeContainerRelativePath(containerPath);
     if (!relativePath) throw new Error("Unsafe container media path");
     const mime = mimeFor(containerPath, options.asImage);
-    const pinned = await readPinned(node, options.pin, { path: relativePath, containerId }, mime);
+    const pinned = await readPinned(
+      node,
+      options.pin,
+      { path: relativePath, containerId },
+      mime,
+      options.thumbnail,
+    );
     if (pinned) return pinned;
     const base64 = await node.readContainerFileBase64(containerId, relativePath);
     return directMediaResolution(mime, base64);
@@ -360,7 +412,7 @@ async function resolveUncached(
   const filePath = literalPipelinePath ?? localFilePath ?? (isAbsoluteHostPath(path) ? path : null);
   if (!filePath) throw new Error("No readable local media path available");
   const mime = mimeFor(filePath, options.asImage);
-  const pinned = await readPinned(node, options.pin, { path: filePath }, mime);
+  const pinned = await readPinned(node, options.pin, { path: filePath }, mime, options.thumbnail);
   if (pinned) return pinned;
   const base64 = await node.readFileBase64(filePath);
   return directMediaResolution(mime, base64);
@@ -383,6 +435,7 @@ async function readPinned(
   pin: MediaPinScope | undefined,
   file: { path: string; containerId?: string },
   mime: string,
+  thumbnail?: boolean,
 ): Promise<Resolution | null> {
   if (!pin) return null;
   let response: TranscriptMediaPinResponse;
@@ -392,6 +445,7 @@ async function readPinned(
       logicalSessionKey: pin.logicalSessionKey,
       messageId: pin.messageId,
       ...file,
+      ...(thumbnail ? { thumbnail } : {}),
       // Only a host read can use the pipeline fallback; the literal path
       // already went into `file`.
       ...(pin.pipelineImage && !file.containerId
@@ -405,9 +459,18 @@ async function readPinned(
         : {}),
     };
     response = await node.pinTranscriptMedia(request);
-  } catch {
+  } catch (error) {
+    // Don't turn a failed resize into a speculative full download. Detached
+    // bug reports have no environment row, and older nodes may lack pins.
+    if (
+      thumbnail &&
+      !bugReportIdFromRuntimeId(pin.environmentId) &&
+      incompatibility(error, TRANSCRIPT_MEDIA_PIN_COMMAND)?.code !== "unknown-command"
+    )
+      throw error;
     return null;
   }
+  if (response.thumbnail && !thumbnail) throw new Error("Expected the original image");
   const snapshot: TranscriptMediaSnapshot = {
     status: response.status,
     capturedAt: response.capturedAt,
@@ -415,7 +478,8 @@ async function readPinned(
     ...(response.reason ? { reason: response.reason } : {}),
   };
   return {
-    url: `data:${mime};base64,${response.dataBase64}`,
+    url: `data:${response.thumbnail ? "image/webp" : mime};base64,${response.dataBase64}`,
+    ...(response.thumbnail ? { thumbnail: true } : {}),
     snapshot,
     cacheable: response.status === "pinned",
   };

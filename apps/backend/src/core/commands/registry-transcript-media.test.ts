@@ -6,6 +6,8 @@
 import { registrarFrom } from "./registry-contracts.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import sharp from "sharp";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
@@ -67,6 +69,69 @@ const decode = (response: { dataBase64: string }) =>
 const scope = { environmentId: "env-1", logicalSessionKey: "tab-1" };
 
 describe("transcript_media_pin", () => {
+  test("a tile uses the same original pin, including after a workspace overwrite", async () => {
+    const shot = path.join(workspace, "large.png");
+    const original = await sharp({
+      create: { width: 1800, height: 900, channels: 4, background: "#abcd" },
+    })
+      .png()
+      .toBuffer();
+    await writeFile(shot, original);
+    const request = { ...scope, messageId: "tile", path: shot };
+    const preview = await invoke({ ...request, thumbnail: true });
+    const bytes = Buffer.from(preview.dataBase64, "base64");
+    expect(preview.thumbnail).toBe(true);
+    expect(preview.status).toBe("pinned");
+    expect(bytes.length).toBeLessThan(original.length);
+    expect(preview.byteLength).toBe(bytes.length);
+    expect(preview.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+    expect(await sharp(bytes).metadata()).toMatchObject({
+      format: "webp",
+      width: 576,
+      height: 288,
+      hasAlpha: true,
+    });
+    await writeFile(shot, "overwritten");
+    const full = await invoke(request);
+    expect(full.thumbnail).toBeUndefined();
+    expect(full.dataBase64).toBe(original.toString("base64"));
+    expect(full.capturedAt).toBe(preview.capturedAt);
+    expect(readerCalls).toHaveLength(1);
+  });
+
+  test("a container tile is resized on its host, with the original still available", async () => {
+    const original = await sharp({
+      create: { width: 300, height: 1200, channels: 3, background: "green" },
+    })
+      .png()
+      .toBuffer();
+    const saved = commands.get("read_container_file_base64")!;
+    commands.set("read_container_file_base64", async () => original.toString("base64"));
+    try {
+      const request = { ...scope, messageId: "tile", path: "shot.png", containerId: "c" };
+      await expect(invoke({ ...request, thumbnail: true }, "different")).rejects.toThrow(
+        "Access denied",
+      );
+      const preview = await invoke({ ...request, thumbnail: true }, "c");
+      expect(await sharp(Buffer.from(preview.dataBase64, "base64")).metadata()).toMatchObject({
+        format: "webp",
+        width: 192,
+        height: 768,
+      });
+      expect((await invoke(request, "c")).dataBase64).toBe(original.toString("base64"));
+    } finally {
+      commands.set("read_container_file_base64", saved);
+    }
+  });
+
+  test("a document disguised as a raster is never decoded or returned as a thumbnail", async () => {
+    const shot = path.join(workspace, "bad.png");
+    await writeFile(shot, "<svg></svg>");
+    await expect(
+      invoke({ ...scope, messageId: "tile", path: shot, thumbnail: true }),
+    ).rejects.toThrow("Unsupported thumbnail source");
+  });
+
   test("a host image keeps the version its message first showed", async () => {
     const shot = path.join(workspace, "1-top.png");
     await writeFile(shot, "round 1");

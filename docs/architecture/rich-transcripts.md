@@ -487,12 +487,21 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   per environment at 512 MiB and 20,000 pins, and are deleted with the
   environment. Over the byte bound a pin is recorded without bytes and
   answers `status: "live"`.
+  Raster image cards request `thumbnail: true` on the pin or deferred detail
+  read. The owning backend keeps the original and returns a first-frame WebP
+  scaled to fit 576 × 768 without enlargement. Thumbnail and original reads
+  have separate in-flight requests and cache keys. Opening the gallery or
+  navigating to an image fetches just that original, even while its thumbnail
+  is pending. Inline data, public URLs, browser-only formats and Markdown
+  images keep their existing paths. An older backend may return an unmarked
+  original, which the viewer can reuse.
   The image-preview cache holds only bytes that cannot change: inline and
   remote bytes, and saved pins under a message-scoped key. A live file read
   (no message to pin to, a backend that predates pins, or a pin answering
   `live`) is never cached, so it is read again on the next mount instead of
-  showing an earlier copy. A failed pin falls back to the direct read, which
-  reports its own error as before.
+  showing an earlier copy. An original read can fall back to a direct read.
+  A failed thumbnail does so only for a detached bug report or a backend
+  without the pin command, to avoid downloading a full file on a resize error.
   Pins are made on first display, not when the agent wrote the file. A
   workspace image first shown after its file was overwritten therefore holds the
   newer bytes. When the file's modification time (known for host files) is

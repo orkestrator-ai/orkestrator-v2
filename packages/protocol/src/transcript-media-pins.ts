@@ -42,6 +42,8 @@ export interface TranscriptMediaPinRequest {
    * reader refuses the path as outside its roots.
    */
   pipelineImage?: TranscriptMediaPipelineImage;
+  /** Return a WebP thumbnail of the same pin. Omit to fetch the original. */
+  thumbnail?: boolean;
   /** Must name the environment's own container when given. */
   containerId?: string;
 }
@@ -67,6 +69,8 @@ export interface TranscriptMediaSnapshot {
 }
 
 export interface TranscriptMediaPinResponse extends TranscriptMediaSnapshot {
+  /** Present only for a resized response. Older servers return the original. */
+  thumbnail?: boolean;
   /** SHA-256 of the bytes returned. */
   sha256: string;
   byteLength: number;

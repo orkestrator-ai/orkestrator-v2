@@ -15,6 +15,7 @@ import { isRemoteDetailRef, recoveryLiveWindow } from "./remote-detail-recovery.
 import { NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION } from "@orkestrator/protocol/native-agent";
 import { readReadableHostFile } from "../path-safety.js";
 import { transcriptMediaPins } from "./transcript-media-pins.js";
+import { imageThumbnail } from "../transcript-artifacts/index.js";
 import { imageMimeType } from "./projection-helpers.js";
 import {
   type ToolDetailCacheEntry,
@@ -189,24 +190,44 @@ export class NativeAgentToolDetailReads {
     return entry;
   }
 
-  async getProjectionToolDetails(
+  private sharedRemoteDetails(
     input: NativeAgentProjectionInput & { detailRef: string },
+    entry: ToolDetailCacheEntry,
+  ): Promise<NativeAgentToolDetails> {
+    const shared = this.remoteToolDetailReads.get(input.detailRef);
+    if (shared) return shared;
+    const read = this.resolveRemoteToolDetails(input, entry).finally(() => {
+      if (this.remoteToolDetailReads.get(input.detailRef) === read) {
+        this.remoteToolDetailReads.delete(input.detailRef);
+      }
+    });
+    this.remoteToolDetailReads.set(input.detailRef, read);
+    return read;
+  }
+
+  async getProjectionToolDetails(
+    input: NativeAgentProjectionInput & { detailRef: string; thumbnail?: boolean },
   ): Promise<NativeAgentToolDetails> {
     const entry = await this.loadToolDetailEntry(input);
-    if (entry.remote && !entry.remote.resolved) {
-      // Two views expanding the same row share one provider read. The key is
-      // the session-scoped reference, so sharing never crosses sessions.
-      const shared = this.remoteToolDetailReads.get(input.detailRef);
-      if (shared) return shared;
-      const read = this.resolveRemoteToolDetails(input, entry).finally(() => {
-        if (this.remoteToolDetailReads.get(input.detailRef) === read) {
-          this.remoteToolDetailReads.delete(input.detailRef);
-        }
-      });
-      this.remoteToolDetailReads.set(input.detailRef, read);
-      return read;
+    if (!entry.localImagePath) {
+      // Share the provider's original read, then transform only the response
+      // for a thumbnail caller. The detail cache always retains the original.
+      const details =
+        entry.remote && !entry.remote.resolved
+          ? await this.sharedRemoteDetails(input, entry)
+          : entry.details;
+      const url = details.fileDataUrl;
+      if (!input.thumbnail || !url?.startsWith("data:image/")) return details;
+      const comma = url.indexOf(",");
+      if (comma < 0 || !url.slice(0, comma).endsWith(";base64"))
+        throw new Error("Invalid image data");
+      const preview = await imageThumbnail(Buffer.from(url.slice(comma + 1), "base64"));
+      return {
+        detailRef: input.detailRef,
+        thumbnail: true,
+        fileDataUrl: `data:image/webp;base64,${preview.toString("base64")}`,
+      };
     }
-    if (!entry.localImagePath) return entry.details;
 
     // The renderer presents only the opaque, session-scoped reference. The
     // path came from the provider transcript and cannot be replaced by the
@@ -238,10 +259,13 @@ export class NativeAgentToolDetailReads {
             .catch(() => undefined)
         : undefined;
     const current = pinned ? undefined : await readFile();
-    const bytes = pinned ? Buffer.from(pinned.bytes) : current!.bytes;
+    const original = pinned?.bytes ?? current!.bytes;
+    const bytes = input.thumbnail ? await imageThumbnail(original) : Buffer.from(original);
+    const mime = input.thumbnail ? "image/webp" : imageMimeType(localImagePath);
     return {
       ...entry.details,
-      fileDataUrl: `data:${imageMimeType(localImagePath)};base64,${bytes.toString("base64")}`,
+      ...(input.thumbnail ? { thumbnail: true } : {}),
+      fileDataUrl: `data:${mime};base64,${bytes.toString("base64")}`,
       ...(pinned
         ? {
             fileSnapshot: {

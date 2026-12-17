@@ -4069,8 +4069,12 @@ export function useNativeAgentSession<TMessage = unknown>({
     return result;
   }, [scope, applyMutationProjection, beginProjectionMutation, identity]);
   const loadToolDetails = useCallback(
-    (detailRef: string): Promise<NativeAgentToolDetails> =>
-      backendForScope(scope).getNativeAgentToolDetails({ ...identity, detailRef }),
+    (detailRef: string, thumbnail?: boolean): Promise<NativeAgentToolDetails> =>
+      backendForScope(scope).getNativeAgentToolDetails({
+        ...identity,
+        detailRef,
+        ...(thumbnail ? { thumbnail } : {}),
+      }),
     [scope, identity],
   );
   /** What an expanded running tool row reads its bounded output tail through. */

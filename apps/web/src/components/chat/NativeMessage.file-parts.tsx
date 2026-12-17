@@ -240,7 +240,19 @@ export function FilePart({
         : undefined,
     [messageId, scope, rowMessageId, rowMessageIndex, rowPartIndex, rowPath],
   );
-  const cacheKey = mediaCacheKey({ path, fileUrl, detailRef, containerId }, pin);
+  const reference = useMemo(
+    () => ({ path, fileUrl, detailRef, containerId }),
+    [path, fileUrl, detailRef, containerId],
+  );
+  // Inline and public URL images are already available to the browser.
+  // Vector and icon formats keep their browser-only decoder.
+  const thumbnail =
+    eagerPreview &&
+    Boolean(pin || (detailRef && loadToolDetails)) &&
+    !fileUrl?.startsWith("data:") &&
+    !isRemoteMediaUrl(fileUrl) &&
+    !/\.(svg|ico|bmp|tiff?)(?:[?#]|$)/i.test(filename || fileUrl || path);
+  const cacheKey = mediaCacheKey(reference, pin, thumbnail);
   // The transcript's node: its files are read and cached for it (plan item 4007).
   const mediaScope = useScopesWithCommandFallback().scope;
   const mediaNodeId = mediaScope.nodeId;
@@ -254,13 +266,16 @@ export function FilePart({
   const [imageSrc, setImageSrc] = useState<string | null>(() =>
     heuristicImage ? null : readImagePreviewCache(cacheKey, mediaNodeId),
   );
+  // A legacy server may return a full image larger than the preview cache.
+  // Keep that response usable for the lifetime of this mounted tile.
+  const [previewIsOriginal, setPreviewIsOriginal] = useState(false);
   const [snapshot, setSnapshot] = useState(() =>
     readImagePreviewSnapshot(cacheKey, imageSrc, mediaNodeId),
   );
   const snapshotNote = useMediaSnapshotNote(snapshot);
   const [loading, setLoading] = useState(false);
   const [decodedImage, setDecodedImage] = useState(() => {
-    const dimensions = readImagePreviewDimensions(cacheKey, imageSrc);
+    const dimensions = readImagePreviewDimensions(cacheKey, imageSrc, mediaNodeId);
     return dimensions && imageSrc ? { source: imageSrc, ...dimensions } : null;
   });
   const loadedImageSrc = decodedImage?.source ?? null;
@@ -288,6 +303,19 @@ export function FilePart({
   // never eagerly loaded would otherwise sit as an empty card until clicked.
   const showThumbnailTile = isImage && eagerPreview;
 
+  const resolveImage = useCallback(
+    (tile: boolean) =>
+      resolveMedia(reference, {
+        loadToolDetails,
+        detailCache: { read: cachedToolDetails, write: cacheToolDetails },
+        cacheImage: true,
+        thumbnail: tile,
+        pin,
+        scope: mediaScope,
+      }),
+    [reference, loadToolDetails, pin, mediaScope],
+  );
+
   const loadImage = useCallback((): Promise<string | null> => {
     if (!isImage) return Promise.resolve(null);
     if (imageLoadRef.current) return imageLoadRef.current;
@@ -304,18 +332,10 @@ export function FilePart({
       try {
         // The shared, environment-scoped resolver: deferred detail, inline
         // data, remote URL, or a backend-confined workspace/host read.
-        const resolved = await resolveMedia(
-          { path, fileUrl, detailRef, containerId },
-          {
-            loadToolDetails,
-            detailCache: { read: cachedToolDetails, write: cacheToolDetails },
-            cacheImage: true,
-            pin,
-            scope: mediaScope,
-          },
-        );
+        const resolved = await resolveImage(thumbnail);
         assertDecodableImage(resolved.url);
         if (heuristicImage) await decodeImageHint(resolved.url);
+        if (thumbnail) setPreviewIsOriginal(!resolved.thumbnail);
         setSnapshot(resolved.snapshot ?? null);
         return resolved.url;
       } catch (err) {
@@ -350,13 +370,11 @@ export function FilePart({
     isImage,
     path,
     fileUrl,
-    containerId,
-    detailRef,
-    loadToolDetails,
-    pin,
-    mediaScope,
+    thumbnail,
+    resolveImage,
     mediaNodeId,
     setSnapshot,
+    setPreviewIsOriginal,
     setLoading,
     setLoadError,
     setFailedImageHint,
@@ -394,17 +412,27 @@ export function FilePart({
     mediaNodeId,
   ]);
 
+  // The dialog opens immediately and requests just its selected original.
+  // A tile must never seed zoom, copy or download, even on gallery navigation.
+  const loadOriginal = useCallback(async () => {
+    if (!thumbnail) return loadImage();
+    if (previewIsOriginal && imageSrc) return imageSrc;
+    const { url } = await resolveImage(false);
+    assertDecodableImage(url);
+    return url;
+  }, [thumbnail, resolveImage, loadImage, previewIsOriginal, imageSrc]);
+
   // Every image of the message shares one gallery, in document order.
   useGalleryItem(galleryGroup, isImage, {
     title: displayName,
     element: () => buttonRef.current,
-    load: loadImage,
+    load: loadOriginal,
   });
 
   const handleClick = useCallback(async () => {
     if (!isImage) return;
     let source = imageSrc;
-    if (!source) {
+    if (!thumbnail && !source) {
       source = await loadImage();
       if (!source) return;
       setImageSrc(source);
@@ -414,10 +442,19 @@ export function FilePart({
     const self: GalleryItem = {
       title: displayName,
       element: () => buttonRef.current,
-      load: loadImage,
+      load: loadOriginal,
     };
     setGallery(index >= 0 ? { items, index } : { items: [self], index: 0 });
-  }, [displayName, galleryGroup, imageSrc, isImage, loadImage, setImageSrc]);
+  }, [
+    displayName,
+    galleryGroup,
+    imageSrc,
+    isImage,
+    loadImage,
+    loadOriginal,
+    thumbnail,
+    setImageSrc,
+  ]);
 
   const closeGallery = useCallback((open: boolean) => {
     if (!open) setGallery(null);
@@ -456,7 +493,7 @@ export function FilePart({
             height={imageDimensions?.height}
             onLoad={(event) => {
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
-              writeImagePreviewDimensions(cacheKey, imageSrc, { width, height });
+              writeImagePreviewDimensions(cacheKey, imageSrc, { width, height }, mediaNodeId);
               setDecodedImage({ source: imageSrc, width, height });
               setLoadError(null);
             }}
@@ -516,7 +553,7 @@ export function FilePart({
           open
           items={gallery.items}
           initialIndex={gallery.index}
-          initialSource={imageSrc}
+          initialSource={thumbnail && !previewIsOriginal ? null : imageSrc}
           onOpenChange={closeGallery}
         />
       )}

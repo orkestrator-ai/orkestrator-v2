@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { ReactNode } from "react";
 import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
 import { invoke } from "@/lib/native/backend";
+import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import { clearImagePreviewCache, readImagePreviewCache } from "@/lib/chat/image-preview-cache";
 import { mediaSnapshotNote } from "@/lib/chat/media-snapshot";
 import { RichMessageContext, RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
@@ -81,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanupNodeScopes();
   cleanup();
   clearImagePreviewCache();
   clearMediaResolverInflight();
@@ -134,6 +136,7 @@ describe("pinned transcript images", () => {
           // The display block keeps its own workspace pin identity.
           messageId: "original:text-block:1",
           path: "/tmp/m.png",
+          thumbnail: true,
           pipelineImage: { messageId: "original", messageIndex: 1, partIndex: 1 },
         },
       ],
@@ -191,12 +194,155 @@ describe("pinned transcript images", () => {
             logicalSessionKey: "tab-1",
             messageId: id,
             path: filename,
+            thumbnail: true,
             pipelineImage: { messageId: "original", messageIndex: 1, partIndex: 0 },
           },
         ],
       ]);
     },
   );
+
+  test("a remote pipeline requests the tile and the selected original from its own node", async () => {
+    const client = new FakeNodeClient({
+      domains: { transcripts: { min: 1, max: 1 } },
+      invoke: {
+        [TRANSCRIPT_MEDIA_PIN_COMMAND]: (args: Record<string, unknown>) =>
+          args.thumbnail ? pinResponse(png(60), { thumbnail: true }) : pinResponse(png(1000)),
+      },
+    });
+    const { id, part } = pipelineImagePart("/tmp/remote.png");
+    renderInNodeScope(
+      <InMessage messageId={id}>
+        <ImagePart part={part} />
+      </InMessage>,
+      { client, role: "leaf" },
+    );
+    const tile = await screen.findByAltText("Thumbnail: /tmp/remote.png");
+    expect(tile.getAttribute("src")).toBe(`data:image/webp;base64,${png(60)}`);
+    const reads = () => client.calls(TRANSCRIPT_MEDIA_PIN_COMMAND);
+    expect(reads()).toHaveLength(1);
+    expect(reads()[0]).toMatchObject({
+      envelope: { domain: "transcripts", version: 1 },
+      args: { thumbnail: true, path: "/tmp/remote.png" },
+    });
+    fireEvent.click(screen.getByRole("button"));
+    const original = await screen.findByAltText("/tmp/remote.png");
+    expect(original.getAttribute("src")).toBe(`data:image/png;base64,${png(1000)}`);
+    expect(reads()).toHaveLength(2);
+    expect(reads()[0]!.args).toEqual({ ...reads()[1]!.args, thumbnail: true });
+    expect(reads()[1]!.args.thumbnail).toBeUndefined();
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(0);
+  });
+
+  test("tiles and originals stay separate across remounts and gallery navigation", async () => {
+    const tile = `data:image/webp;base64,${png(60)}`;
+    const full = `data:image/png;base64,${png(1000)}`;
+    invokeMock.mockImplementation(async (_name: string, args: { thumbnail?: boolean }) =>
+      args.thumbnail ? pinResponse(png(60), { thumbnail: true }) : pinResponse(png(1000)),
+    );
+    const view = () => (
+      <InMessage>
+        <FilePart path={SHOT} eagerPreview />
+        <FilePart path="/worktrees/app/next.png" eagerPreview />
+      </InMessage>
+    );
+    const first = render(view());
+    await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(2));
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND).map((call) => call[1])).toEqual([
+      expect.objectContaining({ path: SHOT, thumbnail: true }),
+      expect.objectContaining({ path: "/worktrees/app/next.png", thumbnail: true }),
+    ]);
+    first.unmount();
+    render(view());
+    expect(imageSource()).toBe(tile);
+    fireEvent.click(screen.getByRole("button", { name: "Open full image: 1-top.png" }));
+    expect((await screen.findByAltText("1-top.png")).getAttribute("src")).toBe(full);
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect((await screen.findByAltText("next.png")).getAttribute("src")).toBe(full);
+    expect(
+      calls(TRANSCRIPT_MEDIA_PIN_COMMAND)
+        .slice(2)
+        .map((call) => call[1]),
+    ).toEqual([
+      { environmentId: "env-1", logicalSessionKey: "tab-1", messageId: "m1", path: SHOT },
+      {
+        environmentId: "env-1",
+        logicalSessionKey: "tab-1",
+        messageId: "m1",
+        path: "/worktrees/app/next.png",
+      },
+    ]);
+    expect(screen.getByAltText("Thumbnail: next.png").getAttribute("src")).toBe(tile);
+  });
+
+  test("a backend that ignored the thumbnail hint transfers its pinned original only once", async () => {
+    invokeMock.mockImplementation(async () => pinResponse(png(1000)));
+    const view = (
+      <InMessage>
+        <FilePart path={SHOT} eagerPreview />
+      </InMessage>
+    );
+    const first = render(view);
+    await screen.findByAltText("Thumbnail: 1-top.png");
+    first.unmount();
+    render(view);
+    await screen.findByAltText("Thumbnail: 1-top.png");
+    fireEvent.click(screen.getByRole("button"));
+    expect((await screen.findByAltText("1-top.png")).getAttribute("src")).toBe(
+      `data:image/png;base64,${png(1000)}`,
+    );
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
+  });
+
+  test("opening a pending tile fetches the original immediately and ignores late thumbnail bytes", async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof pinResponse>>();
+    invokeMock.mockImplementation(async (_name: string, args: { thumbnail?: boolean }) =>
+      args.thumbnail ? pending.promise : pinResponse(png(1000)),
+    );
+    const { id, part } = pipelineImagePart("/tmp/test.png");
+    render(
+      <InMessage messageId={id}>
+        <ImagePart part={part} />
+      </InMessage>,
+    );
+    await waitFor(() => expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button"));
+    const original = await screen.findByAltText("/tmp/test.png");
+    expect(original.getAttribute("src")).toBe(`data:image/png;base64,${png(1000)}`);
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)[1]?.[1]).toMatchObject({
+      pipelineImage: { messageId: "original", messageIndex: 1, partIndex: 0 },
+    });
+    await act(async () => pending.resolve(pinResponse(png(60), { thumbnail: true })));
+    expect(original.getAttribute("src")).toBe(`data:image/png;base64,${png(1000)}`);
+    expect(screen.getByAltText("Thumbnail: /tmp/test.png").getAttribute("src")).toBe(
+      `data:image/webp;base64,${png(60)}`,
+    );
+  });
+
+  test("a deferred thumbnail cannot enter the tool detail cache as an original", async () => {
+    const detailRef = `thumbnail-detail-${crypto.randomUUID()}`;
+    const load = mock(async (ref: string, thumbnail?: boolean) =>
+      thumbnail
+        ? { detailRef: ref, thumbnail: true, fileDataUrl: `data:image/webp;base64,${png(60)}` }
+        : { detailRef: ref, fileDataUrl: `data:image/png;base64,${png(1000)}` },
+    );
+    render(
+      <InMessage>
+        <ToolDetailLoaderContext.Provider value={load}>
+          <FilePart path="shot.png" detailRef={detailRef} eagerPreview />
+        </ToolDetailLoaderContext.Provider>
+      </InMessage>,
+    );
+    await screen.findByAltText("Thumbnail: shot.png");
+    expect(load.mock.calls).toEqual([[detailRef, true]]);
+    expect(cachedToolDetails(detailRef)).toBeUndefined();
+    fireEvent.click(screen.getByRole("button"));
+    expect((await screen.findByAltText("shot.png")).getAttribute("src")).toBe(
+      `data:image/png;base64,${png(1000)}`,
+    );
+    expect(load.mock.calls).toEqual([[detailRef, true], [detailRef]]);
+  });
 
   test("an unavailable pipeline image is not read again when the transcript is projected again", async () => {
     invokeMock.mockImplementation(() => Promise.reject(new Error("unavailable")));
@@ -206,7 +352,8 @@ describe("pinned transcript images", () => {
         <ImagePart part={first.part} />
       </InMessage>,
     );
-    await waitFor(() => expect(calls("read_file_base64")).toHaveLength(1));
+    await screen.findByText("preview unavailable");
+    expect(calls("read_file_base64")).toHaveLength(0);
     await waitFor(() => expect(screen.getByRole("button").getAttribute("aria-busy")).toBe("false"));
     expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
     // A streaming refresh rebuilds every row: a new, equivalent hint object.
@@ -223,12 +370,13 @@ describe("pinned transcript images", () => {
       });
     }
     expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
-    expect(calls("read_file_base64")).toHaveLength(1);
+    expect(calls("read_file_base64")).toHaveLength(0);
     // An explicit click still retries.
     await act(async () => {
       fireEvent.click(screen.getByRole("button"));
     });
     await waitFor(() => expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(2));
+    expect(await screen.findByText(/the image is unavailable/)).toBeTruthy();
   });
 
   test("a Markdown image in a message is read through its pin and cached by it", async () => {

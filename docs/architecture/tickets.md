@@ -664,8 +664,9 @@ as one column. Criteria show a status icon, evidence and a tally. The Ticket
 node inspector takes the ticks from the newest verify session that is not
 superseded and says which round they came from; the node face shows
 `n/m criteria`. Board cards show the first prose section and, once Verify has
-run, a criteria tally. The verdict in a Verify transcript lists each
-criterion's result under the rationale.
+run, a criteria tally. The [Verify report](build-pipeline-view.md#inspector-and-actions)
+lists the snapshot criteria under the rationale, matching each result by id
+from the selected run. Missing results read “Not checked”.
 
 ## Sync across machines
 

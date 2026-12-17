@@ -59,6 +59,36 @@ function matchingPayload(
   return { replacement: lastDocument };
 }
 
+/**
+ * The last payload of `kind` in the transcript, parsed: what
+ * {@link showOnlyFinalPayloadMessage} would retain when asked to show it. The
+ * caller decides whether that payload was accepted; this never does.
+ */
+export function finalTranscriptPayload<M extends TranscriptMessageLike>(
+  messages: readonly M[],
+  kind: JsonPayload["kind"],
+): JsonPayload | null {
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const message = messages[messageIndex]!;
+    if (message.role !== "assistant") continue;
+    for (let partIndex = message.parts.length - 1; partIndex >= 0; partIndex -= 1) {
+      const text = textPartContent(message.parts[partIndex]!);
+      const payload = text === null ? null : finalPayloadOf(text, kind);
+      if (payload) return payload;
+    }
+    const payload = finalPayloadOf(message.content, kind);
+    if (payload) return payload;
+  }
+  return null;
+}
+
+function finalPayloadOf(text: string, kind: JsonPayload["kind"]): JsonPayload | null {
+  const match = matchingPayload(text, kind);
+  if (!match) return null;
+  const payload = parseJsonPayload(match.replacement ?? text);
+  return payload?.kind === kind ? payload : null;
+}
+
 /** Remove every matching payload, or retain only the last one as authoritative. */
 function showOnlyFinalPayloadMessage<M extends TranscriptMessageLike>(
   messages: M[],

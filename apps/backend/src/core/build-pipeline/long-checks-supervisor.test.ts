@@ -181,7 +181,59 @@ describe("build pipeline long checks", () => {
             evidence: expect.stringContaining("incomplete"),
           },
         ]);
+        // The recorded reason explains the override; the agent's pass is labelled.
+        const check = settled.longChecks![0]!;
+        expect(original?.verificationFeedback).toBe(
+          `Long checks blocked this verification. The verifier reported a pass, but:\n- parity (${check.id}) settled as incomplete.\n\nThe verifier's rationale: Passed`,
+        );
+        expect(settled.verificationFeedback).toBe(original?.verificationFeedback);
         expect(settled.phase).not.toBe("creating-pr");
+      },
+      { longCheckPollMs: 0, environmentType: "containerized" },
+    );
+  });
+
+  test("a general long check that fails a ticket with no criteria explains the failure", async () => {
+    await withPipeline(
+      async ({ service, provider, read, disputeReruns }) => {
+        const input = startInput();
+        const started = await service.start({
+          ...input,
+          environmentType: "containerized",
+          taskSnapshot: { ...input.taskSnapshot, acceptanceCriteria: "" },
+        });
+        const verifying = await advanceUntil(service, read, started.id, "verifying");
+        expect(taskSnapshotCriteria(verifying.taskSnapshot)).toEqual([]);
+        const session = verifying.sessions[verifying.currentSessionIndex]!;
+        const observe = spyOn(provider, "observeSession").mockResolvedValue({ status: "running" });
+        await service.longCheckHost().start(
+          {
+            environmentId: "env-1",
+            projectId: "project-1",
+            tabId: pipelineWorkerTabId(session.sessionKey),
+          },
+          { name: "soak", commands: [{ command: "true" }] },
+        );
+        observe.mockRestore();
+        disputeReruns.outcome = "incomplete";
+        await service.advanceNow(started.id);
+        spyOn(provider, "structured").mockImplementation(async (_sessionId, requestId) => ({
+          ok: true,
+          provider: "claude",
+          requestId,
+          value: { complete: true, rationale: "Passed", acceptanceCriteria: [] } as never,
+        }));
+        await service.advanceNow(started.id);
+        const settled = await read(started.id);
+        const original = settled.sessions.find(
+          ({ sessionKey }) => sessionKey === session.sessionKey,
+        );
+        expect(settled.verificationResult).toBe("fail");
+        expect(original?.acceptanceCriteriaResults).toEqual([]);
+        expect(original?.verificationFeedback).toContain("Long checks blocked this verification.");
+        expect(original?.verificationFeedback).toContain("- soak (");
+        expect(original?.verificationFeedback).toContain("settled as incomplete.");
+        expect(original?.verificationFeedback).toEndWith("The verifier's rationale: Passed");
       },
       { longCheckPollMs: 0, environmentType: "containerized" },
     );

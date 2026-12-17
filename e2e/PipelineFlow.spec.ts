@@ -1392,6 +1392,52 @@ test("Notes shows follow-ups and the full brief after reload", async ({ page }) 
   }
 });
 
+test("finished Verify shows its result beside the transcript or below it in a narrow inspector", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 870 });
+  await page.goto("/pipeline-flow?scenario=verify-report");
+  await node(page, "Verify").click();
+  const report = page.getByRole("article", { name: "Verification report" });
+  const transcript = page.getByText(/The graph flows left/);
+  const beside = page.getByTestId("pipeline-report-beside");
+  await expect(beside.getByRole("heading", { name: "Verification failed" })).toBeVisible();
+  await expect(transcript).toBeVisible();
+  expect((await report.boundingBox())!.x).toBeGreaterThan((await transcript.boundingBox())!.x);
+  await expect(report).toContainText("1 of 3 passed");
+  await expect(report.getByRole("listitem")).toHaveCount(3);
+  await expect(report.getByText("Not checked")).toBeVisible();
+  await expect(report).toContainText("The controls obscure the last line");
+  // The accepted reason left the transcript for the report; Find still reaches it.
+  await page.keyboard.press("ControlOrMeta+f");
+  const find = page.getByRole("textbox", { name: "Find in chat" });
+  await find.fill("390 px");
+  await expect(page.getByText("1 of 1", { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      report.evaluate((element) => {
+        const current = Array.from(CSS.highlights.entries()).find(([name]) =>
+          name.startsWith("agent-chat-find-current"),
+        )?.[1];
+        const range = Array.from(current ?? [])[0] as Range | undefined;
+        return range && element.contains(range.startContainer) ? range.toString() : null;
+      }),
+    )
+    .toBe("390 px");
+  await find.press("Escape");
+  await beside.focus();
+  await expect(beside).toBeFocused();
+  await page.getByRole("button", { name: "Pipeline", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 960 });
+  await expect(beside).toHaveCount(0);
+  await expect(report).toBeVisible();
+  expect((await report.boundingBox())!.y).toBeGreaterThan((await transcript.boundingBox())!.y);
+  expect(await report.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 870 });
+  await expect(beside).toBeVisible();
+  await expect(report).toHaveCount(1);
+});
+
 test("review report scrolls beside the transcript and returns to its footer on narrow screens", async ({
   page,
 }) => {

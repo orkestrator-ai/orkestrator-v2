@@ -148,3 +148,74 @@ describe("VirtualizedMessageList find in rich content", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
   });
 });
+
+describe("VirtualizedMessageList find in a supplement outside the rows", () => {
+  test("counts, highlights and scrolls to the supplement's marked text after the rows", async () => {
+    const supplementRoot = createRef<HTMLElement>();
+    const scrolled: Element[] = [];
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      renderInAppCommandScope(
+        <>
+          <VirtualizedMessageList
+            messages={[
+              {
+                id: "row",
+                role: "assistant",
+                content: "",
+                createdAt: "2026-10-20T10:00:00.000Z",
+                parts: [{ type: "text", content: "A needle in the transcript." }],
+              } satisfies NativeMessageType,
+            ]}
+            computeItemKey={(_index, item) => item.id}
+            renderMessage={(_index, item) => <NativeMessage message={item} />}
+            scrollProps={{
+              followOutput: () => false,
+              atBottomStateChange: () => {},
+              atBottomThreshold: 0,
+              restoreStateFrom: undefined,
+            }}
+            virtuosoRef={createRef()}
+            find={{
+              isActive: true,
+              getSearchText: getNativeMessageSearchText,
+              supplement: { text: "Report\nThe report's needle.", root: supplementRoot },
+            }}
+          />
+          <article ref={supplementRoot}>
+            <h2 data-agent-chat-search-content="">Report</h2>
+            <span>Unmarked needle chrome</span>
+            <p data-agent-chat-search-content="">
+              The report&apos;s <strong>needle</strong>.
+            </p>
+          </article>
+        </>,
+      );
+
+      fireEvent.keyDown(document, { key: "f", metaKey: true });
+      const input = await screen.findByRole("textbox", { name: "Find in chat" });
+      fireEvent.change(input, { target: { value: "needle" } });
+      // The unmarked chrome is not counted.
+      expect(await screen.findByText("1 of 2")).toBeTruthy();
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(await screen.findByText("2 of 2")).toBeTruthy();
+      await waitFor(() => {
+        const range = currentHighlightRange();
+        expect(range?.toString()).toBe("needle");
+        expect(supplementRoot.current!.contains(range!.startContainer)).toBe(true);
+      });
+      expect(scrolled.some((element) => element.textContent === "needle")).toBe(true);
+      const all = Array.from(highlights.entries()).find(([key]) => key.includes("match"))?.[1];
+      expect(all?.ranges.map(String)).toEqual(["needle", "needle"]);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+});
+
+function currentHighlightRange(): Range | undefined {
+  return Array.from(highlights.entries()).find(([key]) => key.includes("current"))?.[1].ranges[0];
+}

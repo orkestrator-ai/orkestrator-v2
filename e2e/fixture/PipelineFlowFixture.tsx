@@ -32,6 +32,7 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *
  * - `fanout`: a multi-model review in progress — a running reviewer, a failed
  *   one, one queued and one starting — with Verify, Ship and the PR ahead.
+ * - `verify-report`: Rework after a Verify with mixed criterion results.
  * - `live-findings`: `fanout` with a focused reviewer that has reported findings,
  *   in a review whose worktree moved.
  * - `loops`: a finished pipeline that went round the fix loop once, with its
@@ -579,6 +580,66 @@ function scenario(): BuildPipeline {
       completedAt: undefined,
     });
     return pipeline;
+  }
+  if (name === "verify-report") {
+    const verificationFeedback =
+      "At **390 px**, the inspector covers the last line of the transcript. The desktop layout passes.";
+    return base({
+      phase: "reworking",
+      iteration: 1,
+      currentSessionIndex: 3,
+      taskSnapshot: {
+        ...SNAPSHOT,
+        acceptanceCriteria:
+          "- Lay out the graph from left to right.\n- Keep the full transcript readable on mobile.\n- Support keyboard navigation.",
+      },
+      verificationResult: "fail",
+      verificationFeedback,
+      sessions: [
+        stage("build", "build", 30, 600),
+        stage("review", "review", 640, 120),
+        stage("verify", "verify", 780, 90, {
+          structuredResultStatus: "accepted",
+          verificationResult: "fail",
+          verificationFeedback,
+          messages: [
+            {
+              ...message(
+                "ticket",
+                "Check the pipeline graph and inspector against the acceptance criteria.",
+              ),
+              role: "user",
+            },
+            message(
+              "desktop",
+              "The graph flows left to right at desktop width. I also checked the inspector at the narrow breakpoint.",
+            ),
+            message(
+              "mobile",
+              "I reproduced the overlap in `PipelineFlow.spec.ts` at 390 × 844. The last line stays behind the controls even after scrolling to the bottom.",
+            ),
+          ],
+          acceptanceCriteriaResults: [
+            {
+              id: "ac-1",
+              status: "passed",
+              evidence: "Each stage starts to the right of its predecessor.",
+            },
+            {
+              id: "ac-2",
+              status: "failed",
+              evidence: "The controls obscure the last line at 390 × 844.",
+            },
+            {
+              id: "ac-3",
+              status: "not-checked",
+              evidence: "The mobile check stopped before the keyboard test.",
+            },
+          ],
+        }),
+        stage("rework", "rework", 880, null, { iteration: 1 }),
+      ],
+    });
   }
   if (name === "ticket-tiles") {
     // A finished run, so the Ticket node can show the last Verify's ticks.

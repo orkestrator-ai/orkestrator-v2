@@ -12,7 +12,28 @@ cannot protect you against its administrator. If those people must never see
 a credential or your source, keep it off this machine. Use a separately
 trusted machine for that work. See [Docker daemon security](https://docs.docker.com/engine/security/).
 
-## Check the host first
+## Get the worker image
+
+Use the digest from a successful [Publish portable worker](../../.github/workflows/publish-worker.yml)
+run on the trusted repository. The workflow publishes a Linux image for both
+amd64 and arm64 to `ghcr.io/orkestrator-ai/orkestrator-v2-worker`. The
+development image `orkestrator-v2` is a separate package used inside the
+worker.
+
+On the target machine, replace the placeholder with the 64 hexadecimal digits from the
+run summary. Keep this shell open for the preflight and start commands.
+
+```sh
+image='ghcr.io/orkestrator-ai/orkestrator-v2-worker@sha256:REPLACE_WITH_DIGEST'
+docker pull "$image"
+```
+
+GHCR packages initially default to [private access](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+If an anonymous pull fails, avoid signing in to GHCR on the untrusted host.
+Use the archive option below, or pull the target platform on a trusted machine
+and transfer it with `docker save` and `docker load`.
+
+### Alternative build from a checkout
 
 Build on a trusted checkout using the repository's pinned Bun and Docker.
 The second argument writes a self-contained build context for transfer.
@@ -21,21 +42,28 @@ The second argument writes a self-contained build context for transfer.
 bash docker/portable/build.sh ork-worker:local worker-build.tar.gz
 ```
 
-Copy just `worker-build.tar.gz` to the target. On the Docker-only machine
-build the Linux image and run the following check if the operator permits
-access to the TUN device. The build needs outbound access to the registries
+Copy just `worker-build.tar.gz` to the target and build the Linux image
+there. The build needs outbound access to the registries
 and package repositories. No Tailscale API key, auth key or user login is
 involved.
 
 ```sh
 docker build -t ork-worker:local - < worker-build.tar.gz
-docker run --rm --device=/dev/net/tun ork-worker:local start --check
+image=ork-worker:local
+```
+
+## Check the host first
+
+For either image, run this only if the operator permits TUN device access.
+
+```sh
+docker run --rm --device=/dev/net/tun "$image" start --check
 ```
 
 **Stop on any error.** Standard Docker sandboxes commonly block nested
 namespaces. A missing device, blocked namespace operation, daemon failure or
 failed child probe means the worker cannot run here. A refusal without the
-device can be tested with `docker run --rm ork-worker:local start --check`.
+device can be tested with `docker run --rm "$image" start --check`.
 Do not attach the host socket, disable sandbox protections or use privileged
 mode. Ask the operator for a runtime suitable for nesting or use another
 machine. [Docker's rootless nesting example](https://docs.docker.com/engine/security/rootless/tips/)
@@ -67,7 +95,7 @@ environment firewall, storage capacity or the host's trustworthiness.
 docker run -d --name ork-worker --hostname ork-worker \
   --device=/dev/net/tun --stop-timeout 60 \
   --mount type=volume,src=ork-worker-home,dst=/home/bun \
-  ork-worker:local
+  "$image"
 docker logs --tail 20 ork-worker
 ```
 

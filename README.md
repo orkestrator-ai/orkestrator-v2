@@ -190,7 +190,7 @@ mise run package:linux:unpacked  # The same build under release/, not installed
 mise run package:linux:unpacked:test  # Inspect fuse on, for the packaged Electron spec only
 ```
 
-Published desktop releases and the in-app updater are described in [`docs/development/releasing.md`](docs/development/releasing.md). Container images are published to `ghcr.io/orkestrator-ai/orkestrator-v2`.
+Published desktop releases and the in-app updater are described in [`docs/development/releasing.md`](docs/development/releasing.md). Development containers use `ghcr.io/orkestrator-ai/orkestrator-v2`. The [portable Docker worker](docs/architecture/portable-worker.md) has its own package at `ghcr.io/orkestrator-ai/orkestrator-v2-worker`.
 
 `mise run release:desktop` creates and pushes the version tag that triggers container publishing; the tag must match the root `package.json` version.
 

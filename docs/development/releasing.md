@@ -134,7 +134,8 @@ The first `release:desktop` run creates the `v<version>` tag on `HEAD` and
 pushes it. It refuses unless the working tree is clean and `HEAD` is already on
 `origin/main`. The second machine finds the tag and only checks that it points
 at its `HEAD`. Either run refuses when the tag already names another commit,
-locally or on origin. Pushing the tag also starts the container image workflow.
+locally or on origin. Pushing the tag starts the development container and
+[portable worker](../architecture/portable-worker.md) image workflows.
 
 The preview worker needs no release step: packaged builds ship its build
 context, and each install builds the worker image locally when it is first
@@ -356,6 +357,25 @@ release:
 
 The comment at the top of the data file repeats these steps.
 
+## Portable worker on GHCR
+
+[Publish portable worker](../../.github/workflows/publish-worker.yml) builds
+`ghcr.io/orkestrator-ai/orkestrator-v2-worker` on native Linux amd64 and arm64
+runners. It uses the repository workflow token and requires no Tailscale or
+provider credentials. Each runner pushes by digest and tests that digest
+offline. Only after both succeed does the workflow create tags and attest
+the combined manifest. Use the digest from the run summary for deployment.
+
+- **Actions → Publish portable worker → Run workflow** publishes only
+  `sha-<full commit>` for the selected ref. The workflow must be on the default
+  branch to use the manual trigger.
+- A release tag matching both package versions also publishes the exact
+  version without a leading `v`. Only stable releases update `latest`.
+  The release workflow for the development container remains independent.
+
+The first package can be private. Verify anonymous access before recommending
+a direct pull on a shared host. Publishing never changes package visibility.
+
 ## Build commit
 
 `list_nodes` reports the commit each backend was built from
@@ -387,6 +407,7 @@ What each build path reports:
 | The "Publish npm package" workflow (`publish-cli.ts --ci`; its `bun pm pack` rebuilds in `prepack` with the variable set, and the tarball it packs is the one published) | The tagged commit |
 | `pack:cli` | The commit |
 | `.github/workflows/validate-bun-runtime.yml` (`build:all`) | The checked-out commit; on a pull request, its merge commit |
+| `.github/workflows/publish-worker.yml` | The checked-out commit in the bundled backend and the OCI revision label |
 | Any path above from a modified tree, or with no Git repository | `null` |
 | `dev`, `dev:web`, `dev:test`, and the qualification scripts that start `apps/backend/src/main.ts` | `null`: they run from source |
 | `mise run test` and its variants, and `build:cli:test`, `build:all:test` and the tasks that use them (`test:agent:browser`, `test:agent:browser:isolated`, `test:cli:scenarios`, `package:linux:unpacked:test`, `test:package:security`) | `null`, and they keep one cache entry across commits |
@@ -394,7 +415,7 @@ What each build path reports:
 | `start:web`, `start:web-public` | `null`: they pass `ORKESTRATOR_*` on to the running backend, and so to what it starts, where a stale commit would stamp later builds |
 
 `build:renderer`, `build:web-public`, the bridge builds and `setup` do not build
-the backend. The container image holds no backend; its own `sourceRevision`
+the backend. The development container image holds no backend. Its `sourceRevision`
 (`docker/image-manifest.ts`) is separate.
 
 ## Machine prerequisites

@@ -1,0 +1,177 @@
+name: Publish portable worker
+
+# Manual runs publish the checked-out commit only. Release tags also get a
+# version tag. Keep the worker separate from the image its environments run.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
+
+permissions: {}
+concurrency:
+  group: publish-worker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Select worker image and tags
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-worker" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then exit 0; fi
+          version=${GITHUB_REF_NAME#v}
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(beta|alpha)(\.[0-9]+)?)?$ ]]; then
+            echo "Invalid worker release tag" >&2
+            exit 1
+          fi
+          for manifest in package.json packages/cli/package.json; do
+            jq -e --arg version "$version" '.version == $version' "$manifest"
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and check linux/${{ matrix.arch }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - name: Prepare the same minimal context as the local build
+        run: |
+          set -euo pipefail
+          test "$(bun --version)" = "$(mise current bun)"
+          bun install --frozen-lockfile
+          ORKESTRATOR_BUILD_COMMIT="$(bun scripts/build-commit.ts)"
+          test "$ORKESTRATOR_BUILD_COMMIT" = "$GITHUB_SHA"
+          export ORKESTRATOR_BUILD_COMMIT
+          bash docker/portable/build.sh --context "$RUNNER_TEMP/worker"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push untagged architecture by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/worker
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.title=Orkestrator portable worker
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=portable-worker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=portable-worker-${{ matrix.arch }}
+      - name: Test the exact digest offline before tagging
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker pull "$IMAGE@$DIGEST"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE@$DIGEST")" = "linux/$ARCH"
+          mise run test:logged -- --name worker-smoke --show-output -- bash docker/portable/smoke.sh "$IMAGE@$DIGEST"
+          mkdir -p "$RUNNER_TEMP/digests"
+          echo "$DIGEST" > "$RUNNER_TEMP/digests/$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    name: Publish verified worker manifest
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: worker-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Combine both native builds and verify the published platforms
+        id: manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          refs=()
+          for arch in amd64 arm64; do
+            digest=$(<"$RUNNER_TEMP/digests/$arch")
+            [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+            refs+=("$IMAGE@$digest")
+          done
+          tags=(--tag "$IMAGE:sha-$GITHUB_SHA")
+          if [[ -n $VERSION ]]; then
+            tags+=(--tag "$IMAGE:$VERSION")
+            if [[ $VERSION != *-* ]]; then tags+=(--tag "$IMAGE:latest"); fi
+          fi
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/manifest.json" \
+            "${tags[@]}" "${refs[@]}"
+          digest=$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/manifest.json")
+          docker buildx imagetools inspect "$IMAGE@$digest" --raw | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo '### Portable worker for Linux amd64 and arm64'
+            echo
+            echo "\`docker pull $IMAGE@$digest\`"
+            echo
+            echo "\`docker run --rm --device=/dev/net/tun $IMAGE@$digest start --check\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attest worker provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true

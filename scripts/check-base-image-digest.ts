@@ -6,8 +6,8 @@
  *
  *   mise run docker:check-base
  *
- * Exits 0 when current, 1 when the tag has moved (refresh both FROM lines to
- * the printed digest and rebuild), 2 when it could not be checked.
+ * Exits 0 when current, 1 when the tag has moved (refresh the Bun stages in
+ * both Dockerfiles and rebuild), 2 when it could not be checked.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -47,6 +47,8 @@ if (import.meta.main) {
     process.exit(0);
   }
   console.log(`${pin.image} moved: pinned ${pin.digest}, now ${current}`);
-  console.log("Update both FROM lines in docker/Dockerfile, rebuild and run the image smoke test.");
+  console.log(
+    "Update the Bun stages in docker/Dockerfile and docker/portable/Dockerfile, rebuild and run both image smoke tests.",
+  );
   process.exit(1);
 }

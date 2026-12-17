@@ -61,6 +61,7 @@ function ticketSummary(task: JsonRecord): JsonRecord {
   return {
     id: task.id,
     projectId: task.projectId,
+    ticketNumber: task.ticketNumber,
     title: task.title,
     status: task.status,
     order: task.order,

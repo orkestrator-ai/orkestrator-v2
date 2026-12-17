@@ -7,6 +7,7 @@ import { createLogger } from "@orkestrator/protocol/logger";
 import { type BuildTicketHolds, NO_BUILD_TICKET_HOLDS } from "../build-pipeline/index.js";
 import type { StorageContext } from "./context.js";
 import type { StorageFiles } from "./files.js";
+import { nextTicketNumber, type TicketSequence } from "./kanban-numbers.js";
 import { KanbanProjectRemovalStore } from "./kanban-project-removal.js";
 import {
   emptyKanbanSyncStore,
@@ -89,6 +90,46 @@ export class KanbanBoardStore {
    */
   enqueue<T>(operation: () => Promise<T>): Promise<T> {
     return this.context.serialize(this.files.kanbanFile(), "Kanban storage", operation);
+  }
+
+  private ticketSequences(): TicketSequence[] {
+    return (
+      this.context.loadStoreStrict<TicketSequence[]>(this.files.kanbanNumbersFile())?.value ?? []
+    );
+  }
+
+  /**
+   * Gives each new row its number and answers the sequences to save with
+   * them, without saving anything: the caller writes them in the same commit
+   * as the rows, so a create that does not land consumes no number.
+   */
+  private assignTicketNumbers(tasks: KanbanTask[]): TicketSequence[] | undefined {
+    if (!tasks.length) return undefined;
+    const sequences = this.ticketSequences();
+    for (const task of tasks) {
+      task.ticketNumber = nextTicketNumber(sequences, task.projectId, () => {
+        const project = this.context.loadStoreRow(this.files.projectsFile(), task.projectId) as
+          { name?: unknown } | undefined;
+        return typeof project?.name === "string" ? project.name : "task";
+      });
+    }
+    return sequences;
+  }
+
+  /**
+   * Called under the board lease, inside the atomic scope or transaction that
+   * publishes the new rows, so the counter commits with them or not at all.
+   */
+  numberTickets(tasks: KanbanTask[]): void {
+    const sequences = this.assignTicketNumbers(tasks);
+    if (sequences) this.context.saveJsonNow(this.files.kanbanNumbersFile(), sequences);
+  }
+
+  async removeTicketSequences(remove: (projectId: string) => boolean): Promise<void> {
+    const sequences = this.ticketSequences();
+    const kept = sequences.filter((row) => !remove(row.projectId));
+    if (kept.length !== sequences.length)
+      await this.context.saveSensitiveJson(this.files.kanbanNumbersFile(), kept);
   }
 
   /** Every board's rows, as stored. */
@@ -273,12 +314,19 @@ export class KanbanBoardStore {
       key: (change.stored ?? change.before)!.id,
       value: change.stored ?? undefined,
     }));
-    // One transaction: the rows and the sync document commit together or
-    // not at all. `updateStoreRows` writes nothing when it answers false.
+    // One transaction: the rows, their ticket counter and the sync document
+    // commit together or not at all. `updateStoreRows` writes nothing when it
+    // answers false, and the counter is saved only after it succeeds, so the
+    // whole-board fallback below saves it with the board instead.
+    let sequences: TicketSequence[] | undefined;
     const committed = this.context.database.transaction(() => {
+      sequences = this.assignTicketNumbers(
+        changes.flatMap(({ before, stored }) => (!before && stored ? [stored] : [])),
+      );
       if (!this.context.updateStoreRows(this.files.kanbanFile(), rows, { archive: "leave" })) {
         return false;
       }
+      if (sequences) this.context.saveJsonNow(this.files.kanbanNumbersFile(), sequences);
       if (syncChanged) this.context.saveJsonNow(this.files.kanbanSyncFile(), store);
       return true;
     });
@@ -300,6 +348,7 @@ export class KanbanBoardStore {
     }
     await this.context.atomically(async () => {
       await this.context.saveJson(this.files.kanbanFile(), tasks);
+      if (sequences) this.context.saveJsonNow(this.files.kanbanNumbersFile(), sequences);
       if (syncChanged) await this.context.saveJson(this.files.kanbanSyncFile(), store);
     });
   }

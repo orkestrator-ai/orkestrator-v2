@@ -45,6 +45,7 @@ export interface KanbanImage {
 export type KanbanStatus = "backlog" | "in-progress" | "review" | "done";
 
 export interface KanbanTask {
+  ticketNumber?: string;
   id: string;
   projectId: string;
   title: string;

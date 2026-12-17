@@ -53,6 +53,9 @@ describe("project removal", () => {
 
       await storage.removeProject(removed.project.id);
 
+      expect(readStoredValue(dataDir, "kanban-numbers.json")).toEqual([
+        { projectId: kept.project.id, stub: "kept", last: 1 },
+      ]);
       expect(await storage.kanban.getKanbanTasks(removed.project.id)).toEqual([]);
       expect(await storage.kanban.getKanbanTask(removed.ticket.id)).toBeNull();
       expect(existsSync(files.kanbanImageFile(removed.imageId))).toBe(false);

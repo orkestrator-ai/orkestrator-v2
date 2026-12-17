@@ -5,6 +5,7 @@ import {
   normalizeTicketContent,
 } from "@orkestrator/protocol/ticket-sections";
 import { createHash } from "node:crypto";
+import { nextTicketNumber, type TicketSequence } from "./kanban-numbers.js";
 import type { StorageMigration } from "./database.js";
 import {
   isPersistedNativeAgentSession,
@@ -340,6 +341,36 @@ export const multiReviewAddressFindingsRepairUpgradeMigration: StorageMigration 
     if (!current) return;
     const next = upgradeMultiReviewAddressFindingsRepair(current.value);
     if (next !== current.value) database.writeStoreInTransaction("multi-reviews", next);
+  },
+};
+
+export const kanbanNumbersMigration: StorageMigration = {
+  version: 16,
+  name: "number-kanban-tickets",
+  up({ database }) {
+    const tasks = database.readStoreValueInTransaction("kanban")?.value;
+    if (!Array.isArray(tasks) || !tasks.length) return;
+    const projects = database.readStoreValueInTransaction("projects")?.value;
+    const names = new Map<string, string>();
+    if (Array.isArray(projects)) {
+      for (const project of projects) {
+        if (isRecord(project) && typeof project.id === "string" && typeof project.name === "string")
+          names.set(project.id, project.name);
+      }
+    }
+    const sequences: TicketSequence[] = [];
+    // Sort a copy so existing board order and timestamps survive the upgrade.
+    const rows = tasks
+      .filter(isRecord)
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    for (const row of rows) {
+      const id = row.projectId;
+      if (typeof id !== "string" || typeof row.id !== "string") continue;
+      row.ticketNumber = nextTicketNumber(sequences, id, () => names.get(id) ?? "task");
+    }
+    if (!sequences.length) return;
+    database.writeStoreInTransaction("kanban", tasks);
+    database.writeStoreInTransaction("kanban-numbers", sequences);
   },
 };
 

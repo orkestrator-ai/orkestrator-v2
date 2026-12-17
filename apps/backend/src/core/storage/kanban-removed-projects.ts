@@ -131,6 +131,7 @@ export class KanbanRemovedProjectStore {
           });
           result.tickets = removed.length;
         }
+        await this.board.removeTicketSequences((id) => orphan(live, id));
         // Unlinks the files just journaled; one that fails stays journaled for
         // the next pass or the next removal.
         await this.board.removal.replayImageDeletions(kept);

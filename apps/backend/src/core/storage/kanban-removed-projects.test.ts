@@ -187,6 +187,12 @@ describe("removed-project sweep", () => {
       expect(await storage.kanban.getFeaturePlan(gone.plan.id)).toBeNull();
       const sync = readStoredValue<KanbanSyncStore>(dataDir, "kanban-sync.json")!;
       expect(Object.values(sync.replicas).map((link) => link.projectId)).toEqual([kept.project.id]);
+      // Only the removed project's ticket sequence went.
+      expect(
+        readStoredValue<Array<{ projectId: string }>>(dataDir, "kanban-numbers.json")!.map(
+          (sequence) => sequence.projectId,
+        ),
+      ).toEqual([kept.project.id]);
       // No deletion was queued for the command node.
       expect(sync.outbox["bk_command"]?.items ?? []).toEqual([]);
       expect(storageFilesContain(dataDir, "secret-gone-8111")).toBe(false);

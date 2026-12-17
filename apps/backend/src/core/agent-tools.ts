@@ -278,6 +278,7 @@ function ticketSummary(task: KanbanTask): Record<string, unknown> {
   const title = boundedJsonString(task.title, MAX_TITLE_OUTPUT_BYTES);
   return {
     id: task.id,
+    ticketNumber: task.ticketNumber,
     title: title.value,
     status: task.status,
     order: task.order,

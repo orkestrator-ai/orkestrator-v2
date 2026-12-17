@@ -252,6 +252,7 @@ function keepHeldBodies(rows: KanbanTask[], held: readonly KanbanTask[]): Kanban
     return task &&
       ticketUpdatedAt(task) === ticketUpdatedAt(row) &&
       (task.sync?.seq ?? 0) === (row.sync?.seq ?? 0) &&
+      task.ticketNumber === row.ticketNumber &&
       task.status === row.status &&
       task.order === row.order
       ? task

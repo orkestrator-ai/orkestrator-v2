@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { StorageDatabase } from "./database.js";
+import { StorageService } from "./service.js";
 import { openBackendDatabase, STORAGE_MIGRATIONS, storeLayout } from "./stores.js";
 import {
   BUILD_PIPELINE_REVIEW_REPORT_UPGRADE_VERSION,
@@ -335,6 +336,47 @@ describe("Kanban ticket sections upgrade", () => {
     expect(upgradeKanbanTaskRecords(rows)).toBe(rows);
     const unreadable = { not: "an array" };
     expect(upgradeKanbanTaskRecords(unreadable)).toBe(unreadable);
+  });
+
+  test("numbers existing tickets oldest first without reordering the board", async () => {
+    const directory = await dataDir();
+    const before = new StorageDatabase(directory, {
+      layoutFor: storeLayout,
+      migrations: STORAGE_MIGRATIONS.filter((migration) => migration.version < 16),
+    });
+    before.writeStore("projects", [{ id: legacyRow.projectId, name: "Ángela" }]);
+    const newer = { ...legacyRow, id: "newer", createdAt: "2026-02-02T00:00:00.000Z" };
+    before.writeStore("kanban", [newer, legacyRow]);
+    before.close();
+    const upgraded = openBackendDatabase(directory);
+    try {
+      expect(upgraded.readStore("kanban")!.value).toEqual([
+        { ...newer, ticketNumber: "angela-2" },
+        { ...legacyRow, ticketNumber: "angela-1" },
+      ]);
+      expect(upgraded.readStore("kanban-numbers")!.value).toEqual([
+        { projectId: legacyRow.projectId, stub: "angela", last: 2 },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+
+    // Reopened, a new ticket continues from the backfilled maximum and keeps
+    // the saved stub, and the backfilled numbers survive the reopen.
+    const storage = new StorageService(directory);
+    await storage.init();
+    try {
+      const created = await storage.kanban.addKanbanTask(legacyRow.projectId, "After upgrade", "");
+      expect(created.ticketNumber).toBe("angela-3");
+      const board = await storage.kanban.getKanbanTasks(legacyRow.projectId);
+      expect(Object.fromEntries(board.map((task) => [task.id, task.ticketNumber]))).toEqual({
+        [legacyRow.id]: "angela-1",
+        newer: "angela-2",
+        [created.id]: "angela-3",
+      });
+    } finally {
+      storage.close();
+    }
   });
 
   test("an upgraded database has its legacy rows given sections once", async () => {

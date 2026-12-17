@@ -113,6 +113,7 @@ describe("POST /sessions/activity on the real Codex bridge router", () => {
             [sessionId]: {
               activity: "idle",
               asyncQuestionItemIds: ["question-1"],
+              asyncQuestionEpoch: expect.any(String),
               contentRevision: expect.any(String),
               changeEvidence,
             },

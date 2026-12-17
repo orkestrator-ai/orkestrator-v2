@@ -608,6 +608,9 @@ export class CodexRuntimePrompt {
 
     const suppressAsyncQuestions = hasEnvironmentInteractionFrame(input.prompt, "task");
     const userMessage = this.appendUserMessage(context, input.prompt, input.attachments);
+    // Supersedes earlier coordinator questions only once the dispatch is
+    // proven: on acceptance below, or when an ambiguous one is reconciled.
+    this.ctx.registry.holdCoordinatorPrompt(context, userMessage, requestId);
     const assistantMessage: NormalizedMessage = {
       id: createMessageId(),
       role: "assistant",
@@ -630,6 +633,7 @@ export class CodexRuntimePrompt {
     const retractProvisionalMessages = () => {
       if (provisionalMessagesRetracted) return;
       provisionalMessagesRetracted = true;
+      this.ctx.registry.settleCoordinatorPrompt(context!, requestId, false);
       this.retractPromptMessages(context!, provisionalSessionIds, [
         userMessage.id,
         assistantMessage.id,
@@ -1063,9 +1067,6 @@ export class CodexRuntimePrompt {
           withdrawReadOnlySandboxOff(context);
           retractProvisionalMessages();
         }
-        if (ambiguousResolution === "attached" || ambiguousResolution === "terminal") {
-          this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
-        }
         // A turn proven to have run to its end ran under this turn's sandbox
         // decision, so the session reports it, as an accepted turn would.
         if (ambiguousResolution === "terminal") publishReadOnlySandboxOff();
@@ -1288,6 +1289,7 @@ export class CodexRuntimePrompt {
       accumulator.turnId = outcome.turnId!;
       accumulator.engineGeneration = this.ctx.options.engine.info().generation;
       this.clearRecoveryBackstop(context.threadId);
+      this.ctx.registry.settleCoordinatorPrompt(context, requestId, true);
       this.ctx.registry.setPhase(context, "running");
       // Anything that arrived for this turn while it had no owner.
       this.lifecycle.drainPendingEvents(context, outcome.turnId!);
@@ -1296,6 +1298,8 @@ export class CodexRuntimePrompt {
 
     this.clearRecoveryBackstop(context.threadId);
     context.activeTurn = null;
+    // Proven either way now: a turn carried this request, or none ever did.
+    this.ctx.registry.settleCoordinatorPrompt(context, requestId, outcome.result === "terminal");
     if (outcome.result === "terminal") {
       if (outcome.status === "interrupted") {
         // This unresolved record survived a bridge-process restart. A user

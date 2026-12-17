@@ -7,10 +7,12 @@ import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import {
   COORDINATOR_ACTIVITY_COMMAND,
   type CoordinatorActivitySnapshot,
+  type CoordinatorActivityState,
 } from "@orkestrator/protocol/coordinator-activity";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
+import { SESSION_ACTIVITY_BATCH_LIMITS } from "@orkestrator/protocol/session-activity-batch";
 import { NativeAgentService, nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import {
   createProviderStub,
@@ -141,7 +143,7 @@ describe(COORDINATOR_ACTIVITY_COMMAND, () => {
     const mark = (done: boolean) =>
       storage.clientState.setCoordinatorActionMark(projectId, conversationId, "two", done);
     try {
-      const waiting = { [projectId]: "waiting" };
+      const waiting: Record<string, CoordinatorActivityState> = { [projectId]: "waiting" };
       expect(await read()).toEqual(waiting);
       await storage.dispatchNativeAgentPromptOnce(
         key,
@@ -169,6 +171,88 @@ describe(COORDINATOR_ACTIVITY_COMMAND, () => {
     } finally {
       await service.shutdown();
     }
+  });
+
+  describe("a full bridge question list", () => {
+    const FULL = SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds;
+    const range = (prefix: string, from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${from + i}`);
+
+    async function fullList() {
+      const { projectId, conversationId, runtimeId, agent, logicalSessionKey } = await addProject(
+        "full",
+        "codex",
+      );
+      await storage.adoptNativeAgentSession({
+        key: nativeAgentSessionStorageKey(runtimeId, agent, logicalSessionKey),
+        environmentId: runtimeId,
+        agent,
+        logicalSessionKey,
+        providerSessionId: "provider",
+      });
+      const { provider } = createProviderStub("codex");
+      const report: { ids: string[]; epoch?: string } = { ids: [] };
+      const service = new NativeAgentService(storage, refusingInvoke, {
+        provider: async () => ({
+          ...provider,
+          observeActivity: async () => ({
+            state: "idle" as const,
+            asyncQuestionItemIds: [...report.ids],
+            ...(report.epoch ? { asyncQuestionEpoch: report.epoch } : {}),
+          }),
+        }),
+      });
+      const read = async () => {
+        await service.reconcileAgentActivity();
+        return (await list({ nativeAgents: service })).projects;
+      };
+      const mark = (ids: readonly string[], done: boolean) => {
+        for (const id of ids) {
+          storage.clientState.setCoordinatorActionMark(projectId, conversationId, id, done);
+        }
+      };
+      const waiting: Record<string, CoordinatorActivityState> = { [projectId]: "waiting" };
+      return { service, read, mark, report, waiting };
+    }
+
+    test("clearing Done brings back a card the bridge list no longer names", async () => {
+      const { service, read, mark, report, waiting } = await fullList();
+      try {
+        report.ids = range("q", 1, FULL);
+        expect(await read()).toEqual(waiting);
+        // A newer card pushes the oldest out of the bridge's bounded list.
+        report.ids = range("q", 2, FULL + 1);
+        mark(range("q", 1, FULL + 1), true);
+        expect(await read()).toEqual({});
+        expect(await read()).toEqual({});
+        mark(["q1"], false);
+        expect(await read()).toEqual(waiting);
+      } finally {
+        await service.shutdown();
+      }
+    });
+
+    test("a changed question epoch withdraws a card a full list no longer names", async () => {
+      const { service, read, mark, report, waiting } = await fullList();
+      try {
+        report.epoch = "process:0";
+        report.ids = range("o", 1, FULL);
+        mark(report.ids, true);
+        expect(await read()).toEqual({});
+        report.ids = [...range("o", 2, FULL), "new"];
+        expect(await read()).toEqual(waiting);
+        // The rewind restores the older cards. Under the same epoch the
+        // missing card may only have been pushed out, so it stays.
+        report.ids = range("o", 1, FULL);
+        expect(await read()).toEqual(waiting);
+        // The bridge says it was withdrawn: nothing keeps it any longer.
+        report.epoch = "process:1";
+        expect(await read()).toEqual({});
+        expect(await read()).toEqual({});
+      } finally {
+        await service.shutdown();
+      }
+    });
   });
 
   test("a coordinator never observed reads as idle", async () => {

@@ -4804,6 +4804,7 @@ describe("activity polling", () => {
     expect(h.runtime.getActivitySnapshot(sessionId)).toEqual({
       activity: "working",
       asyncQuestionItemIds: ["question-1"],
+      asyncQuestionEpoch: expect.any(String),
       contentRevision: expect.any(String),
       contextGeneration: expect.any(String),
     });

@@ -64,10 +64,51 @@ export interface RestartFailureNotice {
   turnId: string;
 }
 
+/**
+ * Whether `next` is `previous` with only the oldest entries pushed out by
+ * newer ones, which is how a full bounded list overflows.
+ */
+function overflowedOnly(previous: readonly string[], next: readonly string[]): boolean {
+  for (let dropped = 0; dropped <= previous.length; dropped++) {
+    const kept = previous.length - dropped;
+    if (kept > next.length) continue;
+    let matches = true;
+    for (let i = 0; i < kept; i++) {
+      if (previous[dropped + i] !== next[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return dropped === 0 || next.length >= MAX_ASYNC_QUESTION_ITEM_IDS;
+  }
+  return false;
+}
+
+/** Rowless supersessions retained per coordinator thread. */
+const MAX_SUPERSEDED_QUESTION_IDS = 256;
+
+/**
+ * Which inline questions a coordinator still asks the user to answer.
+ *
+ * An accepted ordinary follow-up supersedes every question above its user
+ * row. The boundary is that row itself, found by scanning, not a position, so
+ * a row inserted above it later (a steer placed before a rendered response, a
+ * compaction marker) cannot move it. A follow-up whose row the live
+ * transcript never got (a steer that lost its race with turn completion, or
+ * one only confirmed by a status read) supersedes by item ID instead.
+ */
+export interface CoordinatorQuestionIndex {
+  /** Question IDs superseded without a user row, oldest first. */
+  supersededIds: string[];
+  /** A follow-up whose dispatch is not proven yet, and its provisional row. */
+  pending?: { requestId: string; message: NormalizedMessage };
+}
+
 function appendAsyncQuestionItemIds(
   target: string[],
   messages: readonly NormalizedMessage[],
   start = 0,
+  skip?: ReadonlySet<string>,
 ): boolean {
   let changed = false;
   for (let i = start; i < messages.length; i++) {
@@ -78,6 +119,7 @@ function appendAsyncQuestionItemIds(
         typeof itemId !== "string" ||
         itemId.length === 0 ||
         itemId.length > MAX_ASYNC_QUESTION_ITEM_ID_LENGTH ||
+        skip?.has(itemId) ||
         target.includes(itemId)
       ) {
         continue;
@@ -148,6 +190,13 @@ export interface BridgeSession {
   localMessagesTrimmed: boolean;
   /** Bounded content-free attention index used by the no-touch activity poll. */
   asyncQuestionItemIds: string[];
+  /**
+   * Advances whenever an ID leaves `asyncQuestionItemIds` for any reason other
+   * than newer cards pushing it out of the bounded list (a rewind, a superseding
+   * coordinator follow-up). The backend keeps unanswered IDs a full list no
+   * longer names only while this stays the same. Process-local.
+   */
+  asyncQuestionEpoch?: number;
   /**
    * Monotonic in-memory transcript revision for cheap change detection.
    *
@@ -226,8 +275,8 @@ export interface ThreadContext {
   messages: NormalizedMessage[];
   /** Bounded item-id index shared by every session attached to this thread. */
   asyncQuestionItemIds: string[];
-  /** First row that can still ask for attention after a coordinator follow-up. */
-  coordinatorQuestionStart?: number;
+  /** Present only for a coordinator thread: see {@link CoordinatorQuestionIndex}. */
+  coordinatorQuestions?: CoordinatorQuestionIndex;
   activeTurn: TurnAccumulator | null;
   phase: SessionPhase;
   /**
@@ -354,6 +403,9 @@ export class ThreadRegistry {
   // A rewind can leave a targeted reply as the newest user row. It still
   // answers only that card, even when rebuilding the index from surviving rows.
   private readonly questionReplies = new WeakSet<NormalizedMessage>();
+  // A provisional row whose dispatch was proven never to run can stay on
+  // screen (generation recovery keeps it); it superseded nothing.
+  private readonly undeliveredRows = new WeakSet<NormalizedMessage>();
   private readonly questionRows = new WeakSet<NormalizedMessage>();
   private readonly sessions = new Map<string, BridgeSession>();
   private readonly threads = new Map<string, ThreadContext>();
@@ -491,54 +543,166 @@ export class ThreadRegistry {
     session.revisedRows?.clear();
   }
 
-  private supersedesQuestions(message: NormalizedMessage): boolean {
+  /**
+   * Whether an accepted follow-up with this content supersedes the cards above
+   * it. Mail, a goal carrier and an answer addressed to one card leave the
+   * other cards open; the backend matches a targeted answer by its ID.
+   */
+  private supersedesQuestions(message: NormalizedMessage, pending?: NormalizedMessage): boolean {
     return (
       message.role === "user" &&
+      message !== pending &&
       !this.questionReplies.has(message) &&
+      !this.undeliveredRows.has(message) &&
       !isPeerMailCarrierContent(message.content) &&
       !isGoalCarrierContent(message.content)
     );
   }
 
   /**
-   * An accepted follow-up supersedes earlier coordinator questions. Mail
-   * and an answer addressed to one card leave the other cards open. A steer
-   * can land above rows already rendered, so retain questions below it.
+   * A provisional follow-up row whose dispatch is not proven yet. Until it is
+   * settled it supersedes nothing, even when a rebuild scans the transcript.
+   * Its classification (a targeted answer or not) is fixed now, so a rebuild
+   * after a later rewind still knows it.
+   */
+  holdCoordinatorPrompt(
+    context: ThreadContext,
+    message: NormalizedMessage,
+    requestId: string,
+  ): void {
+    const index = context.coordinatorQuestions;
+    if (!index) return;
+    if (nativeAsyncQuestionItemId(requestId)) this.questionReplies.add(message);
+    index.pending = { requestId, message };
+  }
+
+  /**
+   * Settles a held follow-up once its dispatch is proven either way: delivered
+   * supersedes the cards above its row, absent leaves them all open.
+   */
+  settleCoordinatorPrompt(context: ThreadContext, requestId: string, delivered: boolean): void {
+    const pending = context.coordinatorQuestions?.pending;
+    if (!pending || pending.requestId !== requestId) return;
+    if (delivered) {
+      this.noteCoordinatorPrompt(context, pending.message, requestId);
+      return;
+    }
+    context.coordinatorQuestions!.pending = undefined;
+    this.undeliveredRows.add(pending.message);
+  }
+
+  /**
+   * An accepted follow-up supersedes earlier coordinator questions. A steer
+   * can land above rows already rendered, so questions below its row stay.
    */
   noteCoordinatorPrompt(
     context: ThreadContext,
     message: NormalizedMessage,
     requestId: string,
   ): void {
-    if (context.coordinatorQuestionStart === undefined) return;
+    const index = context.coordinatorQuestions;
+    if (!index) return;
     if (nativeAsyncQuestionItemId(requestId)) this.questionReplies.add(message);
+    if (index.pending?.message === message) index.pending = undefined;
     if (!this.supersedesQuestions(message)) return;
-    const index = context.messages.lastIndexOf(message);
-    if (index < 0) return;
-    this.resetCoordinatorQuestions(context, index + 1);
+    this.publishCoordinatorQuestions(context, true);
   }
 
-  private resetCoordinatorQuestions(context: ThreadContext, start: number): boolean {
-    context.coordinatorQuestionStart = start;
+  /**
+   * The open coordinator questions a steer about to be sent would supersede,
+   * or undefined when it supersedes nothing (not a coordinator, a targeted
+   * answer, mail or a goal carrier). Every question already rendered is above
+   * the steer, wherever app-server ends up placing it.
+   */
+  coordinatorQuestionsBeforeSteer(
+    context: ThreadContext,
+    input: string,
+    requestId: string,
+  ): string[] | undefined {
+    if (!context.coordinatorQuestions) return undefined;
+    if (nativeAsyncQuestionItemId(requestId)) return undefined;
+    if (isPeerMailCarrierContent(input) || isGoalCarrierContent(input)) return undefined;
+    return [...context.asyncQuestionItemIds];
+  }
+
+  /**
+   * A confirmed steer whose user row the live transcript does not hold: the
+   * turn finished before the row could be placed, or only a status read
+   * confirmed it. Supersedes the questions known to be above it (rendered
+   * before it was sent, or ordered before it by app-server) and keeps any
+   * app-server ordered after it.
+   */
+  supersedeCoordinatorQuestionsBeforeSteer(
+    context: ThreadContext,
+    before: readonly string[],
+    ordering: { precedingItemIds?: readonly string[]; followingItemIds?: readonly string[] },
+  ): boolean {
+    const index = context.coordinatorQuestions;
+    if (!index) return false;
+    const following = new Set(ordering.followingItemIds ?? []);
+    const open = new Set(context.asyncQuestionItemIds);
+    const superseded = [
+      ...before,
+      ...(ordering.precedingItemIds ?? []).filter((id) => open.has(id)),
+    ].filter((id) => !following.has(id));
+    for (const id of superseded) {
+      if (!index.supersededIds.includes(id)) index.supersededIds.push(id);
+    }
+    if (index.supersededIds.length > MAX_SUPERSEDED_QUESTION_IDS) {
+      index.supersededIds.splice(0, index.supersededIds.length - MAX_SUPERSEDED_QUESTION_IDS);
+    }
+    return this.publishCoordinatorQuestions(context, true);
+  }
+
+  /**
+   * Rebuilds a coordinator's index: the questions below its newest accepted
+   * ordinary follow-up, less those a rowless steer superseded. The boundary is
+   * found by scanning for that row rather than kept as a position, so rows
+   * inserted above it, a rewind and a reload all leave it correct.
+   */
+  private publishCoordinatorQuestions(context: ThreadContext, withdrawal: boolean): boolean {
+    const index = context.coordinatorQuestions!;
+    let start = 0;
+    for (let i = context.messages.length - 1; i >= 0; i--) {
+      if (this.supersedesQuestions(context.messages[i]!, index.pending?.message)) {
+        start = i + 1;
+        break;
+      }
+    }
     const ids: string[] = [];
-    appendAsyncQuestionItemIds(ids, context.messages, start);
-    if (
-      ids.length === context.asyncQuestionItemIds.length &&
-      ids.every((id, i) => id === context.asyncQuestionItemIds[i])
-    )
-      return false;
+    appendAsyncQuestionItemIds(ids, context.messages, start, new Set(index.supersededIds));
+    return this.publishAsyncQuestionIds(context, ids, withdrawal);
+  }
+
+  /**
+   * Replaces every attached session's list. The epoch advances when an ID left
+   * other than by overflow, or on a withdrawal while the list is full: the
+   * backend may still hold IDs older than a full list, and those must go too.
+   */
+  private publishAsyncQuestionIds(
+    context: ThreadContext,
+    ids: string[],
+    withdrawal: boolean,
+  ): boolean {
+    const previous = context.asyncQuestionItemIds;
+    const same = ids.length === previous.length && ids.every((id, i) => id === previous[i]);
+    const advance =
+      (!same && !overflowedOnly(previous, ids)) ||
+      (withdrawal && ids.length >= MAX_ASYNC_QUESTION_ITEM_IDS);
+    if (same && !advance) return false;
     context.asyncQuestionItemIds = ids;
     for (const id of context.bridgeSessionIds) {
       const session = this.sessions.get(id);
-      if (session) session.asyncQuestionItemIds = [...ids];
+      if (!session) continue;
+      session.asyncQuestionItemIds = [...ids];
+      if (advance) session.asyncQuestionEpoch = (session.asyncQuestionEpoch ?? 0) + 1;
     }
     return true;
   }
 
   /** Incrementally indexes new transcript parts without rescanning history on polls. */
   recordAsyncQuestionMessages(context: ThreadContext, ...messages: NormalizedMessage[]): boolean {
-    const start = context.coordinatorQuestionStart;
-    if (start !== undefined) {
+    if (context.coordinatorQuestions) {
       // A late render can replace a question with text or revise a pre-steer
       // row. Rebuild only when the row has or had a question, never on polls.
       let changed = false;
@@ -549,7 +713,7 @@ export class ThreadRegistry {
         else if (hadQuestion) this.questionRows.delete(message);
         changed ||= hadQuestion || hasQuestion;
       }
-      return changed && this.resetCoordinatorQuestions(context, start);
+      return changed && this.publishCoordinatorQuestions(context, false);
     }
     const changed = appendAsyncQuestionItemIds(context.asyncQuestionItemIds, messages);
     if (!changed) return false;
@@ -569,8 +733,10 @@ export class ThreadRegistry {
     context: ThreadContext,
     removed: readonly NormalizedMessage[],
   ): boolean {
-    if (context.coordinatorQuestionStart !== undefined) {
-      return this.indexHydratedAsyncQuestions(context);
+    if (context.coordinatorQuestions) {
+      const removedIds: string[] = [];
+      appendAsyncQuestionItemIds(removedIds, removed);
+      return this.publishCoordinatorQuestions(context, removedIds.length > 0);
     }
     const removedIds: string[] = [];
     appendAsyncQuestionItemIds(removedIds, removed);
@@ -588,19 +754,19 @@ export class ThreadRegistry {
     let changed = prune(context.asyncQuestionItemIds);
     for (const sessionId of context.bridgeSessionIds) {
       const session = this.sessions.get(sessionId);
-      if (session && prune(session.asyncQuestionItemIds)) changed = true;
+      if (!session) continue;
+      // A withdrawn card may be older than a full list, where only the epoch
+      // tells the backend it is gone.
+      session.asyncQuestionEpoch = (session.asyncQuestionEpoch ?? 0) + 1;
+      prune(session.asyncQuestionItemIds);
+      changed = true;
     }
     return changed;
   }
 
   /** One-time hydration cost; subsequent activity reads use the bounded index. */
   indexHydratedAsyncQuestions(context: ThreadContext): boolean {
-    if (context.coordinatorQuestionStart !== undefined) {
-      const lastUser = context.messages.findLastIndex((message) =>
-        this.supersedesQuestions(message),
-      );
-      return this.resetCoordinatorQuestions(context, lastUser + 1);
-    }
+    if (context.coordinatorQuestions) return this.publishCoordinatorQuestions(context, false);
     return this.recordAsyncQuestionMessages(context, ...context.messages);
   }
 
@@ -648,7 +814,7 @@ export class ThreadRegistry {
         messages: [],
         asyncQuestionItemIds: [...(session?.asyncQuestionItemIds ?? [])],
         ...(session?.config.policy?.id === "coordinator-read-only"
-          ? { coordinatorQuestionStart: 0 }
+          ? { coordinatorQuestions: { supersededIds: [] } }
           : {}),
         activeTurn: null,
         phase: session?.restartFailure ? "failed" : "idle",
@@ -755,7 +921,7 @@ export class ThreadRegistry {
     if (!context) return undefined;
     this.threads.delete(threadId);
     context.messages = [];
-    if (context.coordinatorQuestionStart !== undefined) this.resetCoordinatorQuestions(context, 0);
+    if (context.coordinatorQuestions) this.publishCoordinatorQuestions(context, true);
     return context;
   }
 

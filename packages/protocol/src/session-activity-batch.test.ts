@@ -69,6 +69,7 @@ describe("session activity observation", () => {
         readyForInput: true,
         completionPending: true,
         asyncQuestionItemIds: ["q-1"],
+        asyncQuestionEpoch: "process:2",
         closing: false,
         contentRevision: "process:3.7:0",
       }),
@@ -77,9 +78,18 @@ describe("session activity observation", () => {
       readyForInput: true,
       completionPending: true,
       asyncQuestionItemIds: ["q-1"],
+      asyncQuestionEpoch: "process:2",
       closing: false,
       contentRevision: "process:3.7:0",
     });
+  });
+
+  test("drops a malformed question epoch rather than the observation", () => {
+    for (const asyncQuestionEpoch of ["", 3, "x".repeat(257)]) {
+      expect(parseSessionActivityObservation({ activity: "idle", asyncQuestionEpoch })).toEqual({
+        activity: "idle",
+      });
+    }
   });
 
   test("keeps a failed turn and drops an explicit success", () => {

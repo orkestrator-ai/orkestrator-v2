@@ -61,6 +61,15 @@ export interface SessionActivityObservation {
   completionPending?: boolean;
   /** Content-free provider item ids that require attention. */
   asyncQuestionItemIds?: string[];
+  /**
+   * Opaque token that changes whenever an ID left `asyncQuestionItemIds` for
+   * a reason other than newer IDs pushing it out of the bounded list (a
+   * rewind, a superseding coordinator follow-up). While it is unchanged, an
+   * unanswered ID a full list no longer names may still be answerable; once
+   * it changes, none is. Absent from bridges that do not report one; a
+   * malformed value is dropped.
+   */
+  asyncQuestionEpoch?: string;
   /** Cursor: the session is being permanently closed. */
   closing?: boolean;
   /**
@@ -173,6 +182,9 @@ export function parseSessionActivityObservation(
   if (!isRecord(value)) return undefined;
   const { activity, readyForInput, completionPending, asyncQuestionItemIds, closing } = value;
   const { contentRevision, turnFailed } = value;
+  const asyncQuestionEpoch = isContentRevision(value.asyncQuestionEpoch)
+    ? value.asyncQuestionEpoch
+    : undefined;
   const changeEvidence = parseChangeEvidencePosition(value.changeEvidence);
   const contextGeneration = parseContextGeneration(value.contextGeneration);
   if (typeof activity !== "string" || !SESSION_ACTIVITY_STATES.has(activity)) return undefined;
@@ -202,6 +214,7 @@ export function parseSessionActivityObservation(
     ...(readyForInput !== undefined ? { readyForInput } : {}),
     ...(completionPending !== undefined ? { completionPending } : {}),
     ...(itemIds !== undefined ? { asyncQuestionItemIds: itemIds } : {}),
+    ...(asyncQuestionEpoch !== undefined ? { asyncQuestionEpoch } : {}),
     ...(closing !== undefined ? { closing } : {}),
     ...(turnFailed === true ? { turnFailed } : {}),
     ...(contentRevision !== undefined ? { contentRevision: contentRevision as string } : {}),

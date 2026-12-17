@@ -3,8 +3,8 @@ import { coordinatorConversationRunnable, type CoordinatorWorkspace } from "./co
 
 /**
  * What a project's coordinator icon shows, the same states an environment
- * row's marker uses: a spinner while any of its open conversations works, a
- * pulsing halo while one waits on the user and none works. Idle is absence.
+ * row's marker uses: a pulsing halo while any open conversation waits on the user,
+ * otherwise a spinner while one works. Idle is absence.
  */
 export type CoordinatorActivityState = Exclude<AgentActivityState, "idle">;
 
@@ -33,8 +33,8 @@ export interface CoordinatorConversationSession {
 }
 
 /**
- * Reduce each workspace's open conversations to one state. Working outranks
- * waiting, as `aggregateAgentActivityState` does for an environment. A
+ * Reduce each workspace's open conversations to one state. A running side
+ * agent must not hide another conversation's request for the user. A
  * workspace that is not `ready` is not swept by the observer, so whatever it
  * last recorded is stale and is not shown.
  */
@@ -57,11 +57,11 @@ export function coordinatorActivityByProject(
         agent: conversation.agent,
         logicalSessionKey: conversation.logicalSessionKey,
       });
-      if (state === "working") {
-        projects[workspace.projectId] = "working";
+      if (state === "waiting") {
+        projects[workspace.projectId] = "waiting";
         break;
       }
-      if (state === "waiting") projects[workspace.projectId] = "waiting";
+      if (state === "working") projects[workspace.projectId] = "working";
     }
   }
   return projects;

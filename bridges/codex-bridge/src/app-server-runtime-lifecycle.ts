@@ -2032,6 +2032,13 @@ export class CodexRuntimeLifecycle {
           context.threadId,
           turn.providerRequestId ?? turn.requestId,
         );
+        // An ambiguous coordinator follow-up held since its dispatch is proven
+        // either way now, which settles whether it supersedes earlier questions.
+        this.ctx.registry.settleCoordinatorPrompt(
+          context,
+          turn.requestId,
+          outcome.result !== "absent",
+        );
 
         if (outcome.result === "terminal") {
           if (outcome.turnId) turn.turnId = outcome.turnId;

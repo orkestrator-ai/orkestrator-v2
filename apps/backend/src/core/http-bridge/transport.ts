@@ -174,6 +174,7 @@ export async function readProviderActivityObservation(
   const body = (await response.json()) as {
     activity?: unknown;
     asyncQuestionItemIds?: unknown;
+    asyncQuestionEpoch?: unknown;
     readyForInput?: unknown;
     completionPending?: unknown;
     contentRevision?: unknown;
@@ -229,6 +230,10 @@ export async function readProviderActivityObservation(
   return {
     state: body.activity,
     ...(asyncQuestionItemIds.length ? { asyncQuestionItemIds } : {}),
+    // Malformed is dropped, which reads as a bridge that reports none.
+    ...(isContentRevision(body.asyncQuestionEpoch)
+      ? { asyncQuestionEpoch: body.asyncQuestionEpoch }
+      : {}),
     ...(typeof body.readyForInput === "boolean" ? { readyForInput: body.readyForInput } : {}),
     ...(typeof body.completionPending === "boolean"
       ? { completionPending: body.completionPending }

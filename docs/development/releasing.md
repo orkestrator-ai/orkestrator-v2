@@ -369,6 +369,10 @@ the combined manifest. Use the digest from the run summary for deployment.
 - **Actions → Publish portable worker → Run workflow** publishes only
   `sha-<full commit>` for the selected ref. The workflow must be on the default
   branch to use the manual trigger.
+- For an approved pre-merge test, push a lightweight Git tag with
+  `git push origin "HEAD:refs/tags/worker-test-$(git rev-parse HEAD)"`.
+  The workflow checks the tag against the commit and publishes only
+  `sha-<full commit>`. This leaves the version tags and `latest` untouched.
 - A release tag matching both package versions also publishes the exact
   version without a leading `v`. Only stable releases update `latest`.
   The release workflow for the development container remains independent.

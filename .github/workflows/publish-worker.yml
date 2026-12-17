@@ -1,11 +1,12 @@
 name: Publish portable worker
 
-# Manual runs publish the checked-out commit only. Release tags also get a
+# Manual and test runs publish the checked-out commit only. Release tags also get a
 # version tag. Keep the worker separate from the image its environments run.
 on:
   workflow_dispatch:
   push:
     tags:
+      - "worker-test-*"
       - "[0-9]*.[0-9]*.[0-9]*"
       - "v[0-9]*.[0-9]*.[0-9]*"
 
@@ -34,6 +35,11 @@ jobs:
           set -euo pipefail
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-worker" >> "$GITHUB_OUTPUT"
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then exit 0; fi
+          # Allow an explicit pre-merge build without giving it a release tag.
+          if [[ $GITHUB_REF_NAME == worker-test-* ]]; then
+            test "$GITHUB_REF_NAME" = "worker-test-$GITHUB_SHA"
+            exit 0
+          fi
           version=${GITHUB_REF_NAME#v}
           if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(beta|alpha)(\.[0-9]+)?)?$ ]]; then
             echo "Invalid worker release tag" >&2

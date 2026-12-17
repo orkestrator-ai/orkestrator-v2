@@ -21,7 +21,13 @@ setMermaidRenderer(async () => ({
   edges: 1,
   renderDigest: "width-fixture",
 }));
-const image = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+// An intrinsic size larger than the viewport exercises the gallery's fit scale.
+const gallerySvg = svg.replace("<svg ", '<svg width="1600" height="800" ');
+// A very tall image fits below the usual 5% minimum zoom (`?image=tall`).
+const tallSvg = svg.replace("<svg ", '<svg width="400" height="20000" ');
+const image = `data:image/svg+xml,${encodeURIComponent(
+  new URLSearchParams(window.location.search).get("image") === "tall" ? tallSvg : gallerySvg,
+)}`;
 const galleryItems = [{ title: "Width fixture", element: () => null, load: async () => image }];
 const tableCell = "Old  Town, UK\tEast";
 

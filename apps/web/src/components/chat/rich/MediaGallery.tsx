@@ -26,16 +26,9 @@ import { useDialogFocusReturn } from "@/lib/dialog-focus";
 import type { GalleryItem } from "@/lib/chat/rich-markdown/media-gallery-registry";
 import { dataUrlBase64, dataUrlMime, fileExtension } from "@/lib/chat/rich-markdown/media-types";
 import { cn } from "@/lib/utils";
-
-const MIN_SCALE = 0.05;
-const MAX_SCALE = 16;
-const STEP = 1.25;
+import { clamp, panOffset, STEP, wheelGesture, zoomedScale } from "./media-gallery-zoom";
 
 type Zoom = { mode: "fit" } | { mode: "free"; scale: number; x: number; y: number };
-
-function clamp(scale: number): number {
-  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
-}
 
 function canCopyImages(): boolean {
   if (typeof window === "undefined") return false;
@@ -137,7 +130,7 @@ export function MediaGalleryDialog({
   const setScale = (scale: number) => {
     const stage = stageRef.current;
     if (!natural || !stage) return;
-    const next = clamp(scale);
+    const next = clamp(scale, fitScale);
     setZoom({
       mode: "free",
       scale: next,
@@ -145,6 +138,71 @@ export function MediaGalleryDialog({
       y: (stage.clientHeight - natural.height * next) / 2,
     });
   };
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!open || !stage || !natural || !natural.width || !natural.height) return;
+
+    const move = (clientX: number, clientY: number, factor: number, dx = 0, dy = 0) => {
+      const { left, top, width, height } = stage.getBoundingClientRect();
+      const anchorX = clientX - left;
+      const anchorY = clientY - top;
+      // Fit follows the current window, which may have resized since load.
+      const fit = Math.min(1, width / natural.width, height / natural.height);
+      if (fit <= 0) return;
+      setZoom((previous) => {
+        const start =
+          previous.mode === "free"
+            ? previous
+            : {
+                scale: fit,
+                x: (width - natural.width * fit) / 2,
+                y: (height - natural.height * fit) / 2,
+              };
+        const scale = zoomedScale(start.scale, factor, fit);
+        const ratio = scale / start.scale;
+        // Keep the same image point under the cursor, even at the zoom limits.
+        const x = anchorX + (start.x - anchorX) * ratio - dx;
+        const y = anchorY + (start.y - anchorY) * ratio - dy;
+        return {
+          mode: "free",
+          scale,
+          x: panOffset(x, natural.width * scale, width),
+          y: panOffset(y, natural.height * scale, height),
+        };
+      });
+    };
+
+    // Chromium delivers trackpad pinch as Ctrl+wheel. React's passive wheel
+    // listener cannot prevent page zoom or scrolling the transcript underneath.
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const gesture = wheelGesture(event, { width: stage.clientWidth, height: stage.clientHeight });
+      if (gesture?.kind === "zoom") move(event.clientX, event.clientY, gesture.factor);
+      else if (gesture) move(event.clientX, event.clientY, 1, gesture.dx, gesture.dy);
+    };
+    // Safari reports cumulative scale from the beginning of each pinch.
+    let lastScale = 1;
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      lastScale = 1;
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      const { scale, clientX, clientY } = event as MouseEvent & { scale: number };
+      if (!Number.isFinite(scale) || scale <= 0) return;
+      move(clientX, clientY, scale / lastScale);
+      lastScale = scale;
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    stage.addEventListener("gesturestart", onGestureStart);
+    stage.addEventListener("gesturechange", onGestureChange);
+    return () => {
+      stage.removeEventListener("wheel", onWheel);
+      stage.removeEventListener("gesturestart", onGestureStart);
+      stage.removeEventListener("gesturechange", onGestureChange);
+    };
+  }, [open, natural]);
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.target instanceof HTMLButtonElement && (event.key === " " || event.key === "Enter"))
@@ -175,30 +233,25 @@ export function MediaGalleryDialog({
     event.preventDefault();
   };
 
-  const drag = useRef<{
-    id: number;
-    x: number;
-    y: number;
-    origin: { x: number; y: number };
-  } | null>(null);
+  // Pointer drags apply each movement as a delta, so a wheel or pinch that
+  // arrives while the button is held keeps its own change of position.
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (zoom.mode !== "free" || event.button !== 0) return;
-    drag.current = {
-      id: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      origin: { x: zoom.x, y: zoom.y },
-    };
+    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = drag.current;
-    if (!active || active.id !== event.pointerId || zoom.mode !== "free") return;
-    setZoom({
-      ...zoom,
-      x: active.origin.x + event.clientX - active.x,
-      y: active.origin.y + event.clientY - active.y,
-    });
+    if (!active || active.id !== event.pointerId) return;
+    const dx = event.clientX - active.x;
+    const dy = event.clientY - active.y;
+    active.x = event.clientX;
+    active.y = event.clientY;
+    if (!dx && !dy) return;
+    setZoom((previous) =>
+      previous.mode === "free" ? { ...previous, x: previous.x + dx, y: previous.y + dy } : previous,
+    );
   };
 
   const title = item?.title ?? "image";
@@ -248,7 +301,7 @@ export function MediaGalleryDialog({
         <DialogTitle className="sr-only">Image preview: {title}</DialogTitle>
         <DialogDescription className="sr-only">
           Use the arrow keys for previous and next, plus and minus to zoom, 0 to fit and 1 for
-          original size.
+          original size. On a trackpad, pinch to zoom and slide two fingers to pan.
         </DialogDescription>
         <div
           className="flex min-w-0 items-center gap-1"

@@ -34,6 +34,7 @@ import {
   resolveStartupLaunchFromSettings,
 } from "./service-shared.js";
 import {
+  coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
   coordinatorRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -1097,8 +1098,10 @@ export class NativeAgentLaunchActivityReconciler {
                 observation?.asyncQuestionItemIds ?? [],
               );
               const pendingIds = questionIds.length
-                ? await pendingAsyncQuestionIds(questionIds, session, (key) =>
-                    this.storage.getPromptQueue(key),
+                ? await this.pendingInlineQuestions(
+                    session,
+                    environment.projectId,
+                    questionIds,
                   ).catch((error) => {
                     nonProviderReadFailed = true;
                     throw error;
@@ -1312,6 +1315,26 @@ export class NativeAgentLaunchActivityReconciler {
           });
         });
     }
+  }
+
+  /** Manual Done only dismisses that coordinator card. It never answers a parked request. */
+  private async pendingInlineQuestions(
+    session: PersistedNativeAgentSession,
+    projectId: string,
+    ids: readonly string[],
+  ): Promise<string[]> {
+    const pending = await pendingAsyncQuestionIds(ids, session, (key) =>
+      this.storage.getPromptQueue(key),
+    );
+    const conversationId = coordinatorConversationIdFromRuntimeId(session.environmentId);
+    if (!pending.length || !conversationId) return pending;
+    const { cardIds } = this.storage.clientState.getCoordinatorActionMarks(
+      projectId,
+      conversationId,
+    );
+    if (!cardIds.length) return pending;
+    const done = new Set(cardIds);
+    return pending.filter((id) => !done.has(id));
   }
 
   /**

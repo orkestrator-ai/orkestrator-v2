@@ -91,7 +91,7 @@ describe("coordinatorActivityByProject", () => {
     ).toEqual({ "project-1": "working" });
   });
 
-  test("working outranks waiting, and waiting shows when nothing works", () => {
+  test("a waiting conversation stays visible while a sibling works in either order", () => {
     const { observe } = observing({
       "session-a": "waiting",
       "session-b": "working",
@@ -103,10 +103,11 @@ describe("coordinatorActivityByProject", () => {
         [
           workspace("project-1", [conversation("a"), conversation("b")]),
           workspace("project-2", [conversation("c"), conversation("d")]),
+          workspace("project-3", [conversation("b"), conversation("a")]),
         ],
         observe,
       ),
-    ).toEqual({ "project-1": "working", "project-2": "waiting" });
+    ).toEqual({ "project-1": "waiting", "project-2": "waiting", "project-3": "waiting" });
   });
 
   test("leaves idle and unobserved coordinators out", () => {

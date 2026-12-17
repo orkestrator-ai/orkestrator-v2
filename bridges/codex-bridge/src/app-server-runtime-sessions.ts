@@ -647,7 +647,7 @@ export class CodexRuntimeSessions {
           // The original attempt is when this steer reached app-server, so it,
           // not now, is the instant that divides the two rows. Using `now` here
           // would sweep everything Codex has produced since into the row above.
-          await this.appendAcceptedSteer(context, input, expectedTurnId, {
+          await this.appendAcceptedSteer(context, input, expectedTurnId, requestId, {
             requestedAt: previous.requestedAt,
             precedingItemIds: reconciled.precedingItemIds,
             followingItemIds: reconciled.followingItemIds,
@@ -747,7 +747,7 @@ export class CodexRuntimeSessions {
         state: "accepted",
         requestedAt,
       });
-      await this.appendAcceptedSteer(context, input, expectedTurnId, {
+      await this.appendAcceptedSteer(context, input, expectedTurnId, requestId, {
         requestedAt,
         ...ordering,
       });
@@ -849,6 +849,7 @@ export class CodexRuntimeSessions {
     context: ThreadContext,
     input: string,
     turnId: string,
+    requestId: string,
     ordering: SteerOrdering & { requestedAt: string },
   ): Promise<void> {
     // app-server persists a successful steer as another user message inside the
@@ -861,7 +862,7 @@ export class CodexRuntimeSessions {
     const state = this.lifecycle.stateFor(context.threadId);
     const placement = turn.placeSteer(ordering);
     if (placement.kind === "before") {
-      this.insertSteerBefore(context, input, turnId, placement.assistantMessageId);
+      this.insertSteerBefore(context, input, turnId, placement.assistantMessageId, requestId);
       await state.coalescer.flushNow();
       this.lifecycle.emitStatus(context);
       return;
@@ -876,6 +877,7 @@ export class CodexRuntimeSessions {
 
     const userMessage = this.ctx.callbacks.appendUserMessage(context, input, []);
     userMessage.turnId = turnId;
+    this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
     const assistantMessage = openAssistantRow(context, state, turn, {
       boundary,
       startedAt: ordering.requestedAt,
@@ -919,6 +921,7 @@ export class CodexRuntimeSessions {
     input: string,
     turnId: string,
     rowId: string,
+    requestId: string,
   ): void {
     const userMessage = this.ctx.callbacks.appendUserMessage(context, input, []);
     userMessage.turnId = turnId;
@@ -931,6 +934,7 @@ export class CodexRuntimeSessions {
       userMessage.createdAt = context.messages[index]!.createdAt;
       context.messages.splice(index, 0, userMessage);
     }
+    this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
     this.ctx.callbacks.bumpMessageRevision(context);
     for (const id of context.bridgeSessionIds) {
       this.ctx.options.emit({

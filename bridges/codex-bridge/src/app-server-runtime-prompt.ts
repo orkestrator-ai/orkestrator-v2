@@ -928,6 +928,7 @@ export class CodexRuntimePrompt {
       });
       publishReadOnlySandboxOff();
       session.lastAcceptedRequestId = requestId;
+      this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
       session.recoveredContextPending = false;
       if (recordsTypedPrompt) {
         const sent = engineInput.find(
@@ -1061,6 +1062,9 @@ export class CodexRuntimePrompt {
         if (ambiguousResolution === "absent") {
           withdrawReadOnlySandboxOff(context);
           retractProvisionalMessages();
+        }
+        if (ambiguousResolution === "attached" || ambiguousResolution === "terminal") {
+          this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
         }
         // A turn proven to have run to its end ran under this turn's sandbox
         // decision, so the session reports it, as an accepted turn would.

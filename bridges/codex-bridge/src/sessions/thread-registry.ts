@@ -16,6 +16,9 @@ import type { CompactionAttempt, PendingCompactionRow } from "../app-server-runt
  * Without this, the same conversation would exist as two divergent in-memory
  * transcripts and both tabs could start overlapping turns on one thread.
  */
+import { isPeerMailCarrierContent } from "@orkestrator/protocol/agent-mail";
+import { isGoalCarrierContent } from "@orkestrator/protocol/native-agent-goal";
+import { nativeAsyncQuestionItemId } from "@orkestrator/protocol/native-agent";
 import type { EngineGeneration, EngineTurnConfig } from "../engine/types.js";
 import type { NormalizedMessage } from "../messages/types.js";
 import type { TurnAccumulator } from "./turn-accumulator.js";
@@ -64,9 +67,11 @@ export interface RestartFailureNotice {
 function appendAsyncQuestionItemIds(
   target: string[],
   messages: readonly NormalizedMessage[],
+  start = 0,
 ): boolean {
   let changed = false;
-  for (const message of messages) {
+  for (let i = start; i < messages.length; i++) {
+    const message = messages[i]!;
     for (const part of message.parts) {
       const itemId = part.type === "async-question" ? part.asyncQuestion?.itemId : undefined;
       if (
@@ -221,6 +226,8 @@ export interface ThreadContext {
   messages: NormalizedMessage[];
   /** Bounded item-id index shared by every session attached to this thread. */
   asyncQuestionItemIds: string[];
+  /** First row that can still ask for attention after a coordinator follow-up. */
+  coordinatorQuestionStart?: number;
   activeTurn: TurnAccumulator | null;
   phase: SessionPhase;
   /**
@@ -344,6 +351,10 @@ export interface ThreadRegistryOptions {
 }
 
 export class ThreadRegistry {
+  // A rewind can leave a targeted reply as the newest user row. It still
+  // answers only that card, even when rebuilding the index from surviving rows.
+  private readonly questionReplies = new WeakSet<NormalizedMessage>();
+  private readonly questionRows = new WeakSet<NormalizedMessage>();
   private readonly sessions = new Map<string, BridgeSession>();
   private readonly threads = new Map<string, ThreadContext>();
   /** Pre-thread sessions key their lock by session id instead. */
@@ -416,7 +427,12 @@ export class ThreadRegistry {
       pendingAttachments: [],
       localMessages: [],
       localMessagesTrimmed: false,
-      asyncQuestionItemIds: [...(session.asyncQuestionItemIds ?? [])],
+      // Rollout replay restores Codex's inline questions as text. An old ID
+      // alone would ask for an answer the coordinator no longer has a card for.
+      asyncQuestionItemIds:
+        session.config.policy?.id === "coordinator-read-only"
+          ? []
+          : [...(session.asyncQuestionItemIds ?? [])],
       messageRevision: 0,
       configurationRevision: 0,
       contentEpoch: 0,
@@ -475,8 +491,66 @@ export class ThreadRegistry {
     session.revisedRows?.clear();
   }
 
+  private supersedesQuestions(message: NormalizedMessage): boolean {
+    return (
+      message.role === "user" &&
+      !this.questionReplies.has(message) &&
+      !isPeerMailCarrierContent(message.content) &&
+      !isGoalCarrierContent(message.content)
+    );
+  }
+
+  /**
+   * An accepted follow-up supersedes earlier coordinator questions. Mail
+   * and an answer addressed to one card leave the other cards open. A steer
+   * can land above rows already rendered, so retain questions below it.
+   */
+  noteCoordinatorPrompt(
+    context: ThreadContext,
+    message: NormalizedMessage,
+    requestId: string,
+  ): void {
+    if (context.coordinatorQuestionStart === undefined) return;
+    if (nativeAsyncQuestionItemId(requestId)) this.questionReplies.add(message);
+    if (!this.supersedesQuestions(message)) return;
+    const index = context.messages.lastIndexOf(message);
+    if (index < 0) return;
+    this.resetCoordinatorQuestions(context, index + 1);
+  }
+
+  private resetCoordinatorQuestions(context: ThreadContext, start: number): boolean {
+    context.coordinatorQuestionStart = start;
+    const ids: string[] = [];
+    appendAsyncQuestionItemIds(ids, context.messages, start);
+    if (
+      ids.length === context.asyncQuestionItemIds.length &&
+      ids.every((id, i) => id === context.asyncQuestionItemIds[i])
+    )
+      return false;
+    context.asyncQuestionItemIds = ids;
+    for (const id of context.bridgeSessionIds) {
+      const session = this.sessions.get(id);
+      if (session) session.asyncQuestionItemIds = [...ids];
+    }
+    return true;
+  }
+
   /** Incrementally indexes new transcript parts without rescanning history on polls. */
   recordAsyncQuestionMessages(context: ThreadContext, ...messages: NormalizedMessage[]): boolean {
+    const start = context.coordinatorQuestionStart;
+    if (start !== undefined) {
+      // A late render can replace a question with text or revise a pre-steer
+      // row. Rebuild only when the row has or had a question, never on polls.
+      let changed = false;
+      for (const message of messages) {
+        const hadQuestion = this.questionRows.has(message);
+        const hasQuestion = message.parts.some((part) => part.type === "async-question");
+        if (hasQuestion) this.questionRows.add(message);
+        else if (hadQuestion) this.questionRows.delete(message);
+        changed ||= hadQuestion || hasQuestion;
+      }
+      return changed && this.resetCoordinatorQuestions(context, start);
+    }
     const changed = appendAsyncQuestionItemIds(context.asyncQuestionItemIds, messages);
     if (!changed) return false;
     for (const sessionId of context.bridgeSessionIds) {
@@ -495,6 +569,9 @@ export class ThreadRegistry {
     context: ThreadContext,
     removed: readonly NormalizedMessage[],
   ): boolean {
+    if (context.coordinatorQuestionStart !== undefined) {
+      return this.indexHydratedAsyncQuestions(context);
+    }
     const removedIds: string[] = [];
     appendAsyncQuestionItemIds(removedIds, removed);
     if (removedIds.length === 0) return false;
@@ -518,6 +595,12 @@ export class ThreadRegistry {
 
   /** One-time hydration cost; subsequent activity reads use the bounded index. */
   indexHydratedAsyncQuestions(context: ThreadContext): boolean {
+    if (context.coordinatorQuestionStart !== undefined) {
+      const lastUser = context.messages.findLastIndex((message) =>
+        this.supersedesQuestions(message),
+      );
+      return this.resetCoordinatorQuestions(context, lastUser + 1);
+    }
     return this.recordAsyncQuestionMessages(context, ...context.messages);
   }
 
@@ -564,6 +647,9 @@ export class ThreadRegistry {
         bridgeSessionIds: new Set(),
         messages: [],
         asyncQuestionItemIds: [...(session?.asyncQuestionItemIds ?? [])],
+        ...(session?.config.policy?.id === "coordinator-read-only"
+          ? { coordinatorQuestionStart: 0 }
+          : {}),
         activeTurn: null,
         phase: session?.restartFailure ? "failed" : "idle",
         error: session?.restartFailure ? CODEX_RESTARTED_MID_TURN_MESSAGE : undefined,
@@ -669,6 +755,7 @@ export class ThreadRegistry {
     if (!context) return undefined;
     this.threads.delete(threadId);
     context.messages = [];
+    if (context.coordinatorQuestionStart !== undefined) this.resetCoordinatorQuestions(context, 0);
     return context;
   }
 

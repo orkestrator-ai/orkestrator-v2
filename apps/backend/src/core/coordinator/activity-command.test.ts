@@ -10,6 +10,12 @@ import {
 } from "@orkestrator/protocol/coordinator-activity";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
 import { createCommandRegistry } from "../commands/registry.js";
+import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
+import { NativeAgentService, nativeAgentSessionStorageKey } from "../native-agent/service.js";
+import {
+  createProviderStub,
+  refusingInvoke,
+} from "../native-agent/service-projection-test-support.js";
 import { CoordinatorService } from "./service.js";
 import { runCommand } from "../shell.js";
 import { StorageService, createProject } from "../storage/service.js";
@@ -34,6 +40,7 @@ async function addProject(name: string, agent: "claude" | "codex" = "claude") {
   await coordinator.assignConversationAgent(project.id, conversation.id, agent);
   return {
     projectId: project.id,
+    conversationId: conversation.id,
     agent,
     logicalSessionKey: conversation.logicalSessionKey,
     runtimeId: coordinatorRuntimeId(snapshot.workspace.id, conversation.id),
@@ -101,6 +108,66 @@ describe(COORDINATOR_ACTIVITY_COMMAND, () => {
         project.logicalSessionKey,
         "indicator",
       ]);
+    }
+  });
+
+  test("an inactive coordinator waits until the last inline question is answered or marked done, including after restart", async () => {
+    const { projectId, conversationId, runtimeId, agent, logicalSessionKey } = await addProject(
+      "inline",
+      "codex",
+    );
+    const key = nativeAgentSessionStorageKey(runtimeId, agent, logicalSessionKey);
+    await storage.adoptNativeAgentSession({
+      key,
+      environmentId: runtimeId,
+      agent,
+      logicalSessionKey,
+      providerSessionId: "provider",
+    });
+    const { provider } = createProviderStub("codex");
+    let state: AgentActivityState = "idle";
+    const create = () =>
+      new NativeAgentService(storage, refusingInvoke, {
+        provider: async () => ({
+          ...provider,
+          observeActivity: async () => ({ state, asyncQuestionItemIds: ["one", "two"] }),
+        }),
+      });
+    let service = create();
+    const read = async () => {
+      await service.reconcileAgentActivity();
+      return (await list({ nativeAgents: service })).projects;
+    };
+    const mark = (done: boolean) =>
+      storage.clientState.setCoordinatorActionMark(projectId, conversationId, "two", done);
+    try {
+      const waiting = { [projectId]: "waiting" };
+      expect(await read()).toEqual(waiting);
+      await storage.dispatchNativeAgentPromptOnce(
+        key,
+        nativeAsyncQuestionRequestId("one"),
+        async () => {},
+      );
+      expect(await read()).toEqual(waiting);
+      mark(true);
+      expect(await read()).toEqual({});
+      await service.shutdown();
+      service = create();
+      expect(await read()).toEqual({});
+      mark(false);
+      expect(await read()).toEqual(waiting);
+      await storage.dispatchNativeAgentPromptOnce(
+        key,
+        nativeAsyncQuestionRequestId("two"),
+        async () => {},
+      );
+      expect(await read()).toEqual({});
+      state = "waiting";
+      expect(await read()).toEqual(waiting);
+      state = "idle";
+      expect(await read()).toEqual({});
+    } finally {
+      await service.shutdown();
     }
   });
 

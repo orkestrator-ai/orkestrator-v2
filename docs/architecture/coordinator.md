@@ -880,8 +880,20 @@ marker draws: around the whole **Coordinator** tab in the project navigation,
 and around the leading icon of the project's sidebar heading (the coordinator's
 own icon when the project has none, shown only while it is active). A
 conversation waiting on the user pulses yellow on those same icons instead;
-working outranks waiting across a project's open conversations, main and side
-agents alike.
+a request in any open conversation takes priority over a working sibling,
+main and side agents alike.
+
+A parked provider request waits until the provider releases it. For Codex,
+an inline question also asks for attention while its card is active. The
+observer excludes queued or sent answers and questions marked done in
+Actions. An accepted ordinary user prompt or steer supersedes earlier
+inline questions. Answering a specific card leaves the others open, as do
+mail, goal turns and the end of a turn. When the bridge drops the transcript
+or restarts, the coordinator index is rebuilt from structured cards on
+replay. Codex currently restores the question text without the form, so a
+saved item ID alone cannot light the icon. Workers keep their existing
+question history. The `mark_question` and `mark_topic` tools create Actions
+cards separately and do not set the activity state.
 
 The state comes from the backend's activity observer, the same observation
 mail delivery and the environment markers read

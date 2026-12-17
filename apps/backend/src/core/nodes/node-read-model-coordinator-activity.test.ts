@@ -181,7 +181,7 @@ test("a leaf that answers neither field nor snapshot still hydrates, idle", asyn
   }
 });
 
-test("only coordinator turn edges read the activity snapshot", async () => {
+test("coordinator turn edges refresh activity, unrelated hints do not", async () => {
   const h = leafHarness();
   h.handlers.set("get_projects", () => [{ id: "p1", name: "One", coordinatorActivity: "working" }]);
   h.handlers.set("list_coordinator_activity", () => ({ projects: { p1: "waiting" } }));
@@ -200,6 +200,34 @@ test("only coordinator turn edges read the activity snapshot", async () => {
     expect(h.count("list_coordinator_activity")).toBe(1);
     expect(await h.activity()).toBe("waiting");
     expect(h.count("get_projects")).toBe(projectReads);
+  } finally {
+    h.model.stop();
+  }
+});
+
+test("a coordinator question can appear and clear without a turn edge on the leaf", async () => {
+  const h = leafHarness();
+  let snapshot: Record<string, string> = {};
+  h.handlers.set("get_projects", () => [{ id: "p1", name: "One" }]);
+  h.handlers.set("list_coordinator_activity", () => ({ projects: snapshot }));
+  const hint = {
+    environment_id: COORDINATOR,
+    state: "idle",
+    previous_state: "idle",
+    reason: "content",
+    cause: "content-revision",
+  };
+  try {
+    await h.model.start();
+    await h.open();
+    const reads = h.count("get_projects");
+    snapshot = { p1: "waiting" };
+    await h.emit(NATIVE_AGENT_ACTIVITY_EVENT, hint);
+    expect(await h.activity()).toBe("waiting");
+    snapshot = {};
+    await h.emit(NATIVE_AGENT_ACTIVITY_EVENT, hint);
+    expect(await h.activity()).toBeUndefined();
+    expect(h.count("get_projects")).toBe(reads);
   } finally {
     h.model.stop();
   }

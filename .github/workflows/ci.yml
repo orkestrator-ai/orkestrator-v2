@@ -560,7 +560,7 @@ jobs:
           docker run --rm --user root \
             --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo \
             --env ORKESTRATOR_POLICY_CLAUDE_PATH=/repo/binaries/claude \
-            oven/bun:1.4.4 sh -c '
+            oven/bun:1.4.5 sh -c '
               apt-get update -qq && apt-get install -y --no-install-recommends git curl &&
               bun scripts/run-logged.ts --name claude-hook-only-container -- \
                 bun test --cwd bridges/claude-bridge --preload ../../tests/setup-node.ts \

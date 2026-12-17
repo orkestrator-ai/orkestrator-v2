@@ -538,8 +538,8 @@ describe("web-public install.sh", () => {
   }
 
   test("all nine archive hashes match the published Bun checksum fixture", async () => {
-    // Captured from the release's SHASUMS256.txt on 2026-11-05:
-    // https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/SHASUMS256.txt
+    // Captured from the release's SHASUMS256.txt on 2026-12-17:
+    // https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/SHASUMS256.txt
     // Keep this fixture versioned; a Bun bump must capture the new release's list.
     const checksums = await readFile(
       path.join(root, `tests/fixtures/bun-release/SHASUMS256-${PINNED_BUN}.txt`),

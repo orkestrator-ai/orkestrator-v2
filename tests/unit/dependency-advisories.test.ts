@@ -15,7 +15,7 @@ const lockfiles = [
 for (const file of lockfiles) {
   test(`${file} keeps MCP HTTP dependencies above the remediated versions`, () => {
     const text = readFileSync(join(import.meta.dir, "../..", file), "utf8");
-    const lock = JSON.parse(text.replace(/,(\s*[}\]])/g, "$1")) as {
+    const lock = Bun.JSONC.parse(text) as {
       packages: Record<string, [string, ...unknown[]]>;
     };
     const floors = { "@hono/node-server": "2.1.3", qs: "6.16.1" };

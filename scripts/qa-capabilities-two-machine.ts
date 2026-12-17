@@ -181,7 +181,7 @@ cd "$RUN_ROOT/src"
 rc=0
 version="$("$REAL_BUN" --no-env-file --version)"
 printf '%s\\n' "$version" >"$RUN_ROOT/bun-version"
-[[ "$version" == "1.4.4" ]] || rc=1
+[[ "$version" == "1.4.5" ]] || rc=1
 if [[ "$rc" == 0 ]]; then
   "$REAL_BUN" install --frozen-lockfile --ignore-scripts || rc=$?
 fi

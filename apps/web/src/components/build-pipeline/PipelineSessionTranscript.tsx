@@ -15,6 +15,7 @@ import {
   hideReviewPackagePlanText,
   REVIEW_PACKAGE_PLAN_ROOT_KEYS,
   showOnlyFinalStructuredReviewMessage,
+  finalTranscriptPayload,
   showOnlyFinalVerificationMessage,
 } from "@orkestrator/protocol/structured-review-transcript";
 import { useVirtuosoScrollState } from "@/hooks";
@@ -32,7 +33,10 @@ import {
 import { TranscriptSignInOwnerContext } from "@/components/chat/transcript-sign-in-owner";
 import { PipelineSignInCard, type PipelineSignInCardProps } from "./PipelineSignInCard";
 import { stepSignInNeed } from "./pipeline-sign-in";
-import { VirtualizedMessageList } from "@/components/chat/VirtualizedMessageList";
+import {
+  VirtualizedMessageList,
+  type FindSupplement,
+} from "@/components/chat/VirtualizedMessageList";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";
 import {
   coalesceAdjacentToolMessages,
@@ -49,6 +53,7 @@ import { PipelineMessageComposer, usePipelineMessageComposer } from "./PipelineM
 import {
   PipelineVerificationReport,
   sessionVerificationReport,
+  verificationReportSearchText,
 } from "./PipelineVerificationReport";
 import { toPipelineTranscriptRows } from "./pipeline-transcript";
 import { useWorkflowTranscriptArtifacts } from "@/hooks/useWorkflowTranscriptArtifacts";
@@ -79,6 +84,28 @@ export function reviewReportSession(pipeline: BuildPipeline): PipelineSession | 
     [...live].reverse().find((session) => session.reviewReport !== undefined) ??
     [...live].reverse().find((session) => session.phase === "review")
   );
+}
+
+/**
+ * Whether the pipeline's own bookkeeping confirms a legacy session's structured
+ * result was accepted.
+ *
+ * `structuredResultStatus` predates old snapshots, so an idle stage the
+ * pipeline has advanced past is the only pointer — but it is not enough on its
+ * own: a retry or cancellation can advance the pipeline past a stage whose
+ * result was never accepted, and revealing that stage's last provisional
+ * payload would look like a real verdict. The report and verdict fields are
+ * exactly the record of an accepted outcome, and a retry clears both, so their
+ * presence is that confirmation.
+ */
+function hasAcceptedResultEvidence(session: PipelineSession, pipeline: BuildPipeline): boolean {
+  if (session.phase === "review") return pipeline.structuredReview !== undefined;
+  if (session.phase === "verify")
+    return (
+      session.verificationResult !== undefined ||
+      (!isSupersededPipelineSession(session) && pipeline.verificationResult !== undefined)
+    );
+  return false;
 }
 
 /**
@@ -252,25 +279,25 @@ export function PipelineSessionTranscript({
     pipeline.structuredReview && session && reportOwner?.sessionKey === session.sessionKey,
   );
   const reviewReport = session ? sessionReviewReport(pipeline, session) : undefined;
-  const verificationReport = session ? sessionVerificationReport(pipeline, session) : undefined;
-  const hasReport = Boolean(reviewReport || verificationReport);
+  const savedVerificationReport = session
+    ? sessionVerificationReport(pipeline, session)
+    : undefined;
+  const hasReport = Boolean(reviewReport || savedVerificationReport);
   const sessionIndex = session ? pipeline.sessions.indexOf(session) : -1;
   // New snapshots state this authority explicitly. For old persisted builds,
   // an idle stage the pipeline has advanced past is the closest evidence, and
   // only when the pipeline's own accepted-result bookkeeping confirms it.
+  const structuredResultAccepted = Boolean(
+    session?.structuredResultStatus === "accepted" ||
+    (session?.structuredResultStatus === undefined &&
+      session?.status === "idle" &&
+      sessionIndex >= 0 &&
+      sessionIndex < pipeline.currentSessionIndex &&
+      hasAcceptedResultEvidence(session, pipeline)),
+  );
   // Only fall back to the transcript payload when there is no saved report.
   // Verify's accepted outcome can include checks absent from the model's answer.
-  const showFinalPayload =
-    !hasReport &&
-    Boolean(
-      session?.structuredResultStatus === "accepted" ||
-      (session?.structuredResultStatus === undefined &&
-        session?.status === "idle" &&
-        sessionIndex >= 0 &&
-        sessionIndex < pipeline.currentSessionIndex &&
-        session.phase === "review" &&
-        pipeline.structuredReview !== undefined),
-    );
+  const showFinalPayload = !hasReport && structuredResultAccepted;
   // The harness this session actually ran on, not the pipeline's build agent:
   // steps may choose different harnesses, and decoding a Codex transcript
   // through the Claude adapter silently drops its subagent and tool-group parts.
@@ -348,6 +375,32 @@ export function PipelineSessionTranscript({
     }
     return transcript;
   }, [agentType, session?.phase, showFinalPayload, transcript]);
+  // A saved verdict without its feedback takes the reason from the accepted
+  // answer itself. The saved verdict stays authoritative, and a provisional
+  // answer is never read.
+  const recoverReason =
+    savedVerificationReport !== undefined &&
+    savedVerificationReport.feedback === undefined &&
+    structuredResultAccepted;
+  const recoveredReason = useMemo(() => {
+    if (!recoverReason) return undefined;
+    const payload = finalTranscriptPayload(transcript, "verification");
+    return payload?.kind === "verification" ? payload.verdict.rationale : undefined;
+  }, [recoverReason, transcript]);
+  const verificationReport =
+    savedVerificationReport && recoveredReason !== undefined
+      ? { ...savedVerificationReport, feedback: recoveredReason }
+      : savedVerificationReport;
+  // Find searches the report too: it replaced the accepted answer in the
+  // transcript, and the reader expects to find what it says.
+  const reportRef = useRef<HTMLElement>(null);
+  const reportSearchText = verificationReport
+    ? verificationReportSearchText(verificationReport, pipeline.taskSnapshot)
+    : null;
+  const findSupplement = useMemo<FindSupplement | null>(
+    () => (reportSearchText === null ? null : { text: reportSearchText, root: reportRef }),
+    [reportSearchText],
+  );
   // Records are parsed afresh on every read, so a coalesced run's surviving id
   // is remembered by member id here. Merged after the rows above are hidden, so
   // tool runs either side of a withheld document become one block.
@@ -466,6 +519,7 @@ export function PipelineSessionTranscript({
   const reportClass = reportBeside ? undefined : "mx-auto max-w-3xl";
   const reportView = verificationReport ? (
     <PipelineVerificationReport
+      ref={reportRef}
       report={verificationReport}
       snapshot={pipeline.taskSnapshot}
       className={reportClass}
@@ -584,6 +638,7 @@ export function PipelineSessionTranscript({
                   find={{
                     isActive: ownsGlobalShortcuts && visible,
                     getSearchText: getNativeMessageSearchText,
+                    supplement: findSupplement,
                   }}
                 />
               </TranscriptSignInOwnerContext.Provider>

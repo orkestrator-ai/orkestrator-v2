@@ -239,3 +239,14 @@ function renderInline(nodes: KeyInformationInline[]): ReactNode[] {
 export function KeyInformationText({ text }: { text: string }): ReactNode {
   return renderInline(keyInformationInline(text));
 }
+
+function plainInline(nodes: KeyInformationInline[]): string {
+  return nodes
+    .map((node) => ("children" in node ? plainInline(node.children) : node.value))
+    .join("");
+}
+
+/** The text {@link KeyInformationText} puts in the DOM for `text`, markers removed. */
+export function keyInformationPlainText(text: string): string {
+  return plainInline(keyInformationInline(text));
+}

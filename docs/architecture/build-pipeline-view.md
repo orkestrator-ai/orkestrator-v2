@@ -695,9 +695,18 @@ the last message. A finished Verify shows the recorded verdict, its reason and
 the acceptance criteria from the build snapshot, with status and evidence from
 that session. The stage's Complete badge means the turn finished, even when
 the verdict failed. An older pipeline's single verdict belongs only to its
-newest Verify that has not been superseded. When a report is present it replaces
-the transcript's structured verdict card. An accepted answer with no saved
-report can still show its final verdict in the transcript.
+newest Verify that has not been superseded, and only once that session's result
+was accepted (or, for a record without that marker, once it finished idle and
+the pipeline advanced past it or ended there): an errored or paused retry shows
+no verdict rather than the previous round's. When a report is present it
+replaces the transcript's structured verdict card. An accepted answer with no
+saved report, including an older Verify the pipeline has moved past, still
+shows its final verdict in the transcript; a saved verdict with no saved reason
+takes the reason from that accepted answer. The reason omits the failed-criteria
+list Rework received, even when a session's bounded copy cut through it. When
+long checks overturn a passing answer, the reason names the checks that blocked
+it and labels the agent's own rationale. The transcript's find also searches the
+Verify report's heading, reason, criteria and evidence, beside or below.
 
 The message box (`PipelineMessageComposer`) treats a message the way a native
 agent tab does. Queued messages show as the same strips above the box

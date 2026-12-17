@@ -1408,6 +1408,23 @@ test("finished Verify shows its result beside the transcript or below it in a na
   await expect(report.getByRole("listitem")).toHaveCount(3);
   await expect(report.getByText("Not checked")).toBeVisible();
   await expect(report).toContainText("The controls obscure the last line");
+  // The accepted reason left the transcript for the report; Find still reaches it.
+  await page.keyboard.press("ControlOrMeta+f");
+  const find = page.getByRole("textbox", { name: "Find in chat" });
+  await find.fill("390 px");
+  await expect(page.getByText("1 of 1", { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      report.evaluate((element) => {
+        const current = Array.from(CSS.highlights.entries()).find(([name]) =>
+          name.startsWith("agent-chat-find-current"),
+        )?.[1];
+        const range = Array.from(current ?? [])[0] as Range | undefined;
+        return range && element.contains(range.startContainer) ? range.toString() : null;
+      }),
+    )
+    .toBe("390 px");
+  await find.press("Escape");
   await beside.focus();
   await expect(beside).toBeFocused();
   await page.getByRole("button", { name: "Pipeline", exact: true }).click();

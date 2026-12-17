@@ -354,14 +354,12 @@ function checksForAttempt(pipeline: BuildPipeline, session: PipelineSession): Pi
   );
 }
 
-/** A passed verdict cannot use incomplete evidence. A subsequent passing
- * check bound to the same criterion can supply evidence on the same HEAD. */
-export function applyLongCheckEvidence(
+/** This attempt's checks, with the statuses a verdict may rely on. */
+function effectiveAttemptChecks(
   pipeline: BuildPipeline,
   session: PipelineSession,
-  results: PipelineCriterionResult[],
-): boolean {
-  const checks = checksForAttempt(pipeline, session).map((check) => ({
+): PipelineLongCheck[] {
+  return checksForAttempt(pipeline, session).map((check) => ({
     ...check,
     // Re-evaluate old projections that treated skipped or substitute commands
     // as passing. A check against a different HEAD cannot establish a result.
@@ -372,6 +370,48 @@ export function applyLongCheckEvidence(
           : longCheckStatusFromRun(check.run)
         : check.status,
   }));
+}
+
+/**
+ * The reason a verdict the agent passed was failed by its long checks: each
+ * unmet check with no passing rerun on the same HEAD, then the agent's own
+ * rationale, labelled as such. Rework and the Verify report both read it.
+ */
+export function longCheckOverrideReason(
+  pipeline: BuildPipeline,
+  session: PipelineSession,
+  rationale: string,
+): string {
+  const checks = effectiveAttemptChecks(pipeline, session);
+  const unmet = checks.filter(
+    (check, index) =>
+      check.status !== "passed" &&
+      !checks
+        .slice(index + 1)
+        .some(
+          (later) =>
+            later.status === "passed" &&
+            later.criterion === check.criterion &&
+            later.run.plan.headRef === check.run.plan.headRef,
+        ),
+  );
+  const lines = unmet.map((check) => `- ${check.name} (${check.id}) settled as ${check.status}.`);
+  const blocked =
+    lines.length > 0
+      ? `Long checks blocked this verification. The verifier reported a pass, but:\n${lines.join("\n")}`
+      : "Long checks blocked this verification. The verifier reported a pass, but its long checks did not establish it.";
+  const own = rationale.trim();
+  return own ? `${blocked}\n\nThe verifier's rationale: ${own}` : blocked;
+}
+
+/** A passed verdict cannot use incomplete evidence. A subsequent passing
+ * check bound to the same criterion can supply evidence on the same HEAD. */
+export function applyLongCheckEvidence(
+  pipeline: BuildPipeline,
+  session: PipelineSession,
+  results: PipelineCriterionResult[],
+): boolean {
+  const checks = effectiveAttemptChecks(pipeline, session);
   const criteria = taskSnapshotCriteria(pipeline.taskSnapshot);
   let blocked = false;
   for (const result of results) {

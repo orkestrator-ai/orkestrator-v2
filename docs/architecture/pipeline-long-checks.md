@@ -119,7 +119,10 @@ Follow-up delivery belongs to the originating stage session. A restart or code
 rewind waits for a running check to settle, and the replacement session receives
 no results from its predecessor. Verify applies worker evidence to the verdict:
 an unsuccessful bound check blocks a pass on that criterion until a later
-successful check establishes it on the same commit. A Build turn's reported
+successful check establishes it on the same commit. When that turns a passing
+answer into a failure, the recorded feedback (what Rework and the Verify report
+read) starts with the checks that blocked it and labels the agent's own
+rationale (`longCheckOverrideReason`). A Build turn's reported
 outcome is kept across the results turn unless that turn reports again.
 
 Verify's prompt (`VERIFICATION_LONG_CHECK_INSTRUCTION`) tells it to use the

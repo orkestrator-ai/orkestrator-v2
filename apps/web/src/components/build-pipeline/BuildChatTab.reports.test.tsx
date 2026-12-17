@@ -152,7 +152,7 @@ describe("BuildChatTab reports and verdicts", () => {
     ]);
     selectNode("Verify 2");
     expect(within(inspector()).getByText("Second round passed.")).toBeTruthy();
-    expect(within(inspector()).queryByText("No ring.")).toBeNull();
+    expect(within(inspector()).queryByText("No ring.") === null).toBe(true);
     expect(within(inspector()).getAllByText("Not checked")).toHaveLength(3);
     expect(within(inspector()).getByText("No results recorded")).toBeTruthy();
   });
@@ -169,7 +169,7 @@ describe("BuildChatTab reports and verdicts", () => {
       sessions: [pipeline.sessions[0]!, { ...pipeline.sessions[1]!, ...state }],
     });
     selectNode("Verify");
-    expect(within(inspector()).queryByLabelText("Verification report")).toBeNull();
+    expect(within(inspector()).queryByLabelText("Verification report") === null).toBe(true);
   });
 
   test("an older Verify without a saved result cannot borrow a newer verdict", () => {
@@ -186,7 +186,148 @@ describe("BuildChatTab reports and verdicts", () => {
       ],
     });
     selectNode("Verify");
-    expect(within(inspector()).queryByLabelText("Verification report")).toBeNull();
+    expect(within(inspector()).queryByLabelText("Verification report") === null).toBe(true);
+  });
+
+  test("explains a failure the long checks forced on a passing verdict", () => {
+    const feedback =
+      "Long checks blocked this verification. The verifier reported a pass, but:\n- soak (long-check-1) settled as incomplete.\n\nThe verifier's rationale: Passed";
+    renderTab({
+      ...pipeline,
+      verificationResult: "fail",
+      verificationFeedback: feedback,
+      sessions: [
+        pipeline.sessions[0]!,
+        {
+          ...pipeline.sessions[1]!,
+          structuredResultStatus: "accepted",
+          verificationResult: "fail",
+          verificationFeedback: feedback,
+          acceptanceCriteriaResults: [],
+        },
+      ],
+    });
+    selectNode("Verify");
+    const report = within(inspector()).getByRole("article", { name: "Verification report" });
+    expect(within(report).getByRole("heading", { name: "Verification failed" })).toBeTruthy();
+    expect(report.textContent).toContain("Long checks blocked this verification.");
+    expect(report.textContent).toContain("soak (long-check-1) settled as incomplete.");
+    expect(report.textContent).toContain("The verifier's rationale: Passed");
+    expect(within(report).getByText("No acceptance criteria were specified.")).toBeTruthy();
+  });
+
+  test("a saved verdict without feedback takes its reason from the accepted answer", () => {
+    const provisional = JSON.stringify({
+      complete: false,
+      rationale: "I am still running the suite.",
+    });
+    const final = JSON.stringify({
+      complete: true,
+      rationale: "Every criterion was demonstrated.",
+    });
+    renderTab({
+      ...pipeline,
+      verificationResult: undefined,
+      verificationFeedback: undefined,
+      sessions: [
+        pipeline.sessions[0]!,
+        {
+          ...pipeline.sessions[1]!,
+          agent: "codex",
+          structuredResultStatus: "accepted",
+          verificationResult: "pass",
+          messages: [
+            {
+              id: "verification-answer",
+              role: "assistant",
+              content: final,
+              parts: [
+                { type: "text", content: provisional },
+                { type: "text", content: final },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    selectNode("Verify");
+    const report = within(inspector()).getByRole("article", { name: "Verification report" });
+    expect(within(report).getByRole("heading", { name: "Verification passed" })).toBeTruthy();
+    expect(within(report).getByText("Every criterion was demonstrated.")).toBeTruthy();
+    expect(report.textContent).not.toContain("No reason was recorded.");
+    expect(screen.getAllByText("Verification passed")).toHaveLength(1);
+    expect(screen.queryByText(/I am still running the suite/) === null).toBe(true);
+    expect(visibleTextContents()).toEqual([]);
+  });
+
+  test("an older legacy Verify keeps its own final transcript verdict", () => {
+    const first = JSON.stringify({ complete: false, rationale: "Round one: focus is lost." });
+    const second = JSON.stringify({ complete: true, rationale: "Round two passed." });
+    const verifyAnswer = (id: string, content: string) => ({
+      id,
+      role: "assistant" as const,
+      content,
+      parts: [{ type: "text" as const, content }],
+    });
+    renderTab({
+      ...pipeline,
+      iteration: 1,
+      currentSessionIndex: 3,
+      verificationResult: "pass",
+      verificationFeedback: "Round two passed.",
+      sessions: [
+        pipeline.sessions[0]!,
+        { ...pipeline.sessions[1]!, messages: [verifyAnswer("first-answer", first)] },
+        { ...pipeline.sessions[0]!, phase: "rework", iteration: 1, sessionKey: "rework" },
+        {
+          ...pipeline.sessions[1]!,
+          iteration: 1,
+          sessionKey: "verify-2",
+          messages: [verifyAnswer("second-answer", second)],
+        },
+      ],
+    });
+    selectNode("Verify");
+    expect(within(inspector()).queryByLabelText("Verification report") === null).toBe(true);
+    expect(visibleTextContents()).toEqual([first]);
+    selectNode("Verify 2");
+    expect(within(inspector()).getByText("Round two passed.")).toBeTruthy();
+    expect(visibleTextContents()).toEqual([]);
+  });
+
+  test("hands the report's searchable text and root to the transcript's Find", () => {
+    renderTab({
+      ...pipeline,
+      verificationResult: "fail",
+      verificationFeedback: "Focus is **lost** in `Dialog.tsx`.",
+      taskSnapshot: {
+        ...pipeline.taskSnapshot,
+        acceptanceCriteriaItems: [{ id: "focus", text: "Visible focus" }],
+      },
+      sessions: [
+        pipeline.sessions[0]!,
+        {
+          ...pipeline.sessions[1]!,
+          structuredResultStatus: "accepted",
+          verificationResult: "fail",
+          acceptanceCriteriaResults: [{ id: "focus", status: "failed", evidence: "No ring." }],
+        },
+      ],
+    });
+    selectNode("Verify");
+    const report = within(inspector()).getByRole("article", { name: "Verification report" });
+    const supplement = listProps.find.supplement;
+    expect(supplement.root.current).toBe(report);
+    const marked = Array.from(
+      report.querySelectorAll<HTMLElement>("[data-agent-chat-search-content]"),
+    ).map((element) => element.textContent);
+    expect(marked).toEqual([
+      "Verification failed",
+      "Focus is lost in Dialog.tsx.",
+      "Visible focus",
+      "No ring.",
+    ]);
+    expect(supplement.text).toBe(marked.join("\n"));
   });
 
   test("falls back to the final accepted transcript verdict when no report was saved", () => {
@@ -401,7 +542,7 @@ describe("BuildChatTab reports and verdicts", () => {
 
     expect(screen.queryByText("Verification failed") === null).toBe(true);
     expect(listProps.messages).toEqual([]);
-    expect(screen.queryByLabelText("Verification report")).toBeNull();
+    expect(screen.queryByLabelText("Verification report") === null).toBe(true);
   });
 
   test("keeps an accepted report visible on an older review stage", async () => {

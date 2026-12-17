@@ -58,7 +58,7 @@ import {
   verificationPassed,
   type PullRequestDetection,
 } from "./service-helpers.js";
-import { applyLongCheckEvidence } from "./long-checks.js";
+import { applyLongCheckEvidence, longCheckOverrideReason } from "./long-checks.js";
 import {
   UNATTENDED_AGENT_INTERACTION_POLICY,
   AGENT_INTERACTION_JOURNAL_VERSION,
@@ -273,9 +273,14 @@ export class BuildPipelineRecovery {
     const criteria = taskSnapshotCriteria(pipeline.taskSnapshot);
     const criterionResults = verificationCriterionResults(criteria, result.value);
     const blockedByLongChecks = applyLongCheckEvidence(pipeline, session, criterionResults);
-    const feedback = rationale + unmetCriteriaFeedback(criteria, criterionResults);
+    const agentPassed = verificationPassed(result.value);
+    const passed = !blockedByLongChecks && agentPassed;
+    // A verdict the long checks overturned must say why it failed: the
+    // agent's own rationale argues for the opposite outcome.
+    const reason =
+      agentPassed && !passed ? longCheckOverrideReason(pipeline, session, rationale) : rationale;
+    const feedback = reason + unmetCriteriaFeedback(criteria, criterionResults);
     session.structuredResultStatus = "accepted";
-    const passed = !blockedByLongChecks && verificationPassed(result.value);
     pipeline.verificationResult = passed ? "pass" : "fail";
     pipeline.verificationFeedback = feedback;
     // The pipeline keeps only the newest verdict. The session's own copy is
@@ -288,7 +293,7 @@ export class BuildPipelineRecovery {
     session.acceptanceCriteriaResults = criterionResults;
     recordVerdictInKeyInformation(pipeline, session, {
       passed,
-      rationale,
+      rationale: reason,
       criteria,
       results: criterionResults,
     });
@@ -301,9 +306,7 @@ export class BuildPipelineRecovery {
       return;
     }
     if (pipeline.iteration >= pipeline.maxIterations) {
-      throw new Error(
-        `Verification failed after ${pipeline.maxIterations} iterations: ${rationale}`,
-      );
+      throw new Error(`Verification failed after ${pipeline.maxIterations} iterations: ${reason}`);
     }
     // Read before archiving: the stall check compares this round's package
     // with the previous round's archived summary.

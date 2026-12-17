@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "./testing/structured-review-fixtures";
 import {
+  finalTranscriptPayload,
   hideMachineOutputText,
   hideReviewPackagePlanText,
   showOnlyFinalStructuredReviewMessage,
@@ -728,5 +729,43 @@ describe("hideReviewPackagePlanText", () => {
     expect(messages[0]?.content).toBe(config);
     expect(JSON.stringify(messages)).not.toContain('"headRef"');
     expect(messages[1]?.parts.map((part) => part.content)).toEqual(["I found the checks."]);
+  });
+});
+
+describe("finalTranscriptPayload", () => {
+  const verdict = (complete: boolean, rationale: string) => JSON.stringify({ complete, rationale });
+
+  test("returns the last payload of the kind, from concatenated drafts or content", () => {
+    const drafts = `${verdict(false, "Checking.")}${verdict(true, "All checks passed.")}`;
+    const payload = finalTranscriptPayload(
+      [
+        {
+          role: "assistant",
+          content: "",
+          parts: [{ type: "text", content: verdict(false, "Old.") }],
+        },
+        { role: "user", content: verdict(true, "Not the agent."), parts: [] },
+        { role: "assistant", content: "", parts: [{ type: "text", content: drafts }] },
+        { role: "assistant", content: "Done.", parts: [{ type: "tool-invocation", content: "x" }] },
+      ],
+      "verification",
+    );
+    expect(payload?.kind === "verification" ? payload.verdict.rationale : null).toBe(
+      "All checks passed.",
+    );
+    const fromContent = finalTranscriptPayload(
+      [{ role: "assistant", content: verdict(false, "Failed."), parts: [] }],
+      "verification",
+    );
+    expect(fromContent?.kind === "verification" ? fromContent.verdict.complete : null).toBe(false);
+  });
+
+  test("returns null when no message holds a payload of the kind", () => {
+    expect(
+      finalTranscriptPayload(
+        [{ role: "assistant", content: "", parts: [{ type: "text", content: "Prose only." }] }],
+        "verification",
+      ),
+    ).toBe(null);
   });
 });

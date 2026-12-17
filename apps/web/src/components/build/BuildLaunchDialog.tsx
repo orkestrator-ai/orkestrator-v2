@@ -241,7 +241,7 @@ const BUILD_STEPS: Array<{
   {
     key: "resolve-conflicts",
     title: "Resolve conflicts",
-    description: "Resolves merge conflicts on an open pull request.",
+    description: "Resolves conflicts before or after the pull request opens.",
     icon: <GitMerge className="size-4" />,
   },
 ];

@@ -118,7 +118,7 @@ function expectOnlyRules(prompt: string, rules: string): void {
   }
 }
 
-/** Runs one whole single-reviewer pipeline: Build, Review, Address, Verify, Fix, Ship, conflicts. */
+/** Runs one whole single-reviewer pipeline: Build, Review, Address, Verify, Fix, PR, conflicts. */
 async function runWholePipeline(
   service: BuildPipelineService,
   storage: StorageService,

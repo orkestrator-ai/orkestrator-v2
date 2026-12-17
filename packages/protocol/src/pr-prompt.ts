@@ -3,7 +3,7 @@
 /**
  * What a pull request description may say about checks, for every prompt that
  * writes one (the Create PR button, Multi Review's auto-PR and the build
- * pipeline's Ship and description steps).
+ * pipeline's PR stage and description steps).
  *
  * Agents marked focused tests as passed in PR bodies before running them,
  * claimed the default behaviour was unchanged when it was not, and filled a

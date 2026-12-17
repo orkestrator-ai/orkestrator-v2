@@ -219,8 +219,7 @@ async function withService(
     providerFor: (agent: BuildPipelineAgent) => RecordingProvider;
     /**
      * What PR detection reports. Mutable so a test can present a conflicting
-     * pull request and then clear the conflict, which is the only route into
-     * — and out of — the `resolve-conflicts` stage.
+     * pull request and then clear the conflict after the resolver pushes.
      */
     controls: { detection: unknown };
   }) => Promise<void>,

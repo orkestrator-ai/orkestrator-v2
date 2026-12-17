@@ -20,7 +20,7 @@ export interface LifecycleMachine {
   pipeline(taskId: string, overrides?: Partial<BuildPipeline>): BuildPipeline;
   /** Build start (also a restart): `startStage("build")` and the supervisor's reactivation. */
   started(pipeline: BuildPipeline): Promise<void>;
-  /** Ship (or a conflict resolution) found the pull request `url` (default `PR_URL`) in `state`. */
+  /** The PR stage (or a conflict resolution) found the pull request `url` (default `PR_URL`) in `state`. */
   prDetected(
     pipeline: BuildPipeline,
     state: "open" | "merged" | "closed",
@@ -125,7 +125,7 @@ export async function lifecycleMachine(
     started: (pipeline) =>
       recovery.updateKanbanLifecycle(pipeline, buildPipelineKanbanUpdate("build-started")),
     prDetected: async (pipeline, state, url = PR_URL) => {
-      // Ship opened it: `pipelineReachedPullRequestStage`.
+      // The PR stage opened it: `pipelineReachedPullRequestStage`.
       pipeline.sessions.push({ phase: "pr", label: "PR Session", status: "idle" } as never);
       await recovery.persistPullRequest(pipeline, {
         url,

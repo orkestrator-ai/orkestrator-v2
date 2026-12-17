@@ -5,7 +5,7 @@
  * the ticket needs no work (the behaviour already exists, an investigation
  * shows nothing to change), or it may have to stop (a missing dependency, a
  * contradiction in the ticket only a person can settle). Running package
- * preparation, validation, review, Address, Verify and Ship after either
+ * preparation, validation, review, Address, Verify and delivery after either
  * spends every one of those sessions' tokens for nothing.
  *
  * The Build agent reports the decision with `update_key_information`
@@ -15,7 +15,7 @@
  *
  * - `continueReview: true`, or no report at all: the pipeline carries on as
  *   before. A missing report is never read as a stop.
- * - `no-work-needed`: the pipeline completes without review or Ship, and the
+ * - `no-work-needed`: the pipeline completes without review or delivery, and the
  *   ticket gets the reason.
  * - `blocked`: the pipeline pauses with the reason. Resume gives the Build
  *   session another turn, whose own report (or the lack of one) decides again.

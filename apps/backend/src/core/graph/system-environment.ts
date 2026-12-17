@@ -4,7 +4,7 @@
  * project's own Git configuration (non-interactive, `runRemoteGit`) and the
  * `gh` credential selected in Settings (`gitHubCliEnv`); in a container the
  * container's runtime credential (`withContainerRuntimeCredential`), as the
- * PR monitor and Ship's agent do. Every call holds the environment mutation
+ * PR monitor and the PR agent do. Every call holds the environment mutation
  * fence, like `createEnvironmentCommandRunner`.
  *
  * Errors are reduced to one bounded, credential-free line

@@ -21,7 +21,7 @@ export const KEY_INFORMATION_AUTHOR_LABELS: Record<KeyInformationAuthor, string>
   review: "Review",
   "address-findings": "Address Findings",
   verify: "Verify",
-  pr: "Ship",
+  pr: "PR",
   "resolve-conflicts": "Conflict resolution",
   system: "the pipeline",
 };

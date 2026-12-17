@@ -350,7 +350,7 @@ export interface PipelineCodeRewind {
   backupRef: string;
   /**
    * The branch's upstream when it had one, and how many of its commits are not
-   * in {@link to}. A non-zero count means the next Ship must force-push (with
+   * in {@link to}. A non-zero count means the next push must force-push (with
    * lease) to update the existing branch and pull request.
    */
   upstream?: string;
@@ -775,8 +775,8 @@ export function verificationCriterionResults(
 export const REVIEW_PACKAGE_SESSION_LABEL = "Package Preparation Session";
 
 /**
- * The label of a Ship session that only pushes (`push-no-pr`). It runs in the
- * `pr` phase, so retry, restart, pause and the transcript work as for any Ship,
+ * The label of a delivery session that only pushes (`push-no-pr`). It runs in the
+ * `pr` phase, so retry, restart, pause and the transcript work as for PR creation,
  * but it opens no pull request: {@link pipelineReachedPullRequestStage} is what
  * tells the two apart.
  */
@@ -787,7 +787,7 @@ export function isBranchPushSession(session: Pick<PipelineSession, "phase" | "la
 }
 
 /**
- * Whether this pipeline ever ran a Ship that opens a pull request. A pull
+ * Whether the pipeline ran a PR session beyond an unpublished conflict. A pull
  * request on the environment without one belongs to a reused environment, not
  * to this pipeline.
  */
@@ -795,8 +795,39 @@ export function pipelineReachedPullRequestStage(
   pipeline: Pick<BuildPipeline, "sessions">,
 ): boolean {
   return pipeline.sessions.some(
-    (session) => session.phase === "pr" && !isBranchPushSession(session),
+    (session) =>
+      session.phase === "pr" &&
+      session.prPublication !== "conflict" &&
+      !isBranchPushSession(session),
   );
+}
+
+/**
+ * The newest live PR session. A reverse scan rather than `findLast`: this
+ * file is compiled by bridges whose TypeScript library predates ES2023.
+ */
+export function latestPrSession(
+  pipeline: Pick<BuildPipeline, "sessions">,
+): PipelineSession | undefined {
+  for (let index = pipeline.sessions.length - 1; index >= 0; index -= 1) {
+    const session = pipeline.sessions[index]!;
+    if (session.phase === "pr" && !isSupersededPipelineSession(session)) return session;
+  }
+  return undefined;
+}
+
+/** A local resolution must hand back to the PR stage, including across retries. */
+export function pendingPrPublication(pipeline: Pick<BuildPipeline, "sessions">): boolean {
+  return latestPrSession(pipeline)?.prPublication === "conflict";
+}
+
+/** Forgets a PR session's publication evidence, so the next finish checks again. */
+export function clearPrPublication(session: PipelineSession): void {
+  delete session.prPublication;
+  delete session.prPublishedHead;
+  delete session.prRemoteHead;
+  delete session.prCheckedAt;
+  delete session.prTrackedBaseline;
 }
 
 /**
@@ -807,7 +838,7 @@ export function pipelineReachedPullRequestStage(
 export interface PipelineDelivery {
   policy: DeliveryPolicy;
   decidedAt: string;
-  /** The configured base selected for the current Ship attempt. */
+  /** The configured base selected for the current PR attempt. */
   targetBranch?: string;
   /** `commit-only`: uncommitted non-ignored paths left in the worktree. */
   uncommittedPaths?: number;
@@ -1117,6 +1148,28 @@ export interface PipelineSession {
    * reviewers and consolidation, and on records written before it existed.
    */
   headAtStart?: string;
+  /** PR preflight handoff, or proof of push while waiting for GitHub to index it. */
+  prPublication?: "conflict" | "pushed";
+  /**
+   * The workspace commit the publication check judged. A `pushed` proof holds
+   * only while the workspace and origin still have this commit, and GitHub's
+   * mergeability counts only when the pull request's head is this commit.
+   */
+  prPublishedHead?: string;
+  /**
+   * Origin's commit for the branch at the publication check; absent when the
+   * branch was not on origin. Equal to {@link prPublishedHead} when the session
+   * pushed before it stopped, which consumes a code rewind's force-push.
+   */
+  prRemoteHead?: string;
+  /** When the publication check first recorded {@link prPublishedHead}; bounds the wait for GitHub. */
+  prCheckedAt?: string;
+  /**
+   * SHA-256 of the tracked paths that were already uncommitted when this
+   * session handed a conflict to the resolver. Paths in this set are not
+   * resolution work, so they do not block the return to the PR stage.
+   */
+  prTrackedBaseline?: string;
   /**
    * The verdict this verify session returned, kept so a rewind to the fix
    * that followed it can hand that fix its own round's feedback. The pipeline
@@ -1656,7 +1709,7 @@ export interface BuildPipeline {
   createdAt: string;
   taskTitle: string;
   taskSnapshot: TaskSnapshot;
-  /** PR observed by this pipeline's PR-opening Ship, never inherited from its environment. */
+  /** PR observed by this pipeline's PR stage, never inherited from its environment. */
   shippedPullRequestUrl?: string;
   source?: BuildPipelineSource;
   /** Optional feature-plan association maintained by the backend supervisor. */
@@ -2071,6 +2124,18 @@ function isPipelineSession(value: unknown): value is PipelineSession {
     (value.supersededBy === undefined ||
       (isNonBlankString(value.supersededBy) && value.supersededBy.length <= 128)) &&
     (value.supersededAt === undefined || isIsoDate(value.supersededAt)) &&
+    (value.prPublication === undefined ||
+      (value.phase === "pr" &&
+        (value.prPublication === "conflict" || value.prPublication === "pushed"))) &&
+    (value.prPublishedHead === undefined ||
+      (value.phase === "pr" && isCommitId(value.prPublishedHead))) &&
+    (value.prRemoteHead === undefined ||
+      (value.phase === "pr" && isCommitId(value.prRemoteHead))) &&
+    (value.prCheckedAt === undefined || (value.phase === "pr" && isIsoDate(value.prCheckedAt))) &&
+    (value.prTrackedBaseline === undefined ||
+      (value.phase === "pr" &&
+        typeof value.prTrackedBaseline === "string" &&
+        /^[0-9a-f]{64}$/.test(value.prTrackedBaseline))) &&
     (value.headAtStart === undefined || isCommitId(value.headAtStart)) &&
     (value.verificationResult === undefined ||
       (value.phase === "verify" &&

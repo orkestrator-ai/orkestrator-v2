@@ -174,12 +174,12 @@ function CodeRewindDetails({ preview }: { preview: BuildPipelineCodeRewindPrevie
       {pushed > 0 ? (
         <p className="text-amber-300">
           {preview.upstream!.ref} already has {plural(pushed, "commit")} that the rewind drops
-          {preview.pullRequest ? ", and so does the pull request" : ""}. The next Ship force-pushes
+          {preview.pullRequest ? ", and so does the pull request" : ""}. The pipeline force-pushes
           with lease to replace them.
         </p>
       ) : null}
       {preview.pullRequest?.state === "closed" ? (
-        <p className="text-muted-foreground">The next Ship reopens the closed pull request.</p>
+        <p className="text-muted-foreground">The next PR stage reopens the closed pull request.</p>
       ) : null}
       {preview.commitCount > 0 ? (
         <p className="text-xs text-muted-foreground">

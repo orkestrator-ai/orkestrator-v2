@@ -645,9 +645,9 @@ describe("pipeline inspector controls", () => {
           ],
         }),
       );
-      selectNode(phase === "verifying" ? "Verify" : "Ship");
+      selectNode(phase === "verifying" ? "Verify" : "PR");
       expect(screen.getByTestId("pipeline-inspector-status").textContent).toBe("Failed");
-      expect(graphNode(phase === "verifying" ? "Verify" : "Ship").textContent).toContain(
+      expect(graphNode(phase === "verifying" ? "Verify" : "PR").textContent).toContain(
         "Could not launch the next stage",
       );
       expect(
@@ -754,8 +754,8 @@ describe("a pipeline a restart rewound", () => {
       "Review",
       "Previous attempt",
       "Verify",
-      "Ship",
       "PR",
+      "PR status",
       "Notes",
     ]);
     // The rerun is followed, not the history.
@@ -1036,8 +1036,8 @@ describe("node face rows", () => {
       ["detail", "claude · Provider default"],
     ]);
     expect(verify.style.height).toBe("64px");
-    expect(rows(graphNode("PR"))).toEqual([
-      ["title", "PR"],
+    expect(rows(graphNode("PR status"))).toEqual([
+      ["title", "PR status"],
       ["detail", "No pull request yet"],
     ]);
   });
@@ -1145,9 +1145,9 @@ describe("Notes node labels and selection", () => {
       );
       expect(graphNode("Notes").getAttribute("data-flow-state")).toBe("complete");
       expect(graphNode("Notes").getAttribute("aria-selected")).toBe("true");
-      expect(graphNode(policy === "open-pr" ? "PR" : "No PR").getAttribute("aria-selected")).toBe(
-        "false",
-      );
+      expect(
+        graphNode(policy === "open-pr" ? "PR status" : "No PR").getAttribute("aria-selected"),
+      ).toBe("false");
     },
   );
 

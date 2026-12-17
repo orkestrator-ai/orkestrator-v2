@@ -52,6 +52,8 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
       "kanban.environment-deleted-update-failed":
         "The ticket of a pipeline whose environment was deleted could not be moved; the deletion goes on.",
       "usage.read-failed": "Reading a stage session's token usage failed.",
+      "delivery-git.failed":
+        "A Git command that checks a pipeline's publication or local conflict resolution failed; the stage fails with a fixed message and the first sanitized line of Git's error is logged.",
       "checkpoint.deferred":
         "A stage transcript checkpoint could not be written yet; the provider's history stands.",
       "checkpoint.not-committed":

@@ -16,7 +16,7 @@
  * - the old tip is kept at a ref under `refs/orkestrator/`, so the dropped
  *   commits stay recoverable;
  * - when the upstream branch already has commits the reset drops, the next
- *   Ship is told to force-push with lease instead of a plain push.
+ *   PR or Push stage is told to force-push with lease instead of a plain push.
  *
  * The Git inspection and reset live in `workspace-code-rewind.ts`, shared
  * with graph runs' code rewinds (item 210); this module keeps the
@@ -30,6 +30,7 @@ import {
   type PipelineSession,
 } from "@orkestrator/protocol/build-pipeline";
 import { codeRewindRefComponent, type CodeRewindInspection } from "../workspace-code-rewind.js";
+import { sessionPushedHead } from "./pr-publication.js";
 
 // The Git side is shared with graph runs' code rewinds (item 210).
 export {
@@ -72,25 +73,57 @@ export function codeRewindBackupRef(pipelineId: string, rewindId: string): strin
   return `refs/orkestrator/build-pipeline-rewinds/${component(pipelineId)}/${component(rewindId)}`;
 }
 
+/** Live, finished PR or Push sessions that started after the newest code rewind. */
+function deliverySessionsSinceRewind(
+  pipeline: Pick<BuildPipeline, "rewinds" | "sessions">,
+): { upstream: string; sessions: PipelineSession[] } | undefined {
+  const rewind = (pipeline.rewinds ?? []).findLast((entry) => entry.code !== undefined);
+  const code = rewind?.code;
+  if (!rewind || !code?.upstream || !code.upstreamCommitsDropped) return undefined;
+  return {
+    upstream: code.upstream,
+    sessions: pipeline.sessions.filter(
+      (session) =>
+        session.phase === "pr" &&
+        !isSupersededPipelineSession(session) &&
+        session.status === "idle" &&
+        session.skipped !== true &&
+        Date.parse(session.startedAt) >= Date.parse(rewind.at),
+    ),
+  };
+}
+
 /**
- * The upstream a Ship must force-push to, when the newest code rewind dropped
- * commits the upstream already had and no live Ship has completed since.
+ * The upstream to force-push to, when the newest code rewind dropped
+ * commits the upstream already had and no live PR or Push session has pushed
+ * since. A PR session that stopped on a conflict still counts as pushed when
+ * origin already held its commit: the rewind reached origin, and a second
+ * force-push could only overwrite someone else's work.
  */
 export function forcePushUpstream(
   pipeline: Pick<BuildPipeline, "rewinds" | "sessions">,
 ): string | undefined {
-  const rewind = (pipeline.rewinds ?? []).findLast((entry) => entry.code !== undefined);
-  const code = rewind?.code;
-  if (!rewind || !code?.upstream || !code.upstreamCommitsDropped) return undefined;
-  const shippedSince = pipeline.sessions.some(
-    (session) =>
-      session.phase === "pr" &&
-      !isSupersededPipelineSession(session) &&
-      session.status === "idle" &&
-      session.skipped !== true &&
-      Date.parse(session.startedAt) >= Date.parse(rewind.at),
+  const since = deliverySessionsSinceRewind(pipeline);
+  if (!since) return undefined;
+  const shippedSince = since.sessions.some(
+    (session) => session.prPublication !== "conflict" || sessionPushedHead(session),
   );
-  return shippedSince ? undefined : code.upstream;
+  return shippedSince ? undefined : since.upstream;
+}
+
+/**
+ * The commit a remaining force-push must find on origin: what origin held
+ * when the first PR session since the rewind stopped on a conflict before
+ * pushing. Pinning the lease to it refuses a push someone made after that,
+ * even once a resolver's fetch has refreshed the tracking ref an implicit
+ * lease would compare against. Undefined when no such observation exists.
+ */
+export function forcePushExpectedHead(
+  pipeline: Pick<BuildPipeline, "rewinds" | "sessions">,
+): string | undefined {
+  if (!forcePushUpstream(pipeline)) return undefined;
+  return deliverySessionsSinceRewind(pipeline)?.sessions.find((session) => session.prRemoteHead)
+    ?.prRemoteHead;
 }
 
 /** Builds reset metadata to journal before changing Git. */

@@ -49,7 +49,7 @@ import {
 import { PipelinePullRequestChecks } from "./PipelinePullRequestView";
 import { validationStageSummary } from "./pipeline-stage-groups";
 
-/** The PR node's detail when the run ends without a pull request. */
+/** The PR status node's detail when the run ends without a pull request. */
 const NO_PULL_REQUEST_DETAIL: Record<DeliveryPolicy, string> = {
   "push-no-pr": "Branch pushed, no PR opened",
   "commit-only": "Commits kept in the environment",
@@ -345,7 +345,7 @@ export interface PipelineFlowGraphProps {
 
 /**
  * The build pipeline on the shared flow graph: Ticket, Setup, every pass of
- * Build, Review, Address, Verify and Fix in the order they ran, then Ship and
+ * Build, Review, Address, Verify and Fix in the order they ran, then PR and
  * the pull request.
  */
 export function PipelineFlowGraph({

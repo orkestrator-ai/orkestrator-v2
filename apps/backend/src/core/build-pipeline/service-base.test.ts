@@ -728,7 +728,7 @@ describe("BuildPipelineService", () => {
     );
   });
 
-  test("completes PR creation when GitHub mergeability is still indeterminate", async () => {
+  test("records the open PR but waits while GitHub mergeability is indeterminate", async () => {
     await withService(async (service, storage, _provider, invocations, controls) => {
       controls.detection = {
         url: "https://github.com/acme/repo/pull/43",
@@ -741,7 +741,7 @@ describe("BuildPipelineService", () => {
         await service.advanceNow(started.id);
       }
 
-      expect((await pipeline(storage, started.id)).phase).toBe("complete");
+      expect((await pipeline(storage, started.id)).phase).toBe("creating-pr");
       expect(await storage.getEnvironment("env-1")).toMatchObject({
         prUrl: "https://github.com/acme/repo/pull/43",
         prState: "open",

@@ -124,7 +124,7 @@ describe("a merged pull request", () => {
     await life.prDetected(pipeline, "open");
     // The PR monitor sees the merge first and closes the ticket.
     await storage.kanban.closeKanbanTasksForMergedPullRequests([{ taskId: id, prUrl: PR_URL }]);
-    // Conflict resolution (or a Ship retry) then finds the same pull request merged.
+    // Conflict resolution (or a PR retry) then finds the same pull request merged.
     await life.prDetected(pipeline, "merged");
     await life.ended(pipeline, "complete");
     expect(await read(id)).toMatchObject({
@@ -134,7 +134,7 @@ describe("a merged pull request", () => {
     });
   });
 
-  test("found merged by Ship closes the ticket itself", async () => {
+  test("the PR stage closes the ticket when it finds the pull request merged", async () => {
     const { life, ticket, read } = await machine();
     const id = await ticket();
     const pipeline = life.pipeline(id);

@@ -7,10 +7,10 @@
  * from a transcript. Repeated passes never loop back: each new session is a
  * new node to the right, so the whole history stays on the line.
  *
- * - Steps the pipeline will definitely reach (Prepare, Review, Verify, Ship,
- *   the PR, Notes) are drawn ahead as faded placeholders.
+ * - Steps the pipeline will definitely reach (Prepare, Review, Verify, PR,
+ *   PR status, Notes) are drawn ahead as faded placeholders.
  * - Steps that only sometimes happen (Address, Fix, conflict resolution, an
- *   extra pass) are never drawn ahead; they appear once they start.
+ *   extra review pass) are never drawn ahead; they appear once they start.
  * - Steps a restart superseded stay on the line, greyed, as one "Previous
  *   attempt" node where the restart rewound to; expanded, the node is
  *   followed by its steps. The live line routes over them into the rerun.
@@ -26,6 +26,7 @@ import {
   isBranchPushSession,
   isCancelledBuildPipeline,
   pipelineReachedPullRequestStage,
+  pendingPrPublication,
   isReviewPackagePreparationSession,
   isSupersededPipelineSession,
   pipelineIndependentReviewSlot,
@@ -121,7 +122,7 @@ export interface PipelineFlowNode {
   error?: string;
   /** A reviewer whose agent could not start: it failed before its session existed. */
   startFailed?: boolean;
-  /** The PR node of a run that ends without one: the policy that says so. */
+  /** The PR status node of a run that ends without one: the policy that says so. */
   noPullRequest?: DeliveryPolicy;
   /** Activity time, for the default selection. */
   activityAt?: number;
@@ -198,9 +199,9 @@ const KIND_TITLES: Record<PipelineFlowNodeKind, string> = {
   consolidation: "Consolidation",
   address: "Address Findings",
   verify: "Verify",
-  ship: "Ship",
+  ship: "PR",
   conflicts: "Resolve conflicts",
-  pr: "PR",
+  pr: "PR status",
   notes: "Notes",
   attempt: "Previous attempt",
 };
@@ -216,16 +217,16 @@ const COLUMN_LABELS: Record<PipelineFlowColumnKind, string> = {
   consolidation: "Consolidate",
   address: "Address Findings",
   verify: "Verify",
-  ship: "Ship",
+  ship: "PR",
   conflicts: "Conflicts",
-  pr: "PR",
+  pr: "PR status",
   notes: "Notes",
   attempt: "Previous attempt",
 };
 
 const CONSOLIDATION_LABEL = "Consolidation";
 
-/** A Ship that only pushes (`push-no-pr`). */
+/** A delivery that only pushes (`push-no-pr`). */
 const PUSH_TITLE = "Push";
 
 /** The configured harness of a step that has not run yet, where the launch chose one. */
@@ -566,7 +567,7 @@ interface ReviewPass {
  * Projects a pipeline record onto the flow graph.
  *
  * @param pullRequest The environment's PR, shown once the pipeline has
- *   reached its Ship stage (an older PR on a reused environment is not this
+ *   reached its PR stage (an older PR on a reused environment is not this
  *   pipeline's).
  */
 export function pipelineFlowModel(
@@ -612,7 +613,7 @@ export function pipelineFlowModel(
   // ticket can still change this until Verify passes.
   const plannedDelivery =
     pipeline.delivery?.policy ??
-    // A record from before decisions were kept: a live Ship already chose.
+    // A record from before decisions were kept: a live PR stage already chose.
     (pipeline.sessions.some(
       (session) =>
         session.phase === "pr" &&
@@ -1324,6 +1325,7 @@ export function pipelineFlowModel(
         case "address":
           return route.indexOf("verify") - 1;
         case "conflicts":
+          return pendingPrPublication(pipeline) ? route.indexOf("verify") : route.length;
         case "ship":
           return route.length;
         case "ticket":
@@ -1382,7 +1384,7 @@ export function pipelineFlowModel(
   }
 
   // The pull request: last when reached, or still ahead of an unfinished run.
-  // It belongs to this pipeline only once the pipeline has reached Ship.
+  // It belongs to this pipeline only once the pipeline has reached the PR stage.
   const shipped = pipelineReachedPullRequestStage(pipeline);
   const pr = shipped ? pullRequest : null;
   if (plannedDelivery !== "open-pr") {

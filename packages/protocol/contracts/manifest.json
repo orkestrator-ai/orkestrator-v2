@@ -2549,7 +2549,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:8164b2e63ed63abaeafc94c3781173830c8267d2fff19498f4dd1bdac3c1ae7b",
-      "resultDigest": "sha256:7f667da16bdfd5b8e125d3c959b13da8201f648558a6cc41cacd5f2e23318414"
+      "resultDigest": "sha256:cc734fcaa61a6553d5312ee5a107547d9506ec5e6b2905ec0af49159d46c5673"
     },
     "detect_pr_local": {
       "domain": "pull-requests",
@@ -2558,7 +2558,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:76d9c9a67c0887d35b829fcedfc2cbece2717294c940ad77125c0c44d96e50c4",
-      "resultDigest": "sha256:7f667da16bdfd5b8e125d3c959b13da8201f648558a6cc41cacd5f2e23318414"
+      "resultDigest": "sha256:cc734fcaa61a6553d5312ee5a107547d9506ec5e6b2905ec0af49159d46c5673"
     },
     "disarm_pr_refresh_after_agent_completion": {
       "domain": "pull-requests",

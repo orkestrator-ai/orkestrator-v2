@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   BRANCH_PUSH_SESSION_LABEL,
+  clearPrPublication,
   isBranchPushSession,
+  latestPrSession,
+  pendingPrPublication,
   pipelineDeliverySummary,
   pipelineDeliveryTooLateNote,
   pipelineReachedPullRequestStage,
@@ -2691,13 +2694,76 @@ describe("pipeline delivery", () => {
     ).toBeUndefined();
   });
 
-  test("a push session is a Ship, and only another Ship reached the pull request stage", () => {
+  test("a push session shares the PR phase without reaching the pull request stage", () => {
     const push = { phase: "pr" as const, label: BRANCH_PUSH_SESSION_LABEL };
     const ship = { phase: "pr" as const, label: "PR Creation Session" };
     expect(isBranchPushSession(push)).toBe(true);
     expect(isBranchPushSession(ship)).toBe(false);
     expect(pipelineReachedPullRequestStage({ sessions: [push] as never })).toBe(false);
     expect(pipelineReachedPullRequestStage({ sessions: [push, ship] as never })).toBe(true);
+  });
+
+  test("a pending publication follows the newest live PR session", () => {
+    const pr = (overrides: Record<string, unknown> = {}) => ({
+      phase: "pr" as const,
+      label: "PR Creation Session",
+      ...overrides,
+    });
+    const resolver = { phase: "resolve-conflicts" as const, label: "Resolve" };
+    const conflict = pr({ prPublication: "conflict" });
+    expect(pendingPrPublication({ sessions: [] })).toBe(false);
+    expect(pendingPrPublication({ sessions: [conflict, resolver] as never })).toBe(true);
+    // A later PR that pushed takes over from the earlier conflict.
+    const pushed = pr({ prPublication: "pushed" });
+    expect(pendingPrPublication({ sessions: [conflict, resolver, pushed] as never })).toBe(false);
+    expect(latestPrSession({ sessions: [conflict, resolver, pushed] as never })).toBe(
+      pushed as never,
+    );
+    // A superseded PR session is history: the earlier conflict is live again.
+    const superseded = pr({ prPublication: "pushed", supersededBy: "rewind-1" });
+    expect(pendingPrPublication({ sessions: [conflict, resolver, superseded] as never })).toBe(
+      true,
+    );
+    // A push-only session shares the phase and carries no publication.
+    const push = pr({ label: BRANCH_PUSH_SESSION_LABEL });
+    expect(pendingPrPublication({ sessions: [conflict, resolver, push] as never })).toBe(false);
+    expect(pendingPrPublication({ sessions: [resolver] as never })).toBe(false);
+  });
+
+  test("publication evidence is validated on PR sessions and cleared together", () => {
+    const base = {
+      phase: "pr",
+      iteration: 0,
+      sessionKey: "pr-0",
+      sdkSessionId: "pr-session",
+      status: "idle",
+      startedAt: "2026-11-09T01:00:00.000Z",
+      label: "PR Creation Session",
+    };
+    const evidence = {
+      prPublication: "conflict",
+      prPublishedHead: "a".repeat(40),
+      prRemoteHead: "b".repeat(64),
+      prCheckedAt: "2026-11-09T01:05:00.000Z",
+      prTrackedBaseline: "c".repeat(64),
+    };
+    const valid = (session: Record<string, unknown>) =>
+      isBuildPipeline({ ...snapshot(), sessions: [session], currentSessionIndex: 0 });
+    expect(valid({ ...base, ...evidence })).toBe(true);
+    expect(valid({ ...base, ...evidence, phase: "build", label: "Build" })).toBe(false);
+    for (const invalid of [
+      { prPublishedHead: "abc" },
+      { prRemoteHead: "z".repeat(40) },
+      { prCheckedAt: "yesterday" },
+      { prTrackedBaseline: "C".repeat(64) },
+      { prPublication: "merged" },
+    ]) {
+      expect(valid({ ...base, ...evidence, ...invalid })).toBe(false);
+    }
+    const session = { ...base, ...evidence } as never as Parameters<typeof clearPrPublication>[0];
+    clearPrPublication(session);
+    expect(valid(session as never)).toBe(true);
+    for (const key of Object.keys(evidence)) expect(key in session).toBe(false);
   });
 
   test("a start request's policy is checked", () => {
@@ -2720,7 +2786,7 @@ describe("pipeline delivery", () => {
   });
 });
 
-test("legacy delivery warnings cover active Ship but exclude finished and pre-Verify runs", () => {
+test("legacy delivery warnings cover active delivery but exclude finished and pre-Verify runs", () => {
   for (const phase of ["creating-pr", "resolving-conflicts"] as const) {
     expect(pipelineDeliveryTooLateNote({ phase }, "commit-only")).toContain("Too late");
   }

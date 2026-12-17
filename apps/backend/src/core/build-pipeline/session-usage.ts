@@ -1,7 +1,7 @@
 /**
  * Token usage for the build pipeline's own stage sessions: Build, Fix,
  * review-package preparation, a single review, consolidation, Address, Verify,
- * Ship and conflict resolution.
+ * PR creation and conflict resolution.
  *
  * Reviewers in a fan-out meter through the shared runner (`review/fanout.ts`),
  * which mirrors its count onto their sessions. Every other stage session is

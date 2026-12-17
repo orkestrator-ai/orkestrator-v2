@@ -81,10 +81,10 @@ describe("delivery after a passed Verify", () => {
     },
   );
 
-  // A stage before Ship opened the branch's pull request with a bare
+  // An earlier stage opened the branch's pull request with a bare
   // `gh pr create`, which targets the repository's default branch (`main`)
   // rather than the project's target (`dev`).
-  test("Ship never finishes on a pull request against another base, and a retry retargets it", async () => {
+  test("The PR stage never finishes on a pull request against another base, and a retry retargets it", async () => {
     await withService(async (service, storage, provider, _invocations, controls) => {
       await storage.updateRepositoryConfig("project-1", { defaultBranch: "dev", prBaseBranch: "" });
       controls.detection = {
@@ -108,7 +108,7 @@ describe("delivery after a passed Verify", () => {
       expect((await storage.getEnvironment("env-1"))!.prUrl ?? null).toBeNull();
       expect(commentTexts(controls).some((text) => text.startsWith("🔗 PR raised"))).toBe(false);
 
-      // The retried Ship retargets it; the backend then sees it on dev.
+      // The next PR session retargets it; the backend then sees it on dev.
       controls.detection = { ...controls.detection, baseBranch: "dev" };
       await storage.updateRepositoryConfig("project-1", {
         defaultBranch: "main",
@@ -125,7 +125,7 @@ describe("delivery after a passed Verify", () => {
   });
 
   test.each(["main", "dev", "release"])(
-    "Ship pins dev after review and only accepts that base when settings move again (%s)",
+    "The PR stage pins dev after review and only accepts that base when settings move again (%s)",
     async (baseBranch) => {
       await withService(async (service, storage, provider, _invocations, controls) => {
         const started = await service.start(startInput({ source: KANBAN_SOURCE }));
@@ -159,7 +159,7 @@ describe("delivery after a passed Verify", () => {
     },
   );
 
-  test("resuming a paused Ship keeps the base it was dispatched with", async () => {
+  test("resuming a paused PR session keeps the base it was dispatched with", async () => {
     await withService(async (service, storage, provider, _invocations, controls) => {
       await storage.updateRepositoryConfig("project-1", {
         defaultBranch: "main",
@@ -185,6 +185,7 @@ describe("delivery after a passed Verify", () => {
         prompt.includes("Resume creating the pull request"),
       );
       expect(resumed?.prompt).toContain("gh pr edit --base dev");
+      expect(resumed?.prompt).toContain("Never merge, rebase, or resolve conflicts");
 
       controls.detection = { ...controls.detection!, baseBranch: "dev" };
       const result = await advanceUntil(service, storage, started.id, finished);
@@ -193,7 +194,7 @@ describe("delivery after a passed Verify", () => {
     });
   });
 
-  test("Ship will not close the ticket for a PR merged into another branch", async () => {
+  test("The PR stage will not close the ticket for a PR merged into another branch", async () => {
     await withService(async (service, storage, _provider, invocations, controls) => {
       await storage.updateRepositoryConfig("project-1", {
         defaultBranch: "main",
@@ -214,7 +215,7 @@ describe("delivery after a passed Verify", () => {
     });
   });
 
-  test("a missing base requires a matching lookup of the identified PR before Ship can finish", async () => {
+  test("a missing base requires a matching lookup of the identified PR before the PR stage can finish", async () => {
     const url = "https://github.com/acme/repo/pull/9";
     let confirmed = false;
     const lookedUp: string[] = [];
@@ -269,7 +270,9 @@ describe("delivery after a passed Verify", () => {
           (snapshot) => snapshot.phase === "resolving-conflicts",
         );
         expect(resolving.delivery?.targetBranch).toBe("dev");
-        expect(provider.sent.at(-1)?.prompt).toContain("merge origin/dev");
+        expect(provider.sent.at(-1)?.prompt).toContain(
+          'git fetch --no-tags origin "refs/heads/dev"',
+        );
 
         await storage.updateRepositoryConfig("project-1", {
           defaultBranch: "main",
@@ -287,7 +290,7 @@ describe("delivery after a passed Verify", () => {
     },
   );
 
-  test("late discovery by a pending PR monitor cannot publish an unverified Ship PR", async () => {
+  test("late discovery by a pending PR monitor cannot publish an unverified PR", async () => {
     await withService(
       async (service, storage, _provider, invocations, controls) => {
         await storage.updateRepositoryConfig("project-1", {
@@ -897,7 +900,7 @@ describe("reading whether the branch was pushed", () => {
 });
 
 describe("delivery recovery regressions", () => {
-  test("a pre-session Ship failure retains the push-only decision on retry", async () => {
+  test("a pre-session delivery failure retains the push-only decision on retry", async () => {
     await withService(async (service, storage, provider, invocations, controls) => {
       setTicketPolicy(controls, "push-no-pr");
       const create = provider.createSession.bind(provider);
@@ -928,7 +931,7 @@ describe("delivery recovery regressions", () => {
     });
   });
 
-  test("a paused push-only Ship resumes without authorizing a PR", async () => {
+  test("a paused push-only session resumes without authorizing a PR", async () => {
     await withService(async (service, storage, provider, invocations, controls) => {
       setTicketPolicy(controls, "push-no-pr");
       provider.runningPhases.add("pr");

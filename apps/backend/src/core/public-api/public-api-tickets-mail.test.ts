@@ -60,6 +60,7 @@ describe("ticket actions", () => {
 
     const ticket = await harness.call<PublicTicketDetail>("ticket.get", { projectId, ticketId });
     if (!ticket.ok) throw new Error(ticket.error.message);
+    expect(ticket.result.ticketNumber).toMatch(/^[a-z][a-z0-9]*-1$/);
     expect(ticket.result).toMatchObject({
       title: "Fix the login redirect",
       status: "done",
@@ -70,6 +71,9 @@ describe("ticket actions", () => {
     const listed = await harness.call<PublicPage<{ id: string }>>("ticket.list", {
       projectId,
       status: "done",
+    });
+    expect(listed.ok && listed.result.items[0]).toMatchObject({
+      ticketNumber: ticket.result.ticketNumber,
     });
     expect(listed.ok && listed.result.items.map((item) => item.id)).toEqual([ticketId]);
 

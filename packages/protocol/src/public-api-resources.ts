@@ -834,6 +834,8 @@ export interface PublicAggregateAttentionPage {
 // Tickets
 
 export interface PublicTicketSummary {
+  /** Board-local display number. Use id for operations and cross-node references. */
+  ticketNumber?: string;
   updatedAt?: string;
   id: string;
   projectId: string;

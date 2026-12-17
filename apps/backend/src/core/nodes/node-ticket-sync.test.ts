@@ -39,6 +39,7 @@ describe("command node to leaf", () => {
       description: "Do the thing",
       status: "backlog",
     });
+    expect(copy?.ticketNumber).toMatch(/^[a-z]+-1$/);
     expect(copy?.sync?.replica).toMatchObject({
       controllerId: COMMAND_ID,
       sourceProjectId: f.commandProject.id,
@@ -48,6 +49,7 @@ describe("command node to leaf", () => {
     await f.command.kanban.addKanbanComment(ticket.id, "Looks good");
     await f.sync.sync(LEAF_ID);
     expect(await f.leafTicket(ticket.id)).toMatchObject({
+      ticketNumber: copy?.ticketNumber,
       title: "Ship it now",
       status: "review",
       comments: [expect.objectContaining({ text: "Looks good" })],
@@ -175,10 +177,12 @@ describe("leaf to command node", () => {
     await f.sync.sync(LEAF_ID);
     expect(await f.commandTicket(created.id)).toMatchObject({
       projectId: f.commandProject.id,
+      ticketNumber: expect.stringMatching(/^[a-z]+-1$/),
       title: "Made on the leaf",
       description: "Body",
     });
     const copy = await f.leafTicket(created.id);
+    expect(copy?.ticketNumber).toBe(created.ticketNumber);
     expect(copy?.sync?.replica?.pendingCreate).toBeUndefined();
     expect(copy?.sync?.replica?.seq).toBeGreaterThan(0);
     // Tickets from before sync stay on the leaf (not adopted).

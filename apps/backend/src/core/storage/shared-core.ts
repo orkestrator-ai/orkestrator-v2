@@ -153,6 +153,7 @@ export type KanbanImage = {
 export type KanbanStatus = "backlog" | "in-progress" | "review" | "done";
 
 export type KanbanTask = {
+  ticketNumber?: string;
   id: string;
   projectId: string;
   title: string;

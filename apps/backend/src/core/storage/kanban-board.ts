@@ -7,6 +7,7 @@ import { createLogger } from "@orkestrator/protocol/logger";
 import { type BuildTicketHolds, NO_BUILD_TICKET_HOLDS } from "../build-pipeline/index.js";
 import type { StorageContext } from "./context.js";
 import type { StorageFiles } from "./files.js";
+import { nextTicketNumber, type TicketSequence } from "./kanban-numbers.js";
 import { KanbanProjectRemovalStore } from "./kanban-project-removal.js";
 import {
   emptyKanbanSyncStore,
@@ -89,6 +90,33 @@ export class KanbanBoardStore {
    */
   enqueue<T>(operation: () => Promise<T>): Promise<T> {
     return this.context.serialize(this.files.kanbanFile(), "Kanban storage", operation);
+  }
+
+  private ticketSequences(): TicketSequence[] {
+    return (
+      this.context.loadStoreStrict<TicketSequence[]>(this.files.kanbanNumbersFile())?.value ?? []
+    );
+  }
+
+  /** Called under the board lease, in the transaction publishing new rows. */
+  numberTickets(tasks: KanbanTask[]): void {
+    if (!tasks.length) return;
+    const sequences = this.ticketSequences();
+    for (const task of tasks) {
+      task.ticketNumber = nextTicketNumber(sequences, task.projectId, () => {
+        const project = this.context.loadStoreRow(this.files.projectsFile(), task.projectId) as
+          { name?: unknown } | undefined;
+        return typeof project?.name === "string" ? project.name : "task";
+      });
+    }
+    this.context.saveJsonNow(this.files.kanbanNumbersFile(), sequences);
+  }
+
+  async removeTicketSequences(remove: (projectId: string) => boolean): Promise<void> {
+    const sequences = this.ticketSequences();
+    const kept = sequences.filter((row) => !remove(row.projectId));
+    if (kept.length !== sequences.length)
+      await this.context.saveSensitiveJson(this.files.kanbanNumbersFile(), kept);
   }
 
   /** Every board's rows, as stored. */
@@ -276,6 +304,9 @@ export class KanbanBoardStore {
     // One transaction: the rows and the sync document commit together or
     // not at all. `updateStoreRows` writes nothing when it answers false.
     const committed = this.context.database.transaction(() => {
+      this.numberTickets(
+        changes.flatMap(({ before, stored }) => (!before && stored ? [stored] : [])),
+      );
       if (!this.context.updateStoreRows(this.files.kanbanFile(), rows, { archive: "leave" })) {
         return false;
       }

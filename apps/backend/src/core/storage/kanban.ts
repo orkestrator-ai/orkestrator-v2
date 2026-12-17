@@ -377,7 +377,9 @@ export class KanbanRepository {
 
   async updateKanbanTask(
     taskId: string,
-    updates: Partial<Omit<KanbanTask, "id" | "sections" | "sectionsBasis" | "sync">> &
+    updates: Partial<
+      Omit<KanbanTask, "id" | "sections" | "sectionsBasis" | "sync" | "ticketNumber">
+    > &
       KanbanTaskContentInput,
     expectedProjectId?: string,
     options: {
@@ -396,7 +398,11 @@ export class KanbanRepository {
       canMoveOnAdmission?: () => Promise<boolean>;
     } = {},
   ): Promise<KanbanTask> {
-    const { id: suppliedId, ...patch } = updates as typeof updates & { id?: unknown };
+    const {
+      id: suppliedId,
+      ticketNumber: _number,
+      ...patch
+    } = updates as typeof updates & { id?: unknown; ticketNumber?: unknown };
     if (suppliedId !== undefined && suppliedId !== taskId) {
       throw new Error("Kanban task ID cannot change");
     }
@@ -917,6 +923,7 @@ export class KanbanRepository {
         });
         if (removed.length) this.context.changes.announce("kanban", projectId);
       }
+      await this.board.removeTicketSequences((id) => id === projectId);
       // Also finishes what an earlier removal left journaled.
       return this.board.removal.replayImageDeletions(kept);
     });

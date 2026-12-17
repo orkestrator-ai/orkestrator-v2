@@ -10,6 +10,7 @@ import { recurringWorkMetrics, recurringDiagnosticsRegistry } from "../recurring
 import { snapshotBeforeMigration } from "./backups.js";
 import {
   buildPipelineReviewReportUpgradeMigration,
+  kanbanNumbersMigration,
   kanbanTicketSectionsUpgradeMigration,
   multiReviewAddressFindingsRepairUpgradeMigration,
   recordShapeUpgradeMigration,
@@ -117,6 +118,7 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   coordinators: { kind: "envelope", collections: ["workspaces"] },
   kanban: { kind: "array", owner: ownerField("projectId") },
   "kanban-sync": { kind: "document" },
+  "kanban-numbers": { kind: "array", key: "projectId" },
   "kanban-labels": { kind: "array", key: "projectId" },
   // Image files a project removal still has to unlink, one row per image id
   // (`kanban-project-removal.ts`); content-free.
@@ -368,6 +370,7 @@ export const STORAGE_MIGRATIONS: readonly StorageMigration[] = [
   graphVocabularyUpgradeMigration,
   coordinatorReceiptVocabularyUpgradeMigration,
   multiReviewAddressFindingsRepairUpgradeMigration,
+  kanbanNumbersMigration,
 ];
 
 function legacyArtifacts(entries: readonly string[], baseName: string): string[] {

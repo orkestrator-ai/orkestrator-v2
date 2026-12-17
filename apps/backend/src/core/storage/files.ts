@@ -119,6 +119,10 @@ export class StorageFiles {
   }
 
   /** Each project's ticket label catalogue; written only through `updateStoreRow`. */
+  kanbanNumbersFile(): string {
+    return this.file("kanban-numbers.json");
+  }
+
   kanbanLabelsFile(): string {
     return this.file("kanban-labels.json");
   }

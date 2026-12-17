@@ -1664,7 +1664,12 @@ export function KanbanTaskDialog({
                 View and edit task details, build actions, images, and comments.
               </DialogDescription>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {task.ticketNumber && (
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {task.ticketNumber}
+                    </span>
+                  )}
                   <TicketStatus status={task.status} />
                   {content ? <TicketKindBadge kind={content.kind} /> : null}
                 </div>

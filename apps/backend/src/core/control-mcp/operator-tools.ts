@@ -254,6 +254,7 @@ function legacyTicketSummary(ticket: PublicTicketSummary): JsonRecord {
   return {
     id: ticket.id,
     projectId: ticket.projectId,
+    ticketNumber: ticket.ticketNumber,
     title: ticket.title,
     status: ticket.status,
     order: ticket.order,

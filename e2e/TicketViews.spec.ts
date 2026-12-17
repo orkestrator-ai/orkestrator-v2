@@ -95,6 +95,15 @@ test("compact pickers show selection, focus and respond to the keyboard", async 
   );
 });
 
+test("the card and open ticket show the same number after reload", async ({ page }) => {
+  await page.goto("/ticket-views?view=kanban");
+  const list = page.getByRole("list", { name: "Backlog tickets" });
+  await expect(list.getByText("ork-1245")).toBeVisible();
+  await page.reload();
+  await list.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.getByRole("dialog").getByText("ork-1245")).toBeVisible();
+});
+
 test("board actions remain available without hover", async ({ page }) => {
   await page.goto("/ticket-views?view=kanban");
   const list = page.getByRole("list", { name: "Backlog tickets" });

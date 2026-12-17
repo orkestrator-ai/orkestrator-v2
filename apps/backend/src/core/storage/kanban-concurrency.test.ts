@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { StorageService } from "./service.js";
+import { createProject, StorageService } from "./service.js";
 import { storageInternals } from "./test-support.js";
 
 async function withStoragePair<T>(
@@ -20,6 +20,27 @@ async function withStoragePair<T>(
 }
 
 describe("StorageService Kanban mutation serialization", () => {
+  test("numbers survive edits and project renames, and deletion never recycles a number", async () => {
+    await withStoragePair(async (first, second) => {
+      const project = await first.addProject(
+        createProject("https://github.com/acme/orkestrator-v2.git"),
+      );
+      const other = await first.addProject(createProject("https://github.com/acme/ork.git"));
+      const task = await first.kanban.addKanbanTask(project.id, "First", "");
+      expect(task.ticketNumber).toBe("ork-1");
+      expect((await second.kanban.addKanbanTask(other.id, "Other", "")).ticketNumber).toBe(
+        "ork2-1",
+      );
+      await first.updateProject(project.id, { name: "Renamed" });
+      const patch = { title: "Edited", ticketNumber: "fake-42" };
+      expect((await second.kanban.updateKanbanTask(task.id, patch)).ticketNumber).toBe("ork-1");
+      await first.kanban.deleteKanbanTask(task.id);
+      expect((await second.kanban.addKanbanTask(project.id, "Next", "")).ticketNumber).toBe(
+        "ork-2",
+      );
+    });
+  });
+
   test("validates initial status and appends direct creations to each project column", async () => {
     await withStoragePair(async (storage) => {
       await expect(
@@ -83,6 +104,9 @@ describe("StorageService Kanban mutation serialization", () => {
 
       const tasks = await first.kanban.getKanbanTasks("project-1");
       expect(tasks).toHaveLength(12);
+      expect(new Set(tasks.map((task) => task.ticketNumber))).toEqual(
+        new Set(Array.from({ length: 12 }, (_, i) => `task-${i + 1}`)),
+      );
       expect(new Set(tasks.map((task) => task.title)).size).toBe(12);
       expect(new Set(tasks.map((task) => task.order))).toEqual(
         new Set(Array.from({ length: 12 }, (_, index) => index)),
@@ -103,6 +127,7 @@ describe("StorageService Kanban mutation serialization", () => {
         }),
       ]);
       expect(retried.id).toBe(created.id);
+      expect(retried.ticketNumber).toBe("task-1");
       expect(await first.kanban.getKanbanTasks("project-1")).toHaveLength(1);
 
       const [firstComment, secondComment] = await Promise.all([

@@ -1290,6 +1290,11 @@ stored coordinator receipts from `custom-fix` to `custom-address`, so a
 receipt an older build admitted is still recognised and a retry of it is
 refused rather than run again.
 
+Version 16 (`number-kanban-tickets`, `storage/record-upgrades.ts`) assigns
+[board-local ticket numbers](tickets.md) in creation order, preserving row
+order and edit times. The `kanban-numbers` store keeps each project's stub
+and last number under the Kanban lease until project removal.
+
 Every startup also extracts identities from stray `looped-reviews.json` files
 and their retained `legacy-json/` copies, including backups and interrupted
 writer temps, then immediately removes those retired copies. No review context,

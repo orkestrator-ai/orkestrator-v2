@@ -57,6 +57,7 @@ export function publicTicketSummary(task: KanbanTask): PublicTicketSummary {
   return {
     id: task.id,
     projectId: task.projectId,
+    ticketNumber: task.ticketNumber,
     title: task.title.slice(0, 500),
     status: task.status,
     order: task.order,

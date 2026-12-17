@@ -1,5 +1,17 @@
 # Tickets: kinds, sections and checkable acceptance criteria
 
+Each saved card and its dialog show a board-local number such as `ork-1245`.
+The first ticket fixes the project's lowercase stub. The first word of the
+project name keeps up to six letters or digits, with longer words shortened
+to three characters. A name without Latin letters falls back to `task`.
+Projects with the same stub get a suffix (`ork2`, `ork3`, …). Numbers start
+at one and survive renames, moves and deletion of other tickets.
+
+Ticket lists and details expose this as `ticketNumber`. Use the original
+ticket id for commands, links and sync. Each machine numbers tickets as
+they arrive on its board, so independent offline creates cannot collide on
+that board and the same ticket can have different numbers across machines.
+
 A Kanban ticket has a **kind**, **typed optional sections** stored as JSON, and
 two plain-text **mirrors** that every older reader keeps using. Acceptance
 criteria are items that a Build pipeline's Verify step marks passed, failed or

@@ -20,6 +20,7 @@ const examples: [KanbanTask["status"], string, string][] = [
 const tasks: KanbanTask[] = examples.map(([status, title, summary], order) => ({
   projectId,
   id: String(order),
+  ticketNumber: `ork-${1245 + order}`,
   order,
   status,
   title,

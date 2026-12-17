@@ -337,6 +337,30 @@ describe("Kanban ticket sections upgrade", () => {
     expect(upgradeKanbanTaskRecords(unreadable)).toBe(unreadable);
   });
 
+  test("numbers existing tickets oldest first without reordering the board", async () => {
+    const directory = await dataDir();
+    const before = new StorageDatabase(directory, {
+      layoutFor: storeLayout,
+      migrations: STORAGE_MIGRATIONS.filter((migration) => migration.version < 16),
+    });
+    before.writeStore("projects", [{ id: legacyRow.projectId, name: "Ángela" }]);
+    const newer = { ...legacyRow, id: "newer", createdAt: "2026-02-02T00:00:00.000Z" };
+    before.writeStore("kanban", [newer, legacyRow]);
+    before.close();
+    const upgraded = openBackendDatabase(directory);
+    try {
+      expect(upgraded.readStore("kanban")!.value).toEqual([
+        { ...newer, ticketNumber: "angela-2" },
+        { ...legacyRow, ticketNumber: "angela-1" },
+      ]);
+      expect(upgraded.readStore("kanban-numbers")!.value).toEqual([
+        { projectId: legacyRow.projectId, stub: "angela", last: 2 },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   test("an upgraded database has its legacy rows given sections once", async () => {
     const directory = await dataDir();
     const before = new StorageDatabase(directory, {

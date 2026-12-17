@@ -340,7 +340,12 @@ export class KanbanSyncRepository {
         appliedAt: now,
       };
       await this.context.atomically(async () => {
-        if (applied) await this.context.saveJson(this.files.kanbanFile(), next);
+        if (applied) {
+          this.board.numberTickets(
+            next.filter((task) => !task.ticketNumber && task.projectId === input.projectId),
+          );
+          await this.context.saveJson(this.files.kanbanFile(), next);
+        }
         await this.context.saveJson(this.files.kanbanSyncFile(), store);
       });
       if (applied) this.context.changes.announce("kanban", input.projectId);
@@ -848,7 +853,10 @@ export class KanbanSyncRepository {
         }
       }
       await this.context.atomically(async () => {
-        if (changes.size) await this.context.saveJson(this.files.kanbanFile(), tasks);
+        if (changes.size) {
+          this.board.numberTickets(tasks.filter((task) => createdAs.has(task.id)));
+          await this.context.saveJson(this.files.kanbanFile(), tasks);
+        }
         await this.context.saveJson(this.files.kanbanSyncFile(), store);
       });
       for (const projectId of new Set(items.map((item) => item.sourceProjectId))) {

@@ -680,15 +680,24 @@ so a missing session never opens as an empty one). Nothing else marks that tab
 as the pipeline's: a message typed into a running stage's tab goes to the
 provider session under that provider's own resume rules. The inspector shows the
 status, the actions, and for a session the full transcript with the same
-renderer, virtualization, find and report footer the tab always had
-(`PipelineSessionTranscript`). The message box shows only on the session the
-pipeline is running, under the rules the tab already had. Only the active,
+renderer, virtualization and find (`PipelineSessionTranscript`). The message
+box shows only on the session the pipeline is running. Only the active,
 focused pane publishes its selected session to the shell and owns transcript
 find shortcuts; activation republishes that pane’s independent selection. A Prepare node with a
 validation run has a Tests view; the transcript stays mounted behind it. A
 window reload keeps the pinned step, the tab each step shows and the overview's
 scroll offset (`flowReaderStore`); with no pin the view follows the pipeline
 again. Graph Run views keep the same reader state.
+
+Review and Verify reports scroll independently to the right of the transcript
+when the inspector has room for both. In a narrow inspector the report follows
+the last message. A finished Verify shows the recorded verdict, its reason and
+the acceptance criteria from the build snapshot, with status and evidence from
+that session. The stage's Complete badge means the turn finished, even when
+the verdict failed. An older pipeline's single verdict belongs only to its
+newest Verify that has not been superseded. When a report is present it replaces
+the transcript's structured verdict card. An accepted answer with no saved
+report can still show its final verdict in the transcript.
 
 The message box (`PipelineMessageComposer`) treats a message the way a native
 agent tab does. Queued messages show as the same strips above the box

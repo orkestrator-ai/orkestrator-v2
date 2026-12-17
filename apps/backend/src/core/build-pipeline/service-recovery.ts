@@ -31,7 +31,10 @@ import {
 import type { ReviewContractValidationError } from "@orkestrator/protocol/structured-review";
 import { workflowResultToolName } from "@orkestrator/protocol/workflow-results";
 import { boundPipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
-import { verifySessionJudgedCode } from "@orkestrator/protocol/build-pipeline-criteria";
+import {
+  unmetCriteriaFeedback,
+  verifySessionJudgedCode,
+} from "@orkestrator/protocol/build-pipeline-criteria";
 import {
   effectiveDeliveryPolicy,
   type DeliveryPolicy,
@@ -270,7 +273,7 @@ export class BuildPipelineRecovery {
     const criteria = taskSnapshotCriteria(pipeline.taskSnapshot);
     const criterionResults = verificationCriterionResults(criteria, result.value);
     const blockedByLongChecks = applyLongCheckEvidence(pipeline, session, criterionResults);
-    const feedback = feedbackWithUnmetCriteria(rationale, criteria, criterionResults);
+    const feedback = rationale + unmetCriteriaFeedback(criteria, criterionResults);
     session.structuredResultStatus = "accepted";
     const passed = !blockedByLongChecks && verificationPassed(result.value);
     pipeline.verificationResult = passed ? "pass" : "fail";
@@ -1331,25 +1334,6 @@ export class BuildPipelineRecovery {
       resolvedAt,
     );
   }
-}
-
-/**
- * The fix step reads the verdict's feedback; failed criteria are appended by
- * id so it knows exactly which ones to address.
- */
-function feedbackWithUnmetCriteria(
-  rationale: string,
-  criteria: readonly TaskSnapshotCriterion[],
-  results: readonly PipelineCriterionResult[] | undefined,
-): string {
-  const failed = (results ?? []).filter((result) => result.status === "failed");
-  if (failed.length === 0) return rationale;
-  const text = new Map(criteria.map((criterion) => [criterion.id, criterion.text]));
-  const lines = failed.map((result) => {
-    const criterion = (text.get(result.id) ?? "").replace(/\s+/g, " ").slice(0, 300);
-    return `- ${result.id}: ${criterion}${result.evidence ? ` (${result.evidence})` : ""}`;
-  });
-  return `${rationale}\n\nUnmet acceptance criteria:\n${lines.join("\n")}`;
 }
 
 /**

@@ -97,10 +97,99 @@ describe("BuildChatTab reports and verdicts", () => {
     selectNode("Verify");
     expect(screen.queryByText("Verification failed") === null).toBe(true);
     expect(screen.getAllByText("Verification passed")).toHaveLength(1);
+    expect(visibleTextContents()).toEqual([]);
     expect(visibleToolInvocations()).toEqual(["bun test", "bun run build"]);
   });
 
-  test("shows only an accepted final verdict extracted from concatenated progress JSON", () => {
+  test("shows the selected Verify's own checks in ticket order, with no duplicate Rework list", () => {
+    renderTab({
+      ...pipeline,
+      iteration: 1,
+      verificationResult: "pass",
+      verificationFeedback: "Second round passed.",
+      taskSnapshot: {
+        ...pipeline.taskSnapshot,
+        acceptanceCriteriaItems: [
+          { id: "keyboard", text: "Keyboard navigation" },
+          { id: "focus", text: "Visible focus" },
+          { id: "touch", text: "Touch controls" },
+        ],
+      },
+      currentSessionIndex: 3,
+      sessions: [
+        pipeline.sessions[0]!,
+        {
+          ...pipeline.sessions[1]!,
+          structuredResultStatus: "accepted",
+          verificationResult: "fail",
+          verificationFeedback:
+            "Focus is lost.\n\nUnmet acceptance criteria:\n- focus: Visible focus (No ring.)",
+          acceptanceCriteriaResults: [
+            { id: "focus", status: "failed", evidence: "No ring." },
+            { id: "keyboard", status: "passed", evidence: "Tab moves." },
+          ],
+          messages: [],
+        },
+        { ...pipeline.sessions[0]!, phase: "rework", iteration: 1, sessionKey: "fix" },
+        { ...pipeline.sessions[1]!, iteration: 1, sessionKey: "second-verify" },
+      ],
+    });
+    selectNode("Verify");
+    const report = within(inspector()).getByRole("article", { name: "Verification report" });
+    expect(within(report).getByRole("heading", { name: "Verification failed" })).toBeTruthy();
+    expect(within(report).getByText("Focus is lost.")).toBeTruthy();
+    expect(report.textContent).not.toContain("Unmet acceptance criteria");
+    expect(report.textContent).not.toContain("Second round");
+    expect(within(report).getByText("1 of 3 passed")).toBeTruthy();
+    expect(
+      within(report)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual([
+      "Keyboard navigationPassedTab moves.",
+      "Visible focusFailedNo ring.",
+      "Touch controlsNot checked",
+    ]);
+    selectNode("Verify 2");
+    expect(within(inspector()).getByText("Second round passed.")).toBeTruthy();
+    expect(within(inspector()).queryByText("No ring.")).toBeNull();
+    expect(within(inspector()).getAllByText("Not checked")).toHaveLength(3);
+    expect(within(inspector()).getByText("No results recorded")).toBeTruthy();
+  });
+
+  test.each([
+    { status: "running" as const },
+    { status: "idle" as const, skipped: true },
+    { status: "idle" as const, structuredResultStatus: "pending" as const },
+  ])("withholds stale results on an unfinished or skipped Verify (%j)", (state) => {
+    renderTab({
+      ...pipeline,
+      verificationResult: "fail",
+      verificationFeedback: "A previous result.",
+      sessions: [pipeline.sessions[0]!, { ...pipeline.sessions[1]!, ...state }],
+    });
+    selectNode("Verify");
+    expect(within(inspector()).queryByLabelText("Verification report")).toBeNull();
+  });
+
+  test("an older Verify without a saved result cannot borrow a newer verdict", () => {
+    renderTab({
+      ...pipeline,
+      iteration: 1,
+      currentSessionIndex: 3,
+      verificationResult: "pass",
+      verificationFeedback: "Only the latest verdict.",
+      sessions: [
+        ...pipeline.sessions,
+        { ...pipeline.sessions[0]!, phase: "rework", iteration: 1, sessionKey: "rework" },
+        { ...pipeline.sessions[1]!, iteration: 1, sessionKey: "verify-2" },
+      ],
+    });
+    selectNode("Verify");
+    expect(within(inspector()).queryByLabelText("Verification report")).toBeNull();
+  });
+
+  test("falls back to the final accepted transcript verdict when no report was saved", () => {
     const prose = "Running the full validation suite.";
     const inspecting = JSON.stringify({
       complete: false,
@@ -117,8 +206,6 @@ describe("BuildChatTab reports and verdicts", () => {
     const concatenated = `${inspecting}${testing}${final}`;
     renderTab({
       ...pipeline,
-      verificationResult: "pass",
-      verificationFeedback: "All acceptance criteria and validation checks passed.",
       sessions: [
         pipeline.sessions[0]!,
         {
@@ -314,6 +401,7 @@ describe("BuildChatTab reports and verdicts", () => {
 
     expect(screen.queryByText("Verification failed") === null).toBe(true);
     expect(listProps.messages).toEqual([]);
+    expect(screen.queryByLabelText("Verification report")).toBeNull();
   });
 
   test("keeps an accepted report visible on an older review stage", async () => {
@@ -523,7 +611,8 @@ describe("BuildChatTab reports and verdicts", () => {
     selectNode("Previous attempt");
     fireEvent.click(within(inspector()).getByRole("button", { name: `${legacy.label} · round 1` }));
     await waitFor(() => expect(screen.getAllByText("Verification failed")).toHaveLength(1));
-    expect(visibleTextContents()).toEqual([final]);
+    expect(within(inspector()).getByText("Historical criterion failed.")).toBeTruthy();
+    expect(visibleTextContents()).toEqual([]);
     expect(JSON.stringify(listProps.messages)).not.toContain("Still checking.");
     expect(within(inspector()).queryByRole("button", { name: "Restart from here" }) === null).toBe(
       true,

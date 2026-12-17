@@ -1347,7 +1347,10 @@ describe("BuildChatTab graph", () => {
     });
 
     selectNode("Verify");
-    expect(within(inspector()).getByText("Verdict: passed")).toBeTruthy();
+    const report = within(inspector()).getByRole("article", { name: "Verification report" });
+    expect(within(report).getByRole("heading", { name: "Verification passed" })).toBeTruthy();
+    expect(within(report).getByText("Every criterion holds.")).toBeTruthy();
+    expect(within(report).getByText("No acceptance criteria were specified.")).toBeTruthy();
   });
 
   test("ticks a running node's runtime and stops its clock when paused", () => {

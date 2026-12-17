@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { TRANSCRIPT_ARTIFACT_COMMANDS } from "@orkestrator/protocol/transcript-artifact-commands";
 import { WindowScope } from "@/lib/node-scope/window-scope";
@@ -72,8 +73,9 @@ function open(budgets?: { artifacts: number }) {
   return { a, b };
 }
 
-async function settle() {
-  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+// A cold open loads the transcript contract before issuing the request.
+function waitForPhase(phase: "loading" | "error") {
+  return waitFor(() => expect(useArtifactLiveHostStore.getState().active?.phase).toBe(phase));
 }
 
 beforeEach(() => {
@@ -90,11 +92,10 @@ describe("node-qualified live host", () => {
   test("the session runs on the asking node, and its occurrence is distinct from another node's", async () => {
     const { b } = open();
     expect(useArtifactLiveHostStore.getState().request(b, target("a"))).toBe("started");
-    await settle();
+    await waitForPhase("loading");
 
     const active = useArtifactLiveHostStore.getState().active;
     expect(active?.target.nodeId).toBe(NODE_B);
-    expect(active?.phase).toBe("loading");
     expect(clientB.calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)).toHaveLength(1);
     expect(clientA.calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)).toHaveLength(0);
     // The same occurrence key on node A is not the active one.
@@ -136,7 +137,7 @@ describe("node-qualified live host", () => {
   test("disposing a node's scope releases only that node's host, anchors and preview", async () => {
     const { a, b } = open();
     useArtifactLiveHostStore.getState().request(b, target("a", { previewDataUrl: "x".repeat(64) }));
-    await settle();
+    await waitForPhase("loading");
     useArtifactLiveHostStore
       .getState()
       .registerAnchor(a, "occurrence-a", document.createElement("div"));
@@ -164,8 +165,7 @@ describe("node-qualified live host", () => {
     const { b } = open();
     b.dispose();
     useArtifactLiveHostStore.getState().request(b, target("a"));
-    await settle();
-    expect(useArtifactLiveHostStore.getState().active?.phase).toBe("error");
+    await waitForPhase("error");
     expect(clientB.calls(TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession)).toHaveLength(0);
   });
 });

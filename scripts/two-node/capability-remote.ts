@@ -237,7 +237,7 @@ ${body}`;
     const reply = await this.script(
       `trap '' HUP
 lock_run
-REAL_BUN="$HOME/.local/share/mise/installs/bun/1.4.4/bin/bun"
+REAL_BUN="$HOME/.local/share/mise/installs/bun/1.4.5/bin/bun"
 mkdir -p "$R/home" "$R/tmp" "$R/bun-cache" "$R/data" "$R/worktrees"
 cat >"$R/${kind}.sh" <<'ORK_WORKER'
 set -euo pipefail
@@ -341,7 +341,7 @@ fi`;
 }
 
 export function remotePortScript(): string {
-  return `"$HOME/.local/share/mise/installs/bun/1.4.4/bin/bun" --no-env-file -e '
+  return `"$HOME/.local/share/mise/installs/bun/1.4.5/bin/bun" --no-env-file -e '
 const forbidden = new Set([${[...FORBIDDEN_PORTS].join(",")}]);
 const net = require("node:net");
 const ports = [];

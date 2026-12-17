@@ -54,7 +54,7 @@ test("the image verifies both Bun downloads and boots systemd with a lingering u
   const file = dockerfile("x64");
   expect(file).toContain("sha256sum -c -");
   expect(file).toContain("1.4.3:3e730528");
-  expect(file).toContain("1.4.4:bf8ccbfb");
+  expect(file).toContain("1.4.5:94559b3b");
   expect(file).toContain("touch /var/lib/systemd/linger/qual");
   expect(file).toContain('CMD ["/sbin/init"]');
   // The shell, not TypeScript, expands these.
@@ -64,7 +64,7 @@ test("the image verifies both Bun downloads and boots systemd with a lingering u
   const arm = dockerfile("arm64");
   expect(arm).toContain("bun-linux-aarch64.zip");
   expect(arm).not.toContain("bun-linux-x64.zip");
-  expect(arm).toContain("1.4.4:baa6bb36");
+  expect(arm).toContain("1.4.5:18656a3b");
   expect(arm).toContain("1.4.3:efa9813d");
   expect(arm).toContain("sha256sum -c -");
   expect(() => dockerfile("ia32")).toThrow(SetupError);

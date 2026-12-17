@@ -12,7 +12,7 @@
 # only each bridge's runtime output. Same pinned base (and glibc) as the final
 # stage, so vendored native helpers match the runtime.
 # ---------------------------------------------------------------------------
-FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e AS bridge-build
+FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa AS bridge-build
 WORKDIR /opt/bridge-build
 # Manifests first: a source edit reuses the install layer; a lockfile, patch or
 # manifest edit invalidates it. Every workspace manifest is present so the
@@ -80,7 +80,7 @@ RUN cd bridges/codex-bridge && bun run build && rm -rf node_modules
 # ---------------------------------------------------------------------------
 # Development runtime image.
 # ---------------------------------------------------------------------------
-FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
+FROM oven/bun:1.4.5-debian@sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa
 
 ARG TZ
 ENV TZ="$TZ"
@@ -301,16 +301,16 @@ RUN ARCH="$(dpkg --print-architecture)" && \
   tar -xzf "/tmp/${MISE_TARBALL}" -C /opt/mise --strip-components=1 --no-same-owner && \
   ln -s /opt/mise/bin/mise /usr/local/bin/mise && \
   chmod 755 /opt/mise/bin/mise && \
-  test "$(/usr/local/bin/bun --version)" = "1.4.4" && \
+  test "$(/usr/local/bin/bun --version)" = "1.4.5" && \
   mkdir -p /opt/bun/bin && \
   ln -s /usr/local/bin/bun /opt/bun/bin/bun && \
   ln -s bun /opt/bun/bin/bunx && \
-  MISE_DATA_DIR=/usr/local/share/mise mise link bun@1.4.4 /opt/bun && \
+  MISE_DATA_DIR=/usr/local/share/mise mise link bun@1.4.5 /opt/bun && \
   rm -rf /usr/local/share/mise/shims && \
-  BUN_INSTALL_DIR="$(mise where bun@1.4.4)" && \
+  BUN_INSTALL_DIR="$(mise where bun@1.4.5)" && \
   test -x "$BUN_INSTALL_DIR/bin/bun" && \
   test "$(readlink -f "$BUN_INSTALL_DIR/bin/bun")" = /usr/local/bin/bun && \
-  mise exec bun@1.4.4 -- bun --version && \
+  mise exec bun@1.4.5 -- bun --version && \
   printf '%s\n' 'eval "$(/usr/local/bin/mise activate zsh)"' >> /home/node/.zshrc && \
   chown node:node /home/node/.zshrc && \
   rm -rf "/tmp/${MISE_TARBALL}" /root/.cache/mise && \
@@ -522,8 +522,8 @@ RUN printf '%s\n' 'source /etc/orkestrator/zshrc' >> /etc/zsh/zshrc \
 
 USER node
 WORKDIR /workspace
-RUN test "$(/usr/local/bin/bun --version)" = "1.4.4" \
- && test "$(/usr/local/bin/bunx --version)" = "1.4.4" \
+RUN test "$(/usr/local/bin/bun --version)" = "1.4.5" \
+ && test "$(/usr/local/bin/bunx --version)" = "1.4.5" \
  && printf '%s\n' '[env]' 'ORKESTRATOR_MISE_TRUST_SMOKE = "trusted"' > mise.toml \
  && zsh -ic 'command -v mise >/dev/null && typeset -f _mise_hook >/dev/null && test "$ORKESTRATOR_MISE_TRUST_SMOKE" = trusted && mise --version' \
  && rm mise.toml

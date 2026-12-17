@@ -46,7 +46,7 @@ As Bun watches the process with `EV_ONESHOT` on macOS, the dropped event there i
 
 **Expected.** Every child's `exit`, and EOF on each of its pipes, is delivered, whether or not a callback ran a nested tick. For example, one-shot pipe readers could be level-triggered like the pidfd, or the outer dispatch could keep its own copy of the ready list.
 
-**Versions.** Bun 1.4.4 (our pin, and the newest release on 2026-11-15). Canary 1.4.5-canary.1+ed4363334 (2026-11-15), macOS arm64: does not reproduce. It lost 0 of 13,000 children across the five modes above, and 0 of 12,000 in two 3,000-iteration `sleep` runs interleaved with 1.4.4 runs that lost 31 and 27 of 6,000. No commit between `bun-v1.4.4` and `ed4363334` names this fix; the event-loop ownership refactors of 2026-11-13 to 2026-11-15 (for example #48866, "event loop: share the loop instead of borrowing it exclusively") are the likely change, but that is not verified.
+**Versions.** Bun 1.4.4 (the project pin and newest release on 2026-11-15). Canary 1.4.5-canary.1+ed4363334 (2026-11-15), macOS arm64: does not reproduce. It lost 0 of 13,000 children across the five modes above, and 0 of 12,000 in two 3,000-iteration `sleep` runs interleaved with 1.4.4 runs that lost 31 and 27 of 6,000. No commit between `bun-v1.4.4` and `ed4363334` names this fix; the event-loop ownership refactors of 2026-11-13 to 2026-11-15 (for example #48866, "event loop: share the loop instead of borrowing it exclusively") are the likely change, but that is not verified.
 
 **Impact.** Any test that awaits `expect(promise).resolves`/`.rejects` while another child is finishing can hang that child's caller until its own timeout. On macOS the child also stays a zombie.
 

@@ -74,9 +74,9 @@ const HOST_SERVICE_PORT = 41733;
 
 /** Bun releases, checked against the release's SHASUMS256.txt before unpacking. */
 export const BUN_DOWNLOADS: Record<string, Record<string, string>> = {
-  "1.4.4": {
-    x64: "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c",
-    arm64: "baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e",
+  "1.4.5": {
+    x64: "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb",
+    arm64: "18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84",
   },
   "1.4.3": {
     x64: "3e730528d89775f03f87f05c06787c4df4099d0a37f3f252e7b829cb23816e18",
@@ -193,7 +193,7 @@ RUN set -eu; for spec in ${buns.join(" ")}; do \\
       mkdir -p /opt/bun-$v; unzip -q -j /tmp/bun.zip -d /opt/bun-$v; rm /tmp/bun.zip; \\
       chmod 755 /opt/bun-$v/bun; \\
     done; \\
-    ln -s /opt/bun-1.4.4/bun /usr/local/bin/bun; ln -s /opt/bun-1.4.4/bun /usr/local/bin/bunx
+    ln -s /opt/bun-1.4.5/bun /usr/local/bin/bun; ln -s /opt/bun-1.4.5/bun /usr/local/bin/bunx
 RUN useradd -m -u ${UID} -s /bin/bash ${USER} \\
     && mkdir -p /var/lib/systemd/linger /opt/qualify && touch /var/lib/systemd/linger/${USER} \\
     && systemctl mask systemd-firstboot.service systemd-udevd.service systemd-modules-load.service \\

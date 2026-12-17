@@ -43,7 +43,11 @@
 //   `review/multi-review-prompts.ts` and `native-agent/transcript-progress.ts`, which
 //   import `prompts.ts` and `service-helpers.ts`.
 export { BuildPipelineActivity } from "./activity.js";
-export { readEnvironmentBranchPushState, readPublicationState } from "./branch-push.js";
+export {
+  readEnvironmentBranchPushState,
+  readLocalResolutionState,
+  readPublicationState,
+} from "./branch-push.js";
 export type { EnvironmentGit } from "./code-rewind.js";
 export type { CompletedBuildAttempt } from "./completed-build.js";
 export type { PipelineWorkerMailbox } from "./context.js";

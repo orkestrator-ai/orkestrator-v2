@@ -287,6 +287,7 @@ import {
   BuildPipelineActivity,
   readEnvironmentBranchPushState,
   readPublicationState,
+  readLocalResolutionState,
 } from "./build-pipeline/index.js";
 import {
   createSessionTitleService,
@@ -1809,8 +1810,10 @@ export class OrkestratorBackend {
         environmentGit: createPipelineEnvironmentGit(storage, context.runtime.environments.fence),
         branchPushState: (environmentId) =>
           readEnvironmentBranchPushState(storage, deliveryShell, environmentId),
-        publicationState: (environmentId, target, matchingPr) =>
-          readPublicationState(storage, deliveryShell, environmentId, target, matchingPr),
+        publicationState: (environmentId, target, acceptedHead) =>
+          readPublicationState(storage, deliveryShell, environmentId, target, acceptedHead),
+        localResolutionState: (environmentId) =>
+          readLocalResolutionState(storage, deliveryShell, environmentId),
         workspaceWriters,
         prepareLinearFiles: (pipeline, signal) =>
           linearFiles.prepareBuild(pipeline, undefined, signal),

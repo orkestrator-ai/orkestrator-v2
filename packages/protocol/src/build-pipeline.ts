@@ -802,13 +802,32 @@ export function pipelineReachedPullRequestStage(
   );
 }
 
+/**
+ * The newest live PR session. A reverse scan rather than `findLast`: this
+ * file is compiled by bridges whose TypeScript library predates ES2023.
+ */
+export function latestPrSession(
+  pipeline: Pick<BuildPipeline, "sessions">,
+): PipelineSession | undefined {
+  for (let index = pipeline.sessions.length - 1; index >= 0; index -= 1) {
+    const session = pipeline.sessions[index]!;
+    if (session.phase === "pr" && !isSupersededPipelineSession(session)) return session;
+  }
+  return undefined;
+}
+
 /** A local resolution must hand back to the PR stage, including across retries. */
 export function pendingPrPublication(pipeline: Pick<BuildPipeline, "sessions">): boolean {
-  return (
-    pipeline.sessions.findLast(
-      (session) => session.phase === "pr" && !isSupersededPipelineSession(session),
-    )?.prPublication === "conflict"
-  );
+  return latestPrSession(pipeline)?.prPublication === "conflict";
+}
+
+/** Forgets a PR session's publication evidence, so the next finish checks again. */
+export function clearPrPublication(session: PipelineSession): void {
+  delete session.prPublication;
+  delete session.prPublishedHead;
+  delete session.prRemoteHead;
+  delete session.prCheckedAt;
+  delete session.prTrackedBaseline;
 }
 
 /**
@@ -1131,6 +1150,26 @@ export interface PipelineSession {
   headAtStart?: string;
   /** PR preflight handoff, or proof of push while waiting for GitHub to index it. */
   prPublication?: "conflict" | "pushed";
+  /**
+   * The workspace commit the publication check judged. A `pushed` proof holds
+   * only while the workspace and origin still have this commit, and GitHub's
+   * mergeability counts only when the pull request's head is this commit.
+   */
+  prPublishedHead?: string;
+  /**
+   * Origin's commit for the branch at the publication check; absent when the
+   * branch was not on origin. Equal to {@link prPublishedHead} when the session
+   * pushed before it stopped, which consumes a code rewind's force-push.
+   */
+  prRemoteHead?: string;
+  /** When the publication check first recorded {@link prPublishedHead}; bounds the wait for GitHub. */
+  prCheckedAt?: string;
+  /**
+   * SHA-256 of the tracked paths that were already uncommitted when this
+   * session handed a conflict to the resolver. Paths in this set are not
+   * resolution work, so they do not block the return to the PR stage.
+   */
+  prTrackedBaseline?: string;
   /**
    * The verdict this verify session returned, kept so a rewind to the fix
    * that followed it can hand that fix its own round's feedback. The pipeline
@@ -2088,6 +2127,15 @@ function isPipelineSession(value: unknown): value is PipelineSession {
     (value.prPublication === undefined ||
       (value.phase === "pr" &&
         (value.prPublication === "conflict" || value.prPublication === "pushed"))) &&
+    (value.prPublishedHead === undefined ||
+      (value.phase === "pr" && isCommitId(value.prPublishedHead))) &&
+    (value.prRemoteHead === undefined ||
+      (value.phase === "pr" && isCommitId(value.prRemoteHead))) &&
+    (value.prCheckedAt === undefined || (value.phase === "pr" && isIsoDate(value.prCheckedAt))) &&
+    (value.prTrackedBaseline === undefined ||
+      (value.phase === "pr" &&
+        typeof value.prTrackedBaseline === "string" &&
+        /^[0-9a-f]{64}$/.test(value.prTrackedBaseline))) &&
     (value.headAtStart === undefined || isCommitId(value.headAtStart)) &&
     (value.verificationResult === undefined ||
       (value.phase === "verify" &&

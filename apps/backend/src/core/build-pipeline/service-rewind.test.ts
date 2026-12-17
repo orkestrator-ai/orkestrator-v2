@@ -353,6 +353,82 @@ describe("rewinding to an earlier step", () => {
     });
   });
 
+  test("restarting the second PR session by key keeps the conflict handoff before it", async () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const git = { local: A, remote: null as string | null, conflicts: true };
+    await withService(
+      async (service, storage, _provider, _invocations, controls) => {
+        controls.detection = null;
+        const started = await service.start(startInput());
+        await advanceUntil(service, storage, started.id, (p) => p.phase === "resolving-conflicts");
+        // The resolver commits B locally; the second PR session then ends
+        // without pushing it, which fails the stage.
+        Object.assign(git, { local: B, conflicts: false });
+        const failed = await advanceUntil(
+          service,
+          storage,
+          started.id,
+          (p) => p.phase === "failed",
+        );
+        expect(failed.error).toContain("without pushing");
+        const delivery = failed.sessions.filter(
+          (session) => session.phase === "pr" || session.phase === "resolve-conflicts",
+        );
+        expect(delivery.map((session) => session.phase)).toEqual(["pr", "resolve-conflicts", "pr"]);
+        const [first, resolver, second] = delivery;
+        await service.restartStep(started.id, second!.sessionKey);
+        const reloaded = await pipeline(storage, started.id);
+        const byKey = (key: string) => reloaded.sessions.find((s) => s.sessionKey === key)!;
+        expect(byKey(first!.sessionKey).supersededBy).toBeUndefined();
+        expect(byKey(first!.sessionKey).prPublication).toBe("conflict");
+        expect(byKey(resolver!.sessionKey).supersededBy).toBeUndefined();
+        expect(byKey(second!.sessionKey).supersededBy).toBeDefined();
+        expect(
+          live(reloaded)
+            .filter((s) => s.phase === "pr" || s.phase === "resolve-conflicts")
+            .map((s) => s.sessionKey)
+            .slice(0, 2),
+        ).toEqual([first!.sessionKey, resolver!.sessionKey]);
+        // The replacement publishes; the handoff history stays in the live run.
+        git.remote = B;
+        controls.detection = {
+          url: "https://github.com/acme/repo/pull/1",
+          state: "open",
+          hasMergeConflicts: false,
+          baseBranch: "main",
+          headSha: B,
+        };
+        const completed = await advanceUntil(
+          service,
+          storage,
+          started.id,
+          (p) => p.phase === "complete",
+        );
+        expect(
+          live(completed)
+            .filter((s) => s.phase === "pr" || s.phase === "resolve-conflicts")
+            .map((s) => s.phase),
+        ).toEqual(["pr", "resolve-conflicts", "pr"]);
+      },
+      {
+        publicationState: async (_environmentId, _target, acceptedHead) => {
+          const answer = (state: "pushed" | "conflict") => ({
+            state,
+            branch: "build",
+            head: git.local,
+            remoteHead: git.remote,
+          });
+          if (acceptedHead === git.local && git.remote === git.local) return answer("pushed");
+          if (git.conflicts) return answer("conflict");
+          if (git.local !== git.remote)
+            throw new Error("The PR stage ended without pushing the workspace commit.");
+          return answer("pushed");
+        },
+      },
+    );
+  });
+
   test.each([true, false])(
     "retrying publication of a closed PR only completes after confirmed reopen=%s",
     async (reopened) => {

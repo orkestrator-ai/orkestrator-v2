@@ -29,6 +29,7 @@ import {
   isSupersededPipelineSession,
   pipelineReachedPullRequestStage,
   pendingPrPublication,
+  clearPrPublication,
   reviewValidationStage,
   usesReviewFanout,
   MAX_PIPELINE_SESSION_VERIFICATION_FEEDBACK_LENGTH,
@@ -94,6 +95,7 @@ import {
   reviewPhaseOf,
 } from "./reviewer-rerun.js";
 import { pruneKeyInformationAfterRewind } from "./key-information.js";
+import { followsConflictHandoff } from "./pr-publication.js";
 import {
   codeRewindBackupRef,
   codeRewindRecord,
@@ -819,7 +821,7 @@ export class BuildPipelineLifecycle {
           ? await this.recovery.selectShipTarget(candidate)
           : (candidate.reviewPackage?.targetBranch ??
             defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(candidate.projectId)));
-      if (phase === "creating-pr") delete session.prPublication;
+      if (phase === "creating-pr") clearPrPublication(session);
       const resumePrompt = resumePromptFor(phase, {
         targetBranch,
         addressFindingsResult: session?.addressFindingsReportKind !== undefined,
@@ -1498,7 +1500,15 @@ export class BuildPipelineLifecycle {
         {
           iteration,
           order: restartStepOrder(restart),
-          deliverySession: selectedPhase === "resolve-conflicts" ? named : undefined,
+          // PR and resolver sessions alternate within one round: restarting
+          // a named one replaces it and what followed, never the conflict
+          // handoffs before it. A PR session with no handoff before it is the
+          // round's first publication, and its restart replaces the round's.
+          deliverySession:
+            selectedPhase === "resolve-conflicts" ||
+            (selectedPhase === "pr" && named && followsConflictHandoff(candidate, named))
+              ? named
+              : undefined,
         },
         rewindId,
         at,

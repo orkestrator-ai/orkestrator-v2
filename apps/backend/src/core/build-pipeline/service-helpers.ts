@@ -575,6 +575,8 @@ export type PullRequestDetection = {
   state: (typeof PULL_REQUEST_DETECTION_STATES)[number];
   hasMergeConflicts: boolean | null;
   baseBranch?: string;
+  /** The commit GitHub reports as the PR's head; absent or null when it did not say. */
+  headSha?: string | null;
 };
 
 /** Why this observation cannot be recorded against the PR stage's pinned base. */

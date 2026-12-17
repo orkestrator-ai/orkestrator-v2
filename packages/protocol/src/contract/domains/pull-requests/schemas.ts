@@ -318,6 +318,8 @@ export const PrDetectionSchema = Schema.NullOr(
     hasMergeConflicts: Schema.NullOr(Schema.Boolean),
     checkSummary: Schema.optional(Schema.NullOr(PrCheckSummarySchema)),
     baseBranch: Schema.optionalKey(Schema.String),
+    /** The commit GitHub reports as the PR's head; absent when it did not say. */
+    headSha: Schema.optionalKey(Schema.String),
   }),
 ).annotate({ identifier: "PrDetection" });
 export type PrDetection = typeof PrDetectionSchema.Type;

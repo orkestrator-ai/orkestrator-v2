@@ -167,6 +167,11 @@ async function checkPublication(
   const { environment, base, branch } = target;
   let result;
   try {
+    // Graph publication keeps its narrower base rule; the shared check
+    // accepts every name a pull request may target.
+    if (!/^[A-Za-z0-9._/-]{1,200}$/.test(base)) {
+      throw new Error("The pull request needs a valid base distinct from the workspace branch");
+    }
     result = await checkPullRequestMerge(
       { shell, environment, signal: ctx.signal },
       base,

@@ -1093,15 +1093,48 @@ Resuming a paused Push session explicitly forbids opening or editing a PR.
 
   The PR model checks the exact remote base without local merge drivers before
   pushing and again before each GitHub write. On conflict it stops without
-  merging. The backend checks the workspace head against origin. When there
-  is no matching open PR or the push is missing, it independently checks the
-  fetched base using the graph publisher's driver-free merge check.
-  A confirmed conflict is recorded on that PR session (`prPublication`).
-  Resolve conflicts uses its own configured model, commits locally with the
-  repository's merge tooling and validation, and hands a clean checkout back to a fresh PR
-  session on the same target. The graph shows the next PR attempt ahead.
-  If a conflict remains after three handoffs, the pipeline stops for intervention. A restart
-  from a local resolver supersedes any later publication attempts too.
+  merging. The backend checks the workspace head against origin. It skips the
+  merge check only when the workspace and origin both hold a commit whose
+  publication is settled: the head GitHub reports for a matching open PR, or
+  the commit this session already proved pushed. Otherwise it checks the
+  fetched base using the graph publisher's driver-free merge check
+  (`build-pipeline/branch-push.ts`), which accepts every base name a PR may
+  target. Git's own error output from these checks goes to the backend log
+  only; the stage fails with a fixed message, so nothing from stderr reaches a
+  Linear or GitHub comment.
+
+  The result is recorded on that PR session (`prPublication`) with the commit
+  judged (`prPublishedHead`), origin's commit (`prRemoteHead`) and when it was
+  first recorded (`prCheckedAt`); `build-pipeline/pr-publication.ts` holds the
+  rules. A pushed proof is rechecked on every supervisor pass and stops
+  counting once the workspace or origin moves. A merged PR counts only when
+  its head is the workspace commit (GitHub keeps it after the branch is
+  deleted); an older merged PR of a reused branch is ignored. GitHub's
+  mergeability counts only for the PR head that is the judged commit, so a
+  report about the previous push is waited out. Waiting for GitHub to list
+  the PR or report mergeability is bounded at ten minutes after the push was
+  proven; then the stage fails with a retry, because the PR session may have
+  stopped before its GitHub write.
+
+  Resolve conflicts uses its own configured model. It fetches the target by
+  its exact ref and merges the fetched commit, never `origin/<target>`, which
+  a single-branch clone or a narrowed refspec leaves stale. It commits locally
+  with the repository's merge tooling and validation and hands back to a fresh
+  PR session on the same target once Git has no merge, rebase, cherry-pick or
+  revert in progress, no conflicted index entry, and no tracked change beyond
+  the ones already uncommitted at the handoff (`prTrackedBaseline`, a digest).
+  Untracked files never block it. The graph shows the next PR attempt ahead.
+  If a conflict remains after three handoffs, the pipeline stops for
+  intervention; retrying the stage counts handoffs afresh from the failed
+  session, and a restart supersedes them. Restarting a resolver, or a PR
+  session that follows a conflict handoff, supersedes only that session and
+  what followed it.
+
+  A code rewind's force-push authority is consumed by the first PR or Push
+  session that reached origin, including one that pushed and then stopped on
+  a conflict. When the force-push is still owed after an unpushed conflict,
+  the next PR prompt pins the lease to the commit origin held at that
+  conflict's check, so a push someone made since is refused.
 
   If GitHub reports a conflict on the published PR, Resolve conflicts pushes
   the resolution directly and the supervisor checks GitHub again. Neither

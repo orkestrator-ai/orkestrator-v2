@@ -88,6 +88,7 @@ import {
   type EnvironmentGit,
 } from "../workspace-code-rewind.js";
 import type { WorkspaceWriters } from "../workspace-writers.js";
+import type { LocalResolutionState, PublicationEvidence } from "./branch-push.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("build-pipeline");
@@ -149,12 +150,23 @@ export type BuildPipelineServiceOptions = {
    * the push session's own report is taken as it stands.
    */
   branchPushState?: (environmentId: string) => Promise<BranchPushState>;
-  /** Distinguish a blocked publication from a PR GitHub has yet to index. */
+  /**
+   * Distinguish a blocked publication from a PR GitHub has yet to index.
+   * `acceptedHead` is a commit whose publication is settled already (a
+   * matching open PR's head, or this session's earlier proof): when the
+   * workspace and origin still hold it, the merge check is skipped.
+   */
   publicationState?: (
     environmentId: string,
     target: string,
-    matchingPr: boolean,
-  ) => Promise<"pushed" | "conflict">;
+    acceptedHead: string | null,
+  ) => Promise<PublicationEvidence>;
+  /**
+   * Git's state after a local conflict resolution: an unfinished operation,
+   * unmerged entries and the tracked paths left uncommitted. Absent: the
+   * worktree probe must report a clean checkout.
+   */
+  localResolutionState?: (environmentId: string) => Promise<LocalResolutionState>;
   /** Rechecks an identified PR when the branch listing did not include its base. */
   lookupPullRequest?: (
     environment: Environment,

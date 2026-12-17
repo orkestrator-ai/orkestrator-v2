@@ -270,7 +270,9 @@ describe("delivery after a passed Verify", () => {
           (snapshot) => snapshot.phase === "resolving-conflicts",
         );
         expect(resolving.delivery?.targetBranch).toBe("dev");
-        expect(provider.sent.at(-1)?.prompt).toContain("merge origin/dev");
+        expect(provider.sent.at(-1)?.prompt).toContain(
+          'git fetch --no-tags origin "refs/heads/dev"',
+        );
 
         await storage.updateRepositoryConfig("project-1", {
           defaultBranch: "main",
@@ -1139,119 +1141,4 @@ test("an identical feature retry follows the user's edited policy through Verify
     },
     { realKanban: true },
   );
-});
-
-describe("PR publication and conflict resolution", () => {
-  test("a blocked publication hands off locally and returns to the PR model on the pinned target", async () => {
-    const checks: Array<[string, boolean]> = [];
-    await withService(
-      async (service, storage, provider, _invocations, controls) => {
-        await storage.updateRepositoryConfig("project-1", {
-          defaultBranch: "main",
-          prBaseBranch: "dev",
-        });
-        const detected = { ...controls.detection!, baseBranch: "dev" };
-        controls.detection = null;
-        provider.runningPhases.add("resolve-conflicts");
-        const { id } = await service.start(
-          startInput({
-            steps: {
-              pr: { agent: "claude", model: "small-pr" },
-              "resolve-conflicts": { agent: "claude", model: "strong-resolver" },
-            },
-          }),
-        );
-        const resolving = await advanceUntil(
-          service,
-          storage,
-          id,
-          (p) => p.phase === "resolving-conflicts",
-        );
-        expect(resolving.sessions.at(-2)?.prPublication).toBe("conflict");
-        expect(resolving.shippedPullRequestUrl).toBeUndefined();
-        expect(provider.sent.at(-1)?.prompt).toContain("Do not push the branch");
-        expect(provider.sent.at(-1)?.prompt).toContain("merge origin/dev");
-        await service.pause(id);
-        await storage.updateRepositoryConfig("project-1", {
-          defaultBranch: "main",
-          prBaseBranch: "release",
-        });
-        provider.runningPhases.delete("resolve-conflicts");
-        await service.resume(id);
-        await service.advanceNow(id);
-        expect(
-          provider.sent.some(({ prompt }) =>
-            prompt.includes("Do not push or change any pull request"),
-          ),
-        ).toBe(true);
-        await advanceUntil(service, storage, id, (p) => p.phase === "creating-pr");
-        expect(provider.sent.at(-1)?.prompt).toContain("gh pr create --base dev");
-        controls.detection = detected;
-        const result = await advanceUntil(service, storage, id, finished);
-        expect(result.phase).toBe("complete");
-        expect(checks).toEqual([
-          ["dev", false],
-          ["dev", true],
-        ]);
-        expect(provider.created.slice(-3).map((c) => [c.phase, c.options?.model])).toEqual([
-          ["pr", "small-pr"],
-          ["resolve-conflicts", "strong-resolver"],
-          ["pr", "small-pr"],
-        ]);
-      },
-      {
-        publicationState: async (_id, target, matches) => {
-          checks.push([target, matches]);
-          return matches ? "pushed" : "conflict";
-        },
-      },
-    );
-  });
-
-  test("waits for GitHub to compute mergeability before deciding whether to resolve", async () => {
-    await withService(async (service, storage, provider, _invocations, controls) => {
-      controls.detection = { ...controls.detection!, hasMergeConflicts: null };
-      const { id } = await service.start(startInput());
-      await advanceUntil(service, storage, id, (p) => p.phase === "creating-pr");
-      await service.advanceNow(id);
-      expect((await pipeline(storage, id)).phase).toBe("creating-pr");
-      controls.detection = { ...controls.detection!, hasMergeConflicts: true };
-      await service.advanceNow(id);
-      expect((await pipeline(storage, id)).phase).toBe("resolving-conflicts");
-      expect(provider.sent.at(-1)?.prompt).toContain("push it");
-      controls.detection = { ...controls.detection!, hasMergeConflicts: false };
-      expect((await advanceUntil(service, storage, id, finished)).phase).toBe("complete");
-      expect(provider.created.filter((c) => c.phase === "pr")).toHaveLength(1);
-    });
-  });
-
-  test("unfinished local resolution stays with the resolver", async () => {
-    await withService(
-      async (service, storage, provider, _invocations, controls) => {
-        controls.detection = null;
-        const { id } = await service.start(startInput());
-        await advanceUntil(service, storage, id, (p) => p.phase === "resolving-conflicts");
-        controls.uncommittedPaths = ["unfinished.ts"];
-        const result = await advanceUntil(service, storage, id, finished);
-        expect(result.failureContext?.phase).toBe("resolving-conflicts");
-        expect(provider.created.filter((c) => c.phase === "pr")).toHaveLength(1);
-        await service.retryStage(id);
-        expect(provider.sent.at(-1)?.prompt).toContain("Do not push the branch");
-      },
-      { publicationState: async () => "conflict" },
-    );
-  });
-
-  test("bounds repeated conflicts even with a previous PR still visible", async () => {
-    await withService(
-      async (service, storage, provider) => {
-        const { id } = await service.start(startInput());
-        const result = await advanceUntil(service, storage, id, finished);
-        expect(result.phase).toBe("failed");
-        expect(result.error).toContain("three resolution attempts");
-        expect(provider.created.filter((c) => c.phase === "resolve-conflicts")).toHaveLength(3);
-      },
-      { publicationState: async () => "conflict" },
-    );
-  });
 });

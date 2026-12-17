@@ -1,3 +1,4 @@
+import { isSafeReviewTargetBranch } from "@orkestrator/protocol/review-workflow";
 import type { GraphEnvironmentShell } from "./graph/index.js";
 import type { Environment } from "./models.js";
 
@@ -66,7 +67,9 @@ export async function checkPullRequestMerge(
   const { shell, environment, signal } = target;
   const options = { signal };
   if (!FULL_COMMIT.test(head)) throw new Error("Expected the full workspace commit");
-  if (base === branch || !/^[A-Za-z0-9._/-]{1,200}$/.test(base)) {
+  // The same names a pull request may target (`+`, `@`, up to 255
+  // characters); Git's own ref rules below refuse the rest.
+  if (base === branch || !isSafeReviewTargetBranch(base)) {
     throw new Error("The pull request needs a valid base distinct from the workspace branch");
   }
   await shell.git(environment, ["check-ref-format", `refs/heads/${base}`], options);

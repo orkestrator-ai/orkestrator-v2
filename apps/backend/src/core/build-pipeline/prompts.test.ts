@@ -1683,8 +1683,8 @@ describe("build pipeline prompts", () => {
       resolveConflictsLocallyPrompt("develop"),
     ]) {
       expect(prompt).toContain(MERGE_REPOSITORY_TOOLING_INSTRUCTION);
-      expect(prompt).toContain("Before you finish, fetch origin again.");
-      expect(prompt).toContain("git merge-tree --write-tree --name-only HEAD origin/develop");
+      expect(prompt).toContain("Before you finish, fetch develop again the same way");
+      expect(prompt).toContain('git merge-tree --write-tree --name-only HEAD "$base_sha"');
       expect(prompt).toContain("Stop after three passes");
     }
   });
@@ -1698,7 +1698,11 @@ describe("build pipeline prompts", () => {
   test("resolveConflictsPrompt identifies the remote target and validation", () => {
     const prompt = resolveConflictsPrompt("develop");
 
-    expect(prompt).toContain("origin/develop");
+    // A restricted refspec can leave origin/develop stale: merge the fetched commit.
+    expect(prompt).toContain('git fetch --no-tags origin "refs/heads/develop"');
+    expect(prompt).toContain("base_sha=$(git rev-parse --verify 'FETCH_HEAD^{commit}')");
+    expect(prompt).toContain('Merge "$base_sha"');
+    expect(prompt).toContain("never `origin/develop`");
     expect(prompt).toContain("resolve every merge conflict");
     expect(prompt).toContain("Choose validation from the repository's instructions");
     expect(prompt).toContain("Confirm no conflict markers remain");
@@ -1711,8 +1715,8 @@ describe("build pipeline prompts", () => {
     ]) {
       const paragraphs = prompt.split("\n\n");
       expect(paragraphs.length).toBeGreaterThanOrEqual(8);
-      expect(paragraphs[0]).toBe(
-        "Fetch origin, merge origin/develop, and resolve every merge conflict correctly.",
+      expect(paragraphs[0]).toStartWith(
+        'Fetch the target with `git fetch --no-tags origin "refs/heads/develop"`',
       );
       expect(paragraphs.some((p) => p.startsWith("Documentation-only conflicts:"))).toBe(true);
       expect(paragraphs.some((p) => p.startsWith("Code conflicts:"))).toBe(true);

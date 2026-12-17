@@ -1212,14 +1212,22 @@ export function prPrompt(
   options: {
     existingPullRequestUrl?: string;
     forcePushUpstream?: string;
+    /** The origin commit the force-push's lease must find (`forcePushExpectedHead`). */
+    forcePushExpected?: string;
     followUps?: readonly PipelineFollowUp[];
     followUpsPath?: string;
   } = {},
 ): string {
   const existing = options.existingPullRequestUrl?.trim();
   const upstream = options.forcePushUpstream?.trim().replaceAll("`", "'");
+  const expected = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(options.forcePushExpected ?? "")
+    ? options.forcePushExpected
+    : undefined;
+  const lease = expected
+    ? `\`git push --force-with-lease="refs/heads/$head_branch:${expected}" origin "HEAD:refs/heads/$head_branch"\`, which succeeds only while origin still has ${expected}, the commit it held when this pipeline last checked`
+    : "`git push --force-with-lease`";
   const pushStep = upstream
-    ? `3. This branch was rewound on purpose: \`${upstream}\` still has commits that are no longer on it. Push the current branch with \`git push --force-with-lease\`. Never use plain \`--force\`, and never pull, merge or rebase the remote commits back in. If the lease is refused, stop and report it.`
+    ? `3. This branch was rewound on purpose: \`${upstream}\` still has commits that are no longer on it. Push the current branch with ${lease}. Never use plain \`--force\`, and never pull, merge or rebase the remote commits back in. If the lease is refused, stop and report it.`
     : "3. Push the current branch to origin.";
   const createStep = existing
     ? `4. This build already opened a pull request: ${existing}. Do not create another one. Update that pull request's base, title and description using \`gh pr edit --base ${targetBranch}\`. If it is closed, follow the base confirmation rule below before reopening it.`
@@ -1274,8 +1282,18 @@ export const MERGE_REPOSITORY_TOOLING_INSTRUCTION =
  * needed right after the push. One more fetch before finishing catches that.
  */
 function baseCatchUpInstruction(targetBranch: string): string {
-  const base = `origin/${targetBranch}`;
-  return `Before you finish, fetch origin again. When ${base} has moved on and this branch no longer merges with it cleanly (\`git merge-tree --write-tree --name-only HEAD ${base}\` exits non-zero), merge and resolve again the same way. Stop after three passes and report that the base keeps moving.`;
+  return `Before you finish, fetch ${targetBranch} again the same way and set base_sha to the new fetched commit. When this branch no longer merges with it cleanly (\`git merge-tree --write-tree --name-only HEAD "$base_sha"\` exits non-zero), merge and resolve again the same way. Stop after three passes and report that the base keeps moving.`;
+}
+
+/**
+ * How a resolver reads the target. A generic `git fetch origin` does not
+ * update `origin/<target>` when the clone tracks only its own branch (a
+ * single-branch clone, a narrowed refspec), and the preflight that found the
+ * conflict fetched by commit without touching tracking refs. So the target is
+ * fetched by its exact ref and merged by the commit that fetch returned.
+ */
+function resolverBaseFetchInstruction(targetBranch: string): string {
+  return `Fetch the target with \`git fetch --no-tags origin "refs/heads/${targetBranch}"\` followed immediately by \`base_sha=$(git rev-parse --verify 'FETCH_HEAD^{commit}')\`; stop if either fails. Merge "$base_sha" and resolve every merge conflict correctly. Use that fetched commit for every merge and check, never \`origin/${targetBranch}\` or a local ${targetBranch} branch, which can be stale.`;
 }
 
 /** Keeps a long list of follow-ups from crowding out the rest of the PR prompt. */
@@ -1410,7 +1428,7 @@ export const MERGE_RESOLUTION_VALIDATION_INSTRUCTION = [
 ].join("\n\n");
 
 export function resolveConflictsPrompt(targetBranch: string): string {
-  return `Fetch origin, merge origin/${targetBranch}, and resolve every merge conflict correctly.
+  return `${resolverBaseFetchInstruction(targetBranch)}
 
 ${MERGE_REPOSITORY_TOOLING_INSTRUCTION}
 
@@ -1429,7 +1447,7 @@ export function resolveConflictsLocallyPrompt(
   targetBranch: string,
   publisher: "system" | "pr" = "system",
 ): string {
-  return `Fetch origin, merge origin/${targetBranch}, and resolve every merge conflict correctly.
+  return `${resolverBaseFetchInstruction(targetBranch)}
 
 ${MERGE_REPOSITORY_TOOLING_INSTRUCTION}
 

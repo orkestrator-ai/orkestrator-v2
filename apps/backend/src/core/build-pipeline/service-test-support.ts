@@ -205,6 +205,7 @@ export async function withService(
         state: "open" | "merged" | "closed";
         hasMergeConflicts: boolean | null;
         baseBranch?: string;
+        headSha?: string;
       } | null;
       failCommands: Set<string>;
       failCommandsOnce: Map<string, number>;
@@ -239,6 +240,7 @@ export async function withService(
     environmentGit?: EnvironmentGit;
     /** Origin's copy of the branch, for `push-no-pr` delivery tests. */
     publicationState?: BuildPipelineServiceOptions["publicationState"];
+    localResolutionState?: BuildPipelineServiceOptions["localResolutionState"];
     branchPushState?: BuildPipelineServiceOptions["branchPushState"];
     lookupPullRequest?: BuildPipelineServiceOptions["lookupPullRequest"];
     environmentFence?: EnvironmentMutationFence;
@@ -301,6 +303,7 @@ export async function withService(
       state: "open" | "merged" | "closed";
       hasMergeConflicts: boolean | null;
       baseBranch?: string;
+      headSha?: string;
     } | null,
     failCommands: new Set<string>(),
     // Counts down a command's remaining transient failures, so a test can make
@@ -465,6 +468,7 @@ export async function withService(
     writeGitHubComment: options.writeGitHubComment,
     restoreGitHubComment: options.restoreGitHubComment,
     publicationState: options.publicationState,
+    localResolutionState: options.localResolutionState,
     branchPushState: options.branchPushState,
     lookupPullRequest: options.lookupPullRequest,
     environmentFence: options.environmentFence,

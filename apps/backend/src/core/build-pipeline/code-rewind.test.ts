@@ -7,12 +7,14 @@ import {
 import {
   codeRewindBackupRef,
   codeRewindStateBlocker,
+  forcePushExpectedHead,
   forcePushUpstream,
   inspectCodeRewind,
   resetWorktreeToCommit,
   type EnvironmentGit,
 } from "./code-rewind.js";
 import { EnvironmentUnavailableError } from "../workspace-code-rewind.js";
+import { prPrompt } from "./prompts.js";
 
 const TARGET = "b".repeat(40);
 const HEAD = "c".repeat(40);
@@ -178,5 +180,76 @@ describe("code rewind rules", () => {
         sessions: [],
       }),
     ).toBeUndefined();
+  });
+
+  test("a rewind pushed before a conflict was found is not force-pushed again", () => {
+    const rewind: PipelineRewind = {
+      id: "rewind-1",
+      at: "2026-10-28T10:00:00.000Z",
+      fromPhase: "complete",
+      fromIteration: 0,
+      iteration: 0,
+      step: { kind: "session", phase: "build" },
+      supersededSessions: 5,
+      code: {
+        from: HEAD,
+        to: TARGET,
+        droppedCommits: 3,
+        backupRef: "refs/orkestrator/build-pipeline-rewinds/p/rewind-1",
+        upstream: "origin/build",
+        upstreamCommitsDropped: 2,
+      },
+    };
+    const ship = (overrides: Partial<PipelineSession>): PipelineSession => ({
+      phase: "pr",
+      iteration: 0,
+      sessionKey: "ship",
+      sdkSessionId: "ship",
+      status: "idle",
+      startedAt: "2026-10-28T11:00:00.000Z",
+      label: "PR",
+      ...overrides,
+    });
+    // The PR session force-pushed, then its second check found the base had moved.
+    const pushedThenConflict = ship({
+      prPublication: "conflict",
+      prPublishedHead: TARGET,
+      prRemoteHead: TARGET,
+    });
+    expect(
+      forcePushUpstream({ rewinds: [rewind], sessions: [pushedThenConflict] }),
+    ).toBeUndefined();
+    expect(
+      forcePushExpectedHead({ rewinds: [rewind], sessions: [pushedThenConflict] }),
+    ).toBeUndefined();
+    // It stopped before pushing: origin still held the dropped commits. The
+    // next PR session's lease is pinned to what origin held then, even when a
+    // resolver's fetch has moved the tracking ref, and later observations
+    // (which could include someone else's push) do not loosen it.
+    const stoppedFirst = ship({
+      prPublication: "conflict",
+      prPublishedHead: TARGET,
+      prRemoteHead: HEAD,
+    });
+    const later = ship({
+      sessionKey: "ship-2",
+      startedAt: "2026-10-28T12:00:00.000Z",
+      prPublication: "conflict",
+      prPublishedHead: TARGET,
+      prRemoteHead: "d".repeat(40),
+    });
+    const pending = { rewinds: [rewind], sessions: [stoppedFirst, later] };
+    expect(forcePushUpstream(pending)).toBe("origin/build");
+    expect(forcePushExpectedHead(pending)).toBe(HEAD);
+    const prompt = prPrompt("main", {
+      forcePushUpstream: forcePushUpstream(pending),
+      forcePushExpected: forcePushExpectedHead(pending),
+    });
+    expect(prompt).toContain(
+      `git push --force-with-lease="refs/heads/$head_branch:${HEAD}" origin "HEAD:refs/heads/$head_branch"`,
+    );
+    expect(prompt).not.toContain("`git push --force-with-lease`");
+    // Without an observation the lease stays implicit.
+    expect(forcePushExpectedHead({ rewinds: [rewind], sessions: [] })).toBeUndefined();
   });
 });

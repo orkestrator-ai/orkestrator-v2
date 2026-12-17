@@ -34,7 +34,7 @@ import type { ReviewPackageReference } from "@orkestrator/protocol/review-workfl
 import { STRUCTURED_REVIEW_REPORT_JSON_SCHEMA } from "@orkestrator/protocol/structured-review";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
 import { sessionAgent, VERIFICATION_SCHEMA } from "./service-helpers.js";
-import { forcePushUpstream } from "./code-rewind.js";
+import { forcePushExpectedHead, forcePushUpstream } from "./code-rewind.js";
 import {
   addressFindingsReportPrompt,
   addressFindingsValidationInstruction,
@@ -254,6 +254,7 @@ export class BuildPipelineStagePrompts {
         ? ((await this.ctx.storage.getEnvironment(pipeline.environmentId))?.prUrl ?? undefined)
         : undefined;
       const forcePush = forcePushUpstream(pipeline);
+      const forcePushExpected = forcePushExpectedHead(pipeline);
       const followUps = pipelineFollowUps(pipeline);
       const evidence = pullRequestFollowUpEvidence(followUps);
       let followUpsPath: string | undefined;
@@ -274,6 +275,7 @@ export class BuildPipelineStagePrompts {
         prompt: prPrompt(pipeline.delivery?.targetBranch ?? target, {
           ...(existingPullRequestUrl ? { existingPullRequestUrl } : {}),
           ...(forcePush ? { forcePushUpstream: forcePush } : {}),
+          ...(forcePushExpected ? { forcePushExpected } : {}),
           followUps,
           followUpsPath,
         }),

@@ -51,6 +51,7 @@ import {
   nativeAgentSteerRejectionMessage,
   normalizePendingSignIn,
   NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS,
+  NATIVE_AGENT_READ_OVERLOADED,
   nativeAsyncQuestionRequestId,
   nativeAsyncQuestionItemId,
   withResolvedNativeComposerModel,
@@ -1675,6 +1676,18 @@ export function SharedNativeAgentController({
     },
     [applyControls],
   );
+  // A busy backend leaves the conversation readable. Keep genuine failures
+  // from the other part visible and leave all authority checks in place.
+  const transcriptFailure =
+    transcriptError === NATIVE_AGENT_READ_OVERLOADED ? null : transcriptError;
+  const stateFailure =
+    sessionStateError === NATIVE_AGENT_READ_OVERLOADED ? null : sessionStateError;
+  const readDelayed =
+    !transcriptFailure &&
+    !stateFailure &&
+    !runtimeError &&
+    (transcriptError === NATIVE_AGENT_READ_OVERLOADED ||
+      sessionStateError === NATIVE_AGENT_READ_OVERLOADED);
   const phase = projection?.turn.phase;
   const settingsLocked =
     queueEditPending || isSubmitting || (phase !== "idle" && phase !== "error");
@@ -1739,7 +1752,7 @@ export function SharedNativeAgentController({
         <LaunchingAgentStatus label={label} />
       ) : phase === "recovering" ? (
         <span role="status" className="text-xs">
-          Reconnecting to {label}…
+          {readDelayed ? "Checking for updates…" : `Reconnecting to ${label}…`}
         </span>
       ) : (
         agentTurnActivityStatus(label, { compacting, thinkingTokens })
@@ -1751,6 +1764,7 @@ export function SharedNativeAgentController({
       isStopping,
       label,
       launchingSession,
+      readDelayed,
       phase,
       setupInTranscript,
       startingTurn,
@@ -3728,8 +3742,8 @@ export function SharedNativeAgentController({
   // backend answers a held conversation's reads from saved data.
   const errorMessage =
     submissionError ??
-    transcriptError ??
-    sessionStateError ??
+    transcriptFailure ??
+    stateFailure ??
     (sendingHeld ? null : (runtimeError ?? projection?.turn.error ?? null));
   // An uninitialized inactive tab has neither a projection nor an in-flight
   // refresh. That is still a pending connection, not a failed one: newly added
@@ -3744,14 +3758,15 @@ export function SharedNativeAgentController({
   // win over the previous completed-read/error, or the only recovery control
   // stays on screen while the reconnect is already running.
   const connectionState =
-    transcriptError || sessionStateError
+    transcriptFailure || stateFailure
       ? ("error" as const)
       : sendingHeld
         ? isRefreshing || transcriptRefreshing
           ? ("connecting" as const)
           : ("connected" as const)
         : ((sessionStateAuthoritative ? projection?.connection : undefined) ??
-          (isRefreshing ||
+          (readDelayed ||
+          isRefreshing ||
           transcriptRefreshing ||
           sessionStateRefreshing ||
           sessionStateAvailability === "refreshing"
@@ -3818,7 +3833,7 @@ export function SharedNativeAgentController({
   ]);
   // Visibility unmounts retain the intent in the compose store. Reconcile it
   // before replay, including expiry while hidden and provider-session changes.
-  const sessionStateFailure = sessionStateError ?? runtimeError;
+  const sessionStateFailure = stateFailure ?? runtimeError;
   const heldSessionId = projection?.sessionId ?? data.sessionId;
   useEffect(() => {
     if (!heldSubmit) return;
@@ -4893,6 +4908,7 @@ export function SharedNativeAgentController({
       // bare paths instead of pictures.
       containerId={data.containerId}
       connectionState={connectionState}
+      readDelayed={readDelayed}
       pushRecovering={pushRecovering}
       sessionEstablished={hasEstablishedSession}
       transcriptRefreshing={transcriptRefreshing}
@@ -4908,7 +4924,8 @@ export function SharedNativeAgentController({
       }
       errorMessage={errorMessage}
       onRetry={() => {
-        void connect();
+        if (readDelayed) void refresh({ manual: true });
+        else void connect();
       }}
       coordinatorActionHistory={coordinatorActionHistory}
       coordinatorInteractions={allInteractions}

@@ -24,7 +24,7 @@ export function NativeDockNoticeFixture() {
   return (
     <main className="flex h-dvh flex-col bg-background text-foreground">
       <nav aria-label="Fixture controls" className="flex shrink-0 flex-wrap gap-2 p-2">
-        {["none", "error", "desync", "refresh"].map((value) => (
+        {["none", "error", "desync", "refresh", "busy", "initial busy"].map((value) => (
           <button key={value} onClick={() => setNotice(value)}>
             {value}
           </button>
@@ -38,14 +38,17 @@ export function NativeDockNoticeFixture() {
           platform="codex"
           agentExpansionScope="fixture-dock-notice"
           isActive
-          connectionState={notice === "error" ? "error" : "connected"}
-          displayAvailable
-          sessionEstablished
+          connectionState={
+            notice === "error" ? "error" : notice.endsWith("busy") ? "connecting" : "connected"
+          }
+          readDelayed={notice.endsWith("busy")}
+          displayAvailable={notice !== "initial busy"}
+          sessionEstablished={notice !== "initial busy"}
           transcriptRefreshing={notice === "refresh"}
           desynced={notice === "desync"}
           onRetry={() => setNotice("none")}
           errorMessage="Unable to reconnect. The saved conversation remains readable."
-          messages={messages}
+          messages={notice === "initial busy" ? [] : messages}
           isLoading={false}
           elapsedSeconds={null}
           finalElapsedSeconds={null}

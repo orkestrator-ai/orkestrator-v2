@@ -1,3 +1,4 @@
+import { NativeReadBackoff } from "./native-read-backoff";
 import type { EstablishedNativeAgentSession } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { unreadResultActivityAt, type UnreadResultRead } from "@/lib/unread-result-view";
@@ -48,6 +49,7 @@ import {
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
   mergeNativeAgentDiscoveryAnswer,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
+  NATIVE_AGENT_READ_OVERLOADED,
   nativeAgentCapabilities,
   withResolvedNativeComposerModel,
 } from "@orkestrator/protocol/native-agent";
@@ -1069,6 +1071,16 @@ export function useNativeAgentSession<TMessage = unknown>({
     >(null);
   /** Background-read invalidation, owned by the read coordinator below. */
   const coordinatedInvalidateRef = useRef<() => void>(() => {});
+  const readBackoff = useRef<NativeReadBackoff | null>(null);
+  useLayoutEffect(() => {
+    if (!enabled || !isActive) return;
+    const backoff = new NativeReadBackoff();
+    readBackoff.current = backoff;
+    return () => {
+      backoff.reset();
+      readBackoff.current = null;
+    };
+  }, [scope, environmentId, platform, sessionKey, enabled, isActive]);
   const pendingDispatchRef = useRef<{
     prompt: string;
     requestId: string;
@@ -2190,6 +2202,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       )
         return null;
       const background = options?.manual === false;
+      const backoff = readBackoff.current;
+      if (background && backoff?.waiting) return projectionRef.current;
+      if (!background) backoff?.reset();
       // Sample the badge before issuing any read. A response already in
       // flight when this event arrived cannot cover it.
       const unreadActivityAt = unreadResultActivityAt(
@@ -2790,6 +2805,16 @@ export function useNativeAgentSession<TMessage = unknown>({
         }
 
         await Promise.allSettled([transcriptRead, stateRead]);
+        if (stillCurrent() && backoff && backoff === readBackoff.current) {
+          if (
+            transcriptErrorRef.current === NATIVE_AGENT_READ_OVERLOADED ||
+            sessionStateErrorRef.current === NATIVE_AGENT_READ_OVERLOADED
+          ) {
+            backoff.retry(() => coordinatedInvalidateRef.current());
+          } else {
+            backoff.reset();
+          }
+        }
         if (
           stillCurrent() &&
           unreadActivityAt !== undefined &&

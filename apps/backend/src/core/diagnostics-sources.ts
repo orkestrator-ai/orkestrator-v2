@@ -100,9 +100,14 @@ export async function diagnosticsSources(
       },
       {
         path: "progressive-reads.json",
-        description: "Timings of the latest transcript, state and discovery reads.",
+        description: "Read timings, concurrency limits reached and active slot ages.",
         read: () =>
-          context.nativeAgents ? { samples: context.nativeAgents.progressiveReadSamples() } : null,
+          context.nativeAgents
+            ? {
+                samples: context.nativeAgents.progressiveReadSamples(),
+                pressure: context.nativeAgents.progressiveReadPressure(),
+              }
+            : null,
         absentAs: "Native agents are not running in this backend.",
       },
       {

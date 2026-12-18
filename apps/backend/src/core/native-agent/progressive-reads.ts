@@ -17,6 +17,7 @@ import {
   type NativeAgentSessionStateView,
   type NativeAgentViewIdentity,
 } from "@orkestrator/protocol/native-agent";
+import { ProgressiveAdmission } from "./progressive-admission.js";
 import { randomUUID } from "node:crypto";
 import {
   ProgressiveReadMetrics,
@@ -37,7 +38,7 @@ import { encodedBytesWithMessages } from "./projection-encoding.js";
 export const OBSERVED_SETTLED_SHARE_MS = 750;
 const MAX_OBSERVED_SETTLED = 2_048;
 const MAX_OBSERVED_SETTLED_BYTES = 16 * 1024 * 1024;
-const MAX_PROGRESSIVE_SOURCE_READS = 8;
+
 const MAX_OBSERVER_SOURCE_READS = 6;
 const MAX_QUEUED_OBSERVER_READS = 1024;
 const DISCOVERY_KEY_PREFIX = "\0progressive-v1\0discovery:";
@@ -129,6 +130,9 @@ export class NativeAgentProgressiveReads {
 
   /** Wait for every joined and trailing read to settle (shutdown). */
   async settle(): Promise<void> {
+    this.admission.cancel();
+    for (const queued of this.observerQueue.values()) queued.cancel();
+    this.observerQueue.clear();
     await Promise.allSettled(this.progressiveReads.values());
     await Promise.allSettled(this.progressiveTrailing.values());
   }
@@ -211,6 +215,12 @@ export class NativeAgentProgressiveReads {
   private observedShareBytes = 0;
   private observedShareTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly observedSessions = new Map<string, number>();
+  private readonly admission = new ProgressiveAdmission((key) => this.observedSessions.has(key));
+
+  progressiveReadPressure() {
+    return this.admission.diagnostics();
+  }
+
   private readonly observedSettled = new Map<
     string,
     { value: unknown; epoch: number; expiresAt: number; bytes: number }
@@ -298,6 +308,7 @@ export class NativeAgentProgressiveReads {
     for (const queued of this.observerQueue.values()) queued.cancel();
     this.observerQueue.clear();
     this.observedSessions.clear();
+    this.admission.clear();
     this.progressiveReads.clear();
     this.progressiveReadWaiters.clear();
     this.progressiveReadWaiterCount = 0;
@@ -359,6 +370,7 @@ export class NativeAgentProgressiveReads {
     for (const [key, request] of this.progressiveRequests) {
       if (request.environmentId !== environmentId) continue;
       request.forgotten = true;
+      this.admission.cancel(key);
       sessionKeys.add(key);
     }
   }
@@ -415,28 +427,40 @@ export class NativeAgentProgressiveReads {
     };
   }
 
+  private pendingRead(key: string) {
+    return this.progressiveReads.get(key) ?? this.admission.pending(key);
+  }
+
+  // Waiting for a conditional read before a fresh read consumes the same
+  // budget as joining it. Only the source failure may be ignored in that case.
+  private join<T>(key: string, pending: Promise<T>, drain = false) {
+    const waiters = this.progressiveReadWaiters.get(key) ?? 0;
+    if (waiters >= 32 || this.progressiveReadWaiterCount >= 512) {
+      return Promise.reject(this.admission.overload(waiters >= 32 ? "keyWaiters" : "totalWaiters"));
+    }
+    this.progressiveReadWaiters.set(key, waiters + 1);
+    this.progressiveReadWaiterCount += 1;
+    const result = drain ? pending.catch(() => undefined) : pending;
+    return result.finally(() => {
+      const remaining = Math.max(0, (this.progressiveReadWaiters.get(key) ?? 1) - 1);
+      if (remaining === 0) this.progressiveReadWaiters.delete(key);
+      else this.progressiveReadWaiters.set(key, remaining);
+      this.progressiveReadWaiterCount = Math.max(0, this.progressiveReadWaiterCount - 1);
+    });
+  }
+
   /** Join equivalent source work; one renderer leaving never cancels the read. */
   progressiveRead<T>(key: string, read: () => Promise<T>, sessionKey?: string): Promise<T> {
-    const pending = this.progressiveReads.get(key) as Promise<T> | undefined;
-    if (pending) {
-      const waiters = this.progressiveReadWaiters.get(key) ?? 0;
-      if (waiters >= 32 || this.progressiveReadWaiterCount >= 512) {
-        return Promise.reject(new ProviderUnavailableError("Native agent read is overloaded"));
-      }
-      this.progressiveReadWaiters.set(key, waiters + 1);
-      this.progressiveReadWaiterCount += 1;
-      return pending.finally(() => {
-        const remaining = Math.max(0, (this.progressiveReadWaiters.get(key) ?? 1) - 1);
-        if (remaining === 0) this.progressiveReadWaiters.delete(key);
-        else this.progressiveReadWaiters.set(key, remaining);
-        this.progressiveReadWaiterCount = Math.max(0, this.progressiveReadWaiterCount - 1);
-      });
-    }
-    if (
-      !key.includes(DISCOVERY_KEY_PREFIX) &&
-      this.sourceReadCount() >= MAX_PROGRESSIVE_SOURCE_READS
-    ) {
-      return Promise.reject(new ProviderUnavailableError("Native agent read is overloaded"));
+    const pending = this.pendingRead(key);
+    if (pending) return this.join(key, pending) as Promise<T>;
+    const discovery = key.includes(DISCOVERY_KEY_PREFIX);
+    if (!discovery && this.admission.full) {
+      // Only defer idempotent reads. An MCP mutation must never run later.
+      if (!sessionKey || key.includes("\0progressive-v1\0mcp-action:"))
+        return Promise.reject(this.admission.overload("source"));
+      return this.admission.enqueue(key, sessionKey, () =>
+        this.progressiveRead(key, read, sessionKey),
+      );
     }
     if (sessionKey)
       this.progressiveReadEpochs.set(key, this.context.projectionEpochs.get(sessionKey) ?? 0);
@@ -446,6 +470,7 @@ export class NativeAgentProgressiveReads {
     const hinted = sessionKey === undefined ? undefined : this.hintGenerations.get(sessionKey);
     if (hinted) this.sourceHintGenerations.set(key, hinted);
     const operation = read();
+    if (!discovery) this.admission.start(key);
     const tracked = operation.finally(() => {
       if (this.progressiveReads.get(key) !== tracked) return;
       this.progressiveReads.delete(key);
@@ -457,23 +482,16 @@ export class NativeAgentProgressiveReads {
       this.sourceObservationGenerations.delete(key);
       this.sourceHintGenerations.delete(key);
       if (sessionKey) this.releaseSettledSnapshotShares(sessionKey);
+      this.admission.finish(key);
       this.drainObserverQueue();
     });
     this.progressiveReads.set(key, tracked);
     return tracked;
   }
 
-  private sourceReadCount(): number {
-    let count = 0;
-    for (const key of this.progressiveReads.keys()) {
-      if (!key.includes(DISCOVERY_KEY_PREFIX)) count += 1;
-    }
-    return count;
-  }
-
   private drainObserverQueue(): void {
     for (const [key, queued] of this.observerQueue) {
-      if (this.sourceReadCount() >= MAX_OBSERVER_SOURCE_READS) break;
+      if (this.admission.busy >= MAX_OBSERVER_SOURCE_READS) break;
       this.observerQueue.delete(key);
       queued.start();
     }
@@ -483,7 +501,7 @@ export class NativeAgentProgressiveReads {
     const queued = this.observerQueue.get(key);
     if (queued) return queued.promise as Promise<T>;
     if (this.observerQueue.size >= MAX_QUEUED_OBSERVER_READS) {
-      return Promise.reject(new ProviderUnavailableError("Native agent observation is overloaded"));
+      return Promise.reject(this.admission.overload("observerQueue"));
     }
     const deferred = Promise.withResolvers<T>();
     this.observerQueue.set(key, {
@@ -512,7 +530,7 @@ export class NativeAgentProgressiveReads {
     freshSource = false,
     pushObservation = false,
   ): Promise<T> {
-    const pending = this.progressiveReads.get(key) as Promise<T> | undefined;
+    const pending = this.pendingRead(key);
     const startedEpoch = this.progressiveReadEpochs.get(key);
     const startedObservation = this.sourceObservationGenerations.get(key);
     const startedHint = this.sourceHintGenerations.get(key);
@@ -524,12 +542,18 @@ export class NativeAgentProgressiveReads {
             startedHint !== this.hintGenerations.get(sessionKey))) ||
         (force && startedEpoch !== undefined && startedEpoch < requestedEpoch))
     ) {
-      await pending.catch(() => undefined);
+      await this.join(key, pending, true);
+      // A transcript confirmation must claim an unconditional read even if
+      // another conditional read got the next slot while we were waiting.
+      if (freshSource && key.includes("\0progressive-v1\0transcript:")) {
+        let next;
+        while ((next = this.pendingRead(key))) await this.join(key, next, true);
+      }
     }
     if (
       pushObservation &&
-      !this.progressiveReads.has(key) &&
-      this.sourceReadCount() >= MAX_OBSERVER_SOURCE_READS
+      !this.pendingRead(key) &&
+      this.admission.busy >= MAX_OBSERVER_SOURCE_READS
     ) {
       return this.queueObservation(key, sessionKey, () =>
         this.progressiveReadCovering(

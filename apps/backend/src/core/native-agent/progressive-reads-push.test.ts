@@ -231,3 +231,107 @@ describe("observed settled reads", () => {
     expect(r.instance.cacheGauges()).toMatchObject({ observedSessions: 0, observedSettled: 0 });
   });
 });
+
+describe("progressive read pressure", () => {
+  function fill(instance: NativeAgentProgressiveReads) {
+    const gate = Promise.withResolvers<void>();
+    const active = Array.from({ length: 8 }, (_, i) =>
+      instance.progressiveRead(KEY + i, () => gate.promise, SESSION),
+    );
+    return { gate, active };
+  }
+
+  test("visible reads take the first free slot, duplicates join, and diagnostics omit keys", async () => {
+    const { instance } = reads();
+    const { gate, active } = fill(instance);
+    const order: string[] = [];
+    const read = (key: string) =>
+      instance.progressiveReadCovering(key, key, 0, false, async () => {
+        order.push(key);
+        return key;
+      });
+    const cold = read("cold");
+    const stop = instance.observeSession("visible");
+    const hot = read("visible");
+    const joined = read("visible");
+    const pressure = instance.progressiveReadPressure();
+    expect(pressure.queued).toBe(2);
+    expect(pressure.limits.source).toBe(2);
+    expect(pressure.slots).toHaveLength(8);
+    expect(pressure.recent[0]?.slots[0]).toMatchObject({
+      domain: "state",
+      ageMs: expect.any(Number),
+    });
+    expect(JSON.stringify(pressure)).not.toContain("visible");
+    expect(JSON.stringify(pressure)).not.toContain("claude");
+    expect(order).toEqual([]);
+    gate.resolve();
+    await Promise.all([...active, cold, hot, joined]);
+    expect(order).toEqual(["visible", "cold"]);
+    expect(instance.progressiveReadPressure().slots).toEqual([]);
+    stop();
+  });
+
+  test("fresh transcript confirmation drains queued conditional work and reads again", async () => {
+    const { instance } = reads();
+    const { gate, active } = fill(instance);
+    const key = SESSION + "\0progressive-v1\0transcript:10:1000";
+    const conditional = instance.progressiveReadCovering(
+      key,
+      SESSION,
+      0,
+      false,
+      async () => "conditional",
+    );
+    const fresh = instance.progressiveReadCovering(
+      key,
+      SESSION,
+      0,
+      false,
+      async () => "fresh",
+      true,
+    );
+    gate.resolve();
+    await Promise.all(active);
+    expect(await conditional).toBe("conditional");
+    expect(await fresh).toBe("fresh");
+  });
+
+  test("bounds the queue and waiter fan-out and releases them on shutdown", async () => {
+    const { instance, read } = reads();
+    const { gate, active } = fill(instance);
+    const queued = Array.from({ length: 64 }, (_, i) =>
+      instance.progressiveRead("queued" + i, read, SESSION),
+    );
+    const joined = Array.from({ length: 512 }, (_, i) =>
+      instance.progressiveRead("queued" + Math.floor(i / 32), read, SESSION),
+    );
+    const settled = Promise.allSettled([...queued, ...joined]);
+    await expect(instance.progressiveRead("queued0", read, SESSION)).rejects.toThrow("overloaded");
+    await expect(instance.progressiveRead("queued16", read, SESSION)).rejects.toThrow("overloaded");
+    await expect(instance.progressiveRead("extra", read, SESSION)).rejects.toThrow("overloaded");
+    expect(instance.progressiveReadPressure().limits).toMatchObject({
+      queue: 1,
+      keyWaiters: 1,
+      totalWaiters: 1,
+    });
+    const shutdown = instance.settle();
+    gate.resolve();
+    await Promise.all([...active, shutdown]);
+    expect((await settled).every((result) => result.status === "rejected")).toBe(true);
+    expect(instance.forTesting().progressiveReadWaiterCount()).toBe(0);
+    expect(instance.progressiveReadPressure().queued).toBe(0);
+  });
+
+  test("an expired request never runs later and leaves a snapshot of the busy slots", async () => {
+    const { instance, read, providerReads } = reads();
+    const { gate, active } = fill(instance);
+    await expect(instance.progressiveRead(KEY, read, SESSION)).rejects.toThrow("overloaded");
+    gate.resolve();
+    await Promise.all(active);
+    expect(providerReads()).toBe(0);
+    const pressure = instance.progressiveReadPressure();
+    expect(pressure.limits.deadline).toBe(1);
+    expect(pressure.recent.at(-1)?.slots).toHaveLength(8);
+  });
+});

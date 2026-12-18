@@ -3032,6 +3032,10 @@ export class NativeAgentService {
     return this.projections.progressiveReadSamples();
   }
 
+  progressiveReadPressure() {
+    return this.projections.progressiveReadPressure();
+  }
+
   async shutdown(): Promise<void> {
     this.stopped = true;
     this.goals.stop();

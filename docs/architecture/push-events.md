@@ -278,6 +278,33 @@ relevant shares; a bridge hint does not. The shares have a 16 MiB budget and
 expire without another viewer request. Observer work queues when six
 source slots are busy, leaving two slots for foreground reads.
 
+### When session reads are busy
+
+Each backend runs up to eight distinct source reads, including MCP action
+fences. Discovery has its own scheduling. When all eight slots are occupied,
+`ProgressiveAdmission` holds up to 64 distinct direct reads (256 KiB of keys)
+for at most one second. It serves a session with a visible push subscription
+first, promoting other requests after half a second. It drains these requests
+before starting more observations. Duplicates share the queued or running
+read, with up to 32 waiters per key and 512 overall. Fresh transcript
+confirmations drain conditional reads before requesting the provider.
+An MCP action that cannot start immediately fails without entering the queue.
+
+The active view retries a busy transcript or state read through the shared
+read coordinator after 500 ms, doubling the delay up to eight seconds.
+Intervening background invalidations share that retry. A manual refresh or
+mutation can still request a read immediately. The view keeps the transcript
+visible and requires fresh state before enabling actions that depend on it.
+After three seconds the view reports the delay and offers **Refresh now**.
+Changing sessions or leaving the view cancels its retry timer.
+
+In the diagnostic export, `progressive-reads.json` includes `pressure`.
+Its `limits.source` counts encounters with a full pool, including reads
+that later succeeded. Separate counters cover queue overflow, expiry,
+per-key and overall waiter limits and observer queue overflow. The export
+lists each occupied slot's domain and age in milliseconds, both at export
+and at the last 32 limit events. It contains no session keys.
+
 ### The `workflow` topic
 
 One workflow run's status summary

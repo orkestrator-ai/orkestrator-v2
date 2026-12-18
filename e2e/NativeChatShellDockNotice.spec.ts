@@ -186,3 +186,23 @@ test("a centered composer keeps the notice without insetting the hidden transcri
   await expect(page.getByTestId("transcript-region")).toHaveCSS("padding-bottom", "0px");
   await expect(page.getByTestId("transcript-region")).toHaveCSS("opacity", "0");
 });
+
+for (const notice of ["busy", "initial busy"]) {
+  test(`${notice} waits before offering a refresh and clears on recovery`, async ({ page }) => {
+    await page.goto("/native-dock-notice");
+    await expect(page.getByText(/^Transcript row 100\./)).toBeVisible();
+    await page.getByRole("button", { name: notice, exact: true }).click();
+    const retry = page.getByRole("button", { name: "Refresh now" });
+    await expect(retry).toHaveCount(0);
+    await expect(retry).toBeVisible({ timeout: 6000 });
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    if (notice === "busy") {
+      await expectClearance(page, true);
+      await expect(page.getByText(/^Transcript row 100\./)).toBeVisible();
+    }
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(retry).toHaveCount(0);
+    await expect(page.getByText(/^Transcript row 100\./)).toBeVisible();
+  });
+}

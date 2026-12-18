@@ -454,6 +454,37 @@ describe("transcript and state in one request", () => {
     );
   });
 
+  test("busy reads keep the transcript, block stale controls and coalesce invalidations until recovery", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    const busy = {
+      viewVersion: 1,
+      status: "unavailable",
+      retryable: true,
+      error: "Native agent read is overloaded",
+    } as const;
+    getNativeAgentLiveUpdateMock.mockImplementationOnce(async () => ({
+      viewVersion: 1,
+      transcript: busy,
+      state: busy,
+    }));
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("unavailable"));
+    expect(view.result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]);
+    const count = sessionReads();
+    await act(async () => {
+      dispatchResourceChange(changeFor(1));
+      await clock.advance(1000);
+    });
+    expect(sessionReads()).toBe(count);
+    await act(() => realTick(550));
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
+    expect(view.result.current.transcriptError).toBeNull();
+    expect(view.result.current.sessionStateError).toBeNull();
+    expect(getNativeAgentSessionStateUpdateMock.mock.calls.at(-1)?.[0].knownToken).toBeUndefined();
+  });
+
   test("an unavailable state part revokes authority, and the next round reads apart", async () => {
     const { clock } = installFakeReadCoordinator();
     const view = await settledSession();

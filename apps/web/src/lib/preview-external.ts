@@ -62,7 +62,8 @@ export async function openServiceExternally(
   const node = backendForScope(options.scope ?? appCommandScope());
   const nativeOpen = window.orkestrator?.browserPreview?.openServiceExternally;
   if (nativeOpen) {
-    await nativeOpen(target);
+    if (options.scope?.role === "leaf") await nativeOpen(target, { nodeId: options.scope.nodeId });
+    else await nativeOpen(target);
     return;
   }
   if (isWkWebViewClient()) {

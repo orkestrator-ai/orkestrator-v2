@@ -372,6 +372,10 @@ a tab does (`forwardExternally` in `preview-transport-manager.ts`).
   (`resolve_preview_target`, as for a preview tab). A single registered
   service opens through **Open in browser**'s route. An unregistered or
   ambiguous port opens a preview tab, where the user registers or picks it.
+  For an unregistered remote worktree port, **Register and open in browser**
+  saves the suggested service and opens the original path, query and fragment
+  through that service. The external browser needs no gateway session. If the
+  launch fails, the tab stays bound to the service for retry.
   With preview access off, an older backend, or a failed forward, the link
   falls back to the gateway path proxy (`/__orkestrator/proxy/loopback/<port>`)
   of the node running the environment and a toast says why (including

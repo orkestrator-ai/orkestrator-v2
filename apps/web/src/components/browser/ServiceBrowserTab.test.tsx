@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, tes
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
-import { mockToastWarning } from "../../../../../tests/mocks/sonner";
+import { mockToastError, mockToastWarning } from "../../../../../tests/mocks/sonner";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { BrowserPreviewState } from "@orkestrator/protocol/browser-preview";
 import {
@@ -37,6 +37,7 @@ import { reconcilePersistedLayout } from "@/lib/pane-layout-restore";
 import { appCommandStore } from "@/test/app-command-store";
 
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
+const originalGateway = window.orkestratorGateway;
 const originalOrkestrator = window.orkestrator;
 const originalRaf = window.requestAnimationFrame;
 const originalCancelRaf = window.cancelAnimationFrame;
@@ -307,6 +308,7 @@ describe("service browser tabs", () => {
   });
   afterEach(() => {
     cleanup();
+    window.orkestratorGateway = originalGateway;
     window.orkestrator = originalOrkestrator;
     invokeMock.mockImplementation(() => Promise.resolve());
   });
@@ -1097,6 +1099,32 @@ describe("service browser tabs", () => {
     expect(selected()).toBe(true);
   });
 
+  test("a registered remote preview can reopen in the browser with only a desktop tunnel", async () => {
+    window.orkestratorGateway = { enabled: true, desktop: true, baseUrl: "https://remote.test" };
+    const { browserPreview } = installBackend({
+      capabilities: fixturePreviewCapabilities(),
+      services: [fixturePreviewService()],
+    });
+    const open = mock(async () => undefined);
+    Object.assign(browserPreview, { openServiceExternally: open });
+    seedTab(serviceUri("/comparison.mp4"));
+    renderTab();
+    await waitFor(() => expect(browserPreview.attach).toHaveBeenCalled());
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Preview options" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open externally" }));
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          serviceId: FIXTURE_SERVICE_ID,
+          path: "/comparison.mp4",
+        }),
+      ),
+    );
+  });
+
   test("closing the service dialog returns focus to the menu trigger it was opened from", async () => {
     installBackend({
       capabilities: fixturePreviewCapabilities(),
@@ -1241,6 +1269,80 @@ describe("service browser tabs", () => {
       intent: { url, source: "worktree-terminal", environmentId: FIXTURE_ENVIRONMENT_ID },
     });
   });
+
+  test.each(["success", "registration failure", "launch failure"])(
+    "remote MP4 registration and external open (%s)",
+    async (outcome) => {
+      const path = "/comparison.mp4?part=2#t=4";
+      const url = `http://127.0.0.1:48179${path}`;
+      appCommandStore(environmentStore).setState((state) => ({
+        environments: state.environments.map((environment) => ({
+          ...environment,
+          environmentType: "local",
+          containerId: null,
+        })),
+      }));
+      window.orkestratorGateway = { enabled: true, desktop: true, baseUrl: "https://remote.test" };
+      const suggestion = { targetKind: "worktree", applicationPort: 48179, scheme: "http" };
+      const { browserPreview } = installBackend({
+        capabilities: fixturePreviewCapabilities(),
+        services: [],
+        resolution: { kind: "unregistered", path, bindHint: false, suggestion },
+      });
+      const open = mock(async () => {
+        if (outcome === "launch failure") throw new Error("Launch failed");
+      });
+      Object.assign(browserPreview, { openServiceExternally: open });
+      const intent = formatPreviewIntentUri({
+        environmentId: FIXTURE_ENVIRONMENT_ID,
+        source: "agent-link",
+        url,
+      });
+      seedTab(intent);
+      renderTab();
+      const button = await screen.findByRole("button", { name: "Register and open in browser" });
+      expect(invokeMock.mock.calls.some(([name]) => name === "register_preview_service")).toBe(
+        false,
+      );
+      if (outcome === "registration failure")
+        invokeMock.mockRejectedValueOnce(new Error("Registration failed"));
+      fireEvent.click(button);
+      expect(invokeMock).toHaveBeenCalledWith(
+        "register_preview_service",
+        expect.objectContaining({
+          service: expect.objectContaining({
+            ...suggestion,
+            environmentId: FIXTURE_ENVIRONMENT_ID,
+          }),
+        }),
+      );
+      if (outcome === "registration failure") {
+        await screen.findByText("Registration failed");
+        expect(open).not.toHaveBeenCalled();
+        expect(tabUrl()).toBe(intent);
+      } else {
+        await waitFor(() =>
+          expect(open).toHaveBeenCalledWith({
+            backendInstanceId: FIXTURE_BACKEND_INSTANCE_ID,
+            environmentId: FIXTURE_ENVIRONMENT_ID,
+            serviceId: "svc_registered_0003",
+            path,
+          }),
+        );
+        expect(parsePreviewTabTarget(tabUrl())).toMatchObject({
+          kind: "service",
+          ref: { serviceId: "svc_registered_0003", path },
+        });
+        if (outcome === "launch failure")
+          await waitFor(() =>
+            expect(mockToastError).toHaveBeenCalledWith("Could not open the preview", {
+              description: "Launch failed",
+            }),
+          );
+      }
+      expect(invokeMock.mock.calls.some(([name]) => name === "open_in_browser")).toBe(false);
+    },
+  );
 
   test("a dev server on the next free port is offered as a move of its service, never moved on its own", async () => {
     appCommandStore(environmentStore).setState((state) => ({

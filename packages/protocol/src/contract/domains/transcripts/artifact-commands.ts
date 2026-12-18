@@ -231,6 +231,7 @@ export const ArtifactPrepareWorkerResponseSchema = modelRecord<ArtifactPrepareWo
 });
 
 export const TranscriptMediaPinResponseSchema = Schema.Struct({
+  thumbnail: Schema.optionalKey(Schema.Boolean),
   status: Schema.Literals(["pinned", "live"]),
   capturedAt: Schema.String,
   fileModifiedAt: Schema.optional(Schema.String),
@@ -442,6 +443,7 @@ export const transcriptMediaPinCommand = defineCommand({
     path: checked,
     containerId: checked,
     pipelineImage: checked,
+    thumbnail: Schema.optionalKey(Schema.Boolean),
   }),
   result: TranscriptMediaPinResponseSchema,
   // containerId: as for transcript_media_open_stream, ignoring it would pin the host file

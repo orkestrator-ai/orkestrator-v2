@@ -15,12 +15,22 @@ import { isRemoteDetailRef, recoveryLiveWindow } from "./remote-detail-recovery.
 import { NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION } from "@orkestrator/protocol/native-agent";
 import { readReadableHostFile } from "../path-safety.js";
 import { transcriptMediaPins } from "./transcript-media-pins.js";
+import { imageThumbnail, isThumbnailSource } from "../transcript-artifacts/index.js";
 import { imageMimeType } from "./projection-helpers.js";
 import {
   type ToolDetailCacheEntry,
   type NativeAgentTranscriptProjectionHost,
   type NativeAgentProjectionContext,
 } from "./projection-context.js";
+
+/** Local image types the resizer reads; the rest keep the browser's decoder. */
+const RESIZABLE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+]);
 
 /**
  * Tool details on demand (`get_native_agent_tool_details`): a deferred body
@@ -189,24 +199,50 @@ export class NativeAgentToolDetailReads {
     return entry;
   }
 
-  async getProjectionToolDetails(
+  private sharedRemoteDetails(
     input: NativeAgentProjectionInput & { detailRef: string },
+    entry: ToolDetailCacheEntry,
+  ): Promise<NativeAgentToolDetails> {
+    const shared = this.remoteToolDetailReads.get(input.detailRef);
+    if (shared) return shared;
+    const read = this.resolveRemoteToolDetails(input, entry).finally(() => {
+      if (this.remoteToolDetailReads.get(input.detailRef) === read) {
+        this.remoteToolDetailReads.delete(input.detailRef);
+      }
+    });
+    this.remoteToolDetailReads.set(input.detailRef, read);
+    return read;
+  }
+
+  async getProjectionToolDetails(
+    input: NativeAgentProjectionInput & { detailRef: string; thumbnail?: boolean },
   ): Promise<NativeAgentToolDetails> {
     const entry = await this.loadToolDetailEntry(input);
-    if (entry.remote && !entry.remote.resolved) {
-      // Two views expanding the same row share one provider read. The key is
-      // the session-scoped reference, so sharing never crosses sessions.
-      const shared = this.remoteToolDetailReads.get(input.detailRef);
-      if (shared) return shared;
-      const read = this.resolveRemoteToolDetails(input, entry).finally(() => {
-        if (this.remoteToolDetailReads.get(input.detailRef) === read) {
-          this.remoteToolDetailReads.delete(input.detailRef);
-        }
-      });
-      this.remoteToolDetailReads.set(input.detailRef, read);
-      return read;
+    if (!entry.localImagePath) {
+      // Share the provider's original read, then transform only the response
+      // for a thumbnail caller. The detail cache always retains the original.
+      const details =
+        entry.remote && !entry.remote.resolved
+          ? await this.sharedRemoteDetails(input, entry)
+          : entry.details;
+      const url = details.fileDataUrl;
+      if (!input.thumbnail || !url?.startsWith("data:image/")) return details;
+      // Decide from the data URL's own type and bytes, not the caption: a
+      // provider image can be an extensionless SVG. Browser-only formats and
+      // non-base64 URLs go back as the unmarked original, which the browser
+      // displayed before; only a raster the resizer reads is decoded here.
+      const comma = url.indexOf(",");
+      const header = comma < 0 ? "" : url.slice(0, comma).toLowerCase();
+      if (!header.endsWith(";base64")) return details;
+      const original = Buffer.from(url.slice(comma + 1), "base64");
+      if (header.startsWith("data:image/svg") || !isThumbnailSource(original)) return details;
+      const preview = await imageThumbnail(original);
+      return {
+        detailRef: input.detailRef,
+        thumbnail: true,
+        fileDataUrl: `data:image/webp;base64,${preview.toString("base64")}`,
+      };
     }
-    if (!entry.localImagePath) return entry.details;
 
     // The renderer presents only the opaque, session-scoped reference. The
     // path came from the provider transcript and cannot be replaced by the
@@ -238,10 +274,17 @@ export class NativeAgentToolDetailReads {
             .catch(() => undefined)
         : undefined;
     const current = pinned ? undefined : await readFile();
-    const bytes = pinned ? Buffer.from(pinned.bytes) : current!.bytes;
+    const original = pinned?.bytes ?? current!.bytes;
+    // The resolved path decides as well as the caption: a vector or icon file
+    // keeps its browser decoder and is returned as the unmarked original. A
+    // raster-named file whose bytes are not a raster still fails closed.
+    const resize = input.thumbnail && RESIZABLE_MIME_TYPES.has(imageMimeType(localImagePath));
+    const bytes = resize ? await imageThumbnail(original) : Buffer.from(original);
+    const mime = resize ? "image/webp" : imageMimeType(localImagePath);
     return {
       ...entry.details,
-      fileDataUrl: `data:${imageMimeType(localImagePath)};base64,${bytes.toString("base64")}`,
+      ...(resize ? { thumbnail: true } : {}),
+      fileDataUrl: `data:${mime};base64,${bytes.toString("base64")}`,
       ...(pinned
         ? {
             fileSnapshot: {

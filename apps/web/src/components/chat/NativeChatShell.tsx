@@ -179,7 +179,7 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
   /** Maps a backend-confirmed id to the friendly name from this tab's catalog. */
   resolveModelLabel?: (modelId: string) => string;
   /** Fetches heavy output/diff fields after a tool row is expanded. */
-  loadToolDetails?: (detailRef: string) => Promise<NativeAgentToolDetails>;
+  loadToolDetails?: (detailRef: string, thumbnail?: boolean) => Promise<NativeAgentToolDetails>;
   /**
    * Stops a provider-owned background task from its transcript card. Must be
    * referentially stable per the note on `messageActions`.

@@ -29,6 +29,7 @@ import {
   galleryItems,
   useGalleryItem,
   type GalleryItem,
+  type GalleryLoad,
 } from "@/lib/chat/rich-markdown/media-gallery-registry";
 import {
   getSafeContainerRelativePath,
@@ -43,7 +44,12 @@ import {
   dataUrlBase64,
   declaredMime,
   imageDimensionsFromBytes,
+  ImageTooLargeError,
 } from "@/lib/chat/rich-markdown/media-types";
+import {
+  imageThumbnailFailure,
+  type TranscriptMediaSnapshot,
+} from "@orkestrator/protocol/transcript-media-pins";
 import { MediaGalleryDialog } from "@/components/chat/rich/MediaGallery";
 import { FilePreview } from "@/components/chat/rich/FilePreview";
 import { MediaSnapshotBadge } from "@/components/chat/rich/MediaSnapshotBadge";
@@ -88,15 +94,21 @@ function namesAnImage(reference?: string): boolean {
   return IMAGE_NAME_MARKERS.some((marker) => filename.includes(marker));
 }
 
-/** The decoded image would exceed the viewer's pixel ceiling. */
-class ImageTooLargeError extends Error {
-  constructor(
-    readonly width: number,
-    readonly height: number,
-  ) {
-    super("Image exceeds the preview decode limit");
-    this.name = "ImageTooLargeError";
-  }
+/** Image formats that keep the browser's own decoder and are never resized. */
+const BROWSER_ONLY_IMAGE_NAME = /\.(svg|ico|bmp|tiff?)(?:[?#]|$)/i;
+
+const REPLACED_ORIGINAL_NOTICE =
+  "The copy saved with this message is no longer available. This is the file as it is now, which may differ from the preview.";
+
+type LoadErrorKind = "unavailable" | "too-large";
+
+/** Bytes a part shows, tied to the node and media key they were read for. */
+interface TilePreview {
+  key: string;
+  src: string;
+  /** The full image (not a resized tile), so the viewer may use it as is. */
+  original: boolean;
+  snapshot: TranscriptMediaSnapshot | null;
 }
 
 /** Refuse to decode an image whose header declares more pixels than the ceiling. */
@@ -240,10 +252,27 @@ export function FilePart({
         : undefined,
     [messageId, scope, rowMessageId, rowMessageIndex, rowPartIndex, rowPath],
   );
-  const cacheKey = mediaCacheKey({ path, fileUrl, detailRef, containerId }, pin);
+  const reference = useMemo(
+    () => ({ path, fileUrl, detailRef, containerId }),
+    [path, fileUrl, detailRef, containerId],
+  );
+  // Inline and public URL images are already available to the browser.
+  // Vector and icon formats keep their browser-only decoder, whichever of the
+  // caption, URL or path names them.
+  const thumbnail =
+    eagerPreview &&
+    Boolean(pin || (detailRef && loadToolDetails)) &&
+    !fileUrl?.startsWith("data:") &&
+    !isRemoteMediaUrl(fileUrl) &&
+    ![filename, fileUrl, path].some((name) => name && BROWSER_ONLY_IMAGE_NAME.test(name));
+  const cacheKey = mediaCacheKey(reference, pin, thumbnail);
   // The transcript's node: its files are read and cached for it (plan item 4007).
   const mediaScope = useScopesWithCommandFallback().scope;
   const mediaNodeId = mediaScope.nodeId;
+  // Everything stored about the shown bytes is tied to this identity, so a
+  // reused part that now names other bytes (or a tile that became an inline
+  // original) never shows, opens or downloads the previous ones.
+  const previewKey = JSON.stringify([mediaNodeId, cacheKey]);
   const [gallery, setGallery] = useState<{ items: GalleryItem[]; index: number } | null>(null);
   const mime = declaredMime(path, fileUrl);
   const heuristicImage =
@@ -251,23 +280,50 @@ export function FilePart({
     mime === "application/octet-stream" &&
     (namesAnImage(fileUrl) || namesAnImage(path));
   const [failedImageHint, setFailedImageHint] = useState<string | null>(null);
-  const [imageSrc, setImageSrc] = useState<string | null>(() =>
-    heuristicImage ? null : readImagePreviewCache(cacheKey, mediaNodeId),
-  );
-  const [snapshot, setSnapshot] = useState(() =>
-    readImagePreviewSnapshot(cacheKey, imageSrc, mediaNodeId),
-  );
+  const [preview, setPreview] = useState<TilePreview | null>(() => {
+    const src = heuristicImage ? null : readImagePreviewCache(cacheKey, mediaNodeId);
+    if (!src) return null;
+    // The thumbnail key only ever holds thumbnails; a legacy original is
+    // cached under the original key instead.
+    return {
+      key: previewKey,
+      src,
+      original: !thumbnail,
+      snapshot: readImagePreviewSnapshot(cacheKey, src, mediaNodeId),
+    };
+  });
+  const current = preview?.key === previewKey ? preview : null;
+  const imageSrc = current?.src ?? null;
+  const snapshot = current?.snapshot ?? null;
   const snapshotNote = useMediaSnapshotNote(snapshot);
   const [loading, setLoading] = useState(false);
   const [decodedImage, setDecodedImage] = useState(() => {
-    const dimensions = readImagePreviewDimensions(cacheKey, imageSrc);
+    const dimensions = imageSrc
+      ? readImagePreviewDimensions(cacheKey, imageSrc, mediaNodeId)
+      : null;
     return dimensions && imageSrc ? { source: imageSrc, ...dimensions } : null;
   });
   const loadedImageSrc = decodedImage?.source ?? null;
   const imageDimensions = decodedImage?.source === imageSrc ? decodedImage : null;
-  const [loadError, setLoadError] = useState<"unavailable" | "too-large" | null>(null);
-  const imageLoadRef = useRef<Promise<string | null> | null>(null);
+  const [loadFailure, setLoadFailure] = useState<{ key: string; kind: LoadErrorKind } | null>(null);
+  const loadError = loadFailure?.key === previewKey ? loadFailure.kind : null;
+  const imageLoadRef = useRef<{ key: string; request: Promise<TilePreview | null> } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // Read from asynchronous callbacks, which must not apply a result for an
+  // identity the part no longer shows.
+  const previewKeyRef = useRef(previewKey);
+  useEffect(() => {
+    previewKeyRef.current = previewKey;
+  }, [previewKey]);
+  // The original the viewer loaded for this identity. A tile that fails
+  // afterwards shows it rather than dropping a row whose bytes are readable.
+  const originalRef = useRef<{ key: string; preview: TilePreview } | null>(null);
+  // While the viewer is open, a failed tile must not unmount the dialog's
+  // owner. The drop is deferred to the viewer closing.
+  const galleryOpenRef = useRef(false);
+  // The latest failed tile read, for callbacks that outlive the render.
+  const lastFailureRef = useRef<{ key: string; kind: LoadErrorKind; busy: boolean } | null>(null);
+  const deferredDropRef = useRef(false);
   const galleryGroup = messageId ?? "detached";
   // Held in a ref rather than closed over: putting the callback in `loadImage`'s
   // dependencies would rebuild it whenever the owner re-rendered, and the eager
@@ -288,57 +344,94 @@ export function FilePart({
   // never eagerly loaded would otherwise sit as an empty card until clicked.
   const showThumbnailTile = isImage && eagerPreview;
 
-  const loadImage = useCallback((): Promise<string | null> => {
+  const resolveImage = useCallback(
+    (tile: boolean) =>
+      resolveMedia(reference, {
+        loadToolDetails,
+        detailCache: { read: cachedToolDetails, write: cacheToolDetails },
+        cacheImage: true,
+        thumbnail: tile,
+        pin,
+        scope: mediaScope,
+      }),
+    [reference, loadToolDetails, pin, mediaScope],
+  );
+
+  // Remembered only for an owner that drops the row. A first-class file row
+  // keeps its badge and stays retryable, which is the behaviour a user
+  // clicking it again expects.
+  const dropUnreadable = useCallback(() => {
+    markImagePreviewUnavailable(cacheKey, mediaNodeId);
+    onLoadUnavailableRef.current?.();
+  }, [cacheKey, mediaNodeId]);
+
+  /** Show `next` only if the part still names the bytes it was read for. */
+  const applyPreview = useCallback(
+    (loaded: TilePreview | null) => {
+      if (loaded && loaded.key === previewKeyRef.current) setPreview(loaded);
+    },
+    [setPreview],
+  );
+
+  const loadImage = useCallback((): Promise<TilePreview | null> => {
     if (!isImage) return Promise.resolve(null);
-    if (imageLoadRef.current) return imageLoadRef.current;
+    const key = previewKey;
+    if (imageLoadRef.current?.key === key) return imageLoadRef.current.request;
 
     const cached = readImagePreviewCache(cacheKey, mediaNodeId);
     if (cached && !heuristicImage) {
-      setSnapshot(readImagePreviewSnapshot(cacheKey, cached, mediaNodeId));
-      return Promise.resolve(cached);
+      return Promise.resolve({
+        key,
+        src: cached,
+        original: !thumbnail,
+        snapshot: readImagePreviewSnapshot(cacheKey, cached, mediaNodeId),
+      });
     }
 
     setLoading(true);
-    setLoadError(null);
-    const request = (async () => {
+    setLoadFailure((failure) => (failure?.key === key ? null : failure));
+    const request = (async (): Promise<TilePreview | null> => {
       try {
         // The shared, environment-scoped resolver: deferred detail, inline
         // data, remote URL, or a backend-confined workspace/host read.
-        const resolved = await resolveMedia(
-          { path, fileUrl, detailRef, containerId },
-          {
-            loadToolDetails,
-            detailCache: { read: cachedToolDetails, write: cacheToolDetails },
-            cacheImage: true,
-            pin,
-            scope: mediaScope,
-          },
-        );
+        const resolved = await resolveImage(thumbnail);
         assertDecodableImage(resolved.url);
         if (heuristicImage) await decodeImageHint(resolved.url);
-        setSnapshot(resolved.snapshot ?? null);
-        return resolved.url;
+        return {
+          key,
+          src: resolved.url,
+          original: !thumbnail || !resolved.thumbnail,
+          snapshot: resolved.snapshot ?? null,
+        };
       } catch (err) {
         log.error("image-preview.load-failed", {
           hasPath: Boolean(path),
           hasFileUrl: Boolean(fileUrl),
           error: formatLogError(err),
         });
-        setLoadError(err instanceof ImageTooLargeError ? "too-large" : "unavailable");
-        if (heuristicImage && !(err instanceof ImageTooLargeError)) setFailedImageHint(cacheKey);
-        if (onLoadUnavailableRef.current) {
-          // Remembered only for an owner that drops the row. A first-class file
-          // row keeps its badge and stays retryable, which is the behaviour a
-          // user clicking it again expects.
-          markImagePreviewUnavailable(cacheKey, mediaNodeId);
-          onLoadUnavailableRef.current();
+        const failure = imageThumbnailFailure(err);
+        const tooLarge = err instanceof ImageTooLargeError || failure === "tooLarge";
+        // The viewer already holds this identity's original: show it.
+        const original = originalRef.current?.key === key ? originalRef.current.preview : null;
+        if (original && !tooLarge) return original;
+        const kind: LoadErrorKind = tooLarge ? "too-large" : "unavailable";
+        lastFailureRef.current = { key, kind, busy: failure === "busy" };
+        setLoadFailure({ key, kind });
+        if (heuristicImage && !tooLarge) setFailedImageHint(cacheKey);
+        // A busy node is transient: nothing is remembered, and a click or a
+        // remount asks again.
+        if (onLoadUnavailableRef.current && failure !== "busy") {
+          // Dropping the row would unmount an open viewer with it.
+          if (galleryOpenRef.current) deferredDropRef.current = true;
+          else dropUnreadable();
         }
         return null;
       }
     })();
-    imageLoadRef.current = request;
+    const entry = { key, request };
+    imageLoadRef.current = entry;
     void request.finally(() => {
-      if (imageLoadRef.current === request) {
+      if (imageLoadRef.current === entry) {
         imageLoadRef.current = null;
         setLoading(false);
       }
@@ -346,19 +439,17 @@ export function FilePart({
     return request;
   }, [
     cacheKey,
+    previewKey,
     heuristicImage,
     isImage,
     path,
     fileUrl,
-    containerId,
-    detailRef,
-    loadToolDetails,
-    pin,
-    mediaScope,
+    thumbnail,
+    resolveImage,
     mediaNodeId,
-    setSnapshot,
+    dropUnreadable,
     setLoading,
-    setLoadError,
+    setLoadFailure,
     setFailedImageHint,
   ]);
 
@@ -376,14 +467,15 @@ export function FilePart({
     // unmounts before then. Loading state belongs to the read, not setup.
     void Promise.resolve()
       .then(() => (cancelled ? null : loadImage()))
-      .then((source) => {
-        if (!cancelled && source) setImageSrc(source);
+      .then((loaded) => {
+        if (!cancelled) applyPreview(loaded);
       });
 
     return () => {
       cancelled = true;
     };
   }, [
+    applyPreview,
     cacheKey,
     eagerPreview,
     fileUrl,
@@ -394,34 +486,106 @@ export function FilePart({
     mediaNodeId,
   ]);
 
+  // The dialog opens immediately and requests just its selected original.
+  // A tile must never seed zoom, copy or download, even on gallery navigation.
+  const loadOriginal = useCallback(async (): Promise<GalleryLoad> => {
+    const key = previewKey;
+    const failed = () => (lastFailureRef.current?.key === key ? lastFailureRef.current.kind : null);
+    if (!thumbnail) {
+      const loaded = await loadImage();
+      if (!loaded && failed() === "too-large") throw new ImageTooLargeError();
+      return loaded?.src ?? null;
+    }
+    if (current?.original) return current.src;
+    // The node already said the image is above the ceiling: do not transfer it.
+    if (failed() === "too-large") throw new ImageTooLargeError();
+    const resolved = await resolveImage(false);
+    assertDecodableImage(resolved.url);
+    const original: TilePreview = {
+      key,
+      src: resolved.url,
+      original: true,
+      snapshot: resolved.snapshot ?? null,
+    };
+    originalRef.current = { key, preview: original };
+    // The tile failed (before or while this loaded): show the original instead.
+    if (failed()) {
+      lastFailureRef.current = null;
+      setLoadFailure((failure) => (failure?.key === key ? null : failure));
+      applyPreview(original);
+    }
+    // The tile showed the copy saved with this message. Bytes from anywhere
+    // else (a lost saved copy, a direct read) may differ, so say so.
+    const tile = current?.snapshot;
+    const replaced =
+      tile?.status === "pinned" &&
+      (resolved.snapshot?.status !== "pinned" || resolved.snapshot.capturedAt !== tile.capturedAt);
+    return replaced ? { src: resolved.url, notice: REPLACED_ORIGINAL_NOTICE } : resolved.url;
+  }, [previewKey, thumbnail, loadImage, current, resolveImage, applyPreview, setLoadFailure]);
+
   // Every image of the message shares one gallery, in document order.
   useGalleryItem(galleryGroup, isImage, {
     title: displayName,
     element: () => buttonRef.current,
-    load: loadImage,
+    load: loadOriginal,
   });
 
   const handleClick = useCallback(async () => {
     if (!isImage) return;
     let source = imageSrc;
-    if (!source) {
-      source = await loadImage();
-      if (!source) return;
-      setImageSrc(source);
+    if (!thumbnail && !source) {
+      const loaded = await loadImage();
+      if (!loaded) return;
+      applyPreview(loaded);
+      source = loaded.src;
+    } else if (
+      thumbnail &&
+      !source &&
+      !loading &&
+      lastFailureRef.current?.key === previewKey &&
+      lastFailureRef.current.busy
+    ) {
+      // A tile the node was too busy to make gets another try; the viewer
+      // does not wait for it. After any other failure the viewer's original
+      // read is the retry, and the tile adopts it when it succeeds.
+      void loadImage().then(applyPreview);
     }
     const items = galleryItems(galleryGroup);
     const index = items.findIndex((item) => item.element() === buttonRef.current);
     const self: GalleryItem = {
       title: displayName,
       element: () => buttonRef.current,
-      load: loadImage,
+      load: loadOriginal,
     };
+    galleryOpenRef.current = true;
     setGallery(index >= 0 ? { items, index } : { items: [self], index: 0 });
-  }, [displayName, galleryGroup, imageSrc, isImage, loadImage, setImageSrc]);
+  }, [
+    applyPreview,
+    displayName,
+    galleryGroup,
+    imageSrc,
+    isImage,
+    loadImage,
+    loadOriginal,
+    loading,
+    previewKey,
+    thumbnail,
+  ]);
 
-  const closeGallery = useCallback((open: boolean) => {
-    if (!open) setGallery(null);
-  }, []);
+  const closeGallery = useCallback(
+    (open: boolean) => {
+      if (open) return;
+      setGallery(null);
+      galleryOpenRef.current = false;
+      if (!deferredDropRef.current) return;
+      deferredDropRef.current = false;
+      // The viewer loaded the original after the tile failed: keep the row.
+      const original = originalRef.current?.key === previewKey ? originalRef.current : null;
+      if (original) applyPreview(original.preview);
+      else dropUnreadable();
+    },
+    [applyPreview, dropUnreadable, previewKey],
+  );
 
   if (!isImage) {
     // Not an image: a MIME-aware preview that reads nothing until opened.
@@ -456,13 +620,13 @@ export function FilePart({
             height={imageDimensions?.height}
             onLoad={(event) => {
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
-              writeImagePreviewDimensions(cacheKey, imageSrc, { width, height });
+              writeImagePreviewDimensions(cacheKey, imageSrc, { width, height }, mediaNodeId);
               setDecodedImage({ source: imageSrc, width, height });
-              setLoadError(null);
+              setLoadFailure((failure) => (failure?.key === previewKey ? null : failure));
             }}
             onError={() => {
               setDecodedImage(null);
-              setLoadError("unavailable");
+              setLoadFailure({ key: previewKey, kind: "unavailable" });
               if (heuristicImage) setFailedImageHint(cacheKey);
             }}
             // Reserve the placeholder height until decode. Cached dimensions
@@ -516,7 +680,7 @@ export function FilePart({
           open
           items={gallery.items}
           initialIndex={gallery.index}
-          initialSource={imageSrc}
+          initialSource={current?.original ? current.src : null}
           onOpenChange={closeGallery}
         />
       )}

@@ -58,6 +58,17 @@ describe("tool detail browser cache", () => {
     },
   );
 
+  test("a thumbnail never enters the shared cache, nor displaces a cached original", () => {
+    const detailRef = "shared-cache-thumbnail";
+    const tile = { detailRef, thumbnail: true, fileDataUrl: "data:image/webp;base64,AAAA" };
+    cacheToolDetails(tile);
+    expect(cachedToolDetails(detailRef)).toBeUndefined();
+    const original = { detailRef, fileDataUrl: "data:image/png;base64,BBBB" };
+    cacheToolDetails(original);
+    cacheToolDetails(tile);
+    expect(cachedToolDetails(detailRef)).toEqual(original);
+  });
+
   test("retains a detail within the per-entry ceiling", () => {
     const detail = { detailRef: "shared-cache-within-limit", toolOutput: "kept" };
     cacheToolDetails(detail);

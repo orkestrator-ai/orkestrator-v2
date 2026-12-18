@@ -2782,6 +2782,8 @@ export interface NativeAgentToolDetails {
    * Absent for inline bytes, which never change.
    */
   fileSnapshot?: TranscriptMediaSnapshot;
+  /** fileDataUrl is a tile preview and must never be cached as the full detail. */
+  thumbnail?: boolean;
   toolDiff?: {
     filePath?: string;
     additions?: number;

@@ -487,12 +487,39 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   per environment at 512 MiB and 20,000 pins, and are deleted with the
   environment. Over the byte bound a pin is recorded without bytes and
   answers `status: "live"`.
+  Raster image cards request `thumbnail: true` on the pin or deferred detail
+  read. The owning backend keeps the original and returns a first-frame WebP
+  scaled to fit 576 × 768 without enlargement. Thumbnail and original reads
+  have separate in-flight requests and cache keys. Opening the gallery or
+  navigating to an image fetches just that original, even while its thumbnail
+  is pending. Inline data, public URLs, browser-only formats and Markdown
+  images keep their existing paths, as does a deferred image whose data URL
+  type or bytes are not a raster the resizer reads (an extensionless SVG, for
+  example): the backend returns its unmarked original. An older backend may
+  also return an unmarked original, which the viewer can reuse.
+  The resizer allows two decodes at once and bounds its waiters (32) and
+  retained input (64 MiB). A failed thumbnail reports one of four kinds
+  (`IMAGE_THUMBNAIL_FAILURES`): `busy` (the queue is full: the renderer backs
+  off and asks again, then leaves the tile retryable by a click or remount
+  rather than marking it unavailable), `tooLarge` (shown as "too large to
+  preview" on the tile and in the viewer, which then does not transfer the
+  original), `unavailable` (the decoder refused a sniffed raster: the
+  renderer reads the original instead, which the browser may still decode)
+  and `unsupported` (not a raster: fails closed).
+  A tile's bytes, provenance and failure belong to its node and media key,
+  so a reused part that now names other bytes never shows or opens the old
+  ones. A tile that fails while its viewer is open is not dropped until the
+  viewer closes, and adopts the original if the viewer loaded one. When a
+  tile showed a saved pin but its original comes from elsewhere (a lost
+  saved copy, or a direct read after a failed pin), the viewer says so and
+  offers "Download current file" instead of "Download original".
   The image-preview cache holds only bytes that cannot change: inline and
   remote bytes, and saved pins under a message-scoped key. A live file read
   (no message to pin to, a backend that predates pins, or a pin answering
   `live`) is never cached, so it is read again on the next mount instead of
-  showing an earlier copy. A failed pin falls back to the direct read, which
-  reports its own error as before.
+  showing an earlier copy. An original read can fall back to a direct read.
+  A failed thumbnail does so only for a detached bug report or a backend
+  without the pin command, to avoid downloading a full file on a resize error.
   Pins are made on first display, not when the agent wrote the file. A
   workspace image first shown after its file was overwritten therefore holds the
   newer bytes. When the file's modification time (known for host files) is

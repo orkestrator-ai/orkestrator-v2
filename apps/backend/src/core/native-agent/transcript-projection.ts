@@ -273,7 +273,7 @@ export class NativeAgentTranscriptProjection {
   }
 
   getProjectionToolDetails(
-    input: NativeAgentProjectionInput & { detailRef: string },
+    input: NativeAgentProjectionInput & { detailRef: string; thumbnail?: boolean },
   ): Promise<NativeAgentToolDetails> {
     return this.toolDetails.getProjectionToolDetails(input);
   }

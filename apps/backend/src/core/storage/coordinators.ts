@@ -1572,6 +1572,40 @@ export class CoordinatorsRepository {
     return directory;
   }
 
+  /**
+   * Keep a file written under {@link prepareCoordinatorAttachmentDirectory}
+   * only while its conversation is still open.
+   *
+   * The write itself is not serialized with coordinator deletion or
+   * conversation pruning, both of which remove directories after their store
+   * write. Checking the store after the write therefore sees any removal that
+   * could have raced it: the file is dropped, along with the directory that
+   * removal would have deleted (the conversation's once it has been pruned,
+   * the coordinator's once it is gone), and the upload is refused.
+   */
+  async confirmCoordinatorAttachment(
+    coordinatorId: string,
+    conversationId: string,
+    target: string,
+  ): Promise<void> {
+    const workspace = await this.getCoordinatorWorkspaceById(coordinatorId);
+    const conversation = workspace?.conversations.find((item) => item.id === conversationId);
+    if (conversation && !conversation.closedAt) return;
+    await fs.rm(target, { force: true });
+    if (!workspace) {
+      await fs.rm(path.join(coordinatorAttachmentsRoot(this.context.dataDir), coordinatorId), {
+        recursive: true,
+        force: true,
+      });
+    } else if (!conversation) {
+      await fs.rm(this.coordinatorAttachmentDirectory(coordinatorId, conversationId), {
+        recursive: true,
+        force: true,
+      });
+    }
+    throw new Error("Coordinator conversation is unavailable");
+  }
+
   async writeCoordinatorAttachment(
     coordinatorId: string,
     conversationId: string,
@@ -1665,6 +1699,7 @@ export type CoordinatorsStorage = Pick<
   | "coordinatorAttachmentDirectory"
   | "pruneCoordinatorAttachmentDirectories"
   | "prepareCoordinatorAttachmentDirectory"
+  | "confirmCoordinatorAttachment"
   | "writeCoordinatorAttachment"
   | "deleteCoordinatorByProject"
   | "admitCoordinatorActionReceipt"

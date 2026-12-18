@@ -174,6 +174,7 @@ import {
   pruneLocalInitialPromptBatches,
   containerPruneInitialPromptBatchesCommand,
   CONTAINER_PINNED_ATTACHMENT_WRITE,
+  containerAttachmentWriteFailure,
   containerRemoveInitialPromptBatchCommand,
   writeConfinedLocalArtifact,
   revertLocalFile,
@@ -204,6 +205,7 @@ import {
   createGitEnvironmentCommandRunner,
   ensureWorkspaceArtifactIsGitExcluded,
 } from "./review.js";
+import { AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH } from "@orkestrator/protocol/agent-mail";
 import {
   coordinatorIdFromRuntimeId,
   coordinatorConversationIdFromRuntimeId,
@@ -1634,6 +1636,20 @@ export function registerTerminalCommands(
     ASYNC_HANDLER,
   );
 
+  /** What the composer shows for a failed container write; the cause stays attached. */
+  const containerUploadFailureMessage = (error: unknown): string => {
+    switch (containerAttachmentWriteFailure(error)) {
+      case "invalid-parent":
+        return "The container's upload folder is not a plain directory. Remove .orkestrator/prompt-attachments in the workspace and try again.";
+      case "missing-parent":
+        return "The container workspace is not available. Check that the environment is running and try again.";
+      case "exists":
+        return "A file with that name is already being uploaded. Try again.";
+      default:
+        return "The file could not be copied into the container workspace.";
+    }
+  };
+
   // A conversation may still refer to these files after many more uploads.
   // Keep them with the workspace, outside the rotating initial-prompt batches.
   register(uploadPromptFileCommand, async ({ environmentId, filename, base64Data }, context) => {
@@ -1653,7 +1669,29 @@ export function registerTerminalCommands(
         coordinatorId,
         conversationId,
       );
-      const target = await writeConfinedLocalArtifact(directory, `${id}-${name}`, data);
+      // Coordinator mail forwards the stored basename and refuses one longer
+      // than AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH; keep the unique prefix and
+      // the extension, and leave the display name whole.
+      const storedName = `${id}-${name.slice(-(AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH - id.length - 1))}`;
+      // Coordinator deletion and conversation pruning remove directories only
+      // after their store write, so a check made after this write sees any
+      // removal that could have raced it, and drops the file it left behind.
+      const target = await writeConfinedLocalArtifact(directory, storedName, data).catch(
+        async (error: unknown) => {
+          // A removal that ran first took the directory: say why, not ENOENT.
+          await context.storage.coordinators.confirmCoordinatorAttachment(
+            coordinatorId,
+            conversationId,
+            path.join(directory, storedName),
+          );
+          throw error;
+        },
+      );
+      await context.storage.coordinators.confirmCoordinatorAttachment(
+        coordinatorId,
+        conversationId,
+        target,
+      );
       return { name, path: target };
     }
 
@@ -1682,22 +1720,26 @@ export function registerTerminalCommands(
         );
         return { name, relativePath, path: target };
       }
-      await execute(
-        "docker",
-        [
-          "exec",
-          "-i",
-          environment.containerId!,
-          "node",
-          "-e",
-          CONTAINER_PINNED_ATTACHMENT_WRITE,
-          "/workspace",
-          directory,
-          name,
-          String(base64DecodedByteLength(data)),
-        ],
-        { stdin: data, timeoutMs: dependencies.containerFileCopyTimeoutMs },
-      );
+      try {
+        await execute(
+          "docker",
+          [
+            "exec",
+            "-i",
+            environment.containerId!,
+            "node",
+            "-e",
+            CONTAINER_PINNED_ATTACHMENT_WRITE,
+            "/workspace",
+            directory,
+            name,
+            String(base64DecodedByteLength(data)),
+          ],
+          { stdin: data, timeoutMs: dependencies.containerFileCopyTimeoutMs },
+        );
+      } catch (error) {
+        throw new Error(containerUploadFailureMessage(error), { cause: error });
+      }
       return { name, relativePath, path: workspaceFilePath(relativePath) };
     };
     const environment = await context.storage.getEnvironment(environmentId);

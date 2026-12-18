@@ -45,7 +45,7 @@ interface ProjectionOptions {
   acceptsFiles?: boolean;
   phase?: NativeAgentSessionProjection["turn"]["phase"];
   messages?: NativeMessage[];
-  queue?: Array<{ id: string; text: string }>;
+  queue?: Array<{ id: string; text: string; command?: unknown }>;
 }
 let projectionOptions: ProjectionOptions = {};
 
@@ -106,6 +106,9 @@ const uploadedImage = {
   path: "/workspace/.orkestrator/prompt-attachments/batch/photo.png",
 };
 const uploadPromptFile = mock(async () => uploadedImage);
+const getPromptTransferMock = mock(async (): Promise<never> => {
+  throw new Error("No transfer in these tests");
+});
 const sessionBackend = createNativeAgentSessionBackend({
   readProjection: (input) => sessionProjectionMock(input),
 });
@@ -124,6 +127,7 @@ mock.module("@/lib/backend", () => ({
   dispatchNativeAgentIntent: dispatchNativeAgentIntentMock,
   renameEnvironmentFromPrompt: async () => {},
   uploadPromptFile,
+  getPromptTransfer: getPromptTransferMock,
   getFileTree: async () => [],
   getLocalFileTree: async () => [],
   ...sessionBackend.api,
@@ -225,6 +229,7 @@ afterEach(() => {
   sessionProjectionMock.mockClear();
   sessionProjectionMock.mockImplementation(async (input) => projectionFor(input.agent));
   uploadPromptFile.mockClear();
+  getPromptTransferMock.mockClear();
   dispatchNativeAgentIntentMock.mockClear();
   enqueuePromptQueueMessageMock.mockClear();
   enqueuePromptQueueMessageMock.mockImplementation(async () => ({}));
@@ -261,6 +266,69 @@ test("Enter waits for a local upload, then dispatches the saved workspace image"
     prompt: expect.stringContaining(uploadedImage.path),
     attachments: [{ type: "image", path: uploadedImage.path, filename: uploadedImage.name }],
   });
+});
+
+/** Starts an upload of `photo.png` that settles only when the test says so. */
+function heldUpload() {
+  const gate = Promise.withResolvers<typeof uploadedImage>();
+  uploadPromptFile.mockImplementationOnce(() => gate.promise);
+  fireEvent.change(screen.getByLabelText("Choose local file"), {
+    target: { files: [new File(["image"], "photo.png")] },
+  });
+  return async () => {
+    await act(async () => gate.resolve(uploadedImage));
+    await screen.findByRole("button", { name: "Remove photo.png" });
+  };
+}
+
+test("Retry says why it waits while a file-only upload is in flight", async () => {
+  projectionOptions = {
+    messages: [
+      {
+        id: "native-terminal:error:fixture",
+        createdAt: "2026-11-19T10:00:00.000Z",
+        role: "system",
+        content: "Fetch failed",
+        parts: [],
+      },
+    ],
+  };
+  await renderTab("composer-upload-retry");
+  const retry = () => screen.getByRole<HTMLButtonElement>("button", { name: "Retry" });
+  await waitFor(() => expect(retry().disabled).toBe(false));
+  const finish = heldUpload();
+  await waitFor(() => expect(retry().disabled).toBe(true));
+  expect(screen.getByText("Wait for the file upload to finish.")).toBeTruthy();
+  fireEvent.click(retry());
+  expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+  await finish();
+  // The file now occupies the composer, which Retry would not send.
+  expect(screen.queryByText("Wait for the file upload to finish.") === null).toBe(true);
+  expect(screen.getByText("Send or clear the message in the composer first.")).toBeTruthy();
+});
+
+test("a queued command cannot be loaded into a composer whose upload is in flight", async () => {
+  projectionOptions = {
+    phase: "running",
+    queue: [{ id: "queued-1", text: "/compact", command: { name: "compact" } }],
+  };
+  await renderTab("composer-upload-queue-edit");
+  const edit = await screen.findByRole("button", { name: /Edit queued prompt/ });
+  const finish = heldUpload();
+  await waitFor(() => expect(uploadPromptFile).toHaveBeenCalledTimes(1));
+  const transferReads = getPromptTransferMock.mock.calls.length;
+  fireEvent.click(edit);
+  // Refused before the transfer starts, so the queued item is never taken.
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(getPromptTransferMock.mock.calls.length).toBe(transferReads);
+  await finish();
+  expect(composerText()).not.toContain("/compact");
+  expect(draftFor("composer-upload-queue-edit")?.attachments).toEqual([
+    expect.objectContaining({ name: uploadedImage.name, path: uploadedImage.path }),
+  ]);
+  expect(screen.getByText("/compact")).toBeTruthy();
 });
 
 test("an image-only session receives the uploaded document as a path in prompt text", async () => {

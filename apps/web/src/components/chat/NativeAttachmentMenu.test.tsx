@@ -297,6 +297,22 @@ describe("NativeAttachmentMenu", () => {
     expect(onCloseAutoFocus).toHaveBeenCalledTimes(1);
   });
 
+  test("while uploading, + is disabled with a label and shows a spinner only after a delay", async () => {
+    const view = render(
+      <NativeAttachmentMenu fileSearch={createFileSearch()} onUploadFile={() => {}} uploading />,
+    );
+    const trigger = screen.getByRole("button", { name: "Uploading file" });
+    expect(trigger.hasAttribute("disabled")).toBe(true);
+    expect((screen.getByLabelText("Choose local file") as HTMLInputElement).disabled).toBe(true);
+    // A fast upload never flashes the spinner.
+    expect(trigger.querySelector(".animate-spin") === null).toBe(true);
+    await waitFor(() => expect(trigger.querySelector(".animate-spin")).not.toBeNull());
+    view.rerender(<NativeAttachmentMenu fileSearch={createFileSearch()} onUploadFile={() => {}} />);
+    const idle = screen.getByRole("button", { name: "Add attachment" });
+    expect(idle.hasAttribute("disabled")).toBe(false);
+    await waitFor(() => expect(idle.querySelector(".animate-spin") === null).toBe(true));
+  });
+
   test("disables unavailable actions and reports an environment that becomes unavailable", async () => {
     const { rerender } = render(
       <NativeAttachmentMenu

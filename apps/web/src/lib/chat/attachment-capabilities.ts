@@ -34,3 +34,23 @@ export function retainSupportedAttachments<T extends { type: "file" | "image" }>
     attachment.type === "image" ? capabilities.images : capabilities.files,
   );
 }
+
+/**
+ * Whether a platform's bridge embeds a file attachment's contents as text.
+ *
+ * The ACP bridge (Grok and Antigravity) sends a file as an embedded `resource`
+ * and refuses the whole prompt when the file contains a NUL byte or is a PDF
+ * (no ACP provider is qualified for binary formats). Every other bridge with
+ * file support passes the path and lets the agent read it.
+ */
+export function fileAttachmentsRequireText(platform: string | undefined): boolean {
+  return platform === "grok" || platform === "antigravity";
+}
+
+const PDF_SIGNATURE = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
+
+/** Content the ACP bridge would embed as text: no NUL byte and no PDF header. */
+export function isTextAttachmentContent(bytes: Uint8Array): boolean {
+  if (bytes.includes(0)) return false;
+  return !PDF_SIGNATURE.every((byte, index) => bytes[index] === byte);
+}

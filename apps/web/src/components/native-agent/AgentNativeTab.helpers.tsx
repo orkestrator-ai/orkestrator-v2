@@ -87,6 +87,8 @@ import { findNativeAgentAdapter, nativeAgentAdapters } from "./adapter";
 import { SentFirstPrompt } from "./FirstPromptPending";
 import { composerContent } from "./sent-prompt-composer";
 import { uploadComposerFile } from "./upload-composer-file";
+import { fileAttachmentsRequireText } from "@/lib/chat/attachment-capabilities";
+import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { firstPromptFromDraft } from "./launch-prompt-draft";
 
 const log = createLogger("web.native-agent");
@@ -466,6 +468,7 @@ export function UnassignedNativeAgentComposer({
   initialExecutionProfileId?: string;
 }) {
   const sessionKey = createSessionKey(environmentId, tabId);
+  const isBugReportRuntime = bugReportIdFromRuntimeId(environmentId) !== null;
   const promptSent = sentPrompt !== undefined;
   const disabled = disabledByOwner || promptSent;
   const inputRef = useRef<MentionableInputRef>(null);
@@ -1114,15 +1117,28 @@ export function UnassignedNativeAgentComposer({
                   fileSearch={fileSearch}
                   onSelectFile={handleWorkspaceFileAttach}
                   uploading={Boolean(draft.uploadId)}
-                  onUploadFile={(file) =>
-                    void uploadComposerFile(file, {
-                      scope: composeScope,
-                      sessionKey,
-                      environmentId,
-                      files: attachmentCapabilities?.files === true,
-                      images: canAttachImage(),
-                      defaultFastMode: configured.fastMode,
-                    })
+                  onUploadFile={
+                    // A bug report's synthetic runtime has no workspace the
+                    // upload command can resolve; its own paste writer stays.
+                    isBugReportRuntime
+                      ? undefined
+                      : (file) => {
+                          // The draft records the platform and model, so a
+                          // change during the upload already degrades the
+                          // result to a mention; these describe the choice.
+                          const capabilities = {
+                            files: attachmentCapabilities?.files === true,
+                            images: canAttachImage(),
+                            textFilesOnly: fileAttachmentsRequireText(platform),
+                          };
+                          void uploadComposerFile(file, {
+                            scope: composeScope,
+                            sessionKey,
+                            environmentId,
+                            capabilities: () => capabilities,
+                            defaultFastMode: configured.fastMode,
+                          });
+                        }
                   }
                   onMentionFile={handleWorkspaceFileMention}
                   onCloseAutoFocus={() => inputRef.current?.focus()}

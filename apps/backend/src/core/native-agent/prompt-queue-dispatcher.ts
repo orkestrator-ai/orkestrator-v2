@@ -131,19 +131,27 @@ export class NativeAgentPromptQueueDispatcher {
   private readonly sessionWorkFences = new Map<string, Promise<void>>();
   private sessionWorkFenceCount = 0;
   private readonly pendingSessionMutations = new Map<string, number>();
+  /** The subset of {@link pendingSessionMutations} that deliver a steer; same keys, same bound. */
+  private readonly pendingSteerMutations = new Map<string, number>();
 
   /** Make waiting user work visible before it can acquire the publication fence. */
   withSessionMutationFence<T>(
     input: NativeAgentProjectionInput,
     operation: () => Promise<T>,
+    options: { steer?: boolean } = {},
   ): Promise<T> {
-    return this.withSessionMutationIntent(input, () => this.withSessionWorkFence(input, operation));
+    return this.withSessionMutationIntent(
+      input,
+      () => this.withSessionWorkFence(input, operation),
+      options,
+    );
   }
 
   /** Stop publishes its intent immediately, without waiting behind a cold dispatch. */
   async withSessionMutationIntent<T>(
     input: NativeAgentProjectionInput,
     operation: () => Promise<T>,
+    options: { steer?: boolean } = {},
   ): Promise<T> {
     const key = nativeAgentSessionStorageKey(
       input.environmentId,
@@ -153,13 +161,18 @@ export class NativeAgentPromptQueueDispatcher {
     if (!this.pendingSessionMutations.has(key) && this.pendingSessionMutations.size >= 1024) {
       throw new Error("Native session mutation admission is at capacity");
     }
-    this.pendingSessionMutations.set(key, (this.pendingSessionMutations.get(key) ?? 0) + 1);
+    const counters = options.steer
+      ? [this.pendingSessionMutations, this.pendingSteerMutations]
+      : [this.pendingSessionMutations];
+    for (const counter of counters) counter.set(key, (counter.get(key) ?? 0) + 1);
     try {
       return await operation();
     } finally {
-      const remaining = (this.pendingSessionMutations.get(key) ?? 1) - 1;
-      if (remaining > 0) this.pendingSessionMutations.set(key, remaining);
-      else this.pendingSessionMutations.delete(key);
+      for (const counter of counters) {
+        const remaining = (counter.get(key) ?? 1) - 1;
+        if (remaining > 0) counter.set(key, remaining);
+        else counter.delete(key);
+      }
     }
   }
   /** Failed interrupt writes remain publication fences until storage acknowledges them. */
@@ -256,6 +269,11 @@ export class NativeAgentPromptQueueDispatcher {
   /** Whether user work for this session is waiting for, or holding, its fence. */
   hasPendingSessionMutation(sessionKey: string): boolean {
     return this.pendingSessionMutations.has(sessionKey);
+  }
+
+  /** Whether a steer for this session is waiting for, or holding, its lease. */
+  hasPendingSteerMutation(sessionKey: string): boolean {
+    return this.pendingSteerMutations.has(sessionKey);
   }
 
   /** One observed pass over every queue; the timer-driven sweep. */

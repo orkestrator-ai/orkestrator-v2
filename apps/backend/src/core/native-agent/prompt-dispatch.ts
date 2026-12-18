@@ -147,7 +147,7 @@ export interface NativeAgentPromptDispatchHost {
   catalogs: Pick<NativeAgentCatalogCache, "readCommandsForDispatch" | "refreshModels">;
   projections: Pick<
     NativeAgentTranscriptProjection,
-    "invalidateProjection" | "refreshProjectionState"
+    "invalidateProjection" | "refreshProjectionState" | "advanceProjectionEpoch"
   >;
   /** The session mutation intent, mutation fence and work fence are taken here. */
   promptQueues: Pick<
@@ -539,6 +539,10 @@ export class NativeAgentPromptDispatch {
         ? await this.host.storage.clearPendingNativeAgentSteer(key, input.requestId, true)
         : await this.host.storage.clearPendingNativeAgentDispatch(key, input.requestId);
     if (discarded) {
+      // A state read already in flight loaded the record before it was
+      // cleared. Without a new epoch the caller's refresh could join it and
+      // put the discarded request back on screen.
+      this.host.projections.advanceProjectionEpoch(key);
       void this.host.projections.refreshProjectionState(input).catch(() => undefined);
     }
     return { discarded };
@@ -1057,6 +1061,9 @@ export class NativeAgentPromptDispatch {
               ...(pending.origin ? { origin: pending.origin } : {}),
             }),
           ),
+        // A state read that starts before this steer must still see it when
+        // it hands off its identity write (`progressive-session-state.ts`).
+        { steer: true },
       );
     } catch (error) {
       if (

@@ -149,6 +149,7 @@ function harness(
     projections: {
       invalidateProjection: (key: string) => events.push(`invalidate:${key}`),
       refreshProjectionState: async () => null,
+      advanceProjectionEpoch: (key: string) => events.push(`advance:${key}`),
     } as unknown as NativeAgentPromptDispatchHost["projections"],
     promptQueues: {
       withSessionMutationIntent: fence("intent"),
@@ -485,10 +486,11 @@ describe("NativeAgentPromptDispatch", () => {
     expect(
       await steer.dispatch.discardRecoverableDispatch({ ...identity, requestId: "steer-3" }),
     ).toEqual({ discarded: true });
-    expect(steer.events).toEqual(["clear-steer:steer-3"]);
+    // The epoch moves so no state read that loaded the record can answer.
+    expect(steer.events).toEqual(["clear-steer:steer-3", `advance:${sessionKey}`]);
     const prompt = harness({ session: { pendingDispatch: { requestId: "prompt-3" } } as never });
     await prompt.dispatch.discardRecoverableDispatch({ ...identity, requestId: "prompt-3" });
-    expect(prompt.events).toEqual(["clear-dispatch:prompt-3"]);
+    expect(prompt.events).toEqual(["clear-dispatch:prompt-3", `advance:${sessionKey}`]);
   });
 
   test.each([

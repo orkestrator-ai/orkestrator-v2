@@ -41,6 +41,13 @@ const MAX_PROGRESSIVE_SOURCE_READS = 8;
 const MAX_QUEUED_FORCED_READS = 32;
 const FORCED_READ_WAIT_MS = 2_000;
 const MAX_OBSERVER_SOURCE_READS = 6;
+
+/** One forced read's wait for capacity, shared by every time it queues. */
+type ForcedReadWait = {
+  expired: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  waiting?: { cancel(): void };
+};
 const MAX_QUEUED_OBSERVER_READS = 1024;
 const DISCOVERY_KEY_PREFIX = "\0progressive-v1\0discovery:";
 
@@ -109,6 +116,9 @@ export class NativeAgentProgressiveReads {
       progressiveTrailing: this.progressiveTrailing,
       progressiveMetrics: this.progressiveMetrics,
       progressiveReadWaiterCount: () => this.progressiveReadWaiterCount,
+      sourceReadCount: () => this.sourceReadCount(),
+      followUpReservations: this.followUpReservations,
+      forcedQueueSize: () => this.forcedQueue.size,
       setObservedShareClock: (now: () => number) => {
         this.observedShareNow = now;
       },
@@ -208,6 +218,19 @@ export class NativeAgentProgressiveReads {
     start(): void;
     cancel(): void;
   }>();
+  /**
+   * Callers awaiting a key's source read that need a follow-up read when the
+   * session epoch has moved by the time it settles. Each entry belongs to one
+   * awaiting call and is removed when that call resumes.
+   */
+  private readonly followUpClaims = new Map<string, Set<(latest: number) => boolean>>();
+  /**
+   * Keys whose finished source slot is held for their own follow-up, so a
+   * queued forced read for another key cannot take it first. Counted by
+   * {@link sourceReadCount}; at most one per key and never more than the
+   * source reads that finished, so the limit is never exceeded.
+   */
+  private readonly followUpReservations = new Set<string>();
   private readonly observerQueue = new Map<
     string,
     {
@@ -305,6 +328,7 @@ export class NativeAgentProgressiveReads {
     this.hintGenerations.clear();
     this.sourceHintGenerations.clear();
     for (const queued of Array.from(this.forcedQueue)) queued.cancel();
+    this.followUpReservations.clear();
     for (const queued of this.observerQueue.values()) queued.cancel();
     this.observerQueue.clear();
     this.observedSessions.clear();
@@ -445,31 +469,51 @@ export class NativeAgentProgressiveReads {
    * poll. Wait briefly for capacity, without raising either concurrency limit.
    * Re-enter covering on admission so an epoch change or a new joinable read
    * during the wait is handled just like one at arrival.
+   *
+   * The wait is one budget from first arrival. A read admitted from the queue
+   * can queue again (it waited for older work that the limit then refilled
+   * behind), and it carries the same `wait` so it never starts a new timer.
    */
-  private queueForcedRead<T>(key: string, sessionKey: string, read: () => Promise<T>): Promise<T> {
+  private queueForcedRead<T>(
+    key: string,
+    sessionKey: string,
+    wait: ForcedReadWait | undefined,
+    read: (wait: ForcedReadWait) => Promise<T>,
+  ): Promise<T> {
     const overloaded = () => new ProviderUnavailableError("Native agent read is overloaded");
-    if (this.forcedQueue.size >= MAX_QUEUED_FORCED_READS) return Promise.reject(overloaded());
-    return new Promise<T>((resolve, reject) => {
-      const remove = () => {
-        this.forcedQueue.delete(queued);
-        clearTimeout(timer);
-      };
+    if (wait?.expired || this.forcedQueue.size >= MAX_QUEUED_FORCED_READS) {
+      return Promise.reject(overloaded());
+    }
+    const budget: ForcedReadWait = wait ?? { expired: false };
+    const queuedRead = new Promise<T>((resolve, reject) => {
       const queued = {
         key,
         sessionKey,
         start: () => {
-          remove();
-          resolve(read());
+          this.forcedQueue.delete(queued);
+          budget.waiting = undefined;
+          resolve(read(budget));
         },
         cancel: () => {
-          remove();
+          this.forcedQueue.delete(queued);
+          budget.waiting = undefined;
+          budget.expired = true;
           reject(overloaded());
         },
       };
-      const timer = setTimeout(queued.cancel, FORCED_READ_WAIT_MS);
-      timer.unref();
+      budget.waiting = queued;
+      if (!budget.timer) {
+        budget.timer = setTimeout(() => {
+          budget.expired = true;
+          budget.waiting?.cancel();
+        }, FORCED_READ_WAIT_MS);
+        budget.timer.unref?.();
+      }
       this.forcedQueue.add(queued);
     });
+    // Only the first queueing owns the timer: every re-entry settles into it.
+    if (wait) return queuedRead;
+    return queuedRead.finally(() => clearTimeout(budget.timer));
   }
 
   private drainForcedQueue(): void {
@@ -497,7 +541,10 @@ export class NativeAgentProgressiveReads {
         this.drainForcedQueue();
       });
     }
+    // A follow-up takes the slot its key's finished read held for it.
+    const reserved = this.followUpReservations.delete(key);
     if (
+      !reserved &&
       !key.includes(DISCOVERY_KEY_PREFIX) &&
       this.sourceReadCount() >= MAX_PROGRESSIVE_SOURCE_READS
     ) {
@@ -522,6 +569,16 @@ export class NativeAgentProgressiveReads {
       this.sourceObservationGenerations.delete(key);
       this.sourceHintGenerations.delete(key);
       if (sessionKey) this.releaseSettledSnapshotShares(sessionKey);
+      // Hold this slot when a caller about to resume needs a follow-up read
+      // of the same key; draining first would hand it to a queued read and
+      // fail the follow-up as overloaded.
+      if (sessionKey && !key.includes(DISCOVERY_KEY_PREFIX)) {
+        const latest = this.context.projectionEpochs.get(sessionKey) ?? 0;
+        const claims = this.followUpClaims.get(key);
+        if (claims && Array.from(claims).some((needs) => needs(latest))) {
+          this.followUpReservations.add(key);
+        }
+      }
       this.drainObserverQueue();
       this.drainForcedQueue();
     });
@@ -534,7 +591,52 @@ export class NativeAgentProgressiveReads {
     for (const key of this.progressiveReads.keys()) {
       if (!key.includes(DISCOVERY_KEY_PREFIX)) count += 1;
     }
-    return count;
+    return count + this.followUpReservations.size;
+  }
+
+  /**
+   * Await `source` as a caller that may need a follow-up read of `key`, then
+   * run `decide` synchronously. A reservation nobody remaining can use is
+   * released once `decide` has had its chance to take it.
+   */
+  private async awaitWithFollowUp<T, R>(
+    key: string,
+    needs: (latest: number) => boolean,
+    source: Promise<T>,
+    decide: (value: T) => R,
+  ): Promise<Awaited<R>> {
+    const claims = this.followUpClaims.get(key) ?? new Set();
+    claims.add(needs);
+    this.followUpClaims.set(key, claims);
+    let value: T;
+    try {
+      value = await source;
+    } catch (error) {
+      this.dropFollowUpClaim(key, needs);
+      throw error;
+    }
+    this.dropFollowUpClaim(key, needs, false);
+    let result: R;
+    try {
+      // Synchronous, so a follow-up it schedules takes the reservation now.
+      result = decide(value);
+    } finally {
+      this.releaseUnusedReservation(key);
+    }
+    return await result;
+  }
+
+  private dropFollowUpClaim(key: string, needs: (latest: number) => boolean, release = true): void {
+    const claims = this.followUpClaims.get(key);
+    claims?.delete(needs);
+    if (claims && claims.size === 0) this.followUpClaims.delete(key);
+    if (release) this.releaseUnusedReservation(key);
+  }
+
+  private releaseUnusedReservation(key: string): void {
+    if (this.followUpClaims.has(key) || !this.followUpReservations.delete(key)) return;
+    this.drainObserverQueue();
+    this.drainForcedQueue();
   }
 
   private drainObserverQueue(): void {
@@ -569,7 +671,7 @@ export class NativeAgentProgressiveReads {
    * epoch moved. A forced refresh never settles from an older joined read.
    * An unread confirmation also waits for work started in the same epoch.
    */
-  async progressiveReadCovering<T>(
+  progressiveReadCovering<T>(
     key: string,
     sessionKey: string,
     requestedEpoch: number,
@@ -577,6 +679,27 @@ export class NativeAgentProgressiveReads {
     read: () => Promise<T>,
     freshSource = false,
     pushObservation = false,
+  ): Promise<T> {
+    return this.coveringRead(
+      key,
+      sessionKey,
+      requestedEpoch,
+      force,
+      read,
+      freshSource,
+      pushObservation,
+    );
+  }
+
+  private async coveringRead<T>(
+    key: string,
+    sessionKey: string,
+    requestedEpoch: number,
+    force: boolean,
+    read: () => Promise<T>,
+    freshSource: boolean,
+    pushObservation: boolean,
+    forcedWait?: ForcedReadWait,
   ): Promise<T> {
     const pending = this.progressiveReads.get(key) as Promise<T> | undefined;
     const startedEpoch = this.progressiveReadEpochs.get(key);
@@ -598,15 +721,7 @@ export class NativeAgentProgressiveReads {
       this.sourceReadCount() >= MAX_OBSERVER_SOURCE_READS
     ) {
       return this.queueObservation(key, sessionKey, () =>
-        this.progressiveReadCovering(
-          key,
-          sessionKey,
-          requestedEpoch,
-          force,
-          read,
-          freshSource,
-          true,
-        ),
+        this.coveringRead(key, sessionKey, requestedEpoch, force, read, freshSource, true),
       );
     }
     if (!pending && !force && !freshSource && !pushObservation) {
@@ -614,29 +729,50 @@ export class NativeAgentProgressiveReads {
       if (shared !== undefined) return shared;
     }
     if (force && !pushObservation && this.atReadLimit(key)) {
-      return this.queueForcedRead(key, sessionKey, () =>
-        this.progressiveReadCovering(key, sessionKey, requestedEpoch, force, read, freshSource),
+      return this.queueForcedRead(key, sessionKey, forcedWait, (wait) =>
+        // Admission reads the session as it is now. An epoch that moved while
+        // the request waited is already covered by the read it starts, so it
+        // must not discard that result for a second provider read; joining
+        // work started before the current epoch is still refused.
+        this.coveringRead(
+          key,
+          sessionKey,
+          Math.max(requestedEpoch, this.context.projectionEpochs.get(sessionKey) ?? 0),
+          force,
+          read,
+          freshSource,
+          false,
+          wait,
+        ),
       );
     }
+    const settled = (latest: number) =>
+      latest <= requestedEpoch && (!force || latest >= requestedEpoch);
     const source = this.progressiveRead(key, read, sessionKey);
     const generation = this.sourceObservationGenerations.get(key);
-    const value = await source;
-    const latest = this.context.projectionEpochs.get(sessionKey) ?? 0;
-    if (latest <= requestedEpoch && (!force || latest >= requestedEpoch)) {
-      if (
-        latest === requestedEpoch &&
-        generation &&
-        generation === this.observationGenerations.get(sessionKey)
-      ) {
-        this.recordObservedSettled(key, latest, value);
-      }
-      return value;
-    }
-    this.progressiveDirtyFollowUps.set(
+    return this.awaitWithFollowUp(
       key,
-      Math.max(this.progressiveDirtyFollowUps.get(key) ?? 0, latest),
+      (latest) => !settled(latest),
+      source,
+      (value): T | Promise<T> => {
+        const latest = this.context.projectionEpochs.get(sessionKey) ?? 0;
+        if (settled(latest)) {
+          if (
+            latest === requestedEpoch &&
+            generation &&
+            generation === this.observationGenerations.get(sessionKey)
+          ) {
+            this.recordObservedSettled(key, latest, value);
+          }
+          return value;
+        }
+        this.progressiveDirtyFollowUps.set(
+          key,
+          Math.max(this.progressiveDirtyFollowUps.get(key) ?? 0, latest),
+        );
+        return this.scheduleProgressiveTrailing(key, sessionKey, read);
+      },
     );
-    return this.scheduleProgressiveTrailing(key, sessionKey, read);
   }
 
   private scheduleProgressiveTrailing<T>(
@@ -648,13 +784,19 @@ export class NativeAgentProgressiveReads {
     if (existing) return existing;
     const trailing = (async () => {
       const required = this.progressiveDirtyFollowUps.get(key) ?? 0;
-      const value = await this.progressiveRead(key, read, sessionKey);
-      const latest = this.context.projectionEpochs.get(sessionKey) ?? 0;
-      if (latest > required) {
-        this.progressiveDirtyFollowUps.set(key, latest);
-        return this.progressiveRead(key, read, sessionKey);
-      }
-      return value;
+      return this.awaitWithFollowUp(
+        key,
+        (latest) => latest > required,
+        this.progressiveRead(key, read, sessionKey),
+        (value): T | Promise<T> => {
+          const latest = this.context.projectionEpochs.get(sessionKey) ?? 0;
+          if (latest > required) {
+            this.progressiveDirtyFollowUps.set(key, latest);
+            return this.progressiveRead(key, read, sessionKey);
+          }
+          return value;
+        },
+      );
     })().finally(() => {
       if (this.progressiveTrailing.get(key) === trailing) this.progressiveTrailing.delete(key);
       // The marker is what `pruneProjectionEpoch` reads to decide the session

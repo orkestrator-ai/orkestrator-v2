@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
 import { NativeAgentResumeIdentityObserver } from "./resume-identity.js";
-import { nativeAgentSessionResumeIdentity } from "../models.js";
+import { nativeAgentSessionResumeIdentity, type PersistedNativeAgentSession } from "../models.js";
 import { nativeAgentSessionStorageKey } from "./service.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
 
@@ -128,6 +128,168 @@ describe("resume identity observation and teardown interleavings", () => {
         }
       },
     );
+  });
+
+  test("a steer that starts during the state snapshot neither blocks nor hides the read", async () => {
+    const snapshotStarted = Promise.withResolvers<void>();
+    const snapshotRelease = Promise.withResolvers<void>();
+    const steerStarted = Promise.withResolvers<void>();
+    const steerRelease = Promise.withResolvers<void>();
+    let pauseSnapshot = false;
+    const stub = createProviderStub("codex", {
+      sessionStateSnapshot: async () => {
+        if (pauseSnapshot) {
+          pauseSnapshot = false;
+          snapshotStarted.resolve();
+          await snapshotRelease.promise;
+        }
+        return { status: "running", resumableSessionId: "thread-steer" };
+      },
+    });
+    stub.provider.activeSteerRun = async () => ({ state: "running", runId: "run-1" });
+    stub.provider.steerStatus = async () => "unknown";
+    stub.provider.performSessionAction = async () => {
+      steerStarted.resolve();
+      await steerRelease.promise;
+      return { outcome: "unknown" };
+    };
+    await withService(
+      { prefix: "ork-resume-steer-during-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const session = await service.ensureSession(identity);
+        await storage.recordNativeAgentSessionResumeIdentity(
+          key,
+          session.providerSessionId,
+          "thread-before",
+        );
+        const forced = { ...identity, viewVersion: 1 as const, forceSnapshot: true };
+        // The session loaded by this read has no parked steer yet.
+        pauseSnapshot = true;
+        const state = service.getSessionStateUpdate(forced);
+        await snapshotStarted.promise;
+        const steer = service.steerMailInject({ ...identity, requestId: "steer-2", text: "mail" });
+        try {
+          await steerStarted.promise;
+          snapshotRelease.resolve();
+          // A bound only for the failure: a blocked read would wait for delivery.
+          let bound: ReturnType<typeof setTimeout> | undefined;
+          const blocked = new Promise((resolve) => {
+            bound = setTimeout(() => resolve("blocked"), 1_000);
+          });
+          // The read answers while delivery still holds the lease, and it
+          // shows the request that now blocks the composer.
+          expect(await Promise.race([state, blocked])).toMatchObject({
+            status: "snapshot",
+            value: { recoverableDispatch: { kind: "steer", requestId: "steer-2" } },
+          });
+          expect(
+            await Promise.race([service.getSessionStateUpdate(forced), blocked]),
+          ).toMatchObject({
+            status: "snapshot",
+            value: { recoverableDispatch: { kind: "steer", requestId: "steer-2" } },
+          });
+          clearTimeout(bound);
+        } finally {
+          snapshotRelease.resolve();
+          steerRelease.resolve();
+          await steer;
+        }
+        const saved = await storage.getNativeAgentSessionAfterMutations(key);
+        expect(saved && nativeAgentSessionResumeIdentity(saved)).toBe("thread-steer");
+      },
+    );
+  });
+
+  test("a state read that loaded a parked steer cannot answer the refresh after its discard", async () => {
+    const snapshotStarted = Promise.withResolvers<void>();
+    const snapshotRelease = Promise.withResolvers<void>();
+    let pauseSnapshot = false;
+    const stub = createProviderStub("codex", {
+      sessionStateSnapshot: async () => {
+        if (pauseSnapshot) {
+          pauseSnapshot = false;
+          snapshotStarted.resolve();
+          await snapshotRelease.promise;
+        }
+        return { status: "running", resumableSessionId: "thread-discard" };
+      },
+    });
+    stub.provider.activeSteerRun = async () => ({ state: "running", runId: "run-1" });
+    stub.provider.steerStatus = async () => "unknown";
+    stub.provider.performSessionAction = async () => ({ outcome: "unknown" });
+    await withService(
+      { prefix: "ork-resume-discard-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        await service.steerMailInject({ ...identity, requestId: "steer-3", text: "mail" });
+        const forced = { ...identity, viewVersion: 1 as const, forceSnapshot: true };
+        pauseSnapshot = true;
+        const stale = service.getSessionStateUpdate(forced);
+        await snapshotStarted.promise;
+        try {
+          expect(
+            await service.discardRecoverableDispatch({ ...identity, requestId: "steer-3" }),
+          ).toEqual({ discarded: true });
+          const refresh = service.getSessionStateUpdate(forced);
+          snapshotRelease.resolve();
+          for (const answer of await Promise.all([refresh, stale])) {
+            expect(answer.status).toBe("snapshot");
+            if (answer.status === "snapshot") {
+              expect(answer.value.recoverableDispatch).toBeUndefined();
+            }
+          }
+        } finally {
+          snapshotRelease.resolve();
+          await stale.catch(() => undefined);
+        }
+      },
+    );
+  });
+
+  test("a deferred capture skips only an identical write that is still queued", async () => {
+    {
+      const session = { key, providerSessionId: "provider-1" } as PersistedNativeAgentSession;
+      const writes: Array<{ id: string; done: ReturnType<typeof Promise.withResolvers<void>> }> =
+        [];
+      const observer = new NativeAgentResumeIdentityObserver({
+        recordNativeAgentSessionResumeIdentity: (_key: string, _provider: string, id: string) => {
+          const done = Promise.withResolvers<void>();
+          writes.push({ id, done });
+          return done.promise as never;
+        },
+      } as never);
+      const read = (resumableSessionId: string | undefined, status = "running") =>
+        observer.read(session, async () => ({ status, resumableSessionId }), {
+          deferCapture: () => true,
+        });
+      await read("thread-A");
+      // A missing or blank capture writes nothing, so the queued A still covers.
+      await read(undefined, "missing");
+      await read("   ");
+      await read("thread-A");
+      expect(writes.map((write) => write.id)).toEqual(["thread-A"]);
+      // Once that write lands, the next identical capture is a new write.
+      writes[0]!.done.resolve();
+      await writes[0]!.done.promise;
+      await Promise.resolve();
+      await read("thread-A");
+      expect(writes.map((write) => write.id)).toEqual(["thread-A", "thread-A"]);
+      // An identity read that is not deferred always writes, and resets the marker.
+      const awaited = observer.read(session, async () => ({
+        status: "running",
+        resumableSessionId: "thread-A",
+      }));
+      await Promise.resolve();
+      await read("thread-A");
+      for (const write of writes) write.done.resolve();
+      await awaited;
+      expect(writes.map((write) => write.id)).toEqual([
+        "thread-A",
+        "thread-A",
+        "thread-A",
+        "thread-A",
+      ]);
+    }
   });
 
   test("teardown waits for an observed identity queued behind a provider mutation", async () => {

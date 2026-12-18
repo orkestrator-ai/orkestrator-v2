@@ -718,6 +718,7 @@ export class NativeAgentService {
         : undefined;
     this.projections = new NativeAgentTranscriptProjection({
       hasPendingSessionMutation: (key) => this.promptQueues.hasPendingSessionMutation(key),
+      hasPendingSteerMutation: (key) => this.promptQueues.hasPendingSteerMutation(key),
       storage,
       options,
       ...(this.permissionRules ? { permissionRules: this.permissionRules } : {}),

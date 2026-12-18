@@ -307,10 +307,11 @@ async function startTurn(name: string, readOnly = false) {
 describe("Claude evidence from a live turn", () => {
   test("the measuring hook runs after the denying hooks and before shell capture", async () => {
     const turn = await startTurn("evidence-hook-order");
-    // Stale-MCP refusal, command-change measuring, shell-task capture: a call
-    // a refusing hook denies is decided before any window opens.
+    // MCP, workflow-result and plan tool refusals all precede measurement
+    // and shell-task capture, so a denied call never opens a window.
     expect(turn.hooks.PreToolUse!.map((matcher) => matcher.matcher)).toEqual([
       undefined,
+      "^(EnterPlanMode|ExitPlanMode)$",
       "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
       "^Bash$",
     ]);

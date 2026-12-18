@@ -115,9 +115,15 @@ describe("Bash command change measurement", () => {
   test("read-only coordinator denial runs before the measuring hook", async () => {
     const turn = await startTurn("command-changes-read-only", true);
     const hooks = turn.call.options.hooks as Hooks;
-    // Read-only denial, stale MCP server refusal, then command-change
-    // measuring, then shell-task capture.
-    expect(hooks.PreToolUse).toHaveLength(4);
+    // Read-only denial runs before the general and plan-specific refusals,
+    // command-change measurement and shell-task capture.
+    expect(hooks.PreToolUse!.map(({ matcher }) => matcher)).toEqual([
+      undefined,
+      undefined,
+      "^(EnterPlanMode|ExitPlanMode)$",
+      "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
+      "^Bash$",
+    ]);
     const denied = await hooks.PreToolUse![0]!.hooks[0]!(
       {
         hook_event_name: "PreToolUse",

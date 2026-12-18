@@ -36,7 +36,8 @@ import {
   resetAgentHandoffCache,
   type AgentHandoffSnapshot,
 } from "@/lib/agent-handoff";
-import { FakeClock } from "@/lib/testing/read-coordinator";
+import { installSessionWaitClock } from "./session-wait-clock.test-support";
+import type { FakeClock } from "@/lib/testing/read-coordinator";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { mockToast, mockToastError, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
@@ -428,37 +429,6 @@ async function expectUnsent(feedback: RegExp) {
     true,
   );
   expect(dispatched).toEqual([]);
-}
-
-function installHeldSubmitClock() {
-  const clock = new FakeClock();
-  const startedAt = Date.now();
-  const now = spyOn(Date, "now").mockImplementation(() => startedAt + clock.time);
-  const realTimeout = window.setTimeout.bind(window);
-  const realClearTimeout = window.clearTimeout.bind(window);
-  const handles = new Set<number>();
-  const originalTimeout = window.setTimeout;
-  const originalClearTimeout = window.clearTimeout;
-  window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
-    if (delay !== undefined && delay > 14_000 && delay <= 15_000 && typeof handler === "function") {
-      const handle = -clock.setTimeout(() => handler(...args), delay);
-      handles.add(handle);
-      return handle;
-    }
-    return realTimeout(handler, delay, ...args);
-  }) as typeof window.setTimeout;
-  window.clearTimeout = ((handle?: number) => {
-    if (handle !== undefined && handles.delete(handle)) clock.clearTimeout(-handle);
-    else realClearTimeout(handle);
-  }) as typeof window.clearTimeout;
-  return {
-    clock,
-    restore: () => {
-      window.setTimeout = originalTimeout;
-      window.clearTimeout = originalClearTimeout;
-      now.mockRestore();
-    },
-  };
 }
 
 describe("AgentNativeTab progressive controller", () => {
@@ -894,7 +864,7 @@ describe("AgentNativeTab progressive controller", () => {
     stateUpdates = [() => heldState.promise];
     renderTab();
     await waitFor(() => expect(screen.getByText("Readable")).toBeTruthy());
-    const { clock, restore } = installHeldSubmitClock();
+    const { clock, restore } = installSessionWaitClock();
     try {
       await holdMessage("expired message");
       expect(clock.pending).toBe(1);
@@ -927,7 +897,7 @@ describe("AgentNativeTab progressive controller", () => {
       stateUpdates = [() => heldState.promise];
       const view = renderTab();
       await waitFor(() => expect(screen.getByText("Readable")).toBeTruthy());
-      const { clock, restore } = installHeldSubmitClock();
+      const { clock, restore } = installSessionWaitClock();
       try {
         await holdMessage("pending message");
         expect(clock.pending).toBe(1);
@@ -1047,7 +1017,7 @@ describe("AgentNativeTab progressive controller", () => {
     stateUpdates = [() => heldState.promise];
     renderTab();
     await waitFor(() => expect(screen.getByText("Readable")).toBeTruthy());
-    const { clock, restore } = installHeldSubmitClock();
+    const { clock, restore } = installSessionWaitClock();
     try {
       await holdMessage("waiting for recovery");
       const heldAt = currentDraft().heldSubmit!.heldAt;

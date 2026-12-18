@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
-import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
+import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { KEY_INFORMATION_TOOL_NAMES } from "@orkestrator/protocol/build-pipeline-key-information";
 import { BuildPipelineContext } from "./context.js";
 import { AgentToolsServer } from "../agent-tools.js";
@@ -119,7 +120,217 @@ describe("keyInformationAuthor", () => {
   });
 });
 
+/** A stage session, current and unsuperseded unless the test changes that. */
+function stageSession(phase: PipelineSession["phase"], key: string): PipelineSession {
+  return {
+    phase,
+    iteration: 0,
+    sessionKey: key,
+    sdkSessionId: `sdk-${key}`,
+    status: "running",
+    startedAt: "2026-11-01T10:00:00.000Z",
+    label: key,
+  };
+}
+
+const PHASE_STAGE = {
+  building: "build",
+  reworking: "rework",
+  "preparing-package": "build",
+  reviewing: "review",
+  "addressing-findings": "address-findings",
+  verifying: "verify",
+  "creating-pr": "pr",
+  "resolving-conflicts": "resolve-conflicts",
+} as const;
+
+/** Moves the stored pipeline to `phase` with a new current session for it. */
+function enterStage(
+  store: Map<string, BuildPipeline>,
+  phase: keyof typeof PHASE_STAGE,
+  key: string,
+): typeof SCOPE & { tabId: string } {
+  const stored = store.get("pipeline-1")!;
+  stored.phase = phase;
+  stored.sessions.push(stageSession(PHASE_STAGE[phase], key));
+  stored.currentSessionIndex = stored.sessions.length - 1;
+  return { ...SCOPE, tabId: pipelineWorkerTabId(key) };
+}
+
+function buildingPipeline(): BuildPipeline {
+  return pipeline({ sessions: [stageSession("build", "build-0")], currentSessionIndex: 0 });
+}
+
+const BUILD_WORKER = { ...SCOPE, tabId: pipelineWorkerTabId("build-0") };
+
+describe("applyAgentKeyInformationUpdate", () => {
+  test("keeps the summary only for an author that writes it, paused or finished too", () => {
+    const cases: Array<[Partial<BuildPipeline>, string, boolean]> = [
+      [{ phase: "paused", pausedFromPhase: "building" }, "build", true],
+      [{ phase: "paused", pausedFromPhase: "addressing-findings" }, "address-findings", true],
+      [{ phase: "paused", pausedFromPhase: "verifying" }, "verify", false],
+      [
+        { phase: "complete", sessions: [stageSession("pr", "pr-0")], currentSessionIndex: 0 },
+        "pr",
+        false,
+      ],
+      [
+        { phase: "failed", sessions: [stageSession("rework", "rework-0")], currentSessionIndex: 0 },
+        "rework",
+        true,
+      ],
+      [{ phase: "complete" }, "build", true],
+    ];
+    for (const [overrides, author, kept] of cases) {
+      const subject = pipeline(overrides);
+      applyAgentKeyInformationUpdate(subject, { summary: "Outcome", workDone: ["Work"] });
+      expect(subject.keyInformation?.summary).toBe(kept ? "Outcome" : undefined);
+      expect(subject.keyInformation?.workDone).toEqual(["Work"]);
+      // The update history never names `summary` (see KEY_INFORMATION_SECTIONS).
+      expect(subject.keyInformation?.updates.at(-1)).toMatchObject({
+        author,
+        sections: ["workDone"],
+      });
+      if (!kept) {
+        expect(() => applyAgentKeyInformationUpdate(subject, { summary: "Outcome" })).toThrow(
+          "top-level `summary`",
+        );
+      }
+    }
+  });
+});
+
 describe("the key information host", () => {
+  test("keeps the whole change through review and records Verify's summary separately", async () => {
+    const { host, store } = memoryHost([buildingPipeline()]);
+    const summary = "Soldier numbers in the battle view are now green.";
+    await host.update(BUILD_WORKER, { summary });
+    for (const phase of [
+      "preparing-package",
+      "reviewing",
+      "creating-pr",
+      "resolving-conflicts",
+    ] as const) {
+      const worker = enterStage(store, phase, `${phase}-0`);
+      await expect(host.update(worker, { summary: "Reviewed the ticket." })).rejects.toThrow(
+        "top-level `summary`",
+      );
+      expect((await host.read(SCOPE))?.keyInformation?.summary).toBe(summary);
+    }
+    const verifier = enterStage(store, "verifying", "verify-0");
+    const verification = { summary: "All checks passed.", checks: [], passed: true };
+    const after = await host.update(verifier, { summary: "Reran tests.", verification });
+    expect(after.keyInformation?.summary).toBe(summary);
+    expect(after.keyInformation?.verifications).toEqual([{ ...verification, round: 0 }]);
+    expect(after.keyInformation?.updates.at(-1)?.sections).toEqual(["verification"]);
+  });
+
+  test("fixes can revise the outcome, and a check-only Build can report its finding", async () => {
+    const { host, store } = memoryHost([buildingPipeline()]);
+    const finding = "The battle view already shows soldier numbers in green.";
+    expect((await host.update(BUILD_WORKER, { summary: finding })).keyInformation?.summary).toBe(
+      finding,
+    );
+    for (const phase of ["addressing-findings", "reworking"] as const) {
+      const worker = enterStage(store, phase, `${phase}-0`);
+      const summary =
+        phase === "reworking"
+          ? "Numbers stay green after reload."
+          : "Numbers are green in both views.";
+      expect((await host.update(worker, { summary })).keyInformation?.summary).toBe(summary);
+    }
+  });
+
+  test("only the running writer stage's own worker or dispatch writes the summary", async () => {
+    const { host, store } = memoryHost([buildingPipeline()]);
+    const summary = "Exports now include the time zone.";
+    await host.update(BUILD_WORKER, { summary });
+    for (const caller of [
+      SCOPE,
+      { ...SCOPE, tabId: "ordinary-tab" },
+      { ...SCOPE, tabId: pipelineWorkerTabId("other-worker") },
+      { ...SCOPE, workflowResultKey: "stale-request" },
+    ]) {
+      await expect(host.update(caller, { summary: "Replaced." })).rejects.toThrow(
+        "own worker can write the top-level `summary`",
+      );
+      // A mixed update from the same caller keeps its other sections.
+      const mixed = await host.update(caller, { summary: "Replaced.", context: "Context." });
+      expect(mixed.keyInformation?.summary).toBe(summary);
+      expect(mixed.keyInformation?.context).toBe("Context.");
+      expect(mixed.keyInformation?.updates.at(-1)?.sections).toEqual(["context"]);
+    }
+    // The active dispatch, by its prompt request or its structured result key.
+    const stored = store.get("pipeline-1")!;
+    stored.activePromptContext = {
+      kind: "prompt-dispatch",
+      phase: "building",
+      sessionId: "sdk-build-0",
+      requestId: "current-request",
+      prompt: "Build",
+      useTaskImages: false,
+    };
+    const byDispatch = await host.update(
+      { ...SCOPE, workflowResultKey: "current-request" },
+      { summary: "Dispatch summary." },
+    );
+    expect(byDispatch.keyInformation?.summary).toBe("Dispatch summary.");
+    const worker = enterStage(store, "addressing-findings", "address-0");
+    store.get("pipeline-1")!.sessions.at(-1)!.structuredRequestId = "address-result";
+    expect(
+      (await host.update({ ...SCOPE, workflowResultKey: "address-result" }, { summary: "A." }))
+        .keyInformation?.summary,
+    ).toBe("A.");
+    expect((await host.update(worker, { summary: "B." })).keyInformation?.summary).toBe("B.");
+    // A superseded session's worker no longer counts.
+    store.get("pipeline-1")!.sessions.at(-1)!.supersededBy = "rewind-1";
+    await expect(host.update(worker, { summary: "C." })).rejects.toThrow("own worker");
+  });
+
+  test("an update queued behind a stage change cannot replace the summary", async () => {
+    const { host, store } = memoryHost([buildingPipeline()], { mutateDelayMs: 40 });
+    const summary = "Exports now include the time zone.";
+    await host.update(BUILD_WORKER, { summary });
+    const verifier = enterStage(store, "verifying", "verify-0");
+    // Verify's update is admitted only after the pipeline has moved on to Rework.
+    const stale = host.update(verifier, { summary: "Verified exports." });
+    const mixed = host.update(verifier, {
+      summary: "Verified exports.",
+      verification: { summary: "Checks passed.", checks: [], passed: true },
+    });
+    await Bun.sleep(5);
+    const reworker = enterStage(store, "reworking", "rework-1");
+    await expect(stale).rejects.toThrow("own worker");
+    const applied = await mixed;
+    expect(applied.keyInformation?.summary).toBe(summary);
+    expect(applied.keyInformation?.updates.at(-1)).toMatchObject({
+      author: "rework",
+      sections: ["verification"],
+    });
+    // The active Rework worker can still revise it.
+    expect(
+      (await host.update(reworker, { summary: "Exports include the zone and offset." }))
+        .keyInformation?.summary,
+    ).toBe("Exports include the zone and offset.");
+  });
+
+  test("a paused, failed or finished pipeline has no summary writer", async () => {
+    for (const state of [
+      { phase: "paused", pausedFromPhase: "building" },
+      { phase: "paused", pausedFromPhase: "reworking" },
+      { phase: "failed" },
+      { phase: "complete" },
+    ] as const) {
+      const { host, store } = memoryHost([buildingPipeline()]);
+      await host.update(BUILD_WORKER, { summary: "Build summary" });
+      Object.assign(store.get("pipeline-1")!, state);
+      await expect(host.update(BUILD_WORKER, { summary: "Late." })).rejects.toThrow("own worker");
+      const mixed = await host.update(BUILD_WORKER, { summary: "Late.", notDone: ["Later"] });
+      expect(mixed.keyInformation?.summary).toBe("Build summary");
+      expect(mixed.keyInformation?.notDone).toEqual(["Later"]);
+    }
+  });
+
   test("reads the owning pipeline's view and records an update as its stage and round", async () => {
     const { host, store } = memoryHost([pipeline({ phase: "reworking", iteration: 1 })]);
 
@@ -527,6 +738,36 @@ describe("the key information tools", () => {
     expect(host.patches).toHaveLength(1);
   });
 
+  test("send a summary with the caller's authenticated identity", async () => {
+    const scopes: unknown[] = [];
+    const host: BuildPipelineKeyInformationHost = {
+      read: async () => view,
+      update: async (scope) => {
+        scopes.push(scope);
+        return view;
+      },
+    };
+    const worker = { ...SCOPE, tabId: pipelineWorkerTabId("rework-1") };
+    const resolve = async (capability: string | undefined) => {
+      if (capability === "signed") return worker;
+      throw new Error("Build outcome capability denied");
+    };
+    const factory = async () => {
+      const server = new McpServer({ name: "test", version: "1.0.0" });
+      await registerKeyInformationTools(server, host, SCOPE, resolve);
+      return server;
+    };
+    const call = (input: Record<string, unknown>) =>
+      callToolInProcess(factory, "update_key_information", input);
+
+    expect((await call({ summary: "A.", capability: "signed" })).isError).toBe(false);
+    // Unidentified: still sent, with the connection's own scope, for the host to refuse.
+    expect((await call({ summary: "B." })).isError).toBe(false);
+    // Sections other than the summary never need an identity.
+    expect((await call({ context: "C.", capability: "forged" })).isError).toBe(false);
+    expect(scopes).toEqual([worker, SCOPE, SCOPE]);
+  });
+
   function toolFactory(host: ReturnType<typeof fixedHost>) {
     return async () => {
       const server = new McpServer({ name: "test", version: "1.0.0" });
@@ -792,6 +1033,9 @@ describe("AgentToolsServer with a key information host", () => {
     );
     expect(schema).not.toContain("$ref");
     expect(schema).not.toContain("$defs");
+    expect(schema).toContain("what the software now does");
+    expect(schema).toContain("report the finding");
+    expect(schema).toContain("verification.summary");
     expect(schema).toContain("relevant alternatives with engineering pros and cons");
     expect(schema).toContain("Do not perform reasoning extraction");
     expect(schema).toContain("never private internal reasoning or chain of thought");
@@ -803,6 +1047,24 @@ describe("AgentToolsServer with a key information host", () => {
 });
 
 describe("keyInformationInstruction", () => {
+  test("separates the ticket outcome from stage activity and verification", () => {
+    for (const phase of ["build", "rework", "address-findings"] as const) {
+      const instruction = keyInformationInstruction(phase);
+      expect(instruction).toContain("what the software now does");
+      expect(instruction).toContain("report the finding");
+      expect(instruction).toContain("practical impact for the people who use it");
+      expect(instruction).toContain("why the change was made when useful");
+      expect(instruction).toContain("You can follow progress immediately");
+      expect(instruction).toContain("Keep task instructions, build steps");
+      expect(instruction).toContain("test results");
+    }
+    for (const phase of ["rework", "address-findings"] as const) {
+      expect(keyInformationInstruction(phase)).toContain("Omit `summary` unless");
+    }
+    expect(keyInformationInstruction("verify")).toContain("`verification.summary`");
+    expect(keyInformationInstruction("verify")).toContain("Omit the top-level `summary`");
+  });
+
   test("requests evidence-based decision summaries and excludes private reasoning in every brief stage", () => {
     for (const phase of ["build", "rework", "address-findings", "verify"] as const) {
       const instruction = keyInformationInstruction(phase);

@@ -17,7 +17,7 @@ import {
   type NativeAgentSessionStateUpdate,
   type NativeAgentSessionStateView,
 } from "@orkestrator/protocol/native-agent";
-import { sessionIncompleteTurnNotice } from "../models.js";
+import { sessionIncompleteTurnNotice, type PersistedNativeAgentSession } from "../models.js";
 import type { NativeAgentCatalogCache } from "./catalog-cache.js";
 import { lastAssistantModelRef } from "./composer-selection.js";
 import { nativeAgentPlatformPolicy } from "./platform-policy.js";
@@ -119,6 +119,18 @@ export class NativeAgentProgressiveSessionState {
     }
   >();
 
+  /**
+   * The parked dispatch or steer as storage holds it now, without taking the
+   * session lease. A failed or mismatched read keeps the record loaded first.
+   */
+  private async latestParkedRecord(
+    key: string,
+    loaded: PersistedNativeAgentSession,
+  ): Promise<Pick<PersistedNativeAgentSession, "pendingDispatch" | "pendingSteer">> {
+    const latest = await this.storage.getNativeAgentSession(key).catch(() => null);
+    return latest && latest.providerSessionId === loaded.providerSessionId ? latest : loaded;
+  }
+
   private async readProgressiveSessionState(
     input: NativeAgentProgressiveInput,
     timer: ProgressiveReadPhaseTimer,
@@ -139,6 +151,14 @@ export class NativeAgentProgressiveSessionState {
       this.host.hasPendingSessionMutation(resolved.key) &&
       !resolved.session.dispatchedRequestIds?.length &&
       !resolved.session.resumeIdentity;
+    // A parked steer holds the same session lease during delivery and journal
+    // checks. Queue the identity in order, but don't tie up a read slot waiting
+    // for that lease: the state view itself carries the recovery controls. A
+    // steer can start while the snapshot is read, so this is asked again when
+    // the identity write is handed off rather than decided from the session
+    // loaded before the snapshot.
+    const steerInFlight = () => this.host.hasPendingSteerMutation?.(resolved.key) === true;
+    const deferCapture = () => Boolean(resolved.session.pendingSteer) || steerInFlight();
     timer?.sourceStarted();
     const readSnapshot = () =>
       resolved.provider.sessionStateSnapshot
@@ -159,7 +179,7 @@ export class NativeAgentProgressiveSessionState {
         : this.context.resumeIdentity.read(
             resolved.session,
             readSnapshot,
-            deferRuntimeHealth ? { awaitCapture: false } : undefined,
+            deferRuntimeHealth ? { awaitCapture: false } : { deferCapture },
           ),
       this.context.parts.pendingInteractions(
         input.seedSession ? { ...resolved, transient: true } : resolved,
@@ -178,6 +198,17 @@ export class NativeAgentProgressiveSessionState {
       timer?.sourceEnded(),
     );
     if (snapshot.status === "missing") return null;
+    // The parked-request controls come from the session loaded before the
+    // snapshot. A steer that began since has persisted its record under the
+    // lease before delivering, so read it again rather than publish a state
+    // that hides the request now blocking the composer.
+    const parked =
+      !input.seedSession &&
+      !resolved.session.pendingDispatch &&
+      !resolved.session.pendingSteer &&
+      steerInFlight()
+        ? await this.latestParkedRecord(resolved.key, resolved.session)
+        : resolved.session;
     const commandRevision = (snapshot as ProviderSessionStateSnapshot).commandCatalogueRevision;
     if (!input.seedSession && commandRevision !== undefined) {
       this.catalogs.observeCommandRevision(
@@ -411,20 +442,15 @@ export class NativeAgentProgressiveSessionState {
         ? {}
         : { runtimeHealthAuthoritative: stateSnapshot.runtimeHealthAuthoritative }),
       notices,
-      ...(resolved.session.pendingDispatch || resolved.session.pendingSteer
+      ...(parked.pendingDispatch || parked.pendingSteer
         ? {
             recoverableDispatch: {
-              requestId:
-                resolved.session.pendingDispatch?.requestId ??
-                resolved.session.pendingSteer!.requestId,
-              createdAt:
-                resolved.session.pendingDispatch?.createdAt ??
-                resolved.session.pendingSteer!.createdAt,
-              kind: resolved.session.pendingDispatch ? ("prompt" as const) : ("steer" as const),
+              requestId: parked.pendingDispatch?.requestId ?? parked.pendingSteer!.requestId,
+              createdAt: parked.pendingDispatch?.createdAt ?? parked.pendingSteer!.createdAt,
+              kind: parked.pendingDispatch ? ("prompt" as const) : ("steer" as const),
               status: this.context.parts.recoverableDispatchStatus(
-                resolved.session.pendingDispatch?.createdAt ??
-                  resolved.session.pendingSteer!.createdAt,
-                resolved.session.pendingDispatch ? "prompt" : "steer",
+                parked.pendingDispatch?.createdAt ?? parked.pendingSteer!.createdAt,
+                parked.pendingDispatch ? "prompt" : "steer",
               ),
             },
           }

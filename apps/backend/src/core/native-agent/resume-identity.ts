@@ -8,6 +8,8 @@ type IdentityLane = {
   reads: Promise<unknown>;
   /** Settles once the last capture has been handed to storage. */
   queued: Promise<void>;
+  /** The newest deferred write while it is still queued; an identical copy is skipped. */
+  deferredCapture?: { resumable: string };
   count: number;
 };
 
@@ -20,10 +22,11 @@ type IdentityLane = {
  * order, and storage runs a session's writes in the order they were handed to
  * it (one FIFO lease per session key), so an older identity never lands after
  * a newer one. A caller that must not wait behind a session mutation (the
- * opening Codex state read, whose capture queues behind the first send's
- * lease) passes `awaitCapture: false`: it answers once its capture is queued
- * rather than written, so teardown's after-mutations read, taken later on the
- * same lease, still observes it.
+ * opening Codex state read) passes `awaitCapture: false`. One that may (a
+ * steer can start while the snapshot is read) passes `deferCapture`, which is
+ * asked when the capture is handed to storage, not when the read starts.
+ * Either answers once its capture is queued, so teardown's after-mutations
+ * read, taken later on the same lease, still observes it.
  */
 export class NativeAgentResumeIdentityObserver {
   private readonly pending = new Map<string, IdentityLane>();
@@ -36,7 +39,7 @@ export class NativeAgentResumeIdentityObserver {
   read<T extends IdentitySnapshot>(
     session: PersistedNativeAgentSession,
     read: () => Promise<T>,
-    options: { awaitCapture?: boolean } = {},
+    options: { awaitCapture?: boolean; deferCapture?: () => boolean } = {},
   ): Promise<T> {
     const key = `${session.key}\0${session.providerSessionId}`;
     const previous = this.pending.get(key);
@@ -57,8 +60,13 @@ export class NativeAgentResumeIdentityObserver {
     const queued = lane.queued
       .then(() => snapshot)
       .then(
-        (value) => ({ written: this.capture(session, value) }),
-        () => ({ written: Promise.resolve() }),
+        (value) => {
+          // Decided at hand-off: only now is it known whether the write
+          // queues behind a mutation that started during the snapshot.
+          const deferred = options.awaitCapture === false || options.deferCapture?.() === true;
+          return { written: this.capture(session, value, lane, deferred), deferred };
+        },
+        () => ({ written: Promise.resolve(), deferred: true }),
       );
     lane.queued = queued.then(() => undefined);
     const written = queued.then(({ written }) => written);
@@ -68,16 +76,29 @@ export class NativeAgentResumeIdentityObserver {
       if (lane.count === 0 && this.pending.get(key) === lane) this.pending.delete(key);
     });
     // A successful state read normally waits for its durable fallback.
-    return (options.awaitCapture === false ? queued : written).then(() => snapshot);
+    return queued
+      .then(({ written, deferred }) => (deferred ? undefined : written))
+      .then(() => snapshot);
   }
 
   /** Hands the snapshot's identity to storage; the result never rejects. */
-  private capture(session: PersistedNativeAgentSession, value: IdentitySnapshot): Promise<void> {
+  private capture(
+    session: PersistedNativeAgentSession,
+    value: IdentitySnapshot,
+    lane: IdentityLane,
+    deferred: boolean,
+  ): Promise<void> {
     if (value.status === "missing" || typeof value.resumableSessionId !== "string") {
       return Promise.resolve();
     }
     const resumable = value.resumableSessionId.trim();
     if (!resumable) return Promise.resolve();
+    // A slow steer can span dozens of polls. The newest queued write already
+    // covers the same identity, but A -> B -> A must still enqueue all three.
+    // A missing or blank capture writes nothing, so it leaves the marker.
+    if (deferred && lane.deferredCapture?.resumable === resumable) return Promise.resolve();
+    const capture = deferred ? { resumable } : undefined;
+    lane.deferredCapture = capture;
     // Storage failures remain best effort so they do not hide a live transcript.
     try {
       return this.storage
@@ -85,8 +106,12 @@ export class NativeAgentResumeIdentityObserver {
         .then(
           () => undefined,
           () => undefined,
-        );
+        )
+        .finally(() => {
+          if (lane.deferredCapture === capture) lane.deferredCapture = undefined;
+        });
     } catch {
+      lane.deferredCapture = undefined;
       return Promise.resolve();
     }
   }

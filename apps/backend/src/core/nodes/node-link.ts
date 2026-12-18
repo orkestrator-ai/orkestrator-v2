@@ -117,6 +117,29 @@ export class NodeOutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * A connected node answered, but its body could not be used: malformed JSON,
+ * an incomplete envelope or more than the response budget. On a successful
+ * HTTP status it travels as the `cause` of a {@link NodeOutcomeUnknownError}
+ * (the command may have run), so a caller that treats a lost connection as
+ * "offline" can still tell an unreadable answer apart (see
+ * {@link isInvalidNodeResponse}).
+ */
+export class NodeInvalidResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NodeInvalidResponseError";
+  }
+}
+
+/** The node responded with a body that could not be read, wrapped or not. */
+export function isInvalidNodeResponse(error: unknown): boolean {
+  return (
+    error instanceof NodeInvalidResponseError ||
+    (error instanceof NodeOutcomeUnknownError && error.cause instanceof NodeInvalidResponseError)
+  );
+}
+
 export interface NodeLinkTimers {
   setTimeout(callback: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -665,7 +688,7 @@ export class NodeLink {
             if (done) break;
             bytes += value.byteLength;
             if (bytes > MAX_INVOKE_RESPONSE_BYTES)
-              throw new Error("The node's response was too large.");
+              throw new NodeInvalidResponseError("The node's response was too large.");
             chunks.push(value);
           }
       } finally {
@@ -676,7 +699,7 @@ export class NodeLink {
       try {
         payload = JSON.parse(text) as typeof payload;
       } catch {
-        if (response.ok) throw new Error("The node returned malformed JSON.");
+        if (response.ok) throw new NodeInvalidResponseError("The node returned malformed JSON.");
       }
       if (response.status === 401) {
         throw new NodeUnavailableError(`${this.label()} rejected its gateway token.`);
@@ -703,7 +726,7 @@ export class NodeLink {
         Array.isArray(payload) ||
         !("result" in payload || Object.keys(payload).length === 0)
       ) {
-        throw new Error("The node returned an incomplete response.");
+        throw new NodeInvalidResponseError("The node returned an incomplete response.");
       }
       return payload.result as T;
     } catch (error) {

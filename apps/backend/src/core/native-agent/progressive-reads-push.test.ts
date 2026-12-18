@@ -4,6 +4,7 @@
  * instead of a second provider read; nothing else changes.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout.js";
 import { NativeAgentProgressiveReads, OBSERVED_SETTLED_SHARE_MS } from "./progressive-reads.js";
 import { isProgressiveReadCancelled } from "./progressive-admission.js";
 import { nativeAgentSessionStorageKey } from "./session-key.js";
@@ -33,6 +34,287 @@ function reads() {
   };
   return { instance, projectionEpochs, read, providerReads: () => providerReads };
 }
+
+describe("forced reads under load", () => {
+  test("Retry waits for capacity and equivalent requests share the first free slot", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    const refresh = (force: boolean) =>
+      r.instance.progressiveReadCovering(KEY, SESSION, 0, force, r.read);
+    await expect(refresh(false)).rejects.toThrow("overloaded");
+    const retries = Promise.all([refresh(true), refresh(true)]);
+    expect(r.providerReads()).toBe(0);
+    gate.resolve();
+    await Promise.all(busy);
+    expect(await retries).toEqual([{ value: 1 }, { value: 1 }]);
+    expect(r.providerReads()).toBe(1);
+  });
+
+  test("a forced read can recover from the per-key join limit", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 33 }, () =>
+      r.instance.progressiveRead(KEY, () => gate.promise, SESSION),
+    );
+    await expect(r.instance.progressiveRead(KEY, r.read, SESSION)).rejects.toThrow("overloaded");
+    const retry = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+    gate.resolve();
+    await Promise.all(busy);
+    expect(await retry).toEqual({ value: 1 });
+    expect(r.instance.forTesting().progressiveReadWaiterCount()).toBe(0);
+  });
+
+  test("caps the queue and cancels waiting retries on shutdown", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    const retry = () => r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+    const queued = Promise.allSettled(Array.from({ length: 32 }, retry));
+    try {
+      await expect(retry()).rejects.toThrow("overloaded");
+      const settling = r.instance.settle();
+      expect((await queued).every((answer) => answer.status === "rejected")).toBe(true);
+      gate.resolve();
+      await settling;
+      expect(r.providerReads()).toBe(0);
+    } finally {
+      gate.resolve();
+      await Promise.all(busy);
+    }
+  });
+
+  test("a timed out retry never runs later", async () => {
+    const r = reads();
+    const timeout = installControlledTimeout(2_000);
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    try {
+      const retry = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+      expect(timeout.advance()).toBe(1);
+      await expect(retry).rejects.toThrow("overloaded");
+    } finally {
+      gate.resolve();
+      await Promise.all(busy);
+      timeout.restore();
+    }
+    expect(r.providerReads()).toBe(0);
+  });
+});
+
+describe("forced reads, epochs and follow-ups", () => {
+  const OTHER = `env\u0000claude\u0000other\u0000progressive-v1\u0000state`;
+  const OTHER_SESSION = "env\u0000claude\u0000other";
+
+  /** Seven unrelated sources held open, plus a probe of the live source count. */
+  function holdSeven(r: ReturnType<typeof reads>) {
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 7 }, (_, i) =>
+      r.instance.progressiveRead(`held-${i}`, () => gate.promise),
+    );
+    return {
+      release: async () => {
+        gate.resolve();
+        await Promise.all(busy);
+      },
+    };
+  }
+
+  test("an invalidated read keeps its slot for its follow-up over a queued forced read", async () => {
+    const r = reads();
+    const held = holdSeven(r);
+    let maxSources = 0;
+    const sample = () => {
+      maxSources = Math.max(maxSources, r.instance.forTesting().sourceReadCount());
+    };
+    const eighth = Promise.withResolvers<void>();
+    let stateReads = 0;
+    let otherReads = 0;
+    let otherReadsAtFollowUp: number | undefined;
+    const stateRead = async () => {
+      stateReads += 1;
+      sample();
+      if (stateReads === 1) await eighth.promise;
+      else otherReadsAtFollowUp = otherReads;
+      return { state: stateReads };
+    };
+    try {
+      const invalidated = r.instance.progressiveReadCovering(KEY, SESSION, 0, false, stateRead);
+      r.projectionEpochs.set(SESSION, 1);
+      const queued = r.instance.progressiveReadCovering(OTHER, OTHER_SESSION, 0, true, async () => {
+        otherReads += 1;
+        sample();
+        return { other: otherReads };
+      });
+      expect(r.instance.forTesting().forcedQueueSize()).toBe(1);
+      eighth.resolve();
+      // The follow-up reads current data; the queued read waits for a slot
+      // rather than taking the one the invalidated read held for it.
+      expect(await invalidated).toEqual({ state: 2 });
+      expect(otherReadsAtFollowUp).toBe(0);
+      expect(r.instance.forTesting().followUpReservations.size).toBe(0);
+      expect(await queued).toEqual({ other: 1 });
+      expect(maxSources).toBeLessThanOrEqual(8);
+    } finally {
+      await held.release();
+    }
+  });
+
+  test("an unused follow-up reservation is released to the queue", async () => {
+    const r = reads();
+    const held = holdSeven(r);
+    const eighth = Promise.withResolvers<void>();
+    try {
+      // The slot is held for a follow-up when the read settles, but a failed
+      // read has none, so the queued read for another key gets it.
+      const invalidated = r.instance.progressiveReadCovering(KEY, SESSION, 0, false, async () => {
+        await eighth.promise;
+        throw new Error("provider failed");
+      });
+      r.projectionEpochs.set(SESSION, 1);
+      const queued = r.instance.progressiveReadCovering(OTHER, OTHER_SESSION, 0, true, r.read);
+      eighth.resolve();
+      await expect(invalidated).rejects.toThrow("provider failed");
+      expect(await queued).toEqual({ value: 1 });
+      expect(r.instance.forTesting().followUpReservations.size).toBe(0);
+      expect(r.instance.forTesting().sourceReadCount()).toBe(7);
+    } finally {
+      await held.release();
+    }
+  });
+
+  test("an epoch change while queued is covered by the read admission starts", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    const retry = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+    r.projectionEpochs.set(SESSION, 1);
+    gate.resolve();
+    await Promise.all(busy);
+    expect(await retry).toEqual({ value: 1 });
+    expect(r.providerReads()).toBe(1);
+  });
+
+  test("an epoch change during an admitted read still runs a follow-up", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    const running = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    let calls = 0;
+    const read = async () => {
+      calls += 1;
+      if (calls === 1) {
+        running.resolve();
+        await hold.promise;
+      }
+      return { value: calls };
+    };
+    const retry = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, read);
+    gate.resolve();
+    await Promise.all(busy);
+    await running.promise;
+    r.projectionEpochs.set(SESSION, 1);
+    hold.resolve();
+    expect(await retry).toEqual({ value: 2 });
+    expect(calls).toBe(2);
+  });
+
+  test("a read that queues again keeps the deadline of its first arrival", async () => {
+    const r = reads();
+    const timeout = installControlledTimeout(2_000);
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 7 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    // Discovery reads take no source slot; sixteen of them with 32 joiners
+    // each reach the process-wide join limit, which queues the retry.
+    const discovery = Array.from({ length: 16 }, () => Promise.withResolvers<void>());
+    const joined = discovery.flatMap((held, i) =>
+      Array.from({ length: 33 }, () =>
+        r.instance.progressiveRead(
+          `d${i}\u0000progressive-v1\u0000discovery:x`,
+          () => held.promise,
+        ),
+      ),
+    );
+    const older = Promise.withResolvers<void>();
+    const olderRead = r.instance.progressiveRead(KEY, () => older.promise, SESSION);
+    const refill = Promise.withResolvers<void>();
+    const refills: Promise<unknown>[] = [];
+    try {
+      const retry = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+      expect(r.instance.forTesting().forcedQueueSize()).toBe(1);
+      // While it waits the session moves on, so on admission it must not join
+      // the read that started before that.
+      r.projectionEpochs.set(SESSION, 1);
+      discovery[0]!.resolve();
+      await Promise.all(joined.slice(0, 33));
+      expect(r.instance.forTesting().forcedQueueSize()).toBe(0);
+      // When the older read ends the limit is refilled before the retry
+      // re-checks, so it queues a second time.
+      void olderRead.then(() => {
+        refills.push(r.instance.progressiveRead("refill", () => refill.promise));
+      });
+      older.resolve();
+      await olderRead;
+      // The retry resumes once its drain join settles, a few microtasks later.
+      for (let i = 0; i < 10 && r.instance.forTesting().forcedQueueSize() === 0; i += 1) {
+        await Promise.resolve();
+      }
+      expect(r.instance.forTesting().forcedQueueSize()).toBe(1);
+      // One deadline from first arrival: a second timer at this delay would
+      // throw, and advancing the first ends the wait.
+      expect(timeout.pendingCount()).toBe(1);
+      expect(timeout.advance()).toBe(1);
+      await expect(retry).rejects.toThrow("overloaded");
+    } finally {
+      gate.resolve();
+      refill.resolve();
+      for (const held of discovery) held.resolve();
+      await Promise.all([...busy, ...joined, ...refills]);
+      timeout.restore();
+    }
+    expect(r.providerReads()).toBe(0);
+  });
+
+  test("clear and environment deletion cancel queued forced reads", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    try {
+      r.instance.progressiveRequests.set(SESSION, {
+        environmentId: "env",
+        readers: 1,
+        forgotten: false,
+      });
+      const deleted = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+      const kept = r.instance.progressiveReadCovering(OTHER, OTHER_SESSION, 0, true, r.read);
+      r.instance.collectEnvironmentSessions("env", new Set());
+      await expect(deleted).rejects.toThrow("overloaded");
+      expect(r.instance.forTesting().forcedQueueSize()).toBe(1);
+      r.instance.clear();
+      await expect(kept).rejects.toThrow("overloaded");
+      expect(r.instance.forTesting().forcedQueueSize()).toBe(0);
+    } finally {
+      gate.resolve();
+      await Promise.all(busy);
+    }
+    expect(r.providerReads()).toBe(0);
+  });
+});
 
 describe("observed settled reads", () => {
   test("an unobserved session reads the provider every time", async () => {

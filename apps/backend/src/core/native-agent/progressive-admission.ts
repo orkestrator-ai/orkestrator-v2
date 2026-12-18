@@ -58,6 +58,8 @@ export class ProgressiveAdmission {
   constructor(
     private readonly visible: (session: string) => boolean,
     private readonly now = monotonicMs,
+    /** Finished slots held for a follow-up read; they count as busy. */
+    private readonly reserved: () => number = () => 0,
   ) {}
 
   private ages() {
@@ -109,7 +111,7 @@ export class ProgressiveAdmission {
   }
 
   get full() {
-    return this.busy >= MAX_SOURCES;
+    return this.busy + this.reserved() >= MAX_SOURCES;
   }
 
   // The caller joins duplicates through the normal waiter limits. A queued
@@ -157,7 +159,15 @@ export class ProgressiveAdmission {
   }
 
   finish(key: string) {
-    if (!this.slots.delete(key)) return;
+    if (this.release(key)) this.drain();
+  }
+
+  /** Free a source slot without admitting queued work; follow with {@link drain}. */
+  release(key: string) {
+    return this.slots.delete(key);
+  }
+
+  drain() {
     // FIFO within a priority. Promote older work halfway to expiry so a
     // continuous stream of active views cannot starve other sessions.
     while (!this.full && this.waiting.size) {

@@ -22,6 +22,8 @@ export {
   parseFileSyncTargets,
 } from "./node-file-sync.js";
 export {
+  isInvalidNodeResponse,
+  NodeInvalidResponseError,
   NodeOutcomeUnknownError,
   NodeUnavailableError,
   type ContractEnvelope,

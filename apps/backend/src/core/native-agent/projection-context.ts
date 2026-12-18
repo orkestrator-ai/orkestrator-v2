@@ -210,6 +210,8 @@ export interface NativeAgentTranscriptProjectionHost {
   /** A provider already serving this runtime; never starts a bridge. */
   cachedProvider?(input: NativeAgentProjectionInput): NativeAgentRuntimeProvider | undefined;
   hasPendingSessionMutation(sessionKey: string): boolean;
+  /** Whether a steer delivery is waiting for, or holding, the session lease. */
+  hasPendingSteerMutation?(sessionKey: string): boolean;
   /** Last provider-owned activity; read without touching the provider. */
   observedActivity(
     sessionKey: string,

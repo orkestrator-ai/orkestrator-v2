@@ -24,6 +24,7 @@
  * the node is the command scope's.
  */
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import {
   imageThumbnailFailure,
@@ -509,9 +510,15 @@ async function readPinned(
     // A failed pin is not a reason to read the file directly: report it, and
     // let `resolveUncached` decide what a thumbnail failure allows. Detached
     // bug reports have no environment row, and older nodes may lack pins.
+    // A coordinator conversation has no environment row either: the node
+    // pins only its staged attachments (a node predating that pins none), so
+    // any other refusal falls back to the confined direct read. A resize
+    // failure still goes to `resolveUncached`, so a busy or oversized tile is
+    // never answered with the full file.
     if (
       thumbnail &&
       !bugReportIdFromRuntimeId(pin.environmentId) &&
+      !(coordinatorIdFromRuntimeId(pin.environmentId) && !imageThumbnailFailure(error)) &&
       incompatibility(error, TRANSCRIPT_MEDIA_PIN_COMMAND)?.code !== "unknown-command"
     )
       throw error;

@@ -705,6 +705,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "get_message",
   "get_message_status",
   "get_multi_review",
+  "get_node_diagnostics",
   "get_repository_context",
   "get_tab_state",
   "get_tab_transcript",

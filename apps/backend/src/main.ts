@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises";
 import process from "node:process";
 import { portableWorker, workerGitHubEnvironment } from "./core/portable-worker.js";
 import { OrkestratorBackend } from "./core/index.js";
+import { installNodeLog } from "./core/nodes/index.js";
 import { APP_VERSION } from "./core/constants.js";
 import { fixPath } from "./core/fix-path.js";
 import { dropInheritedAgentToolConnection } from "./core/agent-tools.js";
@@ -111,6 +112,7 @@ const startupProgress = createBackendStartupProgress((text) => process.stdout.wr
 startupProgress("process");
 // Establish persistence before any fallible startup await (including toolchain
 // lease inspection). Supervised backends still relay to their desktop owner.
+let nodeLog: ReturnType<typeof installNodeLog> | undefined;
 const standaloneLogging = installStandaloneBackendLogging(options);
 // Before any stage starts (AGENTS.md invariant 16): a signal, or the parent's
 // death, during `init()` or gateway start stops exactly what was started
@@ -120,7 +122,7 @@ const pathAbort = new AbortController();
 const abortPathDiscovery = () => pathAbort.abort();
 const lifetime = createBackendLifetime({
   exit: createBackendExitHandler({
-    stopLogging: () => stopStandaloneBackendLogging(standaloneLogging),
+    stopLogging: () => stopStandaloneBackendLogging(standaloneLogging, 2_000, nodeLog?.stop()),
     flushConsole: (timeoutMs) => boundedConsole.flush(timeoutMs),
     exit: (code) => {
       abortPathDiscovery();
@@ -179,6 +181,10 @@ await lifetime.start(
         : "foreground";
     yield* lifetime.stage(async () => {
       await acquireBackendOwnership(options.dataDir, owner);
+      nodeLog = installNodeLog(
+        options.dataDir,
+        (text) => gateway?.redactGatewayToken(text) ?? text,
+      );
       await mkdir(options.dataDir, { recursive: true });
       loadAgentTestHostCursorApiKey({
         dataDir: options.dataDir,

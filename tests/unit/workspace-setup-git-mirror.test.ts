@@ -90,11 +90,16 @@ function runClone(
   const harness = `
 set -e
 YELLOW=""; NC=""
-eval "$(sed -n '/^git_mirror_problem() {/,/^}$/p; /^report_git_mirror_outcome() {/,/^}$/p; /^clone_from_git_mirror() {/,/^}$/p; /^clone_repository() {/,/^}$/p' "$1")"
+eval "$(sed -n '/^convert_ssh_to_https() {/,/^}$/p; /^git_mirror_problem() {/,/^}$/p; /^report_git_mirror_outcome() {/,/^}$/p; /^clone_from_git_mirror() {/,/^}$/p; /^clone_repository() {/,/^}$/p' "$1")"
 ${race}
-clone_repository "$2" "$3"
+clone_repository "$(convert_ssh_to_https "$2")" "$3"
 `;
-  const env: NodeJS.ProcessEnv = { ...gitEnv };
+  const env: NodeJS.ProcessEnv = {
+    ...gitEnv,
+    GH_TOKEN: "",
+    GITHUB_TOKEN: "",
+    GIT_ALLOW_PROTOCOL: "file",
+  };
   delete env.ORKESTRATOR_GIT_MIRROR;
   if (mirrorVariable !== null) env.ORKESTRATOR_GIT_MIRROR = mirrorVariable;
   if (removeMirrorBeforeClone && mirrorVariable !== null) {
@@ -202,6 +207,18 @@ describe("clone from the project's Git mirror", () => {
     expect(remoteSentObjects()).toBe(false);
     expect(git(dest, ["log", "-1", "--format=%s"])).toBe("change two.txt");
     expect(git(dest, ["remote", "get-url", "origin"])).toBe(remoteUrl);
+  });
+
+  test("an SSH GitHub URL can clone anonymously after container conversion to HTTPS", () => {
+    const dest = join(root, "public");
+    // Substitute a local transport only for the expected URL. Any other
+    // destination fails closed without contacting a host or reading a login.
+    const https = "https://github.com/example/public.git";
+    git(root, ["config", "--global", `url.${remoteUrl}.insteadOf`, https]);
+    const result = runClone(dest, null, "git@github.com:example/public.git");
+    expect(result.code).toBe(0);
+    expect(git(dest, ["config", "remote.origin.url"])).toBe(https);
+    expect(git(dest, ["log", "-1", "--format=%s"])).toBe("change two.txt");
   });
 
   test("the same clone without a mirror does ask the remote for objects", () => {

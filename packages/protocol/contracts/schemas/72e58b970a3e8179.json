@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:72e58b970a3e81793ad0b96cddfae9f69b7fe75ad26d3c79b4ce24e5a6de470a",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "filter": {
+          "type": "string"
+        },
+        "lines": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "regex": {
+          "type": "boolean"
+        },
+        "since": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

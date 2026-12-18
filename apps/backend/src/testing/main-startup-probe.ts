@@ -36,13 +36,43 @@ stub("../options.ts", {
 stub("../bounded-console.ts", { installBoundedConsole: () => ({ flush: async () => {} }) });
 stub("../standalone-logging.ts", {
   installStandaloneBackendLogging: () => null,
-  stopStandaloneBackendLogging: () => {},
+  // Exit hands the node log's stop to the bounded flush; observe both.
+  stopStandaloneBackendLogging: async (
+    _logging: unknown,
+    _timeoutMs: number,
+    nodeLogStop?: Promise<unknown>,
+  ) => {
+    event(nodeLogStop ? "logging:stop+node-log" : "logging:stop");
+    await nodeLogStop;
+  },
+});
+// The node log is installed only once this process owns the data directory.
+stub("../desktop-backend-ownership.ts", {
+  acquireBackendOwnership: async () => {
+    event("ownership:acquired");
+  },
+});
+// The nodes barrel would load the whole node subsystem, past the stubs above.
+stub("../core/nodes/index.ts", {
+  installNodeLog: () => {
+    event("node-log:install");
+    return {
+      flush: async () => {},
+      stop: async () => {
+        await Promise.resolve();
+        event("node-log:stopped");
+        return 0;
+      },
+    };
+  },
 });
 stub("../shutdown.ts", {
-  createBackendExitHandler: () => (code: number) => {
-    event(`exit:${code}`);
-    exited.resolve();
-  },
+  createBackendExitHandler:
+    (options: { stopLogging: () => Promise<void> | void }) => async (code: number) => {
+      await options.stopLogging();
+      event(`exit:${code}`);
+      exited.resolve();
+    },
 });
 // Hold PATH until preflight has reached the gateway port diagnostics.
 let settlePath: () => void = () => {};

@@ -319,6 +319,11 @@ export interface ControllerAttachment {
   portalOrigins: string[];
   attachedAt: string;
   lastContactAt: string;
+  /**
+   * SHA-256 (hex) of the node-link proof bound when the controller attached;
+   * diagnostics reads must present the same proof. Never projected to clients.
+   */
+  linkDigest?: string;
 }
 
 /** A command node the user detached on this node; it may not re-attach until allowed again. */

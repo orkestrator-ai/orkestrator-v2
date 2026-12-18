@@ -1,3 +1,4 @@
+import { GITHUB_WORKSPACE_ACCESS_ERROR } from "@orkestrator/protocol/github-repository";
 import { useState } from "react";
 import { TerminalContainer } from "../../apps/web/src/components/terminal/TerminalContainer";
 import { TooltipProvider } from "../../apps/web/src/components/ui/tooltip";
@@ -13,6 +14,7 @@ const CONTAINER_ID = "setup-recovery-container";
 type RecoveryRequest = { command: string; environmentId: unknown };
 
 function installBackend(recordRequest: (request: RecoveryRequest) => void) {
+  const auth = new URLSearchParams(window.location.search).has("auth");
   const environment: Environment = {
     id: ENVIRONMENT_ID,
     projectId: "setup-recovery-project",
@@ -22,6 +24,9 @@ function installBackend(recordRequest: (request: RecoveryRequest) => void) {
     status: "error",
     environmentType: "containerized",
     setupPhase: "failed",
+    lifecycleError: auth
+      ? GITHUB_WORKSPACE_ACCESS_ERROR
+      : "A setup command exited with an error. The setup output shows which one; fix it, then retry setup.",
     setupScriptsComplete: false,
     order: 0,
     createdAt: "2026-10-20T00:00:00.000Z",
@@ -66,6 +71,16 @@ function installBackend(recordRequest: (request: RecoveryRequest) => void) {
     listen: () => () => {},
     invoke: async <T,>(command: string, args?: Record<string, unknown>) => {
       switch (command) {
+        case "get_terminal_output_snapshot":
+          if (args?.sessionId !== `${ENVIRONMENT_ID}:setup`) throw new Error("Wrong session");
+          return {
+            generation: 1,
+            revision: 4,
+            truncated: false,
+            output: auth
+              ? "Cloning...\r\nfatal: could not read Username for 'https://github.com': terminal prompts disabled\r\n[orkestrator] Workspace preparation failed with exit code 1"
+              : "Command: bun install\r\nerror: Lockfile had changes, but lockfile is frozen\r\n[orkestrator] setupContainer #2 (bun install) failed with exit code 1 — bun install",
+          } as T;
         case "run_environment_setup":
         case "override_environment_setup": {
           recordRequest({ command, environmentId: args?.environmentId });

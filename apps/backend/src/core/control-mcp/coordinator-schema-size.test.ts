@@ -41,8 +41,12 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-13: start_build_pipeline took expectedRevision and includeComments
 // (docs/architecture/tickets.md, "Build lifecycle"); its taskId description
 // was trimmed to pay for them.
-const MAX_TOOLS = 96;
-const MAX_SCHEMA_BYTES = 105_600;
+// 2026-12-18: 97 tools and 106,262 bytes with get_node_diagnostics
+// (docs/architecture/command-nodes.md, "Read a machine's logs and
+// diagnostics"), a machine-wide read no existing node tool carries; its
+// description and argument notes were trimmed to pay for part of it.
+const MAX_TOOLS = 97;
+const MAX_SCHEMA_BYTES = 106_300;
 
 const harness = useControlMcpServerHarness();
 

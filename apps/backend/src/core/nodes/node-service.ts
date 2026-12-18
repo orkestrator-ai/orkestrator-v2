@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+import type { DiagnosticsLink } from "./diagnostics-link.js";
 import { changeWorkerGitHub } from "./worker-github.js";
 import {
   assertAdoptableEntry,
@@ -419,7 +421,27 @@ export class NodeService {
    * Leaf side
    */
 
-  async attachController(args: Record<string, unknown>): Promise<AttachControllerResult> {
+  /**
+   * The attachment's stored link digest must match. It is bound when the
+   * controller attaches without one and is never replaced while the controller
+   * stays attached: a second client holding the same gateway bearer can claim
+   * the public controller ID, but not the link's proof. The digest is kept with
+   * the attachment, so a leaf restart does not reopen it, and detaching (the
+   * user, or the command node forgetting this node) clears it for re-pairing.
+   */
+  admitsDiagnostics(link: DiagnosticsLink): boolean {
+    const id = link.controllerId;
+    if (!isBackendId(id)) return false;
+    const digest = this.attachments.controllers.find(
+      (entry) => entry.controllerId === id,
+    )?.linkDigest;
+    return digest !== undefined && digest === link.digest;
+  }
+
+  async attachController(
+    args: Record<string, unknown>,
+    link?: DiagnosticsLink,
+  ): Promise<AttachControllerResult> {
     const parsed = parseAttachControllerArgs(args);
     const selfId = await this.self();
     if (parsed.controllerId === selfId) {
@@ -454,6 +476,12 @@ export class NodeService {
           "Too many command nodes are attached to this node.",
         );
       }
+      const offered = link && link.controllerId === parsed.controllerId ? link.digest : undefined;
+      if (existing?.linkDigest && offered && offered !== existing.linkDigest) {
+        // Keep the bound link usable; the new client gets no diagnostics.
+        log.warn("controller.link-replacement-refused", { controllerId: parsed.controllerId });
+      }
+      const linkDigest = existing?.linkDigest ?? offered;
       const controllers = existing
         ? current.controllers.map((controller) =>
             controller.controllerId === parsed.controllerId
@@ -462,6 +490,7 @@ export class NodeService {
                   displayName: parsed.displayName,
                   portalOrigins: parsed.portalOrigins,
                   lastContactAt: timestamp,
+                  ...(linkDigest ? { linkDigest } : {}),
                 }
               : controller,
           )
@@ -473,6 +502,7 @@ export class NodeService {
               portalOrigins: parsed.portalOrigins,
               attachedAt: timestamp,
               lastContactAt: timestamp,
+              ...(linkDigest ? { linkDigest } : {}),
             },
           ];
       const value: NodeAttachments = { ...current, controllers };
@@ -1724,10 +1754,28 @@ export class NodeService {
       : new Error("No route reached the node.");
   }
 
+  /**
+   * This node's diagnostics proof for one leaf: an HMAC of its own gateway
+   * token, which no leaf and no other client holds, so it stays the same across
+   * restarts. Rotating that token changes every proof; a leaf keeps the old
+   * binding until the node is detached and attached again.
+   */
+  private async linkProofFor(nodeId: BackendId): Promise<string | undefined> {
+    const access = await this.options.selfAccess?.().catch(() => null);
+    if (!access?.token || !this.selfId) return undefined;
+    return (
+      "orklink_" +
+      createHmac("sha256", access.token)
+        .update(`orkestrator-node-link\0${this.selfId}\0${nodeId}`)
+        .digest("base64url")
+    );
+  }
+
   private createLink(record: NodeRecord): NodeLink {
     const nodeId = record.nodeId;
     const link = new NodeLink(record, {
       selfId: this.selfId!,
+      linkProof: () => this.linkProofFor(nodeId),
       attachInfo: async () => ({
         displayName: (await this.storage.previewServices.getBackendProfile()).displayName,
         portalOrigins: this.options.portalOrigins?.() ?? [],

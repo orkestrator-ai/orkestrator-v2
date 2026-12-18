@@ -951,7 +951,20 @@ export async function renameEnvironmentFromPrompt(
     throw new Error(`Environment not found: ${environmentId}`);
   }
 
-  const generatedName = await generateEnvironmentNameWithCodexExec(prompt, context);
+  const generatedName = await generateEnvironmentNameWithCodexExec(prompt, context).catch(
+    (cause: unknown) => {
+      // Keep the direct rename command's existing error contract. Distinguish
+      // the background generator from subsequent Git operations without
+      // exposing its stderr, which can repeat the entire prompt.
+      if (expectedPendingPrompt === undefined) throw cause;
+      const error = new Error(
+        "Codex could not generate an environment name. Check the login on this machine or name it manually.",
+        { cause },
+      );
+      error.name = "CodexNamingError";
+      throw error;
+    },
+  );
   const environment = await context.storage.getEnvironment(environmentId);
   if (!environment) throw new Error(`Environment not found: ${environmentId}`);
   if (

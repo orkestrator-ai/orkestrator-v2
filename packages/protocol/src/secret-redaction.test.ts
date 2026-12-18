@@ -26,6 +26,27 @@ describe("redactSecrets", () => {
     expect(redacted).toBe("bridge said [redacted] then [redacted] ok");
   });
 
+  test("keeps a credential name for the assignment rule, so its value is removed", () => {
+    for (const input of [
+      "LIN_API_KEY=q7Zp2xWm9",
+      "lin_api_key=q7Zp2xWm9",
+      "XAI-API-KEY: q7Zp2xWm9",
+      "failed: XAI_API_KEY=q7Zp2xWm9 rejected",
+    ]) {
+      expect(redactSecrets(input)).not.toContain("q7Zp2xWm9");
+    }
+  });
+
+  test("leaves paths and aliases that only share a provider prefix", () => {
+    for (const text of [
+      "open /home/node/.grok/xai-api-key",
+      "model xai-grok via lin_api_docs",
+      "tskey-auth and orklink_short",
+    ]) {
+      expect(redactSecrets(text)).toBe(text);
+    }
+  });
+
   test("leaves a word that only resembles the prefix", () => {
     expect(redactSecrets("okb_short and bookb_abcdefghijklmnopqrstuvwxyz")).toBe(
       "okb_short and bookb_abcdefghijklmnopqrstuvwxyz",

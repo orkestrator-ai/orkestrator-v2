@@ -290,6 +290,9 @@ function controllerAttachment(value: unknown): ControllerAttachment | null {
     portalOrigins,
     attachedAt,
     lastContactAt: timestamp(entry.lastContactAt) ?? attachedAt,
+    ...(typeof entry.linkDigest === "string" && /^[0-9a-f]{64}$/.test(entry.linkDigest)
+      ? { linkDigest: entry.linkDigest }
+      : {}),
   };
 }
 

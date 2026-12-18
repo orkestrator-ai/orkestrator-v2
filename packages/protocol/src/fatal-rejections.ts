@@ -118,6 +118,14 @@ export function installFatalRejectionGuard(options: FatalRejectionGuardOptions):
         /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|passphrase|authorization))("?\s*[:=]\s*)("?)(?!Bearer\b|Basic\b|\[redacted\])[^\s"',;)&]{6,}\3/gi,
       replacement: "$1$2[redacted]",
     },
+    {
+      pattern: /\b(?:orkpair_|orkworker_|orklink_)[A-Za-z0-9_-]{16,}/g,
+      replacement: "[redacted]",
+    },
+    { pattern: /\bokg_[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?/g, replacement: "[redacted]" },
+    { pattern: /\btskey-[a-z]+-[A-Za-z0-9-]{8,}/g, replacement: "[redacted]" },
+    { pattern: /\bxai-[A-Za-z0-9]{20,}/g, replacement: "[redacted]" },
+    { pattern: /\blin_api_[A-Za-z0-9]{20,}/g, replacement: "[redacted]" },
   ];
 
   /** Cuts first and redacts after, so a secret split by the cut still matches. */

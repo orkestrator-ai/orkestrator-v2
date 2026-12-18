@@ -312,6 +312,158 @@ describe("SetupPendingOverlay", () => {
     expect(screen.getByRole("button", { name: /skip setup wait/i })).toBeTruthy();
   });
 
+  test.each([false, true])(
+    "reads the failed attempt's last output lines, transcript=%s",
+    async (transcript) => {
+      invokeMock.mockResolvedValueOnce({
+        generation: 2,
+        revision: 11,
+        truncated: true,
+        output:
+          "old line\n".repeat(50) +
+          "\u001b[31mregistry unavailable\u001b[0m\r\nTOKEN=hiddenvalue\n[orkestrator] setupLocal #2 (bun install) failed with exit code 17 — bun install\r\n",
+      });
+      const view = renderInAppCommandScope(
+        <SetupPendingOverlay
+          environmentId="env-1"
+          setupPhase="failed"
+          subtext="x"
+          pendingPrompt={
+            transcript ? { text: "Build it", createdAt: new Date().toISOString() } : undefined
+          }
+        />,
+      );
+      const output = await screen.findByLabelText("Last lines of setup output");
+      expect(invokeMock).toHaveBeenCalledWith("get_terminal_output_snapshot", {
+        sessionId: "env-1:setup",
+      });
+      expect(output.textContent).toContain("registry unavailable");
+      expect(output.textContent).toContain("exit code 17 — bun install");
+      expect(output.textContent).not.toContain("hiddenvalue");
+      expect(output.textContent).not.toContain("\u001b");
+      expect(output.textContent?.split("\n")).toHaveLength(40);
+      view.rerender(<SetupPendingOverlay environmentId="env-1" setupPhase="running" subtext="x" />);
+      expect(screen.queryByLabelText("Setup output") === null).toBe(true);
+    },
+  );
+
+  test("keeps the diagnostic after an ST-terminated hyperlink", async () => {
+    const link = "\u001b]8;;https://example.com/docs\u001b\\setup docs\u001b]8;;\u001b\\";
+    invokeMock.mockResolvedValueOnce({
+      generation: 2,
+      revision: 3,
+      truncated: false,
+      output:
+        `[orkestrator] Starting environment setup\r\nsee ${link}\r\nerror: missing dependency\r\n` +
+        `\u001b]9999;setup_exit=1\u0007\u001b]9999;setup_failed\u0007` +
+        "[orkestrator] setupLocal #1 (bun install) failed with exit code 1 — bun install\r\n",
+    });
+    renderInAppCommandScope(
+      <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+    );
+    const output = await screen.findByLabelText("Last lines of setup output");
+    expect(output.textContent).toContain("see setup docs");
+    expect(output.textContent).toContain("error: missing dependency");
+    expect(output.textContent).toContain("failed with exit code 1 — bun install");
+  });
+
+  test("ends at the failure summary however much the login shell prints after it", async () => {
+    invokeMock.mockResolvedValueOnce({
+      generation: 2,
+      revision: 9,
+      truncated: false,
+      output:
+        "[orkestrator] Starting environment setup\r\nerror: lockfile out of date\r\n" +
+        "[orkestrator] setupLocal #1 (bun install) failed with exit code 1 — bun install\r\n" +
+        "motd banner line\r\n".repeat(60) +
+        "user@host % ",
+    });
+    renderInAppCommandScope(
+      <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+    );
+    const output = await screen.findByLabelText("Last lines of setup output");
+    expect(output.textContent).toContain("error: lockfile out of date");
+    expect(output.textContent?.trim().endsWith("failed with exit code 1 — bun install")).toBe(true);
+    expect(output.textContent).not.toContain("motd banner");
+  });
+
+  test.each(["live", "saved"])(
+    "a retry that failed before running shows only its own failure (%s output)",
+    async (source) => {
+      const text =
+        "[orkestrator] Starting environment setup\nold failure detail\n" +
+        "[orkestrator] setupLocal #2 (bun run) failed with exit code 17 — bun run prepare\n" +
+        "% exit\n" +
+        "[orkestrator] Setup failed before any command ran: Invalid orkestrator-ai.json\n";
+      if (source === "live") {
+        invokeMock.mockResolvedValueOnce({
+          generation: 3,
+          revision: 4,
+          truncated: false,
+          output: text,
+        });
+      } else {
+        invokeMock
+          .mockResolvedValueOnce({ generation: 0, revision: 0, output: "", truncated: false })
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({
+            formatVersion: 1,
+            historyId: "a".repeat(64),
+            rows: text
+              .trim()
+              .split("\n")
+              .map((line, index) => ({ id: `1:${index}`, text: line })),
+            previousCursor: null,
+            earliestAvailable: true,
+            historyTruncated: false,
+            historyGap: false,
+          });
+      }
+      renderInAppCommandScope(
+        <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+      );
+      const output = await screen.findByLabelText("Last lines of setup output");
+      expect(output.textContent).toBe(
+        "[orkestrator] Setup failed before any command ran: Invalid orkestrator-ai.json",
+      );
+      expect(output.textContent).not.toContain("exit code 17");
+    },
+  );
+
+  test("recovers saved output when the new backend has no live PTY", async () => {
+    invokeMock
+      .mockResolvedValueOnce({ generation: 0, revision: 0, output: "", truncated: false })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        formatVersion: 1,
+        historyId: "a".repeat(64),
+        rows: [{ id: "1:0", text: "saved failure" }],
+        previousCursor: null,
+        earliestAvailable: true,
+        historyTruncated: false,
+        historyGap: false,
+      });
+    renderInAppCommandScope(
+      <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+    );
+    expect(await screen.findByText("saved failure")).toBeTruthy();
+  });
+
+  test("a failed output read can be retried without running setup again", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
+      generation: 2,
+      revision: 1,
+      output: "last attempt",
+      truncated: false,
+    });
+    renderInAppCommandScope(
+      <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Reload output" }));
+    expect(await screen.findByText("last attempt")).toBeTruthy();
+    expect(retrySetupRuntime).not.toHaveBeenCalled();
+  });
+
   test("renders failed setup actions instead of an indefinite waiting spinner", () => {
     renderInAppCommandScope(
       <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,

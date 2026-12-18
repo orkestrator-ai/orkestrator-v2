@@ -365,7 +365,7 @@ trust_agent_test_git_remote
 # have appended an empty value after it, which would switch it off. Install it
 # again at the end of the file. The helper reads the token file per request, so
 # the token never enters this config. `""` drops any helper a copied host config
-# names for GitHub. No token leaves SSH remotes on SSH.
+# names for GitHub. Without a token the initial HTTPS clone is anonymous.
 # Copied configs and earlier images may still carry a token in a URL rewrite.
 # Remove it before any clone, including when credentials are withheld.
 git config --global --name-only --get-regexp '^url\.https://x-access-token:' 2>/dev/null |
@@ -1032,6 +1032,8 @@ if [ $SCRIPT_EXIT -eq 0 ]; then
 else
     echo -e "${YELLOW}Container setup exited with code $SCRIPT_EXIT${NC}"
     echo "=== Workspace Setup Failed ==="
+    # Do not announce readiness or let the outer setup shell report success.
+    exit "$SCRIPT_EXIT"
 fi
 else
     echo "  No container setup defined (setupContainer field is empty)"

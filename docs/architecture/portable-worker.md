@@ -373,6 +373,39 @@ token or authorization on GitHub if exposure is possible.
   Grant expiry, revocation and a backend restart stop further managed use.
   Revoke the underlying token at its issuer if exposure is possible.
 
+## Diagnose a failed environment
+
+Open the environment and read **Setup output** above **Retry setup** and
+**Skip setup**. The last lines include the failed step and exit code when
+a setup command ran. Check the project configuration and fix the failing
+step before retrying. Treat the output as sensitive.
+
+- **Container environments** clone again inside the container, normally
+  over HTTPS, with interactive Git prompts disabled. A successful project
+  copy to the worker does not establish access inside the container. Check
+  the repository URL and anonymous read access. An authentication error
+  alone does not establish that a repository is private.
+- **Local environments** create a worktree from the worker’s checkout.
+  Fetching branches, submodules or private dependencies may still require
+  access. Neither environment has GitHub credentials unless the command node
+  trusts this host with them ([GitHub access](#github-access)); a container
+  also needs **Share with containers**. Otherwise use a public repository or
+  a machine with access. A short-lived
+  development token approved for a requested command applies only to that
+  grant. It does not authenticate automatic clones or setup.
+
+On the Docker host, run `docker logs ork-worker`. The backend writes to
+the container’s standard streams. Look for the environment ID and
+`setup.failed` or `lifecycle.failed`. Setup command failures include a step
+number, a recognized command name when available and the exit code. The
+log omits command arguments and terminal contents.
+
+For `rename.failed` or `rename.still-failing`, check the reported action.
+Automatic naming uses Codex on the worker. Give the environment a name
+manually if the worker should stay signed out. For a `claude-tmux`
+deletion failure, check the reported session, socket or workspace access
+issue before retrying deletion.
+
 ## Restart, update and retire
 
 | Event | What to do |

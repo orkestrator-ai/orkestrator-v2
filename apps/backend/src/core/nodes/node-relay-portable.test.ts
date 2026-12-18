@@ -48,6 +48,7 @@ const secret = "fixture-provider-key";
 
 async function relay(body: Buffer, target: RelayTarget, headers: Record<string, string> = {}) {
   const forwarded: string[] = [];
+  const sentHeaders: Array<Record<string, string>> = [];
   const response = new CapturedResponse();
   await relayHttp(
     incoming(body, headers),
@@ -56,13 +57,14 @@ async function relay(body: Buffer, target: RelayTarget, headers: Record<string, 
     () => target,
     () => true,
     (async (_url: unknown, init: RequestInit) => {
+      sentHeaders.push(init.headers as Record<string, string>);
       const sent = init.body as Uint8Array;
       forwarded.push(Buffer.from(sent.buffer, sent.byteOffset, sent.byteLength).toString("latin1"));
       return Response.json({ result: null });
     }) as typeof fetch,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  return { response, forwarded };
+  return { response, forwarded, sentHeaders };
 }
 
 const worker: RelayTarget = { baseUrl: "https://worker.test", headers: {}, portableWorker: true };
@@ -141,5 +143,26 @@ describe("relaying to a portable worker", () => {
     });
     expect(response.status).toBe(200);
     expect(forwarded).toEqual([body]);
+  });
+});
+
+describe("relaying a diagnostics read", () => {
+  // The leaf admits get_node_diagnostics only with the link proof of its
+  // attached controller. A relayed request carries this node's credential, so
+  // a client's own controller and link headers must never travel with it.
+  test("drops the controller and link headers a client supplies", async () => {
+    const body = JSON.stringify({ command: "get_node_diagnostics", args: {} });
+    const { sentHeaders } = await relay(
+      Buffer.from(body),
+      { baseUrl: "https://leaf.test", headers: {} },
+      {
+        "x-orkestrator-controller": "bk_desk",
+        "x-orkestrator-node-link": "orklink_" + "A".repeat(43),
+      },
+    );
+    expect(sentHeaders).toHaveLength(1);
+    const names = Object.keys(sentHeaders[0]!).map((name) => name.toLowerCase());
+    expect(names).not.toContain("x-orkestrator-controller");
+    expect(names).not.toContain("x-orkestrator-node-link");
   });
 });

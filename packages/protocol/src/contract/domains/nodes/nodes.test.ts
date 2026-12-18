@@ -42,6 +42,7 @@ const INTERNAL = new Set([
   "detach_controller",
   "fingerprint_project_files",
   "get_project_seed_files",
+  "get_node_diagnostics",
   "read_env_values",
   "renew_client_grant",
   "revoke_client_grant",

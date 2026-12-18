@@ -55,6 +55,15 @@ describe("workspace setup attachment preservation (structure)", () => {
     );
   });
 
+  test("a failed setup step exits with its own status before workspace readiness", () => {
+    const setup = read("docker/workspace-setup.sh");
+    const failure = setup.indexOf("=== Workspace Setup Failed ===");
+    const ready = setup.indexOf("=== Workspace Ready ===", failure);
+    expect(failure).toBeGreaterThan(0);
+    expect(ready).toBeGreaterThan(failure);
+    expect(setup.slice(failure, ready)).toContain('exit "$SCRIPT_EXIT"');
+  });
+
   test("prepare-only stops after checkout restoration and before untrusted setup", () => {
     const setup = read("docker/workspace-setup.sh");
     const workspaceCleanup = setup.indexOf("rm -rf /workspace/*");

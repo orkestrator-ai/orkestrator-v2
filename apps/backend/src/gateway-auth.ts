@@ -206,7 +206,7 @@ export class GatewayAuth {
   }
 
   /** Only the durable token, sent as a bearer header, may read or rotate itself. */
-  private authenticatedWithDurableBearer(request: IncomingMessage): boolean {
+  authenticatedWithDurableBearer(request: IncomingMessage): boolean {
     return tokenMatches(this.ctx.token, getBearerToken(request.headers));
   }
 

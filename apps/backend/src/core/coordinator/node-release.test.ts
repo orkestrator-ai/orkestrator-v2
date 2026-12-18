@@ -221,6 +221,27 @@ test("a report held before release is delivered as ordinary mail", async () => {
   expect(world.received(main).join("\n")).toContain("Report before release.");
 });
 
+test("a portable worker never reads the command registry during delegation sweeps", async () => {
+  const { world, remote } = await remoteWorld();
+  const registry = spyOn(remote, "registeredNodeIds");
+  const previous = process.env.ORKESTRATOR_PORTABLE_WORKER;
+  try {
+    process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
+    await world.coordinator.reconcileWorkerDelegations();
+    await world.coordinator.reconcileWorkerDelegations();
+    expect(registry).not.toHaveBeenCalled();
+    expect(remote.reads).toBeGreaterThan(0);
+    delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+    remote.registered = new Set(["bk_leaf"]);
+    await world.coordinator.reconcileWorkerDelegations();
+    expect(registry).toHaveBeenCalledTimes(1);
+  } finally {
+    registry.mockRestore();
+    if (previous === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+    else process.env.ORKESTRATOR_PORTABLE_WORKER = previous;
+  }
+});
+
 test("partial and unsupported registries never close open work", async () => {
   const { world, remote, main } = await remoteWorld();
   remote.registeredNodeIds = async () => {

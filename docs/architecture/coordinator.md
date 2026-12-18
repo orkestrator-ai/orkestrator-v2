@@ -325,6 +325,8 @@ works across the nodes that node controls:
   ([which builds report one](../development/releasing.md#build-commit)). A
   `null` commit means unknown, not that a fix is missing;
   `list_environments` lists the project's environments on them as well.
+- The main coordinator can [read a machine’s logs and diagnostics](command-nodes.md#read-a-machines-logs-and-diagnostics)
+  with `get_node_diagnostics` and a connected leaf’s `nodeId`, even without a project copy.
 - Every environment and workflow tool takes an optional `nodeId` and works
   on that node's copy with the same contract as here: launches, jobs,
   prompts and messages open delegations that wake this conversation once,

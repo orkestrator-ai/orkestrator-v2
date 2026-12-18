@@ -164,6 +164,13 @@ export function shellPrintfSentinel(sentinel: string): string {
 export const CONTAINER_WORKSPACE_PREPARE_SUPPORT_COMMAND = `if grep -qxF '${CONTAINER_WORKSPACE_SETUP_CAPABILITY_MARKER}' /usr/local/bin/workspace-setup.sh 2>/dev/null; then printf '${shellPrintfSentinel(CONTAINER_WORKSPACE_PREPARE_SUPPORTED_SENTINEL)}'; fi`;
 export const SETUP_DONE_OSC_SEQUENCE = "\u001b]9999;setup_done\u0007";
 export const SETUP_FAILED_OSC_SEQUENCE = "\u001b]9999;setup_failed\u0007";
+/**
+ * Emitted by the backend straight after the setup intro, never by a script.
+ * The intro quotes every setup command, so remote diagnostics read setup
+ * output only after this marker (`nodes/node-diagnostics.ts`). Invisible in
+ * the terminal: xterm ignores, or the setup tab swallows, OSC 9999.
+ */
+export const SETUP_INTRO_END_OSC_SEQUENCE = "\u001b]9999;setup_intro_end\u0007";
 export const SETUP_DONE_PRINTF_CMD = "printf '\\033]9999;setup_done\\007'";
 export const SETUP_FAILED_PRINTF_CMD = "printf '\\033]9999;setup_failed\\007'";
 

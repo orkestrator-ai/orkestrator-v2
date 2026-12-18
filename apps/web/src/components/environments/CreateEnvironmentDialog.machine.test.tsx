@@ -130,9 +130,28 @@ describe("CreateEnvironmentDialog target machine", () => {
     expect(screen.queryByText("GitHub settings for Studio") === null).toBe(true);
   });
 
+  test("a target whose summary has no view renders without the portable note", () => {
+    federated();
+    spyOn(federation, "usePortalNode").mockImplementation(
+      (id) =>
+        (id === LEAF ? { nodeId: LEAF, projects: [] } : null) as ReturnType<
+          typeof federation.usePortalNode
+        >,
+    );
+    const leaf = new FakeNodeClient({ nodeId: LEAF });
+    const view = renderInNodeScope(<></>, { role: "leaf", client: leaf });
+    view.scope
+      .store(configStore)
+      .setState({ config: appCommandStore(configStore).getState().config });
+    view.rerender(dialog());
+    expect(screen.getByTestId("create-environment-machine").textContent).toContain("Studio");
+    expect(screen.queryByText(/This worker has no GitHub access/) === null).toBe(true);
+  });
+
   test("without federation the type hint names no machine", () => {
     // No federation spy: the inactive default, a single machine.
     renderInAppCommandScope(dialog());
+    expect(screen.queryByText(/This worker has no GitHub access/) === null).toBe(true);
     expect(screen.queryByTestId("create-environment-machine") === null).toBe(true);
     expect(screen.queryByText("Isolated Docker environment") !== null).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Local" }));

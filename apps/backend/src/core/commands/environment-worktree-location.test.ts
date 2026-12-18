@@ -3,6 +3,9 @@ import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../../tests/default-test-timeo
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import sharp from "sharp";
+import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
 
 import { createCommandRegistry } from "./registry.js";
 import type { CommandContext } from "./context.js";
@@ -284,6 +287,58 @@ test("generic reads reach a coordinator's staged attachments but nothing else in
   await expect(
     read(`${coordinatorAttachmentsRoot(storage.getDataDir())}/../secret.json`),
   ).rejects.toThrow("outside Orkestrator workspace storage");
+});
+
+test("a sent coordinator image gets a resized tile through the real pin command and reader", async () => {
+  const { project, projectPath, storage, context, commands } = await setup();
+  const coordinator = new CoordinatorService(storage, () => ({
+    enabled: true,
+    running: true,
+    error: null,
+  }));
+  const { workspace } = await coordinator.ensure(project.id);
+  const conversationId = workspace.conversations[0]!.id;
+  const original = await sharp({
+    create: { width: 1600, height: 800, channels: 3, background: "teal" },
+  })
+    .png()
+    .toBuffer();
+  const attachment = await storage.coordinators.writeCoordinatorAttachment(
+    workspace.id,
+    conversationId,
+    "pasted.png",
+    original.toString("base64"),
+  );
+  const pin = (args: Record<string, unknown>) =>
+    commands.get(TRANSCRIPT_MEDIA_PIN_COMMAND)!(
+      {
+        environmentId: coordinatorRuntimeId(workspace.id, conversationId),
+        logicalSessionKey: "tab-1",
+        messageId: "user-1",
+        ...args,
+      } as never,
+      context,
+    ) as Promise<{ thumbnail?: boolean; status: string; dataBase64: string }>;
+
+  const tile = await pin({ path: attachment, thumbnail: true });
+  expect(tile).toMatchObject({ thumbnail: true, status: "pinned" });
+  expect(await sharp(Buffer.from(tile.dataBase64, "base64")).metadata()).toMatchObject({
+    format: "webp",
+    width: 576,
+    height: 288,
+  });
+  expect((await pin({ path: attachment })).dataBase64).toBe(original.toString("base64"));
+
+  // Other application data and the project checkout stay out of reach.
+  await fs.writeFile(path.join(storage.getDataDir(), "secret.json"), "{}");
+  for (const filePath of [
+    path.join(storage.getDataDir(), "secret.json"),
+    path.join(projectPath, "README.md"),
+  ]) {
+    await expect(pin({ path: filePath })).rejects.toThrow(
+      "not an attachment of this coordinator conversation",
+    );
+  }
 });
 
 test("start rejects a configured default inside its project before creating directories", async () => {

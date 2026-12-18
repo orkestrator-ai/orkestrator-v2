@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
@@ -8,7 +8,11 @@ import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { BackendRuntime } from "./backend-runtime.js";
 import type { CommandContext } from "./commands/context.js";
 import {
+  buildSetupTerminalCommand,
   containerSetupShellCommand,
+  failEnvironmentSetup,
+  failEnvironmentSetupBeforeAttempt,
+  SETUP_FAILED_BEFORE_ATTEMPT_PREFIX,
   settleTerminalProcessExit,
   spawnSetupTerminal,
 } from "./commands/environment.js";
@@ -42,6 +46,165 @@ const FAST_TERMINATE = { terminateGraceMs: 50 };
 const ROOT_REASON = setupFailureReasonOscSequence("root-steps-need-full-network");
 
 describe("setup completion tracker", () => {
+  test.each(["/bin/bash", "/bin/zsh", "/bin/sh"].filter(existsSync))(
+    "tracks the failing step and exit across split PTY reads in %s",
+    async (shell) => {
+      const commands = [
+        "export ORK_TEST_SETUP=ok",
+        'test "$ORK_TEST_SETUP" = ok && exit 17',
+        "echo never",
+      ];
+      const tracker = createSetupCompletionTracker(commands);
+      const result = spawnSync(shell, ["-c", buildSetupTerminalCommand(commands, "true")], {
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain("never");
+      expect(result.stdout).toContain(SETUP_FAILED_OSC_SEQUENCE);
+      for (const char of result.stdout) tracker.onData(char);
+      expect(await tracker.completion).toBe(false);
+      expect(tracker.failedCommand()).toEqual({
+        label: "setupLocal #2",
+        command: commands[1]!,
+        exitCode: 17,
+      });
+    },
+  );
+
+  test("a container image that exits successfully after printing a failure still fails setup", async () => {
+    const tracker = createSetupCompletionTracker();
+    const text =
+      "Command: \u001b[0;32mbun install\u001b[0m\r\nCommand: \u001b[0;32mbun run prepare\u001b[0m\r\nContainer setup exited with code 22\r\n=== Workspace Setup Failed ===\r\n=== Workspace Ready ===\r\n";
+    for (const char of text) tracker.onData(char);
+    tracker.onData(SETUP_DONE_OSC_SEQUENCE);
+    expect(await tracker.completion).toBe(false);
+    expect(tracker.failedCommand()).toEqual({
+      label: "setupContainer #2 (bun run)",
+      command: "bun run prepare",
+      exitCode: 22,
+    });
+  });
+
+  test.each(["/bin/bash", "/bin/zsh", "/bin/sh"].filter(existsSync))(
+    "a local step with a syntax error fails that step with the shell's status in %s",
+    async (shell) => {
+      const commands = ["export ORK_TEST_SETUP=ok", "if then", "echo never"];
+      const tracker = createSetupCompletionTracker(commands);
+      const result = spawnSync(shell, ["-c", buildSetupTerminalCommand(commands, "true")], {
+        encoding: "utf8",
+      });
+      expect(result.stdout).not.toContain("never");
+      expect(result.stdout).toContain(SETUP_FAILED_OSC_SEQUENCE);
+      for (const char of result.stdout) tracker.onData(char);
+      expect(await tracker.completion).toBe(false);
+      const failed = tracker.failedCommand();
+      expect(failed?.label).toBe("setupLocal #2");
+      expect(failed?.command).toBe("if then");
+      expect(failed?.exitCode).toBeGreaterThan(0);
+    },
+  );
+
+  test("a shell that exits before any marker keeps its exit code", async () => {
+    const tracker = createSetupCompletionTracker(["bun install"]);
+    tracker.onData("zsh: parse error near `)'\r\n");
+    tracker.onExit(2);
+    await expect(tracker.completion).rejects.toThrow(
+      "Setup terminal exited before reporting completion (exit code 2)",
+    );
+    expect(tracker.failedCommand()).toEqual({
+      label: "setup shell (exited before running a step)",
+      command: "",
+      exitCode: 2,
+    });
+  });
+
+  // What workspace-setup.sh prints: `echo -e "Command: ${GREEN}$step${NC}"`
+  // straight after the previous step's output, then the result block.
+  const heading = (field: "Command" | "Root command", command: string) =>
+    `${field}: \u001b[0;32m${command}\u001b[0m\r\n`;
+  const chunked = (tracker: ReturnType<typeof createSetupCompletionTracker>, text: string) => {
+    // Uneven reads, so headings and markers split across chunks.
+    for (let index = 0; index < text.length; index += 7)
+      tracker.onData(text.slice(index, index + 7));
+  };
+
+  test("a heading after output with no final newline still starts the next step", async () => {
+    const tracker = createSetupCompletionTracker();
+    chunked(
+      tracker,
+      `${heading("Command", "printf done")}done${heading("Command", "false")}\r\n` +
+        "\u001b[1;33mContainer setup exited with code 1\u001b[0m\r\n=== Workspace Setup Failed ===\r\n" +
+        `\u001b]9999;setup_exit=1\u0007${SETUP_FAILED_OSC_SEQUENCE}`,
+    );
+    expect(await tracker.completion).toBe(false);
+    expect(tracker.failedCommand()).toEqual({
+      label: "setupContainer #2 (false)",
+      command: "false",
+      exitCode: 1,
+    });
+  });
+
+  test("root steps count separately from the setupContainer steps that follow", async () => {
+    const tracker = createSetupCompletionTracker();
+    chunked(
+      tracker,
+      `${heading("Root command", "apt-get update")}ok\r\n${heading("Root command", "make root")}` +
+        `${heading("Command", "bun install")}${heading("Command", "bun run prepare")}boom\r\n` +
+        `\u001b]9999;setup_exit=3\u0007${SETUP_FAILED_OSC_SEQUENCE}`,
+    );
+    expect(await tracker.completion).toBe(false);
+    expect(tracker.failedCommand()).toEqual({
+      label: "setupContainer #2 (bun run)",
+      command: "bun run prepare",
+      exitCode: 3,
+    });
+  });
+
+  test("a failing root step is named as a root step", async () => {
+    const tracker = createSetupCompletionTracker();
+    chunked(
+      tracker,
+      `${heading("Root command", "apt-get update")}${heading("Root command", "make root")}` +
+        `make: *** failed\r\n\u001b]9999;setup_exit=2\u0007${SETUP_FAILED_OSC_SEQUENCE}`,
+    );
+    expect(await tracker.completion).toBe(false);
+    expect(tracker.failedCommand()).toEqual({
+      label: "root #2 (make)",
+      command: "make root",
+      exitCode: 2,
+    });
+  });
+
+  test("legacy failure text printed by a step that then succeeds does not fail setup", async () => {
+    for (const after of [
+      // The step printing the text was the last one.
+      "\r\n\u001b[0;32mContainer setup completed successfully!\u001b[0m\r\n",
+      // Another step ran after it.
+      `${heading("Command", "bun test")}\r\n\u001b[0;32mContainer setup completed successfully!\u001b[0m\r\n`,
+    ]) {
+      const tracker = createSetupCompletionTracker();
+      chunked(
+        tracker,
+        `${heading("Command", "cat old.log")}Container setup exited with code 9\r\n` +
+          `=== Workspace Setup Failed ===\r\n${after}=== Workspace Ready ===\r\n${SETUP_DONE_OSC_SEQUENCE}`,
+      );
+      expect(await tracker.completion).toBe(true);
+      expect(tracker.failedCommand()).toBeUndefined();
+    }
+  });
+
+  test("legacy result lines split across reads still fail an existing image's setup", async () => {
+    const tracker = createSetupCompletionTracker();
+    chunked(
+      tracker,
+      `${heading("Command", "bun install")}\r\n\u001b[1;33mContainer setup exited with code 5\u001b[0m\r\n` +
+        `=== Workspace Setup Failed ===\r\n\r\n\u001b[0;32m=== Workspace Ready ===\u001b[0m\r\n${SETUP_DONE_OSC_SEQUENCE}`,
+    );
+    expect(await tracker.completion).toBe(false);
+    expect(tracker.failedCommand()?.exitCode).toBe(5);
+    expect(tracker.failedCommand()?.label).toBe("setupContainer #1 (bun install)");
+  });
+
   test("a failure with no reason marker has no reason", async () => {
     const tracker = createSetupCompletionTracker();
     tracker.onData(`output${SETUP_FAILED_OSC_SEQUENCE}`);
@@ -403,6 +566,87 @@ describe("setup retry", () => {
     },
     20_000,
   );
+});
+
+describe("setup failure output", () => {
+  test.skipIf(process.platform === "win32")(
+    "each failed attempt ends its output with a summary, even one that never opened a terminal",
+    async () => {
+      const harness = await createPreviewHarness();
+      const runtime = new BackendRuntime({ emit: () => undefined, terminals: FAST_TERMINATE });
+      const originalShell = process.env.SHELL;
+      process.env.SHELL = "/bin/sh";
+      try {
+        await harness.addLocalEnvironment("a");
+        await harness.storage.updateEnvironment("a", { worktreePath: harness.dir });
+        const environment = (await harness.storage.getEnvironment("a"))!;
+        const context = {
+          storage: harness.storage,
+          runtime,
+          emit: () => undefined,
+          appRoot: "",
+          resourceRoot: "",
+          toolchainBinDir: "",
+          environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
+        } as CommandContext;
+
+        const failed = await spawnSetupTerminal(environment, ["exit 17"], context);
+        expect(await failed.completion).toBe(false);
+        await failEnvironmentSetup("a", setupScriptFailedError(), context, failed.failedCommand());
+        expect(runtime.terminals.readOutput(failed.sessionId)).toContain(
+          "[orkestrator] setupLocal #1 (exit) failed with exit code 17 — exit 17",
+        );
+
+        // A retry whose project file cannot be read fails before a new terminal.
+        await failEnvironmentSetupBeforeAttempt(
+          "a",
+          new Error("Invalid orkestrator-ai.json\nTOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+          context,
+        );
+        const output = runtime.terminals.readOutput(failed.sessionId);
+        expect(
+          output
+            .trimEnd()
+            .endsWith(`${SETUP_FAILED_BEFORE_ATTEMPT_PREFIX} Invalid orkestrator-ai.json`),
+        ).toBe(true);
+        expect(output).not.toContain("ghp_");
+      } finally {
+        if (originalShell === undefined) delete process.env.SHELL;
+        else process.env.SHELL = originalShell;
+        await runtime.terminals.terminateSessionsForEnvironment("a");
+        runtime.shutdown();
+        await harness.cleanup();
+      }
+    },
+    20_000,
+  );
+
+  test("a failure with no failed command still writes a summary line", async () => {
+    const harness = await createPreviewHarness();
+    const runtime = new BackendRuntime({ emit: () => undefined, terminals: FAST_TERMINATE });
+    try {
+      await harness.addLocalEnvironment("b");
+      const context = {
+        storage: harness.storage,
+        runtime,
+        emit: () => undefined,
+        environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
+      } as unknown as CommandContext;
+      runtime.environments.recordSetupSession({
+        environmentId: "b",
+        sessionId: "b:setup",
+        running: true,
+        startedAt: new Date().toISOString(),
+      });
+      await failEnvironmentSetup("b", new Error("Container is not running: c1"), context);
+      expect(runtime.terminals.readOutput("b:setup")).toContain(
+        "[orkestrator] Setup failed: Container is not running: c1",
+      );
+    } finally {
+      runtime.shutdown();
+      await harness.cleanup();
+    }
+  });
 });
 
 describe("container setup shell", () => {

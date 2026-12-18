@@ -5,6 +5,7 @@
  * prompt after the commands finish, and the result is read from OSC markers in
  * its output rather than from the process exiting.
  */
+import { stripVTControlCharacters } from "node:util";
 import {
   SETUP_DONE_OSC_SEQUENCE,
   SETUP_FAILED_OSC_SEQUENCE,
@@ -21,16 +22,94 @@ const REASON_MARKERS = SETUP_FAILURE_REASONS.map((reason) => ({
   sequence: setupFailureReasonOscSequence(reason),
 }));
 
+export interface FailedSetupCommand {
+  /** Safe for logs, even if a project printed a forged marker. */
+  label: string;
+  exitCode: number;
+  /** Only for the owning setup terminal. Never log or persist on the environment. */
+  command: string;
+}
+
+// Never copy an argument, assignment or arbitrary executable from a project
+// into logs. The one-based position identifies even an unknown command.
+function commandLabel(field: string, step: number, command: string): string {
+  const tool =
+    /^(bun|npm|pnpm|yarn|mise|git|node|cargo|make|pip|python3?|bash|sh|zsh|exit|false)(?: (install|ci|run|build|test|sync))?(?=\s|$)/.exec(
+      command.trim(),
+    )?.[0];
+  return `${field} #${step}${tool ? ` (${tool})` : ""}`;
+}
+
+/** `Command:` or `Root command:` followed by the colour the script prints the command in. */
+const CONTAINER_HEADING = /(Root command|Command): \u001b\[0;32m/g;
+const MAX_CONTAINER_LINE_CHARS = 4096;
+
 export interface SetupCompletionTracker {
+  failedCommand: () => FailedSetupCommand | undefined;
   completion: Promise<boolean>;
   /** The reason the setup script printed before it failed, if it named one. */
   failureReason: () => SetupFailureReason | undefined;
   onData: (data: string) => void;
-  onExit: () => void;
+  /** The terminal's process exited; `exitCode` when the PTY reported one. */
+  onExit: (exitCode?: number) => void;
 }
 
-export function createSetupCompletionTracker(): SetupCompletionTracker {
+export function createSetupCompletionTracker(
+  localCommands?: readonly string[],
+): SetupCompletionTracker {
+  let step = 0;
+  let exitCode: number | undefined;
+  let containerField = "setupContainer";
+  let containerCommand = "";
+  let line = "";
+  let legacyExit: number | undefined;
+  let legacyFailure = false;
+  // Images already in use print their step and, on failure, a pair of
+  // diagnostic lines followed by a misleading successful script exit. A step
+  // heading follows its predecessor's output directly, so a command that
+  // printed no final newline leaves the next heading mid-line: look for the
+  // last heading anywhere in the line. Keep only a bounded tail per line, even
+  // for a tool printing without newlines; the heading ends its line.
+  function readContainerLines(data: string) {
+    const lines = data.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      line = (line + lines[i]!).slice(-MAX_CONTAINER_LINE_CHARS);
+      if (i === lines.length - 1) break;
+      const raw = line;
+      line = "";
+      let heading: RegExpExecArray | null = null;
+      for (const match of raw.matchAll(CONTAINER_HEADING)) heading = match;
+      if (heading) {
+        const commandText = stripVTControlCharacters(raw.slice(heading.index + heading[0].length))
+          .trim()
+          .slice(0, 1024);
+        const field = heading[1] === "Root command" ? "root" : "setupContainer";
+        step = field === containerField ? step + 1 : 1;
+        containerField = field;
+        containerCommand = commandText;
+        // A later step ran, so the failure text belonged to a step's output.
+        clearLegacyFailure();
+        legacyExit = undefined;
+        continue;
+      }
+      const text = stripVTControlCharacters(raw).trim();
+      if (text === "Container setup completed successfully!") {
+        clearLegacyFailure();
+      } else if (legacyExit && text === "=== Workspace Setup Failed ===") {
+        legacyFailure = true;
+        exitCode = legacyExit;
+      }
+      legacyExit =
+        Number(/^Container setup exited with code (\d{1,3})$/.exec(text)?.[1]) || undefined;
+    }
+  }
+  function clearLegacyFailure() {
+    if (!legacyFailure) return;
+    legacyFailure = false;
+    exitCode = undefined;
+  }
   let settled = false;
+  let exitedBeforeResult = false;
   let reason: SetupFailureReason | undefined;
   let resolveCompletion!: (success: boolean) => void;
   let rejectCompletion!: (error: Error) => void;
@@ -51,6 +130,7 @@ export function createSetupCompletionTracker(): SetupCompletionTracker {
   // before matching so a split marker is still detected.
   const markerTailLength =
     Math.max(
+      48, // setup_step and setup_exit include a bounded decimal number
       SETUP_DONE_OSC_SEQUENCE.length,
       SETUP_FAILED_OSC_SEQUENCE.length,
       ...REASON_MARKERS.map((marker) => marker.sequence.length),
@@ -60,25 +140,61 @@ export function createSetupCompletionTracker(): SetupCompletionTracker {
   return {
     completion,
     failureReason: () => reason,
+    failedCommand: () => {
+      if (!exitCode) return undefined;
+      if (exitedBeforeResult && step === 0) {
+        // The shell ended before running a single step: it could not parse or
+        // start the setup program at all.
+        return { label: "setup shell (exited before running a step)", command: "", exitCode };
+      }
+      const command = localCommands ? localCommands[step - 1] : containerCommand;
+      if (!command)
+        return {
+          label: reason ?? (localCommands ? "setup shell" : "workspace-setup.sh"),
+          command: "",
+          exitCode,
+        };
+      return {
+        label: commandLabel(localCommands ? "setupLocal" : containerField, step, command),
+        command,
+        exitCode,
+      };
+    },
     onData: (data) => {
+      if (settled) return;
+      if (!localCommands) readContainerLines(data);
       const combined = `${pending}${data}`;
       // The script prints its reason before it exits, so the reason is read
       // first: both markers can arrive in the same chunk.
-      if (!settled) {
-        reason =
-          REASON_MARKERS.find((marker) => combined.includes(marker.sequence))?.reason ?? reason;
+      for (const marker of combined.matchAll(/\u001b\]9999;setup_(step|exit)=(\d{1,7})\u0007/g)) {
+        if (marker[1] === "step") {
+          if (localCommands) step = Number(marker[2]);
+        } else exitCode = Number(marker[2]);
       }
+      reason =
+        REASON_MARKERS.find((marker) => combined.includes(marker.sequence))?.reason ?? reason;
       if (combined.includes(SETUP_DONE_OSC_SEQUENCE)) {
-        finish(true);
+        finish(!legacyFailure);
       } else if (combined.includes(SETUP_FAILED_OSC_SEQUENCE)) {
         finish(false);
       }
       pending = markerTailLength > 0 ? combined.slice(-markerTailLength) : "";
     },
-    onExit: () => {
+    onExit: (code) => {
       if (settled) return;
       settled = true;
-      rejectCompletion(new Error("Setup terminal exited before reporting completion"));
+      // No completion marker arrived. Keep the shell's own status, so the
+      // failure still names an exit code (a shell that could not parse the
+      // setup program exits before printing any marker).
+      if (!exitCode && typeof code === "number" && code !== 0) {
+        exitCode = code;
+        exitedBeforeResult = true;
+      }
+      rejectCompletion(
+        new Error(
+          `Setup terminal exited before reporting completion${exitedBeforeResult ? ` (exit code ${code})` : ""}`,
+        ),
+      );
     },
   };
 }

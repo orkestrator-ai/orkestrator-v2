@@ -2418,7 +2418,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
         </button>
         <p className="max-w-xs text-xs text-muted-foreground">
           A small event log of errors and key lifecycle events is always kept, even with this off.
-          It holds no prompts, paths or file contents, and has a fixed 4 MiB size limit.
+          It holds no prompts, paths or file contents, and has a fixed 4 MiB size limit. Each
+          machine also keeps up to 6 MiB of redacted backend logs for remote diagnostics.
         </p>
         <SettingField setting="debug.log-retention" className="max-w-xs space-y-2">
           <Label htmlFor="debug-log-retention" className="text-sm">
@@ -2514,11 +2515,11 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
               overlayClassName={Z_FULLSCREEN_DIALOG}
             >
               <AlertDialogHeader>
-                <AlertDialogTitle>Delete all stored logs?</AlertDialogTitle>
+                <AlertDialogTitle>Delete saved application logs?</AlertDialogTitle>
                 <AlertDialogDescription>
                   This permanently deletes every file in the application log directory except the
-                  small event log, which stays. If logging is active, a new daily log may be created
-                  immediately afterward.
+                  small event log. The separate backend diagnostics log stays too. If logging is
+                  active, a new daily log may be created immediately afterward.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

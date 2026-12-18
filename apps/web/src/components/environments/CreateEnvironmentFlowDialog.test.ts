@@ -1,12 +1,29 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { AppConfig } from "@/types";
-import type { ClaudeOptions } from "./CreateEnvironmentDialog";
+import { isPortableWorkerNode, type ClaudeOptions } from "./CreateEnvironmentDialog";
 import {
+  githubCredentialWarning,
   resolveEnvironmentAgentLaunchSettings,
   resolveEnvironmentCreateRequest,
   usesNativeStartupAgentTab,
 } from "./CreateEnvironmentFlowDialog";
+
+test("the portable notice points to the worker's GitHub access on the command node", () => {
+  const warning = githubCredentialWarning(null, "Studio");
+  expect(warning.title).toBe("GitHub access is unavailable for this container");
+  expect(warning.description).toContain("Settings → Machines → Studio → GitHub access");
+  expect(warning.description).toContain("Share with containers");
+});
+
+test("both create dialogs read the portable role safely from partial node summaries", () => {
+  expect(isPortableWorkerNode({ view: { portableWorker: true } })).toBe(true);
+  expect(isPortableWorkerNode({ view: {} })).toBe(false);
+  // A summary with no view, as a loading node or a partial fixture supplies.
+  expect(isPortableWorkerNode({} as never)).toBe(false);
+  expect(isPortableWorkerNode(null)).toBe(false);
+  expect(isPortableWorkerNode(undefined)).toBe(false);
+});
 
 const config = {
   global: { agentSettings: {} },

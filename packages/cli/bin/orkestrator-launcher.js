@@ -10,7 +10,7 @@
  *   its process and version) gets two boots. After that the launcher points
  *   `current` back at `previous` and records the rollback, which the restored
  *   backend reports as the outcome of its update. A release restored this way
- *   runs with the serve arguments it had before the install that replaced it.
+ *   runs with the Bun and serve arguments it had before the install that replaced it.
  * - Each boot that exits without reaching readiness is recorded, so
  *   `service install` can stop waiting and report it.
  * - When the backend exits after writing `restart-requested` (its self-update
@@ -88,7 +88,7 @@ function readJson(file) {
   }
 }
 
-function readState() {
+function readState(service) {
   const value = readJson(layout.stateFile) ?? {};
   return {
     version: 1,
@@ -132,22 +132,42 @@ function entryOf(release) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const service = readJson(layout.serviceFile);
-if (!service || typeof service.bun !== "string" || !Array.isArray(service.args)) {
-  log(`${layout.serviceFile} is missing or invalid; run \`orkestrator service install\``);
-  process.exit(1);
-}
+function readService(version, previousVersion) {
+  const service = readJson(layout.serviceFile);
+  if (!service || typeof service.bun !== "string" || !Array.isArray(service.args)) {
+    log(`${layout.serviceFile} is missing or invalid; run \`orkestrator service install\``);
+    process.exit(1);
+  }
 
-/**
- * After a rollback `current` and `previous` name the same release. Only then do
- * the arguments recorded for it apply: the same version reached by a later
- * self-update runs with the service's own.
- */
-function serveArguments(version, previousVersion) {
+  // current === previous also covers a crash between publishing the new
+  // service.json and switching current. Restore the recorded runtime for
+  // later updates and service restarts, leaving the install's args intact.
   const target = service.rollbackTarget;
-  return target?.version === version && previousVersion === version && Array.isArray(target.args)
-    ? target.args
-    : service.args;
+  if (target?.version === version && previousVersion === version && Array.isArray(target.args)) {
+    if (
+      typeof target.bun === "string" &&
+      typeof target.bunVersion === "string" &&
+      (service.bun !== target.bun || service.bunVersion !== target.bunVersion)
+    ) {
+      service.bun = target.bun;
+      service.bunVersion = target.bunVersion;
+      const temporary = `${layout.serviceFile}.${process.pid}.tmp`;
+      try {
+        writeFileSync(temporary, `${JSON.stringify(service, null, 2)}\n`, { mode: 0o600 });
+        renameSync(temporary, layout.serviceFile);
+      } catch (error) {
+        // Boot the restored release anyway; the next boot retries the write.
+        try {
+          rmSync(temporary, { force: true });
+        } catch {}
+        log(
+          `could not record the restored runtime in ${layout.serviceFile}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return { ...service, args: target.args };
+  }
+  return service;
 }
 
 let child = null;
@@ -179,12 +199,14 @@ while (!stopping) {
   }
   const release = path.resolve(root, target);
   const version = path.basename(release);
-  const state = readState();
+  const previousTarget = linked(layout.previous);
+  const previousVersion = previousTarget ? path.basename(previousTarget) : null;
+  // Self-update replaces the file while this supervisor stays alive.
+  const service = readService(version, previousVersion);
+  const state = readState(service);
 
   if (version !== state.lastReadyVersion) {
     const attempts = (state.bootAttempts[version] ?? 0) + 1;
-    const previousTarget = linked(layout.previous);
-    const previousVersion = previousTarget ? path.basename(previousTarget) : null;
     if (attempts > MAX_BOOT_ATTEMPTS && previousTarget && previousVersion !== version) {
       log(
         `${version} did not start after ${MAX_BOOT_ATTEMPTS} attempts; rolling back to ${previousVersion}`,
@@ -215,10 +237,9 @@ while (!stopping) {
   rmSync(layout.restartMarker, { force: true });
   log(`starting ${version}`);
   let exited = false;
-  const serveArgs = serveArguments(version, path.basename(linked(layout.previous) ?? ""));
   child = spawn(
     service.bun,
-    [entry, "serve", ...serveArgs, "--data-dir", dataDir, "--standalone-updater", root],
+    [entry, "serve", ...service.args, "--data-dir", dataDir, "--standalone-updater", root],
     { stdio: "inherit", env: process.env },
   );
   const exit = new Promise((resolve) =>
@@ -229,7 +250,7 @@ while (!stopping) {
   );
   const ready = await waitForReady(child.pid, version, () => exited);
   if (ready) {
-    const next = readState();
+    const next = readState(service);
     next.lastReadyVersion = version;
     next.bootAttempts[version] = 0;
     next.bootFailure = null;
@@ -263,7 +284,7 @@ while (!stopping) {
       version,
       exits: failedBoots.version === version ? failedBoots.exits + 1 : 1,
     };
-    const next = readState();
+    const next = readState(service);
     next.bootFailure = {
       ...failedBoots,
       ...(service.installGeneration ? { installGeneration: service.installGeneration } : {}),

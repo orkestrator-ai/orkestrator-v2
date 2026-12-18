@@ -41,7 +41,7 @@ test("options default to the current release pair and refuse unknown phases", ()
   const options = parseOptions([]);
   expect([...options.phases]).toEqual(["service", "linger", "host-tasks"]);
   expect(options.enginesTo).toBe(options.to);
-  expect(options.enginesFrom).toBe("2.29.0-beta");
+  expect(options.enginesFrom).toBe(options.from);
   expect([...parseOptions(["--phases", "linger"]).phases]).toEqual(["linger"]);
   expect(parseOptions(["--to", "9.9.9-beta"]).enginesTo).toBe("9.9.9-beta");
   for (const phases of ["", ",", "linger,typo"]) {

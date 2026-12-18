@@ -994,12 +994,12 @@ function openZip(archivePath: string): Promise<yauzl.ZipFile> {
   });
 }
 
-async function extractZipEntry(
+export async function extractZipEntry(
   archivePath: string,
   destinationPath: string,
   label: string,
-  archive: ToolchainArchive,
-  executableSize: number,
+  archive: Pick<ToolchainArchive, "entryPath">,
+  executableSize: number | { maxBytes: number },
 ): Promise<void> {
   const zipFile = await openZip(archivePath);
   await new Promise<void>((resolve, reject) => {
@@ -1028,7 +1028,11 @@ async function extractZipEntry(
         return;
       }
       found = true;
-      if (entry.fileName.endsWith("/") || entry.uncompressedSize !== executableSize) {
+      const wrongSize =
+        typeof executableSize === "number"
+          ? entry.uncompressedSize !== executableSize
+          : entry.uncompressedSize > executableSize.maxBytes;
+      if (entry.fileName.endsWith("/") || wrongSize) {
         fail(new Error(`${label} executable entry did not match the pinned manifest`));
         return;
       }

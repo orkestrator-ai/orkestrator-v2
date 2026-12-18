@@ -338,7 +338,12 @@ test("a reinstall records the replaced release and the arguments it ran with", a
   expect(second.code).toBe(0);
   const config = JSON.parse(readFileSync(path.join(f.dataDir, "backend/service.json"), "utf8"));
   expect(config.args).toEqual(["--loopback-client-port", "34125"]);
-  expect(config.rollbackTarget).toEqual({ version: "8.8.8", args: ["--tailscale-bin", "/old"] });
+  expect(config.rollbackTarget).toEqual({
+    version: "8.8.8",
+    bun: process.execPath,
+    bunVersion: Bun.version,
+    args: ["--tailscale-bin", "/old"],
+  });
 });
 
 test("zero timeout skips observation and skip-start renders the load command", async () => {

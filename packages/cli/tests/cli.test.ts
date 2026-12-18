@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
+import { releaseBunPins } from "../scripts/bun-pins.js";
 import { RELEASE_RUNTIME_PATH } from "@orkestrator/protocol/node/standalone-service";
 import {
   BRIDGE_RUNTIMES_DIRECTORY,
@@ -225,6 +226,9 @@ describe("orkestrator CLI package", () => {
 
     // The build copies them where the standalone updater reads them.
     const staged = path.join(packageRoot, RELEASE_RUNTIME_PATH);
+    expect(await Bun.file(path.join(staged, "bun-pins.json")).json()).toEqual(
+      releaseBunPins(repositoryRoot),
+    );
     expect(await readFile(path.join(staged, "bun.lock"), "utf8")).toBe(lockfile);
     expect(await Bun.file(path.join(staged, "package.json")).json()).toEqual(committed);
   });
@@ -351,6 +355,7 @@ describe("orkestrator CLI package", () => {
       "resources/pi-bridge/runtime/install.json",
       "resources/pi-bridge/runtime/package.json",
       "resources/pi-bridge/runtime/patches/@earendil-works%2Fpi-coding-agent@1.9.1.patch",
+      "resources/release-runtime/bun-pins.json",
       "resources/release-runtime/bun.lock",
       "resources/release-runtime/package.json",
     ]);

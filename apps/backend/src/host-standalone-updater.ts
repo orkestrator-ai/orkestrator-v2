@@ -1,4 +1,5 @@
 import path from "node:path";
+import { provisionBun, type BunHost } from "./host-standalone-bun.js";
 import { portableWorker } from "./core/portable-worker.js";
 import {
   HOST_UPDATE_CHANNEL_TAGS,
@@ -17,13 +18,17 @@ import {
   installLauncher,
   installRelease,
   isNewerVersion,
-  readReleaseManifest,
+  linkedVersion,
+  nextRollbackTarget,
+  type ServiceBun,
   readServiceConfig,
   releaseEntry,
   requestRestart,
   runFile,
   satisfiesBunRange,
   STANDALONE_PACKAGE,
+  withActivationLock,
+  withdrawRestart,
   type CommandRunner,
   type StandaloneLayout,
 } from "@orkestrator/protocol/node/standalone-service";
@@ -45,7 +50,9 @@ const log = createLogger("updater");
  * dependency versions its published lockfile names (Bun verifies the integrity
  * of each tarball), smoke-runs it, installs its pinned toolchain before any
  * downtime, waits for the host to be idle when asked, counts down, then
- * switches `current`, marks the restart and shuts this backend down. The launcher starts the new release; if it never becomes ready
+ * (under the activation lock `service install` also takes, and only if no
+ * reinstall happened meanwhile) marks the restart, switches `current` and
+ * shuts this backend down. The launcher starts the new release; if it never becomes ready
  * the launcher rolls back, and the restored backend reports the job failed
  * from the launcher's evidence.
  */
@@ -75,6 +82,7 @@ export interface StandaloneUpdaterOptions {
   restartDelayMs?: number;
   idlePollMs?: number;
   portable?: boolean;
+  bunHost?: BunHost;
 }
 
 export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
@@ -166,6 +174,7 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
     try {
       const config = readServiceConfig(layout);
       if (!config) throw new Error(`${layout.serviceFile} is missing; reinstall the service`);
+      const currentAtStart = linkedVersion(layout.current);
       report({ state: "downloading", progressPercent: 0 });
       const selectedChannel = service.updateChannel();
       const target = job.requestedVersion ?? (await latestVersion(selectedChannel));
@@ -180,26 +189,45 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
         });
         return;
       }
-      const releaseDir = await installRelease(layout, target, { bun: config.bun, run });
+      const portable = options.portable ?? portableWorker();
+      let runtime: ServiceBun = { bun: config.bun, bunVersion: config.bunVersion };
+      const releaseDir = await installRelease(layout, target, {
+        bun: config.bun,
+        run,
+        signal,
+        selectBun: async (dir, range) => {
+          if (range && !satisfiesBunRange(range, config.bunVersion)) {
+            if (portable)
+              throw new Error(
+                `${target} needs Bun ${range}; the worker image runs ${config.bunVersion}.`,
+              );
+            runtime = await provisionBun({
+              layout,
+              releaseDir: dir,
+              range,
+              run,
+              fetchImpl,
+              signal,
+              host: options.bunHost,
+            });
+          }
+          return runtime.bun;
+        },
+      });
       if (signal.aborted) return;
       report({ state: "downloading", progressPercent: 60, targetVersion: target });
-      const manifest = readReleaseManifest(releaseDir);
-      if (!satisfiesBunRange(manifest?.engines?.bun, config.bunVersion)) {
-        throw new Error(
-          `${target} needs Bun ${manifest?.engines?.bun}; the service runs ${config.bunVersion}. Reinstall the service with a newer Bun.`,
-        );
-      }
       const entry = releaseEntry(releaseDir);
       if (
-        (options.portable ?? portableWorker()) &&
+        portable &&
         !(await Bun.file(path.resolve(path.dirname(entry), "../dist/portable-worker-v1")).exists())
       )
         throw new Error("This release lacks portable worker support. Keep the current release.");
-      const smoke = await run(config.bun, [entry, "--version"], { timeoutMs: 60_000 });
+      const smoke = await run(runtime.bun, [entry, "--version"], { timeoutMs: 60_000, signal });
       if (!smoke.stdout.includes(target)) throw new Error(`${target} did not run`);
       // Download the new pins now, so the restart only swaps processes.
-      await run(config.bun, [entry, "toolchain", "install", "--data-dir", options.dataDir], {
+      await run(runtime.bun, [entry, "toolchain", "install", "--data-dir", options.dataDir], {
         timeoutMs: 20 * 60 * 1000,
+        signal,
       });
       if (signal.aborted) return;
       if (job.drain === "when-idle") {
@@ -219,9 +247,36 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
       if (signal.aborted) return;
       const recorded = report({ state: "restarting" });
       if (recorded.job?.id !== job.id || recorded.job.state !== "restarting") return;
-      await installLauncher(layout, releaseDir);
-      await activateRelease(layout, target);
-      await requestRestart(layout);
+      await withActivationLock(layout, async () => {
+        // An operator may have reinstalled the service while this job was
+        // preparing or waiting. Its configuration and links win.
+        const fresh = readServiceConfig(layout);
+        if (
+          JSON.stringify(fresh) !== JSON.stringify(config) ||
+          linkedVersion(layout.current) !== currentAtStart
+        ) {
+          throw new Error(
+            "The service was reinstalled while this update was preparing; the update was not applied.",
+          );
+        }
+        const switchBun = runtime.bun !== config.bun || runtime.bunVersion !== config.bunVersion;
+        // Every version change records what the outgoing release ran with,
+        // also when the Bun is reused: a record left by an older install would
+        // otherwise hand a later rollback a runtime and arguments that are
+        // not this release's. A portable worker's image owns its runtime.
+        const rollbackTarget = nextRollbackTarget(layout, config, options.currentVersion, target);
+        const next = portable && !switchBun ? undefined : { ...config, ...runtime, rollbackTarget };
+        // The marker goes first: once current moves, nothing may fail
+        // before this backend exits into the new release.
+        await requestRestart(layout);
+        try {
+          await installLauncher(layout, releaseDir);
+          await activateRelease(layout, target, next);
+        } catch (error) {
+          await withdrawRestart(layout).catch(() => undefined);
+          throw error;
+        }
+      });
       log.info("standalone.restarting", { target });
       options.shutdown();
     } catch (error) {

@@ -172,6 +172,12 @@ export interface GatewayNodeHooks {
 export interface OrkestratorGatewayOptions {
   backend: BackendInvoker;
   dataDir: string;
+  /**
+   * A portable worker's private runtime directory (its boot credential and
+   * pending pairing code). Defaults to the supervisor's tmpfs; tests pass a
+   * temporary directory.
+   */
+  portableRuntimeDir?: string;
   rendererRoot: string;
   rendererDevServerUrl?: string;
   bindAddress?: string;

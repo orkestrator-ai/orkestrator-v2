@@ -1,3 +1,9 @@
+import {
+  consumePairCode,
+  PAIR_PATH,
+  portableDispatchRefusal,
+  portableWorker,
+} from "./core/portable-worker.js";
 import type { Duplex } from "node:stream";
 import { CONTROLLER_HEADER } from "@orkestrator/protocol/command-nodes";
 import {
@@ -318,6 +324,24 @@ export class GatewayAuth {
       return;
     }
 
+    if (url.pathname === PAIR_PATH && portableWorker(this.ctx.env)) {
+      if (
+        listenerKind !== "browser" ||
+        request.method !== "POST" ||
+        request.headers.origin ||
+        !consumePairCode(getBearerToken(request.headers), this.ctx.portableRuntimeDir)
+      ) {
+        jsonResponse(response, 403, { error: "Worker pairing refused" });
+        return;
+      }
+      response.writeHead(204, {
+        "cache-control": "no-store",
+        "x-orkestrator-worker": this.ctx.token,
+      });
+      response.end();
+      return;
+    }
+
     if (url.pathname === `${API_PREFIX}/login`) {
       await this.handleLogin(request, response);
       return;
@@ -455,16 +479,19 @@ export class GatewayAuth {
     }
 
     if (url.pathname === `${API_PREFIX}/invoke`) {
-      await this.handlers.handleInvoke(
-        request,
-        response,
-        requestMetrics,
-        viaGrant
-          ? { refuseCommand: (command: string) => !this.admitsWorkspaceCommand(command) }
-          : controllerId
-            ? { controllerId }
-            : undefined,
-      );
+      // A portable worker refuses credential copies itself, whoever sends
+      // them: a direct workspace grant never passes its controller's check.
+      const portable = portableWorker(this.ctx.env);
+      const refuseCommand =
+        viaGrant || portable
+          ? (command: string, args: Record<string, unknown>) =>
+              (viaGrant && !this.admitsWorkspaceCommand(command)) ||
+              (portable && portableDispatchRefusal(command, args) !== null)
+          : undefined;
+      await this.handlers.handleInvoke(request, response, requestMetrics, {
+        ...(refuseCommand ? { refuseCommand } : {}),
+        ...(!viaGrant && controllerId ? { controllerId } : {}),
+      });
       return;
     }
 

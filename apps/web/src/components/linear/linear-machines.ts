@@ -107,6 +107,9 @@ export function linearMachineTargets(input: TargetInput): LinearMachineTarget[] 
   }
   for (const node of input.nodes) {
     if (node.nodeId === input.currentNodeId || node.nodeId === input.commandNodeId) continue;
+    // A portable worker never stores a Linear key (its controller refuses to
+    // send one), so it is not offered.
+    if (node.view.portableWorker) continue;
     const liveRows = input.scopeRows?.get(node.nodeId);
     const liveProject = liveRows?.projects.find((entry) => repositoryHint(entry.gitUrl) === hint);
     const summaryProject = liveRows

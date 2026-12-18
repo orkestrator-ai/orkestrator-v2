@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fail() { echo "Portable worker preflight: $*" >&2; exit 1; }
+[[ $XDG_RUNTIME_DIR == /dev/shm/ork-worker && $ORKESTRATOR_PORTABLE_WORKER == 1 && $HOME == /home/bun ]] ||
+  fail "Use the image's runtime and home."
+[[ -z ${DOCKER_CONTEXT:-} && -z ${DOCKER_CONFIG:-} && -z ${DOCKER_TLS_VERIFY:-} ]] ||
+  fail "External Docker configuration is unsupported."
+[[ $(id -u) != 0 ]] || fail "Run as the image's non-root user."
+[[ ! -S /var/run/docker.sock && $DOCKER_HOST == unix:///dev/shm/ork-worker/docker.sock ]] ||
+  fail "Do not provide an external Docker daemon."
+[[ $(stat -fc %T /dev/shm) == tmpfs && -w /dev/shm ]] || fail "Private tmpfs is required."
+[[ -w $HOME ]] || fail "Worker home must be writable by the image user."
+[[ -c /dev/net/tun ]] || fail "Nested Docker networking needs /dev/net/tun."
+grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status ||
+  fail "An active seccomp filter is required."
+# Exercise actual user, mount and network namespace creation. Never fall
+# back to the host engine or start Tailscale on an unsupported machine.
+worker-probe 'Rootless namespaces' timeout 15 rootlesskit --net=slirp4netns \
+  --copy-up=/etc --disable-host-loopback true
+echo 'Rootless namespace check passed.'

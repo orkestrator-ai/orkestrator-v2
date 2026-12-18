@@ -179,8 +179,8 @@ function getDockerfileBaseImageTag(): string {
 }
 
 /** Every `FROM oven/bun` line, as `tag@digest`. */
-function getDockerfileBaseImagePins(): string[] {
-  const dockerfile = read("docker/Dockerfile");
+function getDockerfileBaseImagePins(file = "docker/Dockerfile"): string[] {
+  const dockerfile = read(file);
   return [...dockerfile.matchAll(/^FROM\s+oven\/bun:(\S+)/gm)].map((match) => match[1]!);
 }
 
@@ -426,6 +426,7 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     const pins = getDockerfileBaseImagePins();
     expect(pins.length).toBe(2);
     expect(new Set(pins).size).toBe(1);
+    expect(getDockerfileBaseImagePins("docker/portable/Dockerfile")).toEqual(pins.slice(0, 1));
     expect(pins[0]).toMatch(
       new RegExp(`^${misePin.replaceAll(".", "\\.")}-debian@sha256:[0-9a-f]{64}$`),
     );

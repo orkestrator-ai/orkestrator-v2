@@ -1,3 +1,4 @@
+import { portableWorker } from "./core/portable-worker.js";
 import { createServer } from "node:http";
 import { PREVIEW_TUNNEL_PATH } from "@orkestrator/protocol/preview-access";
 import { TERMINAL_WEBSOCKET_PATH } from "@orkestrator/protocol/terminal-websocket";
@@ -96,7 +97,7 @@ export class GatewayLifecycle {
     const port =
       this.ctx.port ?? parsePort(this.ctx.env.ORKESTRATOR_GATEWAY_PORT, DEFAULT_GATEWAY_PORT);
     const auth = await this.enqueueTokenOperation(() =>
-      loadOrCreateGatewayToken(this.ctx.dataDir, this.ctx.env),
+      loadOrCreateGatewayToken(this.ctx.dataDir, this.ctx.env, this.ctx.portableRuntimeDir),
     );
     this.ctx.token = auth.token;
     this.ctx.authFile = auth.authFile;
@@ -340,7 +341,11 @@ export class GatewayLifecycle {
 
   async getTokenSettings(): Promise<GatewayTokenSettings> {
     return this.enqueueTokenOperation(async () => {
-      const auth = await loadOrCreateGatewayToken(this.ctx.dataDir, this.ctx.env);
+      const auth = await loadOrCreateGatewayToken(
+        this.ctx.dataDir,
+        this.ctx.env,
+        this.ctx.portableRuntimeDir,
+      );
       this.ctx.authFile = auth.authFile;
       return {
         token: this.ctx.token || auth.token,
@@ -352,6 +357,10 @@ export class GatewayLifecycle {
 
   async setToken(value: string): Promise<GatewayTokenSettings> {
     return this.enqueueTokenOperation(async () => {
+      if (portableWorker(this.ctx.env))
+        throw new GatewayTokenValidationError(
+          "Restart the worker to rotate its temporary credential.",
+        );
       const envToken = this.ctx.env.ORKESTRATOR_GATEWAY_TOKEN?.trim();
       if (envToken) {
         throw new GatewayTokenValidationError(

@@ -1,3 +1,4 @@
+import { assertPortableDispatch } from "../portable-worker.js";
 import { credentialOwnerAlive } from "./owner.js";
 import { assertCredentialPolicy } from "./policy.js";
 import { randomUUID } from "node:crypto";
@@ -264,6 +265,7 @@ export class CredentialAccess {
         ...(requested ? { methods: requested } : {}),
       };
     }
+    if (this.context.portable) assertDevelopmentRequest(requestBinding, http);
     const suggested =
       typeof input.suggestedConnection === "string"
         ? sanitizeCredentialText(input.suggestedConnection, CREDENTIAL_LIMITS.nameMaxChars)
@@ -419,6 +421,14 @@ export class CredentialAccess {
     if (!request) throw new CredentialError("REQUEST_NOT_FOUND", "That request no longer exists.");
     this.assertPendingRevision(request, input.revision);
     const source = parseSource(input.source);
+    if (this.context.portable) {
+      assertDevelopmentRequest(request.binding, request.http);
+      try {
+        assertPortableDispatch("approve_credential_request", { source });
+      } catch {
+        throw new CredentialError("POLICY_DENIED", "Use a temporary development credential only.");
+      }
+    }
     const lifetimeMs = clampCredentialGrantLifetime(input.lifetimeMs);
     const maxUses = parseMaxUses(input.maxUses);
 
@@ -449,6 +459,7 @@ export class CredentialAccess {
     if (request.use === "http" && request.http) {
       const confirmed = hosts(input.hosts ?? request.http.hosts);
       http = { ...request.http, hosts: confirmed };
+      if (this.context.portable) assertDevelopmentRequest(undefined, http);
     }
 
     // Resolve where the value comes from before anything is committed.
@@ -825,4 +836,25 @@ function parseSource(value: unknown): CredentialApprovalSource {
     return { kind: "value", value: source.value as string, ...(saveAs ? { saveAs } : {}) };
   }
   throw new CredentialError("INVALID_INPUT", "Choose a saved connection or enter a value.");
+}
+
+// A portable worker can ask for a development token, never a general
+// account login. A person still decides for each request and each runtime.
+function assertDevelopmentRequest(binding?: CredentialBinding, http?: CredentialHttpPolicy) {
+  if (
+    binding &&
+    /^(GH_TOKEN|GITHUB_TOKEN|GITLAB_TOKEN|NPM_TOKEN|DEV_[A-Z0-9_]+)$/.test(binding.name)
+  )
+    return;
+  if (
+    http &&
+    http.hosts.every((host) =>
+      ["api.github.com", "gitlab.com", "registry.npmjs.org"].includes(host),
+    )
+  )
+    return;
+  throw new CredentialError(
+    "POLICY_DENIED",
+    "Portable workers allow GitHub, GitLab, npm or DEV_ development credentials only.",
+  );
 }

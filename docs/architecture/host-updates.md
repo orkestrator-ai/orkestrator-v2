@@ -18,6 +18,8 @@ What has been qualified against real releases, and how to run it again, is
 in [Qualification](#qualification). Its scripts install real service units:
 run them only in a disposable VM, container or user account.
 
+The [portable Docker worker](portable-worker.md) uses the standalone installer layout and requires a compatible release. Its outer image has a separate lifecycle.
+
 ## Who does what
 
 - **The backend owns the record.** `HostMaintenanceService`

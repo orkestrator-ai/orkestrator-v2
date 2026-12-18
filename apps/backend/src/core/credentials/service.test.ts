@@ -1642,3 +1642,85 @@ test("cancelling an HTTPS use from another backend reaches the live request", as
   expect(done.state).toBe("outcome_unknown");
   expect(done.error).toContain("cancelled");
 });
+
+test("portable workers restrict task credentials to temporary development grants", async () => {
+  const h = await harness({ portable: true });
+  const request = (bindingName: string) =>
+    h.service.requestAccess(h.caller, {
+      label: "Development token",
+      purpose: "Test a package",
+      use: "command",
+      bindingName,
+    });
+  await expect(request("OPENAI_API_KEY")).rejects.toThrow("Portable workers");
+  const ticket = await request("NPM_TOKEN");
+  const approve = (source: unknown) =>
+    h.service.approve({ requestId: ticket.id, revision: ticket.revision, source, maxUses: 1 });
+  await expect(
+    approve({ kind: "value", value: TEST_SECRET, saveAs: { name: "saved" } }),
+  ).rejects.toThrow("temporary");
+  await expect(approve({ kind: "value", value: "sk-fake" })).rejects.toThrow("temporary");
+  const { grant } = await approve({ kind: "value", value: TEST_SECRET });
+  expect(grant.source.kind).toBe("temporary");
+  expect(grant.maxUses).toBe(1);
+  h.service.revokeGrant(grant.id);
+  await expect(
+    h.service.runCommand(h.caller, { grantId: grant.id, command: "./check" }),
+  ).rejects.toThrow();
+});
+
+test("portable workers limit HTTPS grants to development hosts, including the approver's hosts", async () => {
+  const h = await harness({ portable: true });
+  const http = (hosts: string[]) =>
+    h.service.requestAccess(h.caller, { label: "API", purpose: "read", use: "http", hosts });
+  await expect(http(["api.example.com"])).rejects.toThrow("Portable workers");
+  await expect(http(["api.github.com", "api.example.com"])).rejects.toThrow("Portable workers");
+  const ticket = await http(["api.github.com"]);
+  expect(ticket.http?.hosts).toEqual(["api.github.com"]);
+  // The approver may narrow or confirm the hosts, never widen them off the list.
+  await expect(
+    h.service.approve({
+      requestId: ticket.id,
+      revision: ticket.revision,
+      source: { kind: "value", value: TEST_SECRET },
+      hosts: ["api.github.com", "api.example.com"],
+      maxUses: 1,
+    }),
+  ).rejects.toThrow("Portable workers");
+  const current = await h.service.getRequest(h.caller, ticket.id, 0);
+  expect(current.request.state).toBe("pending");
+  const { grant } = await h.service.approve({
+    requestId: ticket.id,
+    revision: current.request.revision,
+    source: { kind: "value", value: TEST_SECRET },
+    hosts: ["api.github.com"],
+    maxUses: 1,
+  });
+  expect(grant.source.kind).toBe("temporary");
+});
+
+test("portable workers admit DEV_ bindings and refuse general account logins", async () => {
+  const h = await harness({ portable: true });
+  const request = (bindingName: string) =>
+    h.service.requestAccess(h.caller, {
+      label: "Token",
+      purpose: "Build",
+      use: "command",
+      bindingName,
+    });
+  expect((await request("DEV_FIXTURE_TOKEN")).state).toBe("pending");
+  expect((await request("GH_TOKEN")).state).toBe("pending");
+  for (const name of ["ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "DEV"])
+    await expect(request(name)).rejects.toThrow("Portable workers");
+});
+
+test("an ordinary backend does not apply the portable host list", async () => {
+  const h = await harness();
+  const ticket = await h.service.requestAccess(h.caller, {
+    label: "API",
+    purpose: "read",
+    use: "http",
+    hosts: ["api.example.com"],
+  });
+  expect(ticket.state).toBe("pending");
+});

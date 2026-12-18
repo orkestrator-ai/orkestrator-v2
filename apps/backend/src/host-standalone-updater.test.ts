@@ -30,7 +30,11 @@ function registry(tags: Record<string, string>): typeof fetch {
 }
 
 /** `bun install`, `--version` and `toolchain install` for fake releases. */
-function runner(engines = ">=1.4.3", locked = true): { run: CommandRunner; calls: string[][] } {
+function runner(
+  engines = ">=1.4.3",
+  locked = true,
+  supportsWorker = false,
+): { run: CommandRunner; calls: string[][] } {
   const calls: string[][] = [];
   const run: CommandRunner = async (_file, args, options) => {
     calls.push(args);
@@ -52,6 +56,10 @@ function runner(engines = ">=1.4.3", locked = true): { run: CommandRunner; calls
       );
       await writeFile(path.join(root, "bin", "orkestrator.js"), "// entry\n");
       await writeFile(path.join(root, "bin", "orkestrator-launcher.js"), "// launcher\n");
+      if (supportsWorker) {
+        await mkdir(path.join(root, "dist"));
+        await writeFile(path.join(root, "dist", "portable-worker-v1"), "1\n");
+      }
       if (locked) {
         const runtime = path.join(root, RELEASE_RUNTIME_PATH);
         await mkdir(runtime, { recursive: true });
@@ -71,6 +79,8 @@ function runner(engines = ">=1.4.3", locked = true): { run: CommandRunner; calls
 
 async function setup(
   options: {
+    portable?: boolean;
+    supportsWorker?: boolean;
     engines?: string;
     locked?: boolean;
     latest?: string;
@@ -96,7 +106,7 @@ async function setup(
   service.init();
   service.markReady();
   const shutdown = mock(() => undefined);
-  const { run, calls } = runner(options.engines, options.locked);
+  const { run, calls } = runner(options.engines, options.locked, options.supportsWorker);
   const updater = createStandaloneUpdater({
     service,
     layout,
@@ -106,6 +116,7 @@ async function setup(
     fetchImpl:
       options.fetchImpl ?? registry(options.tags ?? { latest: options.latest ?? "2.22.0" }),
     run,
+    portable: options.portable,
     restartDelayMs: 30,
     idlePollMs: 5,
   });
@@ -180,6 +191,25 @@ describe("createStandaloneUpdater", () => {
       latestVersion: "2.23.0",
       updateAvailable: true,
     });
+  });
+
+  test("a portable worker keeps serving if a release lacks the pairing and leaf policies", async () => {
+    const { layout, service, shutdown, calls } = await setup({ portable: true });
+    const job = service.requestUpdate({ requestedVersion: null });
+    await until(() => service.job(job.id)?.state === "failed");
+    expect(service.job(job.id)?.error).toContain("portable worker support");
+    expect(calls.some((args) => args[1] === "--version")).toBe(false);
+    expect(linkedVersion(layout.current)).toBeNull();
+    expect(shutdown).not.toHaveBeenCalled();
+  });
+
+  test("a compatible portable update uses the normal activation and restart path", async () => {
+    const { layout, service, shutdown } = await setup({ portable: true, supportsWorker: true });
+    const job = service.requestUpdate({ requestedVersion: null });
+    await until(() => shutdown.mock.calls.length > 0);
+    expect(service.job(job.id)?.state).toBe("restarting");
+    expect(linkedVersion(layout.current)).toBe("2.22.0");
+    expect(existsSync(layout.restartMarker)).toBe(true);
   });
 
   test("installs, smoke checks, switches and restarts", async () => {

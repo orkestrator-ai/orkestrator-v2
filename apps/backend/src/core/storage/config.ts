@@ -1460,24 +1460,26 @@ export class ConfigRepository {
       // command node retries the unconfirmed change.
       const fenceFirst = sharing && config.global.containerGitHubCredential === "none";
       if (fenceFirst) await this.persistConfig(config, { newGitHubIntent: true });
-      const write = (file: string, value: unknown) =>
-        this.context.saveSensitiveJson(file, value, { backup: false });
+      const once = { backup: false };
       if (token) {
-        await write(
+        await this.context.saveSensitiveJson(
           this.files.workerGitHubOwnerFile(),
           options.owner ? { controllerId: options.owner } : {},
+          once,
         );
         await this.context.saveSensitiveText(
           this.files.workerGitHubGitConfigFile(),
           WORKER_GITHUB_GIT_CONFIG,
         );
-        await write(this.files.workerGitHubFile(), {
-          "github.com": { oauth_token: token, user: "x-access-token", git_protocol: "https" },
-        });
+        await this.context.saveSensitiveJson(
+          this.files.workerGitHubFile(),
+          { "github.com": { oauth_token: token, user: "x-access-token", git_protocol: "https" } },
+          once,
+        );
       } else {
-        await write(this.files.workerGitHubFile(), {});
+        await this.context.saveSensitiveJson(this.files.workerGitHubFile(), {}, once);
         await this.context.saveSensitiveText(this.files.workerGitHubGitConfigFile(), "");
-        await write(this.files.workerGitHubOwnerFile(), {});
+        await this.context.saveSensitiveJson(this.files.workerGitHubOwnerFile(), {}, once);
       }
       if (!fenceFirst) await this.persistConfig(config, { newGitHubIntent: true });
       this.context.changes.announce("config", "app");

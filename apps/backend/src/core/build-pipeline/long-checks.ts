@@ -46,7 +46,6 @@ import {
   type PipelineLongCheck,
   type PipelineLongCheckPhase,
 } from "@orkestrator/protocol/build-pipeline-long-checks";
-import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import {
   isReviewValidationPlan,
   isReviewValidationRun,
@@ -57,7 +56,11 @@ import {
 } from "@orkestrator/protocol/review-workflow";
 import { probeReviewWorktreeOnce } from "../review/index.js";
 import type { PersistedBuildPipeline } from "../models.js";
-import { pipelineRecordForEnvironment, type KeyInformationScope } from "./key-information.js";
+import {
+  callerOwnsPipelineSession,
+  pipelineRecordForEnvironment,
+  type KeyInformationScope,
+} from "./key-information.js";
 import { sessionForCurrentPhase, type CommandInvoker } from "./service-helpers.js";
 
 const log = createLogger("build-pipeline");
@@ -195,14 +198,7 @@ export function longCheckOwnerSession(
       "Long checks can be started only by the Build, Rework, Address Findings or Verify stage while it runs.",
     );
   }
-  const ownsWorker =
-    scope.tabId !== undefined && scope.tabId === pipelineWorkerTabId(session.sessionKey);
-  const ownsDispatch =
-    scope.workflowResultKey !== undefined &&
-    (scope.workflowResultKey === session.structuredRequestId ||
-      (pipeline.activePromptContext?.sessionId === session.sdkSessionId &&
-        pipeline.activePromptContext.requestId === scope.workflowResultKey));
-  if (!ownsWorker && !ownsDispatch) {
+  if (!callerOwnsPipelineSession(pipeline, session, scope)) {
     throw new Error(
       "Only the running stage's authenticated worker can start a long check. On a shared connection, pass the signed worker or workflow capability from your turn instructions as `capability`.",
     );

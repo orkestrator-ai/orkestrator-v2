@@ -611,6 +611,15 @@ inaccurate or just a progress report.
 Other stages cannot overwrite it with a progress report. The backend
 refuses a summary-only update from those stages and keeps the other fields
 of a mixed update, including the round verdict in `verification.summary`.
+The summary is also bound to the caller, not only to the phase: under the
+pipeline lock, only the current Build, Rework or Address Findings session's
+own worker (its mailbox tab) or its active dispatch (its workflow result key)
+may write it (`summaryWriterSession`, the same identity check long checks
+use). A delayed update from a stage the pipeline has moved past, an ordinary
+tab in the same environment, or a shared connection without the signed
+`capability` gets the same treatment as a reporting stage: summary-only is
+refused, and the rest of a mixed update is applied. A finished, failed or
+paused pipeline has no running writer, so its summary stays as recorded.
 
 The backend also writes two sections itself, so they are never empty because
 a stage skipped the tool: an accepted review records its round's issues as

@@ -184,6 +184,69 @@ export function pipelineRecordForEnvironment(
   return newestFirst.find((pipeline) => isActiveBuildPhase(pipeline.phase)) ?? newestFirst[0]!;
 }
 
+/** The running phase whose own worker may write the top-level summary, by stage. */
+const SUMMARY_WRITER_PHASES: Partial<Record<BuildPipeline["phase"], PipelineSession["phase"]>> = {
+  building: "build",
+  reworking: "rework",
+  "addressing-findings": "address-findings",
+};
+
+const SUMMARY_STAGE_REFUSAL =
+  "Only Build, Rework and Address Findings can write the top-level `summary`. Put this round's verdict in `verification.summary` with its checks.";
+
+const SUMMARY_WORKER_REFUSAL =
+  "Only the running Build, Rework or Address Findings stage's own worker can write the top-level `summary`, and this caller is not it (an earlier stage, another tab, or a connection that does not identify the stage). On a shared connection, pass the signed workflow or worker-mail capability from your turn instructions as `capability`. Put a round's verdict in `verification.summary`.";
+
+/**
+ * Whether `scope` is `session`'s own authenticated worker (its tab) or its
+ * current dispatch (its structured result key, or the prompt the pipeline is
+ * dispatching to it). Tool input never supplies the identity.
+ */
+export function callerOwnsPipelineSession(
+  pipeline: BuildPipeline,
+  session: PipelineSession,
+  scope: KeyInformationScope,
+): boolean {
+  if (scope.tabId !== undefined && scope.tabId === pipelineWorkerTabId(session.sessionKey)) {
+    return true;
+  }
+  return (
+    scope.workflowResultKey !== undefined &&
+    (scope.workflowResultKey === session.structuredRequestId ||
+      (pipeline.activePromptContext?.sessionId === session.sdkSessionId &&
+        pipeline.activePromptContext.requestId === scope.workflowResultKey))
+  );
+}
+
+/**
+ * The session whose worker may write the top-level summary now: the current
+ * Build, Rework or Address Findings session of the phase the pipeline is
+ * running, when `scope` is that session's own worker or dispatch. Undefined
+ * for everyone else, including a stage the pipeline has moved past, whose
+ * delayed update must not replace the outcome under the next stage's name.
+ */
+export function summaryWriterSession(
+  pipeline: BuildPipeline,
+  scope: KeyInformationScope,
+): PipelineSession | undefined {
+  const stage = SUMMARY_WRITER_PHASES[pipeline.phase];
+  const session = pipeline.sessions[pipeline.currentSessionIndex];
+  if (!stage || !session || session.phase !== stage || isSupersededPipelineSession(session)) {
+    return undefined;
+  }
+  return callerOwnsPipelineSession(pipeline, session, scope) ? session : undefined;
+}
+
+/**
+ * `patch` without its top-level summary. A patch that carried nothing else
+ * is refused with `refusal`, so the caller learns its update did nothing.
+ */
+function withoutSummary(patch: KeyInformationPatch, refusal: string): KeyInformationPatch {
+  const { summary: _summary, ...rest } = patch;
+  if (Object.values(rest).every((value) => value === undefined)) throw new Error(refusal);
+  return rest;
+}
+
 /** Applies an agent's update to the pipeline, as its current stage and round. */
 export function applyAgentKeyInformationUpdate(
   pipeline: BuildPipeline,
@@ -199,13 +262,7 @@ export function applyAgentKeyInformationUpdate(
     author !== "rework" &&
     author !== "address-findings"
   ) {
-    const { summary: _summary, ...rest } = patch;
-    if (Object.values(rest).every((value) => value === undefined)) {
-      throw new Error(
-        "Only Build, Rework and Address Findings can write the top-level `summary`. Put this round's verdict in `verification.summary` with its checks.",
-      );
-    }
-    patch = rest;
+    patch = withoutSummary(patch, SUMMARY_STAGE_REFUSAL);
   }
   pipeline.keyInformation = applyKeyInformationPatch(pipeline.keyInformation, patch, {
     at,
@@ -374,8 +431,17 @@ export function createBuildPipelineKeyInformationHost(deps: {
               }
               applyBuildOutcomeReport(candidate, outcome);
             }
-            if (Object.values(patch).some((value) => value !== undefined)) {
-              applyAgentKeyInformationUpdate(candidate, patch);
+            // The summary belongs to the running Build, Rework or Address
+            // Findings worker. Checked here, under the lock, so an update
+            // admitted after the stage changed cannot replace it; the rest of
+            // a mixed update still applies. A refusal here throws, so the
+            // outcome accepted above is not written either.
+            const brief =
+              patch.summary !== undefined && !summaryWriterSession(candidate, scope)
+                ? withoutSummary(patch, SUMMARY_WORKER_REFUSAL)
+                : patch;
+            if (Object.values(brief).some((value) => value !== undefined)) {
+              applyAgentKeyInformationUpdate(candidate, brief);
             }
           }),
           timeout,

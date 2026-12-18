@@ -1491,6 +1491,14 @@ describe("TerminalContainer", () => {
   });
 
   test("hydrates a failed local setup and renders retry and skip recovery actions", async () => {
+    getTerminalOutputSnapshotMock.mockResolvedValue({
+      mode: "full",
+      output:
+        "registry unavailable\r\n[orkestrator] setupLocal #2 (bun install) failed with exit code 17",
+      revision: 9,
+      generation: 1,
+      truncated: false,
+    });
     appCommandStore(environmentStore).getState().updateEnvironment("env-hidden", {
       environmentType: "local",
       containerId: null,
@@ -1516,6 +1524,10 @@ describe("TerminalContainer", () => {
       expect(appCommandStore(paneLayoutStore).getState().hydration.get("env-hidden")).toBe("done");
     });
     expect(await screen.findByText("Environment setup failed.")).toBeTruthy();
+    const output = await screen.findByLabelText("Last lines of setup output");
+    expect(getTerminalOutputSnapshotMock).toHaveBeenCalledWith("env-hidden:setup");
+    expect(output.textContent).toContain("registry unavailable");
+    expect(output.textContent).toContain("bun install) failed with exit code 17");
     expect(screen.getByRole("button", { name: /retry setup/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /skip setup/i })).toBeTruthy();
   });

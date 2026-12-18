@@ -1,3 +1,4 @@
+import { GITHUB_WORKSPACE_ACCESS_ERROR } from "@orkestrator/protocol/github-repository";
 import { AGENT_PLATFORM_LABELS, isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
@@ -95,6 +96,7 @@ function getErrorMessage(err: unknown, fallback: string): string {
  * Full message can be shown via the Details dialog.
  */
 function truncateForToast(message: string, maxLength = 50): string {
+  if (message === GITHUB_WORKSPACE_ACCESS_ERROR) return message;
   return message.length > maxLength ? `${message.slice(0, maxLength)}...` : message;
 }
 

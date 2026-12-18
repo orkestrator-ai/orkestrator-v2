@@ -152,7 +152,7 @@ export async function cleanupEnvironmentTmux(
       return;
     }
 
-    let cleanupComplete = true;
+    const failures: string[] = [];
     for (const session of context.runtime.tmux.sessions.environmentSessions(environmentId)) {
       const stopped = await session.stop().catch((error: unknown) => {
         log.warn("cleanup.session-stop-failed", {
@@ -161,15 +161,19 @@ export async function cleanupEnvironmentTmux(
         });
         return false;
       });
-      if (!stopped) cleanupComplete = false;
-      else context.runtime.tmux.sessions.removeIfSame(environmentId, session.tabId, session);
+      if (!stopped && !failures.length)
+        failures.push(
+          "A managed tmux session did not stop. Check the server and its socket before retrying.",
+        );
+      if (stopped)
+        context.runtime.tmux.sessions.removeIfSame(environmentId, session.tabId, session);
     }
 
     let backend: TmuxBackend;
     try {
       backend = await resolveBackend(environmentId, context);
     } catch (error) {
-      if (options.requireStopped || !cleanupComplete) throw error;
+      if (options.requireStopped || failures.length > 0) throw error;
       log.debug("cleanup.skipped", () => ({
         ...classifyCommandFailure(error, { tools: ["tmux"] }),
         error: formatLogError(error, { stack: false }),
@@ -183,31 +187,34 @@ export async function cleanupEnvironmentTmux(
         (remainingEnvironment) => remainingEnvironment.id,
       );
     } catch (error) {
-      cleanupComplete = false;
+      failures.push("Could not read the environment list. Check storage access before retrying.");
       survivingEnvironmentIds = [];
       log.warn("cleanup.environments-load-failed", { error: formatLogError(error) });
     }
 
-    if (cleanupComplete) {
+    if (!failures.length) {
       const result = await killEnvironmentTmuxSessions(
         backend,
         environmentId,
         survivingEnvironmentIds,
       ).catch((error: unknown) => {
-        cleanupComplete = false;
         log.warn("cleanup.kill-failed", {
           ...classifyCommandFailure(error, { tools: ["tmux"] }),
           error: formatLogError(error),
         });
-        return { killed: [], complete: false };
+        return {
+          killed: [],
+          complete: false,
+          failure: "Could not inspect tmux. Check the server and workspace before retrying.",
+        };
       });
       // Silent before to-do 7020 (retired): a contested tmux socket or a
       // session that survived kill-session failed the cleanup with nothing in
       // the log.
-      if (!result.complete && cleanupComplete) {
+      if (!result.complete) {
+        failures.push(result.failure ?? "Check the tmux server before retrying.");
         log.warn("cleanup.kill-incomplete", { killed: result.killed.length });
       }
-      cleanupComplete = cleanupComplete && result.complete;
     }
 
     const { workspace } = workspaceAndClaudeHome(backend);
@@ -216,14 +223,18 @@ export async function cleanupEnvironmentTmux(
       workspace,
     );
     await restoreWorkspaceHooks(backend, hookPaths).catch((error: unknown) => {
-      cleanupComplete = false;
+      failures.push(
+        "Could not restore Claude settings. Check write access to the workspace settings and the retained backup.",
+      );
       log.warn("hooks.uninstall-failed", { error: formatLogError(error) });
     });
-    if (cleanupComplete) {
+    if (!failures.length) {
       await backend.removeFile(hookPaths.claudeSettingsBackup).catch(() => undefined);
       await backend.removeDir(hookPaths.root).catch(() => undefined);
     } else {
-      throw new Error(`claude-tmux cleanup incomplete for environment ${environmentId}`);
+      throw new Error(
+        `claude-tmux cleanup incomplete for environment ${environmentId}. ${failures.join(" ")}`,
+      );
     }
   });
 }

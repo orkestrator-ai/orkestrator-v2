@@ -146,7 +146,12 @@ out=""`,
           await reconcile();
           expect(renameEntries(logs).at(-1)).toEqual([
             "rename.still-failing",
-            { environmentId: environment.id, failures: 2, reason: "command-failed" },
+            {
+              environmentId: environment.id,
+              failures: 2,
+              reason: "codex-naming-failed",
+              action: expect.stringContaining("name the environment manually"),
+            },
           ]);
 
           environment.pendingRenamePrompt = undefined;
@@ -161,7 +166,12 @@ out=""`,
             ["rename.failed", expect.objectContaining({ environmentId: environment.id })],
             [
               "rename.still-failing",
-              { environmentId: environment.id, failures: 2, reason: "command-failed" },
+              {
+                environmentId: environment.id,
+                failures: 2,
+                reason: "codex-naming-failed",
+                action: expect.stringContaining("name the environment manually"),
+              },
             ],
             ["rename.failed", expect.objectContaining({ environmentId: environment.id })],
           ]);

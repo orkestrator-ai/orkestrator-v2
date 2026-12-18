@@ -44,6 +44,46 @@ describe("summarizePendingRenameFailure", () => {
   });
 });
 
+describe("summarizePendingRenameFailure for Codex naming", () => {
+  const naming = (cause: CommandFailedError) =>
+    Object.assign(new Error("naming failed", { cause }), { name: "CodexNamingError" });
+
+  test("an echoed prompt about authentication does not turn a network failure into a sign-in", () => {
+    const prompt = "Fix the unauthorized page\nplease sign in again flow";
+    const cause = new CommandFailedError("codex failed", {
+      stderr: `user\nFix the unauthorized page\nplease sign in again flow\nERROR: connection refused`,
+      exitCode: 1,
+    });
+    const summary = summarizePendingRenameFailure(naming(cause), prompt);
+    expect(summary.reason).toBe("codex-unavailable");
+    expect(summary.action).not.toContain("Sign in here");
+    expect(JSON.stringify(summary)).not.toContain("unauthorized page");
+  });
+
+  test("a timeout stays a timeout whatever the echoed prompt says", () => {
+    const prompt = "please sign in to the admin console";
+    const cause = new CommandFailedError("codex timed out", {
+      stderr: `user\n${prompt}`,
+      timedOut: true,
+      exitCode: null,
+    });
+    expect(summarizePendingRenameFailure(naming(cause), prompt).reason).toBe("codex-unavailable");
+    // Even without the prompt to strip, the structured timeout wins.
+    expect(summarizePendingRenameFailure(naming(cause)).reason).toBe("codex-unavailable");
+  });
+
+  test("a real Codex login failure is still reported as one", () => {
+    const prompt = "Rename the settings page";
+    const cause = new CommandFailedError("codex failed", {
+      stderr: `user\n${prompt}\nERROR: 401 Unauthorized`,
+      exitCode: 1,
+    });
+    const summary = summarizePendingRenameFailure(naming(cause), prompt);
+    expect(summary.reason).toBe("codex-auth-failed");
+    expect(JSON.stringify(summary)).not.toContain(prompt);
+  });
+});
+
 describe("pendingRenameRetryDelayMs", () => {
   test("doubles from 30 seconds and stops at 30 minutes", () => {
     expect([1, 2, 3, 4, 5, 6, 7, 8, 100, 10_000].map(pendingRenameRetryDelayMs)).toEqual([
@@ -75,6 +115,24 @@ describe("PendingRenameFailureLog", () => {
   });
 
   afterEach(() => logs.restore());
+
+  test("keeps the remedy on repeated naming failures without exposing Codex output", () => {
+    const log = new PendingRenameFailureLog();
+    const error = Object.assign(new Error("naming failed", { cause: codexFailure() }), {
+      name: "CodexNamingError",
+    });
+    for (let index = 0; index < 4; index++) log.failed("env-1", PROMPT, error);
+    expect(entries().at(-1)).toEqual([
+      "rename.still-failing",
+      {
+        environmentId: "env-1",
+        failures: 4,
+        reason: "codex-auth-failed",
+        action: expect.stringContaining("manually"),
+      },
+    ]);
+    expect(logs.lines.join(" ")).not.toContain(PROMPT);
+  });
 
   test("returns the consecutive failure count for the intent", () => {
     const log = new PendingRenameFailureLog();

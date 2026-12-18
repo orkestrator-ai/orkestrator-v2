@@ -1,3 +1,4 @@
+import { GITHUB_WORKSPACE_ACCESS_ERROR } from "@orkestrator/protocol/github-repository";
 import { CommandFailedError, GitRemoteTimeoutError } from "../shell.js";
 import { parseContainerLifecycleError } from "@orkestrator/protocol/container-lifecycle";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -62,6 +63,7 @@ export const ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES = {
     "The container did not finish initializing in time. Retry once it is ready.",
   containerRemovalFailed:
     "Docker did not remove the old container, so it was kept. Retry the reset once Docker is healthy.",
+  gitHubAccess: GITHUB_WORKSPACE_ACCESS_ERROR,
   gitSshAuthentication:
     "Git SSH authentication failed. Orkestrator can't enter a key passphrase, so a key authorized for this repository must be loaded in an SSH agent (ssh-add). If Orkestrator can't reach that agent, set its socket in Settings > General, then restart Orkestrator and retry.",
   baseBranchMissing:
@@ -123,6 +125,7 @@ export function isGitSshUnreachableMessage(message: string | null | undefined): 
  */
 export function isGitRemoteLifecycleMessage(message: string): boolean {
   return (
+    message === ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitHubAccess ||
     message === ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitSshAuthentication ||
     message === ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitRemoteTimedOut ||
     isGitSshUnreachableMessage(message)
@@ -183,6 +186,12 @@ function setupFailureReasonOf(error: unknown): SetupFailureReason | undefined {
  * the child, leaving only the generic "Command failed: <argv>".
  */
 export function environmentLifecycleErrorMessage(error: unknown, causeDepth = 0): string {
+  if (
+    error instanceof Error &&
+    error.message === ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitHubAccess
+  ) {
+    return ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitHubAccess;
+  }
   if (error instanceof Error && error.cause && causeDepth < 8) {
     const causeMessage = environmentLifecycleErrorMessage(error.cause, causeDepth + 1);
     if (causeMessage !== ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.unknown) return causeMessage;
@@ -269,7 +278,10 @@ export function logEnvironmentLifecycleFailure(
     operation,
     environmentId,
     summary: environmentLifecycleErrorMessage(error),
-    ...classifyCommandFailure(error, { tools: ["docker", "git"] }),
+    ...classifyCommandFailure(
+      error instanceof Error && error.cause instanceof CommandFailedError ? error.cause : error,
+      { tools: ["docker", "git"] },
+    ),
     error: formatLogError(error),
   });
 }

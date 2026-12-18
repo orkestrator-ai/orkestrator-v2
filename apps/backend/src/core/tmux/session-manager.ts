@@ -2098,16 +2098,27 @@ export async function killEnvironmentTmuxSessions(
   backend: TmuxBackend,
   environmentId: string,
   survivingEnvironmentIds: readonly string[],
-): Promise<{ killed: string[]; complete: boolean }> {
+): Promise<{ killed: string[]; complete: boolean; failure?: string }> {
   const listed = await backend
     .exec(["tmux", "list-sessions", "-F", "#{session_name}"])
     .catch(() => null);
-  if (!listed) return { killed: [], complete: false };
-  if (listed.status !== 0) {
+  if (!listed)
     return {
       killed: [],
-      complete: await confirmTmuxSessionGone(listed.stderr, (args) => backend.exec(args)),
+      complete: false,
+      failure:
+        "Could not run tmux list-sessions. Check that the workspace exists and tmux is installed.",
     };
+  if (listed.status !== 0) {
+    if (await confirmTmuxSessionGone(listed.stderr, (args) => backend.exec(args))) {
+      return { killed: [], complete: true };
+    }
+    const failure = shared.isTmuxNoServerMessage(listed.stderr)
+      ? "The tmux socket is unreachable and a live server could not be ruled out. Check the tmux server and restore its socket before retrying."
+      : /container .* is not running|no such container/i.test(listed.stderr)
+        ? "The container is unavailable. Check its state before retrying tmux cleanup."
+        : `tmux list-sessions failed (status ${listed.status}). Check workspace and tmux socket permissions.`;
+    return { killed: [], complete: false, failure };
   }
   const targets = selectReapableTmuxSessions({
     names: parseTmuxSessionNames(listed.stdout),
@@ -2131,7 +2142,14 @@ export async function killEnvironmentTmuxSessions(
       complete = false;
     }
   }
-  return { killed, complete };
+  return complete
+    ? { killed, complete }
+    : {
+        killed,
+        complete,
+        failure:
+          "tmux kill-session could not confirm shutdown. Check the remaining sessions and socket access before retrying.",
+      };
 }
 
 /**

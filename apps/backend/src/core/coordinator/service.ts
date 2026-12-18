@@ -1,3 +1,4 @@
+import { portableWorker } from "../portable-worker.js";
 import { isSignInLink } from "@orkestrator/protocol/human-prompts";
 import { goalIsRunning, type NativeAgentGoal } from "@orkestrator/protocol/native-agent-goal";
 import { createHash, randomUUID } from "node:crypto";
@@ -306,6 +307,9 @@ export class CoordinatorService {
    * by a restart) are released, and any notice still owed is sent.
    */
   private async reconcileReleasedNodes(): Promise<void> {
+    // A portable leaf has no command registry. An empty set would wrongly
+    // release every stored delegation, so skip only this part of the sweep.
+    if (portableWorker()) return;
     const registered = await this.remote?.registeredNodeIds?.();
     if (registered) await this.nodeReleases.releaseUnregistered(registered);
     else await this.nodeReleases.deliverNotices();

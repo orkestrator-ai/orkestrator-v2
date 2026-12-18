@@ -276,8 +276,9 @@ exit 1
             "rename.failed",
             {
               environmentId: environment.id,
-              reason: "command-failed",
-              error: "CommandFailedError",
+              reason: "codex-auth-failed",
+              action: expect.stringContaining("Codex login on this machine"),
+              error: "CodexNamingError",
               exitCode: 1,
               signal: null,
             },

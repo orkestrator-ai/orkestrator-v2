@@ -57,6 +57,7 @@ export type GatewayCredentialChecks = Pick<
 export class GatewayContext {
   readonly backend: BackendInvoker;
   readonly dataDir: string;
+  readonly portableRuntimeDir?: string;
   readonly rendererRoot: string;
   readonly rendererDevServerUrl?: string;
   /** Host-generated compressed siblings of the web client; null when off. */
@@ -136,6 +137,7 @@ export class GatewayContext {
       openSockets: () => this.sockets.size,
     });
     this.dataDir = options.dataDir;
+    this.portableRuntimeDir = options.portableRuntimeDir;
     this.rendererRoot = options.rendererRoot;
     this.rendererDevServerUrl = options.rendererDevServerUrl;
     this.precompressedSiblings =

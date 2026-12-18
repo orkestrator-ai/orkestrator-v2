@@ -132,7 +132,7 @@ const UNBATCHED_COMMANDS: ReadonlySet<string> = new Set([
 const SINGLE_ENTRY = Buffer.from('{"single":true}');
 
 export interface InvokeBatchOptions {
-  readonly refuseCommand?: (command: string) => boolean;
+  readonly refuseCommand?: (command: string, args: Record<string, unknown>) => boolean;
 }
 
 export interface InvokeBatchDeps {
@@ -183,7 +183,7 @@ export async function runInvokeBatch(
     if (envelope.refused !== undefined) {
       return failureEntry(400, { error: envelope.refused });
     }
-    if (options.refuseCommand?.(command)) {
+    if (options.refuseCommand?.(command, args)) {
       return failureEntry(403, { error: "This credential cannot run that command." });
     }
     const limitRefusal = commandLimitRefusal(command, requestBytes);

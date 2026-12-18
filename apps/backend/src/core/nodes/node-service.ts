@@ -1,6 +1,10 @@
 import {
+  assertAdoptableEntry,
   assertHandoverTarget,
+  assertPortableRegistry,
+  bearerFitsSavedRoutes,
   exchangePairCode,
+  isPairCode,
   workerOrigin,
   workerSession,
 } from "../portable-worker.js";
@@ -213,16 +217,26 @@ export class NodeService {
     });
   }
 
+  /**
+   * A portable worker's volume must hold no registry that would make it reach
+   * other machines. The backend runs this before it starts anything else and
+   * fails startup on it, so the worker never reaches readiness.
+   */
+  async assertPortableVolume(): Promise<void> {
+    if (this.options.portable) assertPortableRegistry(await this.storage.nodes.getNodeRegistry());
+  }
+
   async start(): Promise<void> {
     if (this.started) return;
+    if (this.options.portable) {
+      // Checked before the service counts as started: a refused volume leaves
+      // it stopped, and a second attempt checks again.
+      assertPortableRegistry(await this.storage.nodes.getNodeRegistry());
+    }
     this.started = true;
     await this.self();
     this.attachments = await this.storage.nodes.getNodeAttachments();
     this.registry = await this.storage.nodes.getNodeRegistry();
-    if (this.options.portable && (this.registry.nodes.length || this.registry.pendingHandover))
-      throw new Error(
-        "Portable workers require a dedicated data volume without a command registry.",
-      );
     await this.inheritedSettings.start();
     this.lastMode = this.mode();
     this.applyMode();
@@ -360,7 +374,9 @@ export class NodeService {
   private applyMode(): void {
     if (!this.started) return;
     const leaf = this.isLeaf();
-    const nodes = this.registry?.nodes ?? [];
+    // A portable worker never opens an outgoing link, whatever its registry
+    // says after startup.
+    const nodes = this.options.portable ? [] : (this.registry?.nodes ?? []);
     for (const [nodeId, link] of this.links) {
       if (!nodes.some((node) => node.nodeId === nodeId)) {
         link.stop();
@@ -710,10 +726,8 @@ export class NodeService {
     const routes = parseNodeRoutes(args.routes);
     const routeOrder = normalizeRouteOrder(routes, args.routeOrder);
     const input = parseGatewayCredential(args.token);
-    const token = input.startsWith("orkpair_")
-      ? await exchangePairCode(input, routes, this.options.fetchImpl)
-      : input;
-    if (workerSession(token)) workerOrigin(routes);
+    // Every local check runs before a single-use pairing code is redeemed, so
+    // a request this node would refuse anyway never consumes it.
     const fallbackName =
       args.displayName === undefined
         ? describeFirstRoute(routes)
@@ -721,6 +735,10 @@ export class NodeService {
     if (registry.nodes.length + (registry.pendingHandover ? 1 : 0) >= MAX_REGISTERED_NODES) {
       throw new NodeRefusalError(NODE_REFUSAL_CODES.tooManyNodes, "Too many nodes are registered.");
     }
+    if (isPairCode(input) || workerSession(input)) workerOrigin(routes);
+    const token = isPairCode(input)
+      ? await exchangePairCode(input, routes, this.options.fetchImpl)
+      : input;
     const hello = await this.identify(routes, routeOrder, token);
     await this.assertRegistrable(hello.installationId);
     const record: NodeRecord = {
@@ -777,19 +795,25 @@ export class NodeService {
     const nodeId = args.nodeId;
     const routes = args.routes === undefined ? undefined : parseNodeRoutes(args.routes);
     let token = args.token === undefined ? undefined : parseGatewayCredential(args.token);
+    if (args.enabled !== undefined && typeof args.enabled !== "boolean") {
+      throw new Error("Expected enabled to be a boolean.");
+    }
     let pairedOrigin: string | undefined;
-    if (token?.startsWith("orkpair_")) {
-      const node = (await this.currentRegistry()).nodes.find((entry) => entry.nodeId === nodeId);
-      if (!node) throw new Error("That node is not registered.");
+    if (isPairCode(token)) {
+      // Local checks first (repeated in the mutation below for concurrent
+      // changes), so an edit this node would refuse never consumes the code.
+      const registry = await this.currentRegistry();
+      this.assertHandoverEditable(registry);
+      const node = registry.nodes.find((entry) => entry.nodeId === nodeId);
+      if (!node) {
+        throw new NodeRefusalError(NODE_REFUSAL_CODES.unknownNode, "That node is not registered.");
+      }
       const target = routes ?? node.routes;
       pairedOrigin = workerOrigin(target).origin;
-      token = await exchangePairCode(token, target, this.options.fetchImpl);
+      token = await exchangePairCode(token!, target, this.options.fetchImpl);
       const hello = await this.identify(target, [], token);
       if (hello.installationId !== nodeId)
         throw new Error("That code belongs to a different worker.");
-    }
-    if (args.enabled !== undefined && typeof args.enabled !== "boolean") {
-      throw new Error("Expected enabled to be a boolean.");
     }
     await this.mutateRegistry((registry) => {
       this.assertHandoverEditable(registry);
@@ -921,6 +945,7 @@ export class NodeService {
     source: "desktop-migration" | "handover",
     receipt?: Omit<CommandHandoverReceipt, "imported" | "skipped" | "needsCredential">,
   ): Promise<{ imported: number; skipped: number; needsCredential: number }> {
+    for (const entry of entries) assertAdoptableEntry(entry);
     const selfId = await this.self();
     const once = source === "desktop-migration";
     return this.mutateRegistry((registry) => {
@@ -946,7 +971,13 @@ export class NodeService {
       for (const entry of entries) {
         const nodeId = entry.verifiedNodeId ?? (`provisional:${entry.importedFrom}` as BackendId);
         const existing = nodes.findIndex((node) => node.nodeId === nodeId);
-        if (!once && existing >= 0 && !nodes[existing]!.credential && entry.token) {
+        if (
+          !once &&
+          existing >= 0 &&
+          !nodes[existing]!.credential &&
+          entry.token &&
+          bearerFitsSavedRoutes(nodes[existing]!.routes, entry.routes)
+        ) {
           nodes[existing] = { ...nodes[existing]!, credential: { token: entry.token } };
           changed = true;
         }
@@ -1135,6 +1166,7 @@ export class NodeService {
         if (id && entries.some((existing) => existing.verifiedNodeId === id)) continue;
         entries.push(entry);
       }
+      for (const entry of entries) assertAdoptableEntry(entry);
       const incomingIds = new Set(
         entries.map((entry) => entry.verifiedNodeId ?? `provisional:${entry.importedFrom}`),
       );
@@ -1824,6 +1856,7 @@ export class NodeService {
     };
     if (node.profileCache?.colorToken) view.colorToken = node.profileCache.colorToken;
     if (node.lastConnectedAt) view.lastConnectedAt = node.lastConnectedAt;
+    if (workerSession(node.credential?.token)) view.portableWorker = true;
     return view;
   }
 
@@ -1907,7 +1940,8 @@ export class NodeService {
   }
 
   private async retryDetaches(): Promise<void> {
-    if (!this.started) return;
+    // A portable worker never contacts another machine on its own.
+    if (!this.started || this.options.portable) return;
     const registry = await this.currentRegistry();
     // Detach cleanup remains valid while leaf; it cannot attach new controllers.
     for (const entry of registry.tombstones) await this.detachTombstone(entry.nodeId);

@@ -155,13 +155,17 @@ tailnet before proceeding. Serve forwards tailnet HTTPS on port 443 to the
 loopback gateway at `127.0.0.1:38443`. The helper prints a single-use code.
 If the backend is still provisioning tools, the code expires or pairing
 fails, issue a new code with `docker exec -it ork-worker worker-pair`.
-Only the latest code works, for up to two minutes.
+Only the latest code works, for up to two minutes. A wrong code leaves the
+pending one usable, and a code issued while another is being redeemed stays
+redeemable exactly once.
 
 On the **trusted command node**, open **Settings → Machines → Add machine**.
 Register the machine on that node. Enter the exact HTTPS address Serve
 printed, with one enabled route and no custom port, and paste the code in
 **Gateway token of that machine**. Clear **Also save on this device** if
 shown. A second direct connection cannot reuse a consumed pairing code.
+The command node checks the address, name and machine limit first, so a
+registration it would refuse anyway does not use up the code.
 Avoid device-only registration. Verify the address independently before
 sharing credentials. A `.ts.net` suffix alone cannot identify your tailnet.
 
@@ -170,7 +174,14 @@ and stores the resulting bearer token in its normal sensitive registry.
 The worker holds the token in a private file on tmpfs. The token grants full
 access to this worker for this boot. Minting another code does not revoke
 existing sessions. The worker cannot register machines or accept a command
-handover.
+handover. A pairing code is never imported or handed over as a saved
+credential, and a handed-over worker session is attached only to a saved
+record on the same Tailscale address it was paired on.
+
+The worker's volume must hold no command registry: no registered machines, no
+pending handover and no forgotten machine whose detach is still pending. A
+backend that finds one refuses to start before its gateway opens, and a
+portable backend never opens an outgoing node link or retries a detach.
 
 ## Work and credentials
 
@@ -181,7 +192,11 @@ and check the restricted environment actually starts before sending data.
 - **AI logins** stay separate. There is no provider proxy or forwarding of
   the trusted machine's provider login. Normal [command node](command-nodes.md)
   settings and usage sharing can expose account metadata such as email
-  addresses. The command node blocks provider key setters on the paired link.
+  addresses. Provider key setters, saved connections, GitHub tokens and the
+  Linear key never reach a worker: the command node refuses them on the
+  paired link and in its HTTP relay (single, batched and compressed calls),
+  and the worker refuses them again for every caller, including a direct
+  workspace grant. The Linear connect dialog does not offer a worker.
   Only use a worker's own
   provider login if the provider permits that use and the operator may see
   it. Such logins can persist on the volume. Otherwise leave it signed out.
@@ -205,7 +220,7 @@ and check the restricted environment actually starts before sending data.
 | --- | --- |
 | Remote Orkestrator update | Use the machine's normal [Updates](host-updates.md) controls, preferably when idle. The launcher restarts the backend only. Tailscale, the boot token and private engine stay up. Reapprove temporary grants as needed. |
 | Outer container stopped or restarted | Run `docker start ork-worker` if stopped, then `worker-login` again. On the existing machine under **Address and connection**, save the new Serve address and fresh code together. The controller checks the installation ID. |
-| Outer image change | Rebuild for Docker, Tailscale, OS or bundled Bun changes. Stop the old container and replace it using the same dedicated volume, then sign in and pair again. Never run two installations on one volume. |
+| Outer image change | Rebuild for Docker, Tailscale, OS or bundled Bun changes. Stop the old container and replace it using the same dedicated volume, then sign in and pair again. Each boot records the new image's Bun in `service.json`, so the updater checks releases against the runtime that actually runs them. Never run two installations on one volume. |
 | Retirement or suspected compromise | Withdraw tailnet access and remove the device from the admin console. Revoke all exposed credentials at their issuers. Forget the worker on the controller and stop the container. Treat retained volumes and copies as sensitive. |
 
 The home volume keeps the installation ID, projects, backend releases and
@@ -227,7 +242,10 @@ From a checkout with the built image, run
 It uses a disposable container with networking disabled and the standard
 sandbox. It checks the profile against its baseline, probe diagnostics,
 refusal before setup, offline Tailscale, pairing and replay,
-leaf status, the standalone updater, launcher restart and rejection of the
-old token after reseeding the worker on the same home. A successful
-nested environment, live tailnet and real release upgrade still require a
-suitable test host.
+leaf status, the standalone updater, launcher restart, the Bun record after
+an image change, and rejection of the old token after reseeding the worker
+on the same home. A second container runs `start` past preflight with only
+the nested engine replaced by shims, and checks that losing a supervised
+service, or a stop request, ends the session and stops the backend and
+Tailscale. A successful nested environment, live tailnet and real release
+upgrade still require a suitable test host.

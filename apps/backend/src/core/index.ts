@@ -1,4 +1,4 @@
-import { portableWorker } from "./portable-worker.js";
+import { PortableWorkerPolicyError, portableWorker } from "./portable-worker.js";
 import {
   detectEnvironmentPullRequest,
   environmentToPrMonitorTarget,
@@ -2546,6 +2546,9 @@ export class OrkestratorBackend {
   async init(): Promise<void> {
     this.startupProgress("storage");
     await this.context.storage.init();
+    // A portable worker whose volume holds a command registry, a pending
+    // handover or a pending detach refuses to start before any service does.
+    await this.nodes.assertPortableVolume();
     this.startupProgress("services");
     // After `init`, which applies the upgrade from the single logging switch.
     this.startLogPolicy();
@@ -3344,6 +3347,8 @@ export class OrkestratorBackend {
     // Node links reach other machines; they start after local recovery and
     // never block it.
     await this.nodes.start().catch((error) => {
+      // A portable worker's isolation rule is fatal, never a degraded feature.
+      if (error instanceof PortableWorkerPolicyError) throw error;
       log.warn("startup.step-failed", {
         step: "command-node-links",
         code: errorCode(error),

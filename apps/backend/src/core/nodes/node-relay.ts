@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { isIP } from "node:net";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
+import { portableDispatchRefusal } from "../portable-worker.js";
 
 import {
   BACKEND_HELLO_PATH,
@@ -123,6 +124,12 @@ export interface RelayTarget {
    * invoke body is forwarded as it came. Otherwise the relay sends it decoded.
    */
   codedInvokeBodies?: boolean;
+  /**
+   * The node is a portable worker (its credential is a worker session). Every
+   * relayed invoke entry passes `assertPortableDispatch` before the body is
+   * forwarded, exactly as a node link's own request does.
+   */
+  portableWorker?: boolean;
 }
 
 /**
@@ -363,14 +370,32 @@ export async function decodeRelayedInvokeBody(
  * command the leaf would run. `undefined` for a body that is neither.
  */
 export function relayedInvokeCommands(body: Buffer): string[] | undefined {
+  return relayedInvokeEntries(body)?.map((entry) => entry.command);
+}
+
+/** Every command of a relayed invoke body, single or batched, with its arguments. */
+export function relayedInvokeEntries(
+  body: Buffer,
+): { command: string; args: Record<string, unknown> }[] | undefined {
+  const argsOf = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
   try {
     const parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
     if (Object.hasOwn(parsed, "batch")) {
       const batch = parseInvokeBatchBody(parsed);
-      return "entries" in batch ? batch.entries.map((entry) => entry.command as string) : undefined;
+      return "entries" in batch
+        ? batch.entries.map((entry) => ({
+            command: entry.command as string,
+            args: argsOf(entry.args),
+          }))
+        : undefined;
     }
-    return typeof parsed.command === "string" ? [parsed.command] : undefined;
+    return typeof parsed.command === "string"
+      ? [{ command: parsed.command, args: argsOf(parsed.args) }]
+      : undefined;
   } catch {
     return undefined;
   }
@@ -625,16 +650,26 @@ export async function relayHttp(
         json(response, decoded.status, { error: decoded.error });
         return true;
       }
-      const commands = relayedInvokeCommands(decoded.body);
-      if (commands === undefined) {
+      const entries = relayedInvokeEntries(decoded.body);
+      if (entries === undefined) {
         json(response, 400, { error: "Expected a JSON command." });
         return true;
       }
       // A batch is refused whole when any entry is not admitted; the client
       // then sends each call alone, and only that one is refused.
-      if (!commands.every((command) => admits(command))) {
+      if (!entries.every((entry) => admits(entry.command))) {
         json(response, 403, { error: "That command cannot be relayed to another node." });
         return true;
+      }
+      // Checked on the decoded body, so a gzip body cannot hide an entry.
+      if (target.portableWorker) {
+        for (const entry of entries) {
+          const refusal = portableDispatchRefusal(entry.command, entry.args);
+          if (refusal !== null) {
+            json(response, 403, { error: refusal });
+            return true;
+          }
+        }
       }
       // A leaf that cannot decode the coded body gets the decoded one.
       if (decoded.kind === "coded" && !target.codedInvokeBodies) {

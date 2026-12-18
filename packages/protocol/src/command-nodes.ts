@@ -283,6 +283,13 @@ export interface NodeView {
   source: NodeRecord["source"];
   /** Present after `forget_node` while the detach is still pending. */
   detachPending?: boolean;
+  /**
+   * The machine is a portable worker (paired with a worker session). It never
+   * receives saved logins or connections, so pickers leave it out of
+   * credential-copying choices such as connecting Linear. Absent otherwise
+   * and from a command node that predates it.
+   */
+  portableWorker?: true;
 }
 
 export interface NodeListResult {

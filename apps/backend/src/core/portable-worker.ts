@@ -1,7 +1,7 @@
 // The supervisor, rather than any installed release, owns these files. An
 // upgrade keeps them. A new container lifetime starts with empty private tmpfs.
-import { createHash } from "node:crypto";
-import { readFileSync, unlinkSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { linkSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
 
@@ -18,23 +18,52 @@ export function workerSession(token: unknown): token is string {
   return typeof token === "string" && SESSION.test(token);
 }
 
-export function consumePairCode(code: string | null, directory = PORTABLE_RUNTIME): boolean {
+/**
+ * Redeem the pending pairing code once. `worker-pair` publishes a new code by
+ * renaming its file over `pair` from another process at any moment, so this
+ * never deletes by pathname: it first checks the code against the pending
+ * file (a wrong or expired code leaves it untouched), then claims that file by
+ * an atomic rename and redeems only if the claimed generation is still the one
+ * checked. A newer code that replaced it is put back for its own redemption.
+ */
+export function consumePairCode(
+  code: string | null,
+  directory = PORTABLE_RUNTIME,
+  hooks: { afterCheck?: () => void } = {},
+): boolean {
   if (!code || !PAIR.test(code)) return false;
-  // No await between the check and unlink. A concurrent redeemer has to
-  // successfully unlink the same file before it can get a response.
+  const digest = createHash("sha256").update(code).digest("hex");
   const file = path.join(directory, "pair");
-  try {
-    const pending = JSON.parse(readFileSync(file, "utf8"));
+  const matches = (candidate: string): boolean => {
+    const pending = JSON.parse(readFileSync(candidate, "utf8"));
     const now = Date.now();
-    if (
-      !Number.isSafeInteger(pending.expires) ||
-      pending.expires <= now ||
-      pending.expires > now + 120_000 ||
-      pending.digest !== createHash("sha256").update(code).digest("hex")
-    )
+    return (
+      Number.isSafeInteger(pending.expires) &&
+      pending.expires > now &&
+      pending.expires <= now + 120_000 &&
+      pending.digest === digest
+    );
+  };
+  try {
+    if (!matches(file)) return false;
+    hooks.afterCheck?.();
+    // Synchronous from here on: no other redemption in this process can run
+    // between the claim and its removal.
+    const claim = path.join(directory, `pair.claim-${randomBytes(12).toString("hex")}`);
+    renameSync(file, claim);
+    try {
+      if (matches(claim)) return true;
+      // A newer code arrived between the check and the claim. Restore it,
+      // unless an even newer one is already pending (link never overwrites).
+      try {
+        linkSync(claim, file);
+      } catch {
+        // Superseded: the pending file is newer still.
+      }
       return false;
-    unlinkSync(file);
-    return true;
+    } finally {
+      rmSync(claim, { force: true });
+    }
   } catch {
     return false;
   }
@@ -92,44 +121,131 @@ async function redeem(url: URL, code: string, fetchImpl: typeof fetch): Promise<
   );
 }
 
+export function isPairCode(token: string | null | undefined): boolean {
+  return typeof token === "string" && token.startsWith("orkpair_");
+}
+
+/**
+ * An imported or handed-over machine: a pairing code is redeemed only by an
+ * interactive add or edit (where the Tailscale origin rule applies), so it is
+ * never stored or forwarded as a route credential, and a worker session
+ * travels only with the one Tailscale HTTPS address it was paired on.
+ */
+export function assertAdoptableEntry(entry: {
+  token: string | null;
+  routes: readonly NodeRoute[];
+}): void {
+  if (isPairCode(entry.token))
+    throw new Error("A pairing code cannot be imported or handed over. Pair the worker directly.");
+  if (workerSession(entry.token)) workerOrigin([...entry.routes]);
+}
+
+/** Where a route sends its bearer, independent of its id and enabled flag. */
+function routeDestination(route: NodeRoute): string {
+  return route.kind === "https"
+    ? `https ${route.origin}`
+    : `ssh ${route.destination} ${route.sshPort ?? ""} ${route.remoteGatewayPort}`;
+}
+
+/**
+ * Whether a bearer handed over for `incoming` may be attached to an already
+ * saved, credentialless record of the same node: only when every address that
+ * record would send it to is one the bearer arrived with. A stale or unrelated
+ * saved address never receives a transferred credential.
+ */
+export function bearerFitsSavedRoutes(
+  saved: readonly NodeRoute[],
+  incoming: readonly NodeRoute[],
+): boolean {
+  if (saved.length === 0) return false;
+  const allowed = new Set(incoming.map(routeDestination));
+  return saved.every((route) => allowed.has(routeDestination(route)));
+}
+
 export function assertHandoverTarget(token: string | undefined): void {
   if (workerSession(token)) throw new Error("A portable worker cannot become a command node.");
 }
 
-// Run before serialization on the controller. The ordinary approval card
-// already carries the human's decision, request revision, expiry and use limit.
-// Never turn that into a saved credential or an account transfer.
+/**
+ * A portable worker's data volume or startup state breaks its isolation
+ * rules. Startup treats it as fatal: the backend never reaches readiness.
+ */
+export class PortableWorkerPolicyError extends Error {
+  override readonly name = "PortableWorkerPolicyError";
+}
+
+/**
+ * Fail closed when a worker's volume holds anything that would make it reach
+ * out to other machines: registered nodes, a pending handover, or a forgotten
+ * machine whose detach is still pending (its tombstone keeps the credential).
+ */
+export function assertPortableRegistry(registry: {
+  nodes: readonly unknown[];
+  tombstones?: readonly unknown[];
+  pendingHandover?: unknown;
+}): void {
+  if (registry.nodes.length || registry.tombstones?.length || registry.pendingHandover)
+    throw new PortableWorkerPolicyError(
+      "Portable workers require a dedicated data volume without a command registry.",
+    );
+}
+
+/**
+ * Commands that would hand a portable worker a long-lived secret or another
+ * machine's credential. A new command whose arguments carry a key, token or
+ * password must be named here or in the test's reviewed exemptions
+ * (`portable-worker.test.ts`, "every secret-bearing command is classified").
+ */
+export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
+  "accept_command_handover",
+  "set_command_node_enabled",
+  "add_node",
+  "update_node",
+  "set_cursor_api_key",
+  "set_opencode_provider_api_key",
+  "set_opencode_zen_api_key",
+  "set_anthropic_api_key",
+  "set_github_token",
+  "connect_linear",
+  "create_credential_connection",
+  "replace_credential_connection_value",
+]);
+
+// Run before serialization on the controller, in its relay, and again on the
+// worker for every caller (a direct workspace grant never passes the
+// controller). The ordinary approval card already carries the human's
+// decision, request revision, expiry and use limit. Never turn that into a
+// saved credential or an account transfer.
 export function assertPortableDispatch(command: string, args: Record<string, unknown>): void {
-  switch (command) {
-    case "accept_command_handover":
-    case "set_command_node_enabled":
-    case "set_cursor_api_key":
-    case "set_opencode_provider_api_key":
-    case "set_opencode_zen_api_key":
-    case "set_anthropic_api_key":
-    case "set_github_token":
-    case "create_credential_connection":
-    case "replace_credential_connection_value":
-      throw new Error(
-        "Portable workers cannot receive administrative credentials or saved connections.",
-      );
-    case "approve_credential_request": {
-      const source = args.source as Record<string, unknown> | null;
-      if (source?.kind !== "value" || source.saveAs != null || typeof source.value !== "string")
-        throw new Error(
-          "Approve a temporary development credential without saving it on this worker.",
-        );
-      // Reject recognisable provider and private-key material, even when
-      // pasted in the wrong card. Opaque credentials cannot be classified.
-      if (
-        /^\s*(?:sk-|xai-|tskey-|orkworker_|orkpair_|-----BEGIN .*PRIVATE KEY|[[{])/i.test(
-          source.value,
-        )
-      )
-        throw new Error(
-          "Do not transfer provider logins, key files or infrastructure credentials to a worker.",
-        );
-      break;
-    }
+  if (PORTABLE_REFUSED_COMMANDS.has(command))
+    throw new Error(
+      "Portable workers cannot receive administrative credentials or saved connections.",
+    );
+  if (command !== "approve_credential_request") return;
+  const source = args.source as Record<string, unknown> | null;
+  if (source?.kind !== "value" || source.saveAs != null || typeof source.value !== "string")
+    throw new Error("Approve a temporary development credential without saving it on this worker.");
+  // Reject recognisable provider and private-key material, even when
+  // pasted in the wrong card. Opaque credentials cannot be classified.
+  if (
+    /^\s*(?:sk-|xai-|tskey-|orkworker_|orkpair_|lin_api_|-----BEGIN .*PRIVATE KEY|[[{])/i.test(
+      source.value,
+    )
+  )
+    throw new Error(
+      "Do not transfer provider logins, key files or infrastructure credentials to a worker.",
+    );
+}
+
+/** {@link assertPortableDispatch} as a refusal message, or null when admitted. */
+export function portableDispatchRefusal(
+  command: string,
+  args: Record<string, unknown>,
+): string | null {
+  try {
+    assertPortableDispatch(command, args);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : "Refused on a portable worker.";
   }
 }

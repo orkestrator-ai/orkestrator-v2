@@ -388,6 +388,8 @@ export class NodeLink {
         this.active.hello,
         BACKEND_CAPABILITIES.codedInvokeBodies,
       ),
+      // The relay applies the same portable dispatch check as `request`.
+      ...(workerSession(token) ? { portableWorker: true } : {}),
     };
   }
 

@@ -120,7 +120,10 @@ export class GatewayHandlers {
     request: IncomingMessage,
     response: ServerResponse,
     requestMetrics: GatewayRequestMetrics,
-    options: { refuseCommand?: (command: string) => boolean; controllerId?: string } = {},
+    options: {
+      refuseCommand?: (command: string, args: Record<string, unknown>) => boolean;
+      controllerId?: string;
+    } = {},
   ): Promise<void> {
     if (request.method !== "POST") {
       response.writeHead(405, { allow: "POST" });
@@ -149,7 +152,10 @@ export class GatewayHandlers {
     request: IncomingMessage,
     response: ServerResponse,
     requestMetrics: GatewayRequestMetrics,
-    options: { refuseCommand?: (command: string) => boolean; controllerId?: string },
+    options: {
+      refuseCommand?: (command: string, args: Record<string, unknown>) => boolean;
+      controllerId?: string;
+    },
     signal: AbortSignal,
   ): Promise<void> {
     let body: Record<string, unknown>;
@@ -217,7 +223,11 @@ export class GatewayHandlers {
       return;
     }
     const invocation = envelope.invocation;
-    if (options.refuseCommand?.(command)) {
+    const safeArgs =
+      args && typeof args === "object" && !Array.isArray(args)
+        ? (args as Record<string, unknown>)
+        : {};
+    if (options.refuseCommand?.(command, safeArgs)) {
       jsonResponse(response, 403, { error: "This credential cannot run that command." });
       return;
     }
@@ -226,10 +236,6 @@ export class GatewayHandlers {
       jsonResponse(response, 413, limitRefusal);
       return;
     }
-    const safeArgs =
-      args && typeof args === "object" && !Array.isArray(args)
-        ? (args as Record<string, unknown>)
-        : {};
     const startedAt = Date.now();
     if (command === SET_TERMINAL_STREAM_EVENTS_COMMAND) {
       this.handleSetTerminalStreamEvents(request, response, safeArgs, requestBytes, startedAt);

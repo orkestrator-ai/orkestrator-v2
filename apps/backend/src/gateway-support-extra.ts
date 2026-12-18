@@ -132,19 +132,29 @@ export function authFilePath(dataDir: string): string {
   return path.join(dataDir, "gateway-auth.json");
 }
 
+/**
+ * A portable worker's gateway credential lives only in the private tmpfs its
+ * supervisor seeds on each boot. Fail closed when it is missing or is not a
+ * worker session: never fall back to minting or reading one on the volume.
+ */
+export async function loadPortableGatewayToken(
+  directory = PORTABLE_RUNTIME,
+): Promise<GatewayTokenSettings & { authFile: string }> {
+  const authFile = path.join(directory, "gateway-auth.json");
+  const token = await readFile(authFile, "utf8")
+    .then((raw) => JSON.parse(raw).token)
+    .catch(() => null);
+  if (!workerSession(token))
+    throw new Error("Missing portable worker session. Restart the worker.");
+  return { token, authFile, editable: false, source: "file" };
+}
+
 export async function loadOrCreateGatewayToken(
   dataDir: string,
   env: NodeJS.ProcessEnv = process.env,
+  portableRuntimeDir = PORTABLE_RUNTIME,
 ): Promise<GatewayTokenSettings & { authFile: string }> {
-  if (portableWorker(env)) {
-    const authFile = path.join(PORTABLE_RUNTIME, "gateway-auth.json");
-    const token = await readFile(authFile, "utf8")
-      .then((raw) => JSON.parse(raw).token)
-      .catch(() => null);
-    if (!workerSession(token))
-      throw new Error("Missing portable worker session. Restart the worker.");
-    return { token, authFile, editable: false, source: "file" };
-  }
+  if (portableWorker(env)) return loadPortableGatewayToken(portableRuntimeDir);
   const authFile = authFilePath(dataDir);
   const envToken = env.ORKESTRATOR_GATEWAY_TOKEN?.trim();
   if (envToken) {

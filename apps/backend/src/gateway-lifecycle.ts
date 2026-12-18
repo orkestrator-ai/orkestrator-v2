@@ -97,7 +97,7 @@ export class GatewayLifecycle {
     const port =
       this.ctx.port ?? parsePort(this.ctx.env.ORKESTRATOR_GATEWAY_PORT, DEFAULT_GATEWAY_PORT);
     const auth = await this.enqueueTokenOperation(() =>
-      loadOrCreateGatewayToken(this.ctx.dataDir, this.ctx.env),
+      loadOrCreateGatewayToken(this.ctx.dataDir, this.ctx.env, this.ctx.portableRuntimeDir),
     );
     this.ctx.token = auth.token;
     this.ctx.authFile = auth.authFile;
@@ -341,7 +341,11 @@ export class GatewayLifecycle {
 
   async getTokenSettings(): Promise<GatewayTokenSettings> {
     return this.enqueueTokenOperation(async () => {
-      const auth = await loadOrCreateGatewayToken(this.ctx.dataDir, this.ctx.env);
+      const auth = await loadOrCreateGatewayToken(
+        this.ctx.dataDir,
+        this.ctx.env,
+        this.ctx.portableRuntimeDir,
+      );
       this.ctx.authFile = auth.authFile;
       return {
         token: this.ctx.token || auth.token,

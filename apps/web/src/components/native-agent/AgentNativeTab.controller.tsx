@@ -634,6 +634,7 @@ export function SharedNativeAgentController({
     isDispatching: runtimeIsDispatching,
     connect,
     refresh,
+    sessionEstablished,
     send,
     stop,
     stopBackgroundTask,
@@ -4000,6 +4001,14 @@ export function SharedNativeAgentController({
   // Latched for the rest of the mount once the tab has connected.
   const [hasConnectedSession, setHasConnectedSession] = useState(false);
   if (!hasConnectedSession && connectionState === "connected") setHasConnectedSession(true);
+  // Whether the shell shows the pane rather than its full-pane connection states.
+  const displayAvailable =
+    Boolean(projection?.messages.length) ||
+    (connectionState !== "error" && startupPromptPreview !== null) ||
+    (connectionState !== "error" &&
+      (Boolean(projection) ||
+        (transcriptAvailability !== undefined && transcriptAvailability !== "unavailable"))) ||
+    !hasCompletedRead;
   /**
    * Questions and plan reviews are conversational content, so they render as
    * the last transcript row. Command/file/permission approvals stay pinned
@@ -4268,6 +4277,13 @@ export function SharedNativeAgentController({
     Boolean(requestedResumeSessionId) ||
     (hasConnectedSession &&
       (messages.length > 0 || authenticationRequired || allInteractions.length > 0));
+  // Mirrors the shell's own live region for a refreshing transcript.
+  const shellAnnouncesRefresh =
+    displayAvailable &&
+    connectionState !== "error" &&
+    hasEstablishedSession &&
+    transcriptRefreshing &&
+    !transcriptSettled;
   // Edits queued prompts in place, holding each where it is; `editQueuedPrompt`
   // (the composer edit) is the fallback for slash commands and for nodes that
   // predate in-place edits. Called before the setup overlay's early return.
@@ -4593,7 +4609,9 @@ export function SharedNativeAgentController({
     showReadProgress && !readError ? (
       <div
         key="retry-read"
-        role="status"
+        // The shell already announces an unsettled transcript's refresh in its
+        // own live region; a second one would read the same words twice.
+        role={shellAnnouncesRefresh ? undefined : "status"}
         className="flex items-center gap-2 text-xs text-muted-foreground"
       >
         <Loader2 className="size-3.5 animate-spin" />
@@ -4926,17 +4944,14 @@ export function SharedNativeAgentController({
       transcriptRefreshing={transcriptRefreshing}
       transcriptSettled={transcriptSettled}
       transcriptLoading={transcriptLoading}
-      displayAvailable={
-        Boolean(projection?.messages.length) ||
-        (connectionState !== "error" && startupPromptPreview !== null) ||
-        (connectionState !== "error" &&
-          (Boolean(projection) ||
-            (transcriptAvailability !== undefined && transcriptAvailability !== "unavailable"))) ||
-        !hasCompletedRead
-      }
+      displayAvailable={displayAvailable}
       errorMessage={errorMessage}
       onRetry={() => {
-        if (readError && projection && !runtimeError) {
+        // Once the session is established, a failed read is retried as a
+        // read: manual, so it waits for capacity and has a deadline, and it
+        // never repeats the adoption or creation that already succeeded. Only
+        // a failed establishment or a session confirmed missing reconnects.
+        if (readError && !runtimeError && sessionEstablished()) {
           // One part can fail while the other is still loading. A visible
           // Retry always starts a new read, even in that window.
           const request = refresh({ manual: true });

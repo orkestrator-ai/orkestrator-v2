@@ -1039,6 +1039,13 @@ export function useNativeAgentSession<TMessage = unknown>({
   const historyPageSequenceRef = useRef(0);
   const projectionOperationEpochRef = useRef(0);
   const refreshesInFlightRef = useRef(0);
+  /**
+   * Ends the wait of each refresh still in flight. A newer refresh supersedes
+   * them all: their answers are already fenced off by the sequence, so they
+   * stop holding the background gate (and the read coordinator's round) the
+   * moment the newer one starts, instead of whenever a stalled part answers.
+   */
+  const supersedeRefreshesRef = useRef(new Set<() => void>());
   const reconcileAfterInFlightRef = useRef(false);
   /**
    * How many `connect()` calls are still establishing this tab's provider
@@ -2185,6 +2192,8 @@ export function useNativeAgentSession<TMessage = unknown>({
     async (options?: {
       manual?: boolean;
       onStateSettled?: () => void;
+      /** Read session state from the provider, never from a read already in flight. */
+      freshState?: boolean;
       reconcileAfterInFlight?: boolean;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
@@ -2236,7 +2245,21 @@ export function useNativeAgentSession<TMessage = unknown>({
         }
         return projectionRef.current;
       }
+      for (const supersede of Array.from(supersedeRefreshesRef.current)) supersede();
       refreshesInFlightRef.current += 1;
+      let holdsGate = true;
+      const releaseGate = () => {
+        if (!holdsGate) return;
+        holdsGate = false;
+        supersedeRefreshesRef.current.delete(supersede);
+        refreshesInFlightRef.current = Math.max(0, refreshesInFlightRef.current - 1);
+      };
+      const superseded = Promise.withResolvers<void>();
+      const supersede = () => {
+        releaseGate();
+        superseded.resolve();
+      };
+      supersedeRefreshesRef.current.add(supersede);
       const sequence = ++refreshSequenceRef.current;
       const operationEpoch = projectionOperationEpochRef.current;
       // The in-flight flags only feed the connection surface, which ignores
@@ -2622,7 +2645,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           ...(progressiveStateTokenRef.current
             ? { knownToken: progressiveStateTokenRef.current }
             : {}),
-          ...(readUnread ? { freshSource: true } : {}),
+          ...(readUnread || options?.freshState === true ? { freshSource: true } : {}),
           ...(readUnread || options?.manual === true ? { forceSnapshot: true } : {}),
         };
         let stateCommand: FocusedVisitRead["command"] = seed
@@ -2813,7 +2836,9 @@ export function useNativeAgentSession<TMessage = unknown>({
 
         if (options?.onStateSettled)
           void stateRead.then(options.onStateSettled, options.onStateSettled);
-        await Promise.allSettled([transcriptRead, stateRead]);
+        // A newer refresh ends this wait; both parts' answers are fenced by
+        // `stillCurrent`, so one that arrives later changes nothing.
+        await Promise.race([Promise.allSettled([transcriptRead, stateRead]), superseded.promise]);
         if (
           stillCurrent() &&
           unreadActivityAt !== undefined &&
@@ -2870,7 +2895,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         }
         return null;
       } finally {
-        refreshesInFlightRef.current = Math.max(0, refreshesInFlightRef.current - 1);
+        releaseGate();
         if (
           sequence === refreshSequenceRef.current &&
           operationEpoch === projectionOperationEpochRef.current &&
@@ -3990,10 +4015,26 @@ export function useNativeAgentSession<TMessage = unknown>({
   // Only session state says whether the parked request still needs a decision.
   // Let transcript hydration finish independently. The whole refresh also
   // settles the wait on early exits (no state request was made).
+  // The record was just settled or cleared: a state read in flight may have
+  // loaded it before that, so this one must come from the provider.
   const refreshAfterRecovery = useCallback(async () => {
     const state = Promise.withResolvers<void>();
-    await Promise.race([state.promise, refresh({ manual: true, onStateSettled: state.resolve })]);
+    await Promise.race([
+      state.promise,
+      refresh({ manual: true, freshState: true, onStateSettled: state.resolve }),
+    ]);
   }, [refresh]);
+  /**
+   * Whether this tab's provider session was established (adopted or created)
+   * and nothing has since failed it, so a failed read can be retried as a read.
+   */
+  const sessionEstablished = useCallback(
+    () =>
+      isInitializedRef.current &&
+      !establishmentFailureRef.current &&
+      establishingSessionRef.current === 0,
+    [],
+  );
 
   const retryRecoverableDispatch = useCallback(async () => {
     const requestId = projectionRef.current?.recoverableDispatch?.requestId;
@@ -4553,6 +4594,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     isDispatching,
     refresh,
     connect,
+    sessionEstablished,
     send,
     stop,
     stopBackgroundTask,

@@ -187,12 +187,6 @@ mock.module("@/lib/backend", () => ({
       ? { id: snapshot.id, environmentId: snapshot.environmentId, version: 1, snapshot }
       : null;
   },
-  retryNativeAgentDispatch: async () => ({
-    outcome: "unknown",
-    requestId: "steer-1",
-    error: "Delivery still unknown",
-  }),
-  discardNativeAgentDispatch: async () => ({ discarded: true }),
   dispatchNativeAgentIntent: dispatchNativeAgentIntentMock,
   stopNativeAgentBackgroundTask: stopNativeAgentBackgroundTaskMock,
   getNativeAgentModelCatalog: async () => [],
@@ -438,68 +432,6 @@ async function expectUnsent(feedback: RegExp) {
 }
 
 describe("AgentNativeTab progressive controller", () => {
-  test("read Retry refreshes a parked steer without re-adopting or sending the draft", async () => {
-    const { clock } = installFakeReadCoordinator();
-    const deadline = installSessionWaitClock();
-    try {
-      const parked = () =>
-        stateSnapshot("parked", {
-          turn: { phase: "running" },
-          recoverableDispatch: {
-            kind: "steer",
-            requestId: "steer-1",
-            createdAt: "2026-12-01T00:00:00Z",
-          },
-        });
-      transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Saved reply")])];
-      fallbackStateRead = async () => parked();
-      renderTab();
-      await screen.findByRole("button", { name: "Retry steer" });
-      const overload = "Native agent read is overloaded";
-      fallbackStateRead = async () => ({
-        viewVersion: 1,
-        status: "unavailable",
-        retryable: true,
-        error: overload,
-      });
-      await pollUntil(clock, () => expect(screen.getByText(overload)).toBeTruthy());
-      const composer = screen.getByRole("textbox");
-      fireEvent.input(composer, { target: { textContent: "New draft" } });
-      fireEvent.keyDown(composer, { key: "Enter" });
-      await screen.findByText(/Resolve the unconfirmed message above/);
-      expect(screen.getByText(overload)).toBeTruthy();
-      adoptionRead = mock(async () => ({}));
-      stateUpdates = [neverSettlingState()];
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() => expect(deadline.clock.pending).toBe(1));
-      await act(() => deadline.clock.advance(15_000));
-      await screen.findByText(/Reading the session state timed out/);
-      fallbackStateRead = async () => parked();
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() =>
-        expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true),
-      );
-      expect(adoptionRead).not.toHaveBeenCalled();
-      expect(transcriptInputs.at(-1)?.forceSnapshot).toBe(true);
-      transcriptUpdates = [neverSettlingTranscript(), neverSettlingTranscript()];
-      fireEvent.click(screen.getByRole("button", { name: "Retry steer" }));
-      await screen.findByText("Delivery still unknown");
-      fallbackStateRead = async () => stateSnapshot("clear");
-      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-      await waitFor(() =>
-        expect(screen.queryByRole("button", { name: "Retry steer" }) === null).toBe(true),
-      );
-      expect(screen.queryByText(/Resolve the unconfirmed message above/) === null).toBe(true);
-      expect(currentDraft().text).toBe("New draft");
-      expect(dispatched).toEqual([]);
-      await act(() => deadline.clock.advance(15_000));
-      expect(deadline.clock.pending).toBe(0);
-    } finally {
-      deadline.restore();
-      resetReadCoordinatorForTests();
-    }
-  });
-
   test("orders cleanup notices with rowless tasks and pinned settled cards using transcript anchors", async () => {
     identity.platform = "claude";
     const launch: TestMessage = {

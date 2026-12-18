@@ -30,7 +30,7 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { recurringWorkMetrics } from "../recurring/index.js";
 import { NativeQueueScheduling } from "./queue-scheduling.js";
-import { PromptRejectedError } from "../agent-provider-contract.js";
+import { PromptRejectedError, ProviderUnavailableError } from "../agent-provider-contract.js";
 import { parseNativeAgentCommandIntent } from "@orkestrator/protocol/agent-command-catalogue";
 import { promptQueueHeadHeldByEdit } from "@orkestrator/protocol/prompt-queue-edit";
 import { composeDraftHoldsQueue } from "../compose-draft-occupancy.js";
@@ -900,6 +900,17 @@ export class NativeAgentPromptQueueDispatcher {
       await this.storage.acknowledgePromptQueueDispatch(queueKey, reservation.requestId);
       this.clearQueueBackoff(queueKey);
     } catch (error) {
+      if (error instanceof ProviderUnavailableError && error.sessionBusy) {
+        // A turn began after the idle read. Put the unsent head back in view
+        // and let the normal turn-end wakeup retry it without a failure latch.
+        await this.storage.returnBusyPromptQueueHead(queueKey, reservation.requestId);
+        // Restoring the row itself wakes the scheduler. Limit those wakeups
+        // to the normal cadence if the status keeps reading idle. A direct
+        // turn-end notification still drains immediately.
+        this.queueAttempts.delete(queueKey);
+        this.queueRetryAt.set(queueKey, Date.now() + QUEUE_RETRY_BASE_MS);
+        return;
+      }
       if (error instanceof PromptRejectedError) {
         await this.storage.failPromptQueueDispatch(queueKey, reservation.requestId, error.message, {
           requestIdRetired: error.requestIdRetired,

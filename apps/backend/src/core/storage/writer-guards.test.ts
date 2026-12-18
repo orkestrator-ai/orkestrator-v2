@@ -259,6 +259,7 @@ describe("StorageService store writers", () => {
           "reservePromptQueueHeadForDispatch",
           "reservePromptQueueSteer",
           "retryPromptQueueDispatch",
+          "returnBusyPromptQueueHead",
           "savePromptQueue",
           "settleNativeAgentJobRequest",
           "settlePromptQueueSteerSource",

@@ -1640,6 +1640,10 @@ export class StorageService {
     return this.repos.prompts.markPromptQueueDispatchSubmitted(queueKey, requestId);
   }
 
+  returnBusyPromptQueueHead(queueKey: string, requestId: string): Promise<void> {
+    return this.repos.prompts.returnBusyPromptQueueHead(queueKey, requestId);
+  }
+
   failPromptQueueDispatch(
     queueKey: string,
     requestId: string,

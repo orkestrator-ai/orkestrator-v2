@@ -204,6 +204,20 @@ describe("a prompt queue mutation touches one row", () => {
     expect(await storage.getPromptQueue(SIBLING)).toEqual(sibling());
   });
 
+  test("only the matching busy reservation returns to the front of its own queue", async () => {
+    const messages = [{ id: "m1" }, { id: "m2" }];
+    const { storage } = await seeded({
+      [KEY]: record(KEY, "e1", messages),
+      [SIBLING]: sibling(),
+    });
+    await storage.reservePromptQueueHeadForDispatch(KEY);
+    await storage.returnBusyPromptQueueHead(KEY, "stale");
+    expect((await storage.getPromptQueue(KEY))?.inFlight?.requestId).toBe("m1");
+    await expectOnlyTargetRow(storage, () => storage.returnBusyPromptQueueHead(KEY, "m1"));
+    expect(await storage.getPromptQueue(KEY)).toMatchObject({ messages, revision: 3 });
+    expect(await storage.getPromptQueue(SIBLING)).toEqual(sibling());
+  });
+
   test("a dispatch's later steps, a failure and a retry each write only their queue", async () => {
     const { storage } = await seeded({
       [KEY]: record(KEY, "e1", [{ id: "m1" }, { id: "m2" }]),

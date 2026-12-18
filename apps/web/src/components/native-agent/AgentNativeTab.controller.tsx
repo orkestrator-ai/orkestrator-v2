@@ -2991,22 +2991,22 @@ export function SharedNativeAgentController({
       let requestIdRetired = false;
       // Auto-steer queues the message under an id it knows, then steers it out
       // of the queue: anything short of a delivered steer leaves it queued.
-      const autoSteerId =
-        canQueue &&
-        shouldAutoSteer({
-          enabled: autoSteerEnabled,
-          steerAvailable,
-          command: rawCommand,
-          preparedPrompt,
-          text: prompt,
-          attachments: submittedAttachments,
-          pendingHandoff: Boolean(handoff.pendingHistory),
-        })
-          ? crypto.randomUUID()
-          : undefined;
+      // A busy refusal can also put an apparently idle send in the queue.
+      // In that case the backend checks the live run before steering.
+      const autoSteer = shouldAutoSteer({
+        enabled: autoSteerEnabled,
+        steerAvailable: canQueue
+          ? steerAvailable
+          : projection?.capabilities?.actions?.steer === true,
+        command: commandIntent !== undefined || rawCommand,
+        preparedPrompt,
+        text: prompt,
+        attachments: submittedAttachments,
+        pendingHandoff: Boolean(handoff.pendingHistory),
+      });
       // The queue item's id is chosen here, so its chip can be drawn before
       // the backend answers and handed over to the backend's row by id (FB-2).
-      const queueItemId = canQueue ? (autoSteerId ?? crypto.randomUUID()) : undefined;
+      const queueItemId = canQueue ? crypto.randomUUID() : undefined;
       let delivered = false;
       try {
         if (queueItemId) {
@@ -3035,7 +3035,7 @@ export function SharedNativeAgentController({
             );
           }
           // Steering waits on the provider; the composer does not wait for it.
-          if (autoSteerId) void steerQueuedMessage(autoSteerId);
+          if (autoSteer) void steerQueuedMessage(queueItemId);
           return true;
         }
         const outcome = await send(prompt, options);
@@ -3050,6 +3050,13 @@ export function SharedNativeAgentController({
         if (outcome.outcome === "accepted" || transcriptConfirmed) {
           delivered = true;
           transcriptConfirmedRequestIdRef.current = null;
+          if (outcome.outcome === "accepted" && outcome.deliveredAs === "queued") {
+            // The queue owns this id. Only a real transcript echo should
+            // make it look delivered, even if the queue drains immediately.
+            removeSubmittedRow();
+            toast.info("Message queued");
+            if (autoSteer) void steerQueuedMessage(outcome.requestId);
+          }
           // The transcript echo may already have cleared this prompt, and a
           // dispatch can take long enough for the next one to be typed since.
           const ownedDraft = composeDrafts.getState().drafts.get(sessionKey);

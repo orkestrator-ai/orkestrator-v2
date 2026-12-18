@@ -3702,6 +3702,12 @@ export function useNativeAgentSession<TMessage = unknown>({
           ...(options.command ? { command: options.command } : {}),
         });
         if (outcome.outcome !== "unknown") pendingDispatchRef.current = null;
+        if (outcome.outcome === "accepted" && outcome.deliveredAs === "queued") {
+          // The provider hasn't started this turn. Read back the queue just
+          // like enqueue does, without treating a failed read as a lost send.
+          await refresh().catch(() => undefined);
+          return outcome;
+        }
         if (outcome.outcome === "accepted") {
           projectionStore.getState().clearTurnStopped(sessionKey);
         }

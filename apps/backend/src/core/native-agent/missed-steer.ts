@@ -80,6 +80,8 @@ export async function deliverMissedSteer(
       requestId: steer.requestId,
       // Steering text is literal, exactly as mail is: never a provider command.
       allowProviderCommands: false,
+      // The provider can become busy even after the fenced idle check below.
+      queueOnBusy: true,
     },
     async (session, provider) => {
       // Under the dispatch fence, so whichever send entered first wins. A
@@ -100,7 +102,11 @@ export async function deliverMissedSteer(
   // A held admission opened no journal entry, so the id is still unsent.
   if (held) return enqueueMissedSteer(host, steer, queueKey);
   if (outcome.outcome === "accepted") {
-    return { outcome: "applied", deliveredAs: "new-turn", requestId: steer.requestId };
+    return {
+      outcome: "applied",
+      deliveredAs: outcome.deliveredAs ?? "new-turn",
+      requestId: steer.requestId,
+    };
   }
   if (outcome.outcome === "unknown") return { outcome: "unknown", requestId: steer.requestId };
   throw new Error(outcome.error);

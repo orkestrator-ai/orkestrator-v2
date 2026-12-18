@@ -256,15 +256,23 @@ export class ProviderUnavailableError extends Error {
    * failure, which stays ambiguous (`AmbiguousPromptDispatchError`).
    */
   readonly transientPromptRefusal?: boolean;
+  /** The prompt route definitively refused this send because another turn is running. */
+  readonly sessionBusy?: boolean;
 
   constructor(
     message: string,
-    options?: { cause?: unknown; retryAfterMs?: number; transientPromptRefusal?: boolean },
+    options?: {
+      cause?: unknown;
+      retryAfterMs?: number;
+      transientPromptRefusal?: boolean;
+      sessionBusy?: boolean;
+    },
   ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "ProviderUnavailableError";
     this.retryAfterMs = options?.retryAfterMs;
     if (options?.transientPromptRefusal) this.transientPromptRefusal = true;
+    if (options?.sessionBusy) this.sessionBusy = true;
   }
 }
 

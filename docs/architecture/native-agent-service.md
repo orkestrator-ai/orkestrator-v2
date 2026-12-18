@@ -216,7 +216,17 @@ interval was removed (todo 0048 task 13), and
 `ORKESTRATOR_KEYED_SCHEDULING_ROLLBACK` no longer names this domain.
 Background work never depends on a renderer being subscribed.
 
+A composer send can race a turn that starts after the tab read idle. When
+the prompt route explicitly refuses the send because another turn is running,
+the backend clears the unsent attempt and saves the original message under
+the same request ID. The tab replaces its provisional transcript row with the
+queue entry and can Auto-steer it just like a message queued while running.
+A missed steer's new turn can hit the same race and stays literal in the queue.
+Other conflicts and uncertain outcomes keep their existing recovery paths.
+
 A queue drain sends its head only to a session whose last turn reads idle.
+If the same busy refusal reaches the drain, it restores the head in place
+for the next turn-end notification without counting a failed attempt.
 A terminal error holds the queue with back-off and then parks the head with
 the provider's explanation, so an at-capacity model cannot burn a whole
 queue. A turn a provider restart cut short (`status: "error"` with

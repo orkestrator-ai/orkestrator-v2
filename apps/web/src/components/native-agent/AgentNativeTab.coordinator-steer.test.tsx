@@ -28,7 +28,11 @@ import { nativeComposeStore } from "@/stores/nativeComposeStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { configStore } from "@/stores/configStore";
 import { createSessionKey } from "@/lib/utils";
-import { mockToastSuccess, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
+import {
+  mockToastInfo,
+  mockToastSuccess,
+  resetSonnerMocks,
+} from "../../../../../tests/mocks/sonner";
 import { appCommandStore } from "@/test/app-command-store";
 
 const ENV_ID = "coordinator:workspace-1:conversation-1";
@@ -116,10 +120,16 @@ const sessionProjectionMock = mock(async (input: { agent: AgentPlatform }) => {
     throw new Error("Refresh unavailable");
   return projectionFor(input.agent);
 });
-const dispatchNativeAgentIntentMock = mock(async () => ({
-  outcome: "accepted" as const,
-  requestId: "unused",
-}));
+const dispatchNativeAgentIntentMock = mock(async (input: { requestId: string; prompt: string }) => {
+  // A turn wins the race with the composer's idle snapshot.
+  running = true;
+  queuedItems.push({ id: input.requestId, text: input.prompt });
+  return {
+    outcome: "accepted" as const,
+    requestId: input.requestId,
+    deliveredAs: "queued" as const,
+  };
+});
 const enqueuePromptQueueMessageMock = mock(
   async (_queueKey: string, _environmentId: string, message: { id: string; text: string }) => {
     queuedItems.push({ id: message.id, text: message.text });
@@ -212,6 +222,7 @@ function setAutoSteer(autoSteer: boolean) {
 
 /** Mount the tab the way `CoordinatorPanel` does, then send while it works. */
 async function sendToWorkingCoordinator(text: string) {
+  const submit = running ? enqueuePromptQueueMessageMock : dispatchNativeAgentIntentMock;
   appCommandStore(nativeComposeStore)
     .getState()
     .updateDraft(createSessionKey(ENV_ID, TAB_ID), { text });
@@ -239,7 +250,7 @@ async function sendToWorkingCoordinator(text: string) {
   await act(async () => {
     fireEvent.keyDown(input, { key: "Enter" });
   });
-  await waitFor(() => expect(enqueuePromptQueueMessageMock).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
 }
 
 function enqueuedId(): string {
@@ -280,6 +291,34 @@ afterEach(() => {
 beforeEach(forgetRememberedCoordinators);
 
 describe("Coordinator chat steering", () => {
+  test.each([false, true])(
+    "a busy send from an idle view queues once (Auto-steer %p)",
+    async (enabled) => {
+      running = false;
+      setAutoSteer(enabled);
+      const text = "Check the latest build";
+      await sendToWorkingCoordinator(text);
+      await waitFor(() => expect(mockToastInfo).toHaveBeenCalledWith("Message queued"));
+      expect(draftText() ?? "").toBe("");
+      expect(enqueuePromptQueueMessageMock).not.toHaveBeenCalled();
+      expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1);
+      const id = dispatchNativeAgentIntentMock.mock.calls[0]![0].requestId;
+      if (enabled) {
+        await waitFor(() =>
+          expect(mockToastSuccess).toHaveBeenCalledWith("Steered the active Claude turn"),
+        );
+        expect(steerNativeAgentQueuedPromptMock.mock.calls[0]![0].messageId).toBe(id);
+        await waitFor(() => expect(queuedRows()).toHaveLength(0));
+        expect(queuedItems).toEqual([]);
+      } else {
+        await waitFor(() => expect(queuedRows()).toHaveLength(1));
+        expect(queuedItems).toEqual([{ id, text }]);
+        expect(steerNativeAgentQueuedPromptMock).not.toHaveBeenCalled();
+        expect(screen.getAllByText(text)).toHaveLength(1);
+      }
+    },
+  );
+
   test("Auto-steer on: the message is steered into the running turn and leaves no queued row", async () => {
     setAutoSteer(true);
     await sendToWorkingCoordinator("also check the open pull requests");

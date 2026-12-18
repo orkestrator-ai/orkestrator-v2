@@ -78,3 +78,30 @@ test("a held send refused by authentication retains its text and unsent feedback
   await page.getByRole("button", { name: "Read dispatch count" }).click();
   await expect(page.getByRole("status", { name: "Dispatch count" })).toHaveText("0");
 });
+
+test("a busy send moves from the queue to the transcript while the environment is inactive", async ({
+  page,
+}) => {
+  await page.goto("/native-held-send?busy");
+  await page.getByRole("button", { name: "Release session state" }).click();
+  const composer = page.getByRole("textbox", { name: "Message Codex" });
+  const text = "Check the latest build";
+  const row = page.getByTestId("compose-queue-item");
+  await composer.fill(text);
+  await composer.press("Enter");
+  await expect(row).toContainText(text);
+  await expect(composer).toBeEmpty();
+  await expect(page.getByText(text, { exact: true })).toHaveCount(1);
+  await page.reload();
+  await expect(row).toContainText(text);
+  await page.getByRole("button", { name: "Switch environment" }).click();
+  await page.getByRole("button", { name: "Deliver queued prompt" }).click();
+  await page.getByRole("button", { name: "Return to conversation" }).click();
+  await expect(page.getByText(text, { exact: true })).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText(text, { exact: true })).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await expect(composer).toBeEmpty();
+  await expect(page.getByRole("status", { name: "Dispatch count" })).toHaveText("1");
+});

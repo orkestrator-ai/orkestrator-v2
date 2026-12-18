@@ -659,9 +659,15 @@ export async function promptDispatchUnavailableError(
   const detail = await bridgeErrorDetail(response, "prompt dispatch");
   return new ProviderUnavailableError(
     detail || `${agent} prompt dispatch is temporarily unavailable (HTTP ${response.status})`,
-    // 404 and 409 are refusals too, but neither clears by waiting: a missing
-    // session or a closing one needs the caller to act.
-    isTransientHttpStatus(response.status) ? { transientPromptRefusal: true } : undefined,
+    // Only these prompt-route conflicts mean a turn won the race. Other
+    // 409s (closing, configuration, etc.) still need the caller to act.
+    response.status === 409 &&
+      (detail === "Session is already processing a prompt" ||
+        detail === "Session is already running")
+      ? { sessionBusy: true }
+      : isTransientHttpStatus(response.status)
+        ? { transientPromptRefusal: true }
+        : undefined,
   );
 }
 

@@ -841,8 +841,8 @@ export type NativeAgentDispatchOutcome =
       outcome: "accepted";
       requestId: string;
       /**
-       * A retried steer that missed its turn and was delivered another way;
-       * `requestId` then names that turn or queued prompt.
+       * A composer send queued after a busy refusal, or a retried steer
+       * that missed its turn. `requestId` names that turn or queued prompt.
        */
       deliveredAs?: NativeAgentSteerDelivery;
     }

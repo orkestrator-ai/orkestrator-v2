@@ -71,6 +71,7 @@ import { takesCapabilitySessionPlugins } from "@orkestrator/protocol/capability-
 import { nativeAgentObservationGroupKey } from "./observation.js";
 import { pipelineReviewTurn } from "./pipeline-review-turn.js";
 import { deliverMissedSteer } from "./missed-steer.js";
+import { busyPromptMessage } from "./queue-message.js";
 import { randomUUID } from "node:crypto";
 import { PromptRejectedError, type ProviderSendOptions } from "../agent-provider-contract.js";
 import { sessionTakesAgentTools } from "./opencode-server.js";
@@ -347,6 +348,7 @@ export class NativeAgentPromptDispatch {
       provider: NativeAgentRuntimeProvider,
     ) => Promise<PromptDispatchPreparation>,
   ): Promise<NativeAgentDispatchOutcome> {
+    const original = input;
     input = await this.host.trustedSessionInput(input, !preserveExistingPending);
     // A manual prompt to a session with automatic turn recovery claims it
     // first, so a stale automatic continuation cannot be sent alongside.
@@ -369,10 +371,35 @@ export class NativeAgentPromptDispatch {
           requestId: input.requestId,
         });
       }
-      return await this.attemptDispatch(input, true, preserveExistingPending, prepare);
+      const queueKey = `${input.agent}\0${input.logicalSessionKey}`;
+      if (original.queueOnBusy) {
+        // A lost reply must not let a replay bypass a queued copy or its edit lease.
+        const queue = await this.host.storage.getPromptQueue(queueKey);
+        if (
+          queue?.environmentId === input.environmentId &&
+          (queue.inFlight?.requestId === input.requestId ||
+            queue.messages.some((message) => asRecord(message)?.id === input.requestId))
+        ) {
+          return { outcome: "accepted", requestId: input.requestId, deliveredAs: "queued" };
+        }
+      }
+      const result = await this.attemptDispatch(input, true, preserveExistingPending, prepare);
+      if (result.outcome !== "busy") return result;
+      const { status } = await this.host.storage.enqueuePromptQueueMessageIfAbsent(
+        queueKey,
+        input.environmentId,
+        busyPromptMessage(original),
+      );
+      if (status === "consumed") return { outcome: "accepted", requestId: input.requestId };
+      try {
+        this.host.notifyPromptQueueChanged(queueKey);
+      } catch {
+        // A missed wakeup is covered by discovery. The queue already owns the prompt.
+      }
+      return { outcome: "accepted", requestId: input.requestId, deliveredAs: "queued" };
     } catch (error) {
-      // Everything before the first dispatch attempt: session creation, the
-      // manual-prompt claim. A normal send has no earlier record to preserve;
+      // Session creation, the manual-prompt claim or saving an unsent busy
+      // prompt failed. A normal send has no earlier record to preserve;
       // an explicit recovery retry does, and must leave it parked on failure.
       const cleared = !preserveExistingPending && (await this.clearRefusedDispatch(input));
       const transient = cleared && isTransientDispatchRefusal(error);
@@ -412,7 +439,7 @@ export class NativeAgentPromptDispatch {
       session: PersistedNativeAgentSession,
       provider: NativeAgentRuntimeProvider,
     ) => Promise<PromptDispatchPreparation>,
-  ): Promise<NativeAgentDispatchOutcome> {
+  ): Promise<NativeAgentDispatchOutcome | { outcome: "busy" }> {
     const key = nativeAgentSessionStorageKey(
       input.environmentId,
       input.agent,
@@ -482,6 +509,13 @@ export class NativeAgentPromptDispatch {
       const retired = error instanceof PromptRejectedError && error.requestIdRetired;
       const cleared =
         !preserveExistingPending || retired ? await this.clearRefusedDispatch(input) : false;
+      if (
+        input.queueOnBusy &&
+        cleared &&
+        error instanceof ProviderUnavailableError &&
+        error.sessionBusy
+      )
+        return { outcome: "busy" };
       if (retired) void this.host.projections.refreshProjectionState(input).catch(() => undefined);
       return {
         outcome: "rejected",

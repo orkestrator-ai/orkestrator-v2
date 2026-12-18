@@ -223,6 +223,8 @@ export interface EnsureNativeAgentSessionInput {
 export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSessionInput {
   /** A prompt submitted by the user in the composer. */
   userInteraction?: boolean;
+  /** Internal opt-in for composer sends and the new turn of a missed steer. */
+  queueOnBusy?: boolean;
   /** Internal only. The initial Claude request refused before sign-in. */
   signInResendOf?: string;
   /** Retry must still be targeting this provider session at admission. */

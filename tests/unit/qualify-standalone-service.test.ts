@@ -119,6 +119,13 @@ function fixture(
         roots.push(path.dirname(dataDir));
         const name = path.basename(dataDir);
         const file = path.join(root, `${name}.unit`);
+        if (name === "engines") {
+          mkdirSync(path.join(dataDir, "backend"), { recursive: true });
+          writeFileSync(
+            path.join(dataDir, "backend/service.json"),
+            JSON.stringify({ bun: argv[0], bunVersion: "1.4.3" }),
+          );
+        }
         writeFileSync(
           file,
           manager === "systemd"
@@ -240,8 +247,19 @@ function fixture(
           return result(null, 1);
         }
         if (target === "engines-to") {
-          service.job = { state: "failed", error: "needs Bun 9" };
-          return result(null, 1);
+          const root = path.join(service.dataDir, "backend");
+          writeFileSync(
+            path.join(root, "service.json"),
+            JSON.stringify({
+              bun: path.join(root, "bun/1.4.5/bun"),
+              bunVersion: "1.4.5",
+              rollbackTarget: {
+                version: service.version,
+                bun: process.execPath,
+                bunVersion: "1.4.3",
+              },
+            }),
+          );
         }
         if (!argv.includes("--wait")) {
           service.job = { state: "awaiting-restart", restartAt: new Date(0).toISOString() };

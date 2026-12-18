@@ -23,16 +23,14 @@
  *                            registry serves (default <to>.990; <to> must be a prerelease)
  *   --engines-bun <path>     a Bun older than <engines-to>'s `engines.bun`; enables the
  *                            engines phase
- *   --engines-from <version> release that Bun installs (default 2.29.0-beta, >=1.4.3, the
- *                            last release before `engines.bun` became >=1.4.4)
- *   --engines-to <version>   release whose `engines.bun` it does not meet
- *                            (default <to>; every release since 2.30.0-beta needs >=1.4.4)
+ *   --engines-from <version> version for the built updater fixture (default <from>)
+ *   --engines-to <version>   version for the built target fixture (default <to>)
  *   --phases <list>          comma-separated subset of cancel,update,rollback,engines
  *   --report <file>          write the evidence as JSON
  *   --keep                   leave the temporary directory (the units are always removed)
  *   --allow-shared-host      run even though another Orkestrator was found (see above)
  *
- * Every service is real: `bun x orkestrator@<from> service install` from npm
+ * Every service is real: `service install` (from npm except for engines)
  * writes and loads a launchd LaunchAgent (macOS) or systemd user unit (Linux)
  * for a private data directory under the temporary directory, so its unit name
  * carries that directory's digest. The unit is written with `--skip-start`
@@ -62,8 +60,9 @@
  *   install` still work, so the update reaches the restart). The launcher must
  *   boot it twice, restore the release serving before this phase, and the job
  *   must settle `failed` with the rollback as its reason.
- * - engines: a second service, installed by `--engines-bun`, must refuse
- *   <engines-to> before any restart.
+ * - engines: serve two versions of this checkout's built CLI privately so the
+ *   source has the new updater even before publication. The older Bun must
+ *   give way to the exact pinned Bun when the target boots.
  *
  * Only the units this run installed are touched: each is removed with
  * `service uninstall`, falling back to the service manager. State is deleted
@@ -71,7 +70,15 @@
  * Exits 0 when every check held, 1 when one did not, 2 on setup errors.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -151,7 +158,7 @@ export async function qualifyStandaloneService(
     const TO = option("--to", "2.38.1-beta");
     const BROKEN = option("--broken", TO.includes("-") ? `${TO}.990` : "");
     const ENGINES_BUN = option("--engines-bun", "");
-    const ENGINES_FROM = option("--engines-from", "2.29.0-beta");
+    const ENGINES_FROM = option("--engines-from", FROM);
     const ENGINES_TO = option("--engines-to", TO);
     const PHASES = new Set(
       option("--phases", `cancel,update,rollback${ENGINES_BUN ? ",engines" : ""}`).split(","),
@@ -197,7 +204,11 @@ export async function qualifyStandaloneService(
       ORKESTRATOR_CLI_CONFIG_DIR: cliConfig,
     };
 
-    async function run(argv: string[], timeoutMs = 20 * 60_000): Promise<QualificationResult> {
+    async function run(
+      argv: string[],
+      timeoutMs = 20 * 60_000,
+      env = baseEnv,
+    ): Promise<QualificationResult> {
       if (!cleaning && !(argv.includes("install") && argv.includes("service")))
         interruption.signal.throwIfAborted();
       // Let installation finish publishing its unit identity before interruption.
@@ -206,7 +217,7 @@ export async function qualifyStandaloneService(
       const signal = protectedCommand ? new AbortController().signal : interruption.signal;
       if (runtime.run) return runtime.run(argv, timeoutMs, signal);
       const child = Bun.spawn(argv, {
-        env: baseEnv,
+        env,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
@@ -398,7 +409,12 @@ export async function qualifyStandaloneService(
       );
     }
 
-    async function install(name: string, bun: string, version: string): Promise<Service> {
+    async function install(
+      name: string,
+      bun: string,
+      version: string,
+      registry?: string,
+    ): Promise<Service> {
       const dataDir = path.join(temporary, name);
       mkdirSync(dataDir, { recursive: true });
       // Only Cursor, which ships no binary: the launcher's toolchain install is gh alone.
@@ -407,31 +423,38 @@ export async function qualifyStandaloneService(
         `${JSON.stringify({ global: { enabledAgentPlatforms: ["cursor"] } }, null, 2)}\n`,
       );
       const port = await freePort();
-      log(`installing ${name}: orkestrator@${version} from npm with ${bun}`);
-      const result = await run([
-        bun,
-        "x",
-        `orkestrator@${version}`,
-        "service",
-        "install",
-        "--data-dir",
-        dataDir,
-        "--release",
-        version,
-        "--yes",
-        // The unit gets its private environment before its first boot.
-        "--skip-start",
-        "--json",
-        "--",
-        "--host",
-        "127.0.0.1",
-        // Loopback is not a Tailscale address; the gateway refuses it unless told.
-        "--allow-non-tailscale-bind",
-        "--port",
-        String(port),
-        "--runtime-flavor",
-        "agent-test",
-      ]);
+      const source = registry ? "private registry" : "npm";
+      const registryEnv: Record<string, string> = registry
+        ? { BUN_CONFIG_REGISTRY: registry, NPM_CONFIG_REGISTRY: registry }
+        : {};
+      log(`installing ${name}: orkestrator@${version} from ${source} with ${bun}`);
+      const result = await run(
+        [
+          bun,
+          ...(registry ? [CLI] : ["x", `orkestrator@${version}`]),
+          "service",
+          "install",
+          "--data-dir",
+          dataDir,
+          "--release",
+          version,
+          "--yes",
+          // The unit gets its private environment before its first boot.
+          "--skip-start",
+          "--json",
+          "--",
+          "--host",
+          "127.0.0.1",
+          // Loopback is not a Tailscale address; the gateway refuses it unless told.
+          "--allow-non-tailscale-bind",
+          "--port",
+          String(port),
+          "--runtime-flavor",
+          "agent-test",
+        ],
+        undefined,
+        { ...baseEnv, ...registryEnv },
+      );
       const unit = result.json?.result?.unit;
       if (unit?.file) {
         installed.push({
@@ -453,6 +476,7 @@ export async function qualifyStandaloneService(
       const home = path.join(temporary, `${name}-home`);
       mkdirSync(home, { recursive: true });
       writeUnitEnvironment(service, {
+        ...registryEnv,
         HOME: home,
         BUN_INSTALL_CACHE_DIR: path.join(temporary, `${name}-bun-cache`),
         ORKESTRATOR_CONTROL_MCP_DISABLED: "1",
@@ -469,11 +493,16 @@ export async function qualifyStandaloneService(
       const connection = booted ? await connect(service, booted) : null;
       const ready = connection ? await waitReady(service, version, null).catch(() => null) : null;
       if (
-        !check(name, `service install of ${version} from npm starts and serves`, ready !== null, {
-          unit: unit.name,
-          manager: unit.manager,
-          connection,
-        })
+        !check(
+          name,
+          `service install of ${version} from ${source} starts and serves`,
+          ready !== null,
+          {
+            unit: unit.name,
+            manager: unit.manager,
+            connection,
+          },
+        )
       ) {
         throw new Error(
           `${name} did not start; see ${path.join(dataDir, "backend", "logs", "service.log")}`,
@@ -486,10 +515,8 @@ export async function qualifyStandaloneService(
      * Saves the client connection once the first backend has published its
      * descriptor. A data-directory connection follows the descriptor through
      * restarts, but on Linux the client refuses a descriptor without a process
-     * identity, which releases before 2.30.0-beta (the engines phase's
-     * 2.29.0-beta) do not publish. Those get an endpoint connection to the
-     * descriptor's own URL and auth file instead; the engines phase never
-     * restarts its backend, so nothing is lost.
+     * identity, which releases before 2.30.0-beta do not publish. Those
+     * get an endpoint connection to the descriptor's own URL and auth file.
      */
     async function connect(
       service: Service,
@@ -730,11 +757,7 @@ export async function qualifyStandaloneService(
       await checkLockedRelease(service, TO);
     }
 
-    async function brokenTarball(): Promise<{
-      bytes: Uint8Array<ArrayBuffer>;
-      integrity: string;
-      shasum: string;
-    }> {
+    async function brokenTarball() {
       const work = path.join(temporary, "broken");
       mkdirSync(work, { recursive: true });
       const archive = path.join(work, "source.tgz");
@@ -761,28 +784,69 @@ export async function qualifyStandaloneService(
           'console.error("[qualification] deliberately broken release: serve exits"); process.exit(70);',
         ),
       );
-      const output = path.join(work, "broken.tgz");
+      return packFixture(work, manifest);
+    }
+
+    async function enginesTarball(target: boolean) {
+      const work = path.join(temporary, target ? "engines-target" : "engines-source");
+      const pkg = path.join(work, "package");
+      const source = path.join(ROOT, "packages/cli");
+      mkdirSync(pkg, { recursive: true });
+      for (const name of ["bin", "dist", "resources"]) {
+        cpSync(path.join(source, name), path.join(pkg, name), { recursive: true });
+      }
+      const manifest = JSON.parse(readFileSync(path.join(source, "package.json"), "utf8"));
+      manifest.version = target ? ENGINES_TO : ENGINES_FROM;
+      if (target) {
+        // A config change alone is insufficient: the running process must agree.
+        const entry = path.join(pkg, "bin/orkestrator.js");
+        const serve = 'await import("../dist/main.js");';
+        const contents = readFileSync(entry, "utf8");
+        if (!contents.includes(serve)) throw new SetupError("Missing serve import");
+        writeFileSync(
+          entry,
+          contents.replace(
+            serve,
+            `if (Bun.version !== ${JSON.stringify(manifest.engines.bun.slice(2))}) process.exit(71);\n  ${serve}`,
+          ),
+        );
+      } else {
+        const probe = await run([ENGINES_BUN, "--version"]);
+        if (probe.code !== 0 || !/^\d+\.\d+\.\d+$/.test(probe.stdout.trim()))
+          throw new SetupError("Invalid --engines-bun");
+        manifest.engines.bun = `>=${probe.stdout.trim()}`;
+      }
+      writeFileSync(path.join(pkg, "package.json"), JSON.stringify(manifest));
+      return packFixture(work, manifest);
+    }
+
+    async function packFixture(work: string, manifest: Record<string, any>) {
+      const output = path.join(work, "fixture.tgz");
       const pack = await run(["tar", "czf", output, "-C", work, "package"], 120_000);
       if (pack.code !== 0) throw new SetupError(`tar: ${pack.stderr}`);
       const bytes = new Uint8Array(readFileSync(output)) as Uint8Array<ArrayBuffer>;
       return {
         bytes,
+        manifest,
         integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
         shasum: createHash("sha1").update(bytes).digest("hex"),
       };
     }
 
-    /** npm, plus <broken> for `orkestrator`. */
-    async function startRegistry() {
-      const tarball = await brokenTarball();
+    /** Proxy dependencies to npm and add only this phase's private fixtures. */
+    async function startRegistry(engines = false) {
+      const fixtures = engines
+        ? [await enginesTarball(false), await enginesTarball(true)]
+        : [await brokenTarball()];
       const hits = { packument: 0, tarball: 0 };
-      const tarballPath = `/-/qualification/orkestrator-${BROKEN}.tgz`;
+      const tarballPath = (index: number) => `/-/qualification/orkestrator-${index}.tgz`;
       const server = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
         async fetch(request) {
           const url = new URL(request.url);
-          if (url.pathname === tarballPath) {
+          const tarball = fixtures.find((_, index) => url.pathname === tarballPath(index));
+          if (tarball) {
             hits.tarball += 1;
             return new Response(tarball.bytes, {
               headers: { "content-type": "application/octet-stream" },
@@ -804,18 +868,18 @@ export async function qualifyStandaloneService(
             "dist-tags": Record<string, string>;
             time?: Record<string, string>;
           };
-          const base = document.versions[TO];
-          if (!base) return Response.json(document);
-          document.versions[BROKEN] = {
-            ...base,
-            version: BROKEN,
-            dist: {
-              tarball: `${url.origin}${tarballPath}`,
-              integrity: tarball.integrity,
-              shasum: tarball.shasum,
-            },
-          };
-          if (document.time) document.time[BROKEN] = new Date().toISOString();
+          for (const [index, fixture] of fixtures.entries()) {
+            const version = fixture.manifest.version;
+            document.versions[version] = {
+              ...fixture.manifest,
+              dist: {
+                tarball: `${url.origin}${tarballPath(index)}`,
+                integrity: fixture.integrity,
+                shasum: fixture.shasum,
+              },
+            };
+            if (document.time) document.time[version] = new Date().toISOString();
+          }
           return Response.json(document);
         },
       });
@@ -891,25 +955,42 @@ export async function qualifyStandaloneService(
     }
 
     async function phaseEngines() {
-      const service = await install("engines", ENGINES_BUN, ENGINES_FROM);
-      const before = descriptor(service)!;
-      const result = await apply(service, ENGINES_TO, ["--wait", "--timeout", "20m"]);
-      const host = await hostStatus(service);
-      check(
-        "engines",
-        `${ENGINES_TO} is refused before any restart`,
-        result.code !== 0 &&
-          host?.job?.state === "failed" &&
-          /needs Bun/.test(host?.job?.error ?? "") &&
-          descriptor(service)?.generation === before.generation,
-        {
-          code: result.code,
-          job: host?.job?.state,
-          error: host?.job?.error,
-          version: host?.version,
-        },
-      );
-      await uninstall(service);
+      const registry = await (runtime.registry ?? startRegistry)(true);
+      try {
+        const service = await install("engines", ENGINES_BUN, ENGINES_FROM, registry.url);
+        const before = descriptor(service)!;
+        const root = path.join(service.dataDir, "backend");
+        const config = () => JSON.parse(readFileSync(path.join(root, "service.json"), "utf8"));
+        const original = config();
+        const result = await apply(service, ENGINES_TO, ["--wait", "--timeout", "20m"]);
+        const host = await hostStatus(service);
+        const current = config();
+        check(
+          "engines",
+          `${ENGINES_TO} restarts with the pinned private Bun and retains the previous Bun`,
+          result.code === 0 &&
+            host?.job?.state === "succeeded" &&
+            host.version === ENGINES_TO &&
+            descriptor(service)?.appVersion === ENGINES_TO &&
+            descriptor(service)?.generation !== before.generation &&
+            current.bun === path.join(root, "bun", current.bunVersion, "bun") &&
+            current.bunVersion !== original.bunVersion &&
+            current.rollbackTarget?.version === ENGINES_FROM &&
+            current.rollbackTarget?.bun === original.bun &&
+            current.rollbackTarget.bunVersion === original.bunVersion,
+          {
+            code: result.code,
+            job: host?.job?.state,
+            error: host?.job?.error,
+            version: host?.version,
+            oldBun: original.bunVersion,
+            newBun: current.bunVersion,
+          },
+        );
+        await uninstall(service);
+      } finally {
+        await registry.server.stop(true);
+      }
     }
 
     /** Prove the manager released the unit, and its last backend has exited. */

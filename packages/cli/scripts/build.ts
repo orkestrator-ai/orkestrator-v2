@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { releaseBunPins } from "./bun-pins.js";
 import { buildCommitDefine } from "@orkestrator/protocol/node/build-commit";
 import { RELEASE_RUNTIME_PATH } from "@orkestrator/protocol/node/standalone-service";
 import {
@@ -123,6 +124,11 @@ await Promise.all(
       path.join(releaseRuntimeDestination, file),
     ),
   ),
+);
+
+await writeFile(
+  path.join(releaseRuntimeDestination, "bun-pins.json"),
+  `${JSON.stringify(releaseBunPins(repositoryRoot), null, 2)}\n`,
 );
 
 const descriptors = await Promise.all(ON_DEMAND_BRIDGES.map((bridge) => stageRuntime(bridge.name)));

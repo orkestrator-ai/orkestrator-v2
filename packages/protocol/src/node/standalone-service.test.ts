@@ -233,6 +233,8 @@ describe("rollback target", () => {
     const layout = standaloneLayout(dataDir);
     expect(nextRollbackTarget(layout, config(["--old"]), "1.0.0", "2.0.0")).toEqual({
       version: "1.0.0",
+      bun: "bun",
+      bunVersion: "1.4.4",
       args: ["--old"],
     });
   });
@@ -249,6 +251,8 @@ describe("rollback target", () => {
     const rolledBack = config(["--new"], { version: "1.0.0", args: ["--old"] });
     expect(nextRollbackTarget(layout, rolledBack, "1.0.0", "2.0.0")).toEqual({
       version: "1.0.0",
+      bun: "bun",
+      bunVersion: "1.4.4",
       args: ["--old"],
     });
   });

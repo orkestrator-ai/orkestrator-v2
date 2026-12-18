@@ -122,7 +122,9 @@ map to them). A channel also installs every more stable channel's releases.
    - **Standalone:**
      1. `installRelease` installs `orkestrator@<version>` into
         `<dataDir>/backend/releases/<version>`. A first install fetches the
-        package, with scripts off, and keeps only the package. A second runs
+        package with the running Bun and scripts off, and keeps only the package.
+        It reads the target's `engines.bun` and selects a runtime as described
+        under [Standalone service](#standalone-service). That Bun runs
         `bun install --frozen-lockfile` on the `package.json` and `bun.lock`
         the release publishes in `resources/release-runtime/`, so every host
         gets the same dependency versions. Bun checks each tarball's integrity
@@ -134,9 +136,9 @@ map to them). A channel also installs every more stable channel's releases.
         integrity hash in both lockfiles (`lockfileCacheReusable`), since Bun
         does not re-check a cached tarball; then each tarball is downloaded
         once. Otherwise it starts from a fresh cache of its own.
-     2. The release's `engines.bun` must accept the service's recorded Bun.
-     3. `bin/orkestrator.js --version` must print the version.
-     4. The release's `toolchain install` runs before any downtime.
+     2. The selected Bun runs `bin/orkestrator.js --version`, which must print
+        the release version.
+     3. The same Bun runs the release's `toolchain install` before any downtime.
 
    The job fails, without restarting, in either of these cases:
    - Nothing newer exists.
@@ -170,7 +172,9 @@ map to them). A channel also installs every more stable channel's releases.
         drained and exited, for at most `BACKEND_EXIT_WAIT_MS` (20 s).
    - **Standalone:**
      1. It copies the release's launcher into place.
-     2. It moves `previous` to the old release and `current` to the new one.
+     2. It points `previous` at the old release. When switching Bun, it
+        atomically replaces `service.json` with the new runtime and the old
+        release's rollback settings. It then points `current` at the new release.
      3. It writes `restart-requested`.
      4. It shuts the backend down.
 7. **Settling.** After publishing readiness, the next backend settles the job from evidence, and
@@ -238,8 +242,8 @@ the service:
 2. It points `current` at the release.
 3. It copies `bin/orkestrator-launcher.js` to `<dataDir>/backend/launcher.js`.
 4. It records the Bun running the command, and the serve arguments, in
-   `service.json`. It also records the release it replaced, with the arguments
-   that release ran with, as `rollbackTarget`.
+   `service.json`. It records the release it replaced, including its Bun path,
+   Bun version and effective serve arguments, as `rollbackTarget`.
 5. It writes and loads the service unit:
    - macOS: a launchd LaunchAgent, `ai.orkestrator.backend[-<hash>]`, with
      `KeepAlive`.
@@ -286,8 +290,34 @@ Electron leaves host updates to the launcher in this mode.
 releases). The layout is in
 [`standalone-service.ts`](../../packages/protocol/src/node/standalone-service.ts).
 
+**How self-update selects Bun.** If the recorded `bunVersion` satisfies the
+target's `engines.bun`, the service keeps its Bun without downloading one.
+Otherwise it reads `resources/release-runtime/bun-pins.json` inside the
+integrity-checked npm package, including on a retry with an installed release.
+The CLI build takes `version` from `mise.toml` and checks it against the CLI's
+`engines.bun` floor. The `sha256` object maps ZIP filenames to hex digests from
+Bun's official `SHASUMS256.txt`, checked in under
+`tests/fixtures/bun-release/` for that version. The package covers macOS and
+Linux on arm64 and x64, including Linux musl and x64 baseline builds for hosts
+without confirmed AVX2 support.
+
+The updater fetches only the matching archive from
+`https://github.com/oven-sh/bun/releases/download/bun-v<version>/<filename>`.
+It verifies the SHA-256 before extracting the executable, checks that
+`bun --version` reports the exact pin and installs it at
+`<dataDir>/backend/bun/<version>/bun`. A missing or inconsistent pin,
+unsupported host, failed download, bad checksum or failed probe stops the job
+before the service settings or links change. The running backend keeps serving.
+The update leaves the user's PATH, mise and global Bun alone. Keep the original
+Bun available because the service manager still uses it to start the launcher.
+Portable workers keep the runtime supplied by their image.
+
 The launcher works like this:
-1. It runs the release's `toolchain install`.
+1. It reads `service.json` on each boot and uses the selected Bun for both the
+   release's `toolchain install` and the backend. A launcher already running
+   from before this change may still invoke the install-time Bun. In that case
+   the installed entry switches to the selected executable before loading the
+   bundle, keeping the process ID the launcher watches.
 2. It starts `serve` with `--data-dir` and `--standalone-updater`.
 3. A release is ready when `backend-instance.json` names its process and
    version.
@@ -296,10 +326,12 @@ The launcher works like this:
    rollback in `launcher-state.json`. A child still alive at its boot deadline is
    sent SIGTERM, then SIGKILL after a bounded grace period, before another boot.
    Each failed boot is recorded as `bootFailure`, which readiness clears.
-   A restored release runs with `rollbackTarget`'s arguments when it names that
-   release, so an install that added a flag the old release rejects cannot leave
-   it failing on every boot. A self-update does not change the arguments, and
-   reaching the same version by a self-update uses the service's own.
+   When `current` and `previous` both name `rollbackTarget`, the launcher
+   restores its Bun path and version in `service.json` before starting it.
+   This also covers a stop between changing the settings and switching
+   `current`. The restored release runs with its prior arguments, so an install
+   that added a flag the old release rejects cannot leave it failing on every
+   boot. Older rollback records with only arguments keep the service's Bun.
 5. When the backend exits after `restart-requested`, the launcher starts the
    new `current` at once.
 6. SIGTERM and SIGINT are passed to the backend, and the launcher exits with
@@ -446,9 +478,10 @@ mise run docker:disposable -- stop --name q0033
 
 It mounts this checkout read-only and the daemon's socket, so the service's
 backend pulls the release image into that daemon (about 7 GB unpacked).
-`--phases service,linger,host-tasks` selects parts; `--from`, `--to`,
-`--engines-from` and `--engines-to` choose the releases (defaults 2.38.0-beta,
-2.38.1-beta, 2.29.0-beta and `--to`). It removes its container and the images
+`--phases service,linger,host-tasks` selects parts. `--from` and `--to` choose
+the npm releases (defaults 2.38.0-beta and 2.38.1-beta). `--engines-from` and
+`--engines-to` label the private Bun upgrade fixtures and default to the same
+pair. It removes its container and the images
 it built or pulled; `--keep` leaves them for inspection. SIGINT or SIGTERM
 stops the running Docker command and removes them the same way before it exits
 (130 or 143); a second signal exits at once. It refuses a container of the
@@ -474,8 +507,12 @@ disposable VM or a spare macOS account.
   and `sharp` must load from each and encode a PNG
   (`scripts/qualify-locked-release.ts`); a
   broken `<to>.990` served by a private registry, which the launcher boots
-  twice and rolls back; and a second service, installed with Bun 1.4.3,
-  refusing a release whose `engines.bun` is `>=1.4.4` before any restart.
+  twice and rolls back. A second service uses two private copies of the built
+  CLI so the starting release already contains the new updater. Its fixture
+  floor matches the starting Bun (1.4.3 in the container). The target keeps
+  the build's actual floor and pins, and refuses to boot under any other Bun.
+  The check requires a successful restart, a private runtime path and the
+  previous runtime recorded for rollback.
 - **linger**: a service installed from npm in a TTY login session
   (`su - qual` under a pseudo-terminal, a `user`-class session) keeps running,
   with the same backend, after that session ends; a second login finds it
@@ -505,7 +542,7 @@ own). Earlier attempts the same night found the two problems below.
 | service, cancel | apply to 2.38.1-beta, cancelled during the countdown | `downloading` → `awaiting-restart` → `cancelled`; same backend generation and `current` 15 s past `restartAt` |
 | service, update | `apply --when-idle --wait` to 2.38.1-beta | exits 0, receipt `succeeded`; new PID on 2.38.1-beta; `current` 2.38.1-beta, `previous` 2.38.0-beta |
 | service, rollback | apply of a broken `2.38.1-beta.990` from the private registry | exits 1: "2.38.1-beta.990 did not start, so the host went back to 2.38.1-beta"; booted twice; `launcher-state.json` records the rollback |
-| service, engines | a 2.29.0-beta service under Bun 1.4.3 asked for 2.38.1-beta | refused before any restart: "2.38.1-beta needs Bun >=1.4.4; the service runs 1.4.3" |
+| service, engines (historical) | a 2.29.0-beta service under Bun 1.4.3 asked for 2.38.1-beta | that older updater refused before restarting, before automatic Bun provisioning existed |
 | linger | 2.38.1-beta installed and enabled in a `Class=user` login session | serves; linger `yes` |
 | linger | logout, then a second login and logout | unit active throughout, same generation |
 | linger | reboot with nobody logged in | unit starts and serves, no login session |
@@ -561,7 +598,7 @@ installed at any depth. Removing `playwright-core`,
   backend being away. The update itself had succeeded. Fixed in the client
   (`descriptorTarget` in `packages/cli/src/client/targets.ts`; see
   [public-cli.md](public-cli.md#instance-descriptor)).
-- A release before 2.30.0-beta (the engines phase's 2.29.0-beta) publishes no
+- A release before 2.30.0-beta (2.29.0-beta in the historical run) publishes no
   Linux `processIdentity`, so today's client refuses a data-directory
   connection to it. `qualify-standalone-service.ts` now connects to such a
   backend by its descriptor's URL and auth file instead.

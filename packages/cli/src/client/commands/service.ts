@@ -282,7 +282,7 @@ export const serviceCommands: CommandSpec[] = [
       "Arguments after `--` are passed to `orkestrator serve` (for example `--tailscale-serve`).",
       "With none, in a terminal, it asks how clients will connect (Tailscale Serve, the",
       "tailnet address or SSH) and prints the equivalent command; --yes skips the questions.",
-      "The Bun running this command is the Bun the service uses; reinstall to change it.",
+      "The service starts with this Bun. Updates install a verified private Bun when required.",
       "",
       "Only the default data directory's backend uses the fixed gateway port. With another",
       "--data-dir and no `--port`, the backend takes a free port that changes on each start,",

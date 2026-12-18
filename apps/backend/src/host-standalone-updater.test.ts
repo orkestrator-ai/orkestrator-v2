@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  activateRelease,
   linkedVersion,
+  readServiceConfig,
+  runFile,
   RELEASE_RUNTIME_PATH,
   standaloneLayout,
   writeServiceConfig,
   type CommandRunner,
 } from "@orkestrator/protocol/node/standalone-service";
 import { HostMaintenanceService } from "./core/host-maintenance.js";
+import { bunArchiveName, type BunHost } from "./host-standalone-bun.js";
 import { createStandaloneUpdater } from "./host-standalone-updater.js";
 
 let dataDir: string;
@@ -29,15 +34,32 @@ function registry(tags: Record<string, string>): typeof fetch {
   return mock(async () => Response.json(tags)) as unknown as unknown as typeof fetch;
 }
 
+// ZIP containing bun-linux-x64/bun, a shell script printing 1.4.5.
+const zip = Buffer.from(
+  "UEsDBBQAAAAAAAAAIQAjL24uFQAAABUAAAARAAAAYnVuLWxpbnV4LXg2NC9idW4jIS9iaW4vc2gKZWNobyAxLjQuNQpQSwECFAMUAAAAAAAAACEAIy9uLhUAAAAVAAAAEQAAAAAAAAAAAAAAgAEAAAAAYnVuLWxpbnV4LXg2NC9idW5QSwUGAAAAAAEAAQA/AAAARAAAAAAA",
+  "base64",
+);
+const pins = {
+  version: "1.4.5",
+  sha256: { "bun-linux-x64.zip": createHash("sha256").update(zip).digest("hex") },
+};
+const host: BunHost = { platform: "linux", arch: "x64", avx2: true, musl: false };
+
 /** `bun install`, `--version` and `toolchain install` for fake releases. */
 function runner(
   engines = ">=1.4.3",
   locked = true,
   supportsWorker = false,
-): { run: CommandRunner; calls: string[][] } {
+  bunPins?: unknown,
+  probeVersion?: string,
+) {
+  const binaries: string[] = [];
   const calls: string[][] = [];
-  const run: CommandRunner = async (_file, args, options) => {
+  const run: CommandRunner = async (file, args, options) => {
     calls.push(args);
+    binaries.push(file);
+    if (args[0] === "--version")
+      return probeVersion ? { stdout: probeVersion, stderr: "" } : runFile(file, args, options);
     if (args[0] === "install") {
       if (args.includes("--frozen-lockfile")) {
         expect(args).toContain("--ignore-scripts");
@@ -65,6 +87,7 @@ function runner(
         await mkdir(runtime, { recursive: true });
         await writeFile(path.join(runtime, "package.json"), JSON.stringify({ dependencies: {} }));
         await writeFile(path.join(runtime, "bun.lock"), "fixture lock");
+        if (bunPins) await writeFile(path.join(runtime, "bun-pins.json"), JSON.stringify(bunPins));
       }
       return { stdout: "", stderr: "" };
     }
@@ -74,12 +97,16 @@ function runner(
     }
     return { stdout: "", stderr: "" };
   };
-  return { run, calls };
+  return { run, calls, binaries };
 }
 
 async function setup(
   options: {
+    currentVersion?: string;
     portable?: boolean;
+    bunPins?: unknown;
+    host?: BunHost;
+    probeVersion?: string;
     supportsWorker?: boolean;
     engines?: string;
     locked?: boolean;
@@ -89,34 +116,43 @@ async function setup(
   } = {},
 ) {
   const layout = standaloneLayout(dataDir);
-  await writeServiceConfig(layout, {
-    version: 1,
-    dataDir,
-    bun: "/usr/local/bin/bun",
-    bunVersion: "1.4.3",
-    args: [],
-    installedAt: "2026-10-16T00:00:00Z",
-  });
+  if (!readServiceConfig(layout)) {
+    await writeServiceConfig(layout, {
+      version: 1,
+      dataDir,
+      bun: "/usr/local/bin/bun",
+      bunVersion: "1.4.3",
+      args: [],
+      installedAt: "2026-10-16T00:00:00Z",
+    });
+  }
   const service = new HostMaintenanceService({
     dataDir,
     updater: "standalone",
-    version: "2.21.1",
+    version: options.currentVersion ?? "2.21.1",
     emit: () => undefined,
   });
   service.init();
   service.markReady();
   const shutdown = mock(() => undefined);
-  const { run, calls } = runner(options.engines, options.locked, options.supportsWorker);
+  const { run, calls, binaries } = runner(
+    options.engines,
+    options.locked,
+    options.supportsWorker,
+    options.bunPins,
+    options.probeVersion,
+  );
   const updater = createStandaloneUpdater({
     service,
     layout,
     dataDir,
-    currentVersion: "2.21.1",
+    currentVersion: options.currentVersion ?? "2.21.1",
     shutdown,
     fetchImpl:
       options.fetchImpl ?? registry(options.tags ?? { latest: options.latest ?? "2.22.0" }),
     run,
     portable: options.portable,
+    bunHost: options.host ?? host,
     restartDelayMs: 30,
     idlePollMs: 5,
   });
@@ -125,7 +161,7 @@ async function setup(
     updater.stop();
     service.close();
   });
-  return { layout, service, shutdown, calls, updater };
+  return { layout, service, shutdown, calls, binaries, updater };
 }
 
 async function until(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
@@ -259,13 +295,140 @@ describe("createStandaloneUpdater", () => {
     expect(linkedVersion(layout.current)).toBeNull();
   });
 
-  test("refuses a release needing newer Bun", async () => {
-    const { service, shutdown, calls } = await setup({ engines: ">=9.0.0" });
-    const job = service.requestUpdate({ requestedVersion: null });
-    await until(() => service.job(job.id)?.state === "failed");
-    expect(service.job(job.id)?.error).toContain("needs Bun >=9.0.0");
-    expect(calls.some((args) => args[1] === "--version")).toBe(false);
-    expect(shutdown).not.toHaveBeenCalled();
+  test("a satisfied floor needs no download or pins", async () => {
+    const fetchImpl = mock(async () => new Response(null, { status: 500 }));
+    const { service, shutdown, binaries } = await setup({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => shutdown.mock.calls.length > 0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(new Set(binaries)).toEqual(new Set(["/usr/local/bin/bun"]));
+  });
+
+  test("verifies and probes the release Bun before the frozen install, smoke and toolchain", async () => {
+    const urls: string[] = [];
+    const { layout, service, shutdown, binaries, calls } = await setup({
+      engines: ">=1.4.5",
+      bunPins: pins,
+      fetchImpl: (async (url: string) => {
+        urls.push(url);
+        return new Response(zip);
+      }) as typeof fetch,
+    });
+    await activateRelease(layout, "2.21.1");
+    const job = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => shutdown.mock.calls.length > 0 || service.job(job.id)?.state === "failed");
+    expect(service.job(job.id)?.error).toBeFalsy();
+    expect(urls).toEqual([
+      "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip",
+    ]);
+    const bun = path.join(layout.root, "bun/1.4.5/bun");
+    expect(calls[1]).toEqual(["--version"]);
+    expect(calls[2]).toContain("--frozen-lockfile");
+    expect(calls[3]?.[1]).toBe("--version");
+    expect(calls[4]?.slice(1, 3)).toEqual(["toolchain", "install"]);
+    expect(binaries).toEqual([
+      "/usr/local/bin/bun",
+      expect.stringContaining(".install-"),
+      bun,
+      bun,
+      bun,
+    ]);
+    expect(readServiceConfig(layout)).toMatchObject({
+      bun,
+      bunVersion: "1.4.5",
+      rollbackTarget: {
+        version: "2.21.1",
+        bun: "/usr/local/bin/bun",
+        bunVersion: "1.4.3",
+        args: [],
+      },
+    });
+    expect(linkedVersion(layout.previous)).toBe("2.21.1");
+    expect(linkedVersion(layout.current)).toBe("2.22.0");
+    expect(existsSync(layout.restartMarker)).toBe(true);
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  test("cancel keeps the old config, a cached retry selects Bun again and the next release reuses it", async () => {
+    const fetchImpl = mock(async () => new Response(zip));
+    const options = {
+      engines: ">=1.4.5",
+      bunPins: pins,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    };
+    const { layout, service, shutdown, calls } = await setup(options);
+    await activateRelease(layout, "2.21.1");
+    const original = await Bun.file(layout.serviceFile).text();
+    const first = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => service.job(first.id)?.state === "awaiting-restart");
+    service.cancelUpdate(first.id);
+    expect(await Bun.file(layout.serviceFile).text()).toBe(original);
+    expect(linkedVersion(layout.current)).toBe("2.21.1");
+    const retry = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => shutdown.mock.calls.length > 0);
+    expect(calls.filter((args) => args[0] === "install")).toHaveLength(2);
+    const bun = path.join(layout.root, "bun/1.4.5/bun");
+    expect(readServiceConfig(layout)?.bun).toBe(bun);
+    cleanups.pop()!();
+    fetchImpl.mockClear();
+    const restarted = await setup({ ...options, currentVersion: "2.22.0" });
+    expect(restarted.service.job(retry.id)?.state).toBe("succeeded");
+    restarted.service.requestUpdate({ requestedVersion: "2.23.0" });
+    await until(() => restarted.shutdown.mock.calls.length > 0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(restarted.binaries).toEqual([bun, bun, bun, bun]);
+  });
+
+  for (const failure of [
+    { error: "checksum mismatch", response: () => new Response("wrong") },
+    { error: "download failed: HTTP 503", response: () => new Response(null, { status: 503 }) },
+    {
+      error: "Untrusted Bun download redirect",
+      response: () => Response.redirect("https://example.org/bun.zip"),
+    },
+    { error: "Unsupported Bun platform", host: { ...host, arch: "s390x" } },
+    { error: "no matching Bun pin", bunPins: null, reason: "missing pins" },
+    { error: "no matching Bun pin", bunPins: { ...pins, version: "1.4.6" }, reason: "pin drift" },
+    { error: "SHA-256 pin", bunPins: { ...pins, sha256: {} } },
+    { error: "did not report version", probeVersion: "1.4.50" },
+    { error: "worker image", portable: true },
+  ]) {
+    test(`fails before switching or restarting on ${failure.reason ?? failure.error}`, async () => {
+      const { layout, service, shutdown, calls } = await setup({
+        engines: ">=1.4.5",
+        bunPins: pins,
+        ...failure,
+        fetchImpl: (async () =>
+          failure.response?.() ?? new Response(zip)) as unknown as typeof fetch,
+      });
+      await activateRelease(layout, "2.21.0");
+      await activateRelease(layout, "2.21.1");
+      const before = await Bun.file(layout.serviceFile).text();
+      const job = service.requestUpdate({ requestedVersion: "2.22.0" });
+      await until(() => service.job(job.id)?.state === "failed");
+      expect(service.job(job.id)?.error).toContain(failure.error);
+      expect(calls.length).toBe(failure.probeVersion ? 2 : 1);
+      expect(await Bun.file(layout.serviceFile).text()).toBe(before);
+      expect(linkedVersion(layout.previous)).toBe("2.21.0");
+      expect(linkedVersion(layout.current)).toBe("2.21.1");
+      expect(existsSync(layout.restartMarker)).toBe(false);
+      expect(shutdown).not.toHaveBeenCalled();
+    });
+  }
+
+  test("selects native arm64 and baseline builds for x64 without AVX2", () => {
+    expect(bunArchiveName({ ...host, arch: "arm64" })).toBe("bun-linux-aarch64.zip");
+    expect(bunArchiveName({ ...host, platform: "darwin", arch: "arm64" })).toBe(
+      "bun-darwin-aarch64.zip",
+    );
+    expect(bunArchiveName({ ...host, platform: "darwin", avx2: false })).toBe(
+      "bun-darwin-x64-baseline.zip",
+    );
+    expect(bunArchiveName({ ...host, avx2: false, musl: true })).toBe(
+      "bun-linux-x64-musl-baseline.zip",
+    );
   });
 
   test("fails without restarting when nothing newer is published", async () => {

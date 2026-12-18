@@ -2,7 +2,7 @@
 /**
  * 0033 qualification in a disposable systemd container: the standalone
  * service (install from npm, self-update, broken-release rollback, the
- * `engines.bun` refusal), linger, and the host's dependency tasks
+ * verified Bun upgrade), linger, and the host's dependency tasks
  * (`host.image.update` against GHCR, `host.gh.update` latest and pinned).
  *
  * It runs only against a disposable rootless Docker daemon, never the host's:
@@ -112,12 +112,13 @@ export function parseOptions(argv: string[]): Options {
   }
   const name = option("--name", "q0033");
   if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(name)) throw new SetupError("--name must be [a-z0-9-]");
+  const from = option("--from", "2.38.0-beta");
   const to = option("--to", "2.38.1-beta");
   return {
     name,
-    from: option("--from", "2.38.0-beta"),
+    from,
     to,
-    enginesFrom: option("--engines-from", "2.29.0-beta"),
+    enginesFrom: option("--engines-from", from),
     enginesTo: option("--engines-to", to),
     phases: new Set(phases as Phase[]),
     report: option("--report", ""),

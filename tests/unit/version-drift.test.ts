@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { releaseBunPins } from "../../packages/cli/scripts/bun-pins";
 import { semver } from "bun";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -409,6 +410,17 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
       false,
     );
     expect(dockerfileInstructions()).not.toContain("CURSOR_AGENT_VERSION");
+  });
+
+  test("Bun: standalone release pins match mise, the CLI floor and installer archives", () => {
+    const { version, sha256 } = releaseBunPins(repoRoot);
+    expect(version).toBe(getMiseToolVersion("bun"));
+    expect(JSON.parse(read("packages/cli/package.json")).engines.bun).toBe(`>=${version}`);
+    expect(Object.keys(sha256)).toHaveLength(9);
+    for (const [file, digest] of Object.entries(sha256)) {
+      const target = file.slice(4, -4).toUpperCase().replaceAll("-", "_");
+      expect(digest).toBe(getShellVar("apps/web-public/public/install.sh", `BUN_SHA256_${target}`));
+    }
   });
 
   test("Bun: host-bundled runtime and container base match the mise pin", () => {

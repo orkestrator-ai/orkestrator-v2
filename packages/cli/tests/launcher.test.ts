@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -15,7 +15,7 @@ import path from "node:path";
 const LAUNCHER = path.resolve(import.meta.dir, "../bin/orkestrator-launcher.js");
 
 const FAKE_ENTRY = `
-import { readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const args = process.argv.slice(2);
 const packageRoot = path.resolve(import.meta.dir, "..");
@@ -41,6 +41,11 @@ if (mode.startsWith("update-to:")) {
   setTimeout(() => {
     const root = path.join(dataDir, "backend");
     const next = path.join(root, "releases", mode.slice("update-to:".length));
+    const staged = path.join(root, "next-service.json");
+    if (existsSync(staged)) {
+      renameSync(staged, path.join(root, "service.json"));
+      writeFileSync(path.join(packageRoot, "mode"), "good");
+    }
     const temporary = path.join(root, "current.tmp");
     rmSync(temporary, { force: true });
     symlinkSync(next, temporary);
@@ -76,6 +81,7 @@ async function release(version: string, mode: string): Promise<string> {
 
 async function setup(options: {
   current: string;
+  bun?: string;
   previous?: string;
   lastReady?: string;
   args?: string[];
@@ -93,7 +99,7 @@ async function setup(options: {
       version: 1,
       installGeneration: options.installGeneration,
       dataDir,
-      bun: process.execPath,
+      bun: options.bun ?? process.execPath,
       bunVersion: Bun.version,
       args: options.args ?? [],
       ...(options.rollbackTarget ? { rollbackTarget: options.rollbackTarget } : {}),
@@ -218,6 +224,91 @@ describe("orkestrator-launcher", () => {
     );
     expect(state?.rollback ?? null).toBeNull();
   }, 30_000);
+
+  test.each(["good", "crash"])(
+    "reloads Bun on self-update and restores it on rollback (%s)",
+    async (mode) => {
+      dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-runtime-"));
+      const root = path.join(dataDir, "backend");
+      await release("1.0.0", "update-to:2.0.0");
+      await release("2.0.0", mode);
+      const log = path.join(root, "invocations");
+      const runtime = async (name: string) => {
+        const file = path.join(root, name);
+        await writeFile(
+          file,
+          `#!/bin/sh\necho "${name} $2" >> "${log}"\nexec "${process.execPath}" "$@"\n`,
+          { mode: 0o700 },
+        );
+        return file;
+      };
+      const old = await runtime("old");
+      const next = await runtime("next");
+      await writeFile(
+        path.join(root, "next-service.json"),
+        JSON.stringify({
+          version: 1,
+          dataDir,
+          args: [],
+          bun: next,
+          bunVersion: "1.4.5",
+          rollbackTarget: { version: "1.0.0", args: [], bun: old, bunVersion: "1.4.4" },
+        }),
+      );
+      await setup({ current: "1.0.0", previous: "1.0.0", bun: old });
+      const state = () => readJson(path.join(root, "launcher-state.json"));
+      await until(() =>
+        mode === "good"
+          ? state()?.lastReadyVersion === "2.0.0"
+          : !!state()?.rollback && state()?.bootFailure === null,
+      );
+      const boots = mode === "good" ? ["old", "next"] : ["old", "next", "next", "old"];
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(
+        boots.flatMap((name) => [`${name} toolchain`, `${name} serve`]),
+      );
+      expect(readJson(path.join(root, "service.json"))).toMatchObject(
+        mode === "good" ? { bun: next, bunVersion: "1.4.5" } : { bun: old, bunVersion: "1.4.4" },
+      );
+    },
+    30_000,
+  );
+
+  test("an already-running legacy launcher reaches the selected Bun before importing the bundle", async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-legacy-"));
+    const dir = await release("2.0.0", "good");
+    const root = path.join(dataDir, "backend");
+    const pkg = path.join(dir, "node_modules/orkestrator");
+    const entry = path.join(pkg, "bin/orkestrator.js");
+    await copyFile(path.join(import.meta.dir, "../bin/orkestrator.js"), entry);
+    await writeFile(path.join(pkg, "package.json"), JSON.stringify({ version: "2.0.0" }));
+    await symlink(dir, path.join(root, "current"));
+    const bun = path.join(root, "bun-test");
+    await writeFile(bun, '#!/bin/sh\necho "$$ $2"\n', { mode: 0o700 });
+    await writeFile(path.join(root, "service.json"), JSON.stringify({ bun, bunVersion: "9.0.0" }));
+    for (const args of [
+      ["serve", "--standalone-updater", root],
+      ["toolchain", "install", "--data-dir", dataDir],
+    ]) {
+      const child = Bun.spawn([process.execPath, entry, ...args], { stdout: "pipe" });
+      expect(await child.exited).toBe(0);
+      expect((await new Response(child.stdout).text()).trim()).toBe(`${child.pid} ${args[0]}`);
+    }
+
+    // A legacy supervisor only restores the link. The previous entry must
+    // recover its runtime before importing anything, too.
+    await symlink(dir, path.join(root, "previous"));
+    const rollbackTarget = { version: "2.0.0", args: [], bun, bunVersion: "9.0.0" };
+    await writeFile(
+      path.join(root, "service.json"),
+      JSON.stringify({ bun: process.execPath, bunVersion: Bun.version, rollbackTarget }),
+    );
+    const restored = Bun.spawn([process.execPath, entry, "serve", "--standalone-updater", root], {
+      stdout: "pipe",
+    });
+    expect(await restored.exited).toBe(0);
+    expect((await new Response(restored.stdout).text()).trim()).toBe(`${restored.pid} serve`);
+    expect(readJson(path.join(root, "service.json"))).toMatchObject({ bun, bunVersion: "9.0.0" });
+  });
 
   test("forwards SIGTERM and exits with the backend", async () => {
     dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-"));

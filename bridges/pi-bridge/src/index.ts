@@ -46,6 +46,15 @@ installFatalRejectionGuard({ label: "[pi-bridge]", onRejection: logUnhandledReje
 
 // Importing this module from a test must not bind a port. The backend runs it
 // as a program; every other consumer imports it as a library.
-if (process.env.PI_BRIDGE_LIBRARY_ONLY !== "1") {
+if (process.argv[2] === "--settings-login") {
+  // Never forward an SDK error (it may include provider output). The exit
+  // code is the whole answer (SETTINGS_LOGIN_EXIT).
+  try {
+    const { runSettingsLogin } = await import("./settings-login.js");
+    process.exit(await runSettingsLogin(process.argv[3] ?? "", process.argv[4] ?? ""));
+  } catch {
+    process.exit(1);
+  }
+} else if (process.env.PI_BRIDGE_LIBRARY_ONLY !== "1") {
   await start();
 }

@@ -118,3 +118,34 @@ test("an unscoped sign-in runs on the window's own node", async () => {
   expect(workspace).toHaveBeenCalledWith("start_github_cli_login", {});
   expect(workspace.mock.calls.some(([command]) => command === "invoke_on_node")).toBe(false);
 });
+
+test("a paired worker defaults to OpenCode's headless method even from a local client", async () => {
+  render(
+    <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+      <OpenCodeProviderSignIn
+        provider={{
+          id: "openai",
+          label: "OpenAI",
+          connected: false,
+          storedLogin: false,
+          allowed: true,
+          methods: [
+            { index: 0, type: "oauth", label: "OpenCode browser login", prompts: [] },
+            { index: 1, type: "oauth", label: "ChatGPT (headless)", prompts: [] },
+          ],
+        }}
+        onSignedIn={() => {}}
+      />
+    </AccountMachineProvider>,
+  );
+  expect(
+    (await screen.findByRole("radio", { name: "ChatGPT (headless)" })).getAttribute("aria-checked"),
+  ).toBe("true");
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: /Continue in browser/ })),
+  );
+  const call = workspace.mock.calls.find(
+    ([, args]) => args?.command === "start_opencode_provider_login",
+  );
+  expect(call?.[1]).toMatchObject({ nodeId: "bk_worker", args: { method: 1 } });
+});

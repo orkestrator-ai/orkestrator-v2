@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { AgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
 import type { PlanUsageSnapshot } from "@orkestrator/protocol/plan-usage";
 
+import { HostProviderLogins } from "./host-provider-login.js";
 import { AgentAccountLastUsage } from "./last-usage.js";
 import { AgentAccountSharedUsage } from "./shared-usage.js";
 import type { AgentAccountLoginHandle } from "./login.js";
@@ -146,7 +147,7 @@ export class HostClaudeTokenDigests {
 
 /**
  * Agent-account state of one backend: the account mutation chain, the single
- * in-flight sign-in, per-account usage, plan usage (`planUsage`, `readPlanUsage`,
+ * in-flight account sign-in, per-platform host operations, per-account usage, plan usage (`planUsage`, `readPlanUsage`,
  * `lastUsage`), what was pushed into each container, the login refreshers its
  * keeper provides, and the coordinator homes whose Keychain login was already
  * removed. Owned by `BackendRuntime` as `accounts` and reached through
@@ -154,6 +155,7 @@ export class HostClaudeTokenDigests {
  * registrations: `index.ts` passes closures over its keeper.
  */
 export class AgentAccountsRuntime {
+  readonly hostLogins = new HostProviderLogins();
   readonly lastUsage = new AgentAccountLastUsage();
   /** The newest reading of each login identity, shared with other machines. */
   readonly sharedUsage = new AgentAccountSharedUsage();

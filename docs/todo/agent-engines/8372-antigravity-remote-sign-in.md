@@ -34,7 +34,9 @@ The run needs a real Google login, so it is an item in the
 route) cannot reliably sign agy in there, so its Antigravity sessions report
 sign-in required.
 
-**Context.** `openAgentSignInTerminal` in
+**Context.** Settings now uses [the machine’s sign-in card](../../architecture/agent-accounts.md#settings-sign-in-card)
+with `login --no-browser`. Live SSH verification is still separate.
+The older `openAgentSignInTerminal` in
 `apps/backend/src/core/agent-sign-ins.ts` opens a terminal tab running
 `AGY_CLI_DISABLE_AUTO_UPDATE=1 agy acp --login` in a running local
 environment of the machine whose backend answers, and refuses with "Start a

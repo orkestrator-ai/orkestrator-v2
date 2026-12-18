@@ -2491,13 +2491,13 @@ export class OrkestratorBackend {
     const dataDir = this.context.storage.getDataDir();
     const { vault, vaults, status } = await openCredentialVault({
       dataDir,
-      preference: portableWorker()
-        ? "memory"
-        : credentialVaultPreference(process.env, this.context.runtimeFlavor ?? "production"),
+      preference: credentialVaultPreference(
+        process.env,
+        this.context.runtimeFlavor ?? "production",
+      ),
     });
     if (this.shuttingDown) return;
     const service = new CredentialService({
-      portable: portableWorker(),
       records: this.context.storage.credentialRecordStore(),
       vault,
       vaults,

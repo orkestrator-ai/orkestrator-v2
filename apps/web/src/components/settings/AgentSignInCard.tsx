@@ -12,8 +12,7 @@
  *   says whether the active one is signed in.
  * - Cursor: the card wraps `CursorSdkSignIn`, passed as children.
  * - OpenCode: provider logins are listed under Provider sign-in below.
- * - Grok and Pi: the terminal command is named; their logins are interactive
- *   CLI flows Orkestrator does not drive.
+ * - Grok, Pi and Antigravity use the selected machine’s host sign-in.
  */
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, CircleHelp, KeyRound, Loader2, RefreshCw } from "lucide-react";
@@ -29,6 +28,7 @@ import type {
   NativeAgentAuthState,
   NativeAgentAuthStatus,
 } from "@orkestrator/protocol/native-agent";
+import { HostProviderSignIn } from "./HostProviderSignIn";
 import { SETTINGS_CARD_CLASS } from "./SettingsPageLayout";
 
 const STATE_LABELS: Record<NativeAgentAuthState, string> = {
@@ -105,6 +105,7 @@ export function AgentSignInCard({
 
   const signedIn = status?.state === "signed-in";
   const command = TERMINAL_COMMANDS[platform];
+  const hostLogin = platform === "grok" || platform === "pi" || platform === "antigravity";
 
   return (
     <section aria-label={`${label} sign-in`} className={cn(SETTINGS_CARD_CLASS, "p-4")}>
@@ -172,7 +173,7 @@ export function AgentSignInCard({
       {status && !signedIn && status.signIn?.hint && platform !== "cursor" ? (
         <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
           {status.signIn.hint}
-          {command ? (
+          {command && status.signIn.kind === "terminal" ? (
             <>
               {" "}
               Command:{" "}
@@ -182,6 +183,17 @@ export function AgentSignInCard({
             </>
           ) : null}
         </p>
+      ) : null}
+
+      {status &&
+      ((hostLogin && status.signIn?.kind !== "terminal") ||
+        ((platform === "claude" || platform === "codex") && status.signOut)) ? (
+        <HostProviderSignIn
+          key={JSON.stringify([machine, platform])}
+          platform={platform}
+          status={status}
+          onChange={reload}
+        />
       ) : null}
 
       {children ? <div className="mt-4">{children}</div> : null}

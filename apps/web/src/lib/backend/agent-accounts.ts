@@ -7,6 +7,8 @@ import type {
   AgentSignInTerminal,
   HostAgentSignIns,
   HostSignInPlatform,
+  HostProviderPlatform,
+  HostProviderAction,
   MachineAgentAccountsResult,
   PreferredAgentIdentities,
 } from "@orkestrator/protocol/agent-accounts";
@@ -38,6 +40,51 @@ export type { AccountMachine } from "./client";
  * one. The command-scope binding of `machineInvoker` (`./client`).
  */
 export const machineInvoke: MachineInvoke = machineInvoker(commandBackendClient);
+
+/** A machine-wide sign-in on the selected machine, with the same target
+ * resolution as account sign-in (routed writes included). */
+export function getHostProviderLogin(platform: HostProviderPlatform, machine?: AccountMachine) {
+  return accountsOn(commandBackendClient)(machine).get_host_provider_login({ platform });
+}
+
+export function startHostProviderLogin(
+  platform: HostProviderPlatform,
+  action: HostProviderAction,
+  providerId?: string,
+  apiKey?: string,
+  machine?: AccountMachine,
+) {
+  return accountsOn(commandBackendClient)(machine).start_host_provider_login({
+    platform,
+    action,
+    ...(providerId ? { providerId } : {}),
+    ...(apiKey ? { apiKey } : {}),
+  });
+}
+
+export function submitHostProviderLogin(
+  platform: HostProviderPlatform,
+  operationId: string,
+  code: string,
+  machine?: AccountMachine,
+) {
+  return accountsOn(commandBackendClient)(machine).submit_host_provider_login({
+    platform,
+    operationId,
+    code,
+  });
+}
+
+export function cancelHostProviderLogin(
+  platform: HostProviderPlatform,
+  operationId: string,
+  machine?: AccountMachine,
+) {
+  return accountsOn(commandBackendClient)(machine).cancel_host_provider_login({
+    platform,
+    operationId,
+  });
+}
 
 /** Every machine's accounts, collected by the command node. */
 export async function listMachineAgentAccounts(): Promise<MachineAgentAccountsResult> {

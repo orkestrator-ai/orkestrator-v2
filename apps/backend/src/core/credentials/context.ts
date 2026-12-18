@@ -66,7 +66,6 @@ export interface CredentialHost {
 }
 
 export interface CredentialServiceOptions {
-  portable?: boolean;
   records: CredentialRecordStore;
   /** Where saved connections' values live. */
   vault: CredentialVault;
@@ -93,7 +92,6 @@ type Waiter = () => void;
 
 /** The state the collaborators share. */
 export class CredentialContext {
-  readonly portable: boolean;
   readonly records: CredentialRecordStore;
   readonly vault: CredentialVault;
   private readonly vaults: CredentialServiceOptions["vaults"];
@@ -113,7 +111,6 @@ export class CredentialContext {
   private stopped = false;
 
   constructor(options: CredentialServiceOptions) {
-    this.portable = options.portable === true;
     this.records = options.records;
     this.vault = options.vault;
     this.vaults = options.vaults;

@@ -897,11 +897,17 @@ describe("rewinding to an earlier step", () => {
           applyAgentKeyInformationUpdate(snapshot, {
             issues: [{ issue: "A", status: "resolved", resolution: "Fixed A" }],
           });
+          // Build is the stage that writes the summary: record the brief as
+          // it would have been while Build ran. Written as the completed
+          // pipeline's PR stage, the summary would be refused.
+          snapshot.phase = "building";
           applyAgentKeyInformationUpdate(snapshot, {
             summary: "Build summary",
             workDone: ["Build work"],
             tests: [{ name: "Build test", result: "passed" }],
           });
+          expect(snapshot.keyInformation?.updates.at(-1)?.author).toBe("build");
+          snapshot.phase = "complete";
           snapshot.iteration = 2;
           snapshot.sessions.push({
             ...old,

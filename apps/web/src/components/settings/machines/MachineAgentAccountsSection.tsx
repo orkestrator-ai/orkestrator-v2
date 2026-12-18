@@ -8,18 +8,11 @@
  *
  * Kept current by each machine's `agent-accounts-changed` event, relayed by
  * the command node: an event (or a possible gap) re-reads that machine only.
- * Grok and Pi have no accounts; their sign-in state is shown read-only, with a
- * terminal sign-in on the machine.
- *
- * A preferred login per platform (an email, kept by the machine answering)
- * flags machines on another login and offers to switch the ones that have
- * it. It is chosen in the "By account" view and never switches anything by
- * itself.
+ * Grok and Pi open their own sign-in cards on the selected machine.
  */
 import { AutoSwitchBadge } from "@/components/settings/AutoSwitchBadge";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, LogIn, RefreshCw, Star } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -32,13 +25,8 @@ import { listMachineAgentAccounts, setPreferredAgentIdentity } from "@/lib/backe
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { inMachineOrder } from "@/lib/federation/sidebar-layout";
 import { usePortalLayout } from "@/lib/portal/portal-layout";
-import { requestCloseGlobalSettings, requestGlobalSettings } from "@/lib/settings-navigation";
+import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { useAccountMachineStore } from "@/components/settings/account-machine";
-import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
-import { uiStore } from "@/stores/uiStore";
-import { isCommandNodeSelection } from "@/stores/windowSelectionStore";
-import { getWindowScope } from "@/lib/node-scope/app-window-scope";
-import { appCommandScope } from "@/lib/node-scope-slots";
 import { cn } from "@/lib/utils";
 import {
   isPreferredIdentity,
@@ -79,7 +67,7 @@ export { accountOptionLabel };
 /** Open the platform's own settings section on one machine, to add or manage its accounts. */
 function manageOn(
   machine: MachineAgentAccounts,
-  platform: AgentAccountPlatform,
+  platform: AgentAccountPlatform | HostSignInPlatform,
   onManage?: () => void,
 ) {
   useAccountMachineStore.getState().choose(machineTarget(machine));
@@ -543,36 +531,6 @@ function PreferredSummary({
   );
 }
 
-/** Show the environment a sign-in terminal opened in, on whichever machine it is. */
-function showSignInTerminal(
-  machine: MachineAgentAccounts,
-  terminal: { projectId: string; environmentId: string },
-) {
-  requestCloseGlobalSettings();
-  if (machine.self) {
-    useRemoteWorkspaceStore.getState().showLocal();
-    // This window's own node.
-    const ui = appCommandScope().store(uiStore).getState();
-    ui.selectProject(terminal.projectId);
-    ui.selectEnvironment(terminal.environmentId);
-    return;
-  }
-  useRemoteWorkspaceStore.getState().open(machine.nodeId, {
-    projectId: terminal.projectId,
-    environmentId: terminal.environmentId,
-  });
-}
-
-/** The environment on screen, when it is on `machine`: a sign-in terminal prefers it. */
-function environmentOnScreen(machine: MachineAgentAccounts): string | undefined {
-  const windowScope = getWindowScope();
-  const selection = windowScope.selection.get();
-  const onMachine = machine.self
-    ? isCommandNodeSelection(windowScope, selection)
-    : selection?.nodeId === machine.nodeId;
-  return onMachine ? (selection?.environmentId ?? undefined) : undefined;
-}
-
 export function MachineAgentAccountsSection({
   /** Show one machine only, for its own settings dialog. */
   nodeId,
@@ -830,30 +788,6 @@ export function MachineAgentAccountsSection({
     end(key);
   };
 
-  const signIn = async (machine: MachineAgentAccounts, platform: HostSignInPlatform) => {
-    const key = `${machine.nodeId}:${platform}`;
-    if (!begin(key)) return;
-    setError(null);
-    try {
-      const terminal = await nodeBackend.openAgentSignInTerminal(
-        platform,
-        machineTarget(machine),
-        environmentOnScreen(machine),
-      );
-      onManage?.();
-      showSignInTerminal(machine, terminal);
-      toast.info(
-        platform === "pi"
-          ? `Run /login in the Pi terminal on ${machine.name}.`
-          : `Finish the Grok sign-in in the terminal on ${machine.name}.`,
-      );
-    } catch (cause) {
-      if (mounted.current) setError(`${machine.name}: ${messageOf(cause)}`);
-    } finally {
-      end(key);
-    }
-  };
-
   const shown = inMachineOrder(
     (machines ?? []).filter((machine) =>
       selfOnly ? machine.self : nodeId ? machine.nodeId === nodeId : true,
@@ -1000,7 +934,7 @@ export function MachineAgentAccountsSection({
                         machine={machine}
                         platform={platform}
                         busy={busy.has(`${machine.nodeId}:${platform}`)}
-                        onSignIn={() => void signIn(machine, platform)}
+                        onSignIn={() => manageOn(machine, platform, onManage)}
                       />
                     </td>
                   ))}

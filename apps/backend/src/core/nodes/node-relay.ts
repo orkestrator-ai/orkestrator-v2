@@ -665,7 +665,7 @@ export async function relayHttp(
       // Checked on the decoded body, so a gzip body cannot hide an entry.
       if (target.portableWorker) {
         for (const entry of entries) {
-          const refusal = portableDispatchRefusal(entry.command, entry.args);
+          const refusal = portableDispatchRefusal(entry.command);
           if (refusal !== null) {
             json(response, 403, { error: refusal });
             return true;

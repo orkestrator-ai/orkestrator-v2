@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createCredentialHarness } from "./credentials/service-test-support.js";
+import { createCommandRegistry } from "./commands/registry.js";
+import type { CommandContext } from "./commands/context.js";
 import { readStoredNodeRegistry } from "./nodes/node-store-format.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -109,50 +112,24 @@ test("pair, attach, re-pair the same installation and refuse command handover on
       routes: [{ ...route, origin: "https://other.example.ts.net" }],
     }),
   ).rejects.toThrow("fresh code");
-  const link = controller.service.link(nodeId)!;
-  await expect(link.invoke("set_anthropic_api_key", { apiKey: "fixture" })).rejects.toThrow(
-    "cannot receive",
-  );
-  expect(leaf.received.some((call) => call.command === "set_anthropic_api_key")).toBe(false);
   leaf.token = "orkworker_" + "z".repeat(43);
   await controller.service.updateNode({ nodeId, token: code });
   expect((await controller.storage.getNodeRegistry()).nodes[0]?.credential?.token).toBe(leaf.token);
 });
 
-test("the controller refuses credential copies before serialization but admits temporary development grants and upgrades", () => {
-  for (const name of [
-    "set_cursor_api_key",
-    "set_anthropic_api_key",
-    "set_opencode_provider_api_key",
-    "set_opencode_zen_api_key",
-    "set_github_token",
-    "set_worker_github_access",
-    "set_command_node_enabled",
-    "connect_linear",
-    "add_node",
-    "update_node",
-    "create_credential_connection",
-    "replace_credential_connection_value",
-    "accept_command_handover",
-  ])
-    expect(() => assertPortableDispatch(name, {})).toThrow();
-  for (const source of [
-    { kind: "connection" },
-    { kind: "value", value: "dev", saveAs: { name: "save" } },
-    { kind: "value", value: "sk-test" },
-  ])
-    expect(() => assertPortableDispatch("approve_credential_request", { source })).toThrow();
-  assertPortableDispatch("approve_credential_request", {
-    source: { kind: "value", value: "temporary-development-token" },
-  });
-  assertPortableDispatch("request_host_update", { drain: "when-idle" });
-});
-
-// Argument names that carry a key, token or password. Every command whose
-// arguments use one is either refused on a portable worker or exempted here
-// with the reason it hands the worker no lasting secret.
+// Classify credential-bearing writes explicitly, including opaque approval
+// sources and connection values whose field names alone don't identify them.
 const SECRET_ARGUMENT = /(^key$|apikey|token|secret|password|passphrase|privatekey|credential)/i;
 const SECRET_NAME_EXEMPTIONS: Record<string, string> = {
+  start_host_provider_login: "Pi provider key sent to the machine’s credential store",
+  set_cursor_api_key: "leaf-owned Cursor key",
+  set_anthropic_api_key: "leaf-owned Anthropic key",
+  set_opencode_provider_api_key: "leaf-owned provider login",
+  set_opencode_zen_api_key: "leaf-owned Zen key",
+  connect_linear: "leaf-owned Linear connection",
+  create_credential_connection: "leaf vault, admin only",
+  replace_credential_connection_value: "leaf vault, admin only",
+  approve_credential_request: "leaf grant policy and human approval",
   changes_apply_restore: "actionToken is a one-time confirmation of a shown change",
   design_cancel: "token names a design operation",
   design_execute: "token names a design operation",
@@ -200,11 +177,11 @@ test("every secret-bearing command is refused on a portable worker or exempted w
   const manifest = JSON.parse(readFileSync(path.join(contracts, "manifest.json"), "utf8")) as {
     commands: Record<string, { read: boolean; argsDigest: string }>;
   };
-  // Only the private paired protocol may carry a token after opt-in.
+  // Only the private paired protocol may provision GitHub access after opt-in.
   expect(PORTABLE_REFUSED_COMMANDS.has("set_worker_github_access")).toBe(true);
   expect(manifest.commands.set_worker_github_access?.read).toBe(false);
-  // A worker never signs itself in: access comes from a trusting command node.
-  expect(() => assertPortableDispatch("start_github_cli_login", {})).toThrow(
+  // A worker never signs itself in to GitHub: access comes from a trusting command node.
+  expect(() => assertPortableDispatch("start_github_cli_login")).toThrow(
     "administrative credentials",
   );
   const unclassified: string[] = [];
@@ -225,10 +202,10 @@ test("every secret-bearing command is refused on a portable worker or exempted w
   for (const command of [...PORTABLE_REFUSED_COMMANDS, ...Object.keys(SECRET_NAME_EXEMPTIONS)])
     expect({ command, known: command in manifest.commands }).toEqual({ command, known: true });
   for (const command of PORTABLE_REFUSED_COMMANDS)
-    expect(() => assertPortableDispatch(command, {})).toThrow("Portable workers cannot receive");
+    expect(() => assertPortableDispatch(command)).toThrow("Portable workers cannot receive");
 });
 
-test("connect_linear and other setters never reach a paired worker over its link", async () => {
+test("paired writes persist on the worker and return metadata only, GitHub and topology stay restricted", async () => {
   const net = new TestNodeNetwork();
   const leaf = await net.add("worker", { extra: { portable: true } });
   leaf.origin = route.origin;
@@ -239,14 +216,60 @@ test("connect_linear and other setters never reach a paired worker over its link
   });
   const { nodeId } = await controller.service.addNode({ routes: [route], token: code });
   const link = controller.service.link(nodeId)!;
-  for (const [command, args] of [
-    ["connect_linear", { apiKey: "lin_api_fixture" }],
-    ["set_github_token", { token: "fixture" }],
-    ["set_opencode_zen_api_key", { apiKey: "fixture" }],
-    ["set_command_node_enabled", { enabled: true }],
-  ] as const)
-    await expect(link.invoke(command, args)).rejects.toThrow("cannot receive");
-  expect(leaf.received.map((call) => call.command)).not.toContain("connect_linear");
+  const h = await createCredentialHarness();
+  const original = globalThis.fetch;
+  const drain = { requestDrain() {} };
+  const context = {
+    storage: h.storage,
+    credentials: h.service,
+    runtime: { linearMergedLabels: drain, linearCompletionComments: drain },
+  } as unknown as CommandContext;
+  const registry = createCommandRegistry();
+  const secret = "fixture-provider-secret";
+  const linear = "lin_api_fixture";
+  try {
+    globalThis.fetch = (async () =>
+      Response.json({
+        data: { viewer: { id: "viewer", name: "Worker", email: "worker@example.test" } },
+      })) as unknown as typeof fetch;
+    const send = async (command: string, args: Record<string, unknown>) => {
+      leaf.commands.set(command, (input) => registry.get(command)!(input, context));
+      const result = await link.invoke(command, args);
+      expect(JSON.stringify(result)).not.toContain(secret);
+      expect(JSON.stringify(result)).not.toContain(linear);
+      return result;
+    };
+    for (const [command, field] of [
+      ["set_anthropic_api_key", "anthropicApiKey"],
+      ["set_opencode_zen_api_key", "openCodeZenApiKey"],
+      ["set_cursor_api_key", "cursorApiKey"],
+    ] as const) {
+      await send(command, { apiKey: secret });
+      expect((await h.storage.loadConfig()).global[field]).toBe(secret);
+      await send(command, { apiKey: null });
+      expect((await h.storage.loadConfig()).global[field]).toBeUndefined();
+    }
+    await send("connect_linear", { apiKey: linear });
+    expect((await h.storage.kanban.getLinearAuth())?.apiKey).toBe(linear);
+    await send("disconnect_linear", {});
+    expect((await h.storage.kanban.getLinearAuth())?.apiKey).toBeFalsy();
+    await send("create_credential_connection", { name: "Worker", value: secret });
+    const [connection] = h.service.overview().connections;
+    expect(h.vault.size()).toBe(1);
+    await send("replace_credential_connection_value", {
+      id: connection!.id,
+      revision: connection!.revision,
+      value: secret + "2",
+    });
+    const [updated] = h.service.overview().connections;
+    await send("delete_credential_connection", { id: updated!.id, revision: updated!.revision });
+    expect(h.service.overview().connections).toHaveLength(0);
+  } finally {
+    globalThis.fetch = original;
+    await h.close();
+  }
+  for (const command of PORTABLE_REFUSED_COMMANDS)
+    await expect(link.invoke(command, {})).rejects.toThrow("cannot receive");
   expect(leaf.received.some((call) => PORTABLE_REFUSED_COMMANDS.has(call.command))).toBe(false);
   // The relay sees the flag through the link's transport, and the view marks the worker.
   expect(link.transport()?.portableWorker).toBe(true);

@@ -108,7 +108,7 @@ afterAll(() => {
 
 const { MachineAgentAccountsSection, groupAccountsByIdentity, preferredStatus } =
   await import("./MachineAgentAccountsSection");
-const { useRemoteWorkspaceStore } = await import("@/stores/remoteWorkspaceStore");
+const { useAccountMachineStore } = await import("../account-machine");
 
 const WORK = "11111111-2222-4333-8444-555555555555";
 
@@ -266,7 +266,7 @@ describe("MachineAgentAccountsSection", () => {
     expect(row.textContent).toContain("VPS: not connected");
   });
 
-  test("shows Grok and Pi read-only and opens a sign-in terminal on that machine", async () => {
+  test("opens the Grok settings for the selected machine without a terminal", async () => {
     machines[0] = {
       ...machines[0]!,
       signIns: { grok: { state: "signed-in", source: "XAI_API_KEY" } },
@@ -282,24 +282,9 @@ describe("MachineAgentAccountsSection", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Sign in to Grok Build on MBP3" }));
     });
-    await waitFor(() =>
-      expect(calls).toContainEqual({
-        command: "invoke_on_node",
-        args: {
-          nodeId: "node-leaf",
-          command: "open_agent_sign_in_terminal",
-          args: { platform: "grok" },
-          requestKey: expect.any(String),
-        },
-      }),
-    );
-    await waitFor(() =>
-      expect(useRemoteWorkspaceStore.getState().active).toEqual({
-        nodeId: "node-leaf",
-        projectId: "project-leaf",
-        environmentId: "env-leaf",
-      }),
-    );
+    expect(useAccountMachineStore.getState().chosen).toBe("node-leaf");
+    expect(calls.some((call) => call.args.command === "open_agent_sign_in_terminal")).toBe(false);
+    useAccountMachineStore.getState().choose(undefined);
   });
 });
 

@@ -175,6 +175,33 @@ describe("credentialVaultPreference", () => {
   });
 });
 
+describe("portable worker vault", () => {
+  // The backend's startCredentials composes exactly these two calls. A worker
+  // container has no secret service, so production falls back to files on
+  // its volume; values must outlive a restart, including their replacement
+  // and removal.
+  test("a worker without a keychain saves to files that survive restart", async () => {
+    const dataDir = await tempDir();
+    const preference = credentialVaultPreference(
+      { ORKESTRATOR_PORTABLE_WORKER: "1" },
+      "production",
+    );
+    expect(preference).toBe("auto");
+    const open = () =>
+      openCredentialVault({ dataDir, preference, secrets: fakeSecrets({ fail: true }) });
+    const first = await open();
+    expect(first.vault.kind).toBe("file");
+    expect(first.status).toMatchObject({ durable: "file", canSave: true });
+    const id = newCredentialEntryId();
+    await first.vault.put(id, "fixture-first");
+    expect(await (await open()).vault.get(id)).toBe("fixture-first");
+    await (await open()).vault.put(id, "fixture-second");
+    expect(await (await open()).vault.get(id)).toBe("fixture-second");
+    await (await open()).vault.delete(id);
+    expect(await (await open()).vault.get(id)).toBeNull();
+  });
+});
+
 async function approveSaved(h: CredentialHarness, service: CredentialService, id: string) {
   const request = await service.requestAccess(h.caller, {
     label: "Fixture service",

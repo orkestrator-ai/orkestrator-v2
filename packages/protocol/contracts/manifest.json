@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1163,
-    "defined": 1163,
+    "commands": 1167,
+    "defined": 1167,
     "untyped": 0,
     "events": 49
   },
@@ -818,6 +818,15 @@
       "critical": ["operationId"],
       "argsDigest": "sha256:5954757becb50d4e571ac620d28572f484aebf691603e9a628a4cc5e07040d31",
       "resultDigest": "sha256:12f3ae127865506d550dec13b51bea2ff19071626c5265a405ac0202e1164a1d"
+    },
+    "cancel_host_provider_login": {
+      "domain": "accounts",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:5af38bccc9b9e0ea419f9bb30d745c4a251cbad22c8982a20452c72a2e4d4973",
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
     "cancel_host_update": {
       "domain": "system",
@@ -4073,6 +4082,15 @@
       "critical": [],
       "argsDigest": "sha256:970afb9bf08a7c1ca3ed9586215d5e22404d1ac98a57d26ea57d140d63139346",
       "resultDigest": "sha256:df66df8bec205ae124c7659988d3fe246d103aa8e7bb4dc0a7be38270d82d248"
+    },
+    "get_host_provider_login": {
+      "domain": "accounts",
+      "since": 1,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:7512c151b1dbba076be4e1d083d2ace9ff08f917dc3d05476a730da265f3c64f",
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
     "get_host_restart_impact": {
       "domain": "system",
@@ -9120,6 +9138,15 @@
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:7b5d1c1365f43a61a2bee31972e95e7aee5cd49e829fc35a073d1b89c40904b8"
     },
+    "start_host_provider_login": {
+      "domain": "accounts",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:189df6eaed5d39618ea178add67ea65c23933e34ad6d5cb7d043a7c2cb345baf",
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
+    },
     "start_host_toolchain_repair": {
       "domain": "system",
       "since": 1,
@@ -9629,6 +9656,15 @@
       "critical": ["comments", "commitId"],
       "argsDigest": "sha256:e7b9e34e2d78451c0104e1fc7cb8308440627236eb99351a556a9cbe6b1f2626",
       "resultDigest": "sha256:2c28bc10054ea530890dd40cb2596ca9d8acb831231b24b238c7a31ba883fbbc"
+    },
+    "submit_host_provider_login": {
+      "domain": "accounts",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:5088c185003324e15e7c3e9a9e872ed72d92045757529e642faeb22d7f87b029",
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
     "submit_opencode_provider_login_code": {
       "domain": "accounts",

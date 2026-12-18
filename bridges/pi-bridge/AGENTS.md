@@ -46,12 +46,20 @@ rather than a name, and "signed in" is one answer per provider.
   developer's saved default or writes `auth.json`/`models-store.json` into
   their `~/.pi/agent`. A focused `bun test` outside `test:bridge` should add
   `--preload ./src/testing/test-isolation.ts` or isolate its own directory.
-- `credentials.ts` reports per-provider status and deliberately implements no
-  sign-in. Pi's login is an interactive multi-step prompt flow with no
-  counterpart in Orkestrator's session surface, and the credential it writes is
-  account-wide rather than per-environment. Users sign in with `/login` in a Pi
-  terminal tab or by writing `auth.json`; containers are handed the resulting
-  directory as a bind mount.
+- `credentials.ts` reports per-provider status. Settings uses a separate
+  `--settings-login` child (`settings-login.ts`) for one account-wide SDK
+  login or logout. Keep keys and pasted codes on stdin and out of progress
+  replies; its exit code (`SETTINGS_LOGIN_EXIT`) is the whole answer. A key is
+  stored through `literalConfigValue`, because Pi runs a stored value that
+  starts with `!` as a shell command and expands `$NAME` from the environment.
+  It accepts exactly one secret: a key setup that asks for anything else
+  (Bedrock, Cloudflare, Vertex) exits `NEEDS_MORE` before Pi stores anything.
+  OpenAI's ChatGPT login gets Pi's own device ID (`getOrCreateDeviceId`). A
+  cancel is SIGTERM, which aborts the SDK's signal: Pi either stops before its
+  store write or finishes it, so never SIGKILL a child that may be writing. A
+  `CredentialSynchronizationError` means the store changed, so it exits
+  `SAVED`. Pi terminals also support `/login`. Containers receive a restricted
+  copy of the provider inputs.
 
 ## One row per model response
 

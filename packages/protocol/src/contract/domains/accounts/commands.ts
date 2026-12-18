@@ -37,6 +37,7 @@ import {
   CursorSdkAuthStatusSchema,
   CursorSdkLoginProgressSchema,
   HostAgentSignInsSchema,
+  HostProviderLoginProgressSchema,
   MachineAgentAccountsResultSchema,
   OpenCodeProviderAuthSnapshotSchema,
   OpenCodeProviderLoginProgressSchema,
@@ -106,6 +107,59 @@ export const readHostAgentSignInsCommand = defineCommand({
   read: true,
   args: NoArgs,
   result: HostAgentSignInsSchema,
+  critical: [],
+});
+
+export const startHostProviderLoginCommand = defineCommand({
+  domain: accountsDomain,
+  name: "start_host_provider_login",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    platform: Schema.String,
+    action: Schema.String,
+    providerId: optionalUnknown,
+    apiKey: optionalUnknown,
+  }),
+  result: HostProviderLoginProgressSchema,
+  critical: [],
+});
+
+export const getHostProviderLoginCommand = defineCommand({
+  domain: accountsDomain,
+  name: "get_host_provider_login",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ platform: Schema.String }),
+  result: HostProviderLoginProgressSchema,
+  critical: [],
+});
+
+export const submitHostProviderLoginCommand = defineCommand({
+  domain: accountsDomain,
+  name: "submit_host_provider_login",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    platform: Schema.String,
+    operationId: Schema.String,
+    code: Schema.Unknown,
+  }),
+  result: HostProviderLoginProgressSchema,
+  critical: [],
+});
+
+export const cancelHostProviderLoginCommand = defineCommand({
+  domain: accountsDomain,
+  name: "cancel_host_provider_login",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({ platform: Schema.String, operationId: Schema.String }),
+  result: HostProviderLoginProgressSchema,
   critical: [],
 });
 
@@ -521,6 +575,10 @@ export const ACCOUNTS_COMMANDS = [
   listMachineAgentAccountsCommand,
   setPreferredAgentIdentityCommand,
   readHostAgentSignInsCommand,
+  startHostProviderLoginCommand,
+  getHostProviderLoginCommand,
+  submitHostProviderLoginCommand,
+  cancelHostProviderLoginCommand,
   openAgentSignInTerminalCommand,
   getNativeAgentSessionAccountCommand,
   setActiveAgentAccountCommand,

@@ -31,6 +31,10 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   list_machine_agent_accounts: [],
   set_preferred_agent_identity: ["platform", "email"],
   read_host_agent_sign_ins: [],
+  start_host_provider_login: ["platform", "action", "providerId", "apiKey"],
+  get_host_provider_login: ["platform"],
+  submit_host_provider_login: ["platform", "operationId", "code"],
+  cancel_host_provider_login: ["platform", "operationId"],
   open_agent_sign_in_terminal: ["platform", "environmentId"],
   get_native_agent_session_account: ["environmentId", "agent"],
   set_active_agent_account: ["platform", "accountId"],
@@ -86,8 +90,8 @@ const snapshot = {
 };
 
 describe("accounts definitions", () => {
-  it("cover the 36 accounts commands once, each in version 1 of the domain", () => {
-    expect(ALL).toHaveLength(36);
+  it("cover the 40 accounts commands once, each in version 1 of the domain", () => {
+    expect(ALL).toHaveLength(40);
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(FORMER_KEYS).sort());
     for (const def of ALL) {
       expect({ since: def.since, version: def.domain.version, min: def.domain.min }).toEqual({

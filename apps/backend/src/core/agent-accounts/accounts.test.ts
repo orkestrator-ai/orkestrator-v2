@@ -26,7 +26,10 @@ import {
   renameAgentAccount,
   setActiveAgentAccount,
   startAgentAccountLogin,
+  submitAgentAccountLoginCode,
 } from "./accounts.js";
+import { readAgentSignInStatus } from "../agent-sign-in-status.js";
+import { activeAgentAccountInputRoots } from "./containers.js";
 import { applyActiveAgentAccountEnvironment } from "./active.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import type { SpawnLike } from "./login.js";
@@ -969,6 +972,48 @@ describe("agent accounts", () => {
       ["codex", "default", true, true],
     ]);
   });
+
+  test.each(["claude", "codex"] as const)(
+    "worker Settings completes %s login, selects it for both launch paths and removes it",
+    async (platform) => {
+      const progress = await startAgentAccountLogin(context, platform, {
+        executable: platform,
+        spawnImpl:
+          platform === "claude"
+            ? fakeClaudeLogin("worker")
+            : fakeCodexLogin(codexAuth("worker@example.test", "worker")),
+      });
+      const snapshot = agentAccountLoginProgress(context);
+      expect(snapshot.url).toBe(
+        platform === "claude"
+          ? "https://claude.com/cai/oauth/authorize?state=test"
+          : "https://auth.openai.com/codex/device",
+      );
+      if (platform === "claude") submitAgentAccountLoginCode(context, "fixture-code");
+      else expect(snapshot.userCode).toBe("ABCD-EFGH1");
+      expect((await settledLogin()).state).toBe("succeeded");
+      await setActiveAgentAccount(context, platform, progress.accountId!);
+      const read = () =>
+        readAgentSignInStatus(platform, {
+          portable: true,
+          env: {},
+          listAccounts: () => listAgentAccounts(context),
+          cursorStatus: async () => ({ authenticated: false, source: "none" }),
+        });
+      expect((await read()).state).toBe("signed-in");
+      const env: NodeJS.ProcessEnv = {};
+      await applyActiveAgentAccountEnvironment(context, platform, env);
+      const home = platform === "claude" ? env.CLAUDE_CONFIG_DIR : env.CODEX_HOME;
+      expect(home).toContain(progress.accountId!);
+      const containerKey = platform === "claude" ? "claudeAccountHome" : "codexAccountHome";
+      expect((await activeAgentAccountInputRoots(context))[containerKey]).toBe(home);
+      await setActiveAgentAccount(context, platform, "default");
+      await removeAgentAccount(context, platform, progress.accountId!);
+      expect((await read()).state).toBe("signed-out");
+      expect((await activeAgentAccountInputRoots(context))[containerKey]).toBeUndefined();
+      await expect(fs.stat(home!)).rejects.toThrow("ENOENT");
+    },
+  );
 
   test("a device-code sign-in adds an account named after its login", async () => {
     const progress = await addCodexAccount("second@example.com", "acct-2");

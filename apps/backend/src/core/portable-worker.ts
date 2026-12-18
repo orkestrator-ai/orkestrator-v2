@@ -235,10 +235,9 @@ export function assertPortableRegistry(registry: {
 }
 
 /**
- * Commands that would hand a portable worker a long-lived secret or another
- * machine's credential. A new command whose arguments carry a key, token or
- * password must be named here or in the test's reviewed exemptions
- * (`portable-worker.test.ts`, "every secret-bearing command is classified").
+ * A worker cannot become a controller or bypass its separate GitHub trust
+ * protocol. Provider credentials and integrations use ordinary leaf policy.
+ * The manifest test requires a classification for new secret-bearing commands.
  */
 export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
   "accept_command_handover",
@@ -248,49 +247,21 @@ export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
   "set_worker_github_access",
   // GitHub access comes only from a command node that trusts this host.
   "start_github_cli_login",
-  "set_cursor_api_key",
-  "set_opencode_provider_api_key",
-  "set_opencode_zen_api_key",
-  "set_anthropic_api_key",
   "set_github_token",
-  "connect_linear",
-  "create_credential_connection",
-  "replace_credential_connection_value",
 ]);
 
-// Run before serialization on the controller, in its relay, and again on the
-// worker for every caller (a direct workspace grant never passes the
-// controller). The ordinary approval card already carries the human's
-// decision, request revision, expiry and use limit. Never turn that into a
-// saved credential or an account transfer.
-export function assertPortableDispatch(command: string, args: Record<string, unknown>): void {
+// Enforce the same boundary on the paired link, relay and direct gateway.
+export function assertPortableDispatch(command: string): void {
   if (PORTABLE_REFUSED_COMMANDS.has(command))
     throw new Error(
-      "Portable workers cannot receive administrative credentials or saved connections.",
-    );
-  if (command !== "approve_credential_request") return;
-  const source = args.source as Record<string, unknown> | null;
-  if (source?.kind !== "value" || source.saveAs != null || typeof source.value !== "string")
-    throw new Error("Approve a temporary development credential without saving it on this worker.");
-  // Reject recognisable provider and private-key material, even when
-  // pasted in the wrong card. Opaque credentials cannot be classified.
-  if (
-    /^\s*(?:sk-|xai-|tskey-|orkworker_|orkpair_|lin_api_|-----BEGIN .*PRIVATE KEY|[[{])/i.test(
-      source.value,
-    )
-  )
-    throw new Error(
-      "Do not transfer provider logins, key files or infrastructure credentials to a worker.",
+      "Portable workers cannot receive administrative credentials or direct GitHub logins.",
     );
 }
 
 /** {@link assertPortableDispatch} as a refusal message, or null when admitted. */
-export function portableDispatchRefusal(
-  command: string,
-  args: Record<string, unknown>,
-): string | null {
+export function portableDispatchRefusal(command: string): string | null {
   try {
-    assertPortableDispatch(command, args);
+    assertPortableDispatch(command);
     return null;
   } catch (error) {
     return error instanceof Error ? error.message : "Refused on a portable worker.";

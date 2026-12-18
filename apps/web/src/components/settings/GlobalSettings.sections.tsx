@@ -720,7 +720,7 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
             reloadToken={planUsageRefreshToken}
           />
         ) : null}
-        {platform === "opencode" ? <OpenCodeProvidersSection /> : null}
+        {platform === "opencode" ? <OpenCodeProvidersSection onChanged={accountsChanged} /> : null}
       </SettingField>
       <AgentPlatformPane
         platform={platform}

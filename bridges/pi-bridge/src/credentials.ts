@@ -3,13 +3,8 @@
  *
  * Pi is a harness in front of other people's models rather than a vendor with
  * an account of its own, so "signed in" is not one boolean — it is one answer
- * per provider. Sign-in itself is deliberately not served here: Pi's login is
- * an interactive multi-step prompt flow (`select`, `text`, `secret`) whose
- * shape has no counterpart in Orkestrator's session surface, and the
- * credential it writes is account-wide rather than per-environment. Users sign
- * in with `pi` itself — the `/login` slash command in a Pi terminal tab — or
- * by putting a key in `auth.json` or the provider's environment variable, and
- * containers are handed the resulting config directory.
+ * per provider. Settings runs an independent SDK operation in settings-login.ts.
+ * Pi terminals can also sign in with /login.
  *
  * Nothing here logs, returns or persists a key. `authStatus` reports only
  * which providers are configured and how.
@@ -49,7 +44,7 @@ export const NOT_AUTHENTICATED_MESSAGE =
   "Pi has no signed-in model provider. Sign in with /login in a Pi terminal tab, " +
   "or set the provider's API key.";
 
-/** Pi's login is its own interactive `/login`, so the route is always a terminal. */
+/** In-session recovery still offers Pi's terminal. Settings handles the machine login separately. */
 export const PI_SIGN_IN: NativeAgentSignInRoute = {
   kind: "terminal",
   hint: "Open a Pi terminal tab and run /login.",

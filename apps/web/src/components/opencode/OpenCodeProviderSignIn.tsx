@@ -88,14 +88,14 @@ export function OpenCodeProviderSignIn({
   onCancel?: () => void;
 }) {
   const nodeBackend = useScopeBackend();
-  // The node whose OpenCode signs in (the command node until the account
-  // stores are scoped).
-  const remote = isRemoteGatewayConnection(useScopesWithCommandFallback().scope);
+  const { machine } = useAccountMachine();
+  const remoteGateway = isRemoteGatewayConnection(useScopesWithCommandFallback().scope);
+  const remote = Boolean(machine) || remoteGateway;
   const [methodIndex, setMethodIndex] = useState(
     () =>
       (remote
         ? provider.methods.find(
-            (method) => method.type === "oauth" && /headless|device|code/i.test(method.label),
+            (method) => method.type === "oauth" && /headless|device|\bcode\b/i.test(method.label),
           )
         : undefined
       )?.index ??
@@ -110,7 +110,6 @@ export function OpenCodeProviderSignIn({
   const [copied, setCopied] = useState<"code" | "link" | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const login = useOpenCodeProviderLogin(provider.id, onSignedIn);
-  const { machine } = useAccountMachine();
   const keyId = useId();
 
   const method: OpenCodeProviderAuthMethod | undefined = provider.methods.find(

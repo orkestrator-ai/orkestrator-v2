@@ -198,6 +198,7 @@ export class BackendRuntime {
    * touches a container.
    */
   shutdown(): void {
+    this.accounts.hostLogins.shutdown();
     this.tabLaunchShutdown.abort();
     this.diffStats.shutdown();
     this.changeTracking?.shutdown();

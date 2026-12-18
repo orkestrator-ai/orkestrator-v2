@@ -63,6 +63,73 @@ export const nodeDiagnosticsSchema = Schema.Struct({
 });
 export type NodeDiagnostics = typeof nodeDiagnosticsSchema.Type;
 
+/**
+ * What a leaf may send for one snapshot, field by field. The leaf already
+ * keeps within these; the command node checks them on receipt, because the
+ * schema alone admits any length and a faulty leaf's snapshot reaches both a
+ * coordinator's tool result and the Settings view.
+ */
+export const NODE_DIAGNOSTICS_BOUNDS = {
+  label: 128,
+  timestamp: 40,
+  step: 80,
+  message: 512,
+  failures: 10,
+  outputRows: 6,
+  outputRow: 320,
+  containers: 25,
+} as const;
+
+/**
+ * Bytes of one encoded response on the wire: the bounded fields above, with
+ * room for JSON to escape every character of the 64 KiB log tail.
+ */
+export const NODE_DIAGNOSTICS_WIRE_BYTES = 1024 * 1024;
+
+/** Throws when a decoded snapshot exceeds the published bounds. */
+export function assertNodeDiagnosticsBounds(value: NodeDiagnostics): NodeDiagnostics {
+  const B = NODE_DIAGNOSTICS_BOUNDS;
+  const fail = (what: string): never => {
+    throw new Error(`The node's diagnostics exceed the ${what} limit.`);
+  };
+  const text = (input: string | null, max: number, what: string) => {
+    if (input !== null && input.length > max) fail(what);
+  };
+  text(value.capturedAt, B.timestamp, "timestamp");
+  text(value.version, B.label, "version");
+  text(value.buildCommit, B.label, "build");
+  if (value.logs.length > NODE_LOG_LIMITS.lines) fail("log line");
+  let bytes = 0;
+  for (const line of value.logs) {
+    bytes += new TextEncoder().encode(line).byteLength + 1;
+    if (bytes > NODE_LOG_LIMITS.bytes) fail("log size");
+  }
+  if (value.failures.length > B.failures) fail("failure count");
+  for (const failure of value.failures) {
+    text(failure.environmentId, B.label, "environment");
+    text(failure.name, B.label, "name");
+    text(failure.at, B.timestamp, "timestamp");
+    text(failure.step, B.step, "step");
+    text(failure.message, B.message, "message");
+    if (failure.output.length > B.outputRows) fail("output");
+    for (const row of failure.output) text(row, B.outputRow, "output");
+  }
+  const portable = value.portable;
+  if (portable) {
+    text(portable.docker?.version ?? null, B.label, "Docker");
+    text(portable.docker?.driver ?? null, B.label, "Docker");
+    if (portable.containers && portable.containers.length > B.containers) fail("container count");
+    for (const container of portable.containers ?? []) {
+      text(container.id, B.label, "container");
+      text(container.name, B.label, "container");
+      text(container.state, B.label, "container");
+    }
+    text(portable.tailscale.name, B.label, "Tailscale");
+    text(portable.tailscale.state, B.label, "Tailscale");
+  }
+  return value;
+}
+
 export const getNodeDiagnosticsCommand = defineCommand({
   domain: nodesDomain,
   name: "get_node_diagnostics",

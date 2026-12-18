@@ -3,6 +3,7 @@ import { Copy, FileText, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Schema } from "effect";
 import {
+  assertNodeDiagnosticsBounds,
   nodeDiagnosticsSchema,
   type NodeDiagnostics,
 } from "@orkestrator/protocol/contract/domains/nodes";
@@ -137,7 +138,9 @@ export function MachineDiagnostics({ nodeId }: { nodeId: string }) {
       const invoke = machineInvoke({ role: "node", nodeId });
       if (!invoke) throw new Error();
       const snapshot = await nodesApiOver(invoke).get_node_diagnostics(filter ? { filter } : {});
-      setData(Schema.decodeUnknownSync(nodeDiagnosticsSchema)(snapshot));
+      setData(
+        assertNodeDiagnosticsBounds(Schema.decodeUnknownSync(nodeDiagnosticsSchema)(snapshot)),
+      );
       setApplied(filter);
     } catch {
       setFailed(true);

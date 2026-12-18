@@ -39,14 +39,9 @@ const TEXT_RULES: Array<{ pattern: RegExp; replacement: string }> = [
     pattern: /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/g,
     replacement: "[redacted]",
   },
-  // Portable pairing/session credentials, node-link proofs and provider keys.
-  {
-    pattern: /(?:orkpair_|orkworker_|orklink_|tskey-|xai-|lin_api_|sk-or-)[A-Za-z0-9_.-]+/gi,
-    replacement: "[redacted]",
-  },
-  // Orkestrator's own bridge, grant and agent-tools tokens. A token cut by `tail -c`
+  // Orkestrator's own bridge and agent-tools tokens. A token cut by `tail -c`
   // may have lost its prefix, and no shape rule can catch that.
-  { pattern: /\b(?:okg_|okb_|oka_)[A-Za-z0-9_-]{16,}/g, replacement: "[redacted]" },
+  { pattern: /\bok[ab]_[A-Za-z0-9_-]{16,}/g, replacement: "[redacted]" },
   { pattern: /\bgh[pousr]_[A-Za-z0-9]{16,}/g, replacement: "[redacted]" },
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/g, replacement: "[redacted]" },
   { pattern: /\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}/g, replacement: "[redacted]" },
@@ -70,6 +65,23 @@ const TEXT_RULES: Array<{ pattern: RegExp; replacement: string }> = [
       /(?<![A-Za-z0-9_-])(-*\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|passphrase|authorization))("?\s*[:=]\s*)("?)(?!Bearer\b|Basic\b|\[redacted\])[^\s"',;)&]{6,}\3/gi,
     replacement: "$1$2[redacted]",
   },
+  /**
+   * Portable pairing and session credentials, node-link proofs, client grants
+   * and provider keys with nothing around them to go on.
+   *
+   * After the assignment rule, so `LIN_API_KEY=…` or `XAI-API-KEY: …` keeps
+   * its name for that rule instead of a prefix rule consuming it first.
+   * Case-sensitive, word-bounded and with realistic minimum lengths, so a
+   * path such as `.grok/xai-api-key` or an alias such as `xai-grok` survives.
+   */
+  {
+    pattern: /\b(?:orkpair_|orkworker_|orklink_)[A-Za-z0-9_-]{16,}/g,
+    replacement: "[redacted]",
+  },
+  { pattern: /\bokg_[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?/g, replacement: "[redacted]" },
+  { pattern: /\btskey-[a-z]+-[A-Za-z0-9-]{8,}/g, replacement: "[redacted]" },
+  { pattern: /\bxai-[A-Za-z0-9]{20,}/g, replacement: "[redacted]" },
+  { pattern: /\blin_api_[A-Za-z0-9]{20,}/g, replacement: "[redacted]" },
 ];
 
 /** Redacts credential-shaped substrings from one string. */

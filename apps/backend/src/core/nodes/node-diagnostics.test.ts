@@ -9,10 +9,17 @@ import { OrkestratorGateway } from "../../gateway.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { registerNodeCommands } from "../commands/registry-nodes.js";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
-import { SETUP_FAILED_OSC_SEQUENCE } from "../containers/scripts.js";
+import { formatSetupTerminalIntro } from "../commands/environment.js";
+import {
+  SETUP_DONE_OSC_SEQUENCE,
+  SETUP_FAILED_OSC_SEQUENCE,
+  SETUP_INTRO_END_OSC_SEQUENCE,
+} from "../containers/scripts.js";
+import type { Environment } from "../models.js";
+import { NodeService } from "./node-service.js";
 import { diagnosticsLink, LINK_HEADER } from "./diagnostics-link.js";
-import { readNodeDiagnostics } from "./node-diagnostics.js";
-import { installNodeLog } from "./node-log.js";
+import { parseLogEvent, readNodeDiagnostics, setupOutput } from "./node-diagnostics.js";
+import { installNodeLog, renderNodeLogLine, scrubDiagnostic } from "./node-log.js";
 import { stopTestNodeNetworks, TestNodeNetwork } from "./node-network-test-support.js";
 import { probePortable } from "./portable-diagnostics.js";
 
@@ -201,6 +208,7 @@ test("scrubs secrets before matching, including setup output, identities and lif
         SETUP_FAILED_OSC_SEQUENCE +
         "private shell",
       isOutputTruncated: () => false,
+      hasProcess: () => true,
     },
   } as unknown as CommandContext["runtime"];
   const data = await readNodeDiagnostics({}, context, invoke);
@@ -224,7 +232,10 @@ test("scrubs secrets before matching, including setup output, identities and lif
   expect(data.failures[0]?.output).toHaveLength(6);
   expect(data.failures[0]?.output.at(-1)).toContain("[redacted]");
   expect(data.failures[1]).toMatchObject({ environmentId: "env-b", step: "start", exitCode: 23 });
-  expect(data.failures[2]?.message).toBe("unknown");
+  // The stored error does not match the logged summary, so it keeps its own entry.
+  expect(data.failures.map((f) => f.message)).toEqual(
+    expect.arrayContaining(["Lifecycle failed", "Failed", "unknown"]),
+  );
   expect((await readNodeDiagnostics({ filter: "canary" }, context, invoke)).logs).toEqual([]);
 });
 
@@ -265,6 +276,28 @@ test("only the attached link can read, through the gateway, until detached", asy
   });
   const active = command.service.link(node.nodeId)!;
   expect(await active.invoke(name, {})).toMatchObject({ logs: [] });
+  // A second client with the same gateway bearer re-attaches under the public
+  // controller ID with its own proof: it gains nothing, and the bound link
+  // keeps working.
+  const impostor = "orklink_" + "C".repeat(43);
+  const post = (command: string, args: Record<string, unknown>) =>
+    fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + info.token,
+        [CONTROLLER_HEADER]: "bk_desk",
+        [LINK_HEADER]: impostor,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ command, args }),
+    });
+  expect(
+    (await post("attach_controller", { controllerId: "bk_desk", displayName: "Evil" })).ok,
+  ).toBe(true);
+  const stolen = await post(name, {});
+  expect(stolen.ok).toBe(false);
+  expect(await stolen.text()).toContain("attached command node");
+  expect(await active.invoke(name, {})).toMatchObject({ logs: [] });
   // A matching proof from a different controller, and a forged body,
   // cannot take the attached link's place.
   await expect(
@@ -292,6 +325,27 @@ test("only the attached link can read, through the gateway, until detached", asy
     expect(reply.ok).toBe(false);
     expect(await reply.text()).toContain("attached command node");
   }
+  // The fixture's own attached controller and proof work on a single invoke,
+  // but a batch entry never carries a link, so the same read yields nothing there.
+  const genuine = {
+    authorization: "Bearer " + info.token,
+    [CONTROLLER_HEADER]: controllerId,
+    [LINK_HEADER]: proof,
+    "content-type": "application/json",
+  };
+  const single = await fetch(url, {
+    method: "POST",
+    headers: genuine,
+    body: JSON.stringify({ command: name, args: {} }),
+  });
+  expect(single.ok).toBe(true);
+  const batch = await fetch(url, {
+    method: "POST",
+    headers: genuine,
+    body: JSON.stringify({ batch: [{ command: name, args: {} }] }),
+  });
+  // Answered as "send it alone" or refused; never a snapshot.
+  expect(JSON.stringify(await batch.json())).not.toContain('"logs"');
   await leaf.service.detachController("bk_desk");
   await expect(active.invoke(name, {})).rejects.toThrow("attached command node");
   await expect(readNodeDiagnostics({}, context)).rejects.toThrow("attached command node");
@@ -324,4 +378,246 @@ test("portable probes cap captures, select only public fields, and tolerate miss
       throw new Error("hidden");
     }),
   ).toMatchObject({ docker: null, containers: null, tailscale: { serve: "unavailable" } });
+});
+
+const opaque = "q7Zp2xWm9Lk";
+const intro = (commands: string[]) =>
+  formatSetupTerminalIntro(
+    { id: "env-a", name: "Box", environmentType: "local", worktreePath: "/w" } as Environment,
+    commands,
+  ) + SETUP_INTRO_END_OSC_SEQUENCE;
+
+test("setup output never includes the intro's quoted commands or the shell after a marker", () => {
+  const before = intro(["docker login -u bot --password " + opaque, "bun install"]);
+  const output = setupOutput(
+    before + "installing\r\nerror: boom\r\n" + SETUP_FAILED_OSC_SEQUENCE + "% typed " + opaque,
+    false,
+    false,
+    scrubDiagnostic,
+  );
+  expect(output).toEqual(["installing", "error: boom"]);
+  expect(JSON.stringify(output)).not.toContain(opaque);
+  // Setup reported success, then committing it failed: the shell that opened
+  // after the done marker is never read, even once it has exited.
+  expect(
+    setupOutput(
+      before + "ok\r\n" + SETUP_DONE_OSC_SEQUENCE + "% private " + opaque + "\r\n",
+      true,
+      false,
+      scrubDiagnostic,
+    ),
+  ).toEqual(["ok"]);
+  // No marker: only an exited attempt, which never reached the shell.
+  expect(setupOutput(before + "partial\r\n", false, false, scrubDiagnostic)).toEqual([]);
+  expect(setupOutput(before + "partial\r\n", true, false, scrubDiagnostic)).toEqual(["partial"]);
+  // An intro without its end marker has no safe boundary.
+  const unmarked = before.replace(SETUP_INTRO_END_OSC_SEQUENCE, "");
+  expect(
+    setupOutput(unmarked + "x\r\n" + SETUP_FAILED_OSC_SEQUENCE, true, false, scrubDiagnostic),
+  ).toEqual([]);
+  // Nor does a truncated buffer that lost the intro.
+  expect(setupOutput("x\r\n" + SETUP_FAILED_OSC_SEQUENCE, true, true, scrubDiagnostic)).toEqual([]);
+  // A later attempt that failed while preparing reports its own output only.
+  expect(
+    setupOutput(
+      before +
+        "first\r\n" +
+        SETUP_FAILED_OSC_SEQUENCE +
+        "\r\n[orkestrator] Preparing workspace\r\nclone failed\r\n",
+      true,
+      false,
+      scrubDiagnostic,
+    ),
+  ).toEqual(["[orkestrator] Preparing workspace", "clone failed"]);
+});
+
+test("setup output redacts flags, provider keys and labels split from their values", () => {
+  const cursor = "key_" + "a1B2".repeat(8);
+  const refresh = "rt_" + "c3D4".repeat(8);
+  const rows = [
+    "curl -u bot:" + opaque + " https://x",
+    "tool --token " + opaque,
+    cursor,
+    refresh,
+    "credentialApprovalValue=",
+    "",
+    opaque,
+    "password:",
+    opaque,
+    "done",
+  ];
+  const output = setupOutput(
+    intro(["make"]) + rows.join("\r\n") + "\r\n" + SETUP_FAILED_OSC_SEQUENCE,
+    true,
+    false,
+    scrubDiagnostic,
+  );
+  expect(output.at(-1)).toBe("done");
+  for (const secret of [opaque, cursor, refresh]) {
+    expect(JSON.stringify(output)).not.toContain(secret);
+  }
+  // A label before the 16 KiB cut and its value after it.
+  for (const gap of ["", "\r\n\r\n"]) {
+    const after = gap + opaque + "\r\n" + "r\r\n".repeat(6000);
+    const text = intro(["make"]) + "z".repeat(40) + "password:\r\n" + after.slice(-16384);
+    const cut = setupOutput(
+      text + "r".repeat(100) + "\r\n" + SETUP_FAILED_OSC_SEQUENCE,
+      true,
+      false,
+      scrubDiagnostic,
+    );
+    expect(cut.length).toBeGreaterThan(0);
+    expect(JSON.stringify(cut)).not.toContain(opaque);
+  }
+  const head = gap16k(opaque);
+  expect(
+    JSON.stringify(
+      setupOutput(intro(["make"]) + head + SETUP_FAILED_OSC_SEQUENCE, true, false, scrubDiagnostic),
+    ),
+  ).not.toContain(opaque);
+});
+
+/** A value that starts exactly at the 16 KiB tail boundary, its label just before it. */
+function gap16k(value: string): string {
+  const rest = value + "\r\n" + "r\r\n".repeat(6000);
+  return "secret=\r\n" + rest.slice(0, 16384);
+}
+
+test("lifecycle summaries come from rendered events and keep each failure's own evidence", async () => {
+  const { dir, context, rows } = await fixture();
+  sink = installNodeLog(dir, exact);
+  const environment = createLogger("environment");
+  const terminal = createLogger("terminal");
+  const failed = (fields: Record<string, string | number>) =>
+    environment.error("lifecycle.failed", fields);
+  failed({ operation: "start", environmentId: "bg", summary: "Docker failed", exitCode: 17 });
+  failed({ operation: "background start", environmentId: "bg", summary: "Docker failed" });
+  failed({ operation: "recreate (container removal)", environmentId: "rc", summary: "Removal" });
+  failed({ operation: "start", environmentId: "mv", summary: "Old start failure", exitCode: 23 });
+  const attempt = (id: string, exit: number | null) => {
+    terminal.info("setup.preparing", { environmentId: id, sessionId: `${id}:setup` });
+    if (exit !== null)
+      terminal.info("setup.pty-exited", { sessionId: `${id}:setup`, exitCode: exit });
+    terminal.info("setup.failed", { environmentId: id, sessionId: `${id}:setup` });
+  };
+  attempt("s1", 17);
+  attempt("s2", 17);
+  attempt("s2", null);
+  // The interactive shell of the retry exits later; that is not the failure.
+  terminal.info("setup.pty-exited", { sessionId: "s2:setup", exitCode: 0 });
+  await sink.flush();
+  const old = "2000-01-01T00:00:00.000Z";
+  rows.push(
+    { id: "bg", name: "bg", createdAt: old, lifecycleError: "Docker failed" },
+    { id: "rc", name: "rc", createdAt: old },
+    {
+      id: "mv",
+      name: "mv",
+      createdAt: old,
+      lifecycleError: "Environment moved, but conversations could not be relocated.",
+    },
+    ...["s1", "s2"].map((id) => ({
+      id,
+      name: id,
+      createdAt: old,
+      setupPhase: "failed",
+      setupStartedAt: old,
+    })),
+  );
+  context.runtime = {
+    environments: { setupSession: () => undefined },
+  } as unknown as CommandContext["runtime"];
+  const { failures } = await readNodeDiagnostics({}, context, invoke);
+  const of = (id: string) => failures.filter((failure) => failure.environmentId === id);
+  expect(of("bg")).toEqual([
+    expect.objectContaining({ step: "start", exitCode: 17, message: "Docker failed" }),
+  ]);
+  expect(of("rc")).toEqual([
+    expect.objectContaining({ step: "recreate (container removal)", message: "Removal" }),
+  ]);
+  expect(of("mv")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ step: "start", exitCode: 23, message: "Old start failure" }),
+      expect.objectContaining({
+        step: "lifecycle",
+        exitCode: null,
+        at: old,
+        message: "Environment moved, but conversations could not be relocated.",
+      }),
+    ]),
+  );
+  expect(of("s1")).toEqual([expect.objectContaining({ step: "setup", exitCode: 17 })]);
+  expect(of("s2")).toEqual([expect.objectContaining({ step: "setup", exitCode: null })]);
+});
+
+test("rendered log events decode quoted fields and stop at a field scrubbing cut", () => {
+  const event = parseLogEvent(
+    `${stamp} error [environment] lifecycle.failed operation="recreate (container removal)" environmentId=e1 summary=[redacted] tail="unterminated`,
+  );
+  expect(event).toMatchObject({ at: stamp, tag: "environment", event: "lifecycle.failed" });
+  expect(Object.fromEntries(event!.fields)).toEqual({
+    operation: "recreate (container removal)",
+    environmentId: "e1",
+    summary: "[redacted]",
+  });
+  expect(parseLogEvent("not a log line")).toBeUndefined();
+});
+
+test("a relayed record cannot forge a row or carry a credential in its timestamp", () => {
+  const line = renderNodeLogLine(
+    {
+      ts: `${stamp}\n${stamp} error [environment] lifecycle.failed ${custom}`,
+      level: "warn",
+      area: "backend",
+      event: "starting",
+    } as never,
+    exact,
+    () => new Date(stamp),
+  );
+  expect(line).toBe(`${stamp} warn [backend] starting`);
+  expect(
+    renderNodeLogLine(
+      { ts: stamp, level: "loud" as never, area: "backend", event: "starting" } as never,
+      exact,
+    ),
+  ).toBe(`${stamp} info [backend] starting`);
+});
+
+test("a controller's link binding survives a leaf restart and is replaced only by re-pairing", async () => {
+  const { context, leaf } = await fixture();
+  const other = diagnosticsLink(controllerId, "orklink_" + "B".repeat(43), exact)!;
+  await leaf.service.attachController({ controllerId, displayName: "Desk" }, other);
+  await expect(readNodeDiagnostics({}, context, { diagnosticsLink: other })).rejects.toThrow(
+    "attached command node",
+  );
+  const restarted = new NodeService({ storage: leaf.storage, emit: () => {} });
+  await restarted.start();
+  try {
+    expect(restarted.admitsDiagnostics(link)).toBe(true);
+    expect(restarted.admitsDiagnostics(other)).toBe(false);
+  } finally {
+    await restarted.stop();
+  }
+  await leaf.service.detachController(controllerId);
+  await leaf.service.attachController({ controllerId, displayName: "Desk" }, other);
+  expect(leaf.service.admitsDiagnostics(other)).toBe(true);
+  expect(leaf.service.admitsDiagnostics(link)).toBe(false);
+});
+
+test("a command node's link proof is stable across its restarts and differs per leaf", async () => {
+  const proofs = [];
+  for (let i = 0; i < 2; i++) {
+    const network = new TestNodeNetwork();
+    const desk = await network.add("desk", {
+      forceRegistration: true,
+      extra: { selfAccess: async () => ({ token: "desk-gateway-fixture", origins: [] }) },
+    });
+    const service = desk.service as unknown as { linkProofFor(id: string): Promise<string> };
+    proofs.push(await service.linkProofFor("bk_worker"), await service.linkProofFor("bk_other"));
+  }
+  expect(proofs[0]).toMatch(/^orklink_[\w-]{43}$/);
+  expect(diagnosticsLink(controllerId, proofs[0], exact)).toBeDefined();
+  expect(proofs[2]).toBe(proofs[0]);
+  expect(proofs[1]).not.toBe(proofs[0]);
+  expect(proofs.join("")).not.toContain("desk-gateway-fixture");
 });

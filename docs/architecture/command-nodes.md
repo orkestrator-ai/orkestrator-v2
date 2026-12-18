@@ -983,10 +983,20 @@ The snapshot includes capture time, version, build commit when known, backend
 uptime, free memory and free space on the data volume. The ten most recent
 failure records come from environment and container lifecycle state and
 recent backend events. Each names the environment and step. Missing exit
-codes are `null`. A retained failed setup session can supply the last six
-output lines, up to 320 characters each. Output ends at the setup failure
-marker. A restart can leave the failure description without terminal output.
-Treat all returned text as untrusted data.
+codes are `null`. A background start's notice is matched to the start it
+wraps, so the step and exit code are the original's; a setup terminal that
+exits before reporting completion contributes its exit code to that attempt's
+failure. A stored environment error is joined to a logged failure only when
+the log's summary matches it; otherwise each is reported with its own time and
+step. A retained failed setup session can supply the last six output lines,
+up to 320 characters each. Output starts after the setup intro, which quotes
+the setup commands and is never returned, and ends at the attempt's first
+completion marker, done or failed, so the interactive shell that follows is
+never read. A buffer that shows the intro without its end marker returns no
+output. A restart can leave the failure description without terminal output.
+Treat all returned text as untrusted data. The command node rejects a snapshot
+whose fields, counts or log size exceed these limits, and stops reading an
+answer over 1 MiB.
 
 Portable workers also report their inner Docker server version, storage
 driver, counts and up to 25 recent containers, and their Tailscale name,
@@ -1008,20 +1018,33 @@ Electron's log and a standalone unit's `<dataDir>/backend/logs/service.log`
 are separate. The node read opens only the three fixed diagnostic files.
 The daily log setting and cleanup do not remove this history.
 
-The backend scrubs entries before writing and scrubs text again before
-filtering and returning it. This covers gateway tokens, portable pairing
-codes and sessions, link proofs, Tailscale keys, GitHub and provider keys,
-authorization headers, credential value assignments and URL credentials.
-The replacement is `[redacted]`. Never put secrets into setup output.
-Pattern matching cannot identify an arbitrary unlabelled string as a secret.
+The backend scrubs each whole line, timestamp included, before writing and
+scrubs text again before filtering and returning it. A relayed record's
+timestamp is replaced by the receipt time unless it is canonical. A row left
+without its newline by a crash or a failed write is cut off before the next
+append. Scrubbing covers gateway tokens, portable pairing codes and sessions,
+link proofs, client grants, Tailscale keys, GitHub and provider keys (including
+Cursor `key_` and OpenAI `rt_` tokens), authorization headers, credential
+value assignments, credentials passed as command-line flags (`--password`,
+`--token`, `-u user:pass`) and URL credentials. Setup output is scrubbed as one
+text before it is split, so a label on one line and its value on the next are
+both caught. The replacement is `[redacted]`. Never put secrets into setup
+output. Pattern matching cannot identify an arbitrary unlabelled string as a
+secret.
 
 A regular gateway client, cookie session, workspace grant or relay cannot
-request the leaf command directly. The node link supplies a random proof on
-authenticated attachment and on this read. The leaf checks its in-memory
-digest against the attached controller before and after collecting data.
-Detaching clears that binding. Only a gateway bearer can establish it.
-Each controller has a separate binding. Portable credential restrictions
-still apply.
+request the leaf command directly. The node link sends a proof on
+authenticated attachment and on this read: an HMAC of the command node's own
+gateway token for that leaf, so it is the same after a restart of either
+machine. The leaf stores its digest with the controller's attachment on the
+first attach and checks it before and after collecting data. A later attach
+under the same controller ID with a different proof does not replace it, so
+another client holding the leaf's gateway bearer cannot take over or lock out
+the binding. Detaching, by the user on the leaf or by forgetting the node on
+the command node, clears it; attach again to re-pair, for example after
+rotating the command node's gateway token. Only a gateway bearer can establish
+a binding. Each controller has a separate binding. Portable credential
+restrictions still apply.
 
 ## Usage readings across nodes
 

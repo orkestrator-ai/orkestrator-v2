@@ -35,8 +35,12 @@ describe("main.ts service composition", () => {
     expect(run(scenario)).toEqual([
       "path:started",
       "watchdog:armed",
+      "ownership:acquired",
+      "node-log:install",
       "gateway-port-policy",
       "path:cancelled",
+      "logging:stop+node-log",
+      "node-log:stopped",
       `exit:${code}`,
     ]);
   });
@@ -44,6 +48,8 @@ describe("main.ts service composition", () => {
     expect(run("success")).toEqual([
       "path:started",
       "watchdog:armed",
+      "ownership:acquired",
+      "node-log:install",
       "gateway-port-policy",
       "path:settled",
       "ssh-agent:discovery",
@@ -59,6 +65,8 @@ describe("main.ts service composition", () => {
       "gateway:stop",
       "descriptor:close",
       "backend:shutdown",
+      "logging:stop+node-log",
+      "node-log:stopped",
       "exit:0",
     ]);
   });
@@ -66,6 +74,8 @@ describe("main.ts service composition", () => {
     expect(run("descriptor-fails")).toEqual([
       "path:started",
       "watchdog:armed",
+      "ownership:acquired",
+      "node-log:install",
       "gateway-port-policy",
       "path:settled",
       "ssh-agent:discovery",
@@ -79,6 +89,8 @@ describe("main.ts service composition", () => {
       "gateway:stop",
       "descriptor:close",
       "backend:shutdown",
+      "logging:stop+node-log",
+      "node-log:stopped",
       "exit:0",
     ]);
   });
@@ -86,6 +98,8 @@ describe("main.ts service composition", () => {
     expect(run("stop-preview")).toEqual([
       "path:started",
       "watchdog:armed",
+      "ownership:acquired",
+      "node-log:install",
       "gateway-port-policy",
       "path:settled",
       "ssh-agent:discovery",
@@ -95,6 +109,8 @@ describe("main.ts service composition", () => {
       "preview:dispose",
       "gateway:stop",
       "backend:shutdown",
+      "logging:stop+node-log",
+      "node-log:stopped",
       "exit:0",
     ]);
   });
@@ -102,6 +118,8 @@ describe("main.ts service composition", () => {
     expect(run("gateway-fails")).toEqual([
       "path:started",
       "watchdog:armed",
+      "ownership:acquired",
+      "node-log:install",
       "gateway-port-policy",
       "path:settled",
       "ssh-agent:discovery",
@@ -109,6 +127,8 @@ describe("main.ts service composition", () => {
       "gateway:start",
       "gateway:stop",
       "backend:shutdown",
+      "logging:stop+node-log",
+      "node-log:stopped",
       "exit:1",
     ]);
   });
@@ -116,11 +136,15 @@ describe("main.ts service composition", () => {
     expect(run("init-fails")).toEqual([
       "path:started",
       "watchdog:armed",
+      "ownership:acquired",
+      "node-log:install",
       "gateway-port-policy",
       "path:settled",
       "ssh-agent:discovery",
       "backend:init",
       "backend:shutdown",
+      "logging:stop+node-log",
+      "node-log:stopped",
       "exit:1",
     ]);
   });

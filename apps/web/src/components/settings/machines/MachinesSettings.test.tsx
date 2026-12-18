@@ -688,6 +688,30 @@ describe("Machine settings", () => {
     });
   });
 
+  test("refuses an oversized snapshot from the machine instead of rendering it", async () => {
+    install({
+      respond: (call) => {
+        if (call.command !== "get_node_diagnostics") return;
+        return {
+          capturedAt: "2026-12-17T12:00:00Z",
+          version: "2.42",
+          buildCommit: null,
+          uptimeSeconds: 12,
+          freeMemoryBytes: 1024,
+          freeDiskBytes: null,
+          logs: ["oversized " + "x".repeat(70 * 1024)],
+          truncated: false,
+          failures: [],
+        };
+      },
+    });
+    await renderPage();
+    const view = within(await openSettings("Build box"));
+    fireEvent.click(view.getByRole("button", { name: "View logs" }));
+    expect(await view.findByText(/Could not read diagnostics/)).toBeTruthy();
+    expectDomAbsent(view.queryByText(/^oversized /));
+  });
+
   test("renames and recolours the machine on itself, through the command node", async () => {
     const backend = install();
     installDesktop();

@@ -140,4 +140,19 @@ describe("standalone backend logging", () => {
     expect(logging).toBeNull();
     await expect(readdir(path.join(dataDir, "logs"))).rejects.toThrow();
   });
+
+  test("waits for the node log's flush even when no daily file is installed", async () => {
+    let flushed = false;
+    const nodeLogStop = Promise.resolve().then(() => {
+      flushed = true;
+    });
+    await stopStandaloneBackendLogging(null, 30_000, nodeLogStop);
+    expect(flushed).toBe(true);
+  });
+
+  test("a stalled node log flush cannot hold exit past the deadline", async () => {
+    const started = Date.now();
+    await stopStandaloneBackendLogging(null, 20, new Promise(() => {}));
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
 });

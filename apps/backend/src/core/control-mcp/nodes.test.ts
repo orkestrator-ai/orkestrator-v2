@@ -20,7 +20,11 @@ const commandStatus: NodeStatus = {
 };
 
 function harness(
-  options: { status?: NodeStatus; leafProjects?: Array<Record<string, unknown>> } = {},
+  options: {
+    status?: NodeStatus;
+    leafProjects?: Array<Record<string, unknown>>;
+    diagnostics?: Record<string, unknown>;
+  } = {},
 ) {
   const tools = new Map<string, Handler>();
   const descriptions = new Map<string, string>();
@@ -91,7 +95,7 @@ function harness(
         };
         routed.push(inner);
         const answers: Record<string, unknown> = {
-          get_node_diagnostics: {
+          get_node_diagnostics: options.diagnostics ?? {
             version: "2.42",
             buildCommit: null,
             capturedAt: "now",
@@ -200,6 +204,56 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
     await expect(call("get_node_diagnostics", { nodeId: "bk_self" })).rejects.toThrow(
       "connected leaf",
     );
+  });
+
+  test("an oversized snapshot from a peer is refused before it reaches the coordinator", async () => {
+    const valid = {
+      version: "2.42",
+      buildCommit: null,
+      capturedAt: "2026-12-18T00:00:00.000Z",
+      freeDiskBytes: 10,
+      freeMemoryBytes: 20,
+      uptimeSeconds: 30,
+      logs: ["line"],
+      failures: [],
+      truncated: false,
+    };
+    const failure = {
+      environmentId: "e1",
+      name: "box",
+      at: valid.capturedAt,
+      step: "setup",
+      exitCode: null,
+      message: "failed",
+      output: [],
+    };
+    for (const diagnostics of [
+      { ...valid, logs: ["x".repeat(1024 * 1024)] },
+      { ...valid, logs: Array.from({ length: 501 }, () => "x") },
+      // Within the line count, over the byte budget once encoded as UTF-8.
+      { ...valid, logs: Array.from({ length: 400 }, () => "🙂".repeat(50)) },
+      { ...valid, failures: Array.from({ length: 11 }, () => failure) },
+      { ...valid, failures: [{ ...failure, message: "m".repeat(513) }] },
+      { ...valid, failures: [{ ...failure, output: Array.from({ length: 7 }, () => "o") }] },
+      { ...valid, version: "v".repeat(129) },
+      {
+        ...valid,
+        portable: {
+          docker: null,
+          containers: Array.from({ length: 26 }, () => ({ id: "c", name: "n", state: "up" })),
+          tailscale: { name: null, state: null, serve: "disabled" },
+        },
+      },
+    ]) {
+      const { call } = harness({ diagnostics });
+      await expect(call("get_node_diagnostics", { nodeId: "bk_leaf" })).rejects.toThrow(
+        "Could not read diagnostics",
+      );
+    }
+    const { call } = harness({ diagnostics: valid });
+    expect(await call("get_node_diagnostics", { nodeId: "bk_leaf" })).toMatchObject({
+      logs: ["line"],
+    });
   });
 
   test("a node without this project refuses and points at asking the user", async () => {

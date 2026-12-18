@@ -65,11 +65,15 @@ async function startWorkerGateway() {
   await mkdir(path.join(dataDir, "dist"));
   await writeFile(path.join(dataDir, "dist", "index.html"), "<div></div>");
   const invoked: string[] = [];
+  const links: Array<{ controllerId: string; digest: string } | undefined> = [];
   const workspace = new Set(["get_projects", "get_config", "set_opencode_provider_api_key"]);
   const gateway = new OrkestratorGateway({
     backend: {
-      invoke: async (command) => {
+      invoke: async (command, _args, invocation) => {
         invoked.push(command);
+        const link = (invocation as { diagnosticsLink?: { controllerId: string; digest: string } })
+          ?.diagnosticsLink;
+        links.push(link && { controllerId: link.controllerId, digest: link.digest });
         return { ok: true };
       },
       hasCommand: (command) => workspace.has(command),
@@ -101,10 +105,34 @@ async function startWorkerGateway() {
       headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
       body: JSON.stringify(body),
     });
-  return { gateway, info, runtime, invoked, invoke };
+  return { gateway, info, runtime, invoked, links, invoke };
 }
 
 describe("a portable worker's gateway", () => {
+  test("its session credential is the durable bearer a diagnostics link needs; a grant is not", async () => {
+    const { info, links } = await startWorkerGateway();
+    const proof = "orklink_" + "p".repeat(43);
+    const read = (bearer: string) =>
+      fetch(`${info.browserUrl}__orkestrator/invoke`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${bearer}`,
+          "x-orkestrator-controller": "bk_desk",
+          "x-orkestrator-node-link": proof,
+        },
+        body: JSON.stringify({ command: "get_node_diagnostics", args: {} }),
+      });
+    await read(TOKEN);
+    await read(GRANT);
+    expect(links[0]).toEqual({
+      controllerId: "bk_desk",
+      digest: createHash("sha256").update(proof).digest("hex"),
+    });
+    // The grant cannot reach an internal command at all, and never carries a link.
+    expect(links.slice(1).every((link) => link === undefined)).toBe(true);
+  });
+
   test("serves with the tmpfs credential and refuses to rotate it", async () => {
     const { gateway, info } = await startWorkerGateway();
     expect(info.token).toBe(TOKEN);

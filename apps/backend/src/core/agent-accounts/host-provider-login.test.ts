@@ -412,11 +412,13 @@ describe("HostProviderLogins timing", () => {
 
   test("an approval that never comes expires after its own, longer limit", async () => {
     logins = new HostProviderLogins({ promptMs: 100, approvalMs: 300 });
+    const started = Date.now();
     logins.start("pi", "oauth", sh(`${trap(3)}; ${prompt}; ${loop}`), () => undefined);
-    await Bun.sleep(200);
-    // Past the prompt limit, but the browser step reset it.
-    expect(logins.progress("pi")).toMatchObject({ state: "pending", needsCode: true });
+    while (!logins.progress("pi").needsCode) await Bun.sleep(10);
     expect(await settle()).toMatchObject({ state: "failed" });
+    // The browser step replaced the 100 ms prompt limit with the approval
+    // limit, so the attempt lived at least that long.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
   });
 
   test("a write that finishes while the login expires is reported saved", async () => {
@@ -463,8 +465,13 @@ describe("HostProviderLogins timing", () => {
   test("success waits for the completion work before it is shown", async () => {
     logins = new HostProviderLogins();
     const release = Promise.withResolvers<void>();
-    logins.start("grok", "logout", sh("true"), () => release.promise);
-    await Bun.sleep(100);
+    const reached = Promise.withResolvers<void>();
+    logins.start("grok", "logout", sh("true"), () => {
+      reached.resolve();
+      return release.promise;
+    });
+    // The child has exited and the completion work is running.
+    await reached.promise;
     expect(logins.progress("grok").state).toBe("pending");
     release.resolve();
     expect(await settle("grok")).toMatchObject({ state: "succeeded" });

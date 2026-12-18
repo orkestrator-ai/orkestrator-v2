@@ -344,7 +344,7 @@ describe("AgentSignInCard", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(await screen.findByText("WXYZ-1234", {}, { timeout: 3500 })).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("alert") === null).toBe(true));
     expect(starts).toBe(1);
   });
 
@@ -383,7 +383,7 @@ describe("AgentSignInCard", () => {
       reply.resolve();
       await Bun.sleep(50);
     });
-    expect(screen.queryByText("FIRS-TCOD")).toBeNull();
+    expect(screen.queryByText("FIRS-TCOD") === null).toBe(true);
     expect(await screen.findByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
   });
 
@@ -397,7 +397,7 @@ describe("AgentSignInCard", () => {
     expect(
       screen.getByText(/needs more than an API key|asks for more than an API key/),
     ).toBeTruthy();
-    expect(screen.queryByLabelText("Pi provider API key")).toBeNull();
+    expect(screen.queryByLabelText("Pi provider API key") === null).toBe(true);
     expect(
       (screen.getByRole("button", { name: "Save API key" }) as HTMLButtonElement).disabled,
     ).toBe(true);

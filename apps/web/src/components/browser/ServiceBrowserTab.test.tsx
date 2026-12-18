@@ -1495,7 +1495,7 @@ describe("service browser tabs", () => {
       );
       expect(button.getAttribute("aria-describedby")).toBe(explanation.id);
       // The gateway proxy is never offered to an external browser from a remote desktop.
-      expect(screen.queryByRole("button", { name: "Open in browser" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open in browser" }) === null).toBe(true);
       fireEvent.click(button);
       expect(invokeMock).not.toHaveBeenCalledWith("register_preview_service", expect.anything());
       expect(open).not.toHaveBeenCalled();
@@ -1530,8 +1530,10 @@ describe("service browser tabs", () => {
     );
     renderTab();
     await screen.findByRole("button", { name: "Open in browser" });
-    expect(screen.queryByRole("button", { name: "Register and open in browser" })).toBeNull();
-    expect(screen.queryByText(/Cannot open this port in your browser/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Register and open in browser" }) === null).toBe(
+      true,
+    );
+    expect(screen.queryByText(/Cannot open this port in your browser/) === null).toBe(true);
   });
 
   test.each([

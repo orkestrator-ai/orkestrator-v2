@@ -1,4 +1,4 @@
-// Zoom and pan arithmetic for the transcript image viewer (`MediaGallery.tsx`),
+// Zoom and pan arithmetic shared by the gallery and image file tabs,
 // kept free of React and the DOM so every branch can be unit tested.
 
 export const MIN_SCALE = 0.05;

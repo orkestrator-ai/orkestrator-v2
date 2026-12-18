@@ -1,23 +1,5 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from "react";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  Download,
-  ExternalLink,
-  Scan,
-  X,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, X } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { openInBrowser } from "@/lib/backend";
@@ -30,10 +12,7 @@ import {
   fileExtension,
   ImageTooLargeError,
 } from "@/lib/chat/rich-markdown/media-types";
-import { cn } from "@/lib/utils";
-import { clamp, panOffset, STEP, wheelGesture, zoomedScale } from "./media-gallery-zoom";
-
-type Zoom = { mode: "fit" } | { mode: "free"; scale: number; x: number; y: number };
+import { GalleryButton, useImageViewer } from "./useImageViewer";
 
 /** What an item resolved to: bytes (with an optional caveat), or why there are none. */
 interface LoadedSource {
@@ -93,12 +72,7 @@ export function MediaGalleryDialog({
     const initial = items[initialIndex];
     return initial && initialSource ? new Map([[initial, { src: initialSource }]]) : new Map();
   });
-  const [zoom, setZoom] = useState<Zoom>({ mode: "fit" });
-  const [natural, setNatural] = useState<{ width: number; height: number; fit: number } | null>(
-    null,
-  );
   const [failed, setFailed] = useState(false);
-  const stageRef = useRef<HTMLDivElement>(null);
 
   const loaded = item ? sources.get(item) : undefined;
   const src = loaded?.src;
@@ -133,149 +107,63 @@ export function MediaGalleryDialog({
     };
   }, [item, sources]);
 
-  const go = useCallback(
-    (delta: number) => {
-      if (items.length < 2) return;
-      setIndex((current) => (current + delta + items.length) % items.length);
-      setZoom({ mode: "fit" });
-      setNatural(null);
-      setFailed(false);
-    },
-    [items.length],
-  );
+  const title = item?.title ?? "image";
+  const viewer = useImageViewer({
+    active: open,
+    imageKey: index,
+    src: failed ? null : src,
+    title,
+    onError: () => setFailed(true),
+    stageClassName: "rounded-md bg-black/40",
+    fallback:
+      src === undefined ? (
+        <span className="m-auto text-sm text-muted-foreground" role="status">
+          Loading image…
+        </span>
+      ) : src === null && loaded?.tooLarge ? (
+        <span
+          className="m-auto text-sm text-muted-foreground"
+          role="status"
+          data-media-state="too-large"
+        >
+          {title}: the image is too large to preview.
+        </span>
+      ) : src === null ? (
+        <span
+          className="m-auto text-sm text-muted-foreground"
+          role="status"
+          data-media-state="unavailable"
+        >
+          {title}: the image is unavailable. It may have been moved, deleted or access was revoked.
+        </span>
+      ) : failed ? (
+        <span
+          className="m-auto text-sm text-muted-foreground"
+          role="status"
+          data-media-state="decode-failed"
+        >
+          {title}: the image could not be decoded.
+        </span>
+      ) : null,
+  });
+  const { natural, currentScale } = viewer;
 
-  // Measured when the image loads (an event, not render), relative to the stage.
-  const fitScale = natural?.fit ?? 1;
-
-  const currentScale = zoom.mode === "fit" ? fitScale : zoom.scale;
-  const setScale = (scale: number) => {
-    const stage = stageRef.current;
-    if (!natural || !stage) return;
-    const next = clamp(scale, fitScale);
-    setZoom({
-      mode: "free",
-      scale: next,
-      x: (stage.clientWidth - natural.width * next) / 2,
-      y: (stage.clientHeight - natural.height * next) / 2,
-    });
+  const go = (delta: number) => {
+    if (items.length < 2) return;
+    setIndex((current) => (current + delta + items.length) % items.length);
+    viewer.reset();
+    setFailed(false);
   };
-
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!open || !stage || !natural || !natural.width || !natural.height) return;
-
-    const move = (clientX: number, clientY: number, factor: number, dx = 0, dy = 0) => {
-      const { left, top, width, height } = stage.getBoundingClientRect();
-      const anchorX = clientX - left;
-      const anchorY = clientY - top;
-      // Fit follows the current window, which may have resized since load.
-      const fit = Math.min(1, width / natural.width, height / natural.height);
-      if (fit <= 0) return;
-      setZoom((previous) => {
-        const start =
-          previous.mode === "free"
-            ? previous
-            : {
-                scale: fit,
-                x: (width - natural.width * fit) / 2,
-                y: (height - natural.height * fit) / 2,
-              };
-        const scale = zoomedScale(start.scale, factor, fit);
-        const ratio = scale / start.scale;
-        // Keep the same image point under the cursor, even at the zoom limits.
-        const x = anchorX + (start.x - anchorX) * ratio - dx;
-        const y = anchorY + (start.y - anchorY) * ratio - dy;
-        return {
-          mode: "free",
-          scale,
-          x: panOffset(x, natural.width * scale, width),
-          y: panOffset(y, natural.height * scale, height),
-        };
-      });
-    };
-
-    // Chromium delivers trackpad pinch as Ctrl+wheel. React's passive wheel
-    // listener cannot prevent page zoom or scrolling the transcript underneath.
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const gesture = wheelGesture(event, { width: stage.clientWidth, height: stage.clientHeight });
-      if (gesture?.kind === "zoom") move(event.clientX, event.clientY, gesture.factor);
-      else if (gesture) move(event.clientX, event.clientY, 1, gesture.dx, gesture.dy);
-    };
-    // Safari reports cumulative scale from the beginning of each pinch.
-    let lastScale = 1;
-    const onGestureStart = (event: Event) => {
-      event.preventDefault();
-      lastScale = 1;
-    };
-    const onGestureChange = (event: Event) => {
-      event.preventDefault();
-      const { scale, clientX, clientY } = event as MouseEvent & { scale: number };
-      if (!Number.isFinite(scale) || scale <= 0) return;
-      move(clientX, clientY, scale / lastScale);
-      lastScale = scale;
-    };
-    stage.addEventListener("wheel", onWheel, { passive: false });
-    stage.addEventListener("gesturestart", onGestureStart);
-    stage.addEventListener("gesturechange", onGestureChange);
-    return () => {
-      stage.removeEventListener("wheel", onWheel);
-      stage.removeEventListener("gesturestart", onGestureStart);
-      stage.removeEventListener("gesturechange", onGestureChange);
-    };
-  }, [open, natural]);
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.target instanceof HTMLButtonElement && (event.key === " " || event.key === "Enter"))
-      return;
-    switch (event.key) {
-      case "ArrowLeft":
-        go(-1);
-        break;
-      case "ArrowRight":
-        go(1);
-        break;
-      case "+":
-      case "=":
-        setScale(currentScale * STEP);
-        break;
-      case "-":
-        setScale(currentScale / STEP);
-        break;
-      case "0":
-        setZoom({ mode: "fit" });
-        break;
-      case "1":
-        setScale(1);
-        break;
-      default:
-        return;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      go(event.key === "ArrowLeft" ? -1 : 1);
+      event.preventDefault();
+    } else {
+      viewer.onKeyDown(event);
     }
-    event.preventDefault();
   };
 
-  // Pointer drags apply each movement as a delta, so a wheel or pinch that
-  // arrives while the button is held keeps its own change of position.
-  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
-  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (zoom.mode !== "free" || event.button !== 0) return;
-    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  };
-  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const active = drag.current;
-    if (!active || active.id !== event.pointerId) return;
-    const dx = event.clientX - active.x;
-    const dy = event.clientY - active.y;
-    active.x = event.clientX;
-    active.y = event.clientY;
-    if (!dx && !dy) return;
-    setZoom((previous) =>
-      previous.mode === "free" ? { ...previous, x: previous.x + dx, y: previous.y + dy } : previous,
-    );
-  };
-
-  const title = item?.title ?? "image";
   const remote = typeof src === "string" && /^https?:/i.test(src);
   const download = () => {
     if (!src) return;
@@ -299,15 +187,6 @@ export function MediaGalleryDialog({
         toast.error("Could not copy the image", { description: "Download the original instead." }),
     );
   };
-
-  const stageImageStyle =
-    zoom.mode === "free" && natural
-      ? {
-          width: natural.width * zoom.scale,
-          height: natural.height * zoom.scale,
-          transform: `translate(${zoom.x}px, ${zoom.y}px)`,
-        }
-      : undefined;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -348,30 +227,7 @@ export function MediaGalleryDialog({
               </GalleryButton>
             </>
           ) : null}
-          <GalleryButton
-            label="Zoom out"
-            disabled={!natural}
-            onClick={() => setScale(currentScale / STEP)}
-          >
-            <ZoomOut />
-          </GalleryButton>
-          <GalleryButton
-            label="Zoom in"
-            disabled={!natural}
-            onClick={() => setScale(currentScale * STEP)}
-          >
-            <ZoomIn />
-          </GalleryButton>
-          <GalleryButton
-            label="Fit to window"
-            pressed={zoom.mode === "fit"}
-            onClick={() => setZoom({ mode: "fit" })}
-          >
-            <Scan />
-          </GalleryButton>
-          <GalleryButton label="Original size" disabled={!natural} onClick={() => setScale(1)}>
-            <span className="text-[11px] font-semibold">1:1</span>
-          </GalleryButton>
+          {viewer.controls}
           {src && !remote && canCopyImages() ? (
             <GalleryButton label="Copy image" onClick={copy}>
               <Copy />
@@ -404,107 +260,8 @@ export function MediaGalleryDialog({
             {notice}
           </p>
         ) : null}
-        <div
-          ref={stageRef}
-          className={cn(
-            "relative min-h-0 flex-1 overflow-hidden rounded-md bg-black/40",
-            zoom.mode === "fit"
-              ? "flex items-center justify-center"
-              : "cursor-grab active:cursor-grabbing",
-          )}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={() => (drag.current = null)}
-          onPointerCancel={() => (drag.current = null)}
-        >
-          {src === undefined ? (
-            <span className="m-auto text-sm text-muted-foreground" role="status">
-              Loading image…
-            </span>
-          ) : src === null && loaded?.tooLarge ? (
-            <span
-              className="m-auto text-sm text-muted-foreground"
-              role="status"
-              data-media-state="too-large"
-            >
-              {title}: the image is too large to preview.
-            </span>
-          ) : src === null ? (
-            <span
-              className="m-auto text-sm text-muted-foreground"
-              role="status"
-              data-media-state="unavailable"
-            >
-              {title}: the image is unavailable. It may have been moved, deleted or access was
-              revoked.
-            </span>
-          ) : failed ? (
-            <span
-              className="m-auto text-sm text-muted-foreground"
-              role="status"
-              data-media-state="decode-failed"
-            >
-              {title}: the image could not be decoded.
-            </span>
-          ) : (
-            <img
-              src={src}
-              alt={title}
-              draggable={false}
-              referrerPolicy="no-referrer"
-              onLoad={(event) => {
-                const width = event.currentTarget.naturalWidth;
-                const height = event.currentTarget.naturalHeight;
-                const stage = stageRef.current;
-                const fit =
-                  stage && width > 0 && height > 0
-                    ? Math.min(1, stage.clientWidth / width, stage.clientHeight / height) || 1
-                    : 1;
-                setNatural({ width, height, fit });
-              }}
-              onError={() => setFailed(true)}
-              className={cn(
-                "select-none",
-                zoom.mode === "fit"
-                  ? "max-h-full max-w-full object-contain"
-                  : "absolute left-0 top-0 max-w-none",
-              )}
-              style={stageImageStyle}
-            />
-          )}
-        </div>
+        {viewer.stage}
       </DialogContent>
     </Dialog>
-  );
-}
-
-function GalleryButton({
-  label,
-  onClick,
-  disabled,
-  pressed,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  pressed?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn(
-        "inline-flex h-8 min-w-8 items-center justify-center rounded px-1.5 text-muted-foreground outline-none hover:bg-elevated hover:text-foreground focus-hairline disabled:opacity-40 [&_svg]:size-4",
-        pressed && "bg-elevated text-foreground",
-      )}
-    >
-      {children}
-    </button>
   );
 }

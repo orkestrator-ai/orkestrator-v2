@@ -468,6 +468,164 @@ describe("FileViewerTab component", () => {
     expect(readEnvironmentFileBase64Mock).toHaveBeenCalledWith("environment-1", "assets/logo.png");
   });
 
+  test.each([false, true])(
+    "image tabs zoom, pan and reset in place (live diff: %s)",
+    async (live) => {
+      const filePath = ".orkestrator/previews/page.png";
+      renderInAppCommandScope(
+        <FileViewerTab
+          {...liveImageProps}
+          filePath={filePath}
+          changeDiff={live ? { ...liveImageTarget, path: filePath } : undefined}
+        />,
+      );
+      const image = await screen.findByRole("img", { name: filePath });
+      const stage = image.parentElement!;
+      const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+      const fit = screen.getByRole("button", { name: "Fit to window" });
+      // The data URL can finish loading before findByRole resolves. Supply
+      // the dimensions of a tall screenshot for a deterministic load event.
+      Object.defineProperties(stage, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+      Object.defineProperties(image, {
+        naturalWidth: { value: 960 },
+        naturalHeight: { value: 2400 },
+      });
+      fireEvent.load(image);
+      expect(zoomIn.hasAttribute("disabled")).toBe(false);
+      expect(screen.getByText("25%")).toBeTruthy();
+      expect(fit.getAttribute("aria-pressed")).toBe("true");
+
+      fireEvent.click(zoomIn);
+      expect(image.style.height).toBe("750px");
+      fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+      expect(image.style.height).toBe("600px");
+      fireEvent.click(screen.getByRole("button", { name: "Original size" }));
+      expect(image.style.width).toBe("960px");
+      expect(fit.getAttribute("aria-pressed")).toBe("false");
+
+      fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 50, clientY: 50 });
+      fireEvent.pointerMove(stage, { pointerId: 1, clientX: 70, clientY: 150 });
+      fireEvent.pointerUp(stage, { pointerId: 1 });
+      expect(image.style.transform).toBe("translate(-60px, -800px)");
+      fireEvent.click(fit);
+      expect(image.style.transform).toBe("");
+      expect(image.style.width).toBe("");
+      fireEvent.keyDown(fit, { key: "1" });
+      expect(image.style.width).toBe("960px");
+      fireEvent.keyDown(fit, { key: "0" });
+      expect(fit.getAttribute("aria-pressed")).toBe("true");
+      expect(readEnvironmentFileBase64Mock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("an inactive image tab ignores shortcuts and keeps its zoom when reopened", async () => {
+    const tab = (isActive: boolean) => (
+      <FileViewerTab {...liveImageProps} changeDiff={undefined} isActive={isActive} />
+    );
+    const view = renderInAppCommandScope(tab(true));
+    const image = await screen.findByRole("img");
+    fireEvent.load(image);
+    const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+    fireEvent.keyDown(zoomIn, { key: "+" });
+    expect(screen.getByText("125%")).toBeTruthy();
+    view.rerender(tab(false));
+    expect(zoomIn.closest("[inert]")).toBeTruthy();
+    fireEvent.keyDown(zoomIn, { key: "0" });
+    view.rerender(tab(true));
+    expect(screen.getByText("125%")).toBeTruthy();
+    expect(readEnvironmentFileBase64Mock).toHaveBeenCalledTimes(1);
+  });
+
+  test("a live image preview keeps its zoom and position when the same picture reloads", async () => {
+    // happy-dom decodes the data URL itself, so every load (its own and the
+    // test's) reports the size of the screenshot under test.
+    const proto = HTMLImageElement.prototype;
+    const realWidth = Object.getOwnPropertyDescriptor(proto, "naturalWidth");
+    const realHeight = Object.getOwnPropertyDescriptor(proto, "naturalHeight");
+    let size = { width: 960, height: 2400 };
+    Object.defineProperties(proto, {
+      naturalWidth: { configurable: true, get: () => size.width },
+      naturalHeight: { configurable: true, get: () => size.height },
+    });
+    const restoreDescriptor = (name: string, descriptor?: PropertyDescriptor) => {
+      if (descriptor) Object.defineProperty(proto, name, descriptor);
+      else delete (proto as unknown as Record<string, unknown>)[name];
+    };
+    try {
+      const view = renderInAppCommandScope(<FileViewerTab {...liveImageProps} />);
+      // Each read remounts the preview; wait for the new image and load it in an 800 × 600 stage.
+      const loadNext = async (previous?: HTMLElement) => {
+        await waitFor(() => expect(screen.getByRole("img")).not.toBe(previous));
+        const image = screen.getByRole("img");
+        const stage = image.parentElement!;
+        Object.defineProperties(stage, {
+          clientWidth: { value: 800 },
+          clientHeight: { value: 600 },
+        });
+        fireEvent.load(image);
+        return { image, stage };
+      };
+      const expectKeptView = (image: HTMLElement) => {
+        expect(image.style.width).toBe("960px");
+        expect(image.style.transform).toBe("translate(-60px, -800px)");
+        expect(screen.getByText("100%")).toBeTruthy();
+      };
+
+      const first = await loadNext();
+      fireEvent.click(screen.getByRole("button", { name: "Original size" }));
+      fireEvent.pointerDown(first.stage, { pointerId: 1, button: 0, clientX: 50, clientY: 50 });
+      fireEvent.pointerMove(first.stage, { pointerId: 1, clientX: 70, clientY: 150 });
+      fireEvent.pointerUp(first.stage, { pointerId: 1 });
+      expectKeptView(first.image);
+
+      // Switching away and back re-reads the same bytes.
+      view.rerender(<FileViewerTab {...liveImageProps} isActive={false} />);
+      view.rerender(<FileViewerTab {...liveImageProps} />);
+      const reactivated = await loadNext(first.image);
+      expect(readEnvironmentFileBase64Mock).toHaveBeenCalledTimes(2);
+      expectKeptView(reactivated.image);
+
+      // An invalidation of the resource that leaves this picture's size alone.
+      invalidateImage(1);
+      const refreshed = await loadNext(reactivated.image);
+      expect(readEnvironmentFileBase64Mock).toHaveBeenCalledTimes(3);
+      expectKeptView(refreshed.image);
+
+      // A different picture at the same path opens fitted.
+      size = { width: 500, height: 500 };
+      invalidateImage(2);
+      const replaced = await loadNext(refreshed.image);
+      expect(replaced.image.style.width).toBe("");
+      expect(
+        screen.getByRole("button", { name: "Fit to window" }).getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      // So does another file, even one of the same size as a saved view.
+      fireEvent.click(screen.getByRole("button", { name: "Original size" }));
+      const otherPath = "assets/other.png";
+      view.rerender(
+        <FileViewerTab
+          {...liveImageProps}
+          filePath={otherPath}
+          changeDiff={{ ...liveImageTarget, path: otherPath }}
+        />,
+      );
+      const other = await loadNext(replaced.image);
+      expect(other.image.getAttribute("alt")).toBe(otherPath);
+      expect(other.image.style.width).toBe("");
+    } finally {
+      restoreDescriptor("naturalWidth", realWidth);
+      restoreDescriptor("naturalHeight", realHeight);
+    }
+  });
+
+  test("reports an undecodable linked image without leaving unusable controls", async () => {
+    renderInAppCommandScope(<FileViewerTab {...liveImageProps} changeDiff={undefined} />);
+    fireEvent.error(await screen.findByRole("img"));
+    expect(await screen.findByText("The image could not be decoded.")).toBeTruthy();
+    expect(screen.queryByRole("toolbar") === null).toBe(true);
+  });
+
   test("loads AVIF images with the correct MIME type", async () => {
     renderInAppCommandScope(
       <FileViewerTab

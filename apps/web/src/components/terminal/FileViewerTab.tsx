@@ -2,11 +2,13 @@ import { isEditorFileMissing } from "@orkestrator/protocol/file-write-preconditi
 import { createLogger, formatLogError } from "@/lib/logger";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
+import type { ImageViewState } from "@/components/chat/rich/useImageViewer";
+import { ImageFilePreview } from "./ImageFilePreview";
 import { TabLaunchShimmer } from "@/components/pane-layout/TabLaunchShimmer";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { backendForScope } from "@/lib/backend/scope-backend";
-import { Loader2, AlertCircle, FileCode, Image as ImageIcon } from "lucide-react";
+import { Loader2, AlertCircle, FileCode } from "lucide-react";
 import { useConfigStore, useFileDirtyStore } from "@/stores";
 import { fileDirtyStore, fileSaveBaseline, fileSaveConflict } from "@/stores/fileDirtyStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -217,6 +219,20 @@ function LiveImageDiffPreview({
   // The environment's node: the image is read there (plan item 4007).
   const imageScope = useNodeScope();
   const requestRef = useRef(0);
+  // A refresh remounts the preview (each read gets its own image element and
+  // decode-error fence). Keep the user's view here, outside it, so reloading
+  // the same picture for this file keeps its zoom and position.
+  const savedView = useRef<{ filePath: string; view: ImageViewState } | null>(null);
+  const restoreView = useCallback(
+    () => (savedView.current?.filePath === filePath ? savedView.current.view : null),
+    [filePath],
+  );
+  const saveView = useCallback(
+    (view: ImageViewState) => {
+      savedView.current = { filePath, view };
+    },
+    [filePath],
+  );
 
   useEffect(() => {
     if (!isActive) return;
@@ -274,26 +290,18 @@ function LiveImageDiffPreview({
   if (image?.key !== key) return loadingFallback;
   if (image.kind === "failed") return diffFallback;
   return (
-    <div
-      className={cn("absolute inset-0 flex flex-col", !isActive && "pointer-events-none opacity-0")}
-      style={{ backgroundColor }}
-    >
-      <div className="flex items-center gap-2 border-b border-border bg-background px-4 py-2 text-xs text-muted-foreground">
-        <ImageIcon className="h-3 w-3" />
-        <span className="font-mono truncate">{filePath}</span>
-      </div>
-      <div className="min-h-0 flex-1 flex items-center justify-center overflow-auto p-4">
-        <img
-          key={image.request}
-          src={image.url}
-          alt={filePath}
-          className="max-w-full max-h-full object-contain"
-          onError={() => {
-            if (!image.signal.aborted) setImage({ key, kind: "failed" });
-          }}
-        />
-      </div>
-    </div>
+    <ImageFilePreview
+      key={image.request}
+      filePath={filePath}
+      src={image.url}
+      isActive={isActive}
+      backgroundColor={backgroundColor}
+      restoreView={restoreView}
+      onViewChange={saveView}
+      onError={() => {
+        if (!image.signal.aborted) setImage({ key, kind: "failed" });
+      }}
+    />
   );
 }
 
@@ -933,6 +941,19 @@ export function FileViewerTab({
     );
   }
 
+  if (isImage) {
+    return imageUrl ? (
+      <ImageFilePreview
+        key={filePath}
+        filePath={filePath}
+        src={imageUrl}
+        isActive={isActive}
+        backgroundColor={terminalAppearance.backgroundColor}
+        onError={() => setError("The image could not be decoded.")}
+      />
+    ) : null;
+  }
+
   // While disk and buffer disagree, the editor shows the conflict above it and
   // can swap itself for the side-by-side comparison.
   const withConflict = (editor: ReactNode): ReactNode => {
@@ -1027,7 +1048,7 @@ export function FileViewerTab({
     >
       {/* File path header - shows which file is being viewed */}
       <div className="flex items-center gap-2 border-b border-border bg-background px-4 py-2 text-xs text-muted-foreground">
-        {isImage ? <ImageIcon className="h-3 w-3" /> : <FileCode className="h-3 w-3" />}
+        <FileCode className="h-3 w-3" />
         <span className="font-mono truncate">{filePath}</span>
         {isSaving && (
           <span className="ml-auto flex items-center gap-1 text-muted-foreground">
@@ -1037,38 +1058,21 @@ export function FileViewerTab({
         )}
       </div>
 
-      {/* Image Viewer for image files */}
-      {isImage && imageUrl && (
-        <div className="min-h-0 flex-1 flex items-center justify-center overflow-auto p-4">
-          <img
-            src={imageUrl}
-            alt={filePath}
-            className="max-w-full max-h-full object-contain"
-            style={{
-              imageRendering: "auto",
-            }}
+      <div className="min-h-0 flex-1">
+        <LazyLoadBoundary loadingFallback={filePlaceholder} renderError={renderEditorError}>
+          <LazyMonacoFileEditor
+            placeholder={filePlaceholder}
+            language={detectedLanguage}
+            value={dirtyContent ?? content ?? ""}
+            lineNumber={lineNumber}
+            columnNumber={columnNumber}
+            navigationRequestId={navigationRequestId}
+            isActive={isActive}
+            onChange={(nextContent) => setDirtyContent(tabId, nextContent)}
+            onSave={saveFile}
           />
-        </div>
-      )}
-
-      {/* Monaco Editor for text files */}
-      {!isImage && (
-        <div className="min-h-0 flex-1">
-          <LazyLoadBoundary loadingFallback={filePlaceholder} renderError={renderEditorError}>
-            <LazyMonacoFileEditor
-              placeholder={filePlaceholder}
-              language={detectedLanguage}
-              value={dirtyContent ?? content ?? ""}
-              lineNumber={lineNumber}
-              columnNumber={columnNumber}
-              navigationRequestId={navigationRequestId}
-              isActive={isActive}
-              onChange={(nextContent) => setDirtyContent(tabId, nextContent)}
-              onSave={saveFile}
-            />
-          </LazyLoadBoundary>
-        </div>
-      )}
+        </LazyLoadBoundary>
+      </div>
     </div>,
   );
 }

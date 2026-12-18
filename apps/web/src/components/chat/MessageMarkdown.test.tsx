@@ -315,6 +315,7 @@ describe("MessageMarkdown links", () => {
 
   test.each([
     ["a relative path", "src/App.tsx", "src/App.tsx"],
+    ["a linked image", ".orkestrator/previews/page.png", ".orkestrator/previews/page.png"],
     ["an absolute path", "/workspace/src/App.tsx", "/workspace/src/App.tsx"],
     ["an encoded file URL", "file:///workspace/My%20File.tsx", "/workspace/My File.tsx"],
     ["a Windows path", "C:/workspace/src/App.tsx", "C:/workspace/src/App.tsx"],

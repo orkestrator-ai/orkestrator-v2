@@ -239,3 +239,107 @@ test("gallery panning after the window grows keeps a below-minimum zoom", async 
   expect(panned.height).toBeCloseTo(free.height, 1);
   expect(panned.width).toBeCloseTo(free.width, 1);
 });
+
+type Box = { x: number; y: number; width: number; height: number };
+const overlaps = (a: Box, b: Box) =>
+  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+async function openImageTab(page: Page, width: number) {
+  await page.goto(`/expanded-viewers?viewer=image-tab&width=${width}`);
+  const pane = page.getByTestId("image-pane");
+  const preview = pane.getByRole("region", { name: /^Image preview: / });
+  await expect(preview.getByRole("button", { name: "Original size" })).toBeEnabled();
+  return { pane, preview, image: preview.getByRole("img") };
+}
+
+test("an image tab in a narrow split pane keeps every control reachable", async ({ page }) => {
+  // 10rem: the controls wrap onto their own row instead of past the clipped edge.
+  const { pane, preview } = await openImageTab(page, 160);
+  const paneBox = (await pane.boundingBox())!;
+  for (const name of ["Zoom out", "Zoom in", "Fit to window", "Original size"]) {
+    const control = preview.getByRole("button", { name });
+    const box = (await control.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(paneBox.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(paneBox.x + paneBox.width + 0.5);
+  }
+  await preview.getByRole("button", { name: "Original size" }).click();
+  await expect(preview.getByText("100%", { exact: true })).toBeVisible();
+  // Keyboard: Tab reaches the toolbar and 0 returns to fit.
+  await preview.getByRole("button", { name: "Zoom in" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(preview.getByRole("button", { name: "Fit to window" })).toBeFocused();
+  await page.keyboard.press("0");
+  await expect(preview.getByRole("button", { name: "Fit to window" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+test("an image tab keeps a zoomed image in view through drags, wheels and a narrower pane", async ({
+  page,
+}) => {
+  // 340 px fits the phone viewport as well as the desktop one.
+  const { pane, preview, image } = await openImageTab(page, 340);
+  await preview.getByRole("button", { name: "Original size" }).click();
+  await expect(preview.getByText("100%", { exact: true })).toBeVisible();
+  const stage = (await image.evaluate((el) => {
+    const { x, y, width, height } = el.parentElement!.getBoundingClientRect();
+    return { x, y, width, height };
+  })) as Box;
+  const start = (await image.boundingBox())!;
+  const grab = { x: stage.x + stage.width / 2, y: stage.y + stage.height / 2 };
+
+  // Drag far past each edge: part of the image always stays on the stage.
+  for (const [dx, dy] of [
+    [4000, 4000],
+    [-8000, -8000],
+  ]) {
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    await page.mouse.move(grab.x + dx, grab.y + dy, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => overlaps((await image.boundingBox())!, stage)).toBe(true);
+  }
+  expect((await image.boundingBox())!.width).toBeCloseTo(start.width, 0);
+
+  // A plain wheel pans within the same bounds; Ctrl+wheel zooms one step.
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.wheel(-10000, -10000);
+  await expect.poll(async () => overlaps((await image.boundingBox())!, stage)).toBe(true);
+  await image.evaluate(
+    (el, point) =>
+      el.dispatchEvent(
+        new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaY: -100,
+          ...point,
+        }),
+      ),
+    { clientX: grab.x, clientY: grab.y },
+  );
+  await expect(preview.getByText("125%", { exact: true })).toBeVisible();
+
+  // A small image pushed to the stage's right edge stays on the stage, at the
+  // same scale, when the pane narrows without any further drag.
+  await preview.getByRole("button", { name: "Fit to window" }).click();
+  for (let step = 0; step < 3; step += 1) {
+    await preview.getByRole("button", { name: "Zoom out" }).click();
+  }
+  const small = (await image.boundingBox())!;
+  expect(small.width).toBeLessThan(200);
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 4000, grab.y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => (await image.boundingBox())!.x).toBeGreaterThan(grab.x);
+  await pane.evaluate((el) => (el.style.width = "160px"));
+  const narrowStage = (await image.evaluate((el) => {
+    const { x, y, width, height } = el.parentElement!.getBoundingClientRect();
+    return { x, y, width, height };
+  })) as Box;
+  expect(narrowStage.width).toBeLessThan(160);
+  await expect.poll(async () => overlaps((await image.boundingBox())!, narrowStage)).toBe(true);
+  expect((await image.boundingBox())!.width).toBeCloseTo(small.width, 0);
+});

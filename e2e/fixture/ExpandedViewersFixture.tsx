@@ -6,6 +6,7 @@ import { MermaidBlock } from "../../apps/web/src/components/chat/rich/MermaidBlo
 import { RichTable } from "../../apps/web/src/components/chat/rich/RichTable";
 import { setMermaidRenderer } from "../../apps/web/src/lib/chat/rich-markdown/mermaid-render";
 import { Toaster } from "../../apps/web/src/components/ui/sonner";
+import { ImageFilePreview } from "../../apps/web/src/components/terminal/ImageFilePreview";
 
 // Only the backend diagram renderer is replaced; the real preview, sanitizer,
 // expansion controls and dialog sizing run in the browser.
@@ -66,6 +67,25 @@ export function ExpandedViewersFixture() {
             onOpenChange={setOpen}
           />
         </>
+      ) : viewer === "image-tab" ? (
+        // A split pane of `?width=` pixels (resizable by the spec) holding an
+        // image file tab, as a linked workspace screenshot opens.
+        <div
+          data-testid="image-pane"
+          className="relative overflow-hidden"
+          style={{
+            width: Number(new URLSearchParams(window.location.search).get("width") ?? 800),
+            height: 400,
+          }}
+        >
+          <ImageFilePreview
+            filePath=".orkestrator/previews/linked-screenshot.png"
+            src={image}
+            isActive
+            backgroundColor="#e5e7eb"
+            onError={() => undefined}
+          />
+        </div>
       ) : viewer === "mermaid" ? (
         <MermaidBlock
           source={"flowchart TD\nA[Input] --> B[Output]"}

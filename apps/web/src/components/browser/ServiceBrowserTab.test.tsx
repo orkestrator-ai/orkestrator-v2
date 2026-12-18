@@ -3,7 +3,14 @@ import { StrictMode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
 import { mockToastError, mockToastWarning } from "../../../../../tests/mocks/sonner";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import {
+  cleanupNodeScopes,
+  FakeNodeClient,
+  renderInAppCommandScope,
+  renderInNodeScope,
+} from "@/test/render-in-node-scope";
+import { WindowScope } from "@/lib/node-scope/window-scope";
+import type { BackendId } from "@orkestrator/protocol/federation";
 import type { BrowserPreviewState } from "@orkestrator/protocol/browser-preview";
 import {
   FIXTURE_BACKEND_INSTANCE_ID,
@@ -39,20 +46,22 @@ import { appCommandStore } from "@/test/app-command-store";
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
 const originalGateway = window.orkestratorGateway;
 const originalOrkestrator = window.orkestrator;
+const originalDesktopIdentity = window.orkestratorDesktopIdentity;
 const originalRaf = window.requestAnimationFrame;
 const originalCancelRaf = window.cancelAnimationFrame;
 const API_SERVICE_ID = "svc_fixture_api_0002";
 
-function tabUrl(): string {
-  const layout = appCommandStore(paneLayoutStore)
-    .getState()
-    .environments.get(FIXTURE_ENVIRONMENT_ID)!;
-  return (layout.root as { tabs: Array<{ browserData?: { url: string } }> }).tabs[0]!.browserData!
-    .url;
+function tabData(store = appCommandStore(paneLayoutStore)): BrowserTabData {
+  const layout = store.getState().environments.get(FIXTURE_ENVIRONMENT_ID)!;
+  return (layout.root as { tabs: Array<{ browserData?: BrowserTabData }> }).tabs[0]!.browserData!;
 }
 
-function seedTab(url: string) {
-  appCommandStore(paneLayoutStore).setState({
+function tabUrl(store = appCommandStore(paneLayoutStore)): string {
+  return tabData(store).url;
+}
+
+function seedTab(url: string, store = appCommandStore(paneLayoutStore)) {
+  store.setState({
     activeEnvironmentId: FIXTURE_ENVIRONMENT_ID,
     hydration: new Map([[FIXTURE_ENVIRONMENT_ID, "done"]]),
     environments: new Map([
@@ -98,6 +107,8 @@ interface Backend {
   services: ReturnType<typeof fixturePreviewService>[];
   resolution?: unknown;
   snapshot?: () => Promise<ReturnType<typeof fixturePreviewSnapshot>>;
+  /** Awaited before `register_preview_service` answers, to hold a registration open. */
+  beforeRegister?: () => Promise<void>;
 }
 
 function installBackend(backend: Backend, native = true) {
@@ -126,6 +137,7 @@ function installBackend(backend: Backend, native = true) {
           },
         ];
       case "register_preview_service":
+        await backend.beforeRegister?.();
         return {
           kind: "definition",
           replayed: false,
@@ -308,6 +320,8 @@ describe("service browser tabs", () => {
   });
   afterEach(() => {
     cleanup();
+    cleanupNodeScopes();
+    window.orkestratorDesktopIdentity = originalDesktopIdentity;
     window.orkestratorGateway = originalGateway;
     window.orkestrator = originalOrkestrator;
     invokeMock.mockImplementation(() => Promise.resolve());
@@ -1343,6 +1357,301 @@ describe("service browser tabs", () => {
       expect(invokeMock.mock.calls.some(([name]) => name === "open_in_browser")).toBe(false);
     },
   );
+
+  /** A desktop window whose backend runs on another computer, for a local worktree environment. */
+  function useRemoteDesktopWorktree() {
+    appCommandStore(environmentStore).setState((state) => ({
+      environments: state.environments.map((environment) => ({
+        ...environment,
+        environmentType: "local",
+        containerId: null,
+      })),
+    }));
+    window.orkestratorGateway = { enabled: true, desktop: true, baseUrl: "https://remote.test" };
+  }
+
+  test("a navigation while registration is pending keeps the newer target and still opens the browser", async () => {
+    useRemoteDesktopWorktree();
+    const path = "/comparison.mp4";
+    const url = `http://127.0.0.1:48179${path}`;
+    let finishRegistration!: () => void;
+    const registration = new Promise<void>((resolve) => {
+      finishRegistration = resolve;
+    });
+    const { browserPreview } = installBackend({
+      capabilities: fixturePreviewCapabilities(),
+      services: [fixturePreviewService()],
+      resolution: {
+        kind: "unregistered",
+        path,
+        bindHint: false,
+        suggestion: { targetKind: "worktree", applicationPort: 48179, scheme: "http" },
+      },
+      beforeRegister: () => registration,
+    });
+    const open = mock(async () => undefined);
+    Object.assign(browserPreview, { openServiceExternally: open });
+    const intent = formatPreviewIntentUri({
+      environmentId: FIXTURE_ENVIRONMENT_ID,
+      source: "agent-link",
+      url,
+    });
+    seedTab(intent);
+    renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: "Register and open in browser" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("register_preview_service", expect.anything()),
+    );
+
+    // Another client moves the same tab on while the registration is in flight.
+    const newer = serviceUri("/elsewhere");
+    act(() =>
+      appCommandStore(paneLayoutStore)
+        .getState()
+        .updateTabBrowserUrl(
+          "browser-1",
+          newer,
+          FIXTURE_ENVIRONMENT_ID,
+          [intent, newer],
+          1,
+          "nav-newer",
+        ),
+    );
+    await act(async () => finishRegistration());
+
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({ serviceId: "svc_registered_0003", path }),
+      ),
+    );
+    // The stale bind would have replaced the URL and cleared this history.
+    const data = tabData();
+    expect(data).toMatchObject({ url: newer, navigationRequestId: "nav-newer", historyIndex: 1 });
+    expect(data.history).toHaveLength(2);
+    expect(data.history?.[1]).toBe(newer);
+  });
+
+  test.each([
+    {
+      name: "the desktop tunnel is down",
+      scheme: "http" as const,
+      capabilities: fixturePreviewCapabilities({
+        surfaces: {
+          ...fixturePreviewCapabilities().surfaces,
+          desktopTunnel: {
+            available: false,
+            reason: "The desktop tunnel is offline.",
+            upstreamSchemes: ["http"],
+          },
+        },
+      }),
+      reason: "The desktop tunnel is offline.",
+    },
+    {
+      name: "the tunnel forwards only HTTP and the port serves HTTPS",
+      scheme: "https" as const,
+      capabilities: fixturePreviewCapabilities(),
+      reason: "The desktop preview tunnel cannot open HTTPS services.",
+    },
+    {
+      name: "preview access is turned off",
+      scheme: "http" as const,
+      capabilities: fixturePreviewCapabilities({
+        access: { available: false, reason: "Preview access is turned off." },
+      }),
+      reason: "Preview access is turned off.",
+    },
+  ])(
+    "a remote worktree port says why it cannot open in the browser when $name",
+    async ({ scheme, capabilities, reason }) => {
+      useRemoteDesktopWorktree();
+      const { browserPreview } = installBackend({
+        capabilities,
+        services: [],
+        resolution: {
+          kind: "unregistered",
+          path: "/",
+          bindHint: false,
+          suggestion: { targetKind: "worktree", applicationPort: 48179, scheme },
+        },
+      });
+      const open = mock(async () => undefined);
+      Object.assign(browserPreview, { openServiceExternally: open });
+      seedTab(
+        formatPreviewIntentUri({
+          environmentId: FIXTURE_ENVIRONMENT_ID,
+          source: "agent-link",
+          url: `${scheme}://127.0.0.1:48179/`,
+        }),
+      );
+      renderTab();
+
+      const button = (await screen.findByRole("button", {
+        name: "Register and open in browser",
+      })) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      const explanation = screen.getByText(
+        `Cannot open this port in your browser from here: ${reason}`,
+      );
+      expect(button.getAttribute("aria-describedby")).toBe(explanation.id);
+      // The gateway proxy is never offered to an external browser from a remote desktop.
+      expect(screen.queryByRole("button", { name: "Open in browser" })).toBeNull();
+      fireEvent.click(button);
+      expect(invokeMock).not.toHaveBeenCalledWith("register_preview_service", expect.anything());
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a desktop on the backend's own computer keeps the direct Open in browser and offers no registration", async () => {
+    appCommandStore(environmentStore).setState((state) => ({
+      environments: state.environments.map((environment) => ({
+        ...environment,
+        environmentType: "local",
+        containerId: null,
+      })),
+    }));
+    const { browserPreview } = installBackend({
+      capabilities: fixturePreviewCapabilities(),
+      services: [],
+      resolution: {
+        kind: "unregistered",
+        path: "/",
+        bindHint: false,
+        suggestion: { targetKind: "worktree", applicationPort: 4000, scheme: "http" },
+      },
+    });
+    Object.assign(browserPreview, { openServiceExternally: mock(async () => undefined) });
+    seedTab(
+      formatPreviewIntentUri({
+        environmentId: FIXTURE_ENVIRONMENT_ID,
+        source: "worktree-terminal",
+        url: "http://localhost:4000/",
+      }),
+    );
+    renderTab();
+    await screen.findByRole("button", { name: "Open in browser" });
+    expect(screen.queryByRole("button", { name: "Register and open in browser" })).toBeNull();
+    expect(screen.queryByText(/Cannot open this port in your browser/)).toBeNull();
+  });
+
+  test.each([
+    { name: "a remote desktop with a tunnel", remote: true, enabled: true },
+    {
+      name: "a remote desktop with preview access off",
+      remote: true,
+      access: { available: false, reason: "Preview access is turned off." },
+      enabled: false,
+    },
+    { name: "a remote desktop and an HTTPS service", remote: true, https: true, enabled: false },
+    {
+      name: "a desktop on the backend's computer without a private origin",
+      remote: false,
+      enabled: false,
+    },
+  ])(
+    "Open externally on a registered service follows $name",
+    async ({ remote, access, https, enabled }) => {
+      if (remote)
+        window.orkestratorGateway = {
+          enabled: true,
+          desktop: true,
+          baseUrl: "https://remote.test",
+        };
+      const service = fixturePreviewService(https ? { definition: { scheme: "https" } } : {});
+      const { browserPreview } = installBackend({
+        capabilities: fixturePreviewCapabilities(access ? { access } : {}),
+        services: [service],
+      });
+      Object.assign(browserPreview, { openServiceExternally: mock(async () => undefined) });
+      seedTab(serviceUri("/"));
+      renderTab();
+      await waitFor(() => expect(browserPreview.attach).toHaveBeenCalled());
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Preview options" }), {
+        button: 0,
+        ctrlKey: false,
+      });
+      const item = await screen.findByRole("menuitem", { name: "Open externally" });
+      expect(item.hasAttribute("data-disabled")).toBe(!enabled);
+    },
+  );
+
+  test("a leaf's unregistered remote port registers and opens on that leaf", async () => {
+    const leafId = "bk_leaf-remote" as BackendId;
+    window.orkestratorDesktopIdentity = {
+      connectionId: "connection-1",
+      backendId: "bk_command-here",
+      legacyOrigin: null,
+      localInstallationId: "bk_command-here",
+    };
+    const path = "/comparison.mp4?part=2#t=4";
+    const url = `http://127.0.0.1:48179${path}`;
+    const suggestion = { targetKind: "worktree", applicationPort: 48179, scheme: "http" } as const;
+    const { browserPreview } = installBackend({ capabilities: null, services: [] });
+    const open = mock(async () => undefined);
+    Object.assign(browserPreview, { openServiceExternally: open });
+    const capabilities = fixturePreviewCapabilities();
+    const client = new FakeNodeClient({
+      nodeId: leafId,
+      invoke: {
+        get_preview_capabilities: capabilities,
+        get_preview_services: fixturePreviewSnapshot([]),
+        resolve_preview_target: { kind: "unregistered", path, bindHint: false, suggestion },
+        register_preview_service: {
+          kind: "definition",
+          replayed: false,
+          definition: fixturePreviewService({
+            definition: { serviceId: "svc_registered_0003", applicationPort: 48179 },
+          }).definition,
+        },
+      },
+    });
+    const windowScope = new WindowScope();
+    const leaf = windowScope.open({ role: "leaf", client });
+    leaf.store(environmentStore).setState({
+      environments: [
+        {
+          id: FIXTURE_ENVIRONMENT_ID,
+          projectId: "p",
+          name: "env",
+          order: 0,
+          environmentType: "local",
+          containerId: null,
+          status: "running",
+        } as never,
+      ],
+    });
+    const intent = formatPreviewIntentUri({
+      environmentId: FIXTURE_ENVIRONMENT_ID,
+      source: "agent-link",
+      url,
+    });
+    const layout = leaf.store(paneLayoutStore);
+    seedTab(intent, layout);
+    renderInNodeScope(<TabHarness isActive />, { client, windowScope });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Register and open in browser" }));
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        {
+          backendInstanceId: capabilities.backendInstanceId,
+          environmentId: FIXTURE_ENVIRONMENT_ID,
+          serviceId: "svc_registered_0003",
+          path,
+        },
+        { nodeId: leafId },
+      ),
+    );
+    expect(client.calls("register_preview_service")).toHaveLength(1);
+    expect(client.calls("register_preview_service")[0]!.args).toMatchObject({
+      service: { ...suggestion, environmentId: FIXTURE_ENVIRONMENT_ID },
+    });
+    // Nothing reached the command node's backend.
+    expect(invokeMock).not.toHaveBeenCalledWith("register_preview_service", expect.anything());
+    expect(parsePreviewTabTarget(tabUrl(layout))).toMatchObject({
+      kind: "service",
+      ref: { serviceId: "svc_registered_0003", path },
+    });
+  });
 
   test("a dev server on the next free port is offered as a move of its service, never moved on its own", async () => {
     appCommandStore(environmentStore).setState((state) => ({

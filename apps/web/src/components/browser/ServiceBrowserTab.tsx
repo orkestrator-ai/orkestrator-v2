@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -145,15 +146,39 @@ export function ServiceBrowserTab(props: ServiceBrowserTabProps) {
   return <ServicePreview {...props} serviceRef={target.ref} />;
 }
 
+/**
+ * Why a service of `scheme` cannot open in an external browser, or `null` when
+ * it can: through the private preview origin, or on a remote desktop through
+ * main's desktop tunnel.
+ */
+function externalPreviewBlocker(
+  capabilities: PreviewCapabilities | null,
+  scheme: PreviewScheme,
+  remoteDesktop: boolean,
+): string | null {
+  if (!capabilities) return "Preview support is still loading.";
+  if (!capabilities.access.available)
+    return capabilities.access.reason ?? "Preview access is unavailable.";
+  const { browserTopLevel, desktopTunnel } = capabilities.surfaces;
+  const label = scheme.toUpperCase();
+  if (browserTopLevel.available)
+    return browserTopLevel.upstreamSchemes.includes(scheme)
+      ? null
+      : `The private preview origin cannot open ${label} services.`;
+  if (!remoteDesktop) return browserTopLevel.reason ?? "External browser previews are unavailable.";
+  if (!desktopTunnel.available)
+    return desktopTunnel.reason ?? "The desktop preview tunnel is unavailable.";
+  return desktopTunnel.upstreamSchemes.includes(scheme)
+    ? null
+    : `The desktop preview tunnel cannot open ${label} services.`;
+}
+
 function supportsExternalPreview(
   capabilities: PreviewCapabilities | null,
   scheme: PreviewScheme,
   remoteDesktop: boolean,
 ): boolean {
-  if (!capabilities?.access.available) return false;
-  const { browserTopLevel, desktopTunnel } = capabilities.surfaces;
-  if (browserTopLevel.available) return browserTopLevel.upstreamSchemes.includes(scheme);
-  return remoteDesktop && desktopTunnel.available && desktopTunnel.upstreamSchemes.includes(scheme);
+  return externalPreviewBlocker(capabilities, scheme, remoteDesktop) === null;
 }
 
 function useEnvironmentServices(environmentId: string, isActive: boolean) {
@@ -183,6 +208,26 @@ interface PreviewRoute {
 
 /** Recent local writes whose navigation basis is remembered. */
 const PERSISTED_BASES_MAX = 32;
+
+/**
+ * Whether the tab still shows the target a chooser action started from. An
+ * action that awaits (a registration, a port move) must not overwrite a
+ * navigation another client or tab action made meanwhile, nor a closed tab.
+ */
+function useTabStillShows(tabId: string, environmentId: string) {
+  const findPane = usePaneLayoutStore((state) => state.findPaneWithTab);
+  return useCallback(
+    (initiated: Pick<BrowserTabData, "url" | "navigationRequestId">) => {
+      const tab = findPane(tabId, environmentId)?.tabs.find((candidate) => candidate.id === tabId);
+      if (tab?.type !== "browser" || !tab.browserData) return false;
+      return (
+        tab.browserData.url === initiated.url &&
+        tab.browserData.navigationRequestId === initiated.navigationRequestId
+      );
+    },
+    [environmentId, findPane, tabId],
+  );
+}
 
 /** Replace this tab's durable target. The pane store persists and merges it. */
 function useRetarget(tabId: string, environmentId: string) {
@@ -1139,6 +1184,7 @@ function ServicePreview({
 function PreviewIntentChooser({
   tabId,
   environmentId,
+  data,
   isActive,
   target,
 }: ServiceBrowserTabProps & { target: Extract<PreviewTabTarget, { kind: "intent" }> }) {
@@ -1146,6 +1192,7 @@ function PreviewIntentChooser({
   // This node's backend (plan item 4001); the command node outside a node scope.
   const backendScope = useScopesWithCommandFallback().scope;
   const retarget = useRetarget(tabId, environmentId);
+  const tabStillShows = useTabStillShows(tabId, environmentId);
   const { capabilities, status, services, refreshEnvironment } = useEnvironmentServices(
     target.environmentId,
     isActive,
@@ -1209,6 +1256,14 @@ function PreviewIntentChooser({
         path,
       }),
     );
+  /** The tab write after an await: skipped when the tab moved on or closed. */
+  const bindIfCurrent = (
+    initiated: Pick<BrowserTabData, "url" | "navigationRequestId">,
+    serviceId: string,
+    path: string,
+  ) => {
+    if (tabStillShows(initiated)) bind(serviceId, path);
+  };
 
   const path = resolution?.path ?? "/";
   const container =
@@ -1218,9 +1273,17 @@ function PreviewIntentChooser({
   // An external browser has no desktop gateway session. A remote worktree
   // needs an explicit registration before main can forward its port.
   const remoteDesktop = hasNativeServiceExternalOpen() && !backendOnThisDevice(previewScope);
+  // The gateway proxy is no fallback here (an external browser has no gateway
+  // session), so say why the combined action cannot run instead of hiding it.
+  const externalBlocker =
+    !container && remoteDesktop && resolution?.kind === "unregistered"
+      ? externalPreviewBlocker(capabilities, resolution.suggestion.scheme, remoteDesktop)
+      : null;
+  const externalBlockerId = useId();
   const registerAndOpen = async () => {
     if (!capabilities || resolution?.kind !== "unregistered" || opening) return;
     const { suggestion } = resolution;
+    const initiated = { url: data.url, navigationRequestId: data.navigationRequestId };
     setOpening(true);
     setError(null);
     try {
@@ -1233,8 +1296,10 @@ function PreviewIntentChooser({
       const { serviceId } = result.definition;
       void refreshEnvironment(target.environmentId, { force: true });
       // Registration persists even if the browser fails to launch. Leave
-      // the tab bound so its Open action retries without registering again.
-      bind(serviceId, path);
+      // the tab bound so its Open action retries without registering again,
+      // unless the tab was navigated elsewhere while registration ran: that
+      // newer target wins. The user still asked for the browser, so open it.
+      bindIfCurrent(initiated, serviceId, path);
       await openServiceExternally(
         {
           backendInstanceId: capabilities.backendInstanceId,
@@ -1260,6 +1325,7 @@ function PreviewIntentChooser({
       : [];
   // Port increments are explicit: the user picks which service moved.
   const move = (candidate: PreviewServiceSnapshot, applicationPort: number) => {
+    const initiated = { url: data.url, navigationRequestId: data.navigationRequestId };
     setMoving(true);
     setError(null);
     void nodeBackend
@@ -1270,7 +1336,7 @@ function PreviewIntentChooser({
       )
       .then(() => {
         void refreshEnvironment(target.environmentId, { force: true });
-        bind(candidate.definition.serviceId, path);
+        bindIfCurrent(initiated, candidate.definition.serviceId, path);
       })
       .catch((failure: unknown) =>
         setError(previewErrorFromUnknown(failure)?.message ?? errorMessage(failure)),
@@ -1332,24 +1398,19 @@ function PreviewIntentChooser({
               >
                 Register port {resolution.suggestion.applicationPort}
               </Button>
-              {!container &&
-                remoteDesktop &&
-                supportsExternalPreview(
-                  capabilities,
-                  resolution.suggestion.scheme,
-                  remoteDesktop,
-                ) && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="gap-2"
-                    disabled={opening || moving}
-                    onClick={() => void registerAndOpen()}
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                    Register and open in browser
-                  </Button>
-                )}
+              {!container && remoteDesktop && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="gap-2"
+                  disabled={opening || moving || externalBlocker !== null}
+                  aria-describedby={externalBlocker ? externalBlockerId : undefined}
+                  onClick={() => void registerAndOpen()}
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Register and open in browser
+                </Button>
+              )}
               {!container && !remoteDesktop && (
                 <Button
                   type="button"
@@ -1370,6 +1431,11 @@ function PreviewIntentChooser({
                 </Button>
               )}
             </div>
+            {externalBlocker && (
+              <p id={externalBlockerId} className="text-xs text-muted-foreground">
+                Cannot open this port in your browser from here: {externalBlocker}
+              </p>
+            )}
             {relocations.length > 0 && (
               <div className="space-y-1 pt-2">
                 <p className="text-xs text-muted-foreground">

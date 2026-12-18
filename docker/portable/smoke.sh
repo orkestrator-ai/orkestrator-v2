@@ -130,9 +130,26 @@ bun --no-env-file - <<'BUN'
 const auth = process.env.XDG_RUNTIME_DIR + "/gateway-auth.json";
 const { token } = await Bun.file(auth).json();
 await Bun.file(auth).delete();
+const data = process.env.HOME + "/worker";
+// Pretend an older image with another Bun seeded this home. The new image's
+// seed must record its own runtime and keep everything else.
+const service = data + "/backend/service.json";
+const { realpathSync } = require("node:fs");
+const seeded = await Bun.file(service).json();
+const release = realpathSync(data + "/backend/current");
+await Bun.write(service, JSON.stringify({ ...seeded, bun: "/old/bun", bunVersion: "0.0.1" }));
 if (Bun.spawnSync(["worker-seed"], { stdout:"ignore", stderr:"ignore" }).exitCode !== 0)
   throw new Error("Fresh seed failed");
-const data = process.env.HOME + "/worker";
+const refreshed = await Bun.file(service).json();
+if (
+  refreshed.bunVersion !== Bun.version ||
+  refreshed.bun !== Bun.which("bun") ||
+  JSON.stringify(refreshed.args) !== JSON.stringify(seeded.args) ||
+  refreshed.installedAt !== seeded.installedAt ||
+  realpathSync(data + "/backend/current") !== release
+)
+  throw new Error("Image replacement left a stale runtime record");
+process.stdout.write("Retained home records the running image's Bun and keeps its release\n");
 const child = Bun.spawn(["bun", "--no-env-file", data+"/backend/launcher.js", data], {
   stdout:"ignore", stderr:"ignore",
 });
@@ -151,4 +168,60 @@ try {
   await child.exited;
 }
 BUN
+CONTAINER
+# The supervisor itself: everything after preflight. Only the parts that need
+# a nested engine (preflight, rootlesskit, docker) are replaced by shims; the
+# seed, Tailscale daemon and standalone launcher are the shipped ones.
+docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+  --mount type=volume,dst=/home/bun -i "$image" bash -seu <<'CONTAINER'
+umask 077
+shims=$(mktemp -d)
+printf '#!/bin/sh\nexit 0\n' > "$shims/preflight"
+# The engine runs until told to fail, then exits like a crashed dockerd.
+printf '#!/bin/sh\nwhile [ ! -e /tmp/stop-engine ]; do sleep .2; done\nexit 1\n' > "$shims/rootlesskit"
+cat > "$shims/docker" <<'SHIM'
+#!/bin/bash
+case $1 in
+  info) if [[ $* == *CgroupDriver* ]]; then echo systemd; else echo '["name=rootless"]'; fi ;;
+  import) cat > /dev/null; echo import >> /tmp/engine.log ;;
+  run) echo run >> /tmp/engine.log ;;
+  image) echo cleanup >> /tmp/engine.log ;;
+  *) exit 1 ;;
+esac
+SHIM
+chmod 755 "$shims"/*
+export PATH="$shims:$PATH"
+data=$HOME/worker
+supervise() {
+  rm -rf -- "$XDG_RUNTIME_DIR" /tmp/stop-engine /tmp/engine.log
+  start > /tmp/start.out 2>&1 &
+  supervisor=$!
+  for attempt in {1..120}; do
+    [[ -f "$data/backend-instance.json" ]] && break
+    kill -0 "$supervisor"
+    sleep .5
+  done
+  test -f "$data/backend-instance.json"
+  # The isolated probe ran and was cleaned up before any service started
+  # (the backend's own Docker calls follow it).
+  test "$(head -n 3 /tmp/engine.log | paste -sd,)" = import,run,cleanup
+  tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -e '.BackendState == "NeedsLogin"' >/dev/null
+}
+# A supervised service that dies ends the session and stops the others.
+supervise
+touch /tmp/stop-engine
+status=0
+wait "$supervisor" || status=$?
+test "$status" = 1
+grep -q 'A worker service exited' /tmp/start.out
+test ! -e "$data/backend-instance.json"
+if tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status >/dev/null 2>&1; then exit 1; fi
+echo 'Loss of a supervised service stopped the backend and Tailscale'
+# A stop request ends the session cleanly and stops every child.
+supervise
+kill -TERM "$supervisor"
+wait "$supervisor"
+test ! -e "$data/backend-instance.json"
+if tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status >/dev/null 2>&1; then exit 1; fi
+echo 'A stop request ended the session and every supervised service'
 CONTAINER

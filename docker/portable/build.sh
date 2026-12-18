@@ -11,7 +11,7 @@ mkdir "$context/cli"
 cp -R packages/cli/{bin,dist,resources,package.json} "$context/cli/"
 # Buildx on the native GitHub runners needs the same minimal path context.
 if [[ $image == --context ]]; then
-  mkdir "${2:?missing destination directory}"
+  mkdir -p "${2:?missing destination directory}"
   cp -R "$context/." "$2/"
   exit 0
 fi

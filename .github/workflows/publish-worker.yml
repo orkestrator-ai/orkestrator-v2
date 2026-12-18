@@ -34,20 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-worker" >> "$GITHUB_OUTPUT"
-          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then exit 0; fi
-          # Allow an explicit pre-merge build without giving it a release tag.
-          if [[ $GITHUB_REF_NAME == worker-test-* ]]; then
-            test "$GITHUB_REF_NAME" = "worker-test-$GITHUB_SHA"
-            exit 0
-          fi
-          version=${GITHUB_REF_NAME#v}
-          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(beta|alpha)(\.[0-9]+)?)?$ ]]; then
-            echo "Invalid worker release tag" >&2
-            exit 1
-          fi
-          for manifest in package.json packages/cli/package.json; do
-            jq -e --arg version "$version" '.version == $version' "$manifest"
-          done
+          version=$(bash scripts/worker-release-tags.sh version)
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
@@ -133,6 +120,8 @@ jobs:
       id-token: write
     env:
       IMAGE: ${{ needs.prepare.outputs.image }}
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -157,11 +146,9 @@ jobs:
             [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
             refs+=("$IMAGE@$digest")
           done
+          # Immutable tags only. `latest` moves in the serialized job below.
           tags=(--tag "$IMAGE:sha-$GITHUB_SHA")
-          if [[ -n $VERSION ]]; then
-            tags+=(--tag "$IMAGE:$VERSION")
-            if [[ $VERSION != *-* ]]; then tags+=(--tag "$IMAGE:latest"); fi
-          fi
+          if [[ -n $VERSION ]]; then tags+=(--tag "$IMAGE:$VERSION"); fi
           docker buildx imagetools create --metadata-file "$RUNNER_TEMP/manifest.json" \
             "${tags[@]}" "${refs[@]}"
           digest=$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/manifest.json")
@@ -181,3 +168,48 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
+
+  promote-latest:
+    name: Move latest to the newest stable worker
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.version != '' && !contains(needs.prepare.outputs.version, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # One promotion at a time across every release: the newest-version check
+    # and the tag move happen while holding this lock, so a slower earlier
+    # release or a rerun of an old one never moves `latest` backwards.
+    concurrency:
+      group: publish-worker-latest
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote only the newest stable release
+        run: |
+          set -euo pipefail
+          [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+          newest=$(bash scripts/worker-release-tags.sh newest-stable)
+          if [[ $VERSION != "$newest" ]]; then
+            echo "Leaving latest alone: $VERSION is not the newest stable release ($newest)."
+            exit 0
+          fi
+          # This release's own version tag must already point at the digest.
+          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' |
+            jq -e --arg digest "$DIGEST" '.digest == $digest' >/dev/null
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"

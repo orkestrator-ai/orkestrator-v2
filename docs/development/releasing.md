@@ -374,7 +374,11 @@ the combined manifest. Use the digest from the run summary for deployment.
   The workflow checks the tag against the commit and publishes only
   `sha-<full commit>`. This leaves the version tags and `latest` untouched.
 - A release tag matching both package versions also publishes the exact
-  version without a leading `v`. Only stable releases update `latest`.
+  version without a leading `v`. Only stable releases update `latest`, in a
+  separate job that holds one repository-wide lock and moves `latest` only
+  when the release is the newest stable tag
+  (`scripts/worker-release-tags.sh newest-stable`), so a slow or rerun older
+  release never moves it backwards.
   The release workflow for the development container remains independent.
 
 The first package can be private. Verify anonymous access before recommending

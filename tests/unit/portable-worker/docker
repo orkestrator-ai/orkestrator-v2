@@ -1,60 +1,125 @@
 #!/bin/sh
-# Only installed on the fixture PATH. Track Docker state in a disposable home.
+# Only installed on the fixture PATH. Track Docker state in a disposable home:
+# c.<name> holds "id status started image owner" and v.<name> a volume's label.
+# Files named after a failure (offline, bootfail, ...) inject that failure.
 set -eu
 cd "$HOME"
 printf '%s\n' "$*" >> calls
+by_id() {
+  for file in c.*; do
+    [ -f "$file" ] || continue
+    read -r cid rest <"$file"
+    if [ "$cid" = "$1" ]; then echo "$file"; return 0; fi
+  done
+  return 1
+}
+set_status() {
+  file=$(by_id "$1") || exit 1
+  read -r cid _ started image owner <"$file"
+  echo "$cid $2 $started $image $owner" >"$file"
+}
 case "$1" in
-  --version) echo 'Docker version 29.0.1, build test' ;;
+  --version)
+    if [ -f suffixed ]; then echo 'Docker version 20.10.24+dfsg1, build test'; else echo 'Docker version 29.0.1, build test'; fi ;;
   info)
     if [ -f offline ]; then echo 'error secret-canary' >&2; exit 1; fi
     case $* in
       *NCPU*) echo 4 ;;
-      *) echo '29.0.1 linux arm64 runc ["name=seccomp,profile=builtin","name=rootless","secret-canary"] Docker Desktop' ;;
+      *)
+        if [ -f suffixed ]; then version=20.10.24+dfsg1; else version=29.0.1; fi
+        echo "$version linux arm64 runc [\"name=seccomp,profile=builtin\",\"name=rootless\",\"secret-canary\"] Docker Desktop" ;;
     esac ;;
   pull)
     if [ -f unavailable ]; then echo 'denied secret-canary' >&2; exit 1; fi
     if [ -f bootstrap ] && [ "${2##*:}" = release ]; then echo 'manifest unknown'; exit 1; fi
+    if [ "${2##*:}" = 2.42.1-beta ] && [ -f bootstrap-sha ]; then echo "Digest: sha256:$(cat bootstrap-sha)"; exit 0; fi
     echo "Digest: sha256:$(cat sha)" ;;
   image) [ "$2" = inspect ] ;;
-  ps) : ;;
+  ps)
+    target=${4#name=^/}
+    target=${target%\$}
+    if [ -f "c.$target" ]; then echo "$target"; fi ;;
   container)
-    [ -f state ] || exit 1
-    echo "abcdef $(cat state) $(cat owner)" ;;
+    [ -f "c.$5" ] || exit 1
+    cat "c.$5" ;;
   volume)
     case $2 in
-      create) if [ ! -f volume ]; then echo "${4#*=}" >volume; fi ;;
-      inspect) cat volume ;;
+      create)
+        if [ -f "failcreate-$5" ]; then exit 1; fi
+        if [ ! -f "v.$5" ]; then echo "${4#*=}" >"v.$5"; fi ;;
+      inspect)
+        if [ -f failinspect ]; then rm failinspect; exit 1; fi
+        cat "v.$5" ;;
+      rm) rm "v.$3" ;;
       *) exit 1 ;;
     esac ;;
   run)
     case "$*" in
-      *'cat /usr/local/share/worker-seccomp.json') echo '{"defaultAction":"SCMP_ACT_ERRNO"}' ;;
+      *'cat /usr/local/share/worker-seccomp.json')
+        if [ ! -f noprofile ]; then echo '{"defaultAction":"SCMP_ACT_ERRNO"}'; fi ;;
       *'start --check')
+        for arg in "$@"; do
+          case $arg in type=volume,src=*) scratch=${arg#type=volume,src=}; scratch=${scratch%%,*} ;; esac
+        done
+        [ -f "v.${scratch:-none}" ] || { echo 'probe without its scratch volume'; exit 1; }
+        if [ -f candidatefail ]; then
+          case $* in *"sha256:$(cat candidatefail) start --check") echo 'Probe timed out.' >&2; exit 1 ;; esac
+        fi
         case $* in
           *systempaths=unconfined*) [ ! -f neither ] || { echo 'Nested /proc mount failed.'; exit 1; } ;;
-          *) if [ -f relaxed ]; then echo 'Namespace creation denied. secret-canary' >&2; exit 1; fi ;;
+          *)
+            if [ -f tunfail ]; then echo 'open /dev/net/tun: no such device secret-canary' >&2; exit 1; fi
+            if [ -f relaxed ]; then echo 'Namespace creation denied. secret-canary' >&2; exit 1; fi ;;
         esac
         echo 'No inner cgroups. Set resource limits on the outer worker.' >&2
         echo 'Private engine ran an isolated container.' ;;
       *'--name ork-worker '*)
+        [ ! -f createfail ] || { echo 'create failed secret-canary' >&2; exit 1; }
+        [ ! -f c.ork-worker ] || { echo 'name already in use' >&2; exit 1; }
+        owner=
         for arg in "$@"; do
-          case $arg in dev.orkestrator.portable-worker=*) echo "${arg#*=}" >owner ;; esac
+          case $arg in dev.orkestrator.portable-worker=*) owner=${arg#*=} ;; esac
+          image=$arg
         done
-        echo running >state ;;
+        if [ -f nextid ]; then cid=fedc$(cat nextid); else cid=abcdef; echo 0 >nextid; fi
+        echo $(($(cat nextid) + 1)) >nextid
+        status=running
+        if [ -f bootfail ]; then status=exited; fi
+        echo "$cid $status 2026-12-18T12:00:00.000000000Z $image $owner" >c.ork-worker
+        echo "$cid" ;;
       *) exit 1 ;;
     esac ;;
-  start) echo running >state ;;
-  stop) echo exited >state ;;
-  rm) rm state ;;
+  start) set_status "$2" running ;;
+  unpause) set_status "$2" running ;;
+  stop) set_status "$2" exited ;;
+  rename)
+    file=$(by_id "$2") || exit 1
+    [ ! -f "c.$3" ] || exit 1
+    mv "$file" "c.$3" ;;
+  rm)
+    force=no
+    if [ "$2" = -f ]; then force=yes; shift; fi
+    file=$(by_id "$2") || exit 1
+    read -r _ status _ <"$file"
+    if [ "$status" = running ] && [ "$force" = no ]; then exit 1; fi
+    rm "$file" ;;
   logs)
+    target=$(eval "echo \${$#}")
+    file=$(by_id "$target") || exit 1
+    read -r _ status _ <"$file"
     echo 'Private engine ran an isolated container.'
     echo 'Starting the backend. secret-canary'
+    if [ "$status" = running ]; then
+      echo 'Starting the backend. Run worker-login with docker exec -it to join the tailnet.'
+    fi
     echo 'orkworker_secret-canary' >&2
     echo 'orkpair_secret-canary'
     echo 'https://login.tailscale.com/a/secret-canary'
     echo 'Bearer secret-canary'
     echo 'A worker service exited. Stopping this session.' >&2 ;;
   exec)
+    # Like Docker, a TTY carries the process's stderr on stdout.
+    case $2 in -t|-it) exec 2>&1 ;; esac
     case $* in
       *'ts.sock"'*'sleep 1'*) : ;;
       *' up --hostname='*) shift 5; XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
@@ -65,8 +130,9 @@ case "$1" in
         "$@" ;;
       *' status --json'*) echo 'ork-worker.example.ts.net' ;;
       *'worker-pair')
-        [ -f ready ] || { echo 'Backend still starting. Retry'; exit 1; }
-        if [ -f race ]; then rm race; echo 'Backend still starting. Retry worker-pair when ready.'; exit 1; fi
+        # The real worker-pair writes its refusal to stderr.
+        [ -f ready ] || { echo 'Backend still starting. Retry' >&2; exit 1; }
+        if [ -f race ]; then rm race; echo 'Backend still starting. Retry worker-pair when ready.' >&2; exit 1; fi
         printf 'Use this once.\r\norkpair_%043d\r\n' 1
         [ ! -f failpair ] || exit 1 ;;
       *) exit 1 ;;

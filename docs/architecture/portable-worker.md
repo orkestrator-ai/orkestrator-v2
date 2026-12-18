@@ -35,8 +35,11 @@ Approve the Tailscale link on a trusted device. Verify the name, tag and
 tailnet. When the backend is ready, open **Settings → Machines → Add machine**
 on the trusted command node, choose **Tailscale / HTTPS** and paste the two
 values into the matching fields. Clear **Also save on this device** if shown.
-The code works once for two minutes. To get a new code or start again later,
-run just this.
+For a worker that is already added (after a restart or update), open that
+machine instead and save the address and code together as its **Connection
+token** under **Address and connection**: adding it again spends the code and
+is refused. The code works once for two minutes. To get a new code or start
+again later, run just this.
 
 ```sh
 ork-worker
@@ -44,16 +47,26 @@ ork-worker
 
 The command is installed at `~/.local/bin/ork-worker`. Use that path in the
 current shell if needed. If the command is off PATH, the installer appends a
-PATH entry to `~/.zshrc` or `~/.bashrc` for future interactive shells.
+PATH entry to `~/.zshrc`, or for Bash to `~/.bashrc` and to the login profile
+Bash reads (`~/.bash_profile` or `~/.bash_login` when one exists, otherwise
+`~/.profile`). If a different `ork-worker` comes first on PATH, the installer
+says so and names the installed path to run instead.
 Rerun the installer to refresh the command itself.
+
+Only one `ork-worker` run works on an installation at a time. A second run
+started meanwhile exits at once without touching Docker or issuing a code.
+A lock left by a run that no longer exists is replaced automatically.
 
 - `ork-worker doctor` prints the same pasteable diagnostics as a failed
   launch. Share only the delimited block. Unrecognized log lines are filtered.
 - `ork-worker stop` shuts down the container and keeps its home. After
   restarting, pair the existing machine under **Address and connection**.
 - `ork-worker update` pulls the newest published worker release **including
-  prereleases** and replaces the container on the same volume. Run it when
-  idle. The retained backend has its [own updater](#restart-update-and-retire).
+  prereleases**, checks it under the saved sandbox, and replaces the container
+  on the same volume. The old container is kept aside, stopped, until the new
+  one boots; if it does not, the old container and its digest are restored.
+  The two never run on the volume together. Run it when idle. The retained
+  backend has its [own updater](#restart-update-and-retire).
 
 Setup and update pull the `release` tag from
 `ghcr.io/orkestrator-ai/orkestrator-v2-worker`. Before that tag exists, setup
@@ -66,9 +79,15 @@ The private directory `~/.config/ork-worker/` holds the digest, sandbox mode,
 installation label, limits (2 CPUs or 1 on a single-CPU engine, 4 GiB RAM,
 4096 processes), last probe results and, for relaxed mode, `seccomp.json`.
 Keep this directory and the dedicated `ork-worker-home` Docker volume.
-Relaunch reuses the running or stopped container, or recreates a missing one
-with those settings. It skips sandbox selection. The image still performs
-its own safety check at boot.
+Relaunch reuses the running or stopped container, resumes a paused one, or
+recreates a missing or dead one, or one whose image differs from the saved
+digest, with those settings. It skips sandbox selection. The image still
+performs its own safety check at boot, and every start, attended or not,
+waits for that boot to finish and fails with diagnostics if the worker exits.
+If setup stops after creating `ork-worker-home` but before saving settings,
+the next run resumes with the same installation label. Relaxed mode is
+offered only for namespace, mount and private-engine failures; a missing
+`/dev/net/tun`, a full disk or a timeout fails without asking.
 
 For an approved unattended setup, append `-s -- --accept-relaxed` to the
 first command's `sh`. Without an interactive terminal the launcher never

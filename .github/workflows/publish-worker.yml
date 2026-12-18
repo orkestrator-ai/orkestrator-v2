@@ -200,19 +200,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Promote only the newest stable release
-        run: |
-          set -euo pipefail
-          [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
-          newest=$(bash scripts/worker-release-tags.sh newest-stable)
-          if [[ $VERSION != "$newest" ]]; then
-            echo "Leaving latest alone: $VERSION is not the newest stable release ($newest)."
-            exit 0
-          fi
-          # This release's own version tag must already point at the digest.
-          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' |
-            jq -e --arg digest "$DIGEST" '.digest == $digest' >/dev/null
-          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+      # A newer stable tag blocks the move only once its worker is published.
+      - name: Promote only the newest published stable release
+        run: bash scripts/worker-release-tags.sh promote latest
 
   promote-release:
     name: Move release to the newest worker including prereleases
@@ -245,16 +235,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Promote only the newest release
-        run: |
-          set -euo pipefail
-          [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
-          newest=$(bash scripts/worker-release-tags.sh newest-release)
-          if [[ $VERSION != "$newest" ]]; then
-            echo "Leaving release alone: $VERSION is not the newest release ($newest)."
-            exit 0
-          fi
-          # This release's own version tag must already point at the digest.
-          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' |
-            jq -e --arg digest "$DIGEST" '.digest == $digest' >/dev/null
-          docker buildx imagetools create --tag "$IMAGE:release" "$IMAGE@$DIGEST"
+      # A newer tag blocks the move only once its worker is published, so a
+      # failed newer build cannot strand the installer on an older image.
+      - name: Promote only the newest published release
+        run: bash scripts/worker-release-tags.sh promote release

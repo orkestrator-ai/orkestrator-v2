@@ -377,12 +377,14 @@ pins the digest returned by Docker on setup and explicit update.
   `sha-<full commit>`. This leaves the version tags, `release` and `latest` untouched.
 - A release tag matching both package versions also publishes the exact
   version without a leading `v`. A serialized promotion job moves `release`
-  for the newest version including prereleases
-  (`scripts/worker-release-tags.sh newest-release`). Only stable releases update `latest`, in a
-  separate job that holds one repository-wide lock and moves `latest` only
-  when the release is the newest stable tag
-  (`scripts/worker-release-tags.sh newest-stable`), so a slow or rerun older
-  release never moves it backwards.
+  to the newest published version including prereleases
+  (`scripts/worker-release-tags.sh promote release`). Only stable releases update `latest`, in a
+  separate job that holds one repository-wide lock
+  (`scripts/worker-release-tags.sh promote latest`). Each job leaves its tag
+  alone when a newer version in its channel already has a published worker,
+  so a slow or rerun older release never moves it backwards. A newer Git tag
+  whose worker build failed does not count, and a registry error fails the
+  job rather than moving the tag.
   The release workflow for the development container remains independent.
 
 The first package can be private. Verify anonymous access before recommending

@@ -1,5 +1,5 @@
 /**
- * The `nodes` domain (plan item 7009): its 56 definitions classify reads as
+ * The `nodes` domain (plan item 7009): its 60 definitions classify reads as
  * the routing classifier does and access as recorded, decode arguments
  * tolerantly (the handlers were strict), keep model records open, and its
  * client sends typed, enveloped calls to a node with the domain while a

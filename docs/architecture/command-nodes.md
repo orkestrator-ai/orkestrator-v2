@@ -1043,8 +1043,8 @@ another client holding the leaf's gateway bearer cannot take over or lock out
 the binding. Detaching, by the user on the leaf or by forgetting the node on
 the command node, clears it; attach again to re-pair, for example after
 rotating the command node's gateway token. Only a gateway bearer can establish
-a binding. Each controller has a separate binding. Portable credential
-restrictions still apply.
+a binding. Each controller has a separate binding. Portable workers keep their separate
+[GitHub trust rules](portable-worker.md#github-access).
 
 ## Usage readings across nodes
 

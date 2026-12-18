@@ -49,7 +49,7 @@ const MAX_PROVIDERS = 64;
  */
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 
-function isProviderId(id: string): boolean {
+export function isProviderId(id: string): boolean {
   return PROVIDER_ID.test(id) && redactBridgeOutput(id) === id;
 }
 
@@ -61,13 +61,14 @@ export const SETTINGS_SIGN_IN_ROUTES: Readonly<Record<AgentPlatform, NativeAgent
     hint: "Sign in from a Codex tab, or add an account below and make it active.",
   },
   cursor: { kind: "browser-url" },
-  grok: { kind: "terminal", hint: "Open a terminal and run grok login." },
+  grok: { kind: "device-code" },
   opencode: { kind: "terminal", hint: "Sign each model provider in under Provider Sign-in." },
-  pi: { kind: "terminal", hint: "Open a Pi terminal tab and run /login." },
-  antigravity: { kind: "terminal", hint: "Open a terminal and run agy acp --login." },
+  pi: { kind: "browser-url" },
+  antigravity: { kind: "browser-url" },
 };
 
 export interface AgentSignInStatusDependencies {
+  portable?: boolean;
   listAccounts: () => Promise<AgentAccountsSnapshot>;
   cursorStatus: () => Promise<CursorSdkAuthStatus>;
   antigravityStatus?: () => Promise<NativeAgentAuthStatus["state"]>;
@@ -81,7 +82,7 @@ async function readBoundedText(filePath: string): Promise<string | undefined> {
   return text !== undefined && text.length <= MAX_STORE_BYTES ? text : undefined;
 }
 
-function envPath(value: string | undefined, home: string): string | undefined {
+export function envPath(value: string | undefined, home: string): string | undefined {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
   return trimmed === "~" || trimmed.startsWith("~/")
@@ -117,6 +118,7 @@ function accountStatus(
   snapshot: AgentAccountsSnapshot,
   platform: "claude" | "codex",
   env: NodeJS.ProcessEnv,
+  portable = false,
 ): NativeAgentAuthStatus {
   const active = snapshot.accounts.find(
     (account) => account.platform === platform && account.id === snapshot.active[platform],
@@ -141,25 +143,34 @@ function accountStatus(
       ? { account: { label: environmentSource ?? active.label, ...(plan ? { plan } : {}) } }
       : {}),
     signIn: SETTINGS_SIGN_IN_ROUTES[platform],
-    signOut: false,
+    signOut:
+      portable &&
+      active?.id === DEFAULT_AGENT_ACCOUNT_ID &&
+      Boolean(active.signedIn) &&
+      !environmentSource,
   };
 }
 
-async function grokSignedIn(
-  env: NodeJS.ProcessEnv,
-  home: string,
-  readText: (filePath: string) => Promise<string | undefined>,
-): Promise<boolean> {
-  if (
-    env.XAI_API_KEY?.trim() ||
-    env.GROK_AUTH_PROVIDER_COMMAND?.trim() ||
-    env.GROK_AUTH_METHOD_ID?.trim()
-  )
-    return true;
-  const grokHome = envPath(env.GROK_HOME, home) ?? path.join(home, ".grok");
-  if ((await readText(path.join(grokHome, "auth.json"))) !== undefined) return true;
-  const config = (await readText(path.join(grokHome, "config.toml"))) ?? "";
-  return /^\s*auth_provider_command\s*=/m.test(config);
+/** At least one login entry with fields. Expiry is not checked: the host's
+ * own Grok refreshes an expired access token. */
+function grokLoginUsable(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return (
+      Boolean(parsed) &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Object.values(parsed as Record<string, unknown>).some(
+        (entry) =>
+          Boolean(entry) &&
+          typeof entry === "object" &&
+          !Array.isArray(entry) &&
+          Object.keys(entry as object).length > 0,
+      )
+    );
+  } catch {
+    return false;
+  }
 }
 
 function providerStoreStatus(
@@ -184,7 +195,7 @@ export async function readAgentSignInStatus(
   switch (platform) {
     case "claude":
     case "codex":
-      return accountStatus(await deps.listAccounts(), platform, env);
+      return accountStatus(await deps.listAccounts(), platform, env, deps.portable);
     case "cursor": {
       const cursor = await deps.cursorStatus();
       const label =
@@ -203,18 +214,30 @@ export async function readAgentSignInStatus(
         signOut: cursor.source === "stored-login",
       };
     }
-    case "grok":
+    case "grok": {
+      const grokHome = envPath(env.GROK_HOME, home) ?? path.join(home, ".grok");
+      const auth = await readText(path.join(grokHome, "auth.json"));
+      // An empty or broken file is not a login (containers are not handed
+      // one), but it can still be removed.
+      const stored = auth !== undefined;
+      const signedIn =
+        (stored && grokLoginUsable(auth)) ||
+        env.XAI_API_KEY?.trim() ||
+        env.GROK_AUTH_PROVIDER_COMMAND?.trim() ||
+        env.GROK_AUTH_METHOD_ID?.trim() ||
+        /^\s*auth_provider_command\s*=/m.test(
+          (await readText(path.join(grokHome, "config.toml"))) ?? "",
+        );
       return {
-        state: (await grokSignedIn(env, home, readText)) ? "signed-in" : "signed-out",
+        state: signedIn ? "signed-in" : "signed-out",
         signIn: SETTINGS_SIGN_IN_ROUTES.grok,
-        signOut: false,
+        signOut: stored,
       };
-    case "antigravity":
-      return {
-        state: (await deps.antigravityStatus?.()) ?? "unknown",
-        signIn: SETTINGS_SIGN_IN_ROUTES.antigravity,
-        signOut: false,
-      };
+    }
+    case "antigravity": {
+      const state = (await deps.antigravityStatus?.()) ?? "unknown";
+      return { state, signIn: SETTINGS_SIGN_IN_ROUTES.antigravity, signOut: state === "signed-in" };
+    }
     case "pi": {
       // Host launches leave PI_AGENT_DIR unset, so Pi's own default applies.
       const agentDir = envPath(env.PI_CODING_AGENT_DIR, home) ?? path.join(home, ".pi", "agent");

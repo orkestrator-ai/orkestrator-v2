@@ -79,8 +79,6 @@ describe("relaying to a portable worker", () => {
       "set_worker_github_access",
       "start_github_cli_login",
       "set_github_token",
-      "connect_linear",
-      "create_credential_connection",
     ]) {
       const { response, forwarded } = await relay(
         Buffer.from(JSON.stringify({ command, args: { trusted: true, token: secret } })),
@@ -91,37 +89,29 @@ describe("relaying to a portable worker", () => {
     }
   });
 
-  test("refuses a single credential setter before forwarding it", async () => {
-    const { response, forwarded } = await relay(Buffer.from(JSON.stringify(setter)), worker);
-    expect(response.status).toBe(403);
-    expect(response.text()).toContain("Portable workers cannot receive");
-    expect(response.text()).not.toContain(secret);
-    expect(forwarded).toEqual([]);
-  });
-
-  test("refuses a batch that hides one setter among ordinary reads", async () => {
+  test("admits leaf provider writes, batched and gzip-coded Linear writes", async () => {
     const body = JSON.stringify({ batch: [{ command: "get_projects" }, setter] });
-    const { response, forwarded } = await relay(Buffer.from(body), worker);
-    expect(response.status).toBe(403);
-    expect(forwarded).toEqual([]);
-  });
-
-  test("refuses a gzip-coded setter, checked on the decoded body", async () => {
-    const { response, forwarded } = await relay(
-      gzipSync(JSON.stringify({ command: "connect_linear", args: { apiKey: secret } })),
-      { ...worker, codedInvokeBodies: true },
-      { "content-encoding": "gzip" },
-    );
-    expect(response.status).toBe(403);
-    expect(forwarded).toEqual([]);
-  });
-
-  test("refuses a credential approval that would save the value on the worker", async () => {
-    const body = JSON.stringify({
-      command: "approve_credential_request",
-      args: { source: { kind: "value", value: "dev", saveAs: { name: "kept" } } },
+    for (const json of [JSON.stringify(setter), body]) {
+      const { response, forwarded } = await relay(Buffer.from(json), worker);
+      expect(response.status).toBe(200);
+      expect(response.text()).not.toContain(secret);
+      expect(forwarded).toEqual([json]);
+    }
+    const linear = JSON.stringify({ command: "connect_linear", args: { apiKey: secret } });
+    const { response, forwarded } = await relay(gzipSync(linear), worker, {
+      "content-encoding": "gzip",
     });
-    const { response, forwarded } = await relay(Buffer.from(body), worker);
+    expect(response.status).toBe(200);
+    expect(forwarded).toEqual([linear]);
+  });
+
+  test("still refuses GitHub setters hidden in compressed batches", async () => {
+    const body = JSON.stringify({
+      batch: [setter, { command: "set_github_token", args: { token: secret } }],
+    });
+    const { response, forwarded } = await relay(gzipSync(body), worker, {
+      "content-encoding": "gzip",
+    });
     expect(response.status).toBe(403);
     expect(forwarded).toEqual([]);
   });

@@ -262,7 +262,7 @@ source for Cursor model pickers.
 #### Credentials
 
 Pi fronts other vendors' models, so its login is one credential per provider
-in `~/.pi/agent/auth.json`, written by `/login` in a Pi terminal, plus any
+in `~/.pi/agent/auth.json`, written by Settings or `/login` in a Pi terminal, plus any
 provider API-key variable. A local Pi bridge leaves `PI_AGENT_DIR` unset and
 reads that directory as `pi` does. Containers mount `~/.pi` as a portable
 input and the entrypoint copies a bounded allowlist. A container's
@@ -271,9 +271,9 @@ have their refresh token blanked (Anthropic, OpenAI and xAI rotate theirs),
 expired ones are left out, and the host's current copy is pushed again before
 every Pi bridge start (`restrictPiAuthSnapshot` in
 `packages/protocol/src/login-snapshots.ts`). OpenCode's `auth.json` is handled
-the same way. Run `pi` (or `opencode`) on the host to refresh a login a
-container needs. The bridge never serves
-sign-in itself; see [agent-engines.md](../architecture/agent-engines.md) § Pi.
+the same way. To renew a provider login a container needs, select its
+machine in Settings and sign in under Pi or OpenCode. Pi uses a separate
+SDK child for this operation. See [agent-engines.md](../architecture/agent-engines.md) § Pi.
 
 `PI_BRIDGE_AUTH_FILE` moves the credential file alone out of the agent
 directory. Only agent-test uses it (see below), together with

@@ -21,10 +21,12 @@ function messageOf(cause: unknown): string {
 export function AgentAccountLoginPanel({
   progress,
   onCancel,
+  onSubmitCode,
   onError,
 }: {
   progress: AgentAccountLoginProgress;
   onCancel: () => void;
+  onSubmitCode?: (code: string) => Promise<void>;
   onError: (message: string) => void;
 }) {
   const nodeBackend = useScopeBackend();
@@ -38,7 +40,8 @@ export function AgentAccountLoginPanel({
   const submit = async () => {
     setSubmitting(true);
     try {
-      await nodeBackend.submitAgentAccountLoginCode(code, machine);
+      if (onSubmitCode) await onSubmitCode(code);
+      else await nodeBackend.submitAgentAccountLoginCode(code, machine);
       setCode("");
     } catch (cause) {
       onError(messageOf(cause));
@@ -56,13 +59,16 @@ export function AgentAccountLoginPanel({
     }
   };
 
-  const instruction = renewing
-    ? progress.needsCode
-      ? "Sign in in your browser, then paste the code the page shows."
-      : "Open the page, sign in and enter this code:"
-    : progress.needsCode
-      ? "Sign in with the account you want to add, then paste the code the page shows."
-      : "Open the page, sign in with the account you want to add and enter this code:";
+  const instruction =
+    onSubmitCode && progress.needsCode
+      ? "Sign in in your browser, then paste the code or final redirect URL from the browser."
+      : renewing
+        ? progress.needsCode
+          ? "Sign in in your browser, then paste the code the page shows."
+          : "Open the page, sign in and enter this code:"
+        : progress.needsCode
+          ? "Sign in with the account you want to add, then paste the code the page shows."
+          : "Open the page, sign in with the account you want to add and enter this code:";
 
   return (
     <div
@@ -120,6 +126,10 @@ export function AgentAccountLoginPanel({
               }}
             >
               <Input
+                // A machine-wide sign-in takes a full redirect URL, which
+                // carries the authorization code; account sign-in keeps the
+                // short code visible as before.
+                type={onSubmitCode ? "password" : "text"}
                 aria-label="Sign-in code"
                 placeholder="Paste code"
                 value={code}

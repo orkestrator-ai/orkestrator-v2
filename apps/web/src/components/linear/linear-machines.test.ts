@@ -74,7 +74,7 @@ describe("linearMachineTargets", () => {
     ]);
   });
 
-  test("never offers a portable worker, which cannot hold a Linear key", () => {
+  test("offers a portable worker with the same repository", () => {
     const worker = node("node-worker", "Worker", [
       { id: "worker-web", hint: "github.com/acme/web" },
     ]);
@@ -89,7 +89,12 @@ describe("linearMachineTargets", () => {
       commandProjects: [],
       nodes: [...nodes, worker],
     });
-    expect(targets.map((target) => target.nodeId)).toEqual(["node-home", "node-laptop", "node-ci"]);
+    expect(targets.map((target) => target.nodeId)).toEqual([
+      "node-home",
+      "node-laptop",
+      "node-ci",
+      "node-worker",
+    ]);
   });
 
   test("offers only this machine for a project without a Git remote", () => {

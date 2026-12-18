@@ -82,7 +82,7 @@ async function readBoundedText(filePath: string): Promise<string | undefined> {
   return text !== undefined && text.length <= MAX_STORE_BYTES ? text : undefined;
 }
 
-function envPath(value: string | undefined, home: string): string | undefined {
+export function envPath(value: string | undefined, home: string): string | undefined {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
   return trimmed === "~" || trimmed.startsWith("~/")
@@ -151,6 +151,28 @@ function accountStatus(
   };
 }
 
+/** At least one login entry with fields. Expiry is not checked: the host's
+ * own Grok refreshes an expired access token. */
+function grokLoginUsable(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return (
+      Boolean(parsed) &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Object.values(parsed as Record<string, unknown>).some(
+        (entry) =>
+          Boolean(entry) &&
+          typeof entry === "object" &&
+          !Array.isArray(entry) &&
+          Object.keys(entry as object).length > 0,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 function providerStoreStatus(
   platform: "pi" | "opencode",
   providers: ProviderEntry[],
@@ -194,9 +216,12 @@ export async function readAgentSignInStatus(
     }
     case "grok": {
       const grokHome = envPath(env.GROK_HOME, home) ?? path.join(home, ".grok");
-      const stored = (await readText(path.join(grokHome, "auth.json"))) !== undefined;
+      const auth = await readText(path.join(grokHome, "auth.json"));
+      // An empty or broken file is not a login (containers are not handed
+      // one), but it can still be removed.
+      const stored = auth !== undefined;
       const signedIn =
-        stored ||
+        (stored && grokLoginUsable(auth)) ||
         env.XAI_API_KEY?.trim() ||
         env.GROK_AUTH_PROVIDER_COMMAND?.trim() ||
         env.GROK_AUTH_METHOD_ID?.trim() ||

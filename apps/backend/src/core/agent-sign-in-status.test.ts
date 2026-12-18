@@ -84,6 +84,8 @@ const STORE = JSON.stringify({
   notAnEntry: AUTH_SECRET_CANARIES.claudeOAuthToken,
 });
 
+const GROK_LOGIN = '{"grok":{"access_token":"fixture"}}';
+
 describe("settings sign-in status, read without a session", () => {
   test("only Antigravity provider evidence confirms sign-in in Settings", async () => {
     const file = path.join(HOME, ".gemini", "antigravity-cli", "antigravity-oauth-token");
@@ -197,8 +199,8 @@ describe("settings sign-in status, read without a session", () => {
     [{ GROK_AUTH_METHOD_ID: "  " }, {}, "signed-out"],
     [{ GROK_AUTH_PROVIDER_COMMAND: "credential-helper" }, {}, "signed-in"],
     [{ XAI_API_KEY: AUTH_SECRET_CANARIES.xaiApiKey }, {}, "signed-in"],
-    [{}, { [path.join(HOME, ".grok", "auth.json")]: "{}" }, "signed-in"],
-    [{ GROK_HOME: "/elsewhere" }, { "/elsewhere/auth.json": "{}" }, "signed-in"],
+    [{}, { [path.join(HOME, ".grok", "auth.json")]: GROK_LOGIN }, "signed-in"],
+    [{ GROK_HOME: "/elsewhere" }, { "/elsewhere/auth.json": GROK_LOGIN }, "signed-in"],
     [
       {},
       { [path.join(HOME, ".grok", "config.toml")]: 'auth_provider_command = "x"\n' },
@@ -212,6 +214,30 @@ describe("settings sign-in status, read without a session", () => {
     expectAuthStatusShape(status);
     expectNoCanary(status, "Grok settings sign-in status");
     expect(status.state).toBe(state);
+  });
+
+  // A container is handed no login from these, so Settings must keep its
+  // sign-in button; the broken file can still be removed.
+  test.each(["", "{}", "not json", "[]", '{"grok":{}}', '{"grok":"x"}'])(
+    "an unusable Grok auth.json (%p) is signed out but removable",
+    async (text) => {
+      const status = await readAgentSignInStatus(
+        "grok",
+        deps({ files: { [path.join(HOME, ".grok", "auth.json")]: text } }),
+      );
+      expect(status).toMatchObject({ state: "signed-out", signOut: true });
+    },
+  );
+
+  test("an unusable Grok auth.json still counts an environment credential", async () => {
+    const status = await readAgentSignInStatus(
+      "grok",
+      deps({
+        env: { GROK_AUTH_METHOD_ID: "grok.com" },
+        files: { [path.join(HOME, ".grok", "auth.json")]: "{}" },
+      }),
+    );
+    expect(status).toMatchObject({ state: "signed-in", signOut: true });
   });
 
   test.each([

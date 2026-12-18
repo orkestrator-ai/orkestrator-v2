@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type {
@@ -301,6 +301,141 @@ describe("AgentSignInCard", () => {
       expect(submitted).toBe(true);
     },
   );
+
+  test("a start whose reply was lost is recovered by reading, never by starting again", async () => {
+    let starts = 0;
+    let reads = 0;
+    let started = false;
+    routed = async (_, args) => {
+      if (args.command === "get_agent_sign_in_status")
+        return {
+          outcome: "ok",
+          result: { state: "signed-out", signIn: { kind: "device-code" } },
+        };
+      if (args.command === "start_host_provider_login") {
+        starts++;
+        started = true;
+        throw new Error("connection reset");
+      }
+      if (args.command === "get_host_provider_login") {
+        reads++;
+        // The first read after the lost reply fails too.
+        if (started && reads === 2) throw new Error("still offline");
+        return {
+          outcome: "ok",
+          result: started
+            ? {
+                state: "pending",
+                operationId: "worker-2",
+                action: "oauth",
+                url: "https://auth.x.ai/device",
+                userCode: "WXYZ-1234",
+              }
+            : { state: "idle" },
+        };
+      }
+      return { outcome: "ok", result: undefined };
+    };
+    renderInAppCommandScope(
+      <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+        <AgentSignInCard platform="grok" />
+      </AccountMachineProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(await screen.findByText("WXYZ-1234", {}, { timeout: 3500 })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(starts).toBe(1);
+  });
+
+  test("a reply from the previously selected machine never shows on the next one", async () => {
+    const reply = Promise.withResolvers<void>();
+    routed = async (_, args) => {
+      if (args.command === "get_agent_sign_in_status")
+        return {
+          outcome: "ok",
+          result: { state: "signed-out", signIn: { kind: "device-code" } },
+        };
+      if (args.command === "start_host_provider_login" && args.nodeId === "bk_first") {
+        await reply.promise;
+        return {
+          outcome: "ok",
+          result: {
+            state: "pending",
+            operationId: "first",
+            action: "oauth",
+            url: "https://auth.x.ai/device",
+            userCode: "FIRS-TCOD",
+          },
+        };
+      }
+      return { outcome: "ok", result: { state: "idle" } };
+    };
+    const view = (machine: string) => (
+      <AccountMachineProvider value={{ machine, name: machine }}>
+        <AgentSignInCard platform="grok" />
+      </AccountMachineProvider>
+    );
+    const rendered = renderInAppCommandScope(view("bk_first"));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
+    rendered.rerender(view("bk_second"));
+    await act(async () => {
+      reply.resolve();
+      await Bun.sleep(50);
+    });
+    expect(screen.queryByText("FIRS-TCOD")).toBeNull();
+    expect(await screen.findByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
+  });
+
+  test("Pi explains which providers need a terminal before asking for their key", async () => {
+    statuses.pi = { state: "signed-out", signIn: { kind: "browser-url" }, signOut: false };
+    renderInAppCommandScope(<AgentSignInCard platform="pi" />);
+    fireEvent.change(await screen.findByLabelText("Pi provider"), {
+      target: { value: "amazon-bedrock" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Use API key" }));
+    expect(
+      screen.getByText(/needs more than an API key|asks for more than an API key/),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("Pi provider API key")).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "Save API key" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  test("a provider notice and a pending cancel are shown with the sign-in", async () => {
+    let cancelled = false;
+    routed = async (_, args) => {
+      if (args.command === "get_agent_sign_in_status")
+        return {
+          outcome: "ok",
+          result: { state: "signed-out", signIn: { kind: "browser-url" } },
+        };
+      if (args.command === "cancel_host_provider_login") cancelled = true;
+      return {
+        outcome: "ok",
+        result: {
+          state: "pending",
+          operationId: "op",
+          action: "oauth",
+          url: "https://accounts.google.com/o/oauth2/v2/auth?state=s",
+          needsCode: true,
+          notice: "Google may log and review prompts and responses.",
+          noticeUrl: "https://ai.google.dev/gemini-api/terms#unpaid-services",
+          ...(cancelled ? { cancelling: true } : {}),
+        },
+      };
+    };
+    renderInAppCommandScope(
+      <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+        <AgentSignInCard platform="pi" />
+      </AccountMachineProvider>,
+    );
+    expect(await screen.findByText(/Google may log and review/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Unpaid Services terms" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+    expect(await screen.findByText("Cancelling…")).toBeTruthy();
+  });
 
   test("names the terminal command for Grok and Pi on older machines", async () => {
     statuses.grok = fixture("grok", "signed-out");

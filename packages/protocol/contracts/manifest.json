@@ -826,7 +826,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:5af38bccc9b9e0ea419f9bb30d745c4a251cbad22c8982a20452c72a2e4d4973",
-      "resultDigest": "sha256:320471ecbdfddd63797b658d04b49c6cf2c81e95c98ec05f22f90fff3732b713"
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
     "cancel_host_update": {
       "domain": "system",
@@ -4090,7 +4090,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:7512c151b1dbba076be4e1d083d2ace9ff08f917dc3d05476a730da265f3c64f",
-      "resultDigest": "sha256:320471ecbdfddd63797b658d04b49c6cf2c81e95c98ec05f22f90fff3732b713"
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
     "get_host_restart_impact": {
       "domain": "system",
@@ -9145,7 +9145,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:189df6eaed5d39618ea178add67ea65c23933e34ad6d5cb7d043a7c2cb345baf",
-      "resultDigest": "sha256:320471ecbdfddd63797b658d04b49c6cf2c81e95c98ec05f22f90fff3732b713"
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
     "start_host_toolchain_repair": {
       "domain": "system",
@@ -9664,7 +9664,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:5088c185003324e15e7c3e9a9e872ed72d92045757529e642faeb22d7f87b029",
-      "resultDigest": "sha256:320471ecbdfddd63797b658d04b49c6cf2c81e95c98ec05f22f90fff3732b713"
+      "resultDigest": "sha256:9ab8cf6f262b9c764413721f12057fc5d97dbf4b75ca54ec14473a19460f0dfb"
     },
     "submit_opencode_provider_login_code": {
       "domain": "accounts",

@@ -341,6 +341,10 @@ the tab without a send.
 | Claude | an `accountInfo()` probe finds no credential | a probe that finds one, at most every 30 s while locked; a replaced bridge |
 | Pi | the model catalogue read succeeds with no models | the next catalogue read, at most every 30 s |
 | Grok | no `$GROK_HOME/auth.json`, `XAI_API_KEY` or auth-provider command | each status read (a file check) |
+
+Settings' own Grok badge is stricter than the lock: an `auth.json` with no
+login entry (empty, malformed or `{}`) reads as signed out, so the card keeps
+its sign-in button, while **Sign out** still removes the file.
 | OpenCode | OpenCode reports no allowed provider connected | the picker's catalogue read, cached 30 s |
 
 - Claude's probe spawns a CLI, so it runs only on an auth read or when Claude

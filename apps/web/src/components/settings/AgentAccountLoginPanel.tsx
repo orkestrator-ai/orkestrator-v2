@@ -126,7 +126,10 @@ export function AgentAccountLoginPanel({
               }}
             >
               <Input
-                type="password"
+                // A machine-wide sign-in takes a full redirect URL, which
+                // carries the authorization code; account sign-in keeps the
+                // short code visible as before.
+                type={onSubmitCode ? "password" : "text"}
                 aria-label="Sign-in code"
                 placeholder="Paste code"
                 value={code}

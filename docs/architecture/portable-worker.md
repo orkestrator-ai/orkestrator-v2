@@ -375,6 +375,14 @@ Return to the same Settings page to see a pending browser step. For OpenCode,
 a browser method that requires a callback on the worker’s localhost will
 not work in a remote browser. Choose a device or paste-back method when
 offered. For providers without a compatible flow, use a supported key.
+Pi's `openai` and `google-ai-ultra` sign-ins end on an address on the worker
+that will not load in your browser; paste that whole address back. Pi keys
+are saved as literal text. Pi key setups that ask for more than one value
+(Amazon Bedrock, Cloudflare, Google Vertex) are refused in Settings; use
+`/login` in a Pi terminal tab. Grok and Pi sign-in from Settings is refused
+when `GROK_HOME` or `PI_CODING_AGENT_DIR` moves the store away from the one
+new containers are staged from. Cancelling waits for the sign-in to stop: if
+the provider had already saved the login, Settings reports it as saved.
 These limitations also apply to ordinary leaves.
 
 Local launches use the worker’s selected account or provider store. New
@@ -391,7 +399,9 @@ manual value sends it to the worker. Neither the Linear key nor the saved
 connections are automatically handed to agents as environment variables.
 
 **To remove access**, sign out on that machine’s provider page or clear
-the saved key. Switch away from an added account before removing it.
+the saved key. Signing out of the worker's own Claude or Codex login starts a
+new login generation before it reports success, so a container hand-off
+already queued with the old login is not delivered. Switch away from an added account before removing it.
 For Pi and OpenCode remove each provider separately. Disconnect Linear,
 revoke grants and delete saved connections separately. Any other credential
 source, including an environment variable, can still authenticate a new

@@ -1,21 +1,29 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { LogIn } from "lucide-react";
-import type {
-  HostProviderAction,
-  HostProviderLoginProgress,
-  HostProviderPlatform,
+import {
+  PI_MULTI_STEP_KEY_PROVIDERS,
+  type HostProviderAction,
+  type HostProviderLoginProgress,
+  type HostProviderPlatform,
 } from "@orkestrator/protocol/agent-accounts";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import type { NativeAgentAuthStatus } from "@orkestrator/protocol/native-agent";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { hostProviderLogin } from "@/lib/backend";
+import {
+  cancelHostProviderLogin,
+  getHostProviderLogin,
+  startHostProviderLogin,
+  submitHostProviderLogin,
+} from "@/lib/backend";
 import { useAccountMachine } from "./account-machine";
 import { AgentAccountLoginPanel } from "./AgentAccountLoginPanel";
 
 const PI_BROWSER_PROVIDERS = [
   "openai",
+  "openai-codex",
   "anthropic",
+  "google-ai-ultra",
   "xai",
   "github-copilot",
   "openrouter",
@@ -24,21 +32,57 @@ const PI_BROWSER_PROVIDERS = [
   "radius",
 ];
 
-/** Login runs on the selected machine, including while Settings is closed. */
-export function HostProviderSignIn({
-  platform,
-  status,
-  onChange,
-}: {
+/** How many progress reads reconcile a write whose reply was lost. */
+const RECONCILE_READS = 30;
+
+/** Login runs on the selected machine, including while Settings is closed.
+ * Each machine is its own slot, so switching machines remounts: nothing shown
+ * or pending for the previous one carries over, and its late replies land on
+ * an unmounted view. */
+export function HostProviderSignIn(props: {
   platform: HostProviderPlatform;
   status: NativeAgentAuthStatus;
   onChange: () => void;
 }) {
   const { machine } = useAccountMachine();
-  const api = useMemo(() => hostProviderLogin(platform, machine), [machine, platform]);
+  return (
+    <MachineHostProviderSignIn
+      key={`${props.platform}:${machine ?? ""}`}
+      {...props}
+      machine={machine}
+    />
+  );
+}
+
+function MachineHostProviderSignIn({
+  platform,
+  status,
+  onChange,
+  machine,
+}: {
+  platform: HostProviderPlatform;
+  status: NativeAgentAuthStatus;
+  onChange: () => void;
+  machine: ReturnType<typeof useAccountMachine>["machine"];
+}) {
+  const api = useMemo(
+    () => ({
+      progress: () => getHostProviderLogin(platform, machine),
+      start: (action: HostProviderAction, providerId?: string, apiKey?: string) =>
+        startHostProviderLogin(platform, action, providerId, apiKey, machine),
+      submit: (operationId: string, code: string) =>
+        submitHostProviderLogin(platform, operationId, code, machine),
+      cancel: (operationId: string) => cancelHostProviderLogin(platform, operationId, machine),
+    }),
+    [machine, platform],
+  );
   const [progress, setProgress] = useState<HostProviderLoginProgress>({ state: "idle" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // A write whose reply never arrived: keep reading the slot (never resend)
+  // until one read succeeds. `before` is the operation shown before it.
+  const [uncertain, setUncertain] = useState<{ before?: string; reads: number } | undefined>();
+  const [refreshes, setRefreshes] = useState(0);
   const [provider, setProvider] = useState("openai");
   const [key, setKey] = useState("");
   const [useKey, setUseKey] = useState(false);
@@ -50,18 +94,25 @@ export function HostProviderSignIn({
   const label = AGENT_PLATFORM_LABELS[platform];
   const canLogin =
     pi || ((platform === "grok" || platform === "antigravity") && status.state !== "signed-in");
+  const needsTerminal = pi && useKey && PI_MULTI_STEP_KEY_PROVIDERS.includes(provider.trim());
 
   // A late read cannot replace a newer write. A lost reply to a write
   // is reconciled by reading the slot, never by resending the write.
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    const reconciling = uncertain !== undefined && uncertain.reads > 0;
     async function read() {
       const version = revision.current;
       try {
         const next = await api.progress();
         if (!active || version !== revision.current || !next) return;
         setProgress(next);
+        if (uncertain) {
+          // The write took effect when the slot moved on from what was shown.
+          if (next.operationId && next.operationId !== uncertain.before) setError("");
+          setUncertain(undefined);
+        }
         if (next.state !== "pending") {
           if (pending || (next.state === "succeeded" && lastRefresh.current !== next.operationId)) {
             lastRefresh.current = next.operationId;
@@ -70,21 +121,32 @@ export function HostProviderSignIn({
           return;
         }
       } catch {
-        if (!active || !pending) return;
+        if (!active) return;
+        if (reconciling) {
+          setUncertain((current) => current && { ...current, reads: current.reads - 1 });
+          return;
+        }
+        if (!pending) return;
       }
       if (active) timer = setTimeout(() => void read(), 1000);
     }
-    if (!busy) void read();
+    if (!busy) {
+      if (reconciling && uncertain.reads < RECONCILE_READS)
+        timer = setTimeout(() => void read(), 1000);
+      else void read();
+    }
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [api, busy, pending, onChange]);
+  }, [api, busy, pending, onChange, uncertain, refreshes]);
 
   async function run(write: () => Promise<HostProviderLoginProgress>) {
+    const before = progress.operationId;
     revision.current++;
     setBusy(true);
     setError("");
+    setUncertain(undefined);
     try {
       const next = await write();
       setProgress(next);
@@ -94,6 +156,7 @@ export function HostProviderSignIn({
       }
     } catch {
       setError("Could not confirm the change. Check the machine’s connection and refresh sign-in.");
+      setUncertain({ before, reads: RECONCILE_READS });
     } finally {
       setBusy(false);
     }
@@ -105,7 +168,9 @@ export function HostProviderSignIn({
 
   return (
     <div className="mt-3 space-y-3 text-xs">
-      {pending && progress.action === "oauth" ? (
+      {pending && progress.cancelling ? (
+        <p role="status">Cancelling…</p>
+      ) : pending && progress.action === "oauth" ? (
         <AgentAccountLoginPanel
           key={progress.operationId}
           progress={{ ...progress, mode: "reauthenticate" }}
@@ -150,7 +215,12 @@ export function HostProviderSignIn({
                   {useKey ? "Use browser" : "Use API key"}
                 </Button>
               </div>
-              {useKey ? (
+              {needsTerminal ? (
+                <p className="text-muted-foreground">
+                  This provider asks for more than an API key. Sign in to it from a Pi terminal tab
+                  with /login.
+                </p>
+              ) : useKey ? (
                 <Input
                   type="password"
                   autoComplete="new-password"
@@ -162,7 +232,8 @@ export function HostProviderSignIn({
               ) : (
                 <p className="text-muted-foreground">
                   Choose a provider that supports browser sign-in, or enter its ID to save an API
-                  key.
+                  key. When the browser ends on an address that does not load, paste that whole
+                  address here.
                 </p>
               )}
             </div>
@@ -172,7 +243,9 @@ export function HostProviderSignIn({
               <Button
                 type="button"
                 size="sm"
-                disabled={busy || (pi && (!provider.trim() || (useKey && !key.trim())))}
+                disabled={
+                  busy || needsTerminal || (pi && (!provider.trim() || (useKey && !key.trim())))
+                }
                 onClick={() =>
                   start(useKey ? "api-key" : "oauth", pi ? provider.trim() : undefined)
                 }
@@ -208,10 +281,41 @@ export function HostProviderSignIn({
           </div>
         </>
       )}
-      {error || progress.error ? (
-        <p role="alert" className="text-failure">
-          {error || progress.error}
+      {pending && progress.notice ? (
+        <p className="text-muted-foreground">
+          {progress.notice}{" "}
+          {progress.noticeUrl ? (
+            <a
+              href={progress.noticeUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-2"
+            >
+              Unpaid Services terms
+            </a>
+          ) : null}
         </p>
+      ) : null}
+      {error || progress.error ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-failure">
+            {error || progress.error}
+          </p>
+          {error ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setUncertain((current) => current && { ...current, reads: RECONCILE_READS });
+                setRefreshes((count) => count + 1);
+              }}
+            >
+              Check again
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

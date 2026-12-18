@@ -1,6 +1,7 @@
 import {
   isAgentAccountPlatform,
   isHostSignInPlatform,
+  PI_MULTI_STEP_KEY_PROVIDERS,
   type AgentAccountPlatform,
 } from "@orkestrator/protocol/agent-accounts";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -43,6 +44,8 @@ import {
 } from "@orkestrator/protocol/contract/domains/accounts";
 
 import type { AnyCommandDef } from "@orkestrator/protocol/contract/command";
+import { randomUUID } from "node:crypto";
+import os from "node:os";
 import path from "node:path";
 import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { portableWorker } from "../portable-worker.js";
@@ -79,6 +82,9 @@ import {
 } from "../agent-accounts/accounts.js";
 import { listMachineAgentAccounts, setPreferredAgentIdentity } from "../agent-accounts/machines.js";
 import {
+  GOOGLE_AI_ULTRA_NOTICE,
+  markContainersForClaudeLoginRefresh,
+  markLocalBridgesForLoginRefresh,
   stripInheritedAgentCredentials,
   antigravityLoginStatus,
   hostPlatform,
@@ -243,11 +249,16 @@ export function registerAgentAccountCommands(
       const { isProviderId } = await import("../agent-sign-in-status.js");
       if (typeof providerId !== "string" || !isProviderId(providerId))
         throw new Error("Enter a valid Pi provider id.");
+      if (action === "api-key" && PI_MULTI_STEP_KEY_PROVIDERS.includes(providerId))
+        throw new Error(
+          "This provider needs more than an API key. Sign in to it from a Pi terminal tab with /login.",
+        );
     } else if (providerId !== undefined || action === "api-key") {
       throw new Error("Only Pi accepts a provider here.");
     }
     if (context.runtimeFlavor === "agent-test")
       throw new Error("This profile cannot change host credentials.");
+    if (platform === "grok" || platform === "pi") await refuseRelocatedStore(platform);
     // Added accounts have their own Remove action. Only the portable host
     // needs a remote way to clear the default login.
     if (isAgentAccountPlatform(platform)) {
@@ -314,11 +325,16 @@ export function registerAgentAccountCommands(
           cwd,
         };
       },
-      () => {
+      async (ok) => {
+        if (ok && action === "logout" && isAgentAccountPlatform(platform))
+          await retireHostLogin(context, platform);
         context.runtime.localServers.catalogSeeds.resetCooldown(platform);
         context.emit(agentAccountsChangedEvent, { platform });
       },
       args.apiKey,
+      platform === "pi" && providerId === "google-ai-ultra" && action === "oauth"
+        ? GOOGLE_AI_ULTRA_NOTICE
+        : undefined,
     );
   });
   define(getHostProviderLoginCommand, async (args, context) =>
@@ -555,4 +571,46 @@ export function registerOpenCodeProviderLoginCommands(register: CommandRegistrar
         : asNonBlankString(args.operationId, "operationId"),
     );
   });
+}
+
+/**
+ * Settings writes Grok's and Pi's default stores, which is also what a new
+ * container is staged from (`portable-inputs.ts`). A machine whose
+ * `GROK_HOME` or `PI_CODING_AGENT_DIR` points elsewhere would show one login
+ * in Settings and hand containers another, so its sign-in stays in a terminal.
+ */
+async function refuseRelocatedStore(platform: "grok" | "pi") {
+  const { envPath } = await import("../agent-sign-in-status.js");
+  const home = process.env.HOME?.trim() || os.homedir();
+  const [name, standard] =
+    platform === "grok"
+      ? (["GROK_HOME", path.join(home, ".grok")] as const)
+      : (["PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent")] as const);
+  const override = envPath(process.env[name], home);
+  if (override && override !== path.resolve(standard))
+    throw new Error(
+      `This machine sets ${name}, so containers would not get this login. Sign in from a terminal on the machine.`,
+    );
+}
+
+/**
+ * The host login was removed. A new generation, written under the account
+ * mutation lock, fences every delivery that captured the old login (the
+ * container keeper re-checks it before piping) and makes local bridges and
+ * containers replace what they hold. The operation reports success only after
+ * this has run.
+ */
+async function retireHostLogin(context: CommandContext, platform: AgentAccountPlatform) {
+  await context.runtime.accounts.withMutation(() =>
+    context.storage.agentAccounts.mutateAgentAccounts((store) => ({
+      store: {
+        ...store,
+        loginGeneration: { ...store.loginGeneration, [platform]: randomUUID() },
+      },
+      result: undefined,
+    })),
+  );
+  context.runtime.accounts.readPlanUsage.invalidate(platform);
+  markLocalBridgesForLoginRefresh(context, platform);
+  if (platform === "claude") await markContainersForClaudeLoginRefresh(context, true);
 }

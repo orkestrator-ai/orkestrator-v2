@@ -100,6 +100,9 @@ export const HostProviderLoginProgressSchema = modelRecord<HostProviderLoginProg
   userCode: optionalString,
   needsCode: optionalBoolean,
   codeSubmitted: optionalBoolean,
+  cancelling: optionalBoolean,
+  notice: optionalString,
+  noticeUrl: optionalString,
   error: optionalString,
 }).annotate({ identifier: "HostProviderLoginProgress" });
 

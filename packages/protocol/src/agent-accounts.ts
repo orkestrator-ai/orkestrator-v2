@@ -250,8 +250,26 @@ export interface HostProviderLoginProgress {
   userCode?: string;
   needsCode?: boolean;
   codeSubmitted?: boolean;
+  /** A cancel was asked for; the machine is letting the attempt stop or finish its write. */
+  cancelling?: boolean;
+  /** A fixed provider notice shown with the browser step (never provider output). */
+  notice?: string;
+  noticeUrl?: string;
   error?: string;
 }
+
+/**
+ * Pi providers whose key setup asks for more than one secret (a method, an
+ * AWS profile, an account or gateway ID, a project). Settings saves exactly
+ * one key, so these are signed in from a Pi terminal tab with `/login`.
+ * Pinned against Pi 1.9.1's `apiKey.login` flows.
+ */
+export const PI_MULTI_STEP_KEY_PROVIDERS: readonly string[] = [
+  "amazon-bedrock",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
+  "google-vertex",
+];
 
 /** Reconstruct peer sign-in metadata without retaining credentials or extra fields. */
 export function parseHostAgentSignIns(value: unknown): HostAgentSignIns | undefined {

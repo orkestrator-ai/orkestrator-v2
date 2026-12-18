@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -8,11 +8,17 @@ import { createCommandRegistry } from "../commands/registry.js";
 import { portableInputRevisionDirectory, stagePortableInputs } from "../portable-inputs.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import { startAgentAccountLogin } from "./accounts.js";
-import { grokDevicePrompt } from "./host-provider-login.js";
+import {
+  GOOGLE_AI_ULTRA_NOTICE,
+  grokDevicePrompt,
+  HostProviderLogins,
+  piPrompt,
+} from "./host-provider-login.js";
 
 const registry = createCommandRegistry();
 let root: string;
 let context: CommandContext;
+let accounts: { active: Record<string, string>; loginGeneration?: Record<string, string> };
 const saved = new Map<string, string | undefined>();
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), "worker-provider-"));
@@ -21,6 +27,7 @@ beforeEach(async () => {
     CODEX_HOME: path.join(root, ".codex"),
     CLAUDE_CONFIG_DIR: path.join(root, ".claude"),
     GROK_HOME: path.join(root, ".grok"),
+    PI_CODING_AGENT_DIR: "",
     XAI_API_KEY: "",
     GROK_AUTH_PROVIDER_COMMAND: "",
     GROK_AUTH_METHOD_ID: "",
@@ -29,13 +36,25 @@ beforeEach(async () => {
     saved.set(name, process.env[name]);
     process.env[name] = value;
   }
+  accounts = { active: {} };
   context = {
     appRoot: root,
     resourceRoot: root,
     toolchainBinDir: root,
     storage: {
       getDataDir: () => root,
-      agentAccounts: { loadAgentAccounts: async () => ({ active: {} }) },
+      loadConfig: async () => ({ global: {} }),
+      loadEnvironments: async () => [],
+      agentAccounts: {
+        loadAgentAccounts: async () => accounts,
+        mutateAgentAccounts: async (
+          change: (store: typeof accounts) => { store: typeof accounts; result: unknown },
+        ) => {
+          const { store, result } = change(accounts);
+          accounts = store;
+          return result;
+        },
+      },
     },
     runtime: new BackendRuntime({ emit: () => undefined }),
     emit: () => {},
@@ -203,8 +222,251 @@ test.each(["claude", "codex"] as const)(
     await expect(
       startAgentAccountLogin(context, platform, { executable: path.join(root, platform) }),
     ).rejects.toThrow("Wait for sign-out");
+    const before = accounts.loginGeneration?.[platform];
+    const stale = context.runtime.localServers.markLoginStale.bind(context.runtime.localServers);
+    const staleMarked: string[] = [];
+    context.runtime.localServers.markLoginStale = (name: string) => {
+      staleMarked.push(name);
+      stale(name);
+    };
     await writeFile(path.join(root, "confirm"), "");
-    expect((await completed(platform)).state).toBe("succeeded");
+    const done = await completed(platform);
+    // Success is visible only after the new generation was written: every
+    // delivery that captured the removed login re-checks it and stops.
+    expect(done.state).toBe("succeeded");
+    expect(accounts.loginGeneration?.[platform]).toBeString();
+    expect(accounts.loginGeneration?.[platform]).not.toBe(before);
+    expect(staleMarked).toContain(platform);
     await expect(readFile(path.join(root, "fixture-login"))).rejects.toThrow("ENOENT");
   },
 );
+
+test("a portable worker's Codex sign-out removes the login new containers are staged from", async () => {
+  await mkdir(path.join(root, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(root, ".codex", "auth.json"),
+    JSON.stringify({ OPENAI_API_KEY: "fixture-secret" }),
+  );
+  await fake("codex", '[ "$*" = logout ]\nrm "$CODEX_HOME/auth.json"');
+  const stage = async (id: string) => {
+    const { revision } = await stagePortableInputs(root, id, new Set(["codex"]), {
+      home: root,
+      agentTest: false,
+    });
+    const directory = portableInputRevisionDirectory(root, id, revision);
+    const glob = new Bun.Glob("**/auth.json");
+    const texts: string[] = [];
+    for await (const file of glob.scan({ cwd: directory, dot: true }))
+      texts.push(await readFile(path.join(directory, file), "utf8"));
+    return texts.join("\n");
+  };
+  expect(await stage("before")).toContain("fixture-secret");
+  await call("start", "codex", { action: "logout" });
+  expect((await completed("codex")).state).toBe("succeeded");
+  expect(await stage("after").catch(() => "")).not.toContain("fixture-secret");
+});
+
+test("a failed host sign-out keeps the login generation", async () => {
+  await fake("claude", "exit 1");
+  await call("start", "claude", { action: "logout" });
+  expect((await completed("claude")).state).toBe("failed");
+  expect(accounts.loginGeneration).toBeUndefined();
+});
+
+test("Pi forwards Anthropic's code=true flag but never an authorization code", () => {
+  const line = (url: string) => `ORK_LOGIN ${JSON.stringify({ url, needsCode: true })}\n`;
+  const anthropic =
+    "https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&state=v";
+  expect(piPrompt(line(anthropic))).toEqual({ url: anthropic, needsCode: true });
+  for (const url of [
+    "https://claude.ai/oauth/authorize?code=abc&state=v",
+    "https://claude.ai/oauth/authorize?code=true&code=true",
+    "https://claude.ai/oauth/authorize?code=TRUE",
+    "https://claude.ai/other?code=true",
+    "https://evil.test/oauth/authorize?code=true",
+    "https://auth.openai.com/oauth/authorize?code=true",
+    "https://claude.ai/oauth/authorize?code=true&access_token=a",
+    "https://accounts.google.com/o/oauth2/v2/auth?id_token=a",
+  ])
+    expect(piPrompt(line(url))).toBeUndefined();
+});
+
+/** A fake Pi bridge child. It exits like the real one: 0 saved, 3 cancelled. */
+async function fakePi(body: string) {
+  const bridge = path.join(root, "bridges/pi-bridge");
+  await mkdir(path.join(bridge, "dist"), { recursive: true });
+  await writeFile(
+    path.join(bridge, "dist/index.js"),
+    `
+ import { existsSync, writeFileSync } from "node:fs";
+ const root = ${JSON.stringify(root)};
+ const [provider, action] = process.argv.slice(3);
+ process.on("SIGTERM", () => {
+   writeFileSync(root + "/terminated", "");
+   process.exit(existsSync(root + "/committed") ? 0 : 3);
+ });
+ ${body}
+ setInterval(() => {}, 1000);
+ `,
+  );
+}
+const PI_DEVICE =
+  'process.stdout.write(\'ORK_LOGIN {"url":"https://auth.openai.com/codex/device","userCode":"FAKE-CODE"}\\n\');';
+
+test("a Pi cancel lets the child stop cooperatively and reports idle when nothing was saved", async () => {
+  await fakePi(PI_DEVICE);
+  await call("start", "pi", { action: "oauth", providerId: "openai-codex" });
+  const { operationId } = await wait("pi", (p) => p.userCode === "FAKE-CODE");
+  const cancelling = await call("cancel", "pi", { operationId });
+  expect(cancelling).toMatchObject({ state: "pending", cancelling: true });
+  expect(await completed("pi")).toEqual({ state: "idle" });
+  expect(await Bun.file(path.join(root, "terminated")).exists()).toBe(true);
+});
+
+test("a Pi cancel that lands after the write reports the saved login, not idle", async () => {
+  await fakePi(PI_DEVICE);
+  await call("start", "pi", { action: "oauth", providerId: "openai-codex" });
+  const { operationId } = await wait("pi", (p) => p.userCode === "FAKE-CODE");
+  await writeFile(path.join(root, "committed"), "");
+  await call("cancel", "pi", { operationId });
+  expect(await completed("pi")).toMatchObject({ state: "succeeded", operationId });
+});
+
+test("a Pi key setup that needs more than one value says so, and known ones are refused up front", async () => {
+  await fakePi("process.exit(action === 'api-key' ? 4 : 1);");
+  await call("start", "pi", { action: "api-key", providerId: "openai", apiKey: "fixture-secret" });
+  expect(await completed("pi")).toMatchObject({
+    state: "failed",
+    error: expect.stringContaining("needs more than an API key"),
+  });
+  await expect(
+    call("start", "pi", {
+      action: "api-key",
+      providerId: "amazon-bedrock",
+      apiKey: "fixture-secret",
+    }),
+  ).rejects.toThrow("needs more than an API key");
+  expect((await call("get", "pi")).state).toBe("failed");
+});
+
+test("Google AI Ultra's browser step carries the fixed data-use notice, other providers none", async () => {
+  await fakePi(
+    'process.stdout.write(\'ORK_LOGIN {"url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","needsCode":true}\\n\');',
+  );
+  await call("start", "pi", { action: "oauth", providerId: "google-ai-ultra" });
+  const ultra = await wait("pi", (p) => Boolean(p.url));
+  expect(ultra).toMatchObject(GOOGLE_AI_ULTRA_NOTICE);
+  await call("cancel", "pi", { operationId: ultra.operationId });
+  await completed("pi");
+  await call("start", "pi", { action: "oauth", providerId: "openai" });
+  const other = await wait("pi", (p) => Boolean(p.url));
+  expect(other.notice).toBeUndefined();
+});
+
+test.each([
+  ["grok", "GROK_HOME"],
+  ["pi", "PI_CODING_AGENT_DIR"],
+] as const)(
+  "%s sign-in is refused when %s moves the store away from what containers are staged from",
+  async (platform, name) => {
+    process.env[name] = path.join(root, "elsewhere");
+    await expect(
+      call("start", platform, {
+        action: "oauth",
+        ...(platform === "pi" ? { providerId: "openai" } : {}),
+      }),
+    ).rejects.toThrow(name);
+    expect((await call("get", platform)).state).toBe("idle");
+  },
+);
+
+describe("HostProviderLogins timing", () => {
+  let logins: HostProviderLogins;
+  afterEach(() => logins.shutdown());
+  const sh = (script: string) => async () => ({
+    executable: "/bin/sh",
+    args: ["-c", script],
+    env: process.env,
+    cwd: root,
+  });
+  const marker = (name: string) => Bun.file(path.join(root, name)).exists();
+  async function settle(platform: "pi" | "grok" = "pi") {
+    const deadline = Date.now() + 4000;
+    while (logins.progress(platform).state === "pending" && Date.now() < deadline)
+      await Bun.sleep(10);
+    return logins.progress(platform);
+  }
+  const prompt = `printf 'ORK_LOGIN {"url":"https://auth.openai.com/x","needsCode":true}\\n'`;
+  const loop = "while :; do sleep 0.02; done";
+  const trap = (exit: number) => `trap 'touch terminated; exit ${exit}' TERM`;
+
+  test("a login that never shows its browser step expires and its child is stopped", async () => {
+    logins = new HostProviderLogins({ promptMs: 100 });
+    logins.start("pi", "oauth", sh(`${trap(3)}; ${loop}`), () => undefined);
+    expect(await settle()).toMatchObject({
+      state: "failed",
+      error: "Sign-in expired. Start it again.",
+    });
+    expect(await marker("terminated")).toBe(true);
+  });
+
+  test("an approval that never comes expires after its own, longer limit", async () => {
+    logins = new HostProviderLogins({ promptMs: 100, approvalMs: 300 });
+    logins.start("pi", "oauth", sh(`${trap(3)}; ${prompt}; ${loop}`), () => undefined);
+    await Bun.sleep(200);
+    // Past the prompt limit, but the browser step reset it.
+    expect(logins.progress("pi")).toMatchObject({ state: "pending", needsCode: true });
+    expect(await settle()).toMatchObject({ state: "failed" });
+  });
+
+  test("a write that finishes while the login expires is reported saved", async () => {
+    logins = new HostProviderLogins({ promptMs: 100, approvalMs: 100 });
+    logins.start("pi", "oauth", sh(`${trap(0)}; ${prompt}; ${loop}`), () => undefined);
+    expect(await settle()).toMatchObject({ state: "succeeded" });
+  });
+
+  test("unbounded output without a browser step is cut off", async () => {
+    logins = new HostProviderLogins();
+    logins.start(
+      "grok",
+      "oauth",
+      sh(`${trap(3)}; head -c 70000 /dev/zero | tr '\\0' x; ${loop}`),
+      () => undefined,
+    );
+    expect(await settle("grok")).toMatchObject({ state: "failed" });
+  });
+
+  test("a child that ignores the stop request is killed after the grace period", async () => {
+    logins = new HostProviderLogins({ stopGraceMs: 100 });
+    const { operationId } = logins.start(
+      "pi",
+      "oauth",
+      sh(`trap '' TERM; ${prompt}; ${loop}`),
+      () => undefined,
+    );
+    while (!logins.progress("pi").url) await Bun.sleep(10);
+    expect(logins.cancel("pi", operationId!)).toMatchObject({ cancelling: true });
+    expect(await settle()).toEqual({ state: "idle" });
+  });
+
+  test("shutdown asks a Pi child to stop rather than killing it mid-write", async () => {
+    logins = new HostProviderLogins();
+    logins.start("pi", "oauth", sh(`${trap(3)}; ${prompt}; ${loop}`), () => undefined);
+    while (!logins.progress("pi").url) await Bun.sleep(10);
+    logins.shutdown();
+    const deadline = Date.now() + 4000;
+    while (!(await marker("terminated")) && Date.now() < deadline) await Bun.sleep(10);
+    expect(await marker("terminated")).toBe(true);
+    expect(() => logins.start("pi", "oauth", sh("true"), () => undefined)).toThrow("shutting down");
+  });
+
+  test("success waits for the completion work before it is shown", async () => {
+    logins = new HostProviderLogins();
+    const release = Promise.withResolvers<void>();
+    logins.start("grok", "logout", sh("true"), () => release.promise);
+    await Bun.sleep(100);
+    expect(logins.progress("grok").state).toBe("pending");
+    release.resolve();
+    expect(await settle("grok")).toMatchObject({ state: "succeeded" });
+  });
+});

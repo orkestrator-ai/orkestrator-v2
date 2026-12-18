@@ -8,6 +8,10 @@ import {
   listMachineAgentAccounts,
   setPreferredAgentIdentity,
   getCoordinatorAccountSwitchGrant,
+  cancelHostProviderLogin,
+  getHostProviderLogin,
+  startHostProviderLogin,
+  submitHostProviderLogin,
 } from "./agent-accounts";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { GET_COORDINATOR_ACCOUNT_SWITCH_GRANT_COMMAND } from "@orkestrator/protocol/coordinator-account-switch-grant";
@@ -39,6 +43,49 @@ test("all sign-in clients route the selected machine through invoke_on_node", as
     ["invoke_on_node", "leaf", "start_github_cli_login"],
     ["invoke_on_node", "leaf", "cursor_sdk_login_start"],
     ["invoke_on_node", "leaf", "start_opencode_provider_login"],
+  ]);
+});
+
+test("machine-wide sign-in clients reach the selected machine, or this one when none is named", async () => {
+  await getHostProviderLogin("grok", "leaf");
+  await startHostProviderLogin("pi", "api-key", "openai", "fixture-key", "leaf");
+  await submitHostProviderLogin("pi", "op", "pasted", "leaf");
+  await cancelHostProviderLogin("pi", "op", "leaf");
+  await startHostProviderLogin("grok", "oauth");
+  expect(portal.mock.calls.map(([command, args]) => [command, args])).toEqual([
+    [
+      "invoke_on_node",
+      expect.objectContaining({
+        nodeId: "leaf",
+        command: "get_host_provider_login",
+        args: { platform: "grok" },
+      }),
+    ],
+    [
+      "invoke_on_node",
+      expect.objectContaining({
+        nodeId: "leaf",
+        command: "start_host_provider_login",
+        args: { platform: "pi", action: "api-key", providerId: "openai", apiKey: "fixture-key" },
+      }),
+    ],
+    [
+      "invoke_on_node",
+      expect.objectContaining({
+        nodeId: "leaf",
+        command: "submit_host_provider_login",
+        args: { platform: "pi", operationId: "op", code: "pasted" },
+      }),
+    ],
+    [
+      "invoke_on_node",
+      expect.objectContaining({
+        nodeId: "leaf",
+        command: "cancel_host_provider_login",
+        args: { platform: "pi", operationId: "op" },
+      }),
+    ],
+    ["start_host_provider_login", { platform: "grok", action: "oauth" }],
   ]);
 });
 

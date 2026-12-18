@@ -44,6 +44,7 @@ export {
   applyCoordinatorClaudeAccount,
   coordinatorHostCodexHome,
   localBridgeIsOnActiveAccount,
+  markLocalBridgesForLoginRefresh,
   readAddedClaudeCredentials,
   readAddedCodexAuth,
   readCoordinatorCodexLogin,
@@ -64,6 +65,7 @@ export {
   activeAgentAccountInputRoots,
   activeClaudeCredentials,
   applyActiveAgentAccountsForContainerTerminal,
+  markContainersForClaudeLoginRefresh,
   PUSHED_LOGIN_PROVIDERS,
   pushedLoginHostFile,
   reconcileContainerAgentAccount,
@@ -94,4 +96,8 @@ export {
   collectSharedUsageReadings,
   recordCentralUsageReadings,
 } from "./usage-sharing.js";
-export { antigravityLoginStatus, hostPlatform } from "./host-provider-login.js";
+export {
+  antigravityLoginStatus,
+  GOOGLE_AI_ULTRA_NOTICE,
+  hostPlatform,
+} from "./host-provider-login.js";

@@ -2137,7 +2137,9 @@ user's own credentials, so:
 - **"Signed in" is per provider.** `GET /global/auth` reports each provider's
   status. Settings runs a separate `--settings-login` bridge child for a
   single SDK provider, supporting device codes, paste-back, API keys and
-  logout. A Pi terminal can still use `/login`. Containers get the usual
+  logout. Keys are stored as Pi literals (escaped so Pi never runs or expands
+  them), key setups that need more than one value stay in a terminal, and a
+  cancel stops the child cooperatively so a store write is never cut off. A Pi terminal can still use `/login`. Containers get the usual
   restricted copy of provider inputs.
 - **Reasoning is Pi's thinking level** — the same off/minimal/low/medium/high/
   xhigh/max ladder `/thinking` sets, mapped onto the reasoning axis the Codex

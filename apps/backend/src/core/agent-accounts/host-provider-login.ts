@@ -75,7 +75,19 @@ function antigravityPrompt(output: string): Prompt | undefined {
     return { url, needsCode: true };
 }
 
-function piPrompt(output: string): Prompt | undefined {
+/** Anthropic's own authorize endpoint marks its copy-code flow with the
+ * literal flag `code=true`. That one exact value is public; any other `code`
+ * is an authorization code and stays on the machine. */
+function isAnthropicCodeFlag(url: URL) {
+  return (
+    url.origin === "https://claude.ai" &&
+    url.pathname === "/oauth/authorize" &&
+    url.searchParams.getAll("code").length === 1 &&
+    url.searchParams.get("code") === "true"
+  );
+}
+
+export function piPrompt(output: string): Prompt | undefined {
   const line = output.match(/^ORK_LOGIN (.+)\n/m)?.[1];
   if (!line) return;
   const { url, userCode, needsCode } = JSON.parse(line);
@@ -85,20 +97,36 @@ function piPrompt(output: string): Prompt | undefined {
     parsed.username ||
     parsed.password ||
     parsed.hash ||
-    ["access_token", "refresh_token", "device_code", "client_secret", "code"].some((key) =>
+    ["access_token", "refresh_token", "device_code", "client_secret", "id_token"].some((key) =>
       parsed.searchParams.has(key),
-    )
+    ) ||
+    (parsed.searchParams.has("code") && !isAnthropicCodeFlag(parsed))
   )
     return;
   if (needsCode === true) return { url, needsCode: true };
   if (typeof userCode === "string" && /^[\w-]{4,32}$/.test(userCode)) return { url, userCode };
 }
 
+/** Exit codes of the Pi bridge's `--settings-login` (its SETTINGS_LOGIN_EXIT). */
+const PI_EXIT = { NEEDS_MORE: 4 } as const;
+
+/** Google's branding rules ask for this at Google AI Ultra sign-in. Fixed
+ * text: provider output never reaches Settings. Mirrors Pi 1.9.1's notice. */
+export const GOOGLE_AI_ULTRA_NOTICE = {
+  notice:
+    "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.",
+  noticeUrl: "https://ai.google.dev/gemini-api/terms#unpaid-services",
+} as const;
+
 interface Login {
   progress: HostProviderLoginProgress;
+  platform: HostProviderPlatform;
   child?: ChildProcess;
   cancelled?: boolean;
+  expired?: boolean;
+  finished?: boolean;
   timer?: ReturnType<typeof setTimeout>;
+  killTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface HostLoginCommand {
@@ -108,10 +136,30 @@ export interface HostLoginCommand {
   cwd: string;
 }
 
+export interface HostProviderLoginTimings {
+  /** Until the provider shows its browser step. */
+  promptMs: number;
+  /** Until the user finishes in the browser. */
+  approvalMs: number;
+  /** A stopped child gets this long to finish a write before SIGKILL. */
+  stopGraceMs: number;
+}
+
+const DEFAULT_TIMINGS: HostProviderLoginTimings = {
+  promptMs: 60_000,
+  approvalMs: 16 * 60_000,
+  stopGraceMs: 10_000,
+};
+
 /** One backend-owned operation per platform. A tab only observes its snapshot. */
 export class HostProviderLogins {
   private readonly entries = new Map<HostProviderPlatform, Login>();
   private stopped = false;
+  private readonly timings: HostProviderLoginTimings;
+
+  constructor(timings: Partial<HostProviderLoginTimings> = {}) {
+    this.timings = { ...DEFAULT_TIMINGS, ...timings };
+  }
 
   progress(platform: HostProviderPlatform): HostProviderLoginProgress {
     return { ...(this.entries.get(platform)?.progress ?? { state: "idle" }) };
@@ -121,14 +169,16 @@ export class HostProviderLogins {
     platform: HostProviderPlatform,
     action: HostProviderAction,
     prepare: () => Promise<HostLoginCommand>,
-    changed: () => void,
+    changed: (ok: boolean) => void | Promise<void>,
     apiKey?: unknown,
+    notice?: Pick<HostProviderLoginProgress, "notice" | "noticeUrl">,
   ): HostProviderLoginProgress {
     if (this.stopped) throw new Error("Backend is shutting down.");
     if (this.entries.get(platform)?.progress.state === "pending")
       throw new Error("Finish or cancel the current sign-in first.");
     if (action === "api-key" && !validInput(apiKey)) throw new Error("Enter a valid API key.");
     const entry: Login = {
+      platform,
       progress: {
         state: "pending",
         operationId: randomUUID(),
@@ -136,42 +186,48 @@ export class HostProviderLogins {
       },
     };
     this.entries.set(platform, entry);
-    const finish = (ok: boolean) => {
-      if (entry.progress.state !== "pending") return;
+    // The exit code is the only outcome a child reports. A cancelled or
+    // expired attempt that still exits 0 finished its write, so it is
+    // reported as saved rather than hidden.
+    const finish = async (code: number | null) => {
+      if (entry.progress.state !== "pending" || entry.finished) return;
+      entry.finished = true;
       clearTimeout(entry.timer);
+      clearTimeout(entry.killTimer);
       entry.child = undefined;
       const { operationId } = entry.progress;
-      entry.progress = entry.cancelled
-        ? { state: "idle" }
-        : {
-            operationId,
-            action,
-            state: ok ? "succeeded" : "failed",
-            ...(!ok
-              ? {
-                  error:
-                    action === "logout"
-                      ? "Could not sign out. Check the machine and try again."
-                      : "Sign-in failed or expired. Check the provider and try again.",
-                }
-              : {}),
-          };
-      if (!this.stopped) changed();
-    };
-    const timeout = () => {
+      const ok = code === 0;
+      if (ok || !entry.cancelled) {
+        // Wait for the completion work (generation bump, cache resets) so a
+        // client that sees "succeeded" never races a stale delivery.
+        if (!this.stopped) await Promise.resolve(changed(ok)).catch(() => undefined);
+      }
       if (entry.progress.state !== "pending") return;
-      entry.child?.kill("SIGKILL");
-      finish(false);
+      entry.progress =
+        entry.cancelled && !ok
+          ? { state: "idle" }
+          : {
+              operationId,
+              action,
+              state: ok ? "succeeded" : "failed",
+              ...(!ok ? { error: failure(action, code, entry.expired) } : {}),
+            };
     };
-    entry.timer = setTimeout(timeout, 60_000);
+    const expire = () => {
+      if (entry.progress.state !== "pending") return;
+      entry.expired = true;
+      if (entry.child) this.stop(entry);
+      else void finish(null);
+    };
+    entry.timer = setTimeout(expire, this.timings.promptMs);
     entry.timer.unref?.();
     void prepare()
       .then(({ executable, args, env, cwd }) => {
         if (entry.progress.state !== "pending" || this.stopped) return;
         const child = spawn(executable, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
         entry.child = child;
-        child.once("error", () => finish(false));
-        child.once("close", (code) => finish(code === 0));
+        child.once("error", () => void finish(null));
+        child.once("close", (code) => void finish(code));
         child.stdin.on("error", () => undefined);
         if (action === "api-key") child.stdin.end(String(apiKey).trim() + "\n");
         let output = "";
@@ -179,7 +235,7 @@ export class HostProviderLogins {
           if (action !== "oauth" || entry.progress.url || entry.progress.state !== "pending")
             return;
           output += chunk.toString();
-          if (output.length > MAX_OUTPUT) return timeout();
+          if (output.length > MAX_OUTPUT) return expire();
           try {
             const prompt =
               platform === "grok"
@@ -189,18 +245,18 @@ export class HostProviderLogins {
                   : piPrompt(output);
             if (!prompt) return;
             output = "";
-            entry.progress = { ...entry.progress, ...prompt };
+            entry.progress = { ...entry.progress, ...prompt, ...notice };
             clearTimeout(entry.timer);
-            entry.timer = setTimeout(timeout, 16 * 60_000);
+            entry.timer = setTimeout(expire, this.timings.approvalMs);
             entry.timer.unref?.();
           } catch {
-            timeout();
+            expire();
           }
         };
         child.stdout.on("data", read);
         child.stderr.on("data", platform !== "pi" ? read : () => undefined);
       })
-      .catch(() => finish(false));
+      .catch(() => void finish(null));
     return this.progress(platform);
   }
 
@@ -220,17 +276,25 @@ export class HostProviderLogins {
     return this.progress(platform);
   }
 
+  /**
+   * Asks the child to stop and keeps the slot pending until it exits, so the
+   * answer is what actually happened: idle when nothing was saved, succeeded
+   * when the write had already been made.
+   */
   cancel(platform: HostProviderPlatform, id: string) {
     const entry = this.entries.get(platform);
     if (
       entry &&
+      !entry.cancelled &&
       entry.progress.operationId === id &&
       entry.progress.state === "pending" &&
       entry.progress.action === "oauth"
     ) {
       entry.cancelled = true;
-      if (entry.child) entry.child.kill("SIGKILL");
-      else {
+      if (entry.child) {
+        entry.progress = { ...entry.progress, cancelling: true };
+        this.stop(entry);
+      } else {
         clearTimeout(entry.timer);
         entry.progress = { state: "idle" };
       }
@@ -238,14 +302,34 @@ export class HostProviderLogins {
     return this.progress(platform);
   }
 
+  /** SIGTERM first: the Pi child aborts cooperatively and never stops
+   * part-way through its store write. A child that ignores it is killed. */
+  private stop(entry: Login) {
+    const child = entry.child;
+    if (!child || entry.killTimer) return;
+    child.kill("SIGTERM");
+    entry.killTimer = setTimeout(() => child.kill("SIGKILL"), this.timings.stopGraceMs);
+    entry.killTimer.unref?.();
+  }
+
   shutdown() {
     this.stopped = true;
     for (const entry of this.entries.values()) {
       clearTimeout(entry.timer);
-      entry.child?.kill("SIGKILL");
+      clearTimeout(entry.killTimer);
+      // Pi finishes or abandons its write on SIGTERM; the CLIs are killed.
+      entry.child?.kill(entry.platform === "pi" ? "SIGTERM" : "SIGKILL");
     }
     this.entries.clear();
   }
+}
+
+function failure(action: HostProviderAction, code: number | null, expired?: boolean) {
+  if (action === "logout") return "Could not sign out. Check the machine and try again.";
+  if (code === PI_EXIT.NEEDS_MORE)
+    return "This provider needs more than an API key. Sign in to it from a Pi terminal tab with /login.";
+  if (expired) return "Sign-in expired. Start it again.";
+  return "Sign-in failed or expired. Check the provider and try again.";
 }
 
 function validInput(value: unknown): value is string {

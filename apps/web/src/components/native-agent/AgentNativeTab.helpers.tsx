@@ -86,6 +86,9 @@ import { toast } from "sonner";
 import { findNativeAgentAdapter, nativeAgentAdapters } from "./adapter";
 import { SentFirstPrompt } from "./FirstPromptPending";
 import { composerContent } from "./sent-prompt-composer";
+import { uploadComposerFile } from "./upload-composer-file";
+import { fileAttachmentsRequireText } from "@/lib/chat/attachment-capabilities";
+import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { firstPromptFromDraft } from "./launch-prompt-draft";
 
 const log = createLogger("web.native-agent");
@@ -465,6 +468,7 @@ export function UnassignedNativeAgentComposer({
   initialExecutionProfileId?: string;
 }) {
   const sessionKey = createSessionKey(environmentId, tabId);
+  const isBugReportRuntime = bugReportIdFromRuntimeId(environmentId) !== null;
   const promptSent = sentPrompt !== undefined;
   const disabled = disabledByOwner || promptSent;
   const inputRef = useRef<MentionableInputRef>(null);
@@ -935,7 +939,12 @@ export function UnassignedNativeAgentComposer({
     draft.attachments.length > 0 ||
     hasStandaloneAnnotations(tabId, draft.annotations);
   const send = () => {
-    if (disabled || !hasSendableContent) return;
+    if (
+      disabled ||
+      !hasSendableContent ||
+      composeDrafts.getState().drafts.get(sessionKey)?.uploadId
+    )
+      return;
     // A `!` command needs the tab's conversation to show it and an agent to
     // hear about it; neither exists until the first prompt starts one. The
     // rule stays under the composer, with the text still in the box, until
@@ -1107,6 +1116,30 @@ export function UnassignedNativeAgentComposer({
                   disabled={disabled}
                   fileSearch={fileSearch}
                   onSelectFile={handleWorkspaceFileAttach}
+                  uploading={Boolean(draft.uploadId)}
+                  onUploadFile={
+                    // A bug report's synthetic runtime has no workspace the
+                    // upload command can resolve; its own paste writer stays.
+                    isBugReportRuntime
+                      ? undefined
+                      : (file) => {
+                          // The draft records the platform and model, so a
+                          // change during the upload already degrades the
+                          // result to a mention; these describe the choice.
+                          const capabilities = {
+                            files: attachmentCapabilities?.files === true,
+                            images: canAttachImage(),
+                            textFilesOnly: fileAttachmentsRequireText(platform),
+                          };
+                          void uploadComposerFile(file, {
+                            scope: composeScope,
+                            sessionKey,
+                            environmentId,
+                            capabilities: () => capabilities,
+                            defaultFastMode: configured.fastMode,
+                          });
+                        }
+                  }
                   onMentionFile={handleWorkspaceFileMention}
                   onCloseAutoFocus={() => inputRef.current?.focus()}
                   filePickerDescription="Search this environment and attach a file to the first prompt."
@@ -1233,7 +1266,7 @@ export function UnassignedNativeAgentComposer({
               ) : null}
             </>
           }
-          sendDisabled={disabled || !hasSendableContent}
+          sendDisabled={disabled || Boolean(draft.uploadId) || !hasSendableContent}
           sendTitle="Start agent"
           onSend={send}
           footer={

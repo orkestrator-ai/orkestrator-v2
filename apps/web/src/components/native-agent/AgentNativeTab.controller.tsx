@@ -120,6 +120,12 @@ import { useFileSearch } from "@/hooks/useFileSearch";
 import { serializeMentionsForLLM } from "@/hooks/useFileMentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
+import {
+  composerHoldsWork,
+  uploadComposerFile,
+  type UploadCapabilities,
+} from "./upload-composer-file";
+import { fileAttachmentsRequireText } from "@/lib/chat/attachment-capabilities";
 import { useNativeComposeBarPaste } from "@/hooks/useNativeComposeBarPaste";
 import { useNativeComposeDraftPersistence } from "@/hooks/useNativeComposeDraftPersistence";
 import { useNativeAgentSession, type NativeAgentSendOptions } from "@/hooks/useNativeAgentSession";
@@ -2345,6 +2351,7 @@ export function SharedNativeAgentController({
     ): Promise<boolean> => {
       if (queueEditPendingRef.current) return false;
       const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
+      if (currentDraft().uploadId) return false;
       /*
        * The composer reopens as soon as a prompt is sent (FB-1), so a second
        * Send can arrive while the first is still in flight. One dispatch at a
@@ -3226,6 +3233,7 @@ export function SharedNativeAgentController({
       const draftAtClick = nativeComposeDraft(composeDrafts.getState(), sessionKey);
       if (
         !failureSessionId ||
+        draftAtClick.uploadId ||
         draftAtClick.text.trim() ||
         draftAtClick.attachments.length ||
         draftAtClick.annotations.length
@@ -3261,6 +3269,13 @@ export function SharedNativeAgentController({
       failureActionable &&
       composerShowsContent(nativeComposeDraft(state, createSessionKey(data.environmentId, tabId))),
   );
+  // An upload belongs to the draft it was started from, and `submit` refuses
+  // while one is in flight, so Retry has to say why instead of doing nothing.
+  const uploadPending = useNativeComposeStore(
+    (state) =>
+      failureActionable &&
+      Boolean(nativeComposeDraft(state, createSessionKey(data.environmentId, tabId)).uploadId),
+  );
   const failureRecovery = useProviderFailureRecovery({
     messages: failureRecoveryMessages,
     sendPrepared: sendPreparedRetry,
@@ -3270,9 +3285,11 @@ export function SharedNativeAgentController({
       sendingHeldReason ??
       (isRunning || isProviderTurnActive
         ? "Wait for the current turn to finish."
-        : sendLocked
-          ? "Sending is not available right now."
-          : undefined),
+        : uploadPending
+          ? "Wait for the file upload to finish."
+          : sendLocked
+            ? "Sending is not available right now."
+            : undefined),
     modelChangeAvailable:
       Boolean(composer) && !settingsLocked && resolvedComposer.models.length > 1,
   });
@@ -3433,6 +3450,37 @@ export function SharedNativeAgentController({
       editComposerDraft,
     ],
   );
+  /*
+   * Read when an upload settles rather than when the file is chosen: the
+   * model picker can change (optimistically, before the backend confirms)
+   * while a remote write is in flight, and Send refuses an image the newly
+   * selected model cannot read.
+   */
+  const uploadCapabilitiesRef = useRef<UploadCapabilities>({ files: false, images: false });
+  useLayoutEffect(() => {
+    uploadCapabilitiesRef.current = {
+      files: attachmentCapabilities.files,
+      images: attachmentCapabilities.images && selectedModel?.supportsImageInput !== false,
+      textFilesOnly: fileAttachmentsRequireText(platform),
+    };
+  }, [
+    attachmentCapabilities.files,
+    attachmentCapabilities.images,
+    selectedModel?.supportsImageInput,
+    platform,
+  ]);
+  const handleUploadFile = useCallback(
+    (file: File) => {
+      if (queueEditPendingRef.current) return;
+      void uploadComposerFile(file, {
+        scope: composeScope,
+        sessionKey,
+        environmentId: data.environmentId,
+        capabilities: () => uploadCapabilitiesRef.current,
+      });
+    },
+    [composeScope, sessionKey, data.environmentId],
+  );
   const handlePastedImage = useCallback(
     (attachment: { id: string; type: "image"; path: string; previewUrl: string; name: string }) => {
       if (queueEditPendingRef.current) return;
@@ -3579,15 +3627,12 @@ export function SharedNativeAgentController({
     Boolean(adapter.capabilities.actions?.rewindMessages) &&
     hasEnvironmentRecord &&
     Boolean(projection?.sessionId);
-  const composerHasDraft = useCallback(() => {
-    const current = nativeComposerContent(nativeComposeDraft(composeDrafts.getState(), sessionKey));
-    return Boolean(
-      current.text.trim() ||
-      current.attachments.length ||
-      current.annotations.length ||
-      current.mentions.length,
-    );
-  }, [composeDrafts, sessionKey]);
+  // A pending upload lands in this draft when it settles, so a rewind that
+  // restored into it would gain an unrelated file.
+  const composerHasDraft = useCallback(
+    () => composerHoldsWork(nativeComposeDraft(composeDrafts.getState(), sessionKey)),
+    [composeDrafts, sessionKey],
+  );
   const restoreRewoundDraft = useCallback(
     (restored: { text: string; annotations: TranscriptAnnotation[] }) => {
       editComposerDraft(sessionKey, {
@@ -4838,10 +4883,14 @@ export function SharedNativeAgentController({
     // Editing loads the prompt into the composer, so anything
     // already there would be destroyed. Refusing with a reason
     // beats the silent overwrite.
-    const current = nativeComposerContent(nativeComposeDraft(composeDrafts.getState(), sessionKey));
+    const draftNow = nativeComposeDraft(composeDrafts.getState(), sessionKey);
+    const current = nativeComposerContent(draftNow);
+    // A pending upload will land in this draft, so it is occupied even while
+    // it still looks empty.
     if (
       queueEditPendingRef.current ||
       submitInFlightRef.current ||
+      draftNow.uploadId ||
       current.mentions.length > 0 ||
       current.text.length > 0 ||
       current.attachments.length > 0 ||
@@ -4866,6 +4915,7 @@ export function SharedNativeAgentController({
         (value) => {
           const latest = nativeComposeDraft(composeDrafts.getState(), sessionKey);
           if (
+            latest.uploadId ||
             latest.text ||
             latest.mentions.length ||
             latest.attachments.length ||
@@ -5187,6 +5237,7 @@ export function SharedNativeAgentController({
           onFileMenuOpenChange={setFileMenuOpen}
           canSearchFiles={canSearchFiles}
           onAttachFile={handleWorkspaceFileAttach}
+          onUploadFile={isBugReport ? undefined : handleUploadFile}
           placeholder={sendingHeldReason ?? composerPlaceholder ?? `Message ${label}`}
           isLoading={isTurnActive}
           onSend={sendFromComposer}

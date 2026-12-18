@@ -415,7 +415,11 @@ export interface AgentMailAttachment {
   sha256: string;
 }
 
-const AGENT_MAIL_ATTACHMENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** The longest file name a mailed attachment may carry. */
+export const AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH = 128;
+const AGENT_MAIL_ATTACHMENT_NAME = new RegExp(
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,${AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH - 1}}$`,
+);
 const AGENT_MAIL_ATTACHMENT_HASH = /^[0-9a-f]{64}$/;
 const AGENT_MAIL_ATTACHMENT_MAX_PATH_LENGTH = 4096;
 

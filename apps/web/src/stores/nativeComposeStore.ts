@@ -61,6 +61,8 @@ export interface NativeComposeDraft {
   reasoningId?: string;
   /** Stable while one prompt may be between rename and provider acknowledgement. */
   requestId?: string;
+  /** A pending file read/write belongs to this draft across visibility changes. Runtime only. */
+  uploadId?: string;
   /** In-flight first submission survives tab unmount; never persisted across a restart. */
   submissionPending?: boolean;
   submissionError?: string;

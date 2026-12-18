@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { AtSign, FileText, Image as ImageIcon, Loader2, Plus, Search } from "lucide-react";
+import { AtSign, FileText, Image as ImageIcon, Loader2, Plus, Search, Upload } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { FileIcon } from "@/components/files-panel/FileIcon";
+import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { cn } from "@/lib/utils";
 import { createUuid } from "@/lib/uuid";
 import type { FileCandidate } from "@/types";
@@ -50,6 +51,8 @@ interface NativeAttachmentMenuProps {
   fileSearch: NativeAttachmentFileSearch;
   /** Adds the file to the prompt as an attachment. Omit when unsupported. */
   onSelectFile?: (file: FileCandidate) => void;
+  onUploadFile?: (file: File) => void;
+  uploading?: boolean;
   /** Inserts an `@path` mention at the cursor. Omit when unsupported. */
   onMentionFile?: (file: FileCandidate) => void;
   onCloseAutoFocus?: () => void;
@@ -81,6 +84,10 @@ function getFileExtension(file: FileCandidate): string {
   return extension.replace(/^\./, "").toLowerCase();
 }
 
+export function workspaceAttachmentType(file: FileCandidate): WorkspaceAttachment["type"] {
+  return IMAGE_EXTENSIONS.has(getFileExtension(file)) ? "image" : "file";
+}
+
 function normalizeRootPath(rootPath: string | undefined): string | undefined {
   if (!rootPath) return undefined;
 
@@ -108,7 +115,7 @@ export function createWorkspaceAttachment(
 
   return {
     id: createUuid(),
-    type: IMAGE_EXTENSIONS.has(getFileExtension(file)) ? "image" : "file",
+    type: workspaceAttachmentType(file),
     path: `${rootPath === "/" ? "" : rootPath}/${relativePath}`,
     name: file.filename,
   };
@@ -286,6 +293,8 @@ export function NativeAttachmentMenu({
   disabled = false,
   fileSearch,
   onSelectFile,
+  onUploadFile,
+  uploading = false,
   onMentionFile,
   onCloseAutoFocus,
   fileActionLabel = "Attach file from workspace",
@@ -295,6 +304,8 @@ export function NativeAttachmentMenu({
   mentionPickerTitle = "Mention workspace file",
   mentionPickerDescription = "Search this environment and mention a file in the current prompt.",
 }: NativeAttachmentMenuProps) {
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const showProgress = useDelayedFlag(uploading, { delayMs: 200, minVisibleMs: 300 });
   const [menuOpen, setMenuOpen] = useState(false);
   const [picker, setPicker] = useState<"attach" | "mention" | null>(null);
 
@@ -315,16 +326,36 @@ export function NativeAttachmentMenu({
 
   return (
     <>
+      {onUploadFile ? (
+        <input
+          ref={uploadInput}
+          type="file"
+          hidden
+          aria-label="Choose local file"
+          disabled={disabled || uploading || !fileSearch.isAvailable}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (!file) return;
+            onCloseAutoFocus?.();
+            onUploadFile(file);
+          }}
+        />
+      ) : null}
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
             className="flex h-7 w-7 items-center justify-center rounded-lg bg-elevated text-muted-foreground transition-colors hover:bg-elevated-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={disabled}
-            aria-label="Add attachment"
-            title="Add attachment"
+            disabled={disabled || uploading}
+            aria-label={uploading ? "Uploading file" : "Add attachment"}
+            title={uploading ? "Uploading file…" : "Add attachment"}
           >
-            <Plus className="h-4 w-4" />
+            {showProgress ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Plus className="h-4 w-4" />
+            )}
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" collisionPadding={8} className="w-64">
@@ -334,6 +365,15 @@ export function NativeAttachmentMenu({
             that can do one can do the other. They are listed side by side so no
             provider has to pick a single meaning for the same menu entry.
           */}
+          {onUploadFile ? (
+            <DropdownMenuItem
+              disabled={!fileSearch.isAvailable || uploading}
+              onSelect={() => uploadInput.current?.click()}
+            >
+              <Upload />
+              Upload local file
+            </DropdownMenuItem>
+          ) : null}
           {onSelectFile ? (
             <DropdownMenuItem
               disabled={!fileSearch.isAvailable}

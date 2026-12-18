@@ -356,6 +356,17 @@ export function createFilesSessionsApi(client: BackendClient) {
     });
   }
 
+  async function uploadPromptFile(environmentId: string, filename: string, base64Data: string) {
+    try {
+      return await filesDomain().upload_prompt_file({ environmentId, filename, base64Data });
+    } catch (error) {
+      if (incompatibility(error, "upload_prompt_file")?.code === "unknown-command") {
+        throw new Error("Update the workspace node to upload files.");
+      }
+      throw error;
+    }
+  }
+
   /** Persist an initial-prompt attachment batch atomically inside its environment. */
   async function writeInitialPromptAttachments(
     environmentId: string,
@@ -1005,6 +1016,7 @@ export function createFilesSessionsApi(client: BackendClient) {
     readContainerFile,
     readContainerFileBase64,
     writeContainerFile,
+    uploadPromptFile,
     writeInitialPromptAttachments,
     revertContainerFile,
     deleteContainerFile,
@@ -1076,6 +1088,7 @@ export const {
   readContainerFile,
   readContainerFileBase64,
   writeContainerFile,
+  uploadPromptFile,
   writeInitialPromptAttachments,
   revertContainerFile,
   deleteContainerFile,

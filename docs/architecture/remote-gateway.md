@@ -1312,6 +1312,34 @@ Out of scope: pickers whose target is not a host path (for example, MCP server
 working directories, which can resolve inside a container) and file uploads from
 the client's own disk.
 
+### Uploading a file to an agent conversation
+
+**+ → Upload local file** opens the client device's file picker. Each
+selection sends one file of up to 8 MiB through the conversation's node
+connection. The owning backend handles `upload_prompt_file` even when the
+command node relays the request. An older node without the command must be
+updated before it can receive an upload.
+
+The backend checks that Git ignores the destination before it writes under
+`.orkestrator/prompt-attachments/<unique directory>/` in the worktree or
+container. Removing a reference from a draft leaves the copy in place for
+other prompts. [Coordinator conversations](coordinator.md#attachments) use
+their private attachment directory outside the checkout.
+
+The composer adds the saved file as an attachment when the agent and model
+accept that type. Otherwise it inserts an `@` mention that sends the path
+as prompt text. It decides when the write finishes, so a model or agent
+changed during the upload is respected. Grok and Antigravity embed a file's
+contents as text, so a PDF or a file containing a NUL byte becomes a mention
+for them. Drafts store the reference without the file contents. Send, Retry,
+rewind and loading a queued prompt into the composer wait while an upload is
+in flight. Bug-report conversations do not offer the upload.
+
+A coordinator upload is stored under a name of at most 128 characters, the
+limit coordinator mail forwards, and is refused (and removed) when the
+conversation is closed or deleted while it is written. A container write that
+the pinned writer refuses is reported in plain language.
+
 ## Service previews
 
 Browser tabs can preview registered services through a scoped desktop tunnel

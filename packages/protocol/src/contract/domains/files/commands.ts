@@ -447,6 +447,27 @@ export const writeInitialPromptAttachmentsCommand = defineCommand({
   critical: [],
 });
 
+/** The node chooses and confines the destination, including for a remote client. */
+export const uploadPromptFileCommand = defineCommand({
+  domain: filesDomain,
+  name: "upload_prompt_file",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    environmentId: Schema.String,
+    filename: Schema.String,
+    base64Data: Schema.String,
+  }),
+  result: Schema.Struct({
+    name: Schema.String,
+    path: Schema.String,
+    // A coordinator's private attachment root is outside its checkout.
+    relativePath: Schema.optionalKey(Schema.String),
+  }),
+  critical: [],
+});
+
 /** Copies a file dropped from outside into the workspace; answers its workspace path. */
 export const copyExternalFileCommand = defineCommand({
   domain: filesDomain,
@@ -723,6 +744,7 @@ export const FILES_COMMANDS = [
   writeLocalFileCommand,
   writeContainerFileCommand,
   writeInitialPromptAttachmentsCommand,
+  uploadPromptFileCommand,
   copyExternalFileCommand,
   importExternalEntryCommand,
   revertLocalFileCommand,

@@ -10224,6 +10224,15 @@
       "argsDigest": "sha256:b1800f13c449470f6184bde8bb2d28420adfcc39cbf8a57ed25d6d62b25a567b",
       "resultDigest": "sha256:bf1a87706eebf86e5f1f804501855a2aa52562a3f381e8ad1ac8c7c8fde67e02"
     },
+    "upload_prompt_file": {
+      "domain": "files",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:0eccdac6516190774b39fb4ba3ded5c4df3c884ef752d5483f294f81f091d042",
+      "resultDigest": "sha256:da24d2a40c944b203a9ed81fa061a29db9dcf60d27bd6c12e6b221ebe9b8f016"
+    },
     "use_https_git_remote": {
       "domain": "projects",
       "since": 1,

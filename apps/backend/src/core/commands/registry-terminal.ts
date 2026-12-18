@@ -62,6 +62,7 @@ import {
   revertLocalFileCommand,
   writeContainerFileCommand,
   writeInitialPromptAttachmentsCommand,
+  uploadPromptFileCommand,
   writeLocalFileCommand,
   type FileTreeNode,
 } from "@orkestrator/protocol/contract/domains/files";
@@ -130,6 +131,7 @@ import {
   writeFileBase64,
 } from "../shell.js";
 import {
+  DEFAULT_STAGING_DIRECTORY,
   INITIAL_PROMPT_STAGING_DIRECTORY,
   MAX_TOTAL_ATTACHMENT_BYTES,
 } from "../prompt-attachments.js";
@@ -172,6 +174,7 @@ import {
   pruneLocalInitialPromptBatches,
   containerPruneInitialPromptBatchesCommand,
   CONTAINER_PINNED_ATTACHMENT_WRITE,
+  containerAttachmentWriteFailure,
   containerRemoveInitialPromptBatchCommand,
   writeConfinedLocalArtifact,
   revertLocalFile,
@@ -198,6 +201,15 @@ import {
   parseContainerFileSubtree,
 } from "./helpers.js";
 import { importExternalEntry, copyExternalFileToContainerWorkspace } from "./external-import.js";
+import {
+  createGitEnvironmentCommandRunner,
+  ensureWorkspaceArtifactIsGitExcluded,
+} from "./review.js";
+import { AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH } from "@orkestrator/protocol/agent-mail";
+import {
+  coordinatorIdFromRuntimeId,
+  coordinatorConversationIdFromRuntimeId,
+} from "@orkestrator/protocol/coordinator";
 import { conditionalSnapshot } from "./terminal.js";
 import { createContainerFile, createLocalFile } from "./file-create.js";
 import type { GitFileChange } from "./helpers.js";
@@ -1623,6 +1635,127 @@ export function registerTerminalCommands(
     },
     ASYNC_HANDLER,
   );
+
+  /** What the composer shows for a failed container write; the cause stays attached. */
+  const containerUploadFailureMessage = (error: unknown): string => {
+    switch (containerAttachmentWriteFailure(error)) {
+      case "invalid-parent":
+        return "The container's upload folder is not a plain directory. Remove .orkestrator/prompt-attachments in the workspace and try again.";
+      case "missing-parent":
+        return "The container workspace is not available. Check that the environment is running and try again.";
+      case "exists":
+        return "A file with that name is already being uploaded. Try again.";
+      default:
+        return "The file could not be copied into the container workspace.";
+    }
+  };
+
+  // A conversation may still refer to these files after many more uploads.
+  // Keep them with the workspace, outside the rotating initial-prompt batches.
+  register(uploadPromptFileCommand, async ({ environmentId, filename, base64Data }, context) => {
+    const data = assertBase64PayloadWithinLimit(base64Data);
+    if (!filename || filename.length > 1024 || /[\\/\0]/.test(filename)) {
+      throw new Error("Invalid upload filename");
+    }
+    // A single inert leaf, bounded even with a UUID prefix and temp-file suffix.
+    const safe = filename.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "");
+    const name = (safe || "attachment").slice(-128).replace(/^\.+/, "") || "attachment";
+    const id = randomUUID();
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    if (coordinatorId) {
+      const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
+      if (!conversationId) throw new Error("Coordinator conversation is required");
+      const directory = await context.storage.coordinators.prepareCoordinatorAttachmentDirectory(
+        coordinatorId,
+        conversationId,
+      );
+      // Coordinator mail forwards the stored basename and refuses one longer
+      // than AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH; keep the unique prefix and
+      // the extension, and leave the display name whole.
+      const storedName = `${id}-${name.slice(-(AGENT_MAIL_ATTACHMENT_NAME_MAX_LENGTH - id.length - 1))}`;
+      // Coordinator deletion and conversation pruning remove directories only
+      // after their store write, so a check made after this write sees any
+      // removal that could have raced it, and drops the file it left behind.
+      const target = await writeConfinedLocalArtifact(directory, storedName, data).catch(
+        async (error: unknown) => {
+          // A removal that ran first took the directory: say why, not ENOENT.
+          await context.storage.coordinators.confirmCoordinatorAttachment(
+            coordinatorId,
+            conversationId,
+            path.join(directory, storedName),
+          );
+          throw error;
+        },
+      );
+      await context.storage.coordinators.confirmCoordinatorAttachment(
+        coordinatorId,
+        conversationId,
+        target,
+      );
+      return { name, path: target };
+    }
+
+    const directory = `${DEFAULT_STAGING_DIRECTORY}/${id}`;
+    const relativePath = `${directory}/${name}`;
+    const write = async (environment: Environment) => {
+      assertEnvironmentDeletionNotRequested(environment, environmentId);
+      const execute = dependencies.runContainerFileCopyCommand;
+      const runner = createGitEnvironmentCommandRunner(
+        environment,
+        context.runtime.environments.fence,
+        undefined,
+        execute,
+      );
+      await ensureWorkspaceArtifactIsGitExcluded(
+        environment,
+        runner,
+        relativePath,
+        "Upload location",
+      );
+      if (environment.environmentType === "local") {
+        const target = await writeConfinedLocalArtifact(
+          environment.worktreePath!,
+          relativePath,
+          data,
+        );
+        return { name, relativePath, path: target };
+      }
+      try {
+        await execute(
+          "docker",
+          [
+            "exec",
+            "-i",
+            environment.containerId!,
+            "node",
+            "-e",
+            CONTAINER_PINNED_ATTACHMENT_WRITE,
+            "/workspace",
+            directory,
+            name,
+            String(base64DecodedByteLength(data)),
+          ],
+          { stdin: data, timeoutMs: dependencies.containerFileCopyTimeoutMs },
+        );
+      } catch (error) {
+        throw new Error(containerUploadFailureMessage(error), { cause: error });
+      }
+      return { name, relativePath, path: workspaceFilePath(relativePath) };
+    };
+    const environment = await context.storage.getEnvironment(environmentId);
+    if (environment?.environmentType === "local") {
+      return withLocalFileMutation(context, environmentId, write);
+    }
+    const release = context.runtime.environments.fence.beginMutation(environmentId);
+    try {
+      const container = await requireContainerMutationEnvironment(context.storage, environmentId);
+      if (container.status !== "running")
+        throw new Error("Start the environment before uploading a file.");
+      return await write(container);
+    } finally {
+      release();
+    }
+  });
 
   const writeInitialPromptAttachments = async (
     {

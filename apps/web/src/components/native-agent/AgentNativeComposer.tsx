@@ -124,6 +124,7 @@ export interface AgentNativeComposerProps {
   onFileMenuOpenChange: (open: boolean) => void;
   canSearchFiles: boolean;
   onAttachFile: (file: FileCandidate) => void;
+  onUploadFile?: (file: File) => void;
   /** Rendered before the attachment menu. Null hides every control. */
   primaryControlsLead?: ReactNode;
   primaryControls: ReactNode | null;
@@ -170,6 +171,7 @@ export function AgentNativeComposer({
   onFileMenuOpenChange,
   canSearchFiles,
   onAttachFile,
+  onUploadFile,
   primaryControlsLead,
   primaryControls,
   placeholder,
@@ -309,6 +311,11 @@ export function AgentNativeComposer({
                 : "Add to queue"
             : "Send";
 
+  const uploading = Boolean(draft.uploadId);
+  const uploadFile =
+    hidden || submissionPending || draft.heldSubmit || lockedForSubmission
+      ? undefined
+      : onUploadFile;
   const attachmentMenu = useMemo(
     () =>
       canSearchFiles ? (
@@ -316,11 +323,22 @@ export function AgentNativeComposer({
           disabled={attachLocked}
           fileSearch={fileSearch}
           onSelectFile={onAttachFile}
+          onUploadFile={uploadFile}
+          uploading={uploading}
           onMentionFile={handleWorkspaceFileMention}
           onCloseAutoFocus={() => inputRef.current?.focus()}
         />
       ) : null,
-    [attachLocked, canSearchFiles, fileSearch, handleWorkspaceFileMention, inputRef, onAttachFile],
+    [
+      attachLocked,
+      canSearchFiles,
+      fileSearch,
+      handleWorkspaceFileMention,
+      inputRef,
+      onAttachFile,
+      uploadFile,
+      uploading,
+    ],
   );
 
   /*
@@ -456,6 +474,7 @@ export function AgentNativeComposer({
         draftRunsGoal
       }
       sendDisabled={
+        uploading ||
         sendingHeld ||
         queueEditPending ||
         launchOwnsDraft ||

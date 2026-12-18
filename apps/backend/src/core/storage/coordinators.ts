@@ -61,7 +61,7 @@ const WORKFLOW_STORE_STATE_TTL_MS = 60_000;
 
 /**
  * Every coordinator's staged attachments, under the application data
- * directory. Only the backend writes here (`writeCoordinatorAttachment`), so
+ * directory. Only the backend writes here, so
  * the renderer may read it back to preview an image the user pasted.
  */
 export function coordinatorAttachmentsRoot(dataDir: string): string {
@@ -1556,11 +1556,9 @@ export class CoordinatorsRepository {
     );
   }
 
-  async writeCoordinatorAttachment(
+  async prepareCoordinatorAttachmentDirectory(
     coordinatorId: string,
     conversationId: string,
-    filename: string,
-    base64Data: string,
   ): Promise<string> {
     const workspace = await this.getCoordinatorWorkspaceById(coordinatorId);
     if (
@@ -1569,12 +1567,59 @@ export class CoordinatorsRepository {
     ) {
       throw new Error("Coordinator conversation is unavailable");
     }
+    const directory = this.coordinatorAttachmentDirectory(coordinatorId, conversationId);
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    return directory;
+  }
+
+  /**
+   * Keep a file written under {@link prepareCoordinatorAttachmentDirectory}
+   * only while its conversation is still open.
+   *
+   * The write itself is not serialized with coordinator deletion or
+   * conversation pruning, both of which remove directories after their store
+   * write. Checking the store after the write therefore sees any removal that
+   * could have raced it: the file is dropped, along with the directory that
+   * removal would have deleted (the conversation's once it has been pruned,
+   * the coordinator's once it is gone), and the upload is refused.
+   */
+  async confirmCoordinatorAttachment(
+    coordinatorId: string,
+    conversationId: string,
+    target: string,
+  ): Promise<void> {
+    const workspace = await this.getCoordinatorWorkspaceById(coordinatorId);
+    const conversation = workspace?.conversations.find((item) => item.id === conversationId);
+    if (conversation && !conversation.closedAt) return;
+    await fs.rm(target, { force: true });
+    if (!workspace) {
+      await fs.rm(path.join(coordinatorAttachmentsRoot(this.context.dataDir), coordinatorId), {
+        recursive: true,
+        force: true,
+      });
+    } else if (!conversation) {
+      await fs.rm(this.coordinatorAttachmentDirectory(coordinatorId, conversationId), {
+        recursive: true,
+        force: true,
+      });
+    }
+    throw new Error("Coordinator conversation is unavailable");
+  }
+
+  async writeCoordinatorAttachment(
+    coordinatorId: string,
+    conversationId: string,
+    filename: string,
+    base64Data: string,
+  ): Promise<string> {
     const [image] = assertValidPromptImages([{ filename, data: base64Data }]);
     if (!image) throw new Error("Coordinator attachment is invalid");
     const mediaType = mimeTypeForImageData(image.filename, image.data);
     const extension = mediaType === "image/jpeg" ? "jpg" : mediaType.slice("image/".length);
-    const directory = this.coordinatorAttachmentDirectory(coordinatorId, conversationId);
-    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    const directory = await this.prepareCoordinatorAttachmentDirectory(
+      coordinatorId,
+      conversationId,
+    );
     const target = path.join(directory, `${randomUUID()}.${extension}`);
     await fs.writeFile(target, Buffer.from(image.data, "base64"), { flag: "wx", mode: 0o600 });
     return target;
@@ -1653,6 +1698,8 @@ export type CoordinatorsStorage = Pick<
   | "adoptCoordinatorWorkflowAssociation"
   | "coordinatorAttachmentDirectory"
   | "pruneCoordinatorAttachmentDirectories"
+  | "prepareCoordinatorAttachmentDirectory"
+  | "confirmCoordinatorAttachment"
   | "writeCoordinatorAttachment"
   | "deleteCoordinatorByProject"
   | "admitCoordinatorActionReceipt"

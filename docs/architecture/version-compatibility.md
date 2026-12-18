@@ -981,7 +981,7 @@ export const nodeMailClient = domainClient(nodeMail, {
 - **Terminals, files and Claude tmux**
   (plan item 7002):
   `terminals` (26 commands, the composer's `!` user commands included),
-  `files` (30) and `claude-tmux` (28), all at version 1 (min 1), called by
+  `files` (31, including `upload_prompt_file`) and `claude-tmux` (28), all at version 1 (min 1), called by
   the renderer through `apps/web/src/lib/node-scope/domains/` over the
   `lib/backend` factory's client. Their clients' API is the command list
   keyed by name (`commandApi`, `contract/domains/command-api.ts`):

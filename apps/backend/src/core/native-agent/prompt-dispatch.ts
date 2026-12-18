@@ -224,6 +224,9 @@ export interface NativeAgentPromptDispatchHost {
  * It owns no state.
  */
 export class NativeAgentPromptDispatch {
+  /** Tail of each in-progress same-request dispatch chain; see `serializeSameRequest`. */
+  private readonly sameRequestDispatches = new Map<string, Promise<void>>();
+
   constructor(private readonly host: NativeAgentPromptDispatchHost) {}
 
   async dispatchIntent(input: DispatchNativeAgentPromptInput): Promise<NativeAgentDispatchOutcome> {
@@ -333,10 +336,48 @@ export class NativeAgentPromptDispatch {
           error: "This tab has pending teardown; finish closing it before sending more work",
         };
       return await this.host.promptQueues.withSessionMutationIntent(input, () =>
-        this.dispatchIntentUnderIntent(input, preserveExistingPending, prepare),
+        this.serializeSameRequest(input, () =>
+          this.dispatchIntentUnderIntent(input, preserveExistingPending, prepare),
+        ),
       );
     } finally {
       release();
+    }
+  }
+
+  /**
+   * Run same-request dispatches one after another.
+   *
+   * A replay of a request id (a lost reply, a recovery retry) must not overlap
+   * the attempt it replays. The session work fence is released between the
+   * provider attempt and a refusal's cleanup, so an overlapping replay could
+   * otherwise journal the id, lose its own acknowledgement, and then have the
+   * first attempt's busy cleanup erase that record and publish the prompt as
+   * unsent and steerable. Serialized, the replay starts only after the first
+   * attempt has settled: it finds the queued copy, the delivery receipt, or a
+   * parked record, exactly as a later retry would. Bounded by the number of
+   * concurrent callers; the entry is removed when its chain drains.
+   */
+  private async serializeSameRequest<T>(
+    input: DispatchNativeAgentPromptInput,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = [input.environmentId, input.agent, input.logicalSessionKey, input.requestId].join(
+      "\0",
+    );
+    const previous = this.sameRequestDispatches.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.sameRequestDispatches.set(key, tail);
+    try {
+      await previous;
+      return await operation();
+    } finally {
+      release();
+      if (this.sameRequestDispatches.get(key) === tail) this.sameRequestDispatches.delete(key);
     }
   }
 
@@ -391,6 +432,20 @@ export class NativeAgentPromptDispatch {
         busyPromptMessage(original),
       );
       if (status === "consumed") return { outcome: "accepted", requestId: input.requestId };
+      if (status === "queued" && original.userInteraction) {
+        // The user acted now, even though the turn starts later. Only the
+        // insertion counts: a replay finds the copy present, and the drain
+        // that delivers it is not a new user action.
+        try {
+          await this.host.storage.recordEnvironmentInteraction(
+            input.environmentId,
+            new Date(this.host.now()).toISOString(),
+          );
+        } catch {
+          // Recency is advisory. The queue already owns the prompt, so this
+          // must not report the send as rejected and invite a second copy.
+        }
+      }
       try {
         this.host.notifyPromptQueueChanged(queueKey);
       } catch {

@@ -224,6 +224,22 @@ queue entry and can Auto-steer it just like a message queued while running.
 A missed steer's new turn can hit the same race and stays literal in the queue.
 Other conflicts and uncertain outcomes keep their existing recovery paths.
 
+The busy refusals are each bridge's exact prompt-route wording
+(`SESSION_BUSY_PROMPT_REFUSALS` in `http-bridge/transport.ts`), plus the
+Codex config route's running-session refusal, which blocks the model or mode
+update a send needs before its prompt. `transport-busy-refusals.test.ts` pins
+every bridge's wording. Only interactive sends without inline images, a
+schema or a failed-turn retry opt in. Same-ID dispatches run one after
+another, so a replay can never overlap the attempt it replays: it finds the
+queued copy, the provider's receipt or a parked record. An inherited model
+(`modelSource: "default"`) is queued without its model, so delivery inherits
+the session's model as the refused send did. The busy enqueue records the
+user's interaction once, and a replay or the delivery does not. A tab that
+retries a send whose reply was lost reuses the draft's request ID through
+this path even when it now shows the running turn. A persisted composer draft
+that still names the queued, or already delivered, request ID is that send's
+leftover copy and does not hold the queue. It is not deleted.
+
 A queue drain sends its head only to a session whose last turn reads idle.
 If the same busy refusal reaches the drain, it restores the head in place
 for the next turn-end notification without counting a failed attempt.

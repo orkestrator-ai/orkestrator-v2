@@ -2,16 +2,24 @@ import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
 import type { ProviderExecutionMode } from "../agent-provider-contract.js";
 import { nonBlank, type DispatchNativeAgentPromptInput } from "./service-shared.js";
 
-/** Save only composer data, before coordinator instructions and other turn context are added. */
+/**
+ * Save only composer data, before coordinator instructions and other turn
+ * context are added.
+ *
+ * An inherited model (`modelSource: "default"`) is saved without its model,
+ * so the drain inherits the session's model at delivery the way the direct
+ * send did, instead of replaying a stale default as an explicit pick.
+ */
 export function busyPromptMessage(input: DispatchNativeAgentPromptInput) {
+  const inherited = input.modelSource === "default";
   return {
     id: input.requestId,
     requestId: input.requestId,
     text: input.prompt,
     command: input.allowProviderCommands === false ? { kind: "literal" } : input.command,
     attachments: input.attachments,
-    model: input.model,
-    reasoningEffort: input.reasoningEffort,
+    model: inherited ? undefined : input.model,
+    reasoningEffort: inherited ? undefined : input.reasoningEffort,
     mode: input.mode,
     ...(input.mode === undefined
       ? { preserveSessionMode: true }

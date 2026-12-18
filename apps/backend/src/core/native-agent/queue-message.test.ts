@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
 import { buildTabInitialPromptQueueMessage } from "@orkestrator/protocol/tab-initial-prompt";
 import {
+  busyPromptMessage,
   queueBoolean,
   queueDispatchMode,
   queueExecutionMode,
@@ -105,5 +106,60 @@ describe("tab initial-prompt contract", () => {
     expect(queueExecutionMode(agent, buildTabInitialPromptQueueMessage(agent, "id", "x"))).toBe(
       "build",
     );
+  });
+});
+
+describe("busy prompt queue message", () => {
+  const base = {
+    environmentId: "env-1",
+    agent: "codex" as const,
+    logicalSessionKey: "env-env-1:busy",
+    prompt: "Review /workspace/notes.md",
+    requestId: "busy-1",
+  };
+
+  test("a command intent is kept verbatim for revalidation at dequeue", () => {
+    const command = { kind: "selected" as const, commandId: "review", bindingRevision: "r1" };
+    const message = busyPromptMessage({ ...base, command });
+    expect(message.command).toEqual(command);
+    expect(message.text).toBe(base.prompt);
+    expect(message.id).toBe(base.requestId);
+  });
+
+  test("a send that refuses provider commands stays literal", () => {
+    const command = { kind: "selected" as const, commandId: "review", bindingRevision: "r1" };
+    expect(busyPromptMessage({ ...base, command, allowProviderCommands: false }).command).toEqual({
+      kind: "literal",
+    });
+  });
+
+  test("path attachments are kept so steering and delivery can reference them", () => {
+    const attachments = [
+      { type: "file" as const, path: "/workspace/notes.md", filename: "notes.md" },
+      { type: "image" as const, path: "/workspace/shot.png", filename: "shot.png" },
+    ];
+    expect(busyPromptMessage({ ...base, attachments }).attachments).toEqual(attachments);
+  });
+
+  test("an inherited model is not saved as an explicit pick", () => {
+    const inherited = busyPromptMessage({
+      ...base,
+      model: "stale-default",
+      modelSource: "default",
+      reasoningEffort: "low",
+    });
+    expect(inherited.model).toBeUndefined();
+    expect(inherited.reasoningEffort).toBeUndefined();
+    const explicit = busyPromptMessage({ ...base, model: "gpt-5", reasoningEffort: "high" });
+    expect(explicit.model).toBe("gpt-5");
+    expect(explicit.reasoningEffort).toBe("high");
+  });
+
+  test("no mode keeps the session's own mode; Claude records plan as planModeEnabled", () => {
+    expect(busyPromptMessage(base)).toMatchObject({ preserveSessionMode: true });
+    expect(busyPromptMessage({ ...base, agent: "claude", mode: "plan" })).toMatchObject({
+      mode: "plan",
+      planModeEnabled: true,
+    });
   });
 });

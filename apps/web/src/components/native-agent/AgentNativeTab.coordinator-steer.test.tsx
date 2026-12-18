@@ -123,7 +123,9 @@ const sessionProjectionMock = mock(async (input: { agent: AgentPlatform }) => {
 const dispatchNativeAgentIntentMock = mock(async (input: { requestId: string; prompt: string }) => {
   // A turn wins the race with the composer's idle snapshot.
   running = true;
-  queuedItems.push({ id: input.requestId, text: input.prompt });
+  // The backend finds a replayed id's queued copy instead of adding another.
+  if (!queuedItems.some((item) => item.id === input.requestId))
+    queuedItems.push({ id: input.requestId, text: input.prompt });
   return {
     outcome: "accepted" as const,
     requestId: input.requestId,
@@ -315,6 +317,45 @@ describe("Coordinator chat steering", () => {
         expect(queuedItems).toEqual([{ id, text }]);
         expect(steerNativeAgentQueuedPromptMock).not.toHaveBeenCalled();
         expect(screen.getAllByText(text)).toHaveLength(1);
+      }
+    },
+  );
+
+  test.each([false, true])(
+    "a busy send whose reply was lost is resent under its id once the view shows the turn (Auto-steer %p)",
+    async (enabled) => {
+      running = false;
+      setAutoSteer(enabled);
+      const text = "Check the latest build";
+      // The backend queues the send, but the reply never reaches the tab.
+      dispatchNativeAgentIntentMock.mockImplementationOnce(async (input) => {
+        running = true;
+        queuedItems.push({ id: input.requestId, text: input.prompt });
+        throw new Error("The connection dropped");
+      });
+      await sendToWorkingCoordinator(text);
+      const id = dispatchNativeAgentIntentMock.mock.calls[0]![0].requestId;
+      // The draft comes back, and the refreshed view now shows the running turn.
+      await waitFor(() => expect(draftText()).toBe(text));
+      await waitFor(() => expect(queuedRows()).toHaveLength(1));
+
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      });
+      await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(2));
+      expect(dispatchNativeAgentIntentMock.mock.calls[1]![0].requestId).toBe(id);
+      expect(enqueuePromptQueueMessageMock).not.toHaveBeenCalled();
+      await waitFor(() => expect(mockToastInfo).toHaveBeenCalledWith("Message queued"));
+      await waitFor(() => expect(draftText() ?? "").toBe(""));
+      if (enabled) {
+        await waitFor(() => expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1));
+        expect(steerNativeAgentQueuedPromptMock.mock.calls[0]![0].messageId).toBe(id);
+        await waitFor(() => expect(queuedRows()).toHaveLength(0));
+        expect(queuedItems).toEqual([]);
+      } else {
+        expect(queuedItems).toEqual([{ id, text }]);
+        await waitFor(() => expect(queuedRows()).toHaveLength(1));
+        expect(steerNativeAgentQueuedPromptMock).not.toHaveBeenCalled();
       }
     },
   );

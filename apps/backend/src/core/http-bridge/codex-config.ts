@@ -13,7 +13,7 @@ import {
   type ProviderExecutionMode,
 } from "../agent-provider-contract.js";
 import { isTransientHttpStatus } from "../agent-provider-runtime.js";
-import { assertOk, bridgeFetch } from "./transport.js";
+import { assertOk, bridgeErrorDetail, bridgeFetch } from "./transport.js";
 
 interface CodexSessionConfig {
   model?: string;
@@ -75,6 +75,25 @@ async function readCodexConfig(
 }
 
 /**
+ * The Codex config route's answer when a turn is running (409). Nothing was
+ * changed, so a prompt that needed this update before it could be sent was
+ * not sent either: tagged as a busy refusal so a composer send or a queue
+ * drain waits for the turn instead of failing. Any other refusal keeps its
+ * existing meaning.
+ */
+export const CODEX_CONFIG_RUNNING_REFUSAL = "Cannot update settings while session is running";
+
+async function codexConfigUpdateUnavailable(
+  response: Response,
+  message: string,
+): Promise<ProviderUnavailableError> {
+  const busy =
+    response.status === 409 &&
+    (await bridgeErrorDetail(response, "Codex config update")) === CODEX_CONFIG_RUNNING_REFUSAL;
+  return new ProviderUnavailableError(message, busy ? { sessionBusy: true } : undefined);
+}
+
+/**
  * Codex stores execution mode on the session rather than accepting it on the
  * prompt route. Reused workflow threads can move between plan and build
  * turns, so reconcile the idle thread before dispatching when needed.
@@ -112,7 +131,8 @@ export async function ensureCodexMode(
     updateResponse.status === 409 ||
     isTransientHttpStatus(updateResponse.status)
   ) {
-    throw new ProviderUnavailableError(
+    throw await codexConfigUpdateUnavailable(
+      updateResponse,
       `Codex mode update is temporarily unavailable (HTTP ${updateResponse.status})`,
     );
   }
@@ -171,7 +191,8 @@ export async function updateCodexSessionConfig(
     response.status === 409 ||
     isTransientHttpStatus(response.status)
   ) {
-    throw new ProviderUnavailableError(
+    throw await codexConfigUpdateUnavailable(
+      response,
       `Codex session config update is temporarily unavailable (HTTP ${response.status})`,
     );
   }

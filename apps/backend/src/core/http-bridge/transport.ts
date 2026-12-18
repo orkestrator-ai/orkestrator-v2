@@ -646,6 +646,20 @@ export async function bridgeErrorDetail(response: Response, operation: string): 
 }
 
 /**
+ * The exact prompt-route refusals each bridge answers (HTTP 409) when another
+ * turn already holds the session, so nothing was journaled or sent. Claude
+ * says "processing a prompt"; Codex, Cursor and the ACP bridge (Grok) say
+ * "already running"; Pi names itself. `transport-busy-refusals.test.ts` pins
+ * every bridge's wording to this set, so a rewording cannot silently turn
+ * queue-on-busy off for one platform.
+ */
+export const SESSION_BUSY_PROMPT_REFUSALS: ReadonlySet<string> = new Set([
+  "Session is already processing a prompt",
+  "Session is already running",
+  "The Pi session is already running",
+]);
+
+/**
  * Preserve a retryable dispatch refusal's reason without trusting its response
  * body. The bridge's own words are shown as they are: the person sees this
  * message, and "prompt dispatch is temporarily unavailable (HTTP 409)" in
@@ -661,9 +675,7 @@ export async function promptDispatchUnavailableError(
     detail || `${agent} prompt dispatch is temporarily unavailable (HTTP ${response.status})`,
     // Only these prompt-route conflicts mean a turn won the race. Other
     // 409s (closing, configuration, etc.) still need the caller to act.
-    response.status === 409 &&
-      (detail === "Session is already processing a prompt" ||
-        detail === "Session is already running")
+    response.status === 409 && SESSION_BUSY_PROMPT_REFUSALS.has(detail)
       ? { sessionBusy: true }
       : isTransientHttpStatus(response.status)
         ? { transientPromptRefusal: true }

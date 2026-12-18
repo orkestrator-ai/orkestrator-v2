@@ -176,6 +176,7 @@ export type CommandContext = {
  * handler may honour it; most do not, and a call without one runs as before.
  */
 export type CommandInvocation = {
+  readonly diagnosticsLink?: import("../nodes/index.js").DiagnosticsLink;
   readonly domain?: string;
   readonly version?: number;
   readonly critical?: readonly string[];

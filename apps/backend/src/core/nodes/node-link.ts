@@ -1,3 +1,6 @@
+import { randomBytes } from "node:crypto";
+import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes";
+import { LINK_HEADER } from "./diagnostics-link.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
 import {
   BACKEND_CAPABILITIES,
@@ -78,6 +81,10 @@ export const NODE_HELLO_TIMEOUT_MS = 10_000;
 export const NODE_INVOKE_TIMEOUT_MS = 60_000;
 export const NODE_HEARTBEAT_MS = 30_000;
 const MAX_INVOKE_RESPONSE_BYTES = 64 * 1024 * 1024;
+/** Commands whose answer has a published bound far below the generic ceiling. */
+const RESPONSE_BYTE_LIMITS: Readonly<Record<string, number>> = {
+  get_node_diagnostics: NODE_DIAGNOSTICS_WIRE_BYTES,
+};
 
 /** The envelope fields an invoke adds next to `command` and `args`. */
 export type ContractEnvelope = Pick<InvokeEnvelope, "domain" | "version" | "critical">;
@@ -147,6 +154,12 @@ export interface NodeLinkTimers {
 
 export interface NodeLinkDeps {
   selfId: BackendId;
+  /**
+   * This command node's diagnostics proof for the leaf (`orklink_` and 43
+   * base64url characters), stable across restarts. Without one the link uses
+   * a random proof for its lifetime.
+   */
+  linkProof?: () => Promise<string | undefined>;
   /** Name and client origins the command node registers on its leaves. */
   attachInfo(): Promise<{ displayName: string; portalOrigins: string[] }>;
   fetchImpl?: typeof fetch;
@@ -184,6 +197,9 @@ const defaultTimers: NodeLinkTimers = {
 };
 
 export class NodeLink {
+  /** Used only when the command node has no stable proof to offer (see `linkProof`). */
+  private readonly fallbackLinkProof = "orklink_" + randomBytes(32).toString("base64url");
+  private stableLinkProof: Promise<string | undefined> | undefined;
   private record: NodeRecord;
   private readonly deps: NodeLinkDeps;
   private readonly fetchImpl: typeof fetch;
@@ -623,6 +639,19 @@ export class NodeLink {
     }
   }
 
+  /**
+   * The proof that binds diagnostics to this link on the leaf. Stable across
+   * this command node's restarts when the node service can derive one, so a
+   * restarted command node presents the proof the leaf already holds and the
+   * leaf never has to accept a replacement.
+   */
+  private linkProof(): Promise<string> {
+    this.stableLinkProof ??= (this.deps.linkProof?.() ?? Promise.resolve(undefined)).catch(
+      () => undefined,
+    );
+    return this.stableLinkProof.then((proof) => proof ?? this.fallbackLinkProof);
+  }
+
   private async request<T>(
     baseUrl: string,
     token: string,
@@ -644,6 +673,10 @@ export class NodeLink {
       options.envelope ? { command, args, ...options.envelope } : { command, args },
     );
     const coded = options.codedBodies ? await codedInvokeBody(json) : null;
+    const proof =
+      command === "attach_controller" || command === "get_node_diagnostics"
+        ? await this.linkProof()
+        : undefined;
     options.signal?.throwIfAborted();
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -661,6 +694,7 @@ export class NodeLink {
           "content-type": "application/json",
           ...(coded ? { "content-encoding": "gzip" } : {}),
           [CONTROLLER_HEADER]: this.deps.selfId,
+          ...(proof ? { [LINK_HEADER]: proof } : {}),
         },
         body: coded
           ? new Uint8Array(coded.buffer as ArrayBuffer, coded.byteOffset, coded.byteLength)
@@ -687,7 +721,7 @@ export class NodeLink {
             const { value, done } = await reader.read();
             if (done) break;
             bytes += value.byteLength;
-            if (bytes > MAX_INVOKE_RESPONSE_BYTES)
+            if (bytes > (RESPONSE_BYTE_LIMITS[command] ?? MAX_INVOKE_RESPONSE_BYTES))
               throw new NodeInvalidResponseError("The node's response was too large.");
             chunks.push(value);
           }

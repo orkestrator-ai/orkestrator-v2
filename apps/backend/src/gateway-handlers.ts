@@ -1,3 +1,4 @@
+import { diagnosticsLink, LINK_HEADER } from "./core/nodes/index.js";
 import { PUSH_SUBSCRIPTION_BODY_BYTES } from "@orkestrator/protocol/push-events";
 import { withRelayController } from "./core/public-api/index.js";
 import type { GatewayAuth } from "./gateway-auth.js";
@@ -222,7 +223,17 @@ export class GatewayHandlers {
       jsonResponse(response, 400, { error: envelope.refused });
       return;
     }
-    const invocation = envelope.invocation;
+    const link =
+      (command === "attach_controller" || command === "get_node_diagnostics") &&
+      options.controllerId &&
+      this.auth.authenticatedWithDurableBearer(request)
+        ? diagnosticsLink(options.controllerId, request.headers[LINK_HEADER], (text) =>
+            text.replaceAll(this.ctx.token, "[redacted]"),
+          )
+        : undefined;
+    const invocation = link
+      ? { ...envelope.invocation, diagnosticsLink: link }
+      : envelope.invocation;
     const safeArgs =
       args && typeof args === "object" && !Array.isArray(args)
         ? (args as Record<string, unknown>)

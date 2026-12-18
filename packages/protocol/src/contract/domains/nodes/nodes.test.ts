@@ -42,6 +42,7 @@ const INTERNAL = new Set([
   "detach_controller",
   "fingerprint_project_files",
   "get_project_seed_files",
+  "get_node_diagnostics",
   "read_env_values",
   "renew_client_grant",
   "revoke_client_grant",
@@ -58,10 +59,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("nodes definitions", () => {
-  it("defines the domain's 58 commands once each, at version 1", () => {
+  it("defines the domain's 59 commands once each, at version 1", () => {
     const names = NODES_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(58);
-    expect(new Set(names).size).toBe(58);
+    expect(names).toHaveLength(59);
+    expect(new Set(names).size).toBe(59);
     expect(nodesDomain).toMatchObject({ name: "nodes", version: 1, min: 1 });
     for (const def of NODES_COMMANDS) {
       expect(def.domain).toBe(nodesDomain);

@@ -82,6 +82,10 @@ export class OrkestratorGateway {
     return this.lifecycle.start();
   }
 
+  redactGatewayToken(text: string): string {
+    return this.context.token ? text.replaceAll(this.context.token, "[redacted]") : text;
+  }
+
   getTokenSettings(): Promise<GatewayTokenSettings> {
     return this.lifecycle.getTokenSettings();
   }

@@ -164,6 +164,7 @@ export {
   SETUP_FAILED_OSC_SEQUENCE,
   SETUP_FAILED_PRINTF_CMD,
   SETUP_FAILURE_REASONS,
+  SETUP_INTRO_END_OSC_SEQUENCE,
   type SetupFailureReason,
   setupFailureReasonOscSequence,
   shellPrintfSentinel,

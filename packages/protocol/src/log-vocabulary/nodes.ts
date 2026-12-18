@@ -17,6 +17,8 @@ export const NODES_LOG_AREAS = defineLogAreas({
       "file-sync.finished":
         "The user synced a file across machines; counts of each outcome only, never paths or content.",
       "contact.record-failed": "The latest controller contact could not be recorded.",
+      "controller.link-replacement-refused":
+        "An attach for an already attached controller offered a different link proof; the bound link was kept.",
       "settings.send-failed": "Settings could not be sent to a node.",
       "verification.record-failed": "A node verification could not be recorded.",
       "profile.record-failed": "A node profile could not be recorded.",

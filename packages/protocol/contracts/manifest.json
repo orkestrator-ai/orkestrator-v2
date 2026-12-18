@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1160,
-    "defined": 1160,
+    "commands": 1161,
+    "defined": 1161,
     "untyped": 0,
     "events": 49
   },
@@ -4568,6 +4568,15 @@
       "critical": [],
       "argsDigest": "sha256:ae8d2e8d4df7a808715394368362efa7144d1f7df9e9e03f7089c0abf9e85e01",
       "resultDigest": "sha256:c77141b5221ccedacfd7df5c4938853e6eeff7ab74e9b0a984b0611cffe1d1c8"
+    },
+    "get_node_diagnostics": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:72e58b970a3e81793ad0b96cddfae9f69b7fe75ad26d3c79b4ce24e5a6de470a",
+      "resultDigest": "sha256:c70473ee7c6f1b5987aae657703df36ec0dd25e223799b0b00c3d08e93684e9d"
     },
     "get_node_project_coordinator": {
       "domain": "node-mail",

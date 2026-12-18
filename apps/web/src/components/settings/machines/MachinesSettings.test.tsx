@@ -1,3 +1,4 @@
+import { mockWriteText } from "../../../../../../tests/mocks/clipboard";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { NodeListResult, NodeStatus, NodeView } from "@orkestrator/protocol/command-nodes";
@@ -630,6 +631,86 @@ describe("Machine settings", () => {
     fireEvent.click(within(row(name)).getByRole("button", { name: `Settings for ${name}` }));
     return screen.findByTestId("machine-settings");
   }
+
+  test("loads and copies a connected machine snapshot on demand, and retains it after a failed refresh", async () => {
+    const snapshot = {
+      capturedAt: "2026-12-17T12:00:00Z",
+      version: "2.42",
+      buildCommit: null,
+      uptimeSeconds: 12,
+      freeMemoryBytes: 1024,
+      freeDiskBytes: null,
+      logs: ["setup [redacted]"],
+      truncated: false,
+      failures: [
+        {
+          environmentId: "env-a",
+          name: "Example",
+          at: "2026-12-17T11:00:00Z",
+          step: "setup",
+          exitCode: 1,
+          message: "Failed",
+          output: ["missing file"],
+        },
+      ],
+    };
+    const backend = install({
+      respond: (call) => {
+        if (call.command !== "get_node_diagnostics") return;
+        if (call.args.filter) throw new Error("private remote error");
+        return snapshot;
+      },
+    });
+    await renderPage();
+    const view = within(await openSettings("Build box"));
+    expect(backend.routed.filter((call) => call.command === "get_node_diagnostics")).toHaveLength(
+      0,
+    );
+    fireEvent.click(view.getByRole("button", { name: "View logs" }));
+    expect(await view.findByText("setup [redacted]")).toBeTruthy();
+    expect(backend.routed).toContainEqual({
+      nodeId: "bk_build",
+      command: "get_node_diagnostics",
+      args: {},
+    });
+    fireEvent.click(view.getByText("Recent failures (1)"));
+    expect(view.getByText("missing file")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Copy snapshot" }));
+    expect(JSON.parse(mockWriteText.mock.calls.at(-1)![0]!)).toEqual(snapshot);
+    fireEvent.change(view.getByLabelText("Filter backend log"), { target: { value: "disk" } });
+    fireEvent.click(view.getByRole("button", { name: "Apply" }));
+    expect(await view.findByText(/previous snapshot may be out of date/)).toBeTruthy();
+    expect(view.getByText("setup [redacted]")).toBeTruthy();
+    expect(backend.routed).toContainEqual({
+      nodeId: "bk_build",
+      command: "get_node_diagnostics",
+      args: { filter: "disk" },
+    });
+  });
+
+  test("refuses an oversized snapshot from the machine instead of rendering it", async () => {
+    install({
+      respond: (call) => {
+        if (call.command !== "get_node_diagnostics") return;
+        return {
+          capturedAt: "2026-12-17T12:00:00Z",
+          version: "2.42",
+          buildCommit: null,
+          uptimeSeconds: 12,
+          freeMemoryBytes: 1024,
+          freeDiskBytes: null,
+          logs: ["oversized " + "x".repeat(70 * 1024)],
+          truncated: false,
+          failures: [],
+        };
+      },
+    });
+    await renderPage();
+    const view = within(await openSettings("Build box"));
+    fireEvent.click(view.getByRole("button", { name: "View logs" }));
+    expect(await view.findByText(/Could not read diagnostics/)).toBeTruthy();
+    expectDomAbsent(view.queryByText(/^oversized /));
+  });
 
   test("renames and recolours the machine on itself, through the command node", async () => {
     const backend = install();

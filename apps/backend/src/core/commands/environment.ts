@@ -44,6 +44,7 @@ import {
   selectStorageFormat,
   SETUP_DONE_PRINTF_CMD,
   SETUP_FAILED_PRINTF_CMD,
+  SETUP_INTRO_END_OSC_SEQUENCE,
   type SetupFailureReason,
   storageHelperFailureMessage,
   verifyStorageSet,
@@ -848,7 +849,7 @@ export async function spawnSetupTerminal(
 
   terminals.emitOutput(
     sessionId,
-    formatSetupTerminalIntro(environment, commands, introNotices),
+    formatSetupTerminalIntro(environment, commands, introNotices) + SETUP_INTRO_END_OSC_SEQUENCE,
     context.emit,
   );
   logSetupTerminal("setup.intro-emitted", {

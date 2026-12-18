@@ -24,7 +24,8 @@ export const BACKEND_LOG_FILE_PREFIX = "orkestrator-backend-";
 /**
  * Set by Electron on the backend it spawns. Electron already writes that
  * child's output into its own log, so only an unsupervised backend (started
- * directly with `bun dist/main.js`) writes a file of its own.
+ * directly with `bun dist/main.js`) writes a daily file of its own. Every
+ * backend separately writes its bounded node diagnostics log.
  */
 export const DESKTOP_SUPERVISED_ENV = "ORKESTRATOR_DESKTOP_SUPERVISED";
 const LOG_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;

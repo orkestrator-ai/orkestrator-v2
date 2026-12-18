@@ -48,15 +48,16 @@ export function installStandaloneBackendLogging(
 export async function stopStandaloneBackendLogging(
   logging: InstalledApplicationLogging | null,
   timeoutMs = 2_000,
+  nodeLogStop?: Promise<unknown>,
 ): Promise<void> {
-  if (!logging) return;
+  if (!logging && !nodeLogStop) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, timeoutMs);
     timer.unref?.();
   });
   try {
-    await Promise.race([logging.stop().catch(() => undefined), deadline]);
+    await Promise.race([Promise.allSettled([logging?.stop(), nodeLogStop]), deadline]);
   } finally {
     if (timer) clearTimeout(timer);
   }

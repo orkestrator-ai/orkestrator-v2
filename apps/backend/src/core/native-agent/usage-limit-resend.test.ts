@@ -50,6 +50,7 @@ function harness(
     prompt: string;
     requestId: string;
     mode?: string;
+    preventPlanMode?: boolean;
     decision: unknown;
   }> = [];
   const handleLimitStop = mock(async (_input: { resends: number }) => state.verdict);
@@ -80,6 +81,7 @@ function harness(
           prompt: input.prompt,
           requestId: input.requestId,
           ...(input.mode ? { mode: input.mode } : {}),
+          ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
           decision,
         });
       }),
@@ -111,6 +113,17 @@ describe("a native tab the weekly limit stopped", () => {
     await h.settle();
     expect(h.dispatches).toHaveLength(1);
     expect(h.dispatches[0]?.mode).toBe("plan");
+  });
+
+  test("keeps an automated Build restriction on a replacement account", async () => {
+    const h = harness({
+      session: sessionWith({
+        lastDispatchedTurn: { requestId: "request-1", mode: "build", preventPlanMode: true },
+      }),
+    });
+    h.resend.noteActivity(h.state.session, "idle", "working");
+    await h.settle();
+    expect(h.dispatches[0]).toMatchObject({ mode: "build", preventPlanMode: true });
   });
 
   test("tabs stopped together send one at a time, so the second finds the new bridge", async () => {

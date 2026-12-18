@@ -636,6 +636,25 @@ export function claudeQueryOptions(
             ),
           ],
         },
+        // Bypass and pre-approved calls can skip canUseTool. Consult the
+        // owning turn each time, since an interactive CLI can outlive Resolve.
+        {
+          matcher: "^(EnterPlanMode|ExitPlanMode)$",
+          hooks: [
+            recordingHookDenials(async (input) => {
+              if (input.hook_event_name !== "PreToolUse") return {};
+              const reason = turnFor(input.tool_use_id).planToolRefusal(input.tool_name);
+              if (!reason) return {};
+              return {
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason: reason,
+                },
+              };
+            }, session.id),
+          ],
+        },
         commandChangeHook.PreToolUse,
         shellTaskHook.PreToolUse,
       ],

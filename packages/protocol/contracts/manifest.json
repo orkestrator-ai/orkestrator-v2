@@ -313,7 +313,7 @@
       "read": false,
       "critical": ["executionProfileId", "expectedProviderSessionId", "interactionPolicy"],
       "argsDigest": "sha256:d0b2eb336ad3835362b1321dec8dc8153c4457778c79b7c868222b0817d1cbdb",
-      "resultDigest": "sha256:34388351bdfaa4e7f3fa468ada9e8c80d5aae8ce50760cf30585d6aa21c8b8b4"
+      "resultDigest": "sha256:a16a858c4df8fe6dfd199a6021b46f70d801afc03b4f916886b9c0aa6f504aa4"
     },
     "allow_controller": {
       "domain": "nodes",
@@ -2713,7 +2713,7 @@
         "schema"
       ],
       "argsDigest": "sha256:8f66c5770b2b1c5c0f1f9c592229cb52771b7abcc0b1d7d60b2daaef9f552923",
-      "resultDigest": "sha256:638bd6e48db4c372913dd39e5d8d76fceddbb8eda9eb18860a3060c55bc02aa3"
+      "resultDigest": "sha256:f75431ca2adc4a816ab21b6638741c45db5892337e34bab81071793c51e9b14a"
     },
     "docker_cleanup_execute": {
       "domain": "docker",
@@ -2830,7 +2830,7 @@
       "read": false,
       "critical": ["executionProfileId", "interactionPolicy"],
       "argsDigest": "sha256:3576b4142c833df64f049cd2edf63e9686e4373962904a67a6c61655f4f3b35a",
-      "resultDigest": "sha256:4d73d1ffe6484bbd724151eafe59184fdc000c4b1a02c28fb44f112699854c9f"
+      "resultDigest": "sha256:ec9bdc892e337cd756689059f81ac04af2af15499bb90ffaa552ee616b83e5c2"
     },
     "ensure_project_coordinator": {
       "domain": "coordinator",
@@ -4531,7 +4531,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:e163e0c5aab89f58dd08d8670e876850f52e557b1f6dd66e1dc24d91da559d73"
+      "resultDigest": "sha256:23f5c11c6bb3872815996e36ddf72fe8c699d9ae25a92b95f7a46b12e285330a"
     },
     "get_native_agent_session_account": {
       "domain": "accounts",

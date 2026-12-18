@@ -415,6 +415,7 @@ export class NativeAgentUsageLimitResend {
           prompt: usageLimitResendPrompt(),
           requestId: usageLimitResendRequestId(requestId),
           ...(stoppedTurn.mode ? { mode: stoppedTurn.mode } : {}),
+          ...(stoppedTurn.preventPlanMode ? { preventPlanMode: true } : {}),
         },
         // Inside the session's mutation fence, so a prompt or Stop the user sent
         // meanwhile has already landed in what these read.

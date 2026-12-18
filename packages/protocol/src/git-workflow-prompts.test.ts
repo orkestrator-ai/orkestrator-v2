@@ -547,6 +547,8 @@ describe("createResolveConflictsPrompt", () => {
     const result = createResolveConflictsPrompt("main");
     expect(result).toContain("## Step 1: Fetch Latest Changes");
     expect(result).toContain("## Step 2: Merge Target Branch");
+    expect(result).toContain("Do not call EnterPlanMode or ExitPlanMode");
+    expect(result).toContain("report the specific blocker");
     expect(result).toContain("## Step 3: Resolve Conflicts");
     expect(result).toContain("## Step 4: Complete the Merge");
     expect(result).toContain("## Step 5: Push Changes");

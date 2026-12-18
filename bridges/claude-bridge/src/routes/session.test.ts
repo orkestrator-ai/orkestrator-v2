@@ -1741,6 +1741,15 @@ describe("session routes", () => {
       });
     });
 
+    test("passes the automated Build restriction to the current prompt", async () => {
+      await jsonRequest("POST", "/session/s-1/prompt", {
+        prompt: "Resolve conflicts",
+        permissionMode: "bypassPermissions",
+        preventPlanMode: true,
+      });
+      expect(mockSendPrompt.mock.calls[0]?.[2]).toMatchObject({ preventPlanMode: true });
+    });
+
     test("forwards a read-only build turn independently of permission mode", async () => {
       await jsonRequest("POST", "/session/s-1/prompt", {
         prompt: "Consolidate the reports",

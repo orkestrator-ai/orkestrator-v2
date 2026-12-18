@@ -1,7 +1,7 @@
 import { replayRecorder } from "./replay-recorder.js";
 import { recordClaudePermissionDecision } from "./change-evidence.js";
 import { handleTurnMessage } from "./session-manager-prompt-handlers/dispatch.js";
-import { turnCanUseTool } from "./session-manager-prompt-can-use-tool.js";
+import { planToolRefusal, turnCanUseTool } from "./session-manager-prompt-can-use-tool.js";
 import {
   applyCommandChanges,
   recordBackgroundTaskHook,
@@ -53,6 +53,7 @@ export function createClaudeRuntimeTurn(turn: TurnState): ClaudeRuntimeTurn {
     recordPreCompact: turnHook(turn, recordPreCompact),
     recordPostCompact: turnHook(turn, recordPostCompact),
     recordInterrupt: turnHook(turn, recordInterruptHook),
+    planToolRefusal: (name) => planToolRefusal(turn, name),
     workflowResultTurn: () => turn.options?.workflowResultTurn,
     applyCommandChanges: (toolUseId, change) => applyCommandChanges(turn, toolUseId, change),
     supersede: () => {

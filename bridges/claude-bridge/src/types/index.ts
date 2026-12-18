@@ -1523,6 +1523,8 @@ export interface PromptOptions {
    * accepted.
    */
   approvalMode?: PermissionMode;
+  /** Automated execution on a tab that may also accept interactive turns. */
+  preventPlanMode?: boolean;
   /** Restrict this turn to inspection without enabling Claude's plan workflow. */
   readOnly?: boolean;
   /** When true, enables Claude Code fast mode (Opus 4.6 priority service tier). */

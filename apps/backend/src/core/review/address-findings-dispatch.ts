@@ -168,6 +168,7 @@ export async function recoverMissingMultiReviewAddressFindingsSession(
     prompt: `${addressFindingsReportPrompt(workflow.consolidatedReport, validation)}\n\n${wrapSystemInstructions(MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION)}`,
     requestId,
     mode: MULTI_REVIEW_INTERACTIVE_ADDRESS_FINDINGS.mode,
+    preventPlanMode: true,
   });
   if (outcome.outcome !== "accepted") {
     throw new MultiReviewAddressFindingsDispatchError(
@@ -300,6 +301,7 @@ export async function dispatchMultiReviewAddressFindingsPrompt(
       prompt,
       requestId,
       mode: MULTI_REVIEW_INTERACTIVE_ADDRESS_FINDINGS.mode,
+      preventPlanMode: true,
     });
   } catch (error) {
     throw new MultiReviewAddressFindingsDispatchError(

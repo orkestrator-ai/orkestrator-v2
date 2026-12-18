@@ -919,6 +919,7 @@ export class NativeAgentPromptQueueDispatcher {
         reasoningEffort: queueReasoningEffort(message),
         phase: queueExecutionMode(agent, message) === "plan" ? "review" : "build",
         mode: queueDispatchMode(agent, message),
+        ...(queueBoolean(message, "preventPlanMode") ? { preventPlanMode: true } : {}),
         ...(requiredMode === "plan" ? { requireSessionMode: requiredMode } : {}),
         ...(destinationId ? { requireProviderSessionId: destinationId } : {}),
         fastMode: queueFastMode(agent, message),

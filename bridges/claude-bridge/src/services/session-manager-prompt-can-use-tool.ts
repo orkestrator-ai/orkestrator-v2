@@ -189,6 +189,22 @@ async function askUserQuestion(
   }
 }
 
+/** A user can still select Plan explicitly, including while a turn is running. */
+export function planToolRefusal(turn: TurnState, toolName: string): string | undefined {
+  if (toolName !== "EnterPlanMode" && toolName !== "ExitPlanMode") return;
+  const { session, options } = turn;
+  if (session.planMode || options?.permissionMode === "plan" || options?.readOnly) return;
+  // Pipeline, graph and automated review workers run under the pipeline policy.
+  // Resolve and interactive Fix share a tab with the user, so only the automated
+  // request carries the restriction there.
+  if (
+    options?.preventPlanMode ||
+    (session.executionPolicy?.id === "pipeline" && options?.readOnly === false)
+  ) {
+    return "Stay in Build mode for this automated task. Continue the work directly or report the specific blocker.";
+  }
+}
+
 /** EnterPlanMode: the agent switched the session into plan mode itself. */
 async function enterPlanMode(
   turn: TurnState,
@@ -434,6 +450,8 @@ export async function turnCanUseTool(
 ): ReturnType<CanUseTool> {
   const { session, sessionId } = turn;
   if (toolName === "AskUserQuestion") return askUserQuestion(turn, input, permissionContext);
+  const refusal = planToolRefusal(turn, toolName);
+  if (refusal) return { behavior: "deny", message: refusal };
   if (toolName === "EnterPlanMode") return enterPlanMode(turn, input);
   if (toolName === "ExitPlanMode") return requestPlanApproval(turn, input, permissionContext);
 

@@ -876,6 +876,7 @@ export class NativeAgentPromptDispatch {
         attachments: pending.attachments,
         schema: pending.schema,
         mode: pending.mode,
+        ...(pending.preventPlanMode ? { preventPlanMode: true } : {}),
         fastMode: pending.fastMode,
         subAgent: pending.subAgent,
         executionAgent: pending.executionAgent,
@@ -1630,6 +1631,7 @@ export class NativeAgentPromptDispatch {
                 // Resolve inheritance under the session lease: Claude's
                 // permission payload treats an omitted mode as Build.
                 mode: reviewOptions ? reviewOptions.mode : (input.mode ?? durable.controls?.mode),
+                ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
                 ...(reviewOptions
                   ? {
                       readOnly: true,
@@ -1700,6 +1702,7 @@ export class NativeAgentPromptDispatch {
                 dispatched: true as const,
                 ...(carrier?.fullDelivery ? { goalCarrier: carrier.fullDelivery } : {}),
                 mode: reviewOptions ? reviewOptions.mode : (input.mode ?? durable.controls?.mode),
+                ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
                 ...(outgoing.deliveredId ? { deliveredAgentHandoffId: outgoing.deliveredId } : {}),
               };
             } catch (error) {
@@ -2038,6 +2041,7 @@ export class NativeAgentPromptDispatch {
       attachments: input.attachments,
       schema: input.schema,
       mode: input.mode,
+      ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
       fastMode: input.fastMode,
       subAgent: input.subAgent,
       executionAgent: input.executionAgent,

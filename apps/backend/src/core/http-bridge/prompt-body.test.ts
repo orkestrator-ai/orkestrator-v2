@@ -6,6 +6,26 @@ const connection = {} as never;
 const directory = "/data/capability-session-plugins/abc";
 const binding = { directory, treeDigest: `sha256:${"a".repeat(64)}` };
 
+test("only Claude receives the automated Build restriction, and never on a Plan or read-only turn", () => {
+  const options = { requestId: "r1", mode: "build", preventPlanMode: true } as const;
+  expect(bridgePromptBody("claude", connection, "resolve", options, [])).toMatchObject({
+    preventPlanMode: true,
+    permissionMode: "bypassPermissions",
+  });
+  for (const override of [
+    { mode: "plan" },
+    { readOnly: true },
+    { preventPlanMode: false },
+  ] as const) {
+    expect(
+      bridgePromptBody("claude", connection, "hi", { ...options, ...override }, []),
+    ).not.toHaveProperty("preventPlanMode");
+  }
+  expect(bridgePromptBody("codex", connection, "hi", options, [])).not.toHaveProperty(
+    "preventPlanMode",
+  );
+});
+
 describe("capabilityPlugins in the prompt body", () => {
   test("a Claude prompt carries its session's private capability plugins", () => {
     const body = bridgePromptBody(

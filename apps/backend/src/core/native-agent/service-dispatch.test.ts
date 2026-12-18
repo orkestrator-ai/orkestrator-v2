@@ -2850,6 +2850,24 @@ describe("NativeAgentService", () => {
       );
     });
 
+    test("drains an automated Resolve in Build mode with plan tools disabled", async () => {
+      const { provider, send } = createProviderStub("claude");
+      await withService(
+        { prefix: "orkestrator-resolve-queue-", provider: async () => provider },
+        async ({ storage, service }) => {
+          await storage.savePromptQueue("claude\u0000env-env-1:tab-1", "env-1", [
+            { id: "resolve", text: "Resolve", planModeEnabled: false, preventPlanMode: true },
+          ]);
+          await queueInternals(service).drainPromptQueues();
+          expect(send).toHaveBeenCalledWith(
+            "provider-session",
+            "Resolve",
+            expect.objectContaining({ mode: "build", preventPlanMode: true }),
+          );
+        },
+      );
+    });
+
     test("forwards queued per-prompt claude options", async () => {
       const { provider, send } = createProviderStub("claude");
       await withService(

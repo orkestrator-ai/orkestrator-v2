@@ -1,3 +1,4 @@
+import { RESOLVE_BUILD_INSTRUCTION } from "@orkestrator/protocol/pr-prompt";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { Environment, PersistedNativeAgentSession } from "../models.js";
 import { latestRequestOf } from "../native-agent/index.js";
@@ -68,5 +69,5 @@ export function resolveFollowUp(
         : reason === "head"
           ? "The PR head changed but the target did not. Check the pushed commit and whether it includes the target."
           : "Check both remote branches and the previous attempt before continuing.";
-  return `Auto-merge retry ${retry}. GitHub still reports conflicts with origin/${targetBranch}. ${detail} Fetch origin, inspect the working tree and resume the original Resolve instructions, including validation, commit, push and the final target check. If blocked, ask for help before continuing.`;
+  return `Auto-merge retry ${retry}. GitHub still reports conflicts with origin/${targetBranch}. ${detail} Fetch origin, inspect the working tree and resume the original Resolve instructions, including validation, commit, push and the final target check. If blocked, ask for help before continuing. ${RESOLVE_BUILD_INSTRUCTION}`;
 }

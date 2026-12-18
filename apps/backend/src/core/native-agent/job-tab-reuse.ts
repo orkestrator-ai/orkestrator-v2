@@ -27,6 +27,19 @@ export function isNativeAgentJobTabReuse(value: unknown): value is NativeAgentJo
   return value === "any-agent" || value === "same-agent";
 }
 
+/** Only the automated Resolve request owns this restriction, never the tab. */
+export function jobTurnOptions(
+  mode: "plan" | "build",
+  completionAction: NativeAgentJobCompletionAction | undefined,
+) {
+  return {
+    mode,
+    ...(completionAction === "refresh-pr-after-agent-completion" && mode === "build"
+      ? { preventPlanMode: true }
+      : {}),
+  };
+}
+
 interface ResendInput {
   authorized?: () => Promise<boolean>;
   onDispatchStarted?: () => void;
@@ -264,11 +277,12 @@ export async function resendToOpenJobTab(
   const resent = { tabId: tab.tabId, agent: tab.agent, logicalSessionKey, reused: true as const };
 
   const fingerprint = jobPromptFingerprint(input.prompt, input.mode, selection);
+  const turnOptions = jobTurnOptions(input.mode, input.completionAction);
   const queuedMessage = {
     id: input.requestId,
     requestId: input.requestId,
     text: input.prompt,
-    mode: input.mode,
+    ...turnOptions,
     ...(tab.agent === "claude" ? { planModeEnabled: input.mode === "plan" } : {}),
     ...(selection.model ? { model: selection.model } : {}),
     ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
@@ -367,7 +381,7 @@ export async function resendToOpenJobTab(
       origin: "interactive-native",
       prompt: input.prompt,
       requestId: input.requestId,
-      mode: input.mode,
+      ...turnOptions,
       ...(selection.model ? { model: selection.model, modelSource: "explicit" as const } : {}),
       ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
       ...(typeof selection.fastMode === "boolean" ? { fastMode: selection.fastMode } : {}),

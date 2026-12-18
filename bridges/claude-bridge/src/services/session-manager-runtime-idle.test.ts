@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKUserMessage, Options } from "@anthropic-ai/claude-agent-sdk";
 
 import {
   abortSession,
@@ -161,6 +161,47 @@ describe("a warm Claude CLI between turns", () => {
       }
     });
   }
+
+  test("an automated Resolve blocks both plan tools only for its turn on a shared CLI", async () => {
+    controlIdleWindow();
+    const { session, call, input } = await idleAfterOneTurn("warm resolve");
+    const hooks = (call.options.hooks as Options["hooks"])!.PreToolUse!;
+    const runHook = (name: string) => {
+      const hook = hooks.find(({ matcher }) => matcher && new RegExp(matcher).test(name))!
+        .hooks[0]!;
+      return hook(
+        { hook_event_name: "PreToolUse", tool_name: name, tool_input: {} } as never,
+        undefined,
+        { signal: new AbortController().signal },
+      );
+    };
+    const resolve = sendPrompt(session.id, "Resolve", {
+      permissionMode: "bypassPermissions",
+      preventPlanMode: true,
+    });
+    await input.next();
+    for (const name of ["EnterPlanMode", "ExitPlanMode"]) {
+      expect(await runHook(name)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+      expect(await call.options.canUseTool!(name, {})).toMatchObject({ behavior: "deny" });
+    }
+    expect(session.planMode).not.toBe(true);
+    expect(await call.options.canUseTool!("Read", {})).toMatchObject({ behavior: "allow" });
+    call.push({ type: "result", subtype: "success" });
+    await resolve;
+
+    const followUp = sendPrompt(session.id, "Explore alternatives");
+    await input.next();
+    expect(await runHook("EnterPlanMode")).toEqual({});
+    expect(await call.options.canUseTool!("EnterPlanMode", {})).toMatchObject({
+      behavior: "allow",
+    });
+    expect(session.planMode).toBe(true);
+    call.push({ type: "result", subtype: "success" });
+    await followUp;
+    call.finish();
+  });
 
   test("the next prompt is written into the same CLI", async () => {
     controlIdleWindow();

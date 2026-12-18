@@ -272,6 +272,7 @@ test("a later conflict episode sends Resolve again to the same settled tab", asy
         agent: "claude";
         logicalSessionKey: string;
         requestId: string;
+        prompt: string;
       }) => {
         const key = nativeAgentSessionStorageKey(
           input.environmentId,
@@ -349,11 +350,12 @@ test("a later conflict episode sends Resolve again to the same settled tab", asy
       reused: true,
       tabId,
     });
-    expect(dispatchIntent.mock.calls[2]?.[0]).toMatchObject({
-      prompt: expect.stringContaining(
-        "Auto-merge retry 1. GitHub still reports conflicts with origin/develop. Neither remote commit changed.",
-      ),
-    });
+    const retry = dispatchIntent.mock.calls[2]?.[0];
+    expect(retry).toMatchObject({ preventPlanMode: true });
+    expect(retry?.prompt).toContain(
+      "Auto-merge retry 1. GitHub still reports conflicts with origin/develop. Neither remote commit changed.",
+    );
+    expect(retry?.prompt).toContain("Do not call EnterPlanMode or ExitPlanMode");
     // The previous attempt ran in a conversation that is gone: the open tab
     // never saw the instructions a short follow-up would resume.
     await storage.updateEnvironment("env", {

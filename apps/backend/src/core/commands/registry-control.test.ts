@@ -689,6 +689,7 @@ describe("launch_control_job command", () => {
           requestId: "resolve-request-2",
           prompt: "Resolve the merge conflicts.",
           mode: "build",
+          preventPlanMode: true,
         });
         expect(fakes.ensureSession).not.toHaveBeenCalled();
         expect(await tabIds(storage)).toEqual([resolveTabId]);
@@ -717,6 +718,7 @@ describe("launch_control_job command", () => {
             requestId: "resolve-request-2",
             text: "Resolve the merge conflicts.",
             mode: "build",
+            preventPlanMode: true,
           }),
         ]);
         expect(fakes.notifyPromptQueueChanged).toHaveBeenCalledWith(queueKey);

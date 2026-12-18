@@ -1714,6 +1714,7 @@ describe("build pipeline prompts", () => {
       resolveConflictsLocallyPrompt("develop"),
     ]) {
       const paragraphs = prompt.split("\n\n");
+      expect(prompt).toContain("Do not call EnterPlanMode or ExitPlanMode");
       expect(paragraphs.length).toBeGreaterThanOrEqual(8);
       expect(paragraphs[0]).toStartWith(
         'Fetch the target with `git fetch --no-tags origin "refs/heads/develop"`',

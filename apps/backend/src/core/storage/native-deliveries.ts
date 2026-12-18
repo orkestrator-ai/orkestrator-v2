@@ -101,6 +101,7 @@ export type NativeAgentDispatchOutcome =
       deliveredAgentHandoffId?: string;
       goalCarrier?: { goalId: string };
       mode?: "plan" | "build";
+      preventPlanMode?: boolean;
     }
   | {
       dispatched: false;
@@ -360,7 +361,11 @@ export class NativeAgentDeliveries {
             }
           : {}),
         lastDispatchedTurn: outcome?.dispatched
-          ? { requestId, ...(outcome.mode ? { mode: outcome.mode } : {}) }
+          ? {
+              requestId,
+              ...(outcome.mode ? { mode: outcome.mode } : {}),
+              ...(outcome.preventPlanMode ? { preventPlanMode: true } : {}),
+            }
           : undefined,
         updatedAt: nowIso(),
       };
@@ -469,6 +474,7 @@ export class NativeAgentDeliveries {
         lastDispatchedTurn: {
           requestId,
           mode: session.pendingDispatch.mode ?? session.controls?.mode,
+          ...(session.pendingDispatch.preventPlanMode ? { preventPlanMode: true } : {}),
         },
         pendingDispatch: undefined,
         retiredDispatch: undefined,
@@ -750,6 +756,7 @@ export class NativeAgentDeliveries {
                 session.lastDispatchedTurn?.modelRequestId ??
                 session.lastDispatchedTurn?.requestId ??
                 session.dispatchedRequestIds?.at(-1),
+              ...(session.lastDispatchedTurn?.preventPlanMode ? { preventPlanMode: true } : {}),
               mode: session.lastDispatchedTurn
                 ? session.lastDispatchedTurn.mode
                 : session.controls?.mode,

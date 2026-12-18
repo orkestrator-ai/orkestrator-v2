@@ -876,6 +876,41 @@ describe("plan approval flow", () => {
     expect(getPendingPlanApprovals(failedSession.id)).toEqual([]);
   });
 
+  test("a pipeline Build stays in Build while an explicit Plan turn can still ask for approval", async () => {
+    for (const plan of [false, true]) {
+      const session = createSession(`pipeline-plan-${plan}`);
+      track(session.id);
+      session.executionPolicy = {
+        id: "pipeline",
+        sandbox: "none",
+        approvals: "auto-approve",
+        projectResources: false,
+        networkAccess: "full",
+      };
+      const prompt = sendPrompt(session.id, "work", {
+        readOnly: false,
+        permissionMode: plan ? "plan" : "bypassPermissions",
+      });
+      const call = await nextQueryCall();
+      if (plan) {
+        const exit = call.options.canUseTool!("ExitPlanMode", { plan: "proposal" });
+        await waitFor(() => getPendingPlanApprovals(session.id).length === 1);
+        respondToPlanApproval(getPendingPlanApprovals(session.id)[0]!.id, true);
+        expect(await exit).toMatchObject({ behavior: "allow" });
+      } else {
+        expect(await call.options.canUseTool!("EnterPlanMode", {})).toMatchObject({
+          behavior: "deny",
+        });
+        expect(await call.options.canUseTool!("ExitPlanMode", {})).toMatchObject({
+          behavior: "deny",
+        });
+        expect(getPendingPlanApprovals(session.id)).toHaveLength(0);
+      }
+      call.finish();
+      await prompt;
+    }
+  });
+
   test("EnterPlanMode emits its event and unrelated tools pass their input through", async () => {
     const session = createSession("tool-routing");
     track(session.id);

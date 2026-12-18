@@ -88,6 +88,9 @@ export function bridgePromptBody(
           agent: options.subAgent,
           includeLocalSettings: options.includeLocalSettings,
           promptSuggestions: options.promptSuggestions,
+          ...(options.preventPlanMode && options.mode === "build" && !options.readOnly
+            ? { preventPlanMode: true }
+            : {}),
           agentMcp,
           ...(options.capabilityPlugins && options.capabilityPlugins.length > 0
             ? { capabilityPlugins: options.capabilityPlugins.map((entry) => entry.directory) }

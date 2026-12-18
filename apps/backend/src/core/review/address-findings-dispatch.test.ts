@@ -78,6 +78,7 @@ test("dispatchMultiReviewAddressFindingsPrompt adopts and dispatches the stable 
       prompt: multiReviewAddressFindingsPrompt(""),
       requestId: "multi-review-address:multi-1",
       mode: "build",
+      preventPlanMode: true,
     }),
   );
   expect(ensureSession).not.toHaveBeenCalled();

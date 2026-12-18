@@ -152,6 +152,9 @@ After completing all steps:
 Begin with the checks under "Before You Start".`;
 }
 
+export const RESOLVE_BUILD_INSTRUCTION =
+  "Stay in Build mode throughout conflict resolution and validation. Do not call EnterPlanMode or ExitPlanMode, switch to planning, or request plan approval. Work through failures directly. If you cannot proceed safely, report the specific blocker and what you need.";
+
 /**
  * Generates the prompt for resolving merge conflicts with the target branch.
  * Used by the Resolve Conflicts button and the `pr.resolve` public action.
@@ -159,6 +162,8 @@ Begin with the checks under "Before You Start".`;
  */
 export function createResolveConflictsPrompt(targetBranch: string): string {
   return `Resolve any merge conflicts with the target remote branch (${targetBranch}). Subsequently, commit and push all changes.
+
+${RESOLVE_BUILD_INSTRUCTION}
 
 Execute these steps in order:
 

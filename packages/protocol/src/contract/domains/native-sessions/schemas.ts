@@ -432,6 +432,7 @@ export const PendingDispatchSchema = openRecord({
   attachments: DispatchAttachmentsField,
   schema: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   mode: Schema.optional(ConversationModeSchema),
+  preventPlanMode: optionalBoolean,
   fastMode: optionalBoolean,
   subAgent: optionalString,
   executionAgent: optionalString,
@@ -469,6 +470,7 @@ export const SignInResendSchema = openRecord({
   model: optionalString,
   reasoningEffort: optionalString,
   mode: Schema.optional(ConversationModeSchema),
+  preventPlanMode: optionalBoolean,
   fastMode: optionalBoolean,
   subAgent: optionalString,
   includeLocalSettings: optionalBoolean,
@@ -577,6 +579,7 @@ const nativeAgentSessionFields = {
     openRecord({
       requestId: Schema.String,
       mode: Schema.optional(ConversationModeSchema),
+      preventPlanMode: optionalBoolean,
       // A steer has its own receipt but belongs to the current model turn.
       modelRequestId: optionalString,
     }),

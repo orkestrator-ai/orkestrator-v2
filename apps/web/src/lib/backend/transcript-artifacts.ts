@@ -36,13 +36,13 @@ export function createTranscriptArtifactsApi(client: BackendClient) {
   const artifacts = transcripts(client);
 
   function getTranscriptArtifactCapabilities(): Promise<TranscriptArtifactCapabilities> {
-    return artifacts().artifactCapabilities({});
+    return artifacts.artifactCapabilities({});
   }
 
   function getTranscriptArtifactPublication(
     input: ArtifactConversationScope & { publicationId: string },
   ): Promise<ArtifactPublicationView> {
-    return artifacts().getPublication({ ...input });
+    return artifacts.getPublication({ ...input });
   }
 
   async function listTranscriptArtifactPublications(
@@ -55,28 +55,28 @@ export function createTranscriptArtifactsApi(client: BackendClient) {
       revision?: number;
     },
   ): Promise<{ publications: ArtifactPublicationView[]; nextSequence: number | null }> {
-    const page = await artifacts().listPublications({ ...input });
+    const page = await artifacts.listPublications({ ...input });
     return { publications: [...page.publications], nextSequence: page.nextSequence };
   }
 
   function readTranscriptArtifactRepresentation(
     input: ArtifactRepresentationRequest,
   ): Promise<ArtifactRepresentationResponse> {
-    return artifacts().readRepresentation({ ...input });
+    return artifacts.readRepresentation({ ...input });
   }
 
   function openTranscriptArtifactLiveSession(
     input: ArtifactConversationScope & { publicationId: string },
   ): Promise<ArtifactLiveSessionResponse> {
-    return artifacts().openLiveSession({ ...input });
+    return artifacts.openLiveSession({ ...input });
   }
 
   async function closeTranscriptArtifactLiveSession(input: { generation: string }): Promise<void> {
-    await artifacts().closeLiveSession({ ...input });
+    await artifacts.closeLiveSession({ ...input });
   }
 
   function renderMermaidDiagram(input: MermaidRenderRequest): Promise<MermaidRenderResponse> {
-    return artifacts().renderMermaid({ ...input });
+    return artifacts.renderMermaid({ ...input });
   }
 
   function getWorkflowLiveSnapshot(input: {
@@ -84,7 +84,7 @@ export function createTranscriptArtifactsApi(client: BackendClient) {
     workflowId: string;
     runId: string;
   }): Promise<WorkflowLiveSnapshotResponse> {
-    return artifacts().workflowLiveSnapshot({ ...input });
+    return artifacts.workflowLiveSnapshot({ ...input });
   }
 
   /**
@@ -97,7 +97,7 @@ export function createTranscriptArtifactsApi(client: BackendClient) {
   async function listTranscriptArtifactDrafts(
     input: ArtifactConversationScope,
   ): Promise<ArtifactDraftSummary[]> {
-    const answer: unknown = await artifacts().listDrafts({ ...input });
+    const answer: unknown = await artifacts.listDrafts({ ...input });
     if (Array.isArray(answer)) return answer as ArtifactDraftSummary[];
     const drafts = (answer as { drafts?: unknown } | null)?.drafts;
     return Array.isArray(drafts) ? (drafts as ArtifactDraftSummary[]) : [];
@@ -107,7 +107,7 @@ export function createTranscriptArtifactsApi(client: BackendClient) {
   function readTranscriptArtifactDraft(
     input: ArtifactDraftReadRequest,
   ): Promise<ArtifactRepresentationResponse> {
-    return artifacts().readDraft({ ...input });
+    return artifacts.readDraft({ ...input });
   }
 
   /**
@@ -118,12 +118,12 @@ export function createTranscriptArtifactsApi(client: BackendClient) {
   function openTranscriptMediaStream(
     input: TranscriptMediaStreamRequest,
   ): Promise<TranscriptMediaStreamResponse> {
-    return artifacts().openMediaStream({ ...input });
+    return artifacts.openMediaStream({ ...input });
   }
 
   /** Revokes a media stream capability; unknown or already closed ids are ignored. */
   async function closeTranscriptMediaStream(input: { streamId: string }): Promise<void> {
-    await artifacts().closeMediaStream({ ...input });
+    await artifacts.closeMediaStream({ ...input });
   }
 
   /**
@@ -131,21 +131,21 @@ export function createTranscriptArtifactsApi(client: BackendClient) {
    * re-select preview isolation. Long-running (bounded by the backend).
    */
   function prepareTranscriptArtifactWorker(): Promise<ArtifactPrepareWorkerResponse> {
-    return artifacts().prepareWorker({});
+    return artifacts.prepareWorker({});
   }
 
   /** First-page preview of a PDF attachment, read by the backend through its authorized readers. */
   function getTranscriptMediaPdfPreview(
     input: TranscriptMediaPdfPreviewRequest,
   ): Promise<TranscriptMediaPdfPreviewResponse> {
-    return artifacts().mediaPdfPreview({ ...input });
+    return artifacts.mediaPdfPreview({ ...input });
   }
 
   /** A local image as the naming message first showed it (saved on first use). */
   function pinTranscriptMedia(
     input: TranscriptMediaPinRequest,
   ): Promise<TranscriptMediaPinResponse> {
-    return artifacts().pinMedia({ ...input });
+    return artifacts.pinMedia({ ...input });
   }
 
   return {

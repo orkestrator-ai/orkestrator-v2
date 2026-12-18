@@ -1,4 +1,5 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
+import sharp from "sharp";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -168,7 +169,12 @@ describe("NativeAgentTranscriptProjection", () => {
 
   test("defers a replayed Claude user image and resolves its original bytes", async () => {
     const claudeIdentity = { ...identity, agent: "claude" as const };
-    const fileUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const png = await sharp({
+      create: { width: 48, height: 32, channels: 3, background: "blue" },
+    })
+      .png()
+      .toBuffer();
+    const fileUrl = `data:image/png;base64,${png.toString("base64")}`;
     const image = {
       type: "image",
       content: "image-1.png",
@@ -207,6 +213,15 @@ describe("NativeAgentTranscriptProjection", () => {
         ]);
         expect(JSON.stringify(projected)).not.toContain(fileUrl);
         const detailRef = messages[0]!.parts[0]!.detailRef as string;
+        const thumbnail = await projection.getProjectionToolDetails({
+          ...claudeIdentity,
+          detailRef,
+          thumbnail: true,
+        });
+        expect(thumbnail.thumbnail).toBe(true);
+        expect(
+          await sharp(Buffer.from(thumbnail.fileDataUrl!.split(",")[1]!, "base64")).metadata(),
+        ).toMatchObject({ format: "webp", width: 48, height: 32 });
         expect(await projection.getProjectionToolDetails({ ...claudeIdentity, detailRef })).toEqual(
           {
             detailRef,
@@ -273,6 +288,106 @@ describe("NativeAgentTranscriptProjection", () => {
       });
     },
   );
+
+  const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>';
+  test.each([
+    ["an extensionless SVG", `data:image/svg+xml;base64,${Buffer.from(SVG).toString("base64")}`],
+    ["a percent-encoded SVG", `data:image/svg+xml,${encodeURIComponent(SVG)}`],
+    [
+      "SVG bytes behind a raster type",
+      `data:image/png;base64,${Buffer.from(SVG).toString("base64")}`,
+    ],
+  ])(
+    "a deferred browser-only image (%s) returns its unmarked original to a tile request",
+    async (_label, fileUrl) => {
+      const claudeIdentity = { ...identity, agent: "claude" as const };
+      const stub = createProviderStub("claude", {
+        messages: async () => [
+          {
+            id: "claude-user-svg",
+            role: "user",
+            content: "",
+            parts: [{ type: "image", content: "Image", fileUrl, imageSource: "attachment" }],
+            createdAt: "2026-10-01T00:00:00.000Z",
+          },
+        ],
+      });
+      await withProjection(
+        stub.provider,
+        async ({ projection }) => {
+          const projected = await projection.refreshProjection(claudeIdentity, true);
+          const part = (projected!.messages[0] as { parts: Array<Record<string, unknown>> })
+            .parts[0]!;
+          const detailRef = part.detailRef as string;
+          expect(typeof detailRef).toBe("string");
+          const tile = await projection.getProjectionToolDetails({
+            ...claudeIdentity,
+            detailRef,
+            thumbnail: true,
+          });
+          expect(tile).toEqual({ detailRef, fileDataUrl: fileUrl });
+        },
+        claudeIdentity,
+      );
+    },
+  );
+
+  test("a deferred local vector file is returned as its pinned original to a tile request", async () => {
+    const parts: unknown[] = [];
+    const stub = createProviderStub("opencode", {
+      messages: async () => [{ ...textMessage("image", ""), parts }],
+    });
+    await withProjection(stub.provider, async ({ projection, storage }) => {
+      const imagePath = path.join(storage.getDataDir(), "icon.svg");
+      await fs.writeFile(imagePath, SVG);
+      parts.push({ type: "image", content: imagePath });
+      const projected = await projection.refreshProjection(identity, true);
+      const detailRef = (projected!.messages[0] as { parts: Array<{ detailRef: string }> })
+        .parts[0]!.detailRef;
+      const tile = await projection.getProjectionToolDetails({
+        ...identity,
+        detailRef,
+        thumbnail: true,
+      });
+      expect(tile.thumbnail).toBeUndefined();
+      expect(tile.fileDataUrl).toBe(
+        `data:image/svg+xml;base64,${Buffer.from(SVG).toString("base64")}`,
+      );
+      expect(tile.fileSnapshot?.status).toBe("pinned");
+    });
+  });
+
+  test("a native image detail returns a thumbnail without replacing the original", async () => {
+    const parts: unknown[] = [];
+    const stub = createProviderStub("opencode", {
+      messages: async () => [{ ...textMessage("image", ""), parts }],
+    });
+    await withProjection(stub.provider, async ({ projection, storage }) => {
+      const imagePath = path.join(storage.getDataDir(), "shot.png");
+      const bytes = await sharp({
+        create: { width: 1024, height: 256, channels: 3, background: "blue" },
+      })
+        .png()
+        .toBuffer();
+      await fs.writeFile(imagePath, bytes);
+      parts.push({ type: "image", content: imagePath });
+      const projected = await projection.refreshProjection(identity, true);
+      const detailRef = (projected!.messages[0] as { parts: Array<{ detailRef: string }> })
+        .parts[0]!.detailRef;
+      const tile = await projection.getProjectionToolDetails({
+        ...identity,
+        detailRef,
+        thumbnail: true,
+      });
+      expect(tile.thumbnail).toBe(true);
+      expect(tile.fileDataUrl).toStartWith("data:image/webp;base64,");
+      await fs.rm(imagePath);
+      const original = await projection.getProjectionToolDetails({ ...identity, detailRef });
+      expect(original.thumbnail).toBeUndefined();
+      expect(original.fileSnapshot).toEqual(tile.fileSnapshot);
+      expect(original.fileDataUrl).toBe(`data:image/png;base64,${bytes.toString("base64")}`);
+    });
+  });
 
   test("deferred local images keep their pinned bytes and report a missing saved copy", async () => {
     const parts: unknown[] = [];

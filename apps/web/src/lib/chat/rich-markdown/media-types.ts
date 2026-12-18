@@ -205,6 +205,17 @@ export function bytesMatchPreviewKind(kind: FilePreviewKind, bytes: Uint8Array):
   }
 }
 
+/** The decoded image would exceed the viewer's pixel ceiling. */
+export class ImageTooLargeError extends Error {
+  constructor(
+    readonly width?: number,
+    readonly height?: number,
+  ) {
+    super("Image exceeds the preview decode limit");
+    this.name = "ImageTooLargeError";
+  }
+}
+
 /** Intrinsic dimensions from PNG/GIF/JPEG headers, without decoding pixels. */
 export function imageDimensionsFromBytes(
   bytes: Uint8Array,

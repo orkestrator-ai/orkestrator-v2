@@ -16,6 +16,7 @@
  * Reader errors propagate unchanged, so the renderer reports the same
  * outside-workspace, denied and too-large states it does for a direct read.
  */
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { transcriptMediaPinCommand } from "@orkestrator/protocol/contract/domains/transcripts";
 import type {
@@ -26,7 +27,11 @@ import type { CommandContext } from "./context.js";
 import { isOutsideReadableRootsError } from "../path-safety.js";
 import { readPipelineImage } from "./pipeline-image-read.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { containerRelativePath, type CommandLookup } from "../transcript-artifacts/index.js";
+import {
+  imageThumbnail,
+  containerRelativePath,
+  type CommandLookup,
+} from "../transcript-artifacts/index.js";
 import { transcriptMediaPins } from "../native-agent/index.js";
 
 const MAX_IDENTIFIER_LENGTH = 512;
@@ -171,14 +176,18 @@ export function registerTranscriptMediaCommands(
       }
     }
 
+    // The pin always stores the original. Resize only the authorized bytes,
+    // outside the per-environment pin queue.
+    const bytes = args.thumbnail ? await imageThumbnail(result.bytes) : result.bytes;
     return {
+      ...(args.thumbnail ? { thumbnail: true } : {}),
       status: result.status,
       capturedAt: result.capturedAt,
       ...(result.fileModifiedAt ? { fileModifiedAt: result.fileModifiedAt } : {}),
       ...(result.reason ? { reason: result.reason } : {}),
-      sha256: result.sha256,
-      byteLength: result.bytes.byteLength,
-      dataBase64: Buffer.from(result.bytes).toString("base64"),
+      sha256: args.thumbnail ? createHash("sha256").update(bytes).digest("hex") : result.sha256,
+      byteLength: bytes.byteLength,
+      dataBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
     } satisfies TranscriptMediaPinResponse;
   });
 }

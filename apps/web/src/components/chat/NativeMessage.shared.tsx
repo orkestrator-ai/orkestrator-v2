@@ -46,7 +46,7 @@ export interface NativeMessageProps {
   platform?: AgentPlatform;
   actions?: ReactNode;
   resolveModelLabel?: (modelId: string) => string;
-  loadToolDetails?: (detailRef: string) => Promise<NativeAgentToolDetails>;
+  loadToolDetails?: (detailRef: string, thumbnail?: boolean) => Promise<NativeAgentToolDetails>;
   /**
    * Stops a provider-owned background task. Must be referentially stable, or
    * `memo(NativeMessage)` stops holding for the whole transcript.
@@ -118,7 +118,7 @@ export const AsyncQuestionResponseContext = createContext<{
   draftScope?: string;
 }>({ responses: [] });
 export const ToolDetailLoaderContext = createContext<
-  ((detailRef: string) => Promise<NativeAgentToolDetails>) | undefined
+  ((detailRef: string, thumbnail?: boolean) => Promise<NativeAgentToolDetails>) | undefined
 >(undefined);
 const TOOL_DETAIL_BROWSER_CACHE_MAX_ENTRIES = 256;
 const TOOL_DETAIL_BROWSER_CACHE_MAX_BYTES = 32 * 1024 * 1024;
@@ -149,6 +149,9 @@ export function cachedToolDetails(detailRef: string): NativeAgentToolDetails | u
 }
 
 export function cacheToolDetails(details: NativeAgentToolDetails): void {
+  // A thumbnail's fileDataUrl is a tile preview, never the full detail: a
+  // cached one would be served to the next original read of this reference.
+  if (details.thumbnail) return;
   const bytes = new TextEncoder().encode(JSON.stringify(details)).byteLength;
   const previous = toolDetailBrowserCache.get(details.detailRef);
   if (previous) {

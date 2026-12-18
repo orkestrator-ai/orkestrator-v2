@@ -75,6 +75,7 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
+  "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
   // The aggregate events barrel names every domain's events: shell code
   // imports the one domain's `events` it listens to (plan item 3003). The

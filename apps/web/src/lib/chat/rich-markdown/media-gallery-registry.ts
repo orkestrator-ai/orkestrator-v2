@@ -6,10 +6,24 @@
  */
 import { useEffect, useRef } from "react";
 
+/**
+ * Bytes the viewer shows with a caveat: they are not the version the
+ * transcript's tile showed (a saved copy was lost and this is the file now).
+ * The viewer states the notice before offering copy or download.
+ */
+export interface GallerySource {
+  src: string;
+  notice: string;
+}
+
+/** A source URL, a source with a caveat, or null when there is nothing to show. */
+export type GalleryLoad = string | GallerySource | null;
+
 export interface GalleryItem {
   title: string;
   element: () => HTMLElement | null;
-  load: () => Promise<string | null>;
+  /** Rejects with `ImageTooLargeError` when the image is above the decode ceiling. */
+  load: () => Promise<GalleryLoad>;
 }
 
 const groups = new Map<string, Set<GalleryItem>>();
@@ -41,11 +55,7 @@ export function galleryItems(group: string): GalleryItem[] {
 }
 
 /** Register a mounted image with its message's gallery. */
-export function useGalleryItem(
-  group: string,
-  enabled: boolean,
-  item: { title: string; element: () => HTMLElement | null; load: () => Promise<string | null> },
-): void {
+export function useGalleryItem(group: string, enabled: boolean, item: GalleryItem): void {
   const latest = useRef(item);
   useEffect(() => {
     latest.current = item;

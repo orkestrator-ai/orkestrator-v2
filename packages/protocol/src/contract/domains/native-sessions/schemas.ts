@@ -779,6 +779,7 @@ export const ToolDetailsSchema = openRecord({
   toolOutput: optionalString,
   toolError: optionalString,
   fileDataUrl: optionalString,
+  thumbnail: Schema.optionalKey(Schema.Boolean),
 });
 
 /**

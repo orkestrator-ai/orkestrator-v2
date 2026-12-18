@@ -18,7 +18,8 @@ import {
 const mockOpenInBrowser = mock(async () => {});
 const mockReadFileBase64 = mock(async () => "image-base64");
 const mockReadContainerFileBase64 = mock(async () => "container-image-base64");
-const mockPinTranscriptMedia = mock(async (_input: Record<string, unknown>) => ({
+const mockPinTranscriptMedia = mock(async (input: Record<string, unknown>) => ({
+  ...(input.thumbnail ? { thumbnail: true } : {}),
   status: "pinned" as const,
   capturedAt: "2026-03-07T12:00:01.000Z",
   sha256: "0".repeat(64),
@@ -780,7 +781,7 @@ describe("NativeMessage", () => {
 
     const thumbnail = await screen.findByAltText("Thumbnail: codex-view.png");
     expect(thumbnail.getAttribute("src")).toBe("data:image/png;base64,registered-temp-image");
-    expect(loadToolDetails).toHaveBeenCalledWith("registered-temp-preview");
+    expect(loadToolDetails).toHaveBeenCalledWith("registered-temp-preview", true);
     expect(mockReadFileBase64).not.toHaveBeenCalled();
   });
 
@@ -3373,6 +3374,7 @@ describe("NativeMessage", () => {
       environmentId: "env-1",
       logicalSessionKey: "tab-1",
       messageId: "msg-preview-pin-remount",
+      thumbnail: true,
       path: "/tmp/pinned.png",
     });
 
@@ -3381,7 +3383,7 @@ describe("NativeMessage", () => {
 
     // Painted from the cache on the first render, with no second backend read.
     expect(screen.getByAltText("Thumbnail: pinned.png").getAttribute("src")).toBe(
-      "data:image/png;base64,pinned-base64",
+      "data:image/webp;base64,pinned-base64",
     );
     expect(mockPinTranscriptMedia).toHaveBeenCalledTimes(1);
     expect(mockReadFileBase64).not.toHaveBeenCalled();

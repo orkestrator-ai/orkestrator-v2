@@ -431,6 +431,7 @@ export function createWorkflowsApi(client: BackendClient) {
     agent: NativeAgentClientPlatform;
     logicalSessionKey: string;
     detailRef: string;
+    thumbnail?: boolean;
   }): Promise<NativeAgentToolDetails> {
     return asWebModel(native().get_native_agent_tool_details(input));
   }

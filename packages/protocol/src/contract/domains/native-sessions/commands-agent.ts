@@ -378,7 +378,11 @@ export const getNativeAgentToolDetailsCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ ...sessionKey, detailRef: Schema.String }),
+  args: Schema.Struct({
+    ...sessionKey,
+    detailRef: Schema.String,
+    thumbnail: Schema.optionalKey(Schema.Boolean),
+  }),
   result: ToolDetailsSchema,
   critical: [],
 });

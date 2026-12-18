@@ -23,6 +23,7 @@ import { registerNodeCommands } from "./registry-nodes.js";
 import { CoordinatorRequestFlights } from "../coordinator/request-flights.js";
 import { NodeCoordination } from "../nodes/node-coordination.js";
 import { NodeCoordinatorRemote } from "../nodes/node-coordinator-remote.js";
+import { NodeOutcomeUnknownError } from "../nodes/node-link.js";
 
 const worlds: MailWorld[] = [];
 afterEach(async () => {
@@ -85,6 +86,13 @@ async function setup(
       coordinatorLaunchId: args.coordinatorLaunchId,
     }),
     get_build_pipeline: { snapshot: { id: "pipeline-leaf", projectId: "p-leaf" }, revision: 1 },
+    // Ticket admission reads the destination's projects and their builds
+    // before it reserves a launch there (ticket-admission-copies.ts).
+    get_projects: () =>
+      options.hasCopy === false
+        ? []
+        : [{ id: options.leafProjectId ?? "p-leaf", gitUrl: "git@github.com:acme/site.git" }],
+    list_build_pipelines: () => [],
     ...options.answers,
   };
   const context = {
@@ -1002,6 +1010,40 @@ describe("workflows on a node", () => {
     ]);
     expect((await associations())[0]).toMatchObject({ createdEnvironmentId: "leaf-env" });
   });
+
+  for (const [label, answers] of [
+    ["does not list its projects", { get_projects: () => null }],
+    [
+      "loses the connection listing its builds",
+      {
+        list_build_pipelines: () => {
+          throw new NodeOutcomeUnknownError("Build box did not finish answering in time.");
+        },
+      },
+    ],
+  ] as const)
+    test(`a destination that ${label} refuses the build before it is sent`, async () => {
+      const { run, scope, routed, associations } = await setup({ answers });
+      const input = {
+        projectId: scope.projectId,
+        taskId: "t1",
+        taskTitle: "Address Findings",
+        delegationBaseBranch: "main",
+        delegationBaseCommit: BASE,
+      };
+      await expect(
+        run("start_coordinator_node_build_pipeline", {
+          scope,
+          requestId: "build-unread",
+          nodeId: "bk_leaf",
+          input,
+        }),
+      ).rejects.toThrow(label.startsWith("does") ? "unavailable" : "did not finish answering");
+      expect(routed.filter((item) => item.command === "start_controller_build_pipeline")).toEqual(
+        [],
+      );
+      expect(await associations()).toEqual([]);
+    });
 
   test("a Multi Review launch reattaches its receipt to the review the node ran", async () => {
     const { run, scope, routed, associations } = await setup({

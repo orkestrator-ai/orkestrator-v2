@@ -11,7 +11,12 @@ import { defineCommand } from "@orkestrator/protocol/contract/command";
 import { defineDomain } from "@orkestrator/protocol/contract/domain";
 import * as Schema from "effect/Schema";
 import { nodeMailClient } from "@orkestrator/protocol/contract/domains/node-mail";
-import { contractEnvelopeFor, NodeLink } from "./node-link.js";
+import {
+  contractEnvelopeFor,
+  isInvalidNodeResponse,
+  NodeLink,
+  NodeOutcomeUnknownError,
+} from "./node-link.js";
 import { linkDomainApi } from "./node-domain-clients.js";
 import { NodeOutcomeLedger, routeToNode } from "./node-routing.js";
 import { stopTestNodeNetworks, TestNodeNetwork, settle } from "./node-network-test-support.js";
@@ -126,6 +131,26 @@ for (const body of ["null", "[]", '{"status":"ok"}', '{"error":"failed"}'])
     });
     expect(result.outcome).toBe("unknown");
     expect(outcomes.list()).toHaveLength(1);
+    link.stop();
+  });
+
+// Ticket admission treats a peer that cannot answer as offline, but not one
+// whose answer cannot be read (ticket-admission-copies.ts).
+for (const [label, body, invalid] of [
+  ["malformed JSON", '{"result":', true],
+  ["an incomplete envelope", '{"status":"ok"}', true],
+  ["a lost connection", null, false],
+] as const)
+  test(`a read that fails on ${label} ${invalid ? "is" : "is not"} an invalid response`, async () => {
+    const { link } = await setup(async (_input, init) => {
+      if (!init?.body || JSON.parse(String(init.body)).command !== "read") return null;
+      if (body === null) throw new TypeError("connection reset");
+      return new Response(body, { status: 200 });
+    });
+    await link.start();
+    const error = await link.invoke("read", {}).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(NodeOutcomeUnknownError);
+    expect(isInvalidNodeResponse(error)).toBe(invalid);
     link.stop();
   });
 

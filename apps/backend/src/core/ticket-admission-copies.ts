@@ -6,6 +6,7 @@ import {
   fenceTicketBuildCommand,
   listBuildPipelinesCommand,
 } from "@orkestrator/protocol/contract/domains/pipelines";
+import { isInvalidNodeResponse, NodeUnavailableError } from "./nodes/index.js";
 import { intentFingerprint } from "./public-api/operation-ledger.js";
 import { buildAdmissionKey } from "./build-pipeline/index.js";
 import { applyTicketFence } from "./ticket-fences.js";
@@ -45,7 +46,10 @@ export function isNotStarted(error: unknown) {
   return error instanceof Error && "code" in error && error.code === NOT_STARTED;
 }
 const evidenceStore = "ticket-evidence";
-const MAX_EVIDENCE_COPIES = 500;
+/** Copies one evidence row keeps in full. */
+export const MAX_EVIDENCE_COPIES = 500;
+/** Compact identities one evidence row keeps for the copies past those. */
+export const MAX_EVIDENCE_OVERFLOW = 2000;
 
 export function link(context: RecoveryContext, nodeId: string) {
   const target =
@@ -97,6 +101,41 @@ export function attemptKey(input: Input, nodeId: string) {
 
 type Copy = CopyEvidence["copies"][number];
 const text = (value: unknown) => typeof value === "string";
+/** A copy's ticket attempt in 32 hex characters, for evidence past the detailed list. */
+export function evidenceIdentity(copy: Pick<Copy, "kind" | "id" | "attempt">) {
+  return intentFingerprint("build.launch", ["copy", copy.kind, copy.id, copy.attempt]).slice(0, 32);
+}
+/**
+ * The evidence row for one complete read: the first copies in full, then the
+ * attempts of the rest, so a conflict seen online survives the cut.
+ */
+export function evidenceRow(
+  nodeId: string,
+  projectId: string,
+  hint: string | undefined,
+  readAt: number,
+  copies: readonly Copy[],
+): CopyEvidence {
+  const kept = copies.slice(0, MAX_EVIDENCE_COPIES);
+  const rest = new Set(copies.slice(MAX_EVIDENCE_COPIES).map(evidenceIdentity));
+  const overflow = [...rest].slice(0, MAX_EVIDENCE_OVERFLOW);
+  return {
+    key: JSON.stringify([nodeId, projectId]),
+    nodeId,
+    projectId,
+    ...(hint ? { hint } : {}),
+    readAt,
+    truncated: overflow.length < rest.size,
+    copies: kept,
+    ...(overflow.length ? { overflow } : {}),
+  };
+}
+/** A peer's own failure to answer, as opposed to an answer it gave. */
+class UnreadablePeer extends Error {
+  constructor(readonly original: unknown) {
+    super(unavailable);
+  }
+}
 /** The admission key an owner's build service would give this launch, or null. */
 function launchAdmissionKey(input: Input) {
   try {
@@ -189,6 +228,7 @@ export async function checkOtherCopies(
   const fences: FencedCopy[] = [];
   const matches = (hint: string | undefined, nodeId: string, projectId: string) =>
     sourceIdentity(hint, nodeId, projectId, kind, id) === source;
+  const wantedIdentity = evidenceIdentity({ kind, id, attempt: wanted });
   const judge = (nodeId: string, projectId: string, copies: readonly Copy[], online: boolean) => {
     for (const copy of copies) {
       if (copy.kind !== kind || copy.id !== id || copy.attempt !== wanted) continue;
@@ -216,60 +256,67 @@ export async function checkOtherCopies(
     const nodeId = node.nodeId;
     if (explicit && nodeId !== destination) continue;
     // Project summaries may be initialising or truncated: read the list itself.
-    let projects: unknown = null;
+    const target = isBackendId(nodeId) && context.nodes.link(nodeId);
+    // A failure to get an answer (offline, lost, refused, an HTTP or version
+    // error) is the peer's; an answer it gave that cannot be read is not.
+    const ask = async <T>(read: () => Promise<T>): Promise<T> => {
+      try {
+        return await read();
+      } catch (error) {
+        throw isInvalidNodeResponse(error) ? error : new UnreadablePeer(error);
+      }
+    };
+    // Projects this pass read in full, judged online already.
+    const fresh = new Map<string, CopyEvidence>();
     try {
-      projects = await link(context, nodeId).invokeCommand(getProjectsCommand, {});
-    } catch {
-      projects = null;
-    }
-    if (Array.isArray(projects)) {
+      if (!target) throw new UnreadablePeer(new NodeUnavailableError(unavailable));
+      const projects: unknown = await ask(() => target.invokeCommand(getProjectsCommand, {}));
+      if (!Array.isArray(projects)) throw new Error(unavailable);
       for (const project of projects as { id?: unknown; gitUrl?: unknown }[]) {
         if (typeof project?.id !== "string") throw new Error(unavailable);
+        const projectId = project.id;
         const hint = repositoryHint(typeof project.gitUrl === "string" ? project.gitUrl : "");
-        if (!matches(hint, nodeId, project.id)) continue;
+        if (!matches(hint, nodeId, projectId)) continue;
         // Taken before the read: a build recorded after it is newer than this evidence.
         const readAt = Date.now();
-        const records = await link(context, nodeId).invokeCommand(listBuildPipelinesCommand, {
-          projectId: project.id,
-          omitDetail: true,
-        });
-        const copies = readCopies(nodeId, project.id, records);
-        const kept = copies.slice(0, MAX_EVIDENCE_COPIES);
-        remember(context, {
-          key: JSON.stringify([nodeId, project.id]),
-          nodeId,
-          projectId: project.id,
-          ...(hint ? { hint } : {}),
-          readAt,
-          truncated: kept.length < copies.length,
-          copies: kept,
-        });
-        judge(nodeId, project.id, copies, true);
+        const records = await ask(() =>
+          target.invokeCommand(listBuildPipelinesCommand, { projectId, omitDetail: true }),
+        );
+        const copies = readCopies(nodeId, projectId, records);
+        const row = evidenceRow(nodeId, projectId, hint, readAt, copies);
+        remember(context, row);
+        fresh.set(projectId, row);
+        judge(nodeId, projectId, copies, true);
       }
       continue;
+    } catch (error) {
+      // The destination must answer, and an answer that cannot be read, a
+      // malformed record or an actual conflict stops the launch. Any other
+      // peer that cannot answer falls back to what was last seen there.
+      const unreadable = error instanceof UnreadablePeer;
+      if (nodeId === destination || !unreadable) throw unreadable ? error.original : error;
     }
-    // Offline. Its own dispatch would fail, so only other machines matter.
-    if (nodeId === destination) continue;
-    // A truncated last-known list cannot show which of its projects match.
-    if (node.truncated) throw new Error(`${unavailable} (${nodeId})`);
-    const known = evidence.filter((row) => row.nodeId === nodeId);
-    for (const project of node.projects) {
-      if (!matches(project.repositoryHint, nodeId, project.ref.projectId)) continue;
-      if (!known.some((row) => row.projectId === project.ref.projectId))
-        throw new Error(`${unavailable} (${nodeId} was never read)`);
-    }
+    // A shared repository or incomplete inventory is not a claim on every
+    // ticket. Only positive evidence of this attempt can block another node.
+    // A project read in full before the connection failed keeps that read.
+    const known = [
+      ...fresh.values(),
+      ...evidence.filter((row) => row.nodeId === nodeId && !fresh.has(row.projectId)),
+    ];
     for (const row of known) {
-      if (!matches(row.hint, nodeId, row.projectId)) continue;
-      if (row.truncated) throw new Error(`${unavailable} (${nodeId})`);
+      if (fresh.has(row.projectId) || !matches(row.hint, nodeId, row.projectId)) continue;
       judge(nodeId, row.projectId, row.copies, false);
+      if (row.overflow?.includes(wantedIdentity))
+        throw new Error(`${unavailable} (${nodeId} may hold a copy in ${row.projectId})`);
     }
     // A build this node admitted there after the last read (it may have
     // failed or finished since, and can be restarted offline) is a copy
-    // until a newer read of that project resolves it.
+    // until a newer read of that project resolves it. This pass's own read
+    // judged every copy online, so it resolves the dispatch even when cut.
     for (const row of admissions) {
-      if (!dispatchedCopy(row, self, nodeId, source, wanted)) continue;
+      if (!dispatchedCopy(row, self, nodeId, source, wanted) || fresh.has(row.projectId)) continue;
       const read = known.find((item) => item.projectId === row.projectId);
-      if (!read || read.readAt <= (row.dispatchedAt ?? 0))
+      if (!read || read.truncated || read.readAt <= (row.dispatchedAt ?? 0))
         throw new Error(`${unavailable} (${nodeId} may hold ${row.pipelineId})`);
     }
   }
@@ -322,7 +369,13 @@ export function noteDispatchedCopy(
       const at = read.copies.findIndex((item) => item.pipelineId === copy.pipelineId);
       if (at !== -1) read.copies[at] = { ...read.copies[at]!, active: copy.active };
       else if (read.copies.length < MAX_EVIDENCE_COPIES) read.copies.push(copy);
-      else read.truncated = true;
+      else {
+        const identity = evidenceIdentity(copy);
+        const overflow = (read.overflow ??= []);
+        if (overflow.includes(identity)) return;
+        if (overflow.length < MAX_EVIDENCE_OVERFLOW) overflow.push(identity);
+        else read.truncated = true;
+      }
     });
   } catch {
     /* The admission ledger still holds the build until the next read. */

@@ -7,6 +7,7 @@ import { resolveStartupLaunchFromSettings } from "@orkestrator/protocol/startup-
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { usePortalNode } from "@/components/federation/FederationProvider";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -44,7 +45,6 @@ import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailab
 import { createLogger, formatLogError } from "@/lib/logger";
 import { startEnvironmentInBackground } from "./start-environment-in-background";
 import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
-import { usePortalNode } from "@/components/federation/FederationProvider";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {
   useStartupActionsAllowed,
@@ -164,13 +164,12 @@ export function resolveEnvironmentAgentLaunchSettings(options: ClaudeOptions) {
  */
 export function githubCredentialWarning(
   status: GitHubCredentialStatus | null,
-  portable = false,
+  worker?: string,
 ): EnvironmentCreateNotice {
-  if (portable)
+  if (worker)
     return {
-      title: "This portable worker has no GitHub credentials",
-      description:
-        "The container clones the repository again. Use a public repository or choose a machine with access.",
+      title: "GitHub access is unavailable for this container",
+      description: `Private clones and pull requests need a credential. On the command node, open Settings → Machines → ${worker} → GitHub access. Check host trust, credential sync and “Share with containers”.`,
     };
   const source = status?.source;
   return {
@@ -329,10 +328,8 @@ function CreateEnvironmentFlow({
   // The node the environment is created on: its activation and selection
   // belong to that node, never to the window's command node.
   const { scope, windowScope } = useScopesWithCommandFallback();
-  // Same rule as `isPortableWorkerNode`: a summary without a view is not a
-  // portable worker. Kept inline: lifting the hook into its own statement
-  // changes how the React Compiler lint analyses this component.
-  const portable = usePortalNode(scope.nodeId)?.view?.portableWorker === true;
+  const targetView = usePortalNode(scope.role === "command" ? null : scope.nodeId)?.view;
+  const worker = targetView?.portableWorker ? targetView.displayName : undefined;
   const { createEnvironment } = useEnvironmentActions({
     listenForRenameEvents: false,
   });
@@ -551,7 +548,7 @@ function CreateEnvironmentFlow({
         if (!result.status?.available) {
           setEnvironmentCreateNotice(
             environment.id,
-            githubCredentialWarning(result.status, portable),
+            githubCredentialWarning(result.status, worker),
           );
         }
       });
@@ -774,7 +771,7 @@ function CreateEnvironmentFlow({
 
   const { title: warningTitle, description: warningDescription } = githubCredentialWarning(
     pendingCredentialWarning?.status ?? null,
-    portable,
+    worker,
   );
 
   return (

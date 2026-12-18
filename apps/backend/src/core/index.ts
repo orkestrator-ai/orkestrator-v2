@@ -126,6 +126,7 @@ import {
   NodeUsageSync,
   NODE_HEARTBEAT_MS,
   type NodeServiceOptions,
+  workerGitHubApplyOptions,
 } from "./nodes/index.js";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import { admitTicket } from "./ticket-admission.js";
@@ -362,7 +363,7 @@ import {
   withWorkspaceCodeRewindReservation,
 } from "./workspace-code-rewind.js";
 import { WorkspaceWriters } from "./workspace-writers.js";
-import { resolveOutcome } from "./git/index.js";
+import { resolveGitHubTokenStrict, resolveOutcome } from "./git/index.js";
 import { resolveTabsSettled } from "./git/pr-auto-merge-resolve-settled.js";
 import { PrAutoMergeController } from "./git/pr-auto-merge.js";
 import { autoPipelineToolHost, createAutoPipelineService } from "./auto-pipeline-wiring.js";
@@ -1060,6 +1061,9 @@ export class OrkestratorBackend {
       emit,
       forceRegistration: options.commandNode === true,
       portable: portableWorker(),
+      resolveGitHub: async () =>
+        resolveGitHubTokenStrict((await storage.loadConfig()).global, this.runtime.gitHubCli),
+      clearWorkerGitHub: (onlyIf) => this.applyWorkerGitHub(null, false, { onlyIf }),
       portalOrigins: () => normalizePortalOrigins(this.portalOriginsSource()),
       selfAccess: () => this.selfAccessSource(),
       // Work this node's coordinators were waiting on there can no longer arrive.
@@ -3546,6 +3550,18 @@ export class OrkestratorBackend {
     };
   }
 
+  /** Portable workers only. A managed login comes from a command node's
+   * transfer, never from a device sign-in on the worker. */
+  private applyWorkerGitHub(
+    token: string | null,
+    containers: boolean,
+    options?: { owner?: string; onlyIf?: (owner: string | undefined) => boolean },
+  ) {
+    return this.runtime.prMonitor.viewerPermissions.rotateScope("local-gh", () =>
+      this.context.storage.setWorkerGitHub(token, containers, options),
+    );
+  }
+
   /**
    * The gateway's view of command-node state: attached command nodes'
    * portal origins are allowed, and their requests record the last contact.
@@ -3554,6 +3570,18 @@ export class OrkestratorBackend {
     return {
       isPortalOriginAllowed: (origin) => this.nodes.isPortalOriginAllowed(origin),
       noteControllerContact: (id) => this.nodes.noteControllerContact(id),
+      ...(portableWorker()
+        ? {
+            applyWorkerGitHub: (token, containers, controllerId) =>
+              this.applyWorkerGitHub(
+                token,
+                containers,
+                workerGitHubApplyOptions(token, controllerId),
+              ),
+            workerGitHubPresent: async () =>
+              (await this.context.storage.workerGitHubState()).present,
+          }
+        : {}),
       controllerAttached: (id) =>
         this.nodes.listControllers().some((entry) => entry.controllerId === id),
       authenticateGrant: (token) => this.nodePortal.grants.authenticate(token)?.expiresAt ?? null,

@@ -8,6 +8,7 @@ import {
 import { grantAdmits } from "./workspace-grant-test-support.js";
 
 test.each([
+  "set_worker_github_access",
   "create_control_mcp_credential",
   "rotate_control_mcp_credential",
   "revoke_control_mcp_credential",

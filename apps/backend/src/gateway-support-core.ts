@@ -146,6 +146,19 @@ export interface GatewayNodeHooks {
    * answer; the hello reports it to a caller that names itself.
    */
   controllerAttached?(controllerId: string): boolean;
+  /**
+   * Portable worker only. With `controllerId`, a token is recorded as that
+   * command node's and a removal clears only a login it transferred
+   * (resolving false when it left another's). Without, a removal is
+   * unconditional (a fresh pairing).
+   */
+  applyWorkerGitHub?(
+    token: string | null,
+    containers: boolean,
+    controllerId?: string,
+  ): Promise<boolean>;
+  /** A command node's transferred login is present on this worker. Never the token. */
+  workerGitHubPresent?(): Promise<boolean>;
   /** Expiry (ms) of a live client grant this token proves, else `null`. */
   authenticateGrant?(token: string): number | null;
   /**

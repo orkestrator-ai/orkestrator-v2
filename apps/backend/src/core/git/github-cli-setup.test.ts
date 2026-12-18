@@ -14,6 +14,11 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 
+import { withTemporaryStorage } from "../storage/test-support.js";
+import { workerGitHubEnvironment } from "../portable-worker.js";
+import { readPublicationState } from "../build-pipeline/branch-push.js";
+import { createGraphEnvironmentShell } from "../graph/system-environment.js";
+import type { Environment } from "../models.js";
 import { parseGitHubDeviceLoginOutput } from "../agent-accounts/login.js";
 import type { CommandContext } from "../commands/context.js";
 import { createCommandRegistry } from "../commands/registry.js";
@@ -226,6 +231,109 @@ describe("GitHub CLI setup", () => {
       operationId: progress.operationId,
     });
     expect(cancelGitHubCliLogin(contextFor())).toEqual({ state: "idle" });
+  });
+
+  test("a portable worker refuses device sign-in: only a trusting command node gives it access", async () => {
+    await withTemporaryStorage(async (storage, dir) => {
+      const before = process.env.ORKESTRATOR_PORTABLE_WORKER;
+      try {
+        process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
+        const context = { ...contextFor(), storage };
+        const fake = fakeSpawn();
+        await expect(
+          startGitHubCliLogin(context, {
+            spawnImpl: fake.spawnImpl,
+            shimDirectory: path.join(root, "shim"),
+          }),
+        ).rejects.toThrow("Settings → Machines");
+        expect(fake.calls).toEqual([]);
+        expect(gitHubCliLoginProgress(context)).toEqual({ state: "idle" });
+        expect((await getGitHubCliStatus(context)).canSignIn).toBe(false);
+        // Nothing was written that a later fresh or revoked worker could use.
+        expect(existsSync(path.join(dir, "worker-github", "hosts.yml"))).toBe(false);
+      } finally {
+        if (before === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+        else process.env.ORKESTRATOR_PORTABLE_WORKER = before;
+      }
+    });
+  });
+
+  test("a transferred worker login serves local pipeline PR and Git commands until removed", async () => {
+    await withTemporaryStorage(async (storage, dir) => {
+      const env = { ...workerGitHubEnvironment(dir), ORKESTRATOR_PORTABLE_WORKER: "1" };
+      const saved = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
+      try {
+        Object.assign(process.env, env);
+        const gh = path.join(root, "gh");
+        writeFileSync(
+          gh,
+          `#!/bin/sh
+grep -q 'gho_worker_fixture' "$GH_CONFIG_DIR/hosts.yml" || exit 1
+case "$1 $2" in
+  "auth token") echo gho_worker_fixture ;;
+  "pr create"|"pr view"|"pr checks") echo verified ;;
+  *) exit 2 ;;
+esac
+`,
+          { mode: 0o700 },
+        );
+        process.env.PATH = root + path.delimiter + (previousPath ?? "/usr/bin:/bin");
+        gitHubCliSelection.pin(gh);
+        await storage.setWorkerGitHub("gho_worker_fixture", false, { owner: "bk_command" });
+        const shell = createGraphEnvironmentShell(
+          { beginMutation: () => () => {} },
+          storage,
+          gitHubCliSelection,
+        );
+        const local = {
+          id: "worker",
+          branch: "topic",
+          environmentType: "local",
+          worktreePath: dir,
+        } as Environment;
+        for (const step of ["create", "view", "checks"])
+          expect((await shell.gh(local, ["pr", step])).trim()).toBe("verified");
+        writeFileSync(
+          path.join(root, "git"),
+          `#!/bin/sh
+case "$*" in
+  "rev-parse HEAD") echo ${"a".repeat(40)} ;;
+  "rev-parse --abbrev-ref HEAD") echo topic ;;
+  "check-ref-format refs/heads/main") exit 0 ;;
+  *"credential.https://github.com.helper="*"auth token"*ls-remote*"refs/heads/topic") echo ${"a".repeat(40)} refs/heads/topic ;;
+  *"credential.https://github.com.helper="*"auth token"*ls-remote*"refs/heads/main") echo ${"b".repeat(40)} refs/heads/main ;;
+  *"alias.orkestrator-pr-merge-check="*) echo conflict ;;
+  *"credential.https://github.com.helper="*"auth token"*fetch*|*"credential.https://github.com.helper="*"auth token"*push*) echo verified ;;
+  *) exit 1 ;;
+esac
+`,
+          { mode: 0o700 },
+        );
+        for (const op of ["fetch", "push"] as const)
+          expect((await shell.remoteGit(local, op, ["origin", "main"])).trim()).toBe("verified");
+        // The build supervisor uses this exact shell to fetch the base and
+        // hand merge conflicts to the resolver after a PR turn.
+        expect(
+          await readPublicationState(
+            { getEnvironment: async () => local },
+            shell,
+            local.id,
+            "main",
+            null,
+          ),
+        ).toMatchObject({ state: "conflict", branch: "topic", remoteHead: "a".repeat(40) });
+        expect(
+          JSON.stringify(await getGitHubCliStatus({ ...contextFor(), storage })),
+        ).not.toContain("gho_worker_fixture");
+        await storage.setWorkerGitHub(null, false, { onlyIf: (owner) => owner === "bk_command" });
+        await expect(shell.gh(local, ["pr", "view"])).rejects.toThrow();
+        expect((await storage.loadConfig()).global.containerGitHubCredential).toBe("none");
+      } finally {
+        for (const [key, value] of saved)
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+      }
+    });
   });
 
   test("cancelling a pending sign-in stops gh", async () => {

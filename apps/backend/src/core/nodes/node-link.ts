@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes";
 import { LINK_HEADER } from "./diagnostics-link.js";
+import { WorkerGitHubSync } from "./worker-github.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
 import {
   BACKEND_CAPABILITIES,
@@ -166,6 +167,9 @@ export interface NodeLinkDeps {
   ssh: SshTunnelProvider | null;
   timers?: NodeLinkTimers;
   heartbeatMs?: number;
+  resolveGitHub?: () => Promise<string | undefined>;
+  onGitHubChange?: () => void;
+  onGitHubRevoked?: (node: NodeRecord) => Promise<void>;
   /** Connection state changed; the service republishes `nodes-changed`. */
   onChange(): void;
   /** Durable facts learned from a hello or an attachment, persisted by the service. */
@@ -197,6 +201,7 @@ const defaultTimers: NodeLinkTimers = {
 };
 
 export class NodeLink {
+  readonly github: WorkerGitHubSync;
   /** Used only when the command node has no stable proof to offer (see `linkProof`). */
   private readonly fallbackLinkProof = "orklink_" + randomBytes(32).toString("base64url");
   private stableLinkProof: Promise<string | undefined> | undefined;
@@ -225,6 +230,25 @@ export class NodeLink {
     this.record = record;
     this.deps = deps;
     this.fetchImpl = deps.fetchImpl ?? fetch;
+    this.github = new WorkerGitHubSync(
+      () => {
+        const transport = this.transport();
+        return transport?.portableWorker &&
+          this.active &&
+          this.record.nodeId === this.active.hello.installationId
+          ? {
+              node: this.record,
+              transport,
+              epoch: this.epoch,
+              generation: this.active.hello.generation,
+            }
+          : null;
+      },
+      deps.resolveGitHub ?? (async () => undefined),
+      this.fetchImpl,
+      deps.onGitHubChange ?? (() => {}),
+      deps.onGitHubRevoked,
+    );
     this.timers = deps.timers ?? defaultTimers;
     this.state = this.idleState();
   }
@@ -302,6 +326,8 @@ export class NodeLink {
         record.credential?.token !== this.record.credential?.token ||
         record.enabled !== this.record.enabled ||
         record.nodeId !== this.record.nodeId);
+    if (JSON.stringify(record.workerGitHub) !== JSON.stringify(this.record.workerGitHub))
+      this.github.invalidate();
     this.record = record;
     if (!reconnect) return;
     this.attempt += 1;
@@ -562,6 +588,7 @@ export class NodeLink {
         this.backoff.connected();
         this.epoch += 1;
         this.setState("connected");
+        if (this.record.workerGitHub !== undefined) void this.github.sync();
         this.scheduleHeartbeat();
         return;
       } catch (error) {
@@ -836,6 +863,7 @@ export class NodeLink {
         });
         return;
       }
+      if (this.record.workerGitHub !== undefined) void this.github.sync();
       this.scheduleHeartbeat();
     } catch (error) {
       if (attempt !== this.attempt || this.active !== active) return;
@@ -903,6 +931,7 @@ export class NodeLink {
     const active = this.active;
     this.active = null;
     if (!active) return;
+    this.github.invalidate();
     active.unsubscribeClosed?.();
     active.detached = true;
     if (!active.retained) active.opened.release();

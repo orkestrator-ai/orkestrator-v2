@@ -632,6 +632,83 @@ describe("Machine settings", () => {
     return screen.findByTestId("machine-settings");
   }
 
+  test("a portable worker offers no device sign-in: access comes only from trusting its host", async () => {
+    const backend = install({ nodes: [{ ...BUILD, portableWorker: true }] });
+    await renderPage();
+    const settings = within(await openSettings("Build box"));
+    expect(settings.getByText(/admin access to this Docker host/)).toBeTruthy();
+    const toggle = settings.getByRole("switch", { name: "Trust this host with GitHub access" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expectDomAbsent(
+      settings.queryByRole("button", { name: "Sign in to GitHub" }),
+      "worker device sign-in",
+    );
+    expect(
+      backend.routed.some((c) => c.nodeId === BUILD.nodeId && /github_cli/.test(c.command)),
+    ).toBe(false);
+    expect(backend.called("set_worker_github_access")).toHaveLength(0);
+  });
+
+  test("removing a transferred credential requires confirmation and sends no secret", async () => {
+    const backend = install({
+      nodes: [
+        {
+          ...BUILD,
+          portableWorker: true,
+          workerGitHub: { source: "dedicated", containers: true },
+          workerGitHubSync: "synced",
+        },
+      ],
+    });
+    await renderPage();
+    const settings = within(await openSettings("Build box"));
+    const toggle = settings.getByRole("switch", { name: "Trust this host with GitHub access" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(backend.called("set_worker_github_access")).toHaveLength(0);
+    fireEvent.click(settings.getByRole("button", { name: "Remove GitHub access" }));
+    await waitFor(() =>
+      expect(backend.called("set_worker_github_access")[0]?.[1]).toEqual({
+        nodeId: BUILD.nodeId,
+        trusted: false,
+      }),
+    );
+  });
+
+  test("only portable workers offer explicit credential transfer, off until confirmed", async () => {
+    const backend = install({ nodes: [{ ...BUILD, portableWorker: true }, ZED] });
+    await renderPage();
+    const settings = within(await openSettings("Build box"));
+    const toggle = settings.getByRole("switch", { name: "Trust this host with GitHub access" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(
+      settings.getByRole("button", { name: "Command node" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(settings.getByRole("button", { name: "Dedicated token" }));
+    const field = settings.getByLabelText("GitHub personal access token");
+    expect(field.getAttribute("type")).toBe("password");
+    fireEvent.change(field, { target: { value: "ghp_fixture" } });
+    fireEvent.click(settings.getByRole("switch", { name: "Share with containers" }));
+    expect(backend.called("set_worker_github_access")).toHaveLength(0);
+    fireEvent.click(settings.getByRole("button", { name: "Trust host and share" }));
+    await waitFor(() =>
+      expect(backend.called("set_worker_github_access")[0]?.[1]).toEqual({
+        nodeId: BUILD.nodeId,
+        trusted: true,
+        source: "dedicated",
+        containers: true,
+        token: "ghp_fixture",
+      }),
+    );
+    expect(backend.routed.some((call) => call.command === "set_worker_github_access")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expectDomAbsent(
+      within(await openSettings("Zed")).queryByTestId("worker-github"),
+      "ordinary node",
+    );
+  });
+
   test("loads and copies a connected machine snapshot on demand, and retains it after a failed refresh", async () => {
     const snapshot = {
       capturedAt: "2026-12-17T12:00:00Z",

@@ -9,11 +9,11 @@ import {
   usesNativeStartupAgentTab,
 } from "./CreateEnvironmentFlowDialog";
 
-test("the portable notice offers a different machine instead of a credential setting", () => {
-  const warning = githubCredentialWarning(null, true);
-  expect(warning.title).toContain("no GitHub credentials");
-  expect(warning.description).toContain("choose a machine with access");
-  expect(warning.description).not.toContain("Settings");
+test("the portable notice points to the worker's GitHub access on the command node", () => {
+  const warning = githubCredentialWarning(null, "Studio");
+  expect(warning.title).toBe("GitHub access is unavailable for this container");
+  expect(warning.description).toContain("Settings → Machines → Studio → GitHub access");
+  expect(warning.description).toContain("Share with containers");
 });
 
 test("both create dialogs read the portable role safely from partial node summaries", () => {

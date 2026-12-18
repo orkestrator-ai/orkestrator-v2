@@ -269,6 +269,24 @@ export const updateNodeCommand = defineCommand({
   critical: [],
 });
 
+/** Command node only. A dedicated credential is write-only, even on decode errors. */
+export const setWorkerGitHubAccessCommand = defineCommand({
+  domain: nodesDomain,
+  name: "set_worker_github_access",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({
+    nodeId: optionalUnknown,
+    trusted: optionalUnknown,
+    source: optionalUnknown,
+    containers: optionalUnknown,
+    token: optionalUnknown,
+  }),
+  result: NodeViewSchema,
+  critical: [],
+});
+
 /** Forgets a machine here; nothing on it is stopped or deleted. */
 export const forgetNodeCommand = defineCommand({
   domain: nodesDomain,
@@ -923,6 +941,7 @@ export const NODES_COMMANDS = [
   listNodesCommand,
   addNodeCommand,
   updateNodeCommand,
+  setWorkerGitHubAccessCommand,
   forgetNodeCommand,
   discardNodeDetachCommand,
   reconnectNodeCommand,

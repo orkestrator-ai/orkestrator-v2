@@ -3,6 +3,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { Effect } from "effect";
 import { mkdir } from "node:fs/promises";
 import process from "node:process";
+import { portableWorker, workerGitHubEnvironment } from "./core/portable-worker.js";
 import { OrkestratorBackend } from "./core/index.js";
 import { installNodeLog } from "./core/nodes/index.js";
 import { APP_VERSION } from "./core/constants.js";
@@ -100,6 +101,11 @@ dropInheritedAgentToolConnection();
 const initialParentPid = process.ppid;
 const options = parseOptions(process.argv.slice(2));
 assertProxiedModeHost(options);
+if (portableWorker()) {
+  delete process.env.GH_TOKEN;
+  delete process.env.GITHUB_TOKEN;
+  Object.assign(process.env, workerGitHubEnvironment(options.dataDir, process.env));
+}
 // One JSON line per startup phase before the ready line, so a launcher can tell
 // a slow start from a stuck one (flake 0080). Phase names only.
 const startupProgress = createBackendStartupProgress((text) => process.stdout.write(text));

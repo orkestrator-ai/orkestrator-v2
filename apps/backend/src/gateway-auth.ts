@@ -1,4 +1,6 @@
 import {
+  githubCredential,
+  WORKER_GITHUB_PATH,
   consumePairCode,
   PAIR_PATH,
   portableDispatchRefusal,
@@ -110,6 +112,70 @@ export class GatewayAuth {
     private readonly handlers: GatewayRouteHandlers,
     private readonly proxy: GatewayProxy,
   ) {}
+
+  private githubGrant?: { controllerId: string; id: string; expires: number };
+
+  /** Not a relay or invoke route. Only a named, attached controller on the
+   * verified worker link can open a single-use transfer. A revoke invalidates
+   * any outstanding transfer before it queues the sensitive store write. */
+  private async workerGitHub(
+    request: IncomingMessage,
+    response: ServerResponse,
+    controllerId: string,
+  ) {
+    const hooks = this.ctx.nodeHooks;
+    try {
+      const { body } = await readJsonBody(request, 4096);
+      const identity = await this.ctx.backendHello?.();
+      if (
+        !identity ||
+        identity.installationId !== body.installationId ||
+        identity.generation !== body.generation ||
+        !hooks?.controllerAttached?.(controllerId) ||
+        !hooks.applyWorkerGitHub
+      )
+        throw new Error();
+      if (body.trusted === true && Object.keys(body).length === 3) {
+        // The begin step also reports whether a transferred login is still
+        // here (never which one), so a heartbeat notices a worker-side
+        // removal such as a fresh pairing without resending the token.
+        const present = (await hooks.workerGitHubPresent?.()) === true;
+        const id = crypto.randomUUID();
+        this.githubGrant = { controllerId, id, expires: Date.now() + 30000 };
+        response.writeHead(204, {
+          "cache-control": "no-store",
+          "x-orkestrator-github": id,
+          "x-orkestrator-github-state": present ? "present" : "absent",
+        });
+        response.end();
+        return;
+      }
+      if (body.trusted === false && Object.keys(body).length === 3) {
+        if (this.githubGrant?.controllerId === controllerId) this.githubGrant = undefined;
+        // Removes only the login this command node transferred: detaching
+        // or revoking one controller leaves another's in place.
+        await hooks.applyWorkerGitHub(null, false, controllerId);
+      } else {
+        const grant = this.githubGrant;
+        if (
+          !grant ||
+          grant.controllerId !== controllerId ||
+          grant.expires <= Date.now() ||
+          grant.id !== body.grant ||
+          !githubCredential(body.token) ||
+          typeof body.containers !== "boolean" ||
+          Object.keys(body).length !== 5
+        )
+          throw new Error();
+        this.githubGrant = undefined;
+        await hooks.applyWorkerGitHub(body.token, body.containers, controllerId);
+      }
+      response.writeHead(204, { "cache-control": "no-store" });
+      response.end();
+    } catch {
+      jsonResponse(response, 403, { error: "Worker GitHub sync refused." });
+    }
+  }
 
   authenticated(request: IncomingMessage): boolean {
     return this.requestCredentialMatches(request);
@@ -334,6 +400,13 @@ export class GatewayAuth {
         jsonResponse(response, 403, { error: "Worker pairing refused" });
         return;
       }
+      this.githubGrant = undefined;
+      try {
+        await this.ctx.nodeHooks?.applyWorkerGitHub?.(null, false);
+      } catch {
+        jsonResponse(response, 403, { error: "Worker pairing refused" });
+        return;
+      }
       response.writeHead(204, {
         "cache-control": "no-store",
         "x-orkestrator-worker": this.ctx.token,
@@ -383,6 +456,21 @@ export class GatewayAuth {
     if (viaGrant && !GRANT_ALLOWED_PATHS.some((pattern) => pattern.test(url.pathname))) {
       jsonResponse(response, 403, { error: "A workspace grant cannot use this route." });
       return;
+    }
+
+    if (url.pathname === WORKER_GITHUB_PATH) {
+      if (
+        !portableWorker(this.ctx.env) ||
+        !controllerId ||
+        listenerKind !== "browser" ||
+        request.method !== "POST" ||
+        request.headers.origin ||
+        !this.authenticatedWithDurableBearer(request)
+      ) {
+        jsonResponse(response, 403, { error: "Worker GitHub sync refused." });
+        return;
+      }
+      return this.workerGitHub(request, response, controllerId);
     }
 
     // Several relayed leaves' main streams on one request (plan item 5005).

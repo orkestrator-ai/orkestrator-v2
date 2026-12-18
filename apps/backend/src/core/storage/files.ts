@@ -41,6 +41,19 @@ export class StorageFiles {
     return this.file("config.json");
   }
 
+  workerGitHubFile(): string {
+    return this.file("worker-github/hosts.yml");
+  }
+
+  /** The command node that transferred the worker's managed login. */
+  workerGitHubOwnerFile(): string {
+    return this.file("worker-github/owner.json");
+  }
+
+  workerGitHubGitConfigFile(): string {
+    return this.file("worker-github/gitconfig");
+  }
+
   agentPlatformsFile(): string {
     return this.file("agent-platforms.json");
   }

@@ -5,6 +5,7 @@ import {
 } from "@orkestrator/protocol/coordinator-web-research";
 import * as shared from "./shared.js";
 import path from "node:path";
+import { WORKER_GITHUB_GIT_CONFIG } from "../portable-worker.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   INHERITED_GLOBAL_SETTING_KEYS,
@@ -1420,6 +1421,72 @@ export class ConfigRepository {
     });
   }
 
+  /**
+   * The portable worker's managed login: present when the command node that
+   * transferred it is recorded beside a github.com token. A login written
+   * some other way (a terminal `gh auth login`) has no owner.
+   */
+  async workerGitHubState(): Promise<{ present: boolean; owner?: string }> {
+    const owner = await readOwner(this.files.workerGitHubOwnerFile());
+    if (!owner) return { present: false };
+    return (await hasWorkerGitHubToken(this.files.workerGitHubFile()))
+      ? { present: true, owner }
+      : { present: false };
+  }
+
+  /** The portable worker has its own gh login directory. Use the normal
+   * sensitive writer, replacing its recovery copy too on every rotation.
+   * Commit a delivery intent even when the container source did not change.
+   * `onlyIf` sees the recorded owner inside the config lock, so a removal for
+   * one command node cannot erase a login another one transferred since.
+   * Resolves false when it refused. */
+  async setWorkerGitHub(
+    token: string | null,
+    containers: boolean,
+    options: { owner?: string; onlyIf?: (owner: string | undefined) => boolean } = {},
+  ): Promise<boolean> {
+    return this.enqueueConfigMutation(async () => {
+      if (options.onlyIf && !options.onlyIf((await this.workerGitHubState()).owner)) return false;
+      const config = await this.loadOwnConfig();
+      const sharing = config.global.containerGitHubCredential === "host-cli";
+      delete config.global.githubToken;
+      config.global.useHostGitHubCredentials = true;
+      config.global.containerGitHubCredential = token && containers ? "host-cli" : "none";
+      // gh reads separate files. Whenever sharing stops (a local-only
+      // replacement or a removal), commit the container removal intent before
+      // the live login changes. A concurrent start then cannot read the new
+      // token under the old host-cli setting, and a failure or crash part way
+      // leaves a durable removal that delivery replays on startup, while the
+      // command node retries the unconfirmed change.
+      const fenceFirst = sharing && config.global.containerGitHubCredential === "none";
+      if (fenceFirst) await this.persistConfig(config, { newGitHubIntent: true });
+      const once = { backup: false };
+      if (token) {
+        await this.context.saveSensitiveJson(
+          this.files.workerGitHubOwnerFile(),
+          options.owner ? { controllerId: options.owner } : {},
+          once,
+        );
+        await this.context.saveSensitiveText(
+          this.files.workerGitHubGitConfigFile(),
+          WORKER_GITHUB_GIT_CONFIG,
+        );
+        await this.context.saveSensitiveJson(
+          this.files.workerGitHubFile(),
+          { "github.com": { oauth_token: token, user: "x-access-token", git_protocol: "https" } },
+          once,
+        );
+      } else {
+        await this.context.saveSensitiveJson(this.files.workerGitHubFile(), {}, once);
+        await this.context.saveSensitiveText(this.files.workerGitHubGitConfigFile(), "");
+        await this.context.saveSensitiveJson(this.files.workerGitHubOwnerFile(), {}, once);
+      }
+      if (!fenceFirst) await this.persistConfig(config, { newGitHubIntent: true });
+      this.context.changes.announce("config", "app");
+      return true;
+    });
+  }
+
   async setGitHubToken(token: string | null): Promise<AppConfig> {
     return this.enqueueConfigMutation(async () => {
       const config = await this.loadOwnConfig();
@@ -1462,5 +1529,32 @@ export class ConfigRepository {
       this.context.changes.announce("config", "app");
       return this.withInheritedSettings(config);
     });
+  }
+}
+
+async function readOwner(file: string): Promise<string | undefined> {
+  try {
+    const value = (await Bun.file(file).json()) as { controllerId?: unknown };
+    return typeof value?.controllerId === "string" && value.controllerId
+      ? value.controllerId
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function hasWorkerGitHubToken(file: string): Promise<boolean> {
+  try {
+    const maxBytes = 64 * 1024;
+    const bytes = await Bun.file(file)
+      .slice(0, maxBytes + 1)
+      .arrayBuffer();
+    if (bytes.byteLength > maxBytes) return false;
+    const data = Bun.YAML.parse(new TextDecoder().decode(bytes)) as {
+      "github.com"?: { oauth_token?: unknown };
+    } | null;
+    return typeof data?.["github.com"]?.oauth_token === "string";
+  } catch {
+    return false;
   }
 }

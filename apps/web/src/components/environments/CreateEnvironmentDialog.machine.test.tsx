@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import * as github from "@/lib/backend";
 import * as federation from "@/components/federation/FederationProvider";
 import * as machineViews from "@/components/federation/useMachineViews";
 import type { MachineView } from "@/lib/federation/aggregate";
@@ -89,25 +90,44 @@ describe("CreateEnvironmentDialog target machine", () => {
     expect(remoteView.mock.calls.some(([nodeId]) => nodeId === LEAF)).toBe(true);
   });
 
-  test("a portable target warns about clones and local fetches before submission", () => {
+  test("the portable worker warning points to trusting its host and disappears with shared access", async () => {
     federated();
-    spyOn(federation, "usePortalNode").mockImplementation((id) =>
-      id === LEAF
-        ? ({ view: { portableWorker: true } } as ReturnType<typeof federation.usePortalNode>)
-        : null,
-    );
+    const status = spyOn(github, "getGitHubCliStatus");
+    const node = { nodeId: LEAF, portableWorker: true, displayName: "Studio" };
+    const summary = spyOn(federation, "usePortalNode").mockReturnValue({ view: node } as never);
     const leaf = new FakeNodeClient({ nodeId: LEAF });
     const view = renderInNodeScope(<></>, { role: "leaf", client: leaf });
     view.scope
       .store(configStore)
       .setState({ config: appCommandStore(configStore).getState().config });
     view.rerender(dialog());
-    const note = () => screen.getByRole("note", { name: "GitHub access" }).textContent;
-    expect(note()).toContain("no GitHub credentials");
-    expect(note()).toContain("public repository");
+    expect(await screen.findByText(/This worker has no GitHub access/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in to GitHub" }) === null).toBe(true);
+    expect(status).not.toHaveBeenCalledWith(LEAF);
+    const help = screen.getByText("GitHub settings for Studio");
+    fireEvent.click(help);
+    expect(screen.getByText(/Settings → Machines → Studio → GitHub access/)).toBeTruthy();
+    expect(screen.getByText(/admin access to this Docker host/)).toBeTruthy();
+    summary.mockReturnValue({
+      view: {
+        ...node,
+        workerGitHub: { source: "command", containers: true },
+        workerGitHubSync: "synced",
+      },
+    } as never);
+    view.rerender(dialog());
+    expect(screen.queryByText("GitHub settings for Studio") === null).toBe(true);
+    summary.mockReturnValue({
+      view: {
+        ...node,
+        workerGitHub: { source: "dedicated", containers: false },
+        workerGitHubSync: "synced",
+      },
+    } as never);
+    view.rerender(dialog());
+    expect(screen.getByText("GitHub access is off for containers.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Local" }));
-    expect(note()).toContain("local worktree");
-    expect(note()).toContain("private branches");
+    expect(screen.queryByText("GitHub settings for Studio") === null).toBe(true);
   });
 
   test("a target whose summary has no view renders without the portable note", () => {
@@ -125,13 +145,13 @@ describe("CreateEnvironmentDialog target machine", () => {
       .setState({ config: appCommandStore(configStore).getState().config });
     view.rerender(dialog());
     expect(screen.getByTestId("create-environment-machine").textContent).toContain("Studio");
-    expect(screen.queryByRole("note", { name: "GitHub access" }) === null).toBe(true);
+    expect(screen.queryByText(/This worker has no GitHub access/) === null).toBe(true);
   });
 
   test("without federation the type hint names no machine", () => {
     // No federation spy: the inactive default, a single machine.
     renderInAppCommandScope(dialog());
-    expect(screen.queryByRole("note", { name: "GitHub access" }) === null).toBe(true);
+    expect(screen.queryByText(/This worker has no GitHub access/) === null).toBe(true);
     expect(screen.queryByTestId("create-environment-machine") === null).toBe(true);
     expect(screen.queryByText("Isolated Docker environment") !== null).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Local" }));

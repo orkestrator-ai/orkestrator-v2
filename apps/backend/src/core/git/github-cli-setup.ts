@@ -1,4 +1,5 @@
 import path from "node:path";
+import { portableWorker } from "../portable-worker.js";
 
 import type { CommandContext } from "../commands/index.js";
 import { getHostGitHubToken } from "./github-credentials.js";
@@ -39,11 +40,19 @@ export type { GitHubCliLoginProgress, GitHubCliOperationState } from "./github-c
 
 /**
  * An agent-test profile isolates the host's GitHub configuration, and writing
- * a host login would break that isolation.
+ * a host login would break that isolation. A portable worker gets GitHub
+ * access only from a command node that trusts its host (Settings → Machines),
+ * so a workspace caller cannot give it a persistent login of its own or
+ * replace the one that command node manages and revokes.
  */
 function assertSignInAllowed(context: CommandContext): void {
   if (context.runtimeFlavor === "agent-test") {
     throw new Error("GitHub sign-in is not available in an isolated test profile.");
+  }
+  if (portableWorker()) {
+    throw new Error(
+      "A portable worker gets GitHub access from its command node. Open Settings → Machines there and trust this host.",
+    );
   }
 }
 
@@ -56,7 +65,7 @@ export async function getGitHubCliStatus(context: CommandContext): Promise<GitHu
   return {
     installed,
     authenticated,
-    canSignIn: installed && context.runtimeFlavor !== "agent-test",
+    canSignIn: installed && context.runtimeFlavor !== "agent-test" && !portableWorker(),
     reminderDismissed: config.global.githubCliReminderDismissed === true,
   };
 }

@@ -995,6 +995,16 @@ export class StorageContext {
   }
 
   /**
+   * An owner-only text file another program reads (the portable worker's
+   * managed Git include). Never a database store, and no recovery copy.
+   */
+  async saveSensitiveText(filePath: string, contents: string): Promise<void> {
+    if (this.storeForFile(filePath) !== null)
+      throw new Error("saveSensitiveText writes files only");
+    await this.writeAtomic(filePath, contents, false, 0o600);
+  }
+
+  /**
    * {@link saveJson} for a database store, synchronously, so it can commit in
    * one `StorageDatabase.transaction` with row writes to another store (a
    * Kanban ticket's row and the sync document it stamps). The same lease rules

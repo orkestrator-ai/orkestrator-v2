@@ -34,6 +34,7 @@ export {
 } from "./node-link.js";
 export { linkDomainApi, routedDomainApi } from "./node-domain-clients.js";
 export { NodeUsageSync } from "./node-usage-sync.js";
+export { workerGitHubApplyOptions } from "./worker-github.js";
 export { NodePortal } from "./node-portal.js";
 export {
   NodeEventMultiplexer,

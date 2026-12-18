@@ -6,6 +6,50 @@ import path from "node:path";
 import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
 
 export const PORTABLE_RUNTIME = "/dev/shm/ork-worker";
+/** Git settings a managed worker login adds. The worker writes them to
+ * `worker-github/gitconfig` only while it holds a login a command node
+ * transferred, and empties the file on removal, so an untrusted worker keeps
+ * its own SSH remotes and credential helpers. */
+export const WORKER_GITHUB_GIT_CONFIG = [
+  '[credential "https://github.com"]',
+  "\thelper =",
+  "\thelper = !gh auth git-credential",
+  '[url "https://github.com/"]',
+  "\tinsteadOf = git@github.com:",
+  "\tinsteadOf = ssh://git@github.com/",
+  "",
+].join("\n");
+
+/** Local agents and terminals inherit only paths. Git includes the managed
+ * file on every call (a missing or empty one adds nothing), so each new
+ * git/gh call reads the current login, including after revocation. Entries
+ * the environment already carries in `GIT_CONFIG_COUNT` are kept. */
+export function workerGitHubEnvironment(
+  dataDir: string,
+  inherited: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  const parsed = Number(inherited.GIT_CONFIG_COUNT ?? 0);
+  const count = Number.isSafeInteger(parsed) && parsed >= 0 && parsed < 1000 ? parsed : 0;
+  return {
+    GH_CONFIG_DIR: path.join(dataDir, "worker-github"),
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "include.path",
+    [`GIT_CONFIG_VALUE_${count}`]: path.join(dataDir, "worker-github", "gitconfig"),
+  };
+}
+
+export const WORKER_GITHUB_PATH = "/__orkestrator/portable-github";
+
+/** github.com issues prefixed tokens and legacy hexadecimal PATs. Reject
+ * provider keys and arbitrary text before either serialization or storage. */
+export function githubCredential(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 1024 &&
+    /^(?:(?:gh[pous]_|github_pat_)[a-zA-Z0-9_]+|[0-9a-f]{40})$/.test(value)
+  );
+}
+
 export const PAIR_PATH = "/__orkestrator/portable-pair";
 const PAIR = /^orkpair_[\w-]{43}$/;
 const SESSION = /^orkworker_[\w-]{43}$/;
@@ -201,6 +245,9 @@ export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
   "set_command_node_enabled",
   "add_node",
   "update_node",
+  "set_worker_github_access",
+  // GitHub access comes only from a command node that trusts this host.
+  "start_github_cli_login",
   "set_cursor_api_key",
   "set_opencode_provider_api_key",
   "set_opencode_zen_api_key",

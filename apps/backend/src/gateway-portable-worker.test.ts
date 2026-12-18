@@ -6,8 +6,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { OrkestratorGateway } from "./gateway.js";
+import { TestNodeNetwork, stopTestNodeNetworks } from "./core/nodes/node-network-test-support.js";
+import { StorageService } from "./core/storage/service.js";
+import { GitHubCliSelection } from "./core/git/github-cli-binary.js";
+import { resolveContainerGitHubToken } from "./core/git/github-credentials.js";
+import { createGraphEnvironmentShell } from "./core/graph/system-environment.js";
+import type { Environment } from "./core/models.js";
 import { loadPortableGatewayToken } from "./gateway-support-extra.js";
-import { PAIR_PATH } from "./core/portable-worker.js";
+import { WORKER_GITHUB_PATH, PAIR_PATH } from "./core/portable-worker.js";
+import { workerGitHubApplyOptions } from "./core/nodes/worker-github.js";
+import type { NodeLink } from "./core/nodes/node-link.js";
 
 // A portable worker's gateway: its boot credential comes only from private
 // tmpfs, its pairing endpoint is narrow, and it refuses credential copies for
@@ -21,6 +29,7 @@ const secret = "fixture-provider-key";
 const directories: string[] = [];
 const gateways: OrkestratorGateway[] = [];
 afterEach(async () => {
+  await stopTestNodeNetworks();
   for (const gateway of gateways.splice(0)) await gateway.stop();
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -58,7 +67,32 @@ describe("the portable worker's boot credential", () => {
   });
 });
 
-async function startWorkerGateway() {
+type ApplyWorkerGitHub = (
+  token: string | null,
+  containers: boolean,
+  controllerId?: string,
+) => Promise<boolean>;
+
+/** The worker backend's hooks (index.ts), over a real store. */
+function storageHooks(storage: StorageService) {
+  return {
+    applyWorkerGitHub: ((token, containers, controllerId) =>
+      storage.setWorkerGitHub(
+        token,
+        containers,
+        workerGitHubApplyOptions(token, controllerId),
+      )) as ApplyWorkerGitHub,
+    workerGitHubPresent: async () => (await storage.workerGitHubState()).present,
+  };
+}
+
+async function startWorkerGateway(
+  applyWorkerGitHub?: ApplyWorkerGitHub,
+  options: {
+    workerGitHubPresent?: () => Promise<boolean>;
+    attached?: (id: string) => boolean;
+  } = {},
+) {
   const runtime = tempDir("ork-worker-runtime-");
   const dataDir = tempDir("ork-worker-data-");
   writeFileSync(path.join(runtime, "gateway-auth.json"), JSON.stringify({ token: TOKEN }));
@@ -89,7 +123,16 @@ async function startWorkerGateway() {
     controlPort: 0,
     env: { ORKESTRATOR_PORTABLE_WORKER: "1" },
     allowNonTailscaleBind: true,
+    backendHello: async () => ({
+      installationId: "bk_worker",
+      generation: "gen",
+      appVersion: "1",
+      profile: {} as never,
+    }),
     nodeHooks: {
+      controllerAttached: options.attached ?? ((id: string) => id === "bk_attached"),
+      applyWorkerGitHub,
+      workerGitHubPresent: options.workerGitHubPresent,
       authenticateGrant: (candidate: string) => (candidate === GRANT ? Date.now() + 60_000 : null),
       noteControllerContact: () => {},
       isPortalOriginAllowed: () => false,
@@ -109,6 +152,217 @@ async function startWorkerGateway() {
 }
 
 describe("a portable worker's gateway", () => {
+  test("only a trusted link provisions the worker's pipeline shell and optional container login", async () => {
+    const dir = tempDir("ork-worker-store-");
+    const storage = new StorageService(dir);
+    await storage.init();
+    try {
+      const hooks = storageHooks(storage);
+      const { info, runtime } = await startWorkerGateway(hooks.applyWorkerGitHub, hooks);
+      seedPairCode(runtime);
+      const net = new TestNodeNetwork();
+      const leaf = await net.add("worker", { extra: { portable: true } });
+      leaf.origin = "https://paired-worker.example.ts.net";
+      leaf.token = TOKEN;
+      leaf.helloOverrides = { generation: "gen" };
+      // The network fakes hello and attachment. Exercise both private POSTs
+      // over the real gateway, preserving the link's headers and bodies.
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input.toString());
+        if (url.pathname === PAIR_PATH || url.pathname === WORKER_GITHUB_PATH)
+          return fetch(new URL(url.pathname, info.browserUrl!), init);
+        return net.fetch(input, init);
+      }) as typeof fetch;
+      const { service } = await net.add("attached", {
+        forceRegistration: true,
+        extra: { fetchImpl, resolveGitHub: async () => "gho_link_fixture" },
+      });
+      const { nodeId } = await service.addNode({
+        token: CODE,
+        routes: [{ id: "primary", kind: "https", enabled: true, origin: leaf.origin }],
+      });
+      const gh = path.join(dir, "gh");
+      await writeFile(
+        gh,
+        `#!/bin/sh
+set -eu
+test -z "\${GH_TOKEN:-}\${GITHUB_TOKEN:-}"
+grep -q gho_link_fixture "$(dirname "$0")/worker-github/hosts.yml" || exit 1
+case "$1 $2" in
+  "auth token") echo gho_link_fixture ;;
+  "pr create"|"pr view"|"pr checks") echo verified ;;
+  *) exit 2 ;;
+esac
+`,
+        { mode: 0o700 },
+      );
+      const selection = new GitHubCliSelection();
+      selection.pin(gh);
+      const shell = createGraphEnvironmentShell(
+        { beginMutation: () => () => {} },
+        storage,
+        selection,
+      );
+      const local = { id: "local", worktreePath: dir, environmentType: "local" } as Environment;
+      const containerToken = async () =>
+        resolveContainerGitHubToken((await storage.loadConfig()).global, selection);
+      await expect(shell.gh(local, ["pr", "view"])).rejects.toThrow();
+      const set = (containers: boolean) =>
+        service.setWorkerGitHubAccess({ nodeId, trusted: true, source: "command", containers });
+      expect((await set(false)).workerGitHubSync).toBe("synced");
+      for (const step of ["create", "view", "checks"])
+        expect((await shell.gh(local, ["pr", step])).trim()).toBe("verified");
+      expect(await containerToken()).toBeUndefined();
+      expect((await set(true)).workerGitHubSync).toBe("synced");
+      expect(await containerToken()).toBe("gho_link_fixture");
+      // The worker loses its copy without a new link or generation (as a
+      // fresh pairing does). The next heartbeat notices and sends it again.
+      const link = (service as unknown as { links: Map<string, NodeLink> }).links.get(nodeId)!;
+      await storage.setWorkerGitHub(null, false);
+      await expect(shell.gh(local, ["pr", "view"])).rejects.toThrow();
+      await link.github.sync();
+      expect(link.github.state).toBe("synced");
+      expect((await shell.gh(local, ["pr", "view"])).trim()).toBe("verified");
+      expect(await containerToken()).toBe("gho_link_fixture");
+      // An unchanged, still-present credential is only checked, not resent.
+      const intent = await storage.githubIntent();
+      await link.github.sync();
+      expect(await storage.githubIntent()).toEqual(intent);
+      await service.setWorkerGitHubAccess({ nodeId, trusted: false });
+      await expect(shell.gh(local, ["pr", "view"])).rejects.toThrow();
+      expect(await containerToken()).toBeUndefined();
+      expect(JSON.stringify(await storage.loadConfig())).not.toContain("gho_link_fixture");
+    } finally {
+      storage.close();
+    }
+  });
+
+  test("GitHub delivery needs a paired controller, matching installation and one-use grant", async () => {
+    const values: (string | null)[] = [];
+    const { info, invoke } = await startWorkerGateway(async (value) => {
+      values.push(value);
+      return true;
+    });
+    const post = (body: object, bearer = TOKEN, id = "bk_attached") =>
+      fetch(new URL(WORKER_GITHUB_PATH, info.browserUrl!), {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + bearer,
+          "x-orkestrator-controller": id,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ installationId: "bk_worker", generation: "gen", ...body }),
+      });
+    const begin = { trusted: true };
+    const transfer = { token: "ghp_fake", containers: true };
+    expect((await post(begin, GRANT)).status).toBe(403);
+    expect((await post(begin, TOKEN, "bk_other")).status).toBe(403);
+    expect((await post({ ...begin, installationId: "bk_other" })).status).toBe(403);
+    expect((await post(transfer)).status).toBe(403);
+    const grant = (await post(begin)).headers.get("x-orkestrator-github");
+    expect(grant).toBeTruthy();
+    expect((await post({ ...transfer, grant, token: "lin_api_fixture" })).status).toBe(403);
+    const applied = await post({ ...transfer, grant });
+    expect(applied.status).toBe(204);
+    expect(await applied.text()).toBe("");
+    expect((await post({ ...transfer, grant })).status).toBe(403);
+    for (const command of [
+      "connect_linear",
+      "set_worker_github_access",
+      "start_github_cli_login",
+      "set_github_token",
+      "set_cursor_api_key",
+      "create_credential_connection",
+    ])
+      expect((await invoke({ command, args: transfer })).status).toBe(403);
+    const stale = (await post(begin)).headers.get("x-orkestrator-github");
+    expect((await post({ trusted: false })).status).toBe(204);
+    expect((await post({ ...transfer, grant: stale })).status).toBe(403);
+    expect(values).toEqual(["ghp_fake", null]);
+  });
+
+  test("a command node removes only the login it transferred, and a fresh pairing clears any", async () => {
+    const dir = tempDir("ork-worker-store-");
+    const storage = new StorageService(dir);
+    await storage.init();
+    try {
+      const hooks = storageHooks(storage);
+      const { info, runtime } = await startWorkerGateway(hooks.applyWorkerGitHub, {
+        ...hooks,
+        attached: (id) => id === "bk_first" || id === "bk_second",
+      });
+      const post = (body: object, id: string) =>
+        fetch(new URL(WORKER_GITHUB_PATH, info.browserUrl!), {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + TOKEN,
+            "x-orkestrator-controller": id,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ installationId: "bk_worker", generation: "gen", ...body }),
+        });
+      const begin = async (id: string) => {
+        const response = await post({ trusted: true }, id);
+        expect(response.status).toBe(204);
+        return {
+          grant: response.headers.get("x-orkestrator-github"),
+          state: response.headers.get("x-orkestrator-github-state"),
+        };
+      };
+      expect((await begin("bk_first")).state).toBe("absent");
+      const { grant } = await begin("bk_first");
+      expect((await post({ grant, token: "ghp_first", containers: true }, "bk_first")).status).toBe(
+        204,
+      );
+      expect(await storage.workerGitHubState()).toEqual({ present: true, owner: "bk_first" });
+      // Another attached command node never provisioned it: its removal (an
+      // untrusting policy or a missing credential) leaves the login in place.
+      expect((await post({ trusted: false }, "bk_second")).status).toBe(204);
+      expect(await storage.workerGitHubState()).toEqual({ present: true, owner: "bk_first" });
+      expect((await storage.loadConfig()).global.containerGitHubCredential).toBe("host-cli");
+      expect((await begin("bk_second")).state).toBe("present");
+      // The owner's removal clears it and stops container sharing.
+      expect((await post({ trusted: false }, "bk_first")).status).toBe(204);
+      expect(await storage.workerGitHubState()).toEqual({ present: false });
+      expect((await storage.loadConfig()).global.containerGitHubCredential).toBe("none");
+      expect(await Bun.file(path.join(dir, "worker-github", "gitconfig")).text()).toBe("");
+
+      // A fresh pairing starts with no GitHub access, whoever provisioned it.
+      const again = (await begin("bk_second")).grant;
+      await post({ grant: again, token: "ghp_second", containers: false }, "bk_second");
+      expect(await storage.workerGitHubState()).toEqual({ present: true, owner: "bk_second" });
+      seedPairCode(runtime);
+      const paired = await fetch(new URL(PAIR_PATH, info.browserUrl!), {
+        method: "POST",
+        headers: { authorization: `Bearer ${CODE}` },
+      });
+      expect(paired.status).toBe(204);
+      expect(await storage.workerGitHubState()).toEqual({ present: false });
+    } finally {
+      storage.close();
+    }
+  });
+
+  test("pairing fails closed when the worker cannot clear its GitHub login", async () => {
+    // The code is checked and consumed first, so a wrong code can never
+    // clear the login. A failed clear then refuses the pairing: the command
+    // node must not believe a fresh pairing started without access.
+    const { info, runtime } = await startWorkerGateway(async () => {
+      throw new Error("Disk failure");
+    });
+    seedPairCode(runtime);
+    const pair = () =>
+      fetch(new URL(PAIR_PATH, info.browserUrl!), {
+        method: "POST",
+        headers: { authorization: `Bearer ${CODE}` },
+      });
+    const refused = await pair();
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get("x-orkestrator-worker")).toBeNull();
+    expect(existsSync(path.join(runtime, "pair"))).toBe(false);
+    expect((await pair()).status).toBe(403);
+  });
+
   test("its session credential is the durable bearer a diagnostics link needs; a grant is not", async () => {
     const { info, links } = await startWorkerGateway();
     const proof = "orklink_" + "p".repeat(43);

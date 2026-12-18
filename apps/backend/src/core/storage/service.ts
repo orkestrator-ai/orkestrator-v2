@@ -915,6 +915,18 @@ export class StorageService {
     return this.repos.config.setGitHubCliReminderDismissed(dismissed);
   }
 
+  setWorkerGitHub(
+    token: string | null,
+    containers: boolean,
+    options?: { owner?: string; onlyIf?: (owner: string | undefined) => boolean },
+  ): Promise<boolean> {
+    return this.repos.config.setWorkerGitHub(token, containers, options);
+  }
+
+  workerGitHubState(): Promise<{ present: boolean; owner?: string }> {
+    return this.repos.config.workerGitHubState();
+  }
+
   setGitHubToken(token: string | null): Promise<AppConfig> {
     return this.repos.config.setGitHubToken(token);
   }

@@ -427,6 +427,18 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     locate: { heading: "Machines" },
   },
   {
+    id: "machines.worker-github",
+    section: "machines",
+    label: "Trust this host with GitHub access",
+    description:
+      "Open a portable worker’s settings to share a GitHub credential with local environments and containers.",
+    aliases: ["dedicated token", "portable worker", "share with containers", "worker GitHub"],
+    appliesWhen: "immediately",
+    owner: "command-node",
+    sensitive: true,
+    locate: { heading: "Machines" },
+  },
+  {
     id: "machines.device-connection",
     section: "machines",
     label: "Connection on this device",

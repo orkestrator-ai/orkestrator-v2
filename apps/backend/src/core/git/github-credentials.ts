@@ -1,5 +1,5 @@
 import { gitHubCli, type GitHubCliSelection } from "./github-cli-binary.js";
-import { runCommand } from "../shell.js";
+import { CommandFailedError, runCommand } from "../shell.js";
 import type { AppConfig } from "../models.js";
 
 export type GitHubCredentialSource = "host-cli" | "pat";
@@ -40,6 +40,38 @@ export async function resolveGitHubToken(
     return getHostGitHubToken(gitHubCliSelection);
   }
   return globalConfig.githubToken?.trim() || undefined;
+}
+
+/**
+ * {@link resolveGitHubToken} for a caller that acts on "no credential", such
+ * as a portable worker's GitHub sync, which removes the worker's copy. Only a
+ * definite answer resolves to `undefined`: `gh` reporting no login, or no
+ * saved token. A timeout, a missing `gh` or any other failure rejects.
+ */
+export async function resolveGitHubTokenStrict(
+  globalConfig: AppConfig["global"],
+  gitHubCliSelection: GitHubCliSelection | undefined,
+  run: typeof runCommand = runCommand,
+): Promise<string | undefined> {
+  if (gitHubCredentialSource(globalConfig) !== "host-cli")
+    return globalConfig.githubToken?.trim() || undefined;
+  try {
+    const { stdout } = await run(gitHubCli(gitHubCliSelection), [...HOST_GITHUB_TOKEN_ARGS], {
+      timeoutMs: 10_000,
+      env: hostGitHubCliEnv(),
+    });
+    return stdout.trim() || undefined;
+  } catch (error) {
+    if (
+      error instanceof CommandFailedError &&
+      error.exitCode === 1 &&
+      !error.timedOut &&
+      !error.executableMissing &&
+      /no oauth token|not logged in/i.test(error.stderr)
+    )
+      return undefined;
+    throw new Error("Could not read the GitHub credential.");
+  }
 }
 
 export function containerGitHubCredentialSource(

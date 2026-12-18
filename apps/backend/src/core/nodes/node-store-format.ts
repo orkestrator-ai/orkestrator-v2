@@ -18,6 +18,8 @@ import {
   type NodeRecord,
   type NodeRegistry,
 } from "@orkestrator/protocol/command-nodes";
+import { workerSession } from "../portable-worker.js";
+import { readWorkerGitHub } from "./worker-github.js";
 import { isBackendId } from "@orkestrator/protocol/federation";
 
 /**
@@ -86,6 +88,13 @@ function nodeRecord(value: unknown): NodeRecord | null {
           ? entry.source
           : "portal",
     };
+    if (workerSession(node.credential?.token) && !node.nodeId.startsWith("provisional:")) {
+      // A stored policy that no longer reads (a corrupt or unknown record)
+      // fails closed: keep a pending removal, because the worker may still
+      // hold a credential an earlier policy transferred.
+      if (entry.workerGitHub !== undefined)
+        node.workerGitHub = readWorkerGitHub(entry.workerGitHub) ?? null;
+    }
     const lastConnectedAt = timestamp(entry.lastConnectedAt);
     if (lastConnectedAt) node.lastConnectedAt = lastConnectedAt;
     const importedFrom = shortText(entry.importedFrom, 200);

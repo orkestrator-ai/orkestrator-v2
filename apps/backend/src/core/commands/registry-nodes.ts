@@ -54,6 +54,7 @@ import {
   renewNodeEventWatchesCommand,
   getNodesSystemUsageCommand,
   updateNodeCommand,
+  setWorkerGitHubAccessCommand,
   updatePortalLayoutCommand,
   updateRepositoryEnvironmentOrderCommand,
   watchNodeEventsCommand,
@@ -218,6 +219,10 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   register(updateNodeCommand, async (args, context) => {
     return nodes(context).updateNode(args);
   });
+
+  register(setWorkerGitHubAccessCommand, async (args, context) =>
+    nodes(context).setWorkerGitHubAccess(args),
+  );
 
   register(forgetNodeCommand, async (args, context) => {
     return nodes(context).forgetNode(args);

@@ -10,6 +10,7 @@ import type { GitHubCloneRepositoryList } from "@orkestrator/protocol/github-clo
 import type { Project } from "../models.js";
 import { runRemoteGit } from "./noninteractive-env.js";
 import { runCommand } from "../shell.js";
+import { workerGitHubEnvironment } from "../portable-worker.js";
 import { StorageService } from "../storage/service.js";
 
 let root: string;
@@ -267,6 +268,103 @@ test("host login pushes an SSH origin and copies a private HTTPS project without
     runRemoteGit("fetch", ["origin"], { cwd: clone, github: { storage, gitHubCli } }),
   ).rejects.toThrow("gh auth login");
 }, 30_000);
+
+test("a worker terminal clones an SSH remote over HTTPS, pushes and loses access on removal", async () => {
+  selectHost("host_token");
+  const bin = path.join(root, "bin");
+  // Use the worker's helper and live configuration with only the remote
+  // transport and credential lookup replaced. No host gh or network access.
+  await fs.writeFile(
+    path.join(bin, "gh"),
+    `#!/bin/sh
+set -eu
+test "$*" = "auth git-credential get" || exit 0
+grep -q gho_worker_fixture "$GH_CONFIG_DIR/hosts.yml" || exit 1
+echo username=x-access-token
+echo password=gho_worker_fixture
+`,
+    { mode: 0o755 },
+  );
+  const env = {
+    ...process.env,
+    ...workerGitHubEnvironment(storage.getDataDir()),
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ALLOW_PROTOCOL: "https",
+    PATH: bin + path.delimiter + process.env.PATH,
+    GH_TOKEN: undefined,
+    GITHUB_TOKEN: undefined,
+    FAKE_EXPECTED_PASSWORD: "gho_worker_fixture",
+  };
+  await storage.setWorkerGitHub("gho_worker_fixture", false);
+  const cwd = path.join(root, "worker");
+  await runCommand("git", ["clone", "git@github.com:pat-owner/private.git", cwd], { env });
+  await runCommand(
+    "git",
+    [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ],
+    { env, cwd },
+  );
+  await runCommand("git", ["push", "origin", "HEAD:main"], { env, cwd });
+  await runCommand("git", ["fetch", "origin"], { env, cwd });
+  expect(await fs.readFile(path.join(cwd, ".git/config"), "utf8")).not.toContain(
+    "gho_worker_fixture",
+  );
+  await storage.setWorkerGitHub(null, false);
+  await expect(runCommand("git", ["fetch", "origin"], { env, cwd })).rejects.toThrow();
+}, 30_000);
+
+test("an untrusted worker keeps its own SSH remotes and helpers until a login is transferred", async () => {
+  const global = path.join(root, "worker-global.gitconfig");
+  await fs.writeFile(
+    global,
+    '[credential "https://github.com"]\n\thelper = store --file=/dev/null\n',
+  );
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: global,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "user.name",
+    GIT_CONFIG_VALUE_0: "Worker",
+  };
+  Object.assign(env, workerGitHubEnvironment(storage.getDataDir(), env));
+  const routing = async () => ({
+    url: (
+      await runCommand("git", ["ls-remote", "--get-url", "git@github.com:owner/private.git"], {
+        env,
+      })
+    ).stdout.trim(),
+    helpers: (
+      await runCommand("git", ["config", "--get-all", "credential.https://github.com.helper"], {
+        env,
+      })
+    ).stdout
+      .trim()
+      .split("\n"),
+    name: (await runCommand("git", ["config", "user.name"], { env })).stdout.trim(),
+  });
+  const baseline = {
+    url: "git@github.com:owner/private.git",
+    helpers: ["store --file=/dev/null"],
+    name: "Worker",
+  };
+  expect(await routing()).toEqual(baseline);
+  await storage.setWorkerGitHub("gho_worker_fixture", false, { owner: "bk_command" });
+  expect(await routing()).toEqual({
+    url: "https://github.com/owner/private.git",
+    helpers: ["store --file=/dev/null", "", "!gh auth git-credential"],
+    name: "Worker",
+  });
+  await storage.setWorkerGitHub(null, false);
+  expect(await routing()).toEqual(baseline);
+});
 
 test("a signed-out private clone explains how to supply credentials", async () => {
   selectHost("missing");

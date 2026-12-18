@@ -2,6 +2,7 @@ import { defineScopedSlot } from "@/lib/node-scope-slots";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { resolveAgentModeSettings } from "@/lib/build-pipeline-agent";
 import { agentSettingsTiers } from "@/lib/agent-settings";
+import { WorkerGitHubNotice } from "./WorkerGitHubNotice";
 import { useFederationScope, usePortalNode } from "@/components/federation/FederationProvider";
 import { useRemoteMachineView } from "@/components/federation/useMachineViews";
 import {
@@ -414,8 +415,8 @@ export function CreateEnvironmentDialog({
   const remoteMachine = useRemoteMachineView(
     dialogScope.role === "command" ? null : dialogScope.nodeId,
   );
-  const targetNode = usePortalNode(dialogScope.nodeId);
-  const portable = isPortableWorkerNode(targetNode);
+  const targetNode = usePortalNode(dialogScope.role === "command" ? null : dialogScope.nodeId);
+  const worker = isPortableWorkerNode(targetNode) ? targetNode?.view : undefined;
   const targetMachine = dialogScope.role === "command" ? federation.boundMachine : remoteMachine;
   const dockerState = useDockerNotReadyState();
   const dockerAvailable = dockerState === null;
@@ -2211,24 +2212,6 @@ export function CreateEnvironmentDialog({
           onKeyDown={handleFormKeyDown}
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
-          {portable && (
-            <div
-              role="note"
-              aria-label="GitHub access"
-              className="mx-4 mt-3 flex items-start gap-2 rounded-md border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-5 sm:mx-6"
-            >
-              <TriangleAlert
-                aria-hidden
-                className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
-              />
-              <p>
-                <strong>This portable worker has no GitHub credentials.</strong>{" "}
-                {environmentType === "containerized"
-                  ? "The container clones the repository again. Use a public repository or choose a machine with access."
-                  : "A local worktree uses the worker’s checkout. Fetching private branches or dependencies still needs access."}
-              </p>
-            </div>
-          )}
           {restoredError && (
             <p
               role="alert"
@@ -2365,6 +2348,13 @@ export function CreateEnvironmentDialog({
                 </div>
               </div>
 
+              {worker && (
+                <WorkerGitHubNotice
+                  key={JSON.stringify([worker.nodeId, worker.workerGitHub])}
+                  node={worker}
+                  local={environmentType === "local"}
+                />
+              )}
               {/* Environment name */}
               <div className="border-b border-divider px-4 py-3 sm:grid sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:items-center sm:gap-4 sm:px-6">
                 <Label

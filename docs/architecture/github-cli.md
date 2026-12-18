@@ -68,6 +68,10 @@ code lasts 15 minutes; the login is given 16.
   token during sign-in, and the CLI output is never logged.
 - An agent-test profile isolates the host's GitHub configuration, so
   `startGitHubCliLogin` refuses to run there.
+- A [portable worker](portable-worker.md#github-access) refuses sign-in too
+  (`canSignIn` is false and `start_github_cli_login` is refused for every
+  caller). It gets GitHub access only from a command node that trusts its
+  host.
 
 ## Startup reminder
 

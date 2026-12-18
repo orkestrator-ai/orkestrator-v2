@@ -347,6 +347,89 @@ describe("SetupPendingOverlay", () => {
     },
   );
 
+  test("keeps the diagnostic after an ST-terminated hyperlink", async () => {
+    const link = "\u001b]8;;https://example.com/docs\u001b\\setup docs\u001b]8;;\u001b\\";
+    invokeMock.mockResolvedValueOnce({
+      generation: 2,
+      revision: 3,
+      truncated: false,
+      output:
+        `[orkestrator] Starting environment setup\r\nsee ${link}\r\nerror: missing dependency\r\n` +
+        `\u001b]9999;setup_exit=1\u0007\u001b]9999;setup_failed\u0007` +
+        "[orkestrator] setupLocal #1 (bun install) failed with exit code 1 — bun install\r\n",
+    });
+    renderInAppCommandScope(
+      <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+    );
+    const output = await screen.findByLabelText("Last lines of setup output");
+    expect(output.textContent).toContain("see setup docs");
+    expect(output.textContent).toContain("error: missing dependency");
+    expect(output.textContent).toContain("failed with exit code 1 — bun install");
+  });
+
+  test("ends at the failure summary however much the login shell prints after it", async () => {
+    invokeMock.mockResolvedValueOnce({
+      generation: 2,
+      revision: 9,
+      truncated: false,
+      output:
+        "[orkestrator] Starting environment setup\r\nerror: lockfile out of date\r\n" +
+        "[orkestrator] setupLocal #1 (bun install) failed with exit code 1 — bun install\r\n" +
+        "motd banner line\r\n".repeat(60) +
+        "user@host % ",
+    });
+    renderInAppCommandScope(
+      <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+    );
+    const output = await screen.findByLabelText("Last lines of setup output");
+    expect(output.textContent).toContain("error: lockfile out of date");
+    expect(output.textContent?.trim().endsWith("failed with exit code 1 — bun install")).toBe(true);
+    expect(output.textContent).not.toContain("motd banner");
+  });
+
+  test.each(["live", "saved"])(
+    "a retry that failed before running shows only its own failure (%s output)",
+    async (source) => {
+      const text =
+        "[orkestrator] Starting environment setup\nold failure detail\n" +
+        "[orkestrator] setupLocal #2 (bun run) failed with exit code 17 — bun run prepare\n" +
+        "% exit\n" +
+        "[orkestrator] Setup failed before any command ran: Invalid orkestrator-ai.json\n";
+      if (source === "live") {
+        invokeMock.mockResolvedValueOnce({
+          generation: 3,
+          revision: 4,
+          truncated: false,
+          output: text,
+        });
+      } else {
+        invokeMock
+          .mockResolvedValueOnce({ generation: 0, revision: 0, output: "", truncated: false })
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({
+            formatVersion: 1,
+            historyId: "a".repeat(64),
+            rows: text
+              .trim()
+              .split("\n")
+              .map((line, index) => ({ id: `1:${index}`, text: line })),
+            previousCursor: null,
+            earliestAvailable: true,
+            historyTruncated: false,
+            historyGap: false,
+          });
+      }
+      renderInAppCommandScope(
+        <SetupPendingOverlay environmentId="env-1" setupPhase="failed" subtext="x" />,
+      );
+      const output = await screen.findByLabelText("Last lines of setup output");
+      expect(output.textContent).toBe(
+        "[orkestrator] Setup failed before any command ran: Invalid orkestrator-ai.json",
+      );
+      expect(output.textContent).not.toContain("exit code 17");
+    },
+  );
+
   test("recovers saved output when the new backend has no live PTY", async () => {
     invokeMock
       .mockResolvedValueOnce({ generation: 0, revision: 0, output: "", truncated: false })

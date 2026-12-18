@@ -40,13 +40,18 @@ function commandLabel(field: string, step: number, command: string): string {
   return `${field} #${step}${tool ? ` (${tool})` : ""}`;
 }
 
+/** `Command:` or `Root command:` followed by the colour the script prints the command in. */
+const CONTAINER_HEADING = /(Root command|Command): \u001b\[0;32m/g;
+const MAX_CONTAINER_LINE_CHARS = 4096;
+
 export interface SetupCompletionTracker {
   failedCommand: () => FailedSetupCommand | undefined;
   completion: Promise<boolean>;
   /** The reason the setup script printed before it failed, if it named one. */
   failureReason: () => SetupFailureReason | undefined;
   onData: (data: string) => void;
-  onExit: () => void;
+  /** The terminal's process exited; `exitCode` when the PTY reported one. */
+  onExit: (exitCode?: number) => void;
 }
 
 export function createSetupCompletionTracker(
@@ -60,25 +65,37 @@ export function createSetupCompletionTracker(
   let legacyExit: number | undefined;
   let legacyFailure = false;
   // Images already in use print their step and, on failure, a pair of
-  // diagnostic lines followed by a misleading successful script exit. Keep
-  // only a bounded prefix per line, even for a tool printing without newlines.
+  // diagnostic lines followed by a misleading successful script exit. A step
+  // heading follows its predecessor's output directly, so a command that
+  // printed no final newline leaves the next heading mid-line: look for the
+  // last heading anywhere in the line. Keep only a bounded tail per line, even
+  // for a tool printing without newlines; the heading ends its line.
   function readContainerLines(data: string) {
     const lines = data.split("\n");
     for (let i = 0; i < lines.length; i++) {
-      line += lines[i]!.slice(0, 1024 - line.length);
+      line = (line + lines[i]!).slice(-MAX_CONTAINER_LINE_CHARS);
       if (i === lines.length - 1) break;
-      const text = stripVTControlCharacters(line).trim();
-      const command = /^(Root command|Command): \u001b\[0;32m/.test(line)
-        ? /^(Root command|Command): (.+)/.exec(text)
-        : null;
+      const raw = line;
       line = "";
-      if (command) {
-        const field = command[1] === "Root command" ? "root" : "setupContainer";
+      let heading: RegExpExecArray | null = null;
+      for (const match of raw.matchAll(CONTAINER_HEADING)) heading = match;
+      if (heading) {
+        const commandText = stripVTControlCharacters(raw.slice(heading.index + heading[0].length))
+          .trim()
+          .slice(0, 1024);
+        const field = heading[1] === "Root command" ? "root" : "setupContainer";
         step = field === containerField ? step + 1 : 1;
         containerField = field;
-        containerCommand = command[2]!;
+        containerCommand = commandText;
+        // A later step ran, so the failure text belonged to a step's output.
+        clearLegacyFailure();
+        legacyExit = undefined;
+        continue;
       }
-      if (legacyExit && text === "=== Workspace Setup Failed ===") {
+      const text = stripVTControlCharacters(raw).trim();
+      if (text === "Container setup completed successfully!") {
+        clearLegacyFailure();
+      } else if (legacyExit && text === "=== Workspace Setup Failed ===") {
         legacyFailure = true;
         exitCode = legacyExit;
       }
@@ -86,7 +103,13 @@ export function createSetupCompletionTracker(
         Number(/^Container setup exited with code (\d{1,3})$/.exec(text)?.[1]) || undefined;
     }
   }
+  function clearLegacyFailure() {
+    if (!legacyFailure) return;
+    legacyFailure = false;
+    exitCode = undefined;
+  }
   let settled = false;
+  let exitedBeforeResult = false;
   let reason: SetupFailureReason | undefined;
   let resolveCompletion!: (success: boolean) => void;
   let rejectCompletion!: (error: Error) => void;
@@ -119,8 +142,18 @@ export function createSetupCompletionTracker(
     failureReason: () => reason,
     failedCommand: () => {
       if (!exitCode) return undefined;
+      if (exitedBeforeResult && step === 0) {
+        // The shell ended before running a single step: it could not parse or
+        // start the setup program at all.
+        return { label: "setup shell (exited before running a step)", command: "", exitCode };
+      }
       const command = localCommands ? localCommands[step - 1] : containerCommand;
-      if (!command) return { label: reason ?? "workspace-setup.sh", command: "", exitCode };
+      if (!command)
+        return {
+          label: reason ?? (localCommands ? "setup shell" : "workspace-setup.sh"),
+          command: "",
+          exitCode,
+        };
       return {
         label: commandLabel(localCommands ? "setupLocal" : containerField, step, command),
         command,
@@ -147,10 +180,21 @@ export function createSetupCompletionTracker(
       }
       pending = markerTailLength > 0 ? combined.slice(-markerTailLength) : "";
     },
-    onExit: () => {
+    onExit: (code) => {
       if (settled) return;
       settled = true;
-      rejectCompletion(new Error("Setup terminal exited before reporting completion"));
+      // No completion marker arrived. Keep the shell's own status, so the
+      // failure still names an exit code (a shell that could not parse the
+      // setup program exits before printing any marker).
+      if (!exitCode && typeof code === "number" && code !== 0) {
+        exitCode = code;
+        exitedBeforeResult = true;
+      }
+      rejectCompletion(
+        new Error(
+          `Setup terminal exited before reporting completion${exitedBeforeResult ? ` (exit code ${code})` : ""}`,
+        ),
+      );
     },
   };
 }

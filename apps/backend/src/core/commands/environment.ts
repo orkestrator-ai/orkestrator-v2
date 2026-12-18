@@ -220,7 +220,7 @@ export function spawnTerminalProcess(
   args: string[],
   options: { cwd?: string; cols: number; rows: number; env?: NodeJS.ProcessEnv },
   context: Pick<CommandContext, "emit" | "runtime">,
-  hooks: { onData?: (data: string) => void; onExit?: () => void } = {},
+  hooks: { onData?: (data: string) => void; onExit?: (exitCode?: number) => void } = {},
 ): PtyProcess {
   const terminals = context.runtime.terminals;
   const existing = terminals.process(id);
@@ -278,7 +278,7 @@ export function settleTerminalProcessExit(
   terminalProcess: PtyProcess,
   { exitCode, signal }: PtyExitEvent,
   terminals: Pick<TerminalRuntime, "process" | "outputLength" | "history" | "cleanupSession">,
-  hooks: { onExit?: () => void } = {},
+  hooks: { onExit?: (exitCode?: number) => void } = {},
 ): void {
   // A setup retry ends the previous run's terminal and takes over its
   // teardown; the replacement may already be registered, or still in its
@@ -286,7 +286,7 @@ export function settleTerminalProcessExit(
   // session's history and registration are no longer ours.
   const current = terminals.process(id);
   if (isRetiredSetupTerminal(terminalProcess) || (current && current !== terminalProcess)) {
-    hooks.onExit?.();
+    hooks.onExit?.(exitCode);
     return;
   }
   if (isSetupTerminalSessionId(id)) {
@@ -297,7 +297,7 @@ export function settleTerminalProcessExit(
       bufferChars: terminals.outputLength(id),
     });
   }
-  hooks.onExit?.();
+  hooks.onExit?.(exitCode);
   void terminals.history.complete(id).catch(() => undefined);
   terminals.cleanupSession(id);
 }
@@ -548,9 +548,15 @@ export function cleanupEnvironmentSetupState(
 
 export function buildSetupTerminalCommand(commands: string[], finalShellCommand: string): string {
   // Keep cd/export across steps, but catch even an explicit exit in the
-  // subshell. Capture $? before the first printf changes it.
+  // subshell. Capture $? before the first printf changes it. Each step is
+  // parsed only when it runs (`eval`), so a syntax error in one step fails
+  // that step, after its marker, instead of stopping the shell before any
+  // marker can name it.
   const combinedCommand = commands
-    .map((command, index) => `{ printf '\\033]9999;setup_step=${index + 1}\\007'\n${command}\n}`)
+    .map(
+      (command, index) =>
+        `{ printf '\\033]9999;setup_step=${index + 1}\\007'\neval ${quoteShell(command)}\n}`,
+    )
     .join(" && ");
   return `(${combinedCommand}) && ${SETUP_DONE_PRINTF_CMD} || { printf '\\033]9999;setup_exit=%s\\007' "$?"; ${SETUP_FAILED_PRINTF_CMD}; }; exec ${finalShellCommand}`;
 }
@@ -939,13 +945,16 @@ export async function failEnvironmentSetup(
         ? error.message
         : String(error);
   const session = context.runtime.environments.setupSession(environmentId);
-  if (failed && session) {
-    const command = redactSecrets(failed.command)
-      .replace(/[\u0000-\u001f\u007f]/g, " ")
-      .slice(0, 512);
+  // Every failed attempt ends its setup output with one summary line. The
+  // failed-setup view shows output only up to it, so a login shell that keeps
+  // printing afterwards cannot push the diagnostic out of view.
+  if (session) {
+    const command = failed ? terminalSummaryText(failed.command) : "";
     context.runtime.terminals.emitOutput(
       session.sessionId,
-      `\r\n[orkestrator] ${failed.label} failed with exit code ${failed.exitCode}${command ? ` — ${command}` : ""}\r\n`,
+      failed
+        ? `\r\n[orkestrator] ${failed.label} failed with exit code ${failed.exitCode}${command ? ` — ${command}` : ""}\r\n`
+        : `\r\n[orkestrator] Setup failed: ${terminalSummaryText(message) || "unknown error"}\r\n`,
       context.emit,
     );
   }
@@ -1007,6 +1016,51 @@ export async function failEnvironmentSetup(
   });
 }
 
+/** One redacted line of text, without control characters, for a setup summary. */
+function terminalSummaryText(text: string): string {
+  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+  return redactSecrets(firstLine)
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .trim()
+    .slice(0, 512);
+}
+
+/**
+ * A retry that fails before opening its terminal still marks the setup output
+ * as a new attempt. Without the line, the failed-setup view would show the
+ * previous attempt's output and exit code as if it described this failure.
+ */
+function recordSetupFailureBeforeAttempt(
+  environmentId: string,
+  message: string,
+  context: CommandContext,
+): void {
+  const terminals = context.runtime.terminals;
+  const sessionId = setupTerminalSessionId(environmentId);
+  terminals.history.configure({
+    sessionId,
+    dataDir: context.storage.getDataDir(),
+    stableIdentity: `setup\0${environmentId}`,
+    cols: 80,
+    rows: 24,
+    environmentId,
+    tabId: "setup",
+    generation: terminals.outputGeneration(sessionId) ?? 1,
+  });
+  terminals.emitOutput(
+    sessionId,
+    `\r\n${SETUP_FAILED_BEFORE_ATTEMPT_PREFIX} ${terminalSummaryText(message) || "unknown error"}\r\n`,
+    context.emit,
+  );
+  if (!terminals.hasProcess(sessionId)) {
+    void terminals.history.complete(sessionId).catch(() => undefined);
+  }
+}
+
+/** The line a setup attempt that never reached its commands leaves in the setup output. */
+export const SETUP_FAILED_BEFORE_ATTEMPT_PREFIX =
+  "[orkestrator] Setup failed before any command ran:";
+
 export async function failEnvironmentSetupBeforeAttempt(
   environmentId: string,
   error: unknown,
@@ -1014,6 +1068,15 @@ export async function failEnvironmentSetupBeforeAttempt(
 ): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
   const lifecycleError = environmentLifecycleErrorMessage(error);
+  try {
+    recordSetupFailureBeforeAttempt(
+      environmentId,
+      lifecycleError !== ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.unknown ? lifecycleError : message,
+      context,
+    );
+  } catch (recordError) {
+    log.warn("setup.record-failure-failed", { environmentId, error: formatLogError(recordError) });
+  }
   let updated: Environment | undefined;
   try {
     // No setup session or PTY was published, so this is a retryable preparation

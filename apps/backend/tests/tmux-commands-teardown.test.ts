@@ -231,6 +231,47 @@ describe("Electron tmux environment teardown", () => {
     exec.mockRestore();
   });
 
+  test("a failed session listing says which of its causes applies", async () => {
+    const backend = TmuxBackend.local("/unused-fixture");
+    const exec = spyOn(backend, "exec");
+    try {
+      for (const [stderr, failure] of [
+        // A tmux process is alive, so a missing socket cannot prove no server.
+        [
+          "error connecting to /tmp/tmux-501/default (No such file or directory)",
+          "The tmux socket is unreachable and a live server could not be ruled out. Check the tmux server and restore its socket before retrying.",
+        ],
+        [
+          "Error response from daemon: container 4f2a is not running",
+          "The container is unavailable. Check its state before retrying tmux cleanup.",
+        ],
+        [
+          "Error response from daemon: No such container: 4f2a",
+          "The container is unavailable. Check its state before retrying tmux cleanup.",
+        ],
+        [
+          "error connecting to /tmp/tmux-501/default (Permission denied)",
+          "tmux list-sessions failed (status 1). Check workspace and tmux socket permissions.",
+        ],
+      ] as const) {
+        exec.mockImplementation(async (args) =>
+          args[0] === "ps"
+            ? { status: 0, stdout: "7 tmux: server\n", stderr: "" }
+            : args[0] === "lsof" || args[0] === "fuser"
+              ? { status: 1, stdout: "", stderr: "unavailable" }
+              : { status: 1, stdout: "", stderr },
+        );
+        expect(await killEnvironmentTmuxSessions(backend, "fixture", [])).toEqual({
+          killed: [],
+          complete: false,
+          failure,
+        });
+      }
+    } finally {
+      exec.mockRestore();
+    }
+  });
+
   test("environment teardown kills live sessions, restores settings and removes the runtime root", async () => {
     const handlers = createHandlers();
 

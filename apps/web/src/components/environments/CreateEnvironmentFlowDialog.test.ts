@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { AppConfig } from "@/types";
-import type { ClaudeOptions } from "./CreateEnvironmentDialog";
+import { isPortableWorkerNode, type ClaudeOptions } from "./CreateEnvironmentDialog";
 import {
   githubCredentialWarning,
   resolveEnvironmentAgentLaunchSettings,
@@ -14,6 +14,15 @@ test("the portable notice offers a different machine instead of a credential set
   expect(warning.title).toContain("no GitHub credentials");
   expect(warning.description).toContain("choose a machine with access");
   expect(warning.description).not.toContain("Settings");
+});
+
+test("both create dialogs read the portable role safely from partial node summaries", () => {
+  expect(isPortableWorkerNode({ view: { portableWorker: true } })).toBe(true);
+  expect(isPortableWorkerNode({ view: {} })).toBe(false);
+  // A summary with no view, as a loading node or a partial fixture supplies.
+  expect(isPortableWorkerNode({} as never)).toBe(false);
+  expect(isPortableWorkerNode(null)).toBe(false);
+  expect(isPortableWorkerNode(undefined)).toBe(false);
 });
 
 const config = {

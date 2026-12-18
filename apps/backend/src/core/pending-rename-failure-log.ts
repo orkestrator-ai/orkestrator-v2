@@ -20,18 +20,60 @@ export interface PendingRenameFailureSummary {
 }
 
 /**
+ * Codex's stderr without the user's prompt it echoes. A line that appears in
+ * the prompt is the echo, not a Codex diagnostic, so a prompt about an
+ * "unauthorized page" cannot turn a network failure into a sign-in remedy.
+ */
+export function withoutEchoedPrompt(text: string, prompt: string | undefined): string {
+  if (!prompt) return text;
+  return text
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      return !trimmed || !prompt.includes(trimmed);
+    })
+    .join("\n");
+}
+
+const CODEX_LOGIN_PATTERN = /auth required|please (?:sign|log) in/i;
+
+/**
  * A rename failure without its message. Codex's stderr repeats the slug
  * prompt, and with it the user's first prompt, so only fields that cannot
- * carry prompt text are kept (AGENTS.md: logs never contain prompts).
+ * carry prompt text are kept (AGENTS.md: logs never contain prompts). The
+ * text is classified only once the echoed `prompt` is removed, and a
+ * structured outcome (timeout, missing executable) always wins over text.
  */
-export function summarizePendingRenameFailure(error: unknown): PendingRenameFailureSummary {
+export function summarizePendingRenameFailure(
+  error: unknown,
+  prompt?: string,
+): PendingRenameFailureSummary {
   if (error instanceof Error && error.name === "CodexNamingError") {
     const cause = error.cause;
-    const failure = classifyCommandFailure(cause);
+    const structured =
+      cause instanceof CommandFailedError && (cause.timedOut || cause.executableMissing);
+    // The classifier reads stderr, or the message when stderr is empty.
+    const diagnostics =
+      cause instanceof CommandFailedError
+        ? withoutEchoedPrompt(
+            cause.stderr || (cause.message.startsWith("Command failed") ? "" : cause.message),
+            prompt,
+          )
+        : "";
+    const failure = classifyCommandFailure(
+      cause instanceof CommandFailedError
+        ? {
+            stderr: diagnostics,
+            message: "",
+            exitCode: cause.exitCode,
+            signal: cause.signal,
+            timedOut: cause.timedOut,
+            executableMissing: cause.executableMissing,
+          }
+        : cause,
+    );
     const auth =
-      failure.reason === "auth-failed" ||
-      (cause instanceof CommandFailedError &&
-        /auth required|please (?:sign|log) in/i.test(cause.stderr));
+      !structured && (failure.reason === "auth-failed" || CODEX_LOGIN_PATTERN.test(diagnostics));
     const unavailable =
       failure.reason === "executable-missing" ||
       failure.reason === "timed-out" ||
@@ -104,7 +146,7 @@ export class PendingRenameFailureLog {
 
   /** Records a failure and returns how many in a row this intent has had. */
   failed(environmentId: string, intent: string, error: unknown): number {
-    const summary = summarizePendingRenameFailure(error);
+    const summary = summarizePendingRenameFailure(error, intent);
     const previous = this.failures.get(environmentId);
     if (previous?.intent !== intent) {
       this.failures.set(environmentId, { intent, count: 1 });

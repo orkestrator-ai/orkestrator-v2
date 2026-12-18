@@ -52,7 +52,10 @@ afterEach(() => {
     appCommandStore(uiStore).setState({ selectedProjectId: "leaf-project" });
     const owner = machine;
     const project = { ref: { projectId: `${owner}-project` }, name: `${owner} project` };
-    const nodes = [{ nodeId: "other", projects: [project] }];
+    // A non-portable machine: the create dialog reads its view's role.
+    const nodes = [
+      { nodeId: "other", view: { nodeId: "other", displayName: "Other" }, projects: [project] },
+    ];
     spyOn(federation, "usePortalNode").mockImplementation(
       (id) => (nodes.find((node) => node.nodeId === id) ?? null) as never,
     );

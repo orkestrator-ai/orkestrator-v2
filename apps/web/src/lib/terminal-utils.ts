@@ -5,8 +5,16 @@ import type { SessionType } from "@/types";
  * Strip ANSI escape codes from text for clean log display
  */
 export function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
+  return (
+    text
+      // CSI, including private modes such as `ESC[?25l`.
+      // oxlint-disable-next-line no-control-regex -- matching escape sequences is the point
+      .replace(/\x1b\[[0-9;?<=>]*[ -/]*[@-~]/g, "")
+      // OSC ends at BEL or ST (`ESC \\`). An unterminated one ends at the next
+      // escape or line, so it can never swallow the text that follows.
+      // oxlint-disable-next-line no-control-regex -- matching escape sequences is the point
+      .replace(/\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?/g, "")
+  );
 }
 
 /**

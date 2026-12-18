@@ -33,6 +33,21 @@ describe("terminal-utils", () => {
     expect(stripAnsi("before\u001b]9999;setup_done\u0007after")).toBe("beforeafter");
   });
 
+  test("strips ST-terminated OSC sequences without the text after them", () => {
+    const link = "\u001b]8;;https://example.com\u001b\\docs\u001b]8;;\u001b\\";
+    expect(stripAnsi(`see ${link}\nerror: missing dependency\n`)).toBe(
+      "see docs\nerror: missing dependency\n",
+    );
+  });
+
+  test("an unterminated OSC stops at the end of its line", () => {
+    expect(stripAnsi("a\u001b]0;title\nerror: kept")).toBe("a\nerror: kept");
+  });
+
+  test("strips private-mode CSI sequences", () => {
+    expect(stripAnsi("\u001b[?25lhidden cursor\u001b[?25h")).toBe("hidden cursor");
+  });
+
   test("exports the setup-complete OSC printf command", () => {
     expect(SETUP_DONE_PRINTF_CMD).toContain(String(SETUP_DONE_OSC_ID));
     expect(SETUP_DONE_PRINTF_CMD).toContain(SETUP_DONE_OSC_DATA);

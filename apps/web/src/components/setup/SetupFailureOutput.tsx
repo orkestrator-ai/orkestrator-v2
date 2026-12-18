@@ -4,8 +4,39 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { stripAnsi } from "@/lib/terminal-utils";
 
-function outputTail(text: string): string {
-  const plain = stripAnsi(text.slice(-32768)).replace(/\r\n?/g, "\n").trim();
+// Lines the backend writes to the setup output (`commands/environment.ts`).
+// Each attempt starts with one of these, so earlier attempts sharing the same
+// session and history are left out.
+const ATTEMPT_START =
+  /^\[orkestrator\] (?:Preparing workspace|Starting environment setup|No setup commands to run|Setup failed before any command ran:)/;
+// A failed attempt ends with one summary line; what the interactive shell
+// prints after it is not part of the failure.
+const FAILURE_SUMMARY =
+  /^\[orkestrator\] (?:\S.* failed with exit code \d+|Setup failed(?: before any command ran)?:)/;
+
+/** The current attempt's output, up to its failure summary: the last 40 lines. */
+export function setupFailureExcerpt(text: string): string {
+  const lines = stripAnsi(text.slice(-65536))
+    .replace(/\r\n?/g, "\n")
+    // Other control characters (a lone escape, backspace) never render usefully.
+    // oxlint-disable-next-line no-control-regex -- removing control characters is the point
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+    .split("\n");
+  let start = 0;
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (ATTEMPT_START.test(lines[index]!)) {
+      start = index;
+      break;
+    }
+  }
+  let end = lines.length;
+  for (let index = start; index < lines.length; index++) {
+    if (FAILURE_SUMMARY.test(lines[index]!)) {
+      end = index + 1;
+      break;
+    }
+  }
+  const plain = lines.slice(start, end).join("\n").trim();
   return redactSecrets(plain).split("\n").slice(-40).join("\n").slice(-8192);
 }
 
@@ -13,7 +44,11 @@ function scrollToEnd(element: HTMLPreElement | null) {
   if (element) element.scrollTop = element.scrollHeight;
 }
 
-/** One read per failed attempt, including when the view missed the entire run. */
+/**
+ * One read per failed attempt, including when the view missed the entire run.
+ * Only the latest attempt is shown: a retry that failed before opening its
+ * terminal leaves its own line rather than reusing the previous attempt's.
+ */
 export function SetupFailureOutput({ environmentId }: { environmentId: string }) {
   const backend = useScopeBackend();
   const [output, setOutput] = useState<string | null>(null);
@@ -32,7 +67,7 @@ export function SetupFailureOutput({ environmentId }: { environmentId: string })
     }
     void read().then(
       (text) => {
-        if (active) setOutput(outputTail(text));
+        if (active) setOutput(setupFailureExcerpt(text));
       },
       () => {
         if (active) setOutput("");

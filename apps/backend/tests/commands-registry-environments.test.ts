@@ -375,6 +375,103 @@ esac
     }
   });
 
+  test("only an authentication failure on a GitHub project remote gets the GitHub remedy", async () => {
+    const { prepareContainerWorkspace } =
+      await import("../src/core/commands/local-server-lifecycle");
+    const { CommandFailedError } = await import("../src/core/shell");
+    const authFailure = (stdout: string) => `#!/bin/sh
+case "$*" in
+  *ORKESTRATOR_SETUP_CAPABILITIES*) printf '\\036ORKESTRATOR_PREPARE_SUPPORTED\\037' ;;
+  *--prepare-only*)
+    echo '${stdout}'
+    echo "fatal: Authentication failed for 'https://example.test/repo.git/'" >&2
+    exit 128 ;;
+esac
+`;
+    const github = async () => "https://github.com/octo/repo.git";
+    const cases: Array<{
+      name: string;
+      script: string;
+      remote?: () => Promise<string | undefined>;
+      gitHub: boolean;
+    }> = [
+      { name: "GitHub clone", script: authFailure("Cloning..."), remote: github, gitHub: true },
+      {
+        name: "GitHub checkout",
+        script: authFailure("Checking out branch: feature"),
+        remote: github,
+        gitHub: true,
+      },
+      {
+        name: "GitLab remote",
+        script: authFailure("Cloning..."),
+        remote: async () => "https://gitlab.com/octo/repo.git",
+        gitHub: false,
+      },
+      {
+        name: "no project remote",
+        script: authFailure("Cloning..."),
+        remote: async () => undefined,
+        gitHub: false,
+      },
+      { name: "no remote lookup", script: authFailure("Cloning..."), gitHub: false },
+      {
+        name: "non-auth failure",
+        script: `#!/bin/sh
+case "$*" in
+  *ORKESTRATOR_SETUP_CAPABILITIES*) printf '\\036ORKESTRATOR_PREPARE_SUPPORTED\\037' ;;
+  *--prepare-only*) echo "fatal: early EOF" >&2; exit 128 ;;
+esac
+`,
+        remote: github,
+        gitHub: false,
+      },
+    ];
+    for (const { name, script, remote, gitHub } of cases) {
+      await withFakeDocker(script, async () => {
+        const output: string[] = [];
+        const error = await prepareContainerWorkspace(
+          "container-1",
+          (chunk) => output.push(chunk),
+          remote,
+        ).then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+        if (gitHub) {
+          expect(error, name).toBeInstanceOf(Error);
+          expect((error as Error).message, name).toBe(
+            ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitHubAccess,
+          );
+          expect((error as Error).cause, name).toBeInstanceOf(CommandFailedError);
+        } else {
+          // Anything else keeps the original command failure and its generic message.
+          expect(error, name).toBeInstanceOf(CommandFailedError);
+        }
+        expect(output.join(""), name).toContain("Workspace preparation failed with exit code 128");
+      });
+    }
+  });
+
+  test("a failing capability probe never asks for the project remote", async () => {
+    const { prepareContainerWorkspace } =
+      await import("../src/core/commands/local-server-lifecycle");
+    const { CommandFailedError } = await import("../src/core/shell");
+    const remote = mock(async () => "https://github.com/octo/repo.git");
+    await withFakeDocker(
+      `#!/bin/sh
+echo "fatal: Authentication failed" >&2
+exit 1
+`,
+      async () => {
+        await expect(
+          prepareContainerWorkspace("container-1", undefined, remote),
+        ).rejects.toBeInstanceOf(CommandFailedError);
+        expect(remote).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   test(
     "retries container baseline capture before any setup command runs",
     async () => {
@@ -1180,8 +1277,12 @@ exit 0
         ).toMatchObject({
           environment_id: environment.id,
           success: false,
-          error: "Setup terminal exited before reporting completion",
+          // The shell's own status is kept when no completion marker arrived.
+          error: "Setup terminal exited before reporting completion (exit code 1)",
         });
+        expect(context.runtime.terminals.readOutput(`${environment.id}:setup`)).toContain(
+          "[orkestrator] setup shell (exited before running a step) failed with exit code 1",
+        );
       });
     },
     ASYNC_TEST_BUDGET_MS,

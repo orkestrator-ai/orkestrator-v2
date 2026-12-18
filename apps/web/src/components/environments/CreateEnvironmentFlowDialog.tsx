@@ -329,7 +329,10 @@ function CreateEnvironmentFlow({
   // The node the environment is created on: its activation and selection
   // belong to that node, never to the window's command node.
   const { scope, windowScope } = useScopesWithCommandFallback();
-  const portable = usePortalNode(scope.nodeId)?.view.portableWorker === true;
+  // Same rule as `isPortableWorkerNode`: a summary without a view is not a
+  // portable worker. Kept inline: lifting the hook into its own statement
+  // changes how the React Compiler lint analyses this component.
+  const portable = usePortalNode(scope.nodeId)?.view?.portableWorker === true;
   const { createEnvironment } = useEnvironmentActions({
     listenForRenameEvents: false,
   });

@@ -370,6 +370,16 @@ const pendingBuildIntents = defineScopedSlot(
   () => new Map<string, { intent: BuildIntent; saved: Promise<void> }>(),
 );
 
+/**
+ * Whether a node summary describes a portable worker. A summary without a
+ * view (a node still loading, or a partial test fixture) is not one.
+ */
+export function isPortableWorkerNode(
+  node: { view?: { portableWorker?: boolean } | null } | null | undefined,
+): boolean {
+  return node?.view?.portableWorker === true;
+}
+
 export function CreateEnvironmentDialog({
   open,
   onOpenChange,
@@ -404,7 +414,8 @@ export function CreateEnvironmentDialog({
   const remoteMachine = useRemoteMachineView(
     dialogScope.role === "command" ? null : dialogScope.nodeId,
   );
-  const portable = usePortalNode(dialogScope.nodeId)?.view.portableWorker === true;
+  const targetNode = usePortalNode(dialogScope.nodeId);
+  const portable = isPortableWorkerNode(targetNode);
   const targetMachine = dialogScope.role === "command" ? federation.boundMachine : remoteMachine;
   const dockerState = useDockerNotReadyState();
   const dockerAvailable = dockerState === null;

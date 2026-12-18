@@ -76,7 +76,7 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
               Trust this host with GitHub access
             </Label>
             <p className="text-muted-foreground">
-              Off by default. The worker has no GitHub access until you send it a credential.
+              Off by default. Without it, this worker has no GitHub access.
             </p>
           </div>
           <Switch

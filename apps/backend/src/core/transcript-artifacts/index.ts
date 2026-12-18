@@ -2,7 +2,7 @@
 // backend code imports. Re-export by name (never `export *`) so the surface
 // stays reviewable. The storage layer imports store-layout.js directly:
 // routing it through here would close a runtime import cycle with storage.
-export { imageThumbnail } from "./image-thumbnail.js";
+export { imageThumbnail, isThumbnailSource } from "./image-thumbnail.js";
 export { sniffServedMediaMime } from "./media-stream-sniff.js";
 export { registerTranscriptArtifactCommands } from "./commands.js";
 export {

@@ -25,7 +25,10 @@
  */
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
-import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
+import {
+  imageThumbnailFailure,
+  TRANSCRIPT_MEDIA_PIN_COMMAND,
+} from "@orkestrator/protocol/transcript-media-pins";
 import { backendForScope, type ScopeBackend } from "@/lib/backend/scope-backend";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope } from "@/lib/node-scope-slots";
@@ -331,12 +334,55 @@ function startRead(
   return read;
 }
 
+type UncachedOptions = Omit<ResolveOptions, "cacheImage"> & {
+  asImage?: boolean;
+  isCurrent: () => boolean;
+};
+
+/** Backoff before each retry of a thumbnail the node was too busy to make. */
+let thumbnailBusyRetryDelaysMs: readonly number[] = [250, 1_000, 3_000];
+
+/** Shorten the busy-node backoff (tests). Returns the previous delays. */
+export function setThumbnailBusyRetryDelaysForTesting(
+  delays: readonly number[],
+): readonly number[] {
+  const previous = thumbnailBusyRetryDelaysMs;
+  thumbnailBusyRetryDelaysMs = delays;
+  return previous;
+}
+
+/**
+ * A thumbnail read, with the node's failure kinds handled: a busy node is
+ * asked again after a backoff, a raster the resizer could not convert is read
+ * as its original (the browser may still decode it), and a size-limit,
+ * unsupported or read failure is reported unchanged.
+ */
 async function resolveUncached(
+  reference: MediaReference,
+  options: UncachedOptions,
+): Promise<Resolution> {
+  if (!options.thumbnail) return resolveOnce(reference, options);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await resolveOnce(reference, options);
+    } catch (error) {
+      const failure = imageThumbnailFailure(error);
+      const delay = thumbnailBusyRetryDelaysMs[attempt];
+      if (failure === "busy" && delay !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!options.isCurrent()) throw new DOMException("Superseded media read", "AbortError");
+        continue;
+      }
+      if (failure === "unavailable")
+        return resolveOnce(reference, { ...options, thumbnail: false });
+      throw error;
+    }
+  }
+}
+
+async function resolveOnce(
   { path, fileUrl, detailRef, containerId }: MediaReference,
-  options: Omit<ResolveOptions, "cacheImage"> & {
-    asImage?: boolean;
-    isCurrent: () => boolean;
-  },
+  options: UncachedOptions,
 ): Promise<Resolution> {
   const node = backendForScope(options.scope ?? appCommandScope());
   // No path and no inline copy on the part: the bytes live behind the
@@ -460,7 +506,8 @@ async function readPinned(
     };
     response = await node.pinTranscriptMedia(request);
   } catch (error) {
-    // Don't turn a failed resize into a speculative full download. Detached
+    // A failed pin is not a reason to read the file directly: report it, and
+    // let `resolveUncached` decide what a thumbnail failure allows. Detached
     // bug reports have no environment row, and older nodes may lack pins.
     if (
       thumbnail &&

@@ -15,13 +15,22 @@ import { isRemoteDetailRef, recoveryLiveWindow } from "./remote-detail-recovery.
 import { NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION } from "@orkestrator/protocol/native-agent";
 import { readReadableHostFile } from "../path-safety.js";
 import { transcriptMediaPins } from "./transcript-media-pins.js";
-import { imageThumbnail } from "../transcript-artifacts/index.js";
+import { imageThumbnail, isThumbnailSource } from "../transcript-artifacts/index.js";
 import { imageMimeType } from "./projection-helpers.js";
 import {
   type ToolDetailCacheEntry,
   type NativeAgentTranscriptProjectionHost,
   type NativeAgentProjectionContext,
 } from "./projection-context.js";
+
+/** Local image types the resizer reads; the rest keep the browser's decoder. */
+const RESIZABLE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+]);
 
 /**
  * Tool details on demand (`get_native_agent_tool_details`): a deferred body
@@ -218,10 +227,16 @@ export class NativeAgentToolDetailReads {
           : entry.details;
       const url = details.fileDataUrl;
       if (!input.thumbnail || !url?.startsWith("data:image/")) return details;
+      // Decide from the data URL's own type and bytes, not the caption: a
+      // provider image can be an extensionless SVG. Browser-only formats and
+      // non-base64 URLs go back as the unmarked original, which the browser
+      // displayed before; only a raster the resizer reads is decoded here.
       const comma = url.indexOf(",");
-      if (comma < 0 || !url.slice(0, comma).endsWith(";base64"))
-        throw new Error("Invalid image data");
-      const preview = await imageThumbnail(Buffer.from(url.slice(comma + 1), "base64"));
+      const header = comma < 0 ? "" : url.slice(0, comma).toLowerCase();
+      if (!header.endsWith(";base64")) return details;
+      const original = Buffer.from(url.slice(comma + 1), "base64");
+      if (header.startsWith("data:image/svg") || !isThumbnailSource(original)) return details;
+      const preview = await imageThumbnail(original);
       return {
         detailRef: input.detailRef,
         thumbnail: true,
@@ -260,11 +275,15 @@ export class NativeAgentToolDetailReads {
         : undefined;
     const current = pinned ? undefined : await readFile();
     const original = pinned?.bytes ?? current!.bytes;
-    const bytes = input.thumbnail ? await imageThumbnail(original) : Buffer.from(original);
-    const mime = input.thumbnail ? "image/webp" : imageMimeType(localImagePath);
+    // The resolved path decides as well as the caption: a vector or icon file
+    // keeps its browser decoder and is returned as the unmarked original. A
+    // raster-named file whose bytes are not a raster still fails closed.
+    const resize = input.thumbnail && RESIZABLE_MIME_TYPES.has(imageMimeType(localImagePath));
+    const bytes = resize ? await imageThumbnail(original) : Buffer.from(original);
+    const mime = resize ? "image/webp" : imageMimeType(localImagePath);
     return {
       ...entry.details,
-      ...(input.thumbnail ? { thumbnail: true } : {}),
+      ...(resize ? { thumbnail: true } : {}),
       fileDataUrl: `data:${mime};base64,${bytes.toString("base64")}`,
       ...(pinned
         ? {

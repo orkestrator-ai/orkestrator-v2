@@ -6,14 +6,20 @@
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
+import { useCallback, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  IMAGE_THUMBNAIL_FAILURES,
+  TRANSCRIPT_MEDIA_PIN_COMMAND,
+} from "@orkestrator/protocol/transcript-media-pins";
 import { invoke } from "@/lib/native/backend";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import { clearImagePreviewCache, readImagePreviewCache } from "@/lib/chat/image-preview-cache";
 import { mediaSnapshotNote } from "@/lib/chat/media-snapshot";
 import { RichMessageContext, RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
-import { clearMediaResolverInflight } from "@/lib/chat/rich-markdown/media-resolver";
+import {
+  clearMediaResolverInflight,
+  setThumbnailBusyRetryDelaysForTesting,
+} from "@/lib/chat/rich-markdown/media-resolver";
 import { cachedToolDetails, ToolDetailLoaderContext } from "@/components/chat/NativeMessage.shared";
 import { mediaCacheKey } from "@/lib/chat/rich-markdown/media-resolver";
 import { toPipelineTranscriptRows } from "@/components/build-pipeline/pipeline-transcript";
@@ -22,6 +28,7 @@ import { FilePart } from "@/components/chat/NativeMessage.file-parts";
 import { MarkdownImage } from "./MediaBlock";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+type ImagePartProps = ComponentProps<typeof ImagePart>;
 const SHOT = "/worktrees/app/output/1-top.png";
 const SCOPE = {
   backendId: "backend-1",
@@ -588,6 +595,311 @@ describe("pinned transcript images", () => {
       messageId: "user-1",
       path: SHOT,
     });
+  });
+  /** The synthesized Read preview's owner: it drops the row when the load fails. */
+  function DroppingOwner({ part }: { part: ImagePartProps["part"] }) {
+    const [dropped, setDropped] = useState(false);
+    const drop = useCallback(() => setDropped(true), []);
+    return dropped ? <span>row dropped</span> : <ImagePart part={part} onUnavailable={drop} />;
+  }
+
+  const full = (width = 1000) => `data:image/png;base64,${png(width)}`;
+  const webp = (width = 60) => `data:image/webp;base64,${png(width)}`;
+  type PinArgs = { thumbnail?: boolean; path?: string };
+
+  test("a tile that fails after its original loaded keeps the viewer open and shows the original", async () => {
+    const pending = Promise.withResolvers<never>();
+    invokeMock.mockImplementation(async (_name: string, args: PinArgs) =>
+      args.thumbnail ? pending.promise : pinResponse(png(1000)),
+    );
+    const { id, part } = pipelineImagePart("/tmp/late.png");
+    render(
+      <InMessage messageId={id}>
+        <DroppingOwner part={part} />
+      </InMessage>,
+    );
+    await waitFor(() => expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button"));
+    expect((await screen.findByAltText("/tmp/late.png")).getAttribute("src")).toBe(full());
+    await act(async () => pending.reject(new Error("Saved image storage could not be read")));
+    expect(screen.queryByText("row dropped") === null).toBe(true);
+    expect(screen.getByAltText("/tmp/late.png").getAttribute("src")).toBe(full());
+    expect(screen.getByRole("button", { name: "Download original" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+    expect(screen.queryByText("row dropped") === null).toBe(true);
+    expect(screen.getByAltText("Thumbnail: /tmp/late.png").getAttribute("src")).toBe(full());
+  });
+
+  test("a tile that fails while the viewer is open is dropped only once the viewer closes", async () => {
+    const pending = Promise.withResolvers<never>();
+    invokeMock.mockImplementation(async (_name: string, args: PinArgs) => {
+      if (args.thumbnail) return pending.promise;
+      throw new Error("gone");
+    });
+    const { id, part } = pipelineImagePart("/tmp/gone-too.png");
+    render(
+      <InMessage messageId={id}>
+        <DroppingOwner part={part} />
+      </InMessage>,
+    );
+    await waitFor(() => expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button"));
+    await screen.findByText(/the image is unavailable/);
+    await act(async () => pending.reject(new Error("gone")));
+    expect(screen.queryByText("row dropped") === null).toBe(true);
+    expect(screen.getByText(/the image is unavailable/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
+    expect(await screen.findByText("row dropped")).toBeTruthy();
+  });
+
+  test.each(["lost saved copy", "failed pin and direct read"] as const)(
+    "a pinned tile whose original comes from elsewhere (%s) is labelled in the viewer",
+    async (variant) => {
+      invokeMock.mockImplementation(async (name: string, args: PinArgs) => {
+        if (name === "read_file_base64") return png(2000);
+        if (name !== TRANSCRIPT_MEDIA_PIN_COMMAND) return undefined;
+        if (args.thumbnail) return pinResponse(png(60), { thumbnail: true });
+        if (variant === "lost saved copy") {
+          return pinResponse(png(2000), { status: "live", reason: "missing" });
+        }
+        throw new Error("Saved image storage could not be read");
+      });
+      render(
+        <InMessage>
+          <FilePart path={SHOT} eagerPreview />
+          <FilePart path="/worktrees/app/next.png" eagerPreview />
+        </InMessage>,
+      );
+      await waitFor(() => expect(screen.getAllByRole("img")).toHaveLength(2));
+      fireEvent.click(screen.getByRole("button", { name: "Open full image: 1-top.png" }));
+      expect((await screen.findByAltText("1-top.png")).getAttribute("src")).toBe(full(2000));
+      expect(screen.getByRole("note").textContent).toContain("no longer available");
+      expect(screen.getByRole("button", { name: "Download current file" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Download original" }) === null).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+      expect((await screen.findByAltText("next.png")).getAttribute("src")).toBe(full(2000));
+      expect(screen.getByRole("note").textContent).toContain("may differ from the preview");
+    },
+  );
+
+  test("a pinned original that matches its tile opens without a caveat", async () => {
+    invokeMock.mockImplementation(async (_name: string, args: PinArgs) =>
+      args.thumbnail ? pinResponse(png(60), { thumbnail: true }) : pinResponse(png(1000)),
+    );
+    render(
+      <InMessage>
+        <FilePart path={SHOT} eagerPreview />
+      </InMessage>,
+    );
+    await screen.findByAltText("Thumbnail: 1-top.png");
+    fireEvent.click(screen.getByRole("button"));
+    expect((await screen.findByAltText("1-top.png")).getAttribute("src")).toBe(full());
+    expect(screen.queryByRole("note") === null).toBe(true);
+    expect(screen.getByRole("button", { name: "Download original" })).toBeTruthy();
+  });
+
+  test.each([false, true])(
+    "a reused part that turns from a deferred tile into an inline original opens that original (tile pending: %p)",
+    async (pendingTile) => {
+      const detailRef = `reused-${crypto.randomUUID()}`;
+      const tile = Promise.withResolvers<{
+        detailRef: string;
+        thumbnail: true;
+        fileDataUrl: string;
+      }>();
+      if (!pendingTile) tile.resolve({ detailRef, thumbnail: true, fileDataUrl: webp() });
+      const load = mock(async (ref: string, thumbnail?: boolean) =>
+        thumbnail ? tile.promise : { detailRef: ref, fileDataUrl: full() },
+      );
+      const inline = full(500);
+      const view = (fileUrl?: string) => (
+        <InMessage>
+          <ToolDetailLoaderContext.Provider value={load}>
+            <FilePart path="shot.png" detailRef={detailRef} fileUrl={fileUrl} eagerPreview />
+          </ToolDetailLoaderContext.Provider>
+        </InMessage>
+      );
+      const { rerender } = render(view());
+      if (pendingTile) await waitFor(() => expect(load.mock.calls).toHaveLength(1));
+      else {
+        await waitFor(() =>
+          expect(screen.getByAltText("Thumbnail: shot.png").getAttribute("src")).toBe(webp()),
+        );
+      }
+      rerender(view(inline));
+      await waitFor(() =>
+        expect(screen.getByAltText("Thumbnail: shot.png").getAttribute("src")).toBe(inline),
+      );
+      if (pendingTile) {
+        await act(async () => tile.resolve({ detailRef, thumbnail: true, fileDataUrl: webp() }));
+        expect(screen.getByAltText("Thumbnail: shot.png").getAttribute("src")).toBe(inline);
+      }
+      fireEvent.click(screen.getByRole("button"));
+      expect((await screen.findByAltText("shot.png")).getAttribute("src")).toBe(inline);
+      expect(screen.getByRole("button", { name: "Download original" })).toBeTruthy();
+      expect(load.mock.calls).toEqual([[detailRef, true]]);
+    },
+  );
+
+  describe("thumbnail failures", () => {
+    let savedDelays: readonly number[] = [];
+    beforeEach(() => {
+      savedDelays = setThumbnailBusyRetryDelaysForTesting([]);
+    });
+    afterEach(() => {
+      setThumbnailBusyRetryDelaysForTesting(savedDelays);
+    });
+
+    test("a busy node leaves a synthesized preview in place, and a remount asks again", async () => {
+      let busy = true;
+      invokeMock.mockImplementation(async (_name: string, args: PinArgs) => {
+        if (busy) throw new Error(IMAGE_THUMBNAIL_FAILURES.busy);
+        return args.thumbnail ? pinResponse(png(60), { thumbnail: true }) : pinResponse(png(1000));
+      });
+      const { id, part } = pipelineImagePart("/tmp/busy.png");
+      const view = () => (
+        <InMessage messageId={id}>
+          <DroppingOwner part={part} />
+        </InMessage>
+      );
+      const first = render(view());
+      await waitFor(() => expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1));
+      await waitFor(() =>
+        expect(screen.getByRole("button").getAttribute("aria-busy")).toBe("false"),
+      );
+      expect(screen.queryByText("row dropped") === null).toBe(true);
+      first.unmount();
+      busy = false;
+      render(view());
+      expect((await screen.findByAltText("Thumbnail: /tmp/busy.png")).getAttribute("src")).toBe(
+        webp(),
+      );
+      expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(2);
+    });
+
+    test("a busy node's tile is asked again when it is clicked", async () => {
+      let busy = true;
+      invokeMock.mockImplementation(async (_name: string, args: PinArgs) => {
+        if (busy && args.thumbnail) throw new Error(IMAGE_THUMBNAIL_FAILURES.busy);
+        return args.thumbnail ? pinResponse(png(60), { thumbnail: true }) : pinResponse(png(1000));
+      });
+      render(
+        <InMessage>
+          <FilePart path={SHOT} eagerPreview />
+        </InMessage>,
+      );
+      await screen.findByText("preview unavailable");
+      busy = false;
+      fireEvent.click(screen.getByRole("button"));
+      expect((await screen.findByAltText("1-top.png")).getAttribute("src")).toBe(full());
+      await waitFor(() =>
+        expect(screen.getByAltText("Thumbnail: 1-top.png").getAttribute("src")).toBe(webp()),
+      );
+    });
+
+    test("an image the node could not convert shows its original", async () => {
+      invokeMock.mockImplementation(async (_name: string, args: PinArgs) => {
+        if (args.thumbnail) throw new Error(IMAGE_THUMBNAIL_FAILURES.unavailable);
+        return pinResponse(png(1000));
+      });
+      const { id, part } = pipelineImagePart("/tmp/odd.png");
+      render(
+        <InMessage messageId={id}>
+          <DroppingOwner part={part} />
+        </InMessage>,
+      );
+      expect((await screen.findByAltText("Thumbnail: /tmp/odd.png")).getAttribute("src")).toBe(
+        full(),
+      );
+      expect(
+        calls(TRANSCRIPT_MEDIA_PIN_COMMAND).map((call) => (call[1] as PinArgs).thumbnail),
+      ).toEqual([true, undefined]);
+    });
+
+    test("an unsupported source still fails closed", async () => {
+      invokeMock.mockRejectedValue(new Error(IMAGE_THUMBNAIL_FAILURES.unsupported));
+      const { id, part } = pipelineImagePart("/tmp/disguised.png");
+      render(
+        <InMessage messageId={id}>
+          <DroppingOwner part={part} />
+        </InMessage>,
+      );
+      expect(await screen.findByText("row dropped")).toBeTruthy();
+      expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
+      expect(calls("read_file_base64")).toHaveLength(0);
+    });
+
+    test("an image above the decode ceiling says so on the tile and in the viewer", async () => {
+      invokeMock.mockRejectedValue(new Error(IMAGE_THUMBNAIL_FAILURES.tooLarge));
+      render(
+        <InMessage>
+          <FilePart path={SHOT} eagerPreview />
+        </InMessage>,
+      );
+      expect(await screen.findByText("image too large to preview")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button"));
+      expect(await screen.findByText(/the image is too large to preview/)).toBeTruthy();
+      // The node already refused it: the original is not transferred.
+      expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
+    });
+
+    test("an original above the decode ceiling says so in the viewer", async () => {
+      invokeMock.mockImplementation(async (_name: string, args: PinArgs) =>
+        args.thumbnail ? pinResponse(png(60), { thumbnail: true }) : pinResponse(png(5_000_000)),
+      );
+      render(
+        <InMessage>
+          <FilePart path={SHOT} eagerPreview />
+        </InMessage>,
+      );
+      await screen.findByAltText("Thumbnail: 1-top.png");
+      fireEvent.click(screen.getByRole("button"));
+      expect(await screen.findByText(/the image is too large to preview/)).toBeTruthy();
+    });
+  });
+
+  test.each([
+    ["a vector path", { path: "/worktrees/app/icon.svg" }],
+    ["a caption that hides a vector path", { path: "/worktrees/app/icon.svg", filename: "Image" }],
+    [
+      "an icon file URL",
+      { path: "/worktrees/app/favicon", fileUrl: "file:///worktrees/app/favicon.ico" },
+    ],
+    ["a bitmap", { path: "/worktrees/app/shot.bmp" }],
+    ["a TIFF", { path: "/worktrees/app/scan.tif" }],
+  ])("%s keeps the browser's decoder and is never resized", async (_label, props) => {
+    invokeMock.mockImplementation(async () => pinResponse(png(80)));
+    render(
+      <InMessage>
+        <FilePart {...props} alwaysImage eagerPreview />
+      </InMessage>,
+    );
+    await waitFor(() => expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1));
+    expect((calls(TRANSCRIPT_MEDIA_PIN_COMMAND)[0]![1] as PinArgs).thumbnail).toBeUndefined();
+  });
+
+  test("inline data is shown as it is, never sent for a thumbnail", async () => {
+    const inline = "data:image/png;base64,iVBORw0KGgo=";
+    render(
+      <InMessage>
+        <FilePart path="shot.png" fileUrl={inline} eagerPreview />
+      </InMessage>,
+    );
+    expect((await screen.findByAltText("Thumbnail: shot.png")).getAttribute("src")).toBe(inline);
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(0);
+  });
+
+  test("a remote URL opens as it is, never sent for a thumbnail", async () => {
+    const remote = "https://example.com/shot.png";
+    render(
+      <InMessage>
+        <FilePart path="shot.png" fileUrl={remote} eagerPreview />
+      </InMessage>,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    expect((await screen.findByAltText("shot.png")).getAttribute("src")).toBe(remote);
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(0);
   });
 });
 

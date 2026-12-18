@@ -149,6 +149,9 @@ export function cachedToolDetails(detailRef: string): NativeAgentToolDetails | u
 }
 
 export function cacheToolDetails(details: NativeAgentToolDetails): void {
+  // A thumbnail's fileDataUrl is a tile preview, never the full detail: a
+  // cached one would be served to the next original read of this reference.
+  if (details.thumbnail) return;
   const bytes = new TextEncoder().encode(JSON.stringify(details)).byteLength;
   const previous = toolDetailBrowserCache.get(details.detailRef);
   if (previous) {

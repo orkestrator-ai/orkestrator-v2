@@ -76,3 +76,34 @@ export interface TranscriptMediaPinResponse extends TranscriptMediaSnapshot {
   byteLength: number;
   dataBase64: string;
 }
+
+/**
+ * Why a node could not make a thumbnail. The text crosses the command
+ * boundary inside an error message, so the renderer matches on it.
+ */
+export const IMAGE_THUMBNAIL_FAILURES = {
+  /** The node's resize queue is full. Retry shortly; nothing is wrong with the image. */
+  busy: "Image thumbnail capacity exceeded",
+  /** The image declares more pixels than the decode ceiling. */
+  tooLarge: "Image exceeds the preview decode limit",
+  /** The bytes are not a raster image the decoder may read. Fail closed. */
+  unsupported: "Unsupported thumbnail source",
+  /** The decoder could not resize it. The browser may still display the original. */
+  unavailable: "Image thumbnail unavailable",
+} as const;
+
+export type ImageThumbnailFailure = keyof typeof IMAGE_THUMBNAIL_FAILURES;
+
+/** Which thumbnail failure an error reports, or null when it is another error. */
+export function imageThumbnailFailure(error: unknown): ImageThumbnailFailure | null {
+  const message =
+    typeof error === "string"
+      ? error
+      : error && typeof error === "object" && "message" in error
+        ? String((error as { message: unknown }).message)
+        : "";
+  for (const kind of Object.keys(IMAGE_THUMBNAIL_FAILURES) as ImageThumbnailFailure[]) {
+    if (message.includes(IMAGE_THUMBNAIL_FAILURES[kind])) return kind;
+  }
+  return null;
+}

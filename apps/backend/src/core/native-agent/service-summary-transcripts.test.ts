@@ -8,6 +8,8 @@
  * projection refreshes and interactive snapshots.
  */
 import { describe, expect, mock, test } from "bun:test";
+import sharp from "sharp";
+import { IMAGE_THUMBNAIL_FAILURES } from "@orkestrator/protocol/transcript-media-pins";
 import {
   bridgeTranscriptPageCursorFor,
   bridgeTranscriptPageWithEarlier,
@@ -232,6 +234,84 @@ describe("summary transcripts", () => {
       },
     );
   });
+
+  test.each([
+    ["a resizable image", true],
+    ["an image the resizer cannot convert", false],
+  ] as const)(
+    "a remote image detail (%s) shares one provider read between its tile and its original",
+    async (_label, decodable) => {
+      const bytes = decodable
+        ? await sharp({ create: { width: 900, height: 600, channels: 3, background: "red" } })
+            .png()
+            .toBuffer()
+        : // A PNG signature over garbage: sniffed as a raster, refused by the decoder.
+          Buffer.concat([
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+            Buffer.alloc(256 * 1024, 7),
+          ]);
+      const dataUrl = `data:image/png;base64,${bytes.toString("base64")}`;
+      const history = {
+        messages: [
+          { ...message("prompt"), role: "user" as const },
+          message("m1", [
+            {
+              type: "image",
+              content: "shot.png",
+              filename: "shot.png",
+              fileUrl: dataUrl,
+              sourcePartId: "m1:0",
+            },
+          ]),
+        ],
+        epoch: 1,
+        revision: 1,
+      };
+      const { stub } = summaryProvider(history);
+      await withService(
+        { prefix: "orkestrator-summary-image-", provider: async () => stub.provider },
+        async ({ service }) => {
+          await service.ensureSession(identity);
+          const update = await service.getTranscriptUpdate({
+            ...identity,
+            viewVersion: 1,
+            liveWindow,
+            forceSnapshot: true,
+          });
+          if (update.status !== "snapshot") throw new Error("expected a snapshot");
+          const detailRef = (update.value.messages[1] as TestMessage).parts[0]!.detailRef as string;
+          expect(typeof detailRef).toBe("string");
+          const [tile, original] = await Promise.allSettled([
+            service.getProjectionToolDetails({ ...identity, detailRef, thumbnail: true }),
+            service.getProjectionToolDetails({ ...identity, detailRef }),
+          ]);
+          expect(stub.transcriptDetail).toHaveBeenCalledTimes(1);
+          expect(original).toEqual({
+            status: "fulfilled",
+            value: { detailRef, fileDataUrl: dataUrl },
+          });
+          if (decodable) {
+            if (tile.status !== "fulfilled") throw tile.reason;
+            expect(tile.value.thumbnail).toBe(true);
+            expect(tile.value.fileDataUrl).toStartWith("data:image/webp;base64,");
+            const resized = Buffer.from(tile.value.fileDataUrl!.split(",")[1]!, "base64");
+            expect(await sharp(resized).metadata()).toMatchObject({ width: 576, height: 384 });
+          } else {
+            expect(tile.status).toBe("rejected");
+            expect((tile as PromiseRejectedResult).reason.message).toBe(
+              IMAGE_THUMBNAIL_FAILURES.unavailable,
+            );
+          }
+          // The cached detail is still the original, whatever the tile did.
+          expect(await service.getProjectionToolDetails({ ...identity, detailRef })).toEqual({
+            detailRef,
+            fileDataUrl: dataUrl,
+          });
+          expect(stub.transcriptDetail).toHaveBeenCalledTimes(1);
+        },
+      );
+    },
+  );
 
   test("a reference whose body changed reports it gone rather than serving the new body", async () => {
     const history = {

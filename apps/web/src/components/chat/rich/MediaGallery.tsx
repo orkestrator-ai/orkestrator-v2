@@ -23,12 +23,29 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { openInBrowser } from "@/lib/backend";
 import { artifactFilename, downloadBase64 } from "@/lib/chat/artifact-download";
 import { useDialogFocusReturn } from "@/lib/dialog-focus";
-import type { GalleryItem } from "@/lib/chat/rich-markdown/media-gallery-registry";
-import { dataUrlBase64, dataUrlMime, fileExtension } from "@/lib/chat/rich-markdown/media-types";
+import type { GalleryItem, GalleryLoad } from "@/lib/chat/rich-markdown/media-gallery-registry";
+import {
+  dataUrlBase64,
+  dataUrlMime,
+  fileExtension,
+  ImageTooLargeError,
+} from "@/lib/chat/rich-markdown/media-types";
 import { cn } from "@/lib/utils";
 import { clamp, panOffset, STEP, wheelGesture, zoomedScale } from "./media-gallery-zoom";
 
 type Zoom = { mode: "fit" } | { mode: "free"; scale: number; x: number; y: number };
+
+/** What an item resolved to: bytes (with an optional caveat), or why there are none. */
+interface LoadedSource {
+  src: string | null;
+  notice?: string;
+  tooLarge?: boolean;
+}
+
+function loadedSource(loaded: GalleryLoad): LoadedSource {
+  if (loaded === null || typeof loaded === "string") return { src: loaded };
+  return { src: loaded.src, notice: loaded.notice };
+}
 
 function canCopyImages(): boolean {
   if (typeof window === "undefined") return false;
@@ -72,9 +89,9 @@ export function MediaGalleryDialog({
     Math.min(Math.max(0, initialIndex), Math.max(0, items.length - 1)),
   );
   const item = items[index];
-  const [sources, setSources] = useState<ReadonlyMap<GalleryItem, string | null>>(() => {
+  const [sources, setSources] = useState<ReadonlyMap<GalleryItem, LoadedSource>>(() => {
     const initial = items[initialIndex];
-    return initial && initialSource ? new Map([[initial, initialSource]]) : new Map();
+    return initial && initialSource ? new Map([[initial, { src: initialSource }]]) : new Map();
   });
   const [zoom, setZoom] = useState<Zoom>({ mode: "fit" });
   const [natural, setNatural] = useState<{ width: number; height: number; fit: number } | null>(
@@ -83,7 +100,9 @@ export function MediaGalleryDialog({
   const [failed, setFailed] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
 
-  const src = item ? sources.get(item) : undefined;
+  const loaded = item ? sources.get(item) : undefined;
+  const src = loaded?.src;
+  const notice = loaded?.notice;
 
   // Escape closes even when the key event is delivered at the window rather
   // than through the dialog's own document listener.
@@ -100,11 +119,13 @@ export function MediaGalleryDialog({
     if (!item || sources.has(item)) return;
     let cancelled = false;
     void item.load().then(
-      (loaded) => {
-        if (!cancelled) setSources((current) => new Map(current).set(item, loaded));
+      (result) => {
+        if (!cancelled) setSources((current) => new Map(current).set(item, loadedSource(result)));
       },
-      () => {
-        if (!cancelled) setSources((current) => new Map(current).set(item, null));
+      (error: unknown) => {
+        if (cancelled) return;
+        const tooLarge = error instanceof ImageTooLargeError;
+        setSources((current) => new Map(current).set(item, { src: null, tooLarge }));
       },
     );
     return () => {
@@ -358,7 +379,13 @@ export function MediaGalleryDialog({
           ) : null}
           {src ? (
             <GalleryButton
-              label={remote ? "Open original in browser" : "Download original"}
+              label={
+                remote
+                  ? "Open original in browser"
+                  : notice
+                    ? "Download current file"
+                    : "Download original"
+              }
               onClick={download}
             >
               {remote ? <ExternalLink /> : <Download />}
@@ -368,6 +395,15 @@ export function MediaGalleryDialog({
             <X />
           </GalleryButton>
         </div>
+        {notice && src ? (
+          <p
+            className="rounded-md border border-border bg-muted/50 px-2 py-1 text-xs text-muted-foreground"
+            role="note"
+            data-media-state="replaced"
+          >
+            {notice}
+          </p>
+        ) : null}
         <div
           ref={stageRef}
           className={cn(
@@ -384,6 +420,14 @@ export function MediaGalleryDialog({
           {src === undefined ? (
             <span className="m-auto text-sm text-muted-foreground" role="status">
               Loading image…
+            </span>
+          ) : src === null && loaded?.tooLarge ? (
+            <span
+              className="m-auto text-sm text-muted-foreground"
+              role="status"
+              data-media-state="too-large"
+            >
+              {title}: the image is too large to preview.
             </span>
           ) : src === null ? (
             <span

@@ -136,6 +136,21 @@ const MAX_DUPLICATE_PAGE_SKIPS =
  */
 export const HELD_HISTORY_RECONCILE_INTERVAL_MS = 30_000;
 
+// A stalled status or history response must not disable recovery indefinitely.
+// Bound only the wait for a read. A dispatch is always allowed to settle under
+// its original request id, and a late read cannot overwrite a newer attempt.
+async function waitForManualRead<T>(read: Promise<T>, name: string): Promise<T> {
+  const timeout = Promise.withResolvers<never>();
+  const timer = window.setTimeout(() => {
+    timeout.reject(new Error(`Reading the ${name} timed out. Try again.`));
+  }, 15_000);
+  try {
+    return await Promise.race([read, timeout.promise]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 function messagePartCount(message: unknown): number {
   const parts = (message as { parts?: unknown })?.parts;
   return Array.isArray(parts) ? parts.length : 0;
@@ -2169,6 +2184,7 @@ export function useNativeAgentSession<TMessage = unknown>({
   const refresh = useCallback(
     async (options?: {
       manual?: boolean;
+      onStateSettled?: () => void;
       reconcileAfterInFlight?: boolean;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
@@ -2201,8 +2217,14 @@ export function useNativeAgentSession<TMessage = unknown>({
         unreadActivityAt !== undefined &&
         unreadReadRef.current?.activityAt !== unreadActivityAt;
       const round = background && !readUnread ? options.round : undefined;
-      const send = <T>(command: string, input: object, run: () => Promise<T>): Promise<T> =>
-        round ? round.request(command, input, run) : run();
+      const send = <T>(command: string, input: object, run: () => Promise<T>): Promise<T> => {
+        if (options?.manual === true && (command === "transcript" || command === "session-state"))
+          return waitForManualRead(
+            run(),
+            command === "transcript" ? "transcript" : "session state",
+          );
+        return round ? round.request(command, input, run) : run();
+      };
       // A background read is never worth issuing while the session is still
       // being established: it cannot resolve to anything but `null`, and the
       // per-environment invalidation that triggers most of them fires for every
@@ -2789,6 +2811,8 @@ export function useNativeAgentSession<TMessage = unknown>({
           })();
         }
 
+        if (options?.onStateSettled)
+          void stateRead.then(options.onStateSettled, options.onStateSettled);
         await Promise.allSettled([transcriptRead, stateRead]);
         if (
           stillCurrent() &&
@@ -3963,6 +3987,14 @@ export function useNativeAgentSession<TMessage = unknown>({
     await backendForScope(scope).retryPromptQueueDispatch(queueKey);
     return refresh();
   }, [scope, queueKey, refresh]);
+  // Only session state says whether the parked request still needs a decision.
+  // Let transcript hydration finish independently. The whole refresh also
+  // settles the wait on early exits (no state request was made).
+  const refreshAfterRecovery = useCallback(async () => {
+    const state = Promise.withResolvers<void>();
+    await Promise.race([state.promise, refresh({ manual: true, onStateSettled: state.resolve })]);
+  }, [refresh]);
+
   const retryRecoverableDispatch = useCallback(async () => {
     const requestId = projectionRef.current?.recoverableDispatch?.requestId;
     if (!requestId) {
@@ -3976,12 +4008,19 @@ export function useNativeAgentSession<TMessage = unknown>({
         requestId,
       });
       if (outcome.outcome !== "unknown") pendingDispatchRef.current = null;
-      await refresh();
+      await refreshAfterRecovery();
       return outcome;
     } finally {
       endDispatching();
     }
-  }, [scope, beginDispatching, beginProjectionMutation, endDispatching, identity, refresh]);
+  }, [
+    scope,
+    beginDispatching,
+    beginProjectionMutation,
+    endDispatching,
+    identity,
+    refreshAfterRecovery,
+  ]);
   /**
    * Stop a parked dispatch from blocking the session without re-sending it.
    *
@@ -3999,12 +4038,19 @@ export function useNativeAgentSession<TMessage = unknown>({
         requestId,
       });
       pendingDispatchRef.current = null;
-      await refresh();
+      await refreshAfterRecovery();
       return outcome;
     } finally {
       endDispatching();
     }
-  }, [scope, beginDispatching, beginProjectionMutation, endDispatching, identity, refresh]);
+  }, [
+    scope,
+    beginDispatching,
+    beginProjectionMutation,
+    endDispatching,
+    identity,
+    refreshAfterRecovery,
+  ]);
   const listResumable = useCallback(
     (options?: { includeArchived?: boolean }) =>
       backendForScope(scope).listNativeAgentResumableSessions({ ...identity, ...options }),

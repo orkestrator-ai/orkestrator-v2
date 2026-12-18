@@ -4,6 +4,7 @@
  * instead of a second provider read; nothing else changes.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout.js";
 import { NativeAgentProgressiveReads, OBSERVED_SETTLED_SHARE_MS } from "./progressive-reads.js";
 
 const SESSION = "env\u0000claude\u0000tab";
@@ -29,6 +30,79 @@ function reads() {
   };
   return { instance, projectionEpochs, read, providerReads: () => providerReads };
 }
+
+describe("forced reads under load", () => {
+  test("Retry waits for capacity and equivalent requests share the first free slot", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    const refresh = (force: boolean) =>
+      r.instance.progressiveReadCovering(KEY, SESSION, 0, force, r.read);
+    await expect(refresh(false)).rejects.toThrow("overloaded");
+    const retries = Promise.all([refresh(true), refresh(true)]);
+    expect(r.providerReads()).toBe(0);
+    gate.resolve();
+    await Promise.all(busy);
+    expect(await retries).toEqual([{ value: 1 }, { value: 1 }]);
+    expect(r.providerReads()).toBe(1);
+  });
+
+  test("a forced read can recover from the per-key join limit", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 33 }, () =>
+      r.instance.progressiveRead(KEY, () => gate.promise, SESSION),
+    );
+    await expect(r.instance.progressiveRead(KEY, r.read, SESSION)).rejects.toThrow("overloaded");
+    const retry = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+    gate.resolve();
+    await Promise.all(busy);
+    expect(await retry).toEqual({ value: 1 });
+    expect(r.instance.forTesting().progressiveReadWaiterCount()).toBe(0);
+  });
+
+  test("caps the queue and cancels waiting retries on shutdown", async () => {
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    const retry = () => r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+    const queued = Promise.allSettled(Array.from({ length: 32 }, retry));
+    try {
+      await expect(retry()).rejects.toThrow("overloaded");
+      const settling = r.instance.settle();
+      expect((await queued).every((answer) => answer.status === "rejected")).toBe(true);
+      gate.resolve();
+      await settling;
+      expect(r.providerReads()).toBe(0);
+    } finally {
+      gate.resolve();
+      await Promise.all(busy);
+    }
+  });
+
+  test("a timed out retry never runs later", async () => {
+    const r = reads();
+    const timeout = installControlledTimeout(2_000);
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 8 }, (_, i) =>
+      r.instance.progressiveRead(String(i), () => gate.promise),
+    );
+    try {
+      const retry = r.instance.progressiveReadCovering(KEY, SESSION, 0, true, r.read);
+      expect(timeout.advance()).toBe(1);
+      await expect(retry).rejects.toThrow("overloaded");
+    } finally {
+      gate.resolve();
+      await Promise.all(busy);
+      timeout.restore();
+    }
+    expect(r.providerReads()).toBe(0);
+  });
+});
 
 describe("observed settled reads", () => {
   test("an unobserved session reads the provider every time", async () => {

@@ -139,6 +139,10 @@ export class NativeAgentProgressiveSessionState {
       this.host.hasPendingSessionMutation(resolved.key) &&
       !resolved.session.dispatchedRequestIds?.length &&
       !resolved.session.resumeIdentity;
+    // A parked steer holds the same session lease during delivery and journal
+    // checks. Queue the identity in order, but don't tie up a read slot waiting
+    // for that lease: the state view itself carries the recovery controls.
+    const deferCapture = deferRuntimeHealth || Boolean(resolved.session.pendingSteer);
     timer?.sourceStarted();
     const readSnapshot = () =>
       resolved.provider.sessionStateSnapshot
@@ -159,7 +163,7 @@ export class NativeAgentProgressiveSessionState {
         : this.context.resumeIdentity.read(
             resolved.session,
             readSnapshot,
-            deferRuntimeHealth ? { awaitCapture: false } : undefined,
+            deferCapture ? { awaitCapture: false } : undefined,
           ),
       this.context.parts.pendingInteractions(
         input.seedSession ? { ...resolved, transient: true } : resolved,

@@ -39,6 +39,97 @@ function teardown(context: Pick<CommandContext, "storage" | "nativeAgents">) {
 }
 
 describe("resume identity observation and teardown interleavings", () => {
+  test("session state stays readable while a steer holds the session lease", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let resumableSessionId = "thread-steer";
+    const stub = createProviderStub("codex", {
+      sessionStateSnapshot: async () => ({ status: "running", resumableSessionId }),
+    });
+    stub.provider.activeSteerRun = async () => ({ state: "running", runId: "run-1" });
+    stub.provider.steerStatus = async () => "unknown";
+    stub.provider.performSessionAction = async () => {
+      started.resolve();
+      await release.promise;
+      return { outcome: "unknown" };
+    };
+    await withService(
+      { prefix: "ork-resume-steer-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const session = await service.ensureSession(identity);
+        await storage.recordNativeAgentSessionResumeIdentity(
+          key,
+          session.providerSessionId,
+          "thread-before",
+        );
+        const steer = service.steerMailInject({ ...identity, requestId: "steer-1", text: "mail" });
+        const captures: string[] = [];
+        const captureQueued = Promise.withResolvers<void>();
+        const record = storage.recordNativeAgentSessionResumeIdentity.bind(storage);
+        storage.recordNativeAgentSessionResumeIdentity = (...args) => {
+          const written = record(...args);
+          captures.push(args[2]);
+          captureQueued.resolve();
+          return written;
+        };
+        try {
+          await started.promise;
+          const state = service.getSessionStateUpdate({
+            ...identity,
+            viewVersion: 1,
+            forceSnapshot: true,
+          });
+          await captureQueued.promise;
+          // All remaining work uses the in-memory provider and the loaded queue.
+          // Give those continuations a turn without releasing the write lease.
+          expect(
+            await Promise.race([
+              state,
+              new Promise((resolve) => setImmediate(() => resolve("blocked"))),
+            ]),
+          ).toMatchObject({
+            status: "snapshot",
+            value: { recoverableDispatch: { kind: "steer", requestId: "steer-1" } },
+          });
+          // Repeated polls while the same steer is blocked must not fill the
+          // identity observer's 32-entry lane with copies of the same write.
+          for (let poll = 0; poll < 40; poll++) {
+            resumableSessionId = poll === 38 ? "thread-other" : "thread-steer";
+            const next = await service.getSessionStateUpdate({
+              ...identity,
+              viewVersion: 1,
+              forceSnapshot: true,
+            });
+            expect(next.status).toBe("snapshot");
+          }
+          expect(captures).toEqual(["thread-steer", "thread-other", "thread-steer"]);
+        } finally {
+          release.resolve();
+          await steer;
+        }
+        const saved = await storage.getNativeAgentSessionAfterMutations(key);
+        expect(saved && nativeAgentSessionResumeIdentity(saved)).toBe("thread-steer");
+        expect(saved?.pendingSteer?.requestId).toBe("steer-1");
+        const recovery = { ...identity, requestId: "steer-1" };
+        expect(await service.retryRecoverableDispatch(recovery)).toMatchObject({
+          outcome: "unknown",
+          requestId: "steer-1",
+        });
+        expect(await service.discardRecoverableDispatch(recovery)).toEqual({ discarded: true });
+        const refreshed = await service.getSessionStateUpdate({
+          ...identity,
+          viewVersion: 1,
+          forceSnapshot: true,
+        });
+        expect(refreshed.status).toBe("snapshot");
+        if (refreshed.status === "snapshot") {
+          expect(refreshed.value.turn.phase).toBe("running");
+          expect(refreshed.value.recoverableDispatch).toBeUndefined();
+        }
+      },
+    );
+  });
+
   test("teardown waits for an observed identity queued behind a provider mutation", async () => {
     let missing = false;
     const stub = createProviderStub("codex", {

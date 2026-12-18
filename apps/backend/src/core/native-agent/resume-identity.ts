@@ -8,6 +8,8 @@ type IdentityLane = {
   reads: Promise<unknown>;
   /** Settles once the last capture has been handed to storage. */
   queued: Promise<void>;
+  /** Only consecutive copies of a still-queued steer capture can be skipped. */
+  deferredSteer?: { requestId: string; resumable: string };
   count: number;
 };
 
@@ -20,10 +22,9 @@ type IdentityLane = {
  * order, and storage runs a session's writes in the order they were handed to
  * it (one FIFO lease per session key), so an older identity never lands after
  * a newer one. A caller that must not wait behind a session mutation (the
- * opening Codex state read, whose capture queues behind the first send's
- * lease) passes `awaitCapture: false`: it answers once its capture is queued
- * rather than written, so teardown's after-mutations read, taken later on the
- * same lease, still observes it.
+ * opening Codex state read or a pending steer's state read) passes `awaitCapture: false`.
+ * It answers once its capture is queued, so teardown's after-mutations read,
+ * taken later on the same lease, still observes it.
  */
 export class NativeAgentResumeIdentityObserver {
   private readonly pending = new Map<string, IdentityLane>();
@@ -57,7 +58,9 @@ export class NativeAgentResumeIdentityObserver {
     const queued = lane.queued
       .then(() => snapshot)
       .then(
-        (value) => ({ written: this.capture(session, value) }),
+        (value) => ({
+          written: this.capture(session, value, lane, options.awaitCapture === false),
+        }),
         () => ({ written: Promise.resolve() }),
       );
     lane.queued = queued.then(() => undefined);
@@ -72,12 +75,28 @@ export class NativeAgentResumeIdentityObserver {
   }
 
   /** Hands the snapshot's identity to storage; the result never rejects. */
-  private capture(session: PersistedNativeAgentSession, value: IdentitySnapshot): Promise<void> {
+  private capture(
+    session: PersistedNativeAgentSession,
+    value: IdentitySnapshot,
+    lane: IdentityLane,
+    deferred: boolean,
+  ): Promise<void> {
     if (value.status === "missing" || typeof value.resumableSessionId !== "string") {
       return Promise.resolve();
     }
     const resumable = value.resumableSessionId.trim();
     if (!resumable) return Promise.resolve();
+    // A slow steer can span dozens of polls. One queued write already
+    // covers the same identity, but A -> B -> A must still enqueue all three.
+    const requestId = deferred && session.pendingSteer?.requestId;
+    if (
+      requestId &&
+      lane.deferredSteer?.requestId === requestId &&
+      lane.deferredSteer.resumable === resumable
+    )
+      return Promise.resolve();
+    const capture = requestId ? { requestId, resumable } : undefined;
+    lane.deferredSteer = capture;
     // Storage failures remain best effort so they do not hide a live transcript.
     try {
       return this.storage
@@ -85,8 +104,12 @@ export class NativeAgentResumeIdentityObserver {
         .then(
           () => undefined,
           () => undefined,
-        );
+        )
+        .finally(() => {
+          if (lane.deferredSteer === capture) lane.deferredSteer = undefined;
+        });
     } catch {
+      lane.deferredSteer = undefined;
       return Promise.resolve();
     }
   }

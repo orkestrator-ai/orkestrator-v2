@@ -36,7 +36,8 @@ import {
   resetAgentHandoffCache,
   type AgentHandoffSnapshot,
 } from "@/lib/agent-handoff";
-import { FakeClock } from "@/lib/testing/read-coordinator";
+import { installSessionWaitClock } from "./session-wait-clock.test-support";
+import type { FakeClock } from "@/lib/testing/read-coordinator";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { mockToast, mockToastError, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
@@ -186,6 +187,12 @@ mock.module("@/lib/backend", () => ({
       ? { id: snapshot.id, environmentId: snapshot.environmentId, version: 1, snapshot }
       : null;
   },
+  retryNativeAgentDispatch: async () => ({
+    outcome: "unknown",
+    requestId: "steer-1",
+    error: "Delivery still unknown",
+  }),
+  discardNativeAgentDispatch: async () => ({ discarded: true }),
   dispatchNativeAgentIntent: dispatchNativeAgentIntentMock,
   stopNativeAgentBackgroundTask: stopNativeAgentBackgroundTaskMock,
   getNativeAgentModelCatalog: async () => [],
@@ -430,38 +437,69 @@ async function expectUnsent(feedback: RegExp) {
   expect(dispatched).toEqual([]);
 }
 
-function installHeldSubmitClock() {
-  const clock = new FakeClock();
-  const startedAt = Date.now();
-  const now = spyOn(Date, "now").mockImplementation(() => startedAt + clock.time);
-  const realTimeout = window.setTimeout.bind(window);
-  const realClearTimeout = window.clearTimeout.bind(window);
-  const handles = new Set<number>();
-  const originalTimeout = window.setTimeout;
-  const originalClearTimeout = window.clearTimeout;
-  window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
-    if (delay !== undefined && delay > 14_000 && delay <= 15_000 && typeof handler === "function") {
-      const handle = -clock.setTimeout(() => handler(...args), delay);
-      handles.add(handle);
-      return handle;
-    }
-    return realTimeout(handler, delay, ...args);
-  }) as typeof window.setTimeout;
-  window.clearTimeout = ((handle?: number) => {
-    if (handle !== undefined && handles.delete(handle)) clock.clearTimeout(-handle);
-    else realClearTimeout(handle);
-  }) as typeof window.clearTimeout;
-  return {
-    clock,
-    restore: () => {
-      window.setTimeout = originalTimeout;
-      window.clearTimeout = originalClearTimeout;
-      now.mockRestore();
-    },
-  };
-}
-
 describe("AgentNativeTab progressive controller", () => {
+  test("read Retry refreshes a parked steer without re-adopting or sending the draft", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const deadline = installSessionWaitClock();
+    try {
+      const parked = () =>
+        stateSnapshot("parked", {
+          turn: { phase: "running" },
+          recoverableDispatch: {
+            kind: "steer",
+            requestId: "steer-1",
+            createdAt: "2026-12-01T00:00:00Z",
+          },
+        });
+      transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Saved reply")])];
+      fallbackStateRead = async () => parked();
+      renderTab();
+      await screen.findByRole("button", { name: "Retry steer" });
+      const overload = "Native agent read is overloaded";
+      fallbackStateRead = async () => ({
+        viewVersion: 1,
+        status: "unavailable",
+        retryable: true,
+        error: overload,
+      });
+      await pollUntil(clock, () => expect(screen.getByText(overload)).toBeTruthy());
+      const composer = screen.getByRole("textbox");
+      fireEvent.input(composer, { target: { textContent: "New draft" } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+      await screen.findByText(/Resolve the unconfirmed message above/);
+      expect(screen.getByText(overload)).toBeTruthy();
+      adoptionRead = mock(async () => ({}));
+      stateUpdates = [neverSettlingState()];
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(deadline.clock.pending).toBe(1));
+      await act(() => deadline.clock.advance(15_000));
+      await screen.findByText(/Reading the session state timed out/);
+      fallbackStateRead = async () => parked();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true),
+      );
+      expect(adoptionRead).not.toHaveBeenCalled();
+      expect(transcriptInputs.at(-1)?.forceSnapshot).toBe(true);
+      transcriptUpdates = [neverSettlingTranscript(), neverSettlingTranscript()];
+      fireEvent.click(screen.getByRole("button", { name: "Retry steer" }));
+      await screen.findByText("Delivery still unknown");
+      fallbackStateRead = async () => stateSnapshot("clear");
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Retry steer" }) === null).toBe(true),
+      );
+      expect(screen.queryByText(/Resolve the unconfirmed message above/) === null).toBe(true);
+      expect(currentDraft().text).toBe("New draft");
+      expect(dispatched).toEqual([]);
+      await act(() => deadline.clock.advance(15_000));
+      expect(deadline.clock.pending).toBe(0);
+    } finally {
+      deadline.restore();
+      resetReadCoordinatorForTests();
+    }
+  });
+
   test("orders cleanup notices with rowless tasks and pinned settled cards using transcript anchors", async () => {
     identity.platform = "claude";
     const launch: TestMessage = {
@@ -894,7 +932,7 @@ describe("AgentNativeTab progressive controller", () => {
     stateUpdates = [() => heldState.promise];
     renderTab();
     await waitFor(() => expect(screen.getByText("Readable")).toBeTruthy());
-    const { clock, restore } = installHeldSubmitClock();
+    const { clock, restore } = installSessionWaitClock();
     try {
       await holdMessage("expired message");
       expect(clock.pending).toBe(1);
@@ -927,7 +965,7 @@ describe("AgentNativeTab progressive controller", () => {
       stateUpdates = [() => heldState.promise];
       const view = renderTab();
       await waitFor(() => expect(screen.getByText("Readable")).toBeTruthy());
-      const { clock, restore } = installHeldSubmitClock();
+      const { clock, restore } = installSessionWaitClock();
       try {
         await holdMessage("pending message");
         expect(clock.pending).toBe(1);
@@ -1047,7 +1085,7 @@ describe("AgentNativeTab progressive controller", () => {
     stateUpdates = [() => heldState.promise];
     renderTab();
     await waitFor(() => expect(screen.getByText("Readable")).toBeTruthy());
-    const { clock, restore } = installHeldSubmitClock();
+    const { clock, restore } = installSessionWaitClock();
     try {
       await holdMessage("waiting for recovery");
       const heldAt = currentDraft().heldSubmit!.heldAt;

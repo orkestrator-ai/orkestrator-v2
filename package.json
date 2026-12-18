@@ -1,6 +1,6 @@
 {
   "name": "orkestrator-ai",
-  "version": "2.42.0-beta",
+  "version": "2.42.1-beta",
   "private": true,
   "workspaces": [
     "apps/*",

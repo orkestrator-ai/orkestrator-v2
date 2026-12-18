@@ -1,0 +1,520 @@
+#!/bin/sh
+# Run from the repository root. No real client, daemon, network or shell rc.
+set -eu
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+export HOME="$fixture/test home" SHELL=/bin/zsh
+export installer="$PWD/apps/web-public/public/worker.sh"
+bin=$fixture/bin
+mkdir "$bin" "$HOME"
+cp tests/unit/portable-worker/docker "$bin/"
+cat >"$bin/curl" <<'CURL'
+#!/bin/sh
+if [ ! -f attempted ]; then touch attempted; exit 1; fi
+touch ready
+CURL
+cat >"$bin/tailscale" <<'TAILSCALE'
+#!/bin/sh
+echo 'orkworker_secret-canary' >&2
+if [ ! -f signed-in ]; then
+  printf '\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/fixture\n\n' >&2
+  touch signed-in
+fi
+TAILSCALE
+echo '#!/bin/sh' >"$bin/sleep"
+chmod +x "$bin"/*
+# Keep even the missing-Docker test isolated from system binaries in PATH.
+for tool in awk bash cat chmod grep hostname ln mkdir mktemp mv readlink rm rmdir seq sh tail touch tr uname; do
+  ln -s "$(command -v "$tool")" "$bin/$tool"
+done
+host_path=$PATH
+export PATH="$bin"
+cd "$HOME"
+command=$HOME/.local/bin/ork-worker
+config=$HOME/.config/ork-worker
+repo=ghcr.io/orkestrator-ai/orkestrator-v2-worker
+printf '%064d\n' 1 >sha
+first=$repo@sha256:$(cat sha)
+
+abort() { echo "FAILED: $*"; cat output calls; exit 1; }
+has() { grep -qF -- "$2" "$1" || abort "missing $2 in $1"; }
+lacks() { if grep -qF -- "$2" "$1"; then abort "unexpected $2 in $1"; fi; }
+safe() {
+  lacks output secret-canary
+  lacks output orkworker_
+  lacks calls --privileged
+  lacks calls docker.sock
+  lacks calls seccomp=unconfined
+  lacks calls --publish
+  lacks calls --network=host
+}
+failure() {
+  [ "$(grep -c '^--- ork-worker diagnostics ---' output)" = 1 ] || abort 'expected one diagnostics block'
+  has output '--- end diagnostics ---'
+  lacks output orkpair_
+  safe
+}
+# The fake engine keeps each container as c.<name>: "id status started image owner".
+cid() { read -r value _ <"c.${1:-ork-worker}"; echo "$value"; }
+field() {
+  awk -v n="$1" -v v="$2" '{ $n = v; print }' "c.${3:-ork-worker}" >edited
+  mv edited "c.${3:-ork-worker}"
+}
+no_scratch() {
+  for leftover in v.ork-worker-probe-*; do
+    [ ! -e "$leftover" ] || abort "probe volume left behind: $leftover"
+  done
+}
+fresh() {
+  rm -rf .config .local .zshrc .bashrc .bash_profile .profile
+  rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
+    unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed
+  : >calls
+}
+# Run the actual pipe under a controlling terminal, also on macOS where
+# script(1) takes a command and arguments instead of a command string.
+answer_prompt() {
+  # BSD script sends an extra EOF as soon as its input closes. Keep the
+  # terminal open until the command returns (bounded on a broken fixture).
+  printf '%s\n' "$1"
+  n=0
+  while [ ! -f status ] && [ "$n" -lt 100 ]; do
+    /bin/sleep 0.05
+    n=$((n + 1))
+  done
+}
+terminal() {
+  export test_path="$PATH"
+  cat >run <<'RUN'
+#!/bin/sh
+PATH=$test_path
+export PATH SHELL=/bin/zsh
+if [ -x "$HOME/.local/bin/ork-worker" ]; then
+  . "$HOME/.zshrc"
+  ork-worker
+else
+  cat "$installer" | sh
+fi
+echo "$?" >status
+RUN
+  rm -f status
+  if [ "$(uname -s)" = Darwin ]; then
+    answer_prompt "$1" | PATH=$host_path script -q /dev/null /bin/sh run >raw 2>&1
+  else
+    answer_prompt "$1" | PATH=$host_path SHELL=/bin/sh script -q -c '/bin/sh run' /dev/null >raw 2>&1
+  fi
+  tr -d '\r' <raw >output
+  [ "$(cat status)" = "$2" ] || abort 'unexpected interactive exit status'
+  safe
+}
+
+fresh
+mv "$bin/docker" "$bin/disabled"
+if cat "$installer" | sh >output 2>&1; then abort 'missing docker'; fi
+failure
+has output 'Docker is missing'
+mv "$bin/disabled" "$bin/docker"
+touch offline
+if "$command" >output 2>&1; then abort 'offline docker'; fi
+failure
+has output 'engine unavailable'
+echo 'ok - missing and stopped Docker'
+
+fresh
+echo secret-canary >sha
+if sh "$installer" >output 2>&1; then abort 'malformed digest'; fi
+failure
+has output 'could not verify the pulled worker digest'
+lacks calls 'run '
+printf '%064d\n' 1 >sha
+echo 'ok - unverifiable pull fails before any image runs'
+
+fresh
+touch bootstrap race
+terminal '' 0
+has calls 'worker:release'
+has calls 'worker:2.42.1-beta'
+has calls '--network none --mount type=volume,src=ork-worker-probe-'
+has calls ",dst=/home/bun $first start --check"
+no_scratch
+lacks calls --security-opt
+has calls "src=ork-worker-home,dst=/home/bun $first"
+has output 'https://login.tailscale.com/a/fixture'
+has output 'Settings → Machines.'
+has output 'New worker: choose Add machine → Tailscale / HTTPS'
+has output 'Address and connection'
+has output 'Machine name or HTTPS address: https://ork-worker.example.ts.net'
+has output 'Gateway token of that machine: orkpair_'
+lacks output 'Backend still starting'
+has "$config/settings" "standard ${first##*@} 2 4g 4096"
+[ ! -e "$config/pending" ] || abort 'pending label kept after setup'
+[ ! -e "$config/lock" ] || abort 'lock kept after setup'
+[ -f ready ] || abort 'backend readiness'
+[ "$(grep -c 'worker-pair' calls)" = 2 ] || abort 'retry after backend restart'
+echo 'ok - bootstrap, standard sandbox, TTY login, delayed backend and pairing'
+
+: >calls
+terminal '' 0
+lacks output 'https://login.tailscale.com/'
+lacks calls 'start --check'
+lacks calls 'run '
+lacks calls 'pull '
+lacks calls 'start abcdef'
+has calls 'worker-pair'
+has output 'Worker already added (after a restart or update)'
+has output 'Address and connection'
+"$command" stop >output 2>&1
+has calls 'stop abcdef'
+"$command" >output 2>&1
+has calls 'start abcdef'
+has calls 'logs --since'
+lacks output orkpair_
+: >calls
+rm c.ork-worker
+"$command" >output 2>&1
+has calls "src=ork-worker-home,dst=/home/bun $first"
+lacks calls 'start --check'
+lacks calls 'exec '
+lacks calls 'pull '
+safe
+echo 'ok - repeat while running, stopped and missing, with no pairing when redirected'
+
+touch failpair
+terminal '' 1
+failure
+has output 'could not issue a pairing code'
+rm failpair
+echo 'ok - pairing failure suppresses partial output'
+
+: >calls
+field 2 dead
+id=$(cid)
+"$command" >output 2>&1
+has calls "rm -f $id"
+has calls "src=ork-worker-home,dst=/home/bun $first"
+lacks calls 'volume create'
+field 2 paused
+id=$(cid)
+"$command" >output 2>&1
+has calls "unpause $id"
+lacks calls "start $id"
+echo 'ok - dead container recreated on the same volume, paused one resumed'
+
+: >calls
+touch bootfail
+rm c.ork-worker
+if "$command" >output 2>&1; then abort 'exited worker reported as started'; fi
+failure
+has output 'The worker stopped during startup.'
+lacks output 'Worker started.'
+lacks calls 'exec '
+rm bootfail
+"$command" >output 2>&1
+has output 'Worker started.'
+has calls "start $(cid)"
+echo 'ok - an unattended start fails when the worker exits during boot'
+
+: >calls
+ln -s "$$" "$config/lock"
+if "$command" >output 2>&1; then abort 'concurrent run'; fi
+has output 'Another ork-worker run is in progress'
+[ ! -s calls ] || abort 'a second run touched Docker while the lock was held'
+[ "$(readlink "$config/lock")" = "$$" ] || abort 'a refused run released the holder lock'
+rm "$config/lock"
+ln -s 99999999 "$config/lock"
+"$command" >output 2>&1
+has output 'Worker started.'
+[ ! -e "$config/lock" ] || abort 'stale lock not replaced and released'
+echo 'ok - a held lock refuses a second run before any Docker call; a stale one is replaced'
+
+# The worker has the saved image while another run recreated the old one.
+: >calls
+printf '%064d\n' 9 >other
+field 4 "$repo@sha256:$(cat other)"
+id=$(cid)
+"$command" >output 2>&1
+has output 'does not match the saved image'
+has calls "stop $id"
+has calls "rm $id"
+has calls "src=ork-worker-home,dst=/home/bun $first"
+grep -qF "$first" c.ork-worker || abort 'container image differs from settings'
+rm other
+echo 'ok - a container that does not match the saved image is recreated from it'
+
+fresh
+touch failinspect
+if sh "$installer" >output 2>&1; then abort 'transient inspect failure'; fi
+failure
+has output 'Cannot use ork-worker-home'
+read -r label <"$config/pending"
+[ "$(cat v.ork-worker-home)" = "$label" ] || abort 'pending label does not match the volume'
+"$command" >output 2>&1
+has output 'Worker started.'
+has "$config/settings" "$label standard"
+[ ! -e "$config/pending" ] || abort 'pending label kept after setup'
+fresh
+echo foreign >v.ork-worker-home
+if sh "$installer" >output 2>&1; then abort 'foreign volume'; fi
+failure
+lacks calls '--name ork-worker'
+echo 'ok - interrupted first setup resumes with its own volume, a foreign one is refused'
+
+fresh
+touch tunfail
+if sh "$installer" --accept-relaxed >output 2>&1; then abort 'tun failure'; fi
+failure
+has output 'Relaxed mode cannot fix this'
+has output 'standard=failed-tun-unavailable relaxed=skipped'
+lacks output 'Relaxed mode allows'
+lacks calls 'systempaths=unconfined'
+lacks calls 'worker-seccomp'
+echo 'ok - relaxed mode is never offered for a failure it cannot fix'
+
+fresh
+touch relaxed noprofile
+if sh "$installer" --accept-relaxed >output 2>&1; then abort 'empty seccomp profile'; fi
+failure
+has output 'Could not extract the worker seccomp policy.'
+lacks calls 'systempaths=unconfined'
+[ ! -e "$config/seccomp.json" ] || abort 'empty seccomp profile saved'
+echo 'ok - an empty seccomp extraction stops setup'
+
+fresh
+touch relaxed
+terminal n 1
+failure
+has output 'Allow relaxed mode? [y/N]'
+has output 'relaxed=declined'
+lacks calls 'worker-seccomp'
+lacks calls '--name ork-worker'
+echo 'ok - declined relaxed mode'
+
+fresh
+touch relaxed neither
+if sh "$installer" >output 2>&1; then abort 'missing consent'; fi
+failure
+lacks calls 'worker-seccomp'
+has output 'relaxed=declined'
+if sh "$installer" --accept-relaxed >output 2>&1; then abort 'both probes failed'; fi
+failure
+has output 'standard=failed-namespace-denied relaxed=failed-proc-mount-failed'
+lacks calls '--name ork-worker'
+no_scratch
+"$command" doctor >output 2>&1
+failure
+has output 'relaxed=failed-proc-mount-failed'
+echo 'ok - both probes failed, diagnostics retained'
+
+rm neither
+"$command" --accept-relaxed >output 2>&1
+has calls 'systempaths=unconfined'
+lacks output 'Allow relaxed mode?'
+lacks output orkpair_
+lacks calls 'worker-pair'
+safe
+echo 'ok - unattended consent starts without disclosing a pairing code'
+
+fresh
+touch relaxed
+terminal y 0
+has output 'weakens isolation'
+[ "$(grep -c 'Allow relaxed mode?' output)" = 1 ] || abort 'expected exactly one prompt'
+[ "$(grep -c 'start --check' calls)" = 2 ] || abort 'expected two probes'
+[ "$(grep -c 'systempaths=unconfined' calls)" = 2 ] || abort 'expected relaxed probe and launch'
+has calls "$first cat /usr/local/share/worker-seccomp.json"
+has calls "--security-opt seccomp=$config/seccomp.json --security-opt systempaths=unconfined"
+has "$config/settings" "relaxed ${first##*@} 2 4g 4096"
+no_scratch
+: >calls
+rm c.ork-worker
+terminal '' 0
+lacks output 'Allow relaxed mode?'
+lacks calls 'start --check'
+has calls 'systempaths=unconfined'
+has calls '--cpus 2 --memory 4g --pids-limit 4096'
+echo 'ok - relaxed consent via terminal and saved sandbox on recreation'
+
+"$command" doctor >output 2>&1
+failure
+has output 'Docker: client 29.0.1, engine 29.0.1 linux/arm64 runc (Desktop)'
+has output 'seccomp=yes'
+has output 'rootless=yes'
+has output 'Container: running'
+has output 'A worker service exited.'
+has output 'relaxed=passed-no-inner-cgroups'
+touch suffixed
+"$command" doctor >output 2>&1
+has output 'Docker: client 20.10.24, engine 20.10.24 linux/arm64'
+lacks output dfsg
+rm suffixed
+echo 'ok - doctor reports only safe metadata, numeric versions and worker milestones'
+
+: >calls
+touch unavailable
+if "$command" update >output 2>&1; then abort 'failed update'; fi
+failure
+lacks calls 'stop '
+rm unavailable
+id=$(cid)
+printf '%064d\n' 2 >sha
+"$command" update >output 2>&1
+has calls "stop $id"
+has calls "rename $id ork-worker-previous"
+has calls "rm $id"
+lacks calls 'volume create ork-worker-home'
+has calls 'systempaths=unconfined'
+has calls "src=ork-worker-home,dst=/home/bun $repo@sha256:$(cat sha)"
+has "$config/settings" "relaxed sha256:$(cat sha)"
+[ ! -e c.ork-worker-previous ] || abort 'old worker kept after a successful update'
+no_scratch
+safe
+echo 'ok - failed pull preserves worker, update pins new digest on same volume'
+
+: >calls
+touch bootstrap
+printf '%064d\n' 1 >bootstrap-sha
+if "$command" update >output 2>&1; then abort 'bootstrap rollback'; fi
+failure
+has output 'The release tag is unavailable. Keeping your current worker.'
+lacks calls 'stop '
+has "$config/settings" "relaxed sha256:$(cat sha)"
+cat sha >bootstrap-sha
+"$command" update >output 2>&1
+has output 'already uses the newest release'
+lacks calls 'rename '
+rm bootstrap bootstrap-sha
+echo 'ok - update refuses a bootstrap rollback and accepts the same bootstrap digest'
+
+: >calls
+id=$(cid)
+printf '%064d\n' 3 >sha
+cat sha >candidatefail
+if "$command" update >output 2>&1; then abort 'candidate failed its probe'; fi
+failure
+has output 'failed the relaxed sandbox check (timeout). Keeping your current worker.'
+lacks calls "stop $id"
+has "$config/settings" "relaxed sha256:$(printf '%064d' 2)"
+rm candidatefail
+echo 'ok - update checks the candidate before touching the running worker'
+
+for fault in bootfail createfail; do
+  : >calls
+  id=$(cid)
+  touch "$fault"
+  if "$command" update >output 2>&1; then abort "replacement $fault"; fi
+  failure
+  has output 'The new worker did not start. Restored the previous worker.'
+  [ "$(cid)" = "$id" ] || abort 'previous worker not restored'
+  has c.ork-worker "running"
+  has c.ork-worker "$repo@sha256:$(printf '%064d' 2)"
+  [ ! -e c.ork-worker-previous ] || abort 'old worker left aside'
+  has "$config/settings" "relaxed sha256:$(printf '%064d' 2)"
+  if [ "$fault" = bootfail ]; then has output 'Replacement worker logs (filtered):'; fi
+  rm "$fault"
+done
+echo 'ok - a replacement that fails to create or boot restores the previous worker and digest'
+
+# An update interrupted before it saved the new digest.
+: >calls
+id=$(cid)
+"$command" stop >output 2>&1
+mv c.ork-worker c.ork-worker-previous
+echo "fedc99 running 2026-12-18T12:00:00Z $repo@sha256:$(cat sha) $(cat v.ork-worker-home)" >c.ork-worker
+"$command" >output 2>&1
+has output 'Restored the previous worker after an interrupted update.'
+has calls 'rm -f fedc99'
+has calls "rename $id ork-worker"
+has calls "start $id"
+[ "$(cid)" = "$id" ] || abort 'interrupted update not rolled back'
+# An update interrupted after it saved the new digest.
+field 2 exited
+mv c.ork-worker c.ork-worker-previous
+echo "fedc98 running 2026-12-18T12:00:00Z $repo@sha256:$(printf '%064d' 2) $(cat v.ork-worker-home)" >c.ork-worker
+"$command" >output 2>&1
+has calls "rm -f $id"
+[ "$(cid)" = fedc98 ] || abort 'committed replacement not kept'
+[ ! -e c.ork-worker-previous ] || abort 'old worker kept after a committed update'
+echo 'ok - an interrupted update resolves to the container its saved digest names'
+
+: >calls
+rm c.ork-worker
+printf '%064d\n' 2 >sha
+"$command" update >output 2>&1
+has output 'already uses the newest release'
+lacks calls 'stop '
+has calls "src=ork-worker-home,dst=/home/bun $repo@sha256:$(printf '%064d' 2)"
+: >calls
+rm c.ork-worker
+printf '%064d\n' 3 >sha
+"$command" update >output 2>&1
+lacks calls 'stop '
+lacks calls 'rename '
+has calls "src=ork-worker-home,dst=/home/bun $repo@sha256:$(cat sha)"
+has "$config/settings" "relaxed sha256:$(cat sha)"
+echo 'ok - update with a missing container recreates it on the same volume and repins'
+
+: >calls
+rm "$config/seccomp.json"
+if "$command" >output 2>&1; then abort 'missing seccomp profile'; fi
+failure
+has output 'The saved seccomp profile is missing.'
+lacks calls 'run '
+echo '{}' >"$config/seccomp.json"
+cat "$config/settings" >settings.saved
+echo 'secret-canary relaxed nonsense' >"$config/settings"
+if "$command" doctor >output 2>&1; then abort 'invalid settings in doctor'; fi
+failure
+has output 'Saved worker settings are invalid.'
+if "$command" >output 2>&1; then abort 'invalid settings in start'; fi
+failure
+has output 'Saved worker settings are invalid.'
+mv settings.saved "$config/settings"
+echo 'ok - corrupt saved state stops with diagnostics'
+
+: >calls
+field 5 foreign
+if "$command" stop >output 2>&1; then abort 'foreign container'; fi
+failure
+lacks calls 'stop '
+lacks calls 'logs '
+rm c.ork-worker v.ork-worker-home
+if "$command" >output 2>&1; then abort 'missing volume'; fi
+failure
+lacks calls 'volume create'
+lacks calls 'run '
+echo 'ok - foreign container and lost volume are left alone'
+
+fresh
+mkdir -p "$fixture/other"
+printf '#!/bin/sh\necho other\n' >"$fixture/other/ork-worker"
+chmod +x "$fixture/other/ork-worker"
+PATH="$fixture/other:$bin" sh "$installer" >output 2>&1
+has output "another ork-worker comes first on your PATH: $fixture/other/ork-worker"
+has output "Run $command instead"
+has output 'Worker started.'
+fresh
+PATH="$HOME/.local/bin:$bin" sh "$installer" >output 2>&1
+lacks output 'another ork-worker'
+lacks output 'Use that path'
+[ ! -e .zshrc ] || abort 'PATH entry added although the command resolves'
+echo 'ok - a different ork-worker first on PATH is reported'
+
+fresh
+# The literal startup line, not an expansion.
+# shellcheck disable=SC2016
+entry='export PATH="$PATH:$HOME/.local/bin"'
+echo '# own login profile' >.bash_profile
+SHELL=/bin/bash sh "$installer" >output 2>&1
+has .bashrc "$entry"
+has .bash_profile "$entry"
+has .bash_profile '# own login profile'
+[ ! -e .profile ] || abort 'created .profile beside .bash_profile'
+[ "$(PATH=$bin sh -c '. "$HOME/.bash_profile"; command -v ork-worker')" = "$command" ] ||
+  abort 'login profile does not resolve ork-worker'
+SHELL=/bin/bash sh "$installer" >output 2>&1
+[ "$(grep -c 'local/bin' .bash_profile)" = 1 ] || abort 'login profile edited twice'
+fresh
+SHELL=/bin/bash sh "$installer" >output 2>&1
+has .profile "$entry"
+[ ! -e .bash_profile ] || abort 'created .bash_profile, which would mask .profile'
+echo 'ok - Bash login shells find the command without masking an existing profile'

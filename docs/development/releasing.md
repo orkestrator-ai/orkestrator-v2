@@ -364,7 +364,9 @@ The comment at the top of the data file repeats these steps.
 runners. It uses the repository workflow token and requires no Tailscale or
 provider credentials. Each runner pushes by digest and tests that digest
 offline. Only after both succeed does the workflow create tags and attest
-the combined manifest. Use the digest from the run summary for deployment.
+the combined manifest. For manual deployment use the digest from the run
+summary. The [portable launcher](../architecture/portable-worker.md#quick-start)
+pins the digest returned by Docker on setup and explicit update.
 
 - **Actions → Publish portable worker → Run workflow** publishes only
   `sha-<full commit>` for the selected ref. The workflow must be on the default
@@ -372,13 +374,17 @@ the combined manifest. Use the digest from the run summary for deployment.
 - For an approved pre-merge test, push a lightweight Git tag with
   `git push origin "HEAD:refs/tags/worker-test-$(git rev-parse HEAD)"`.
   The workflow checks the tag against the commit and publishes only
-  `sha-<full commit>`. This leaves the version tags and `latest` untouched.
+  `sha-<full commit>`. This leaves the version tags, `release` and `latest` untouched.
 - A release tag matching both package versions also publishes the exact
-  version without a leading `v`. Only stable releases update `latest`, in a
-  separate job that holds one repository-wide lock and moves `latest` only
-  when the release is the newest stable tag
-  (`scripts/worker-release-tags.sh newest-stable`), so a slow or rerun older
-  release never moves it backwards.
+  version without a leading `v`. A serialized promotion job moves `release`
+  to the newest published version including prereleases
+  (`scripts/worker-release-tags.sh promote release`). Only stable releases update `latest`, in a
+  separate job that holds one repository-wide lock
+  (`scripts/worker-release-tags.sh promote latest`). Each job leaves its tag
+  alone when a newer version in its channel already has a published worker,
+  so a slow or rerun older release never moves it backwards. A newer Git tag
+  whose worker build failed does not count, and a registry error fails the
+  job rather than moving the tag.
   The release workflow for the development container remains independent.
 
 The first package can be private. Verify anonymous access before recommending

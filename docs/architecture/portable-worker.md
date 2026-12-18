@@ -12,6 +12,93 @@ cannot protect you against its administrator. If those people must never see
 a credential or your source, keep it off this machine. Use a separately
 trusted machine for that work. See [Docker daemon security](https://docs.docker.com/engine/security/).
 
+## Quick start
+
+Use a private, unrecorded terminal on a Mac or Linux host running Docker.
+First [restrict tailnet access](#limit-access-before-signing-in), enable MagicDNS
+and HTTPS, and confirm the operator permits access to `/dev/net/tun`. Leave
+the names `ork-worker` and `ork-worker-home` free. Then paste this once.
+
+```sh
+curl -fsSL https://orkestrator.dev/worker.sh | sh
+```
+
+The [installer](../../apps/web-public/public/worker.sh) checks the standard
+sandbox first. If it fails, **only answer y if the operator approves weaker
+isolation**. The fallback allows extra namespace and mount operations through
+the image's seccomp profile and removes Docker's masking and read-only
+protection of sensitive system paths. This applies to the offline check and
+the running worker. Seccomp stays active. Neither mode uses the host Docker
+socket, privileged mode or a published host port.
+
+Approve the Tailscale link on a trusted device. Verify the name, tag and
+tailnet. When the backend is ready, open **Settings → Machines → Add machine**
+on the trusted command node, choose **Tailscale / HTTPS** and paste the two
+values into the matching fields. Clear **Also save on this device** if shown.
+For a worker that is already added (after a restart or update), open that
+machine instead and save the address and code together as its **Connection
+token** under **Address and connection**: adding it again spends the code and
+is refused. The code works once for two minutes. To get a new code or start
+again later, run just this.
+
+```sh
+ork-worker
+```
+
+The command is installed at `~/.local/bin/ork-worker`. Use that path in the
+current shell if needed. If the command is off PATH, the installer appends a
+PATH entry to `~/.zshrc`, or for Bash to `~/.bashrc` and to the login profile
+Bash reads (`~/.bash_profile` or `~/.bash_login` when one exists, otherwise
+`~/.profile`). If a different `ork-worker` comes first on PATH, the installer
+says so and names the installed path to run instead.
+Rerun the installer to refresh the command itself.
+
+Only one `ork-worker` run works on an installation at a time. A second run
+started meanwhile exits at once without touching Docker or issuing a code.
+A lock left by a run that no longer exists is replaced automatically.
+
+- `ork-worker doctor` prints the same pasteable diagnostics as a failed
+  launch. Share only the delimited block. Unrecognized log lines are filtered.
+- `ork-worker stop` shuts down the container and keeps its home. After
+  restarting, pair the existing machine under **Address and connection**.
+- `ork-worker update` pulls the newest published worker release **including
+  prereleases**, checks it under the saved sandbox, and replaces the container
+  on the same volume. The old container is kept aside, stopped, until the new
+  one boots; if it does not, the old container and its digest are restored.
+  The two never run on the volume together. Run it when idle. The retained
+  backend has its [own updater](#restart-update-and-retire).
+
+Setup and update pull the `release` tag from
+`ghcr.io/orkestrator-ai/orkestrator-v2-worker`. Before that tag exists, setup
+uses `2.42.1-beta`. An update will not roll back to that bootstrap image.
+The command verifies the SHA-256 digest reported by Docker's pull against
+the local image store. This trusts the site and registry. To select a digest
+independently, follow the manual reference below.
+
+The private directory `~/.config/ork-worker/` holds the digest, sandbox mode,
+installation label, limits (2 CPUs or 1 on a single-CPU engine, 4 GiB RAM,
+4096 processes), last probe results and, for relaxed mode, `seccomp.json`.
+Keep this directory and the dedicated `ork-worker-home` Docker volume.
+Relaunch reuses the running or stopped container, resumes a paused one, or
+recreates a missing or dead one, or one whose image differs from the saved
+digest, with those settings. It skips sandbox selection. The image still
+performs its own safety check at boot, and every start, attended or not,
+waits for that boot to finish and fails with diagnostics if the worker exits.
+If setup stops after creating `ork-worker-home` but before saving settings,
+the next run resumes with the same installation label. Relaxed mode is
+offered only for namespace, mount and private-engine failures; a missing
+`/dev/net/tun`, a full disk or a timeout fails without asking.
+
+For an approved unattended setup, append `-s -- --accept-relaxed` to the
+first command's `sh`. Without an interactive terminal the launcher never
+asks for approval, signs in or prints a code. Run `ork-worker` interactively
+to finish pairing.
+
+## Manual reference
+
+Use the following steps instead of the installer for a manually managed
+worker. The command does not take over existing containers or volumes.
+
 ## Get the worker image
 
 Use the digest from a successful [Publish portable worker](../../.github/workflows/publish-worker.yml)
@@ -219,8 +306,8 @@ and check the restricted environment actually starts before sending data.
 | Event | What to do |
 | --- | --- |
 | Remote Orkestrator update | Use the machine's normal [Updates](host-updates.md) controls, preferably when idle. The launcher restarts the backend only. Tailscale, the boot token and private engine stay up. Reapprove temporary grants as needed. |
-| Outer container stopped or restarted | Run `docker start ork-worker` if stopped, then `worker-login` again. On the existing machine under **Address and connection**, save the new Serve address and fresh code together. The controller checks the installation ID. |
-| Outer image change | Rebuild for Docker, Tailscale, OS or bundled Bun changes. Stop the old container and replace it using the same dedicated volume, then sign in and pair again. Each boot records the new image's Bun in `service.json`, so the updater checks releases against the runtime that actually runs them. Never run two installations on one volume. |
+| Outer container stopped or restarted | Run `ork-worker`. For a manual installation run `docker start ork-worker` if stopped, then `worker-login` again. On the existing machine under **Address and connection**, save the new Serve address and fresh code together. The controller checks the installation ID. |
+| Outer image change | Use `ork-worker update` for Docker, Tailscale, OS or bundled Bun changes. For a manual installation stop the old container and replace it using the same dedicated volume, then sign in and pair again. Each boot records the new image's Bun in `service.json`, so the updater checks releases against the runtime that actually runs them. Never run two installations on one volume. |
 | Retirement or suspected compromise | Withdraw tailnet access and remove the device from the admin console. Revoke all exposed credentials at their issuers. Forget the worker on the controller and stop the container. Treat retained volumes and copies as sensitive. |
 
 The home volume keeps the installation ID, projects, backend releases and
@@ -236,6 +323,10 @@ cannot renew either automatically. Inspect the admin console after an
 unclean stop, since removal may be delayed.
 
 ## Offline verification
+
+To exercise the installer, terminal prompts, relaunch and diagnostics against
+a fake Docker client, run
+`mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`.
 
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.

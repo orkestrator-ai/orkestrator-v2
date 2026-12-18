@@ -426,6 +426,7 @@ describe("openLinkExternally", () => {
             serviceId: SERVICE,
             path: "/start?x=1",
           },
+          { nodeId: LEAF },
         ],
         [
           {
@@ -434,6 +435,7 @@ describe("openLinkExternally", () => {
             serviceId: SERVICE,
             path: "/start?x=1",
           },
+          { nodeId: LEAF },
         ],
       ]);
       expect(openExternal).not.toHaveBeenCalled();

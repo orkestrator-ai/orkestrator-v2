@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1166,
-    "defined": 1166,
+    "commands": 1167,
+    "defined": 1167,
     "untyped": 0,
     "events": 49
   },

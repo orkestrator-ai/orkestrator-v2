@@ -334,6 +334,7 @@ interface Window {
       /** Present on desktop builds with private preview publication. */
       openServiceExternally?(
         target: import("@orkestrator/protocol/browser-preview").BrowserPreviewServiceTarget,
+        options?: { nodeId?: string },
       ): Promise<void>;
       /** Present on desktop builds that can copy a browser sign-in into a preview. */
       startSessionImport?(

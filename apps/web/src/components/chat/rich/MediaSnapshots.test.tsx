@@ -11,6 +11,7 @@ import {
   IMAGE_THUMBNAIL_FAILURES,
   TRANSCRIPT_MEDIA_PIN_COMMAND,
 } from "@orkestrator/protocol/transcript-media-pins";
+import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import { invoke } from "@/lib/native/backend";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import { clearImagePreviewCache, readImagePreviewCache } from "@/lib/chat/image-preview-cache";
@@ -577,6 +578,34 @@ describe("pinned transcript images", () => {
       expect(screen.getByText("Changed since").getAttribute("title")).toBe(explanation),
     );
     expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
+  });
+
+  test("a sent coordinator attachment shows immediately and on remount without an environment pin", async () => {
+    const path = "/app data/coordinator-attachments/c1/v1/staged.png";
+    const scope = { ...SCOPE, environmentId: coordinatorRuntimeId("c1", "v1") };
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "read_file_base64") return png(100);
+      throw new Error("Environment not found");
+    });
+    const message = (
+      <RichTranscriptScopeContext.Provider value={scope}>
+        <RichMessageContext.Provider
+          value={{ messageId: "user-1", role: "user", createdAt: MESSAGE_AT }}
+        >
+          <FilePart path={path} filename="clipboard.png" eagerPreview />
+        </RichMessageContext.Provider>
+      </RichTranscriptScopeContext.Provider>
+    );
+    const first = render(message);
+    await waitFor(() => expect(imageSource()).toBe(`data:image/png;base64,${png(100)}`));
+    first.unmount();
+    render(message);
+    await waitFor(() => expect(imageSource()).toBe(`data:image/png;base64,${png(100)}`));
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toEqual([]);
+    expect(calls("read_file_base64").map(([, args]) => args)).toEqual([
+      { filePath: path },
+      { filePath: path },
+    ]);
   });
 
   test("an attachment thumbnail is pinned to its message and labels a live copy", async () => {

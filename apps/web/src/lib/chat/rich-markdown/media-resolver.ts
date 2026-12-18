@@ -24,6 +24,7 @@
  * the node is the command scope's.
  */
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import {
   imageThumbnailFailure,
@@ -483,7 +484,10 @@ async function readPinned(
   mime: string,
   thumbnail?: boolean,
 ): Promise<Resolution | null> {
-  if (!pin) return null;
+  // Coordinator conversations have no environment row for a pin. Their
+  // pasted images already have unique paths retained with the conversation.
+  // Go straight to the owning node's confined host reader.
+  if (!pin || (!file.containerId && coordinatorIdFromRuntimeId(pin.environmentId))) return null;
   let response: TranscriptMediaPinResponse;
   try {
     const request: TranscriptMediaPinRequest = {

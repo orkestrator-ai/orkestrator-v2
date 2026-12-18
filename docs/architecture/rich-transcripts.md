@@ -518,8 +518,12 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   (no message to pin to, a backend that predates pins, or a pin answering
   `live`) is never cached, so it is read again on the next mount instead of
   showing an earlier copy. An original read can fall back to a direct read.
-  A failed thumbnail does so only for a detached bug report or a backend
-  without the pin command, to avoid downloading a full file on a resize error.
+  Coordinator conversations have no environment row for pins. Their host
+  images go straight to the same confined file reader for both the tile and
+  the viewer. Each pasted image has a unique path kept with its conversation.
+  A failed thumbnail pin falls back to a direct read only for a detached bug
+  report or a backend without the pin command, to avoid downloading a full
+  file on a resize error.
   Pins are made on first display, not when the agent wrote the file. A
   workspace image first shown after its file was overwritten therefore holds the
   newer bytes. When the file's modification time (known for host files) is

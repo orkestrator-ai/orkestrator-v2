@@ -1,10 +1,19 @@
 import { createLogger } from "@orkestrator/protocol/logger";
+import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 import { CommandFailedError } from "./shell.js";
 
 const log = createLogger("environment");
 
 export interface PendingRenameFailureSummary {
-  reason: "command-timed-out" | "command-missing" | "command-failed" | "error";
+  action?: string;
+  reason:
+    | "codex-auth-failed"
+    | "codex-unavailable"
+    | "codex-naming-failed"
+    | "command-timed-out"
+    | "command-missing"
+    | "command-failed"
+    | "error";
   error: string;
   exitCode?: number | null;
   signal?: NodeJS.Signals | null;
@@ -16,6 +25,31 @@ export interface PendingRenameFailureSummary {
  * carry prompt text are kept (AGENTS.md: logs never contain prompts).
  */
 export function summarizePendingRenameFailure(error: unknown): PendingRenameFailureSummary {
+  if (error instanceof Error && error.name === "CodexNamingError") {
+    const cause = error.cause;
+    const failure = classifyCommandFailure(cause);
+    const auth =
+      failure.reason === "auth-failed" ||
+      (cause instanceof CommandFailedError &&
+        /auth required|please (?:sign|log) in/i.test(cause.stderr));
+    const unavailable =
+      failure.reason === "executable-missing" ||
+      failure.reason === "timed-out" ||
+      failure.reason === "network-failed";
+    return {
+      error: error.name,
+      reason: auth
+        ? "codex-auth-failed"
+        : unavailable
+          ? "codex-unavailable"
+          : "codex-naming-failed",
+      action: auth
+        ? "Automatic naming needs a Codex login on this machine. Sign in here or name the environment manually."
+        : "Codex could not generate a name. Check Codex installation, login and connectivity on this machine or name the environment manually.",
+      exitCode: failure.exitCode,
+      signal: cause instanceof CommandFailedError ? cause.signal : null,
+    };
+  }
   if (error instanceof CommandFailedError) {
     return {
       reason: error.timedOut
@@ -39,8 +73,7 @@ export const PENDING_RENAME_RETRY_MAX_MS = 30 * 60_000;
 /**
  * How long to wait after the `failures`-th consecutive failure for one intent:
  * 30 seconds, doubling, capped at 30 minutes. Every failure class backs off
- * the same way, because a refused login and a transient outage both reach
- * here as a non-zero `codex exec` exit and cannot be told apart.
+ * the same way. Diagnostic hints never decide whether to retry.
  */
 export function pendingRenameRetryDelayMs(failures: number): number {
   const doublings = Math.max(0, Math.floor(failures) - 1);
@@ -84,6 +117,7 @@ export class PendingRenameFailureLog {
         environmentId,
         failures: previous.count,
         reason: summary.reason,
+        ...(summary.action ? { action: summary.action } : {}),
       });
     }
     return previous.count;

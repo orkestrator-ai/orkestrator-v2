@@ -3,10 +3,18 @@ import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { AppConfig } from "@/types";
 import type { ClaudeOptions } from "./CreateEnvironmentDialog";
 import {
+  githubCredentialWarning,
   resolveEnvironmentAgentLaunchSettings,
   resolveEnvironmentCreateRequest,
   usesNativeStartupAgentTab,
 } from "./CreateEnvironmentFlowDialog";
+
+test("the portable notice offers a different machine instead of a credential setting", () => {
+  const warning = githubCredentialWarning(null, true);
+  expect(warning.title).toContain("no GitHub credentials");
+  expect(warning.description).toContain("choose a machine with access");
+  expect(warning.description).not.toContain("Settings");
+});
 
 const config = {
   global: { agentSettings: {} },

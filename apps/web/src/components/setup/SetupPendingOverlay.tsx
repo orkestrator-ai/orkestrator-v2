@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { forceResolveSetupRuntime, retrySetupRuntime } from "@/lib/setup-commands";
 import { useEnvironmentStore } from "@/stores/environmentStore";
+import { SetupFailureOutput } from "./SetupFailureOutput";
 import { SetupApprovalPanel } from "./SetupApprovalPanel";
 import type { Environment } from "@/types";
 
@@ -82,7 +83,18 @@ export function SetupPendingOverlay({
     }
   };
 
+  const attempt = useEnvironmentStore(
+    (state) =>
+      state.environments.find((environment) => environment.id === environmentId)?.setupStartedAt,
+  );
   const statusProps = {
+    output:
+      failed && !approvalRequired ? (
+        <SetupFailureOutput
+          key={JSON.stringify([scope.nodeId, environmentId, attempt])}
+          environmentId={environmentId}
+        />
+      ) : null,
     failed,
     failureReason: failed ? failureReason : null,
     subtext,
@@ -105,7 +117,7 @@ export function SetupPendingOverlay({
   }
 
   return (
-    <div className="flex flex-col items-center justify-center h-full gap-3 px-4 text-muted-foreground">
+    <div className="flex flex-col items-center justify-center-safe h-full min-h-0 overflow-y-auto gap-3 p-4 text-muted-foreground">
       {failed && approvalRequired ? (
         <SetupApprovalPanel key={environmentId} environmentId={environmentId} />
       ) : (
@@ -116,6 +128,7 @@ export function SetupPendingOverlay({
 }
 
 type SetupStatusProps = {
+  output: React.ReactNode;
   failed: boolean;
   failureReason: string | null;
   subtext: string;
@@ -177,6 +190,7 @@ function SetupPendingTranscript({
 }
 
 function SetupTranscriptStatus({
+  output,
   failed,
   failureReason,
   confirming,
@@ -237,6 +251,7 @@ function SetupTranscriptStatus({
           {failureReason}
         </p>
       ) : null}
+      {output}
       {confirming ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-2 text-xs">
           <span>
@@ -276,6 +291,7 @@ function SetupTranscriptStatus({
 }
 
 function SetupStatus({
+  output,
   failed,
   failureReason,
   subtext,
@@ -303,6 +319,7 @@ function SetupStatus({
           {failureReason}
         </p>
       ) : null}
+      {output}
       <p className="text-xs">{subtext}</p>
       {failed && !confirming && (
         <Button

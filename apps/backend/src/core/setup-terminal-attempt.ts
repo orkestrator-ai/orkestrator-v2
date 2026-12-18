@@ -5,6 +5,7 @@
  * prompt after the commands finish, and the result is read from OSC markers in
  * its output rather than from the process exiting.
  */
+import { stripVTControlCharacters } from "node:util";
 import {
   SETUP_DONE_OSC_SEQUENCE,
   SETUP_FAILED_OSC_SEQUENCE,
@@ -21,7 +22,26 @@ const REASON_MARKERS = SETUP_FAILURE_REASONS.map((reason) => ({
   sequence: setupFailureReasonOscSequence(reason),
 }));
 
+export interface FailedSetupCommand {
+  /** Safe for logs, even if a project printed a forged marker. */
+  label: string;
+  exitCode: number;
+  /** Only for the owning setup terminal. Never log or persist on the environment. */
+  command: string;
+}
+
+// Never copy an argument, assignment or arbitrary executable from a project
+// into logs. The one-based position identifies even an unknown command.
+function commandLabel(field: string, step: number, command: string): string {
+  const tool =
+    /^(bun|npm|pnpm|yarn|mise|git|node|cargo|make|pip|python3?|bash|sh|zsh|exit|false)(?: (install|ci|run|build|test|sync))?(?=\s|$)/.exec(
+      command.trim(),
+    )?.[0];
+  return `${field} #${step}${tool ? ` (${tool})` : ""}`;
+}
+
 export interface SetupCompletionTracker {
+  failedCommand: () => FailedSetupCommand | undefined;
   completion: Promise<boolean>;
   /** The reason the setup script printed before it failed, if it named one. */
   failureReason: () => SetupFailureReason | undefined;
@@ -29,7 +49,43 @@ export interface SetupCompletionTracker {
   onExit: () => void;
 }
 
-export function createSetupCompletionTracker(): SetupCompletionTracker {
+export function createSetupCompletionTracker(
+  localCommands?: readonly string[],
+): SetupCompletionTracker {
+  let step = 0;
+  let exitCode: number | undefined;
+  let containerField = "setupContainer";
+  let containerCommand = "";
+  let line = "";
+  let legacyExit: number | undefined;
+  let legacyFailure = false;
+  // Images already in use print their step and, on failure, a pair of
+  // diagnostic lines followed by a misleading successful script exit. Keep
+  // only a bounded prefix per line, even for a tool printing without newlines.
+  function readContainerLines(data: string) {
+    const lines = data.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      line += lines[i]!.slice(0, 1024 - line.length);
+      if (i === lines.length - 1) break;
+      const text = stripVTControlCharacters(line).trim();
+      const command = /^(Root command|Command): \u001b\[0;32m/.test(line)
+        ? /^(Root command|Command): (.+)/.exec(text)
+        : null;
+      line = "";
+      if (command) {
+        const field = command[1] === "Root command" ? "root" : "setupContainer";
+        step = field === containerField ? step + 1 : 1;
+        containerField = field;
+        containerCommand = command[2]!;
+      }
+      if (legacyExit && text === "=== Workspace Setup Failed ===") {
+        legacyFailure = true;
+        exitCode = legacyExit;
+      }
+      legacyExit =
+        Number(/^Container setup exited with code (\d{1,3})$/.exec(text)?.[1]) || undefined;
+    }
+  }
   let settled = false;
   let reason: SetupFailureReason | undefined;
   let resolveCompletion!: (success: boolean) => void;
@@ -51,6 +107,7 @@ export function createSetupCompletionTracker(): SetupCompletionTracker {
   // before matching so a split marker is still detected.
   const markerTailLength =
     Math.max(
+      48, // setup_step and setup_exit include a bounded decimal number
       SETUP_DONE_OSC_SEQUENCE.length,
       SETUP_FAILED_OSC_SEQUENCE.length,
       ...REASON_MARKERS.map((marker) => marker.sequence.length),
@@ -60,16 +117,31 @@ export function createSetupCompletionTracker(): SetupCompletionTracker {
   return {
     completion,
     failureReason: () => reason,
+    failedCommand: () => {
+      if (!exitCode) return undefined;
+      const command = localCommands ? localCommands[step - 1] : containerCommand;
+      if (!command) return { label: reason ?? "workspace-setup.sh", command: "", exitCode };
+      return {
+        label: commandLabel(localCommands ? "setupLocal" : containerField, step, command),
+        command,
+        exitCode,
+      };
+    },
     onData: (data) => {
+      if (settled) return;
+      if (!localCommands) readContainerLines(data);
       const combined = `${pending}${data}`;
       // The script prints its reason before it exits, so the reason is read
       // first: both markers can arrive in the same chunk.
-      if (!settled) {
-        reason =
-          REASON_MARKERS.find((marker) => combined.includes(marker.sequence))?.reason ?? reason;
+      for (const marker of combined.matchAll(/\u001b\]9999;setup_(step|exit)=(\d{1,7})\u0007/g)) {
+        if (marker[1] === "step") {
+          if (localCommands) step = Number(marker[2]);
+        } else exitCode = Number(marker[2]);
       }
+      reason =
+        REASON_MARKERS.find((marker) => combined.includes(marker.sequence))?.reason ?? reason;
       if (combined.includes(SETUP_DONE_OSC_SEQUENCE)) {
-        finish(true);
+        finish(!legacyFailure);
       } else if (combined.includes(SETUP_FAILED_OSC_SEQUENCE)) {
         finish(false);
       }

@@ -1,3 +1,4 @@
+import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import {
   environmentSetupCompleteEvent,
   environmentSetupStartedEvent,
@@ -195,6 +196,7 @@ import {
   type ContainerStartLabels,
 } from "../agent-accounts/index.js";
 import {
+  type FailedSetupCommand,
   createSetupCompletionTracker,
   isRetiredSetupTerminal,
   retireFinishedSetupTerminal,
@@ -545,8 +547,12 @@ export function cleanupEnvironmentSetupState(
 }
 
 export function buildSetupTerminalCommand(commands: string[], finalShellCommand: string): string {
-  const combinedCommand = commands.join(" && ");
-  return `(${combinedCommand}) && ${SETUP_DONE_PRINTF_CMD} || ${SETUP_FAILED_PRINTF_CMD}; exec ${finalShellCommand}`;
+  // Keep cd/export across steps, but catch even an explicit exit in the
+  // subshell. Capture $? before the first printf changes it.
+  const combinedCommand = commands
+    .map((command, index) => `{ printf '\\033]9999;setup_step=${index + 1}\\007'\n${command}\n}`)
+    .join(" && ");
+  return `(${combinedCommand}) && ${SETUP_DONE_PRINTF_CMD} || { printf '\\033]9999;setup_exit=%s\\007' "$?"; ${SETUP_FAILED_PRINTF_CMD}; }; exec ${finalShellCommand}`;
 }
 
 /**
@@ -702,9 +708,12 @@ export async function spawnSetupTerminal(
   sessionId: string;
   completion: Promise<boolean>;
   failureReason: () => SetupFailureReason | undefined;
+  failedCommand: () => FailedSetupCommand | undefined;
 }> {
   const sessionId = setupTerminalSessionId(environment.id);
-  const tracker = createSetupCompletionTracker();
+  const tracker = createSetupCompletionTracker(
+    environment.environmentType === "local" ? commands : undefined,
+  );
   logSetupTerminal("setup.session-creating", {
     environmentId: environment.id,
     environmentType: environment.environmentType,
@@ -848,7 +857,12 @@ export async function spawnSetupTerminal(
     environment: toClientEnvironment(environment),
   });
 
-  return { sessionId, completion: tracker.completion, failureReason: tracker.failureReason };
+  return {
+    sessionId,
+    completion: tracker.completion,
+    failureReason: tracker.failureReason,
+    failedCommand: tracker.failedCommand,
+  };
 }
 
 export async function completeEnvironmentSetup(
@@ -915,11 +929,45 @@ export async function failEnvironmentSetup(
   environmentId: string,
   error: unknown,
   context: CommandContext,
+  failed?: FailedSetupCommand,
 ): Promise<void> {
-  const message = error instanceof Error ? error.message : String(error);
   const lifecycleError = environmentLifecycleErrorMessage(error);
+  const message =
+    error instanceof CommandFailedError
+      ? lifecycleError
+      : error instanceof Error
+        ? error.message
+        : String(error);
   const session = context.runtime.environments.setupSession(environmentId);
+  if (failed && session) {
+    const command = redactSecrets(failed.command)
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .slice(0, 512);
+    context.runtime.terminals.emitOutput(
+      session.sessionId,
+      `\r\n[orkestrator] ${failed.label} failed with exit code ${failed.exitCode}${command ? ` — ${command}` : ""}\r\n`,
+      context.emit,
+    );
+  }
+  const preparation =
+    lifecycleError === ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitHubAccess &&
+    error instanceof Error &&
+    error.cause instanceof CommandFailedError
+      ? error.cause
+      : null;
   logSetupTerminal("setup.failed", {
+    ...(preparation
+      ? {
+          command: preparation.stdout.includes("Checking out branch:")
+            ? "git checkout"
+            : preparation.stdout.includes("Cloning...")
+              ? "git clone"
+              : "workspace-setup.sh --prepare-only",
+          exitCode: preparation.exitCode,
+          reason: "auth-failed",
+        }
+      : {}),
+    ...(failed ? { command: failed.label, exitCode: failed.exitCode } : {}),
     environmentId,
     sessionId: session?.sessionId ?? null,
     error: formatLogError(error),
@@ -1159,7 +1207,7 @@ export async function startEnvironmentSetupAfterPreparation(
   }
 
   await publishSetupTab(current.id, context);
-  const { sessionId, completion, failureReason } = await spawnSetupTerminal(
+  const { sessionId, completion, failureReason, failedCommand } = await spawnSetupTerminal(
     current,
     commands,
     context,
@@ -1177,7 +1225,7 @@ export async function startEnvironmentSetupAfterPreparation(
         return completeEnvironmentSetup(current, context);
       })
       .catch(async (error) => {
-        await failEnvironmentSetup(current.id, error, context);
+        await failEnvironmentSetup(current.id, error, context, failedCommand());
         throw error;
       }),
   );

@@ -1,4 +1,9 @@
 import { defaultPrTargetBranch, type PrTargetRepositorySettings } from "./git-workflow-prompts.js";
+
+/** Shared so notifications can keep all of the recovery options visible. */
+export const GITHUB_WORKSPACE_ACCESS_ERROR =
+  "This machine has no GitHub access for this repository. Check the repository URL, use a public repository or choose another machine. You can approve a short-lived development token for a requested command, but it won’t authenticate the automatic clone.";
+
 export type GitHubRepositoryRef = {
   owner: string;
   name: string;

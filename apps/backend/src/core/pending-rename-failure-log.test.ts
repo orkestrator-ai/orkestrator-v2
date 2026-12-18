@@ -76,6 +76,24 @@ describe("PendingRenameFailureLog", () => {
 
   afterEach(() => logs.restore());
 
+  test("keeps the remedy on repeated naming failures without exposing Codex output", () => {
+    const log = new PendingRenameFailureLog();
+    const error = Object.assign(new Error("naming failed", { cause: codexFailure() }), {
+      name: "CodexNamingError",
+    });
+    for (let index = 0; index < 4; index++) log.failed("env-1", PROMPT, error);
+    expect(entries().at(-1)).toEqual([
+      "rename.still-failing",
+      {
+        environmentId: "env-1",
+        failures: 4,
+        reason: "codex-auth-failed",
+        action: expect.stringContaining("manually"),
+      },
+    ]);
+    expect(logs.lines.join(" ")).not.toContain(PROMPT);
+  });
+
   test("returns the consecutive failure count for the intent", () => {
     const log = new PendingRenameFailureLog();
     expect(log.failed("env-1", PROMPT, codexFailure())).toBe(1);

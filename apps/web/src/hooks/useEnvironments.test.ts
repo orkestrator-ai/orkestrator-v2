@@ -1,3 +1,4 @@
+import { GITHUB_WORKSPACE_ACCESS_ERROR } from "@orkestrator/protocol/github-repository";
 import { listen } from "@/lib/native/events";
 import { toast } from "sonner";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
@@ -161,6 +162,29 @@ describe("cleanupDeletedEnvironmentSubscriptions", () => {
       else delete window.orkestrator;
     }
   });
+});
+
+test("the failed clone notification includes the whole GitHub remedy", () => {
+  const notify = spyOn(toast, "error");
+  const message = GITHUB_WORKSPACE_ACCESS_ERROR;
+  try {
+    appCommandStore(environmentStore).setState({
+      environments: [
+        {
+          ...environment("clone-failed", "project-1"),
+          status: "error",
+          lifecycleError: message,
+        },
+      ],
+    });
+    reconcileEnvironmentLifecycleErrors(appCommandScope());
+    expect(notify).toHaveBeenCalledWith(
+      "Failed to start environment",
+      expect.objectContaining({ description: expect.stringContaining(message) }),
+    );
+  } finally {
+    notify.mockRestore();
+  }
 });
 
 describe("startup-agent handoff failure cleanup", () => {

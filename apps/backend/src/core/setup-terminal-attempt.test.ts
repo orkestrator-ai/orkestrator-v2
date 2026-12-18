@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
@@ -8,6 +8,7 @@ import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { BackendRuntime } from "./backend-runtime.js";
 import type { CommandContext } from "./commands/context.js";
 import {
+  buildSetupTerminalCommand,
   containerSetupShellCommand,
   settleTerminalProcessExit,
   spawnSetupTerminal,
@@ -42,6 +43,45 @@ const FAST_TERMINATE = { terminateGraceMs: 50 };
 const ROOT_REASON = setupFailureReasonOscSequence("root-steps-need-full-network");
 
 describe("setup completion tracker", () => {
+  test.each(["/bin/bash", "/bin/zsh", "/bin/sh"].filter(existsSync))(
+    "tracks the failing step and exit across split PTY reads in %s",
+    async (shell) => {
+      const commands = [
+        "export ORK_TEST_SETUP=ok",
+        'test "$ORK_TEST_SETUP" = ok && exit 17',
+        "echo never",
+      ];
+      const tracker = createSetupCompletionTracker(commands);
+      const result = spawnSync(shell, ["-c", buildSetupTerminalCommand(commands, "true")], {
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).not.toContain("never");
+      expect(result.stdout).toContain(SETUP_FAILED_OSC_SEQUENCE);
+      for (const char of result.stdout) tracker.onData(char);
+      expect(await tracker.completion).toBe(false);
+      expect(tracker.failedCommand()).toEqual({
+        label: "setupLocal #2",
+        command: commands[1]!,
+        exitCode: 17,
+      });
+    },
+  );
+
+  test("a container image that exits successfully after printing a failure still fails setup", async () => {
+    const tracker = createSetupCompletionTracker();
+    const text =
+      "Command: \u001b[0;32mbun install\u001b[0m\r\nCommand: \u001b[0;32mbun run prepare\u001b[0m\r\nContainer setup exited with code 22\r\n=== Workspace Setup Failed ===\r\n=== Workspace Ready ===\r\n";
+    for (const char of text) tracker.onData(char);
+    tracker.onData(SETUP_DONE_OSC_SEQUENCE);
+    expect(await tracker.completion).toBe(false);
+    expect(tracker.failedCommand()).toEqual({
+      label: "setupContainer #2 (bun run)",
+      command: "bun run prepare",
+      exitCode: 22,
+    });
+  });
+
   test("a failure with no reason marker has no reason", async () => {
     const tracker = createSetupCompletionTracker();
     tracker.onData(`output${SETUP_FAILED_OSC_SEQUENCE}`);

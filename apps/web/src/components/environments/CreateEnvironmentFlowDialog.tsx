@@ -44,6 +44,7 @@ import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailab
 import { createLogger, formatLogError } from "@/lib/logger";
 import { startEnvironmentInBackground } from "./start-environment-in-background";
 import { LaunchFailedError, LaunchOutcomeUnknownError } from "@/lib/portal/environment-work";
+import { usePortalNode } from "@/components/federation/FederationProvider";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {
   useStartupActionsAllowed,
@@ -163,7 +164,14 @@ export function resolveEnvironmentAgentLaunchSettings(options: ClaudeOptions) {
  */
 export function githubCredentialWarning(
   status: GitHubCredentialStatus | null,
+  portable = false,
 ): EnvironmentCreateNotice {
+  if (portable)
+    return {
+      title: "This portable worker has no GitHub credentials",
+      description:
+        "The container clones the repository again. Use a public repository or choose a machine with access.",
+    };
   const source = status?.source;
   return {
     title:
@@ -321,6 +329,7 @@ function CreateEnvironmentFlow({
   // The node the environment is created on: its activation and selection
   // belong to that node, never to the window's command node.
   const { scope, windowScope } = useScopesWithCommandFallback();
+  const portable = usePortalNode(scope.nodeId)?.view.portableWorker === true;
   const { createEnvironment } = useEnvironmentActions({
     listenForRenameEvents: false,
   });
@@ -537,7 +546,10 @@ function CreateEnvironmentFlow({
           log.error("github-credential.check-failed", { error: formatLogError(result.error) });
         }
         if (!result.status?.available) {
-          setEnvironmentCreateNotice(environment.id, githubCredentialWarning(result.status));
+          setEnvironmentCreateNotice(
+            environment.id,
+            githubCredentialWarning(result.status, portable),
+          );
         }
       });
     }
@@ -759,6 +771,7 @@ function CreateEnvironmentFlow({
 
   const { title: warningTitle, description: warningDescription } = githubCredentialWarning(
     pendingCredentialWarning?.status ?? null,
+    portable,
   );
 
   return (

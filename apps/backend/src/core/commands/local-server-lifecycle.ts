@@ -1,5 +1,9 @@
 import { DOCKER_IMAGE } from "../constants.js";
-import { runCommand } from "../shell.js";
+import { ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES } from "./error-text.js";
+import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
+import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
+import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
+import { CommandFailedError, runCommand } from "../shell.js";
 import type { Environment } from "../models.js";
 import { dockerExec, isContainerRunning } from "./container-exec.js";
 import type { CoordinatorConversation } from "@orkestrator/protocol/coordinator";
@@ -59,6 +63,7 @@ export async function readContainerHeadCommit(containerId: string): Promise<stri
 export async function prepareContainerWorkspace(
   containerId: string,
   onOutput?: (chunk: string) => void,
+  projectRemote?: () => Promise<string | undefined>,
 ): Promise<string> {
   const support = await dockerExec(
     containerId,
@@ -72,7 +77,32 @@ export async function prepareContainerWorkspace(
     );
   }
 
-  const output = await dockerExec(containerId, CONTAINER_WORKSPACE_PREPARE_COMMAND, 10 * 60_000);
+  const output = await dockerExec(
+    containerId,
+    CONTAINER_WORKSPACE_PREPARE_COMMAND,
+    10 * 60_000,
+  ).catch(async (error: unknown) => {
+    // dockerExec normally returns stdout only. A failed clone leaves its
+    // progress there and Git's diagnostic on stderr. Keep both on this
+    // terminal, never in the lifecycle message or backend logs.
+    if (error instanceof CommandFailedError) {
+      const tail = [error.stdout, error.stderr]
+        .map((text) => redactSecrets(text.slice(-8192)))
+        .join("\n");
+      onOutput?.(
+        `${tail}\n[orkestrator] Workspace preparation failed${error.exitCode === null ? "" : ` with exit code ${error.exitCode}`}\n`,
+      );
+      // Only the actual preparation script, never a registry pull or
+      // capability probe. Partial clones can need access again at checkout.
+      if (classifyCommandFailure(error, { tools: ["docker", "git"] }).reason === "auth-failed") {
+        const remote = await projectRemote?.();
+        if (remote && parseGitHubRepositoryRemote(remote).ok) {
+          throw new Error(ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitHubAccess, { cause: error });
+        }
+      }
+    }
+    throw error;
+  });
   onOutput?.(output);
   if (!output.includes(CONTAINER_WORKSPACE_PREPARE_OK_SENTINEL)) {
     throw new Error(`Workspace preparation did not report completion for container ${containerId}`);
@@ -111,7 +141,11 @@ export async function establishCreatedFromCommit(
       if (!(await isContainerRunning(current.containerId))) {
         throw new Error(`Container is not running: ${current.containerId}`);
       }
-      const output = await prepareContainerWorkspace(current.containerId, onPrepareOutput);
+      const output = await prepareContainerWorkspace(
+        current.containerId,
+        onPrepareOutput,
+        async () => (await context.storage.getProject(current.projectId))?.gitUrl,
+      );
       await noteGitMirrorCloneOutcome(output, context.storage.getDataDir(), current.projectId);
       commit = await readContainerHeadCommit(current.containerId);
     }

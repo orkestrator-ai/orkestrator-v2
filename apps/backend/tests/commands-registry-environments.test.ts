@@ -1,4 +1,5 @@
 import { describe, expect, mock, spyOn, test, setDefaultTimeout } from "bun:test";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 
 import * as dockerImage from "../src/core/containers/image";
@@ -320,6 +321,59 @@ exit 0
     },
     ASYNC_TEST_BUDGET_MS,
   );
+
+  test("failed GitHub preparation retains the diagnostic and publishes the same safe remedy", async () => {
+    const environment = createEnvironment({
+      id: "env-container-auth",
+      environmentType: "containerized",
+      setupScriptsComplete: false,
+      containerId: "container-1",
+      status: "running",
+    });
+    const { context, emitted } = createContext(environment);
+    const commands = createCommandRegistry();
+    const logs = captureLogs();
+    try {
+      await withFakeDocker(
+        `#!/bin/sh
+case "$*" in
+  inspect*) echo running ;;
+  *ORKESTRATOR_SETUP_CAPABILITIES*) printf '\\036ORKESTRATOR_PREPARE_SUPPORTED\\037' ;;
+  *--prepare-only*)
+    echo 'Cloning...'
+    echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2
+    echo "TOKEN=sensitivevalue" >&2
+    exit 1 ;;
+esac
+`,
+        async () => {
+          await expect(
+            commands.get("run_environment_setup")?.({ environmentId: environment.id }, context),
+          ).rejects.toThrow(ENVIRONMENT_LIFECYCLE_ERROR_MESSAGES.gitHubAccess);
+          expect(environment.lifecycleError).toContain("no GitHub access for this repository");
+          expect(environment.lifecycleError).toContain("public repository");
+          expect(environment.lifecycleError).toContain("short-lived development token");
+          expect(environment.lifecycleError).toContain("another machine");
+          expect(
+            emitted.find((row) => row.event === "environment-setup-complete")?.payload,
+          ).toMatchObject({ success: false, error: environment.lifecycleError });
+          const output = context.runtime.terminals.readOutput(`${environment.id}:setup`);
+          expect(output).toContain("terminal prompts disabled");
+          expect(output).toContain("exit code 1");
+          expect(output).not.toContain("sensitivevalue");
+          expect(logs.records().find((row) => row.event === "setup.failed")?.fields).toMatchObject({
+            command: "git clone",
+            exitCode: 1,
+            reason: "auth-failed",
+          });
+          expect(logs.lines.join(" ")).not.toContain("sensitivevalue");
+          expect(logs.lines.join(" ")).not.toContain("could not read Username");
+        },
+      );
+    } finally {
+      logs.restore();
+    }
+  });
 
   test(
     "retries container baseline capture before any setup command runs",
@@ -738,6 +792,52 @@ exit 1
     });
   });
 
+  test("an inactive setup failure is readable from its session, with only safe command metadata logged", async () => {
+    const { worktree } = await createGitWorktreeWithOrigin();
+    await fs.writeFile(
+      path.join(worktree, "orkestrator-ai.json"),
+      JSON.stringify({
+        setupLocal: ["true", "bun install --token=notloggable", "echo never"],
+      }),
+    );
+    const environment = createEnvironment({
+      id: "env-local-output",
+      environmentType: "local",
+      setupScriptsComplete: false,
+      worktreePath: worktree,
+      containerId: null,
+      status: "running",
+    });
+    const { context } = createContext(environment);
+    const commands = createCommandRegistry();
+    const logs = captureLogs();
+    try {
+      const run = commands.get("run_environment_setup")?.(
+        { environmentId: environment.id },
+        context,
+      );
+      await waitForPtyProcessCount(1);
+      ptyProcesses[0]?.emitData(
+        `\u001b]9999;setup_step=2\u0007network offline\r\n\u001b]9999;setup_exit=17\u0007${SETUP_FAILED_OSC}`,
+      );
+      await expect(run).rejects.toThrow("Setup script failed");
+      const sessionId = `${environment.id}:setup`;
+      const snapshot = (await commands.get("get_terminal_output_snapshot")?.(
+        { sessionId },
+        context,
+      )) as { output: string };
+      expect(snapshot.output).toContain("network offline");
+      expect(snapshot.output).toContain("setupLocal #2 (bun install) failed with exit code 17");
+      expect(logs.records().find((row) => row.event === "setup.failed")?.fields).toMatchObject({
+        command: "setupLocal #2 (bun install)",
+        exitCode: 17,
+      });
+      expect(logs.lines.join(" ")).not.toMatch(/notloggable|network offline/);
+    } finally {
+      logs.restore();
+    }
+  });
+
   test(
     "spawns local setup commands in an interactive login PTY",
     async () => {
@@ -767,7 +867,9 @@ exit 1
       const lowered = lowPriorityCommand(expectedLocalShellPath(), ["-ilc", setupArgs.at(-1)!]);
       expect(ptySpawn.mock.calls[0]?.[0]).toBe(lowered.command);
       expect(setupArgs).toEqual(lowered.args);
-      expect(setupArgs.at(-1)).toContain("bun install && bun run prepare");
+      expect(setupArgs.at(-1)).toMatch(
+        /setup_step=1.*bun install.*&&.*setup_step=2.*bun run prepare/s,
+      );
       expect(ptySpawn.mock.calls[0]?.[2]).toMatchObject({
         cwd: worktreePath,
         cols: 80,

@@ -190,6 +190,7 @@ describe("Electron tmux environment teardown", () => {
         expect(await killEnvironmentTmuxSessions(backend, "fixture", [])).toEqual({
           killed: [],
           complete,
+          ...(!complete ? { failure: expect.stringContaining("kill-session") } : {}),
         });
       }
     } finally {
@@ -217,6 +218,7 @@ describe("Electron tmux environment teardown", () => {
       expect(await killEnvironmentTmuxSessions(backend, "fixture", [])).toEqual({
         killed: [],
         complete,
+        ...(!complete ? { failure: expect.stringContaining("list-sessions") } : {}),
       });
       expect(exec).toHaveBeenCalledWith(["tmux", "list-sessions", "-F", "#{session_name}"]);
     }
@@ -224,6 +226,7 @@ describe("Electron tmux environment teardown", () => {
     expect(await killEnvironmentTmuxSessions(backend, "fixture", [])).toEqual({
       killed: [],
       complete: false,
+      failure: expect.stringContaining("tmux is installed"),
     });
     exec.mockRestore();
   });
@@ -638,7 +641,7 @@ describe("Electron tmux environment teardown", () => {
       process.env.FAKE_TMUX_FAIL_KILL = "1";
       try {
         await expect(cleanupEnvironmentTmux(environment.id, context)).rejects.toThrow(
-          "cleanup incomplete",
+          "tmux kill-session could not confirm shutdown",
         );
         expect(logs.records()).toContainEqual(
           expect.objectContaining({

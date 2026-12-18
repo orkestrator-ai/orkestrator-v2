@@ -61,6 +61,12 @@ export interface BrowserNodeClient extends NodeClient {
    * clears `lapsed`: the next refusal sets it again.
    */
   setCredential(token: string): void;
+  /**
+   * The main stream's raw state. `connection` folds a dropped stream into
+   * `connecting`, like a first connect; transport connectivity needs to tell
+   * them apart (`disconnected` only after a failure).
+   */
+  readonly eventStream: ReadableSignal<GatewayEventStreamConnectionState>;
 }
 
 export interface BrowserConnectionInputs {
@@ -116,12 +122,16 @@ export function createBrowserNodeClient(options: BrowserNodeClientOptions): Brow
   } as NodeTransportOptions;
   const created = make(transportOptions);
   transport = created;
+  const eventStream = createSignal<GatewayEventStreamConnectionState>(
+    created.eventStreamConnection.state(),
+  );
   const negotiation = createHelloNegotiation(() =>
     typeof created.hello === "function" ? created.hello() : Promise.resolve(undefined),
   );
   /** The main stream dropped since the hello was last read: the next open may be a new generation. */
   let droppedSinceHello = false;
   const stopWatchingStream = created.eventStreamConnection.subscribe((stream) => {
+    eventStream.set(stream);
     if (stream === "disconnected") droppedSinceHello = true;
     if (stream === "connected") {
       credentialRejected = false;
@@ -206,6 +216,7 @@ export function createBrowserNodeClient(options: BrowserNodeClientOptions): Brow
         !disposed && (created.recoverTerminalOutput?.(sessionId) ?? false),
     },
     connection,
+    eventStream,
     domains: negotiation.domains,
     capabilities: negotiation.capabilities,
     suspend() {

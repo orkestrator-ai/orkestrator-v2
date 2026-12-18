@@ -2,7 +2,10 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { NodeConnectionState } from "@orkestrator/protocol/node-client";
 import { resolveNodeGatewayUrl, resolveNodeLoopbackBaseUrl } from "@/lib/gateway-url";
-import type { NodeTransportLifecycle } from "@/lib/native/node-transport";
+import type {
+  GatewayEventStreamConnectionState,
+  NodeTransportLifecycle,
+} from "@/lib/native/node-transport";
 import type { OpenedNodeWorkspace } from "@/lib/portal/workspaces";
 import {
   createNodeClientRegistry,
@@ -396,6 +399,43 @@ describe("grant lifetime", () => {
     expect(received).toEqual(["after"]);
     clients.created[1]!.setConnection("live");
     expect(client.connection.get()).toBe("live");
+  });
+
+  test("the main stream's raw state follows the current transport, or its connection without one", async () => {
+    const factory = fakeClientFactory();
+    const stream = createSignal<GatewayEventStreamConnectionState>("connecting");
+    const { registry, reachable, renewNow, command } = setup({
+      directOrigins: { [LEAF]: ["https://leaf.test"] },
+      reachable: ["https://leaf.test"],
+      options: {
+        // The first transport reports its raw stream, as the browser client does.
+        createClient: (options) => {
+          const client = factory.create(options);
+          return factory.created.length === 1
+            ? Object.assign(client, { eventStream: stream })
+            : client;
+        },
+      },
+    });
+    const client = await registry.acquire(LEAF);
+    expect(client.eventStream.get()).toBe("connecting");
+    stream.set("connected");
+    expect(client.eventStream.get()).toBe("connected");
+    // A drop reads as `connecting` on `connection`; the raw state keeps it apart.
+    stream.set("disconnected");
+    expect(client.eventStream.get()).toBe("disconnected");
+
+    reachable.clear();
+    command.failRenewals();
+    renewNow();
+    await waitFor(() => factory.created.length === 2, "a relayed transport");
+    // The replaced transport's stream no longer reaches the holder.
+    stream.set("connected");
+    expect(client.eventStream.get()).toBe("connecting");
+    factory.created[1]!.setConnection("live");
+    expect(client.eventStream.get()).toBe("connected");
+    factory.created[1]!.setConnection("lapsed");
+    expect(client.eventStream.get()).toBe("disconnected");
   });
 
   test("one grant per node: the last release revokes it and stops renewal", async () => {

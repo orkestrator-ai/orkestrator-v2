@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { WifiOff } from "lucide-react";
+import { useFederationScope, usePortalNode } from "@/components/federation/FederationProvider";
+import { useSignal, useWindowScopeWithFallback } from "@/lib/node-scope/providers";
+import { shownNodeScope } from "@/lib/node-scope/shown-scope";
 import { useTransportConnectivity } from "@/lib/transport-connectivity";
 
 /**
@@ -10,32 +13,46 @@ import { useTransportConnectivity } from "@/lib/transport-connectivity";
 export const CONNECTION_BANNER_DELAY_MS = 4_000;
 
 /**
- * App-wide notice that the backend transport is down.
- *
- * One banner for the connection rather than one per view: every event-led
- * view is behind for the same reason during an outage, and views keep
- * showing the last data they received. Per-view indicators (PR, diff badge,
- * Files) only describe failures specific to that view.
+ * Only the workspace on screen owns this notice. Hidden nodes can reconnect
+ * independently. Mount it outside the shell's content host: that host is
+ * hidden while another node's workspace is shown, and so would this be.
  */
 export function ConnectionStatusBanner({
   delayMs = CONNECTION_BANNER_DELAY_MS,
+  commandNoticeReplaced = false,
 }: {
   delayMs?: number;
+  /**
+   * The window shows its own alert for this machine's backend (the Local
+   * backend stopped). The banner then stays silent for this machine only;
+   * another node shown on screen still gets its notice.
+   */
+  commandNoticeReplaced?: boolean;
 }) {
-  const { disconnected, since } = useTransportConnectivity();
+  const windowScope = useWindowScopeWithFallback();
+  useSignal(windowScope.selection);
+  useSignal(windowScope.nodeScopes);
+  const scope = shownNodeScope(windowScope);
+  const { disconnected, since } = useTransportConnectivity(scope);
+  const { bound, enabled } = useFederationScope();
+  const leaf = usePortalNode(scope?.role === "leaf" ? scope.nodeId : null);
+  const name = scope?.role === "leaf" ? leaf?.view.displayName : enabled ? bound?.name : null;
   // The outage (identified by its start) whose delay has elapsed.
   const [shownOutage, setShownOutage] = useState<number | null>(null);
 
+  // This machine's own alert is up: no timer for a notice that would not show.
+  const replaced = commandNoticeReplaced && scope?.role !== "leaf";
+
   useEffect(() => {
-    if (!disconnected || since === null) return;
+    if (replaced || !disconnected || since === null) return;
     const timer = setTimeout(
       () => setShownOutage(since),
       Math.max(0, since + delayMs - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [disconnected, since, delayMs]);
+  }, [replaced, disconnected, since, delayMs]);
 
-  if (!disconnected || since === null || shownOutage !== since) return null;
+  if (replaced || !disconnected || since === null || shownOutage !== since) return null;
   return (
     <div
       role="status"
@@ -45,8 +62,9 @@ export function ConnectionStatusBanner({
     >
       <div className="flex items-center gap-2 rounded-md border border-border bg-popover/95 px-3 py-1.5 text-xs text-popover-foreground shadow-lg backdrop-blur-sm">
         <WifiOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span>
-          Connection to the backend lost. Reconnecting; views show the last data received.
+        <span className="wrap-anywhere">
+          Reconnecting live updates{name ? ` for ${name}` : ""}. Some views may show the last data
+          received.
         </span>
       </div>
     </div>

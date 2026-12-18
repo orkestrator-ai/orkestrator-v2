@@ -96,6 +96,22 @@ function open(transportOptions: Partial<NodeTransportOptions> = {}) {
 }
 
 describe("createBrowserNodeClient", () => {
+  test("reports the main stream's raw state, which keeps a drop apart from a first connect", () => {
+    const { client, fake } = open();
+    expect(client.eventStream.get()).toBe("idle");
+    fake.setStream("connecting");
+    expect(client.connection.get()).toBe("connecting");
+    expect(client.eventStream.get()).toBe("connecting");
+    fake.setStream("connected");
+    expect(client.eventStream.get()).toBe("connected");
+    fake.setStream("disconnected");
+    // `connection` folds the drop into `connecting`; the raw state does not.
+    expect(client.connection.get()).toBe("connecting");
+    expect(client.eventStream.get()).toBe("disconnected");
+    fake.setStream("connected");
+    expect(client.eventStream.get()).toBe("connected");
+  });
+
   test("invokes on its own transport and exposes the node's URLs", async () => {
     const { client, fake } = open();
     expect(client.nodeId).toBe(NODE);

@@ -383,15 +383,23 @@ function ConnectedApp() {
     // coordination, transport state) at mount; the live read below follows.
     const primed = startupConnectionList();
     if (primed) applyConnectionList(primed);
+    // A pushed list can overtake the initial IPC reply. An older outage
+    // must not pause reads again after the desktop announced recovery.
+    let receivedConnectionEvent = false;
+    const unsubscribeConnections = subscribeToConnections((list) => {
+      receivedConnectionEvent = true;
+      applyConnectionList(list);
+    });
     void connectionsApi
       .list()
-      .then(applyConnectionList)
+      .then((list) => {
+        if (!receivedConnectionEvent) applyConnectionList(list);
+      })
       .catch(() => {
-        if (!active) return;
+        if (!active || receivedConnectionEvent) return;
         setActiveConnectionId((current) => current ?? LOCAL_CONNECTION_ID);
         setConnectionScopeResolved(true);
       });
-    const unsubscribeConnections = subscribeToConnections(applyConnectionList);
     const unsubscribeUnavailable = commandClient().listenRaw<{ message?: string }>(
       "local-backend-unavailable",
       (payload) => {
@@ -995,7 +1003,6 @@ function ConnectedApp() {
             >
               <StartupStatusContext.Provider value={startupStatus}>
                 <AppShell>
-                  {!localBackendUnavailableMessage && <ConnectionStatusBanner />}
                   {localBackendUnavailableMessage && (
                     <div
                       role="alert"
@@ -1032,6 +1039,12 @@ function ConnectedApp() {
                     </NodeErrorBoundary>
                   </NodeScopeProvider>
                 </AppShell>
+                {/* Outside AppShell's content host, which is hidden while another
+                node's workspace is shown: the banner follows the shown node. The
+                Local backend's own alert replaces it only for this machine. */}
+                <ConnectionStatusBanner
+                  commandNoticeReplaced={Boolean(localBackendUnavailableMessage)}
+                />
               </StartupStatusContext.Provider>
             </StartupBlockedScopeContext.Provider>
           </DockerAvailabilityProvider>

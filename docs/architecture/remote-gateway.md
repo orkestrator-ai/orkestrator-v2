@@ -1105,7 +1105,8 @@ reconnects on its own capped, jittered ladder (`ReconnectBackoff` from
 - The main stream reports its state (`eventStreamConnection`: `idle`,
   `connecting`, `connected`, `disconnected`). It stays `disconnected` through
   backed-off retries until a stream opens. The renderer uses it
-  to pause presentation reads and show the connection banner (see
+  to pause presentation reads and warn about delayed live updates on the shown
+  machine. Host meters can resume on successful reads (see
   [event-snapshot-recovery.md](event-snapshot-recovery.md#freshness-in-the-ui)).
 
 ## Security notes

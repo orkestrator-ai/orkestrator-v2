@@ -45,6 +45,9 @@ import { appCommandStore } from "@/test/app-command-store";
 import { SIDEBAR_SETTLE_MS } from "./useSidebarPanelMotion";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 import { PINNED_SCROLL_ATTRIBUTE } from "@/lib/pinned-scroll";
+import { setTransportDisconnected } from "@/lib/transport-connectivity";
+import { noteDrawerNavigation } from "@/lib/mobile-shell";
+import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
 
 /** Outside a node scope provider, components act for the app's command node. */
 const commandNodeId = () => getWindowScope().commandScope().nodeId;
@@ -977,6 +980,57 @@ describe("AppShell", () => {
       for (const scope of scopes) scope.dispose();
     }
   });
+
+  test.each([false, true])(
+    "another node's reconnect notice stays visible beside the shell while its workspace is shown (mobile: %s)",
+    async (mobile) => {
+      isMobile = mobile;
+      const windowScope = getWindowScope();
+      const leafId = "bk_banner-leaf" as BackendId;
+      const leaf = windowScope.open({
+        role: "leaf",
+        client: new FakeNodeClient({ nodeId: leafId }),
+      });
+      try {
+        act(() => {
+          useRemoteWorkspaceStore.setState({
+            active: { nodeId: leafId, projectId: "project-9", environmentId: null },
+          });
+          windowScope.select({ nodeId: leafId, projectId: "project-9", environmentId: "e" });
+          setTransportDisconnected("gateway-event-stream", true, leaf);
+        });
+        // As `App` mounts it: beside the shell, not among its portaled children,
+        // whose host is hidden while another node's workspace is shown.
+        renderInAppCommandScope(
+          <>
+            <AppShell>
+              <span data-testid="command-workspace">Workspace</span>
+            </AppShell>
+            <ConnectionStatusBanner delayMs={0} />
+          </>,
+        );
+        // The mobile drawer opens first and, being modal, hides the page; the
+        // workspace is what is on screen once it gives way.
+        act(() => noteDrawerNavigation());
+        expect(
+          screen.getByTestId("command-workspace").closest('[aria-hidden="true"]') === null,
+        ).toBe(false);
+        const banner = await screen.findByTestId("connection-status-banner");
+        expect(banner.closest('[aria-hidden="true"]') === null).toBe(true);
+        expect(banner.closest(".invisible") === null).toBe(true);
+        // In the accessibility tree, which leaves out hidden subtrees.
+        expect(screen.getAllByRole("status")).toContain(banner);
+        expect(banner.textContent).toContain("Reconnecting live updates");
+      } finally {
+        cleanup();
+        act(() => {
+          setTransportDisconnected("gateway-event-stream", false, leaf);
+          windowScope.select(null);
+        });
+        leaf.dispose();
+      }
+    },
+  );
 
   test("resolves the active tab through the active pane of the selected environment", () => {
     // The memo walks every leaf, picks the *active* pane, then that pane's

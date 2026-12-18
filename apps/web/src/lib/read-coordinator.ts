@@ -18,7 +18,9 @@
  *   mount, retry) pause while the document is hidden, while its host has said
  *   it is hidden (`setHostHidden`: a page whose embedder hides it, which its
  *   own Page Visibility does not report), or
- *   while a transport has declared itself disconnected (`setDisconnected`). Browser `offline` is not
+ *   while a transport reports an outage (`setDisconnected`). A poll that
+ *   needs no events can opt back in after a successful round trip to that
+ *   same node during the outage (`pollAfterSuccessMs`). Browser `offline` is not
  *   treated as disconnected: a desktop Local backend stays reachable without
  *   internet access, so online/offline is only a hint and `online` merely
  *   triggers a reconcile. Visibility, focus, page-show, online and transport
@@ -194,6 +196,11 @@ export interface ReadSubscriptionOptions<T> {
   read: ReadFunction<T>;
   demand?: ReadDemand;
   /**
+   * A poll independent of live events may run for this long after a successful
+   * uncached read during the current outage. Never overrides visibility.
+   */
+  pollAfterSuccessMs?: number;
+  /**
    * Read (or deliver a fresh retained value) when subscribing. Migrations that
    * already perform their own mount read pass `false`; the subscription time
    * then counts as the last observation for resume/overdue decisions.
@@ -318,6 +325,8 @@ export interface ReadCoordinator {
   setDataSaving(enabled: boolean): void;
   /** Transport-declared connectivity. Browser `online` is only a hint. */
   setDisconnected(disconnected: boolean): void;
+  /** Capture at dispatch. A late answer cannot restore polling in a different outage. */
+  readonly onReadSuccess: (() => void) | null;
   /**
    * The host's word that this document is hidden although its own Page
    * Visibility says visible: a page whose embedder hid its frame.
@@ -410,6 +419,7 @@ interface Subscriber<T> {
   read: ReadFunction<T>;
   /** As the owner asked for it; `demand` is it resolved for the current mode. */
   requested: ReadDemand | undefined;
+  pollAfterSuccessMs: number;
   demand: NormalizedDemand;
   classifyError: ((error: unknown) => ReadErrorKind) | undefined;
   onState: ((state: ReadState<T>) => void) | undefined;
@@ -486,6 +496,8 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
   let connectionId = options.connectionId ?? null;
   let connectionGeneration = 0;
   let disconnected = false;
+  let onReadSuccess: (() => void) | null = null;
+  let lastSuccess: number | null = null;
   let scopeHidden = false;
   let paused = false;
   let reconnectWhilePaused = false;
@@ -580,9 +592,18 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
     entry.anchor = anchorAt;
   };
 
+  const canPollDuringOutage = <T>(entry: Entry<T>): boolean => {
+    if (lastSuccess === null || isHidden()) return false;
+    const age = clock.now() - lastSuccess;
+    for (const { demand, pollAfterSuccessMs } of entry.subscribers) {
+      if (demand.active && demand.intervalMs && age < pollAfterSuccessMs) return true;
+    }
+    return false;
+  };
+
   const canAutoRead = <T>(entry: Entry<T>): boolean =>
     !disposed &&
-    !paused &&
+    (!paused || canPollDuringOutage(entry)) &&
     !entry.unsupported &&
     entry.subscribers.size > 0 &&
     aggregate(entry).active;
@@ -797,6 +818,33 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
     else schedule(entry);
   };
 
+  // A live event stream and working request/response calls are independent.
+  // Rearm only opted-in polls, keeping their normal grid, joining and backoff.
+  const resumeReachablePolls = () => {
+    if (disposed || lastSuccess === null || isHidden()) return;
+    const now = clock.now();
+    for (const entry of entries.values()) {
+      if (entry.timer !== null || entry.inFlight || !canPollDuringOutage(entry)) continue;
+      if (
+        entry.lastStartedAt === null ||
+        (entry.cadenceMs !== null && now - entry.lastStartedAt >= entry.cadenceMs)
+      ) {
+        entry.dirty = true;
+      }
+      schedule(entry);
+    }
+  };
+
+  const resetReadEvidence = () => {
+    lastSuccess = null;
+    const noteSuccess = () => {
+      if (disposed || onReadSuccess !== noteSuccess) return;
+      lastSuccess = clock.now();
+      resumeReachablePolls();
+    };
+    onReadSuccess = disconnected ? noteSuccess : null;
+  };
+
   const runReconcile = (): void => {
     if (reconcileTimer !== null) clock.clearTimeout(reconcileTimer);
     reconcileTimer = null;
@@ -886,7 +934,7 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
 
   const updatePaused = (): void => {
     const next = computePaused();
-    if (next === paused) return;
+    if (next === paused && lastSuccess === null) return;
     paused = next;
     if (!paused) return;
     for (const entry of entries.values()) {
@@ -901,7 +949,10 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
 
   const onVisibilityChange = () => {
     updatePaused();
-    if (!isHidden()) requestReconcile("resume");
+    if (!isHidden()) {
+      if (disconnected) resumeReachablePolls();
+      else requestReconcile("resume");
+    }
   };
   const onWindowEvent = (event: ReadWindowEvent): void => {
     if (disposed) return;
@@ -954,6 +1005,7 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
       order: ++subscriberOrder,
       read: options.read,
       requested: options.demand,
+      pollAfterSuccessMs: options.pollAfterSuccessMs ?? 0,
       demand: normalizeDemand(options.demand, policy.dataSaving()),
       classifyError: options.classifyError,
       onState: options.onState,
@@ -1077,6 +1129,7 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
     // A disconnect fences retained values. Only the initial identity is learning.
     if ((previous === null && connectionGeneration === 0) || disposed) return;
     connectionGeneration += 1;
+    resetReadEvidence();
     for (const entry of Array.from(entries.values())) {
       if (entry.subscribers.size === 0) {
         evict(entry);
@@ -1141,9 +1194,13 @@ export function createReadCoordinator(options: ReadCoordinatorOptions = {}): Rea
     setDataSaving(next) {
       if (!disposed) policy.setDataSaving(next);
     },
+    get onReadSuccess() {
+      return onReadSuccess;
+    },
     setDisconnected(next) {
       if (disconnected === next) return;
       disconnected = next;
+      resetReadEvidence();
       updatePaused();
       if (!next) requestReconcile("reconnect");
     },
@@ -1228,6 +1285,11 @@ function appCommandScope(): NodeScope {
 
 function slotOf(scope: NodeScope): CoordinatorSlot {
   return scope.store(readCoordinatorSlot).getState();
+}
+
+/** Only observe real reads, and only for a coordinator already waiting on this node. */
+export function captureReadSuccess(scope: NodeScope): (() => void) | null {
+  return scope.disposed ? null : (slotOf(scope).coordinator?.onReadSuccess ?? null);
 }
 
 /**

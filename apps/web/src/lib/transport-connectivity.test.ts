@@ -9,6 +9,8 @@ import {
   type FakeReadEnvironment,
 } from "@/lib/testing/read-coordinator";
 import type { GatewayEventStreamConnectionState } from "@/lib/native/web-gateway";
+import type { NodeTransport, NodeTransportOptions } from "@/lib/native/node-transport";
+import { createBrowserNodeClient } from "@/lib/node-scope/browser-node-client";
 import {
   connectionListDisconnected,
   getNodeConnectivity,
@@ -236,6 +238,72 @@ describe("per node and the window aggregate", () => {
     expect(notifications).toBe(3);
     stop();
     unsubscribe();
+  });
+});
+
+/**
+ * The parts of a leaf transport `createBrowserNodeClient` touches while
+ * connecting: its main stream and the hello it reads on open.
+ */
+function fakeLeafTransport(options: NodeTransportOptions) {
+  const stream = fakeStream("idle");
+  const transport = {
+    invoke: async () => undefined,
+    listen: () => () => {},
+    eventStreamReady: async () => {},
+    eventStreamConnection: stream.eventStreamConnection,
+    baseUrl: options.baseUrl,
+    url: (pathname: string) => `${options.baseUrl}${pathname}`,
+    setCredential: () => {},
+    dispose: () => {},
+  };
+  return { transport: transport as unknown as NodeTransport, stream };
+}
+
+describe("a browser leaf's main stream", () => {
+  test("a dropped stream is an outage until it reopens; a first connect is not", () => {
+    let fake!: ReturnType<typeof fakeLeafTransport>;
+    const client = createBrowserNodeClient({
+      nodeId: "bk_leaf" as BackendId,
+      transport: { baseUrl: "https://leaf.example", credential: "grant" } as NodeTransportOptions,
+      createTransport: (options) => {
+        fake = fakeLeafTransport(options);
+        return fake.transport;
+      },
+    });
+    const leaf = getWindowScope().open({ role: "leaf", client });
+    let reconnects = 0;
+    const stopListening = onNodeReconnected(leaf, () => {
+      reconnects += 1;
+    });
+    const stop = startTransportConnectivity(undefined, leaf);
+    try {
+      // A first connect stays silent, as `connecting` folds it with a drop.
+      fake.stream.set("connecting");
+      expect(client.connection.get()).toBe("connecting");
+      expect(getNodeConnectivity(leaf).disconnected).toBe(false);
+      fake.stream.set("connected");
+      expect(getNodeConnectivity(leaf).disconnected).toBe(false);
+
+      // The drop: the client says `connecting` again, the raw stream does not.
+      clock = 2_000;
+      fake.stream.set("disconnected");
+      expect(client.connection.get()).toBe("connecting");
+      expect(getNodeConnectivity(leaf)).toEqual({ disconnected: true, since: 2_000 });
+      expect(readCoordinatorFor(leaf).getDiagnostics().disconnected).toBe(true);
+      // The command scope's reads carry on.
+      expect(reads.coordinator.getDiagnostics().disconnected).toBe(false);
+
+      // Reopened: one recovery, and reads resume.
+      fake.stream.set("connected");
+      expect(getNodeConnectivity(leaf).disconnected).toBe(false);
+      expect(readCoordinatorFor(leaf).getDiagnostics().disconnected).toBe(false);
+      expect(reconnects).toBe(1);
+    } finally {
+      stop();
+      stopListening();
+      leaf.dispose();
+    }
   });
 });
 

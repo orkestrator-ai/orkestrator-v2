@@ -8,7 +8,7 @@ import type {
  * What an event-led view tells the user while its data may be behind.
  *
  * Only failures specific to the view are described here. A transport outage
- * is one app-wide banner (`ConnectionStatusBanner`), and `hydrating` is never
+ * has one banner for the shown node (`ConnectionStatusBanner`), and `hydrating` is never
  * shown: a safety check that answers `unchanged` must not flicker anything.
  * Texts never claim a new measurement: stale data keeps the time it was
  * observed.

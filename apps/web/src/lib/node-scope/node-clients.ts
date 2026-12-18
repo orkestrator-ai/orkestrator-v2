@@ -62,6 +62,7 @@ import {
 import {
   GATEWAY_PREFIX,
   TERMINAL_OUTPUT_EVENT_PREFIX,
+  type GatewayEventStreamConnectionState,
   type NodeTransportLifecycle,
   type NodeTransportOptions,
 } from "@/lib/native/node-transport";
@@ -116,6 +117,8 @@ export interface LeafNodeClient extends NodeClient, ExternalLoopbackAddressing {
   resolveMediaUrl(pathname: string): string;
   /** A loopback URL on the leaf, through its loopback proxy (relayed, as media). */
   resolveLoopbackUrl(url: string): string;
+  /** The main stream's raw state across routes (`BrowserNodeClient.eventStream`). */
+  readonly eventStream: ReadableSignal<GatewayEventStreamConnectionState>;
 }
 
 /** What the registry needs of the client over one transport (the browser `NodeClient`). */
@@ -123,6 +126,8 @@ export interface LeafTransportClient extends NodeClient {
   readonly baseUrl: string | null;
   url(pathname: string): string;
   setCredential(token: string): void;
+  /** The main stream's raw state; without it, it is derived from `connection`. */
+  readonly eventStream?: ReadableSignal<GatewayEventStreamConnectionState>;
 }
 
 export interface LeafTransportClientOptions {
@@ -244,12 +249,24 @@ function errorMessage(error: unknown): string {
 }
 
 /**
+ * A client's raw main-stream state. One without it (a test double) is read
+ * from `connection`: a lapsed or failed client is down, a live one is up.
+ */
+function eventStreamOf(client: LeafTransportClient): GatewayEventStreamConnectionState {
+  if (client.eventStream) return client.eventStream.get();
+  const state = client.connection.get();
+  if (state === "live") return "connected";
+  return state === "lapsed" || state === "failed" ? "disconnected" : "connecting";
+}
+
+/**
  * One node's client across grants: it holds the current transport client and
  * re-attaches its listeners when a reopened grant moves to another route.
  */
 interface SharedLeafClient {
   readonly route: ReadableSignal<LeafRoute>;
   readonly connection: ReadableSignal<NodeConnectionState>;
+  readonly eventStream: ReadableSignal<GatewayEventStreamConnectionState>;
   readonly domains: ReadableSignal<NegotiatedDomains | null>;
   readonly capabilities: ReadableSignal<ReadonlySet<string> | null>;
   current(): LeafTransportClient;
@@ -267,19 +284,26 @@ function createSharedLeafClient(
   let disposed = false;
   const route = createSignal<LeafRoute>(routeOf(workspace));
   const connection = createSignal<NodeConnectionState>(inner.connection.get());
+  const eventStream = createSignal<GatewayEventStreamConnectionState>(eventStreamOf(inner));
   const domains = createSignal<NegotiatedDomains | null>(inner.domains.get());
   const capabilities = createSignal<ReadonlySet<string> | null>(inner.capabilities.get());
   // A replaced transport client reads its own hello (a new route may reach a
   // new generation); its values are mirrored as they come, capabilities first.
   const mirror = (client: LeafTransportClient) => {
-    const stopConnection = client.connection.subscribe((state) => connection.set(state));
+    const stopConnection = client.connection.subscribe((state) => {
+      connection.set(state);
+      if (!client.eventStream) eventStream.set(eventStreamOf(client));
+    });
+    const stopEventStream = client.eventStream?.subscribe((state) => eventStream.set(state));
     const stopCapabilities = client.capabilities.subscribe((value) => capabilities.set(value));
     const stopDomains = client.domains.subscribe((value) => domains.set(value));
     connection.set(client.connection.get());
+    eventStream.set(eventStreamOf(client));
     capabilities.set(client.capabilities.get());
     domains.set(client.domains.get());
     return () => {
       stopConnection();
+      stopEventStream?.();
       stopCapabilities();
       stopDomains();
     };
@@ -290,6 +314,7 @@ function createSharedLeafClient(
   return {
     route,
     connection,
+    eventStream,
     domains,
     capabilities,
     current: () => inner,
@@ -376,6 +401,7 @@ function createLease(
         !disposed && (shared.current().terminal.recoverOutput?.(sessionId) ?? false),
     },
     connection: shared.connection,
+    eventStream: shared.eventStream,
     domains: shared.domains,
     capabilities: shared.capabilities,
     suspend() {

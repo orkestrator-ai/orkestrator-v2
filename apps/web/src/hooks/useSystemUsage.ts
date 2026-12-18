@@ -199,6 +199,10 @@ function useUsageRead<T extends { sampledAt: string }>(options: {
     coordinator,
     enabled: active,
     demand: { active, intervalMs, priority: "auxiliary" },
+    // The host meters are pure snapshots. Keep their shared poll while the
+    // node still answers requests, even if live updates are reconnecting.
+    pollAfterSuccessMs:
+      key.resource === SYSTEM_USAGE_READ_KEY.resource ? SYSTEM_USAGE_IDLE_STALE_AFTER_MS : 0,
     read: async ({ connectionGeneration }) => {
       // A request to a previous server says nothing about the current one.
       const id = `${readKeyId(key)}@${connectionGeneration}`;

@@ -277,11 +277,32 @@ describe("NativeAttachmentMenu", () => {
     expect(onSelectFile).not.toHaveBeenCalled();
   });
 
+  test("cancelling the local picker leaves the prompt alone and selecting a file restores focus", () => {
+    const onUploadFile = mock(() => {});
+    const onCloseAutoFocus = mock(() => {});
+    render(
+      <NativeAttachmentMenu
+        fileSearch={createFileSearch()}
+        onUploadFile={onUploadFile}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />,
+    );
+    const input = screen.getByLabelText("Choose local file") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [] } });
+    expect(onUploadFile).not.toHaveBeenCalled();
+    const file = new File(["sample"], "notes.md");
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(onUploadFile).toHaveBeenCalledWith(file);
+    expect(input.value).toBe("");
+    expect(onCloseAutoFocus).toHaveBeenCalledTimes(1);
+  });
+
   test("disables unavailable actions and reports an environment that becomes unavailable", async () => {
     const { rerender } = render(
       <NativeAttachmentMenu
         fileSearch={createFileSearch({ isAvailable: false })}
         onSelectFile={() => {}}
+        onUploadFile={() => {}}
       />,
     );
 
@@ -292,6 +313,9 @@ describe("NativeAttachmentMenu", () => {
           name: "Attach file from workspace",
         })
       ).getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("menuitem", { name: "Upload local file" }).getAttribute("aria-disabled"),
     ).toBe("true");
     fireEvent.keyDown(document, { key: "Escape" });
 

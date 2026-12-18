@@ -62,6 +62,7 @@ import {
   revertLocalFileCommand,
   writeContainerFileCommand,
   writeInitialPromptAttachmentsCommand,
+  uploadPromptFileCommand,
   writeLocalFileCommand,
   type FileTreeNode,
 } from "@orkestrator/protocol/contract/domains/files";
@@ -130,6 +131,7 @@ import {
   writeFileBase64,
 } from "../shell.js";
 import {
+  DEFAULT_STAGING_DIRECTORY,
   INITIAL_PROMPT_STAGING_DIRECTORY,
   MAX_TOTAL_ATTACHMENT_BYTES,
 } from "../prompt-attachments.js";
@@ -198,6 +200,14 @@ import {
   parseContainerFileSubtree,
 } from "./helpers.js";
 import { importExternalEntry, copyExternalFileToContainerWorkspace } from "./external-import.js";
+import {
+  createGitEnvironmentCommandRunner,
+  ensureWorkspaceArtifactIsGitExcluded,
+} from "./review.js";
+import {
+  coordinatorIdFromRuntimeId,
+  coordinatorConversationIdFromRuntimeId,
+} from "@orkestrator/protocol/coordinator";
 import { conditionalSnapshot } from "./terminal.js";
 import { createContainerFile, createLocalFile } from "./file-create.js";
 import type { GitFileChange } from "./helpers.js";
@@ -1623,6 +1633,87 @@ export function registerTerminalCommands(
     },
     ASYNC_HANDLER,
   );
+
+  // A conversation may still refer to these files after many more uploads.
+  // Keep them with the workspace, outside the rotating initial-prompt batches.
+  register(uploadPromptFileCommand, async ({ environmentId, filename, base64Data }, context) => {
+    const data = assertBase64PayloadWithinLimit(base64Data);
+    if (!filename || filename.length > 1024 || /[\\/\0]/.test(filename)) {
+      throw new Error("Invalid upload filename");
+    }
+    // A single inert leaf, bounded even with a UUID prefix and temp-file suffix.
+    const safe = filename.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "");
+    const name = (safe || "attachment").slice(-128).replace(/^\.+/, "") || "attachment";
+    const id = randomUUID();
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    if (coordinatorId) {
+      const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
+      if (!conversationId) throw new Error("Coordinator conversation is required");
+      const directory = await context.storage.coordinators.prepareCoordinatorAttachmentDirectory(
+        coordinatorId,
+        conversationId,
+      );
+      const target = await writeConfinedLocalArtifact(directory, `${id}-${name}`, data);
+      return { name, path: target };
+    }
+
+    const directory = `${DEFAULT_STAGING_DIRECTORY}/${id}`;
+    const relativePath = `${directory}/${name}`;
+    const write = async (environment: Environment) => {
+      assertEnvironmentDeletionNotRequested(environment, environmentId);
+      const execute = dependencies.runContainerFileCopyCommand;
+      const runner = createGitEnvironmentCommandRunner(
+        environment,
+        context.runtime.environments.fence,
+        undefined,
+        execute,
+      );
+      await ensureWorkspaceArtifactIsGitExcluded(
+        environment,
+        runner,
+        relativePath,
+        "Upload location",
+      );
+      if (environment.environmentType === "local") {
+        const target = await writeConfinedLocalArtifact(
+          environment.worktreePath!,
+          relativePath,
+          data,
+        );
+        return { name, relativePath, path: target };
+      }
+      await execute(
+        "docker",
+        [
+          "exec",
+          "-i",
+          environment.containerId!,
+          "node",
+          "-e",
+          CONTAINER_PINNED_ATTACHMENT_WRITE,
+          "/workspace",
+          directory,
+          name,
+          String(base64DecodedByteLength(data)),
+        ],
+        { stdin: data, timeoutMs: dependencies.containerFileCopyTimeoutMs },
+      );
+      return { name, relativePath, path: workspaceFilePath(relativePath) };
+    };
+    const environment = await context.storage.getEnvironment(environmentId);
+    if (environment?.environmentType === "local") {
+      return withLocalFileMutation(context, environmentId, write);
+    }
+    const release = context.runtime.environments.fence.beginMutation(environmentId);
+    try {
+      const container = await requireContainerMutationEnvironment(context.storage, environmentId);
+      if (container.status !== "running")
+        throw new Error("Start the environment before uploading a file.");
+      return await write(container);
+    } finally {
+      release();
+    }
+  });
 
   const writeInitialPromptAttachments = async (
     {

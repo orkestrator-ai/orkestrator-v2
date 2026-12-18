@@ -42,6 +42,7 @@ const EARLIER: NativeMessage = {
 };
 
 interface ProjectionOptions {
+  acceptsFiles?: boolean;
   phase?: NativeAgentSessionProjection["turn"]["phase"];
   messages?: NativeMessage[];
   queue?: Array<{ id: string; text: string }>;
@@ -67,7 +68,7 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
       modes: [{ id: "build", label: "Build" }],
     },
     capabilities: {
-      attachments: { files: true, images: true },
+      attachments: { files: projectionOptions.acceptsFiles ?? true, images: true },
       queue: true,
       resume: false,
       fork: false,
@@ -100,6 +101,11 @@ const enqueuePromptQueueMessageMock = mock(
 mock.module("@/hooks/useNativeComposeBarPaste", () => ({
   useNativeComposeBarPaste: () => {},
 }));
+const uploadedImage = {
+  name: "photo.png",
+  path: "/workspace/.orkestrator/prompt-attachments/batch/photo.png",
+};
+const uploadPromptFile = mock(async () => uploadedImage);
 const sessionBackend = createNativeAgentSessionBackend({
   readProjection: (input) => sessionProjectionMock(input),
 });
@@ -117,6 +123,7 @@ mock.module("@/lib/backend", () => ({
   deleteAgentHandoff: async () => true,
   dispatchNativeAgentIntent: dispatchNativeAgentIntentMock,
   renameEnvironmentFromPrompt: async () => {},
+  uploadPromptFile,
   getFileTree: async () => [],
   getLocalFileTree: async () => [],
   ...sessionBackend.api,
@@ -217,6 +224,7 @@ afterEach(() => {
   cleanup();
   sessionProjectionMock.mockClear();
   sessionProjectionMock.mockImplementation(async (input) => projectionFor(input.agent));
+  uploadPromptFile.mockClear();
   dispatchNativeAgentIntentMock.mockClear();
   enqueuePromptQueueMessageMock.mockClear();
   enqueuePromptQueueMessageMock.mockImplementation(async () => ({}));
@@ -228,6 +236,53 @@ afterEach(() => {
   });
   appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
   appCommandStore(nativeAgentProjectionStore).getState().reset();
+});
+
+test("Enter waits for a local upload, then dispatches the saved workspace image", async () => {
+  const { input } = await renderTab("composer-upload");
+  await type(input, "Inspect");
+  const gate = Promise.withResolvers<typeof uploadedImage>();
+  uploadPromptFile.mockImplementationOnce(() => gate.promise);
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Add attachment" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Upload local file" }));
+  const picker = screen.getByLabelText("Choose local file");
+  fireEvent.change(picker, { target: { files: [new File(["image"], "photo.png")] } });
+  await waitFor(() =>
+    expect(uploadPromptFile).toHaveBeenCalledWith("env-1", "photo.png", "aW1hZ2U="),
+  );
+  expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+  await act(async () => gate.resolve(uploadedImage));
+  await screen.findByRole("button", { name: "Remove photo.png" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+  expect(dispatchNativeAgentIntentMock.mock.calls[0]![0]).toMatchObject({
+    prompt: expect.stringContaining(uploadedImage.path),
+    attachments: [{ type: "image", path: uploadedImage.path, filename: uploadedImage.name }],
+  });
+});
+
+test("an image-only session receives the uploaded document as a path in prompt text", async () => {
+  projectionOptions = { acceptsFiles: false };
+  const { input } = await renderTab("composer-upload-by-path");
+  const path = "/workspace/.orkestrator/prompt-attachments/batch/notes.md";
+  uploadPromptFile.mockImplementationOnce(async () => ({
+    name: "notes.md",
+    path,
+    relativePath: path.slice("/workspace/".length),
+  }));
+  await type(input, "Read");
+  fireEvent.change(screen.getByLabelText("Choose local file"), {
+    target: { files: [new File(["data"], "notes.md")] },
+  });
+  await waitFor(() => expect(composerText()).toContain("@notes.md"));
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+  expect(dispatchNativeAgentIntentMock.mock.calls[0]![0]).toMatchObject({
+    prompt: "Read [@notes.md](.orkestrator/prompt-attachments/batch/notes.md)",
+    attachments: [],
+  });
 });
 
 test("Send empties and releases the composer before the dispatch answers", async () => {

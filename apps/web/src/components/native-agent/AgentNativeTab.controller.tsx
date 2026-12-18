@@ -120,6 +120,7 @@ import { useFileSearch } from "@/hooks/useFileSearch";
 import { serializeMentionsForLLM } from "@/hooks/useFileMentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
+import { uploadComposerFile } from "./upload-composer-file";
 import { useNativeComposeBarPaste } from "@/hooks/useNativeComposeBarPaste";
 import { useNativeComposeDraftPersistence } from "@/hooks/useNativeComposeDraftPersistence";
 import { useNativeAgentSession, type NativeAgentSendOptions } from "@/hooks/useNativeAgentSession";
@@ -2345,6 +2346,7 @@ export function SharedNativeAgentController({
     ): Promise<boolean> => {
       if (queueEditPendingRef.current) return false;
       const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
+      if (currentDraft().uploadId) return false;
       /*
        * The composer reopens as soon as a prompt is sent (FB-1), so a second
        * Send can arrive while the first is still in flight. One dispatch at a
@@ -3431,6 +3433,26 @@ export function SharedNativeAgentController({
       selectedModel?.supportsImageInput,
       sessionKey,
       editComposerDraft,
+    ],
+  );
+  const handleUploadFile = useCallback(
+    (file: File) => {
+      if (queueEditPendingRef.current) return;
+      void uploadComposerFile(file, {
+        scope: composeScope,
+        sessionKey,
+        environmentId: data.environmentId,
+        files: attachmentCapabilities.files,
+        images: attachmentCapabilities.images && selectedModel?.supportsImageInput !== false,
+      });
+    },
+    [
+      composeScope,
+      sessionKey,
+      data.environmentId,
+      attachmentCapabilities.files,
+      attachmentCapabilities.images,
+      selectedModel?.supportsImageInput,
     ],
   );
   const handlePastedImage = useCallback(
@@ -5187,6 +5209,7 @@ export function SharedNativeAgentController({
           onFileMenuOpenChange={setFileMenuOpen}
           canSearchFiles={canSearchFiles}
           onAttachFile={handleWorkspaceFileAttach}
+          onUploadFile={isBugReport ? undefined : handleUploadFile}
           placeholder={sendingHeldReason ?? composerPlaceholder ?? `Message ${label}`}
           isLoading={isTurnActive}
           onSend={sendFromComposer}

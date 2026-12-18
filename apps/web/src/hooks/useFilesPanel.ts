@@ -1,3 +1,4 @@
+import { encodeBytesAsBase64, MAX_EXTERNAL_FILE_BYTES } from "@/lib/external-file";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useEffect, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -60,7 +61,8 @@ const log = createLogger("web.files");
 const AUTO_REFRESH_INTERVAL = filesPanelPollIntervalMs();
 /** How long a reverted or deleted row waits for the change projection to drop it. */
 const OPTIMISTIC_REMOVAL_PROJECTION_WAIT_MS = 10_000;
-export const MAX_EXTERNAL_FILE_DROP_BYTES = 8 * 1024 * 1024;
+export { encodeBytesAsBase64 };
+export const MAX_EXTERNAL_FILE_DROP_BYTES = MAX_EXTERNAL_FILE_BYTES;
 export const MAX_EXTERNAL_FILE_DROP_COUNT = 20;
 
 /** What the panel last applied for one view, per environment snapshot key. */
@@ -120,15 +122,6 @@ function sameTreeInputs(a: FilesPanelTreeInputs, b: FilesPanelTreeInputs): boole
 
 function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
-}
-
-export function encodeBytesAsBase64(bytes: Uint8Array): string {
-  const chunkSize = 32 * 1024;
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-  }
-  return btoa(binary);
 }
 
 /**

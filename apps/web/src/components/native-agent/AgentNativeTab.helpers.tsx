@@ -86,6 +86,7 @@ import { toast } from "sonner";
 import { findNativeAgentAdapter, nativeAgentAdapters } from "./adapter";
 import { SentFirstPrompt } from "./FirstPromptPending";
 import { composerContent } from "./sent-prompt-composer";
+import { uploadComposerFile } from "./upload-composer-file";
 import { firstPromptFromDraft } from "./launch-prompt-draft";
 
 const log = createLogger("web.native-agent");
@@ -935,7 +936,12 @@ export function UnassignedNativeAgentComposer({
     draft.attachments.length > 0 ||
     hasStandaloneAnnotations(tabId, draft.annotations);
   const send = () => {
-    if (disabled || !hasSendableContent) return;
+    if (
+      disabled ||
+      !hasSendableContent ||
+      composeDrafts.getState().drafts.get(sessionKey)?.uploadId
+    )
+      return;
     // A `!` command needs the tab's conversation to show it and an agent to
     // hear about it; neither exists until the first prompt starts one. The
     // rule stays under the composer, with the text still in the box, until
@@ -1107,6 +1113,17 @@ export function UnassignedNativeAgentComposer({
                   disabled={disabled}
                   fileSearch={fileSearch}
                   onSelectFile={handleWorkspaceFileAttach}
+                  uploading={Boolean(draft.uploadId)}
+                  onUploadFile={(file) =>
+                    void uploadComposerFile(file, {
+                      scope: composeScope,
+                      sessionKey,
+                      environmentId,
+                      files: attachmentCapabilities?.files === true,
+                      images: canAttachImage(),
+                      defaultFastMode: configured.fastMode,
+                    })
+                  }
                   onMentionFile={handleWorkspaceFileMention}
                   onCloseAutoFocus={() => inputRef.current?.focus()}
                   filePickerDescription="Search this environment and attach a file to the first prompt."
@@ -1233,7 +1250,7 @@ export function UnassignedNativeAgentComposer({
               ) : null}
             </>
           }
-          sendDisabled={disabled || !hasSendableContent}
+          sendDisabled={disabled || Boolean(draft.uploadId) || !hasSendableContent}
           sendTitle="Start agent"
           onSend={send}
           footer={

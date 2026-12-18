@@ -65,14 +65,20 @@ export function useMachineCpu({
   // through the command node, which keeps polling.
   const tier = useSignal(scope?.tier ?? NO_SCOPE_TIER);
   const shownScope = scope && !scope.disposed && tier === "live" ? scope : null;
+  // `connected` is the command node's view of its route to the machine. A
+  // shown machine is read on its own scope, whose route (often direct) can
+  // still answer when the command node's cannot, so its tile follows that
+  // read, as the title bar's meters do. A failing read leaves no fresh
+  // sample, and the stale guard below blanks the figure.
+  const reachable = connected || (!bound && shownScope !== null);
   const usage = useMachineSystemUsage({
     nodeId,
     bound,
     intervalMs: MACHINE_CPU_POLL_INTERVAL_MS,
     staleAfterMs: SYSTEM_USAGE_IDLE_STALE_AFTER_MS,
-    active: connected,
+    active: reachable,
     scope: shownScope,
   });
-  const cpu = connected && usage.sample && !usage.stale ? usage.sample.cpuPercent : null;
+  const cpu = reachable && usage.sample && !usage.stale ? usage.sample.cpuPercent : null;
   return { cpu, sampledAt: cpu === null ? null : usage.sampledAt };
 }

@@ -1,7 +1,7 @@
 import { useSignal } from "@/lib/node-scope/providers";
 import { constantSignal, createSignal, type WritableSignal } from "@/lib/node-scope/signal";
 import { LOCAL_CONNECTION_ID, type ConnectionList } from "@orkestrator/protocol/connections";
-import type { NodeConnectionState } from "@orkestrator/protocol/node-client";
+import type { NodeConnectionState, ReadableSignal } from "@orkestrator/protocol/node-client";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { commandEventStreamConnection } from "@/lib/node-scope/command-client";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -204,9 +204,29 @@ interface EventStreamConnectionSource {
   };
 }
 
-/** `lapsed` and `failed` are outages; `connecting` may be a first connect. */
-function streamStateOf(state: NodeConnectionState): GatewayEventStreamConnectionState {
-  return state === "lapsed" || state === "failed" ? "disconnected" : "connected";
+/**
+ * `lapsed` and `failed` are outages; `connecting` may be a first connect. A
+ * browser or iOS leaf client also reports its main stream's raw state, which
+ * tells a dropped stream (`disconnected`, until it reopens) from a first one.
+ */
+function streamStateOf(
+  state: NodeConnectionState,
+  raw: GatewayEventStreamConnectionState | undefined,
+): GatewayEventStreamConnectionState {
+  if (state === "lapsed" || state === "failed" || raw === "disconnected") return "disconnected";
+  return "connected";
+}
+
+/** A client's raw main-stream signal, when its transport has one (browser and iOS leaves). */
+function rawEventStreamOf(
+  client: NodeScope["client"],
+): ReadableSignal<GatewayEventStreamConnectionState> | undefined {
+  const candidate = (client as { eventStream?: unknown }).eventStream;
+  if (!candidate || typeof candidate !== "object") return undefined;
+  const signal = candidate as Partial<ReadableSignal<GatewayEventStreamConnectionState>>;
+  return typeof signal.get === "function" && typeof signal.subscribe === "function"
+    ? (signal as ReadableSignal<GatewayEventStreamConnectionState>)
+    : undefined;
 }
 
 /**
@@ -219,10 +239,20 @@ function eventStreamSourceFor(scope: NodeScope): EventStreamConnectionSource {
     return { eventStreamConnection: commandEventStreamConnection() };
   }
   const connection = scope.client.connection;
+  const raw = rawEventStreamOf(scope.client);
+  const state = () => streamStateOf(connection.get(), raw?.get());
   return {
     eventStreamConnection: {
-      state: () => streamStateOf(connection.get()),
-      subscribe: (listener) => connection.subscribe((state) => listener(streamStateOf(state))),
+      state,
+      subscribe: (listener) => {
+        const emit = () => listener(state());
+        const stopConnection = connection.subscribe(emit);
+        const stopRaw = raw?.subscribe(emit);
+        return () => {
+          stopConnection();
+          stopRaw?.();
+        };
+      },
     },
   };
 }

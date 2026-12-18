@@ -1003,7 +1003,6 @@ function ConnectedApp() {
             >
               <StartupStatusContext.Provider value={startupStatus}>
                 <AppShell>
-                  {!localBackendUnavailableMessage && <ConnectionStatusBanner />}
                   {localBackendUnavailableMessage && (
                     <div
                       role="alert"
@@ -1040,6 +1039,12 @@ function ConnectedApp() {
                     </NodeErrorBoundary>
                   </NodeScopeProvider>
                 </AppShell>
+                {/* Outside AppShell's content host, which is hidden while another
+                node's workspace is shown: the banner follows the shown node. The
+                Local backend's own alert replaces it only for this machine. */}
+                <ConnectionStatusBanner
+                  commandNoticeReplaced={Boolean(localBackendUnavailableMessage)}
+                />
               </StartupStatusContext.Provider>
             </StartupBlockedScopeContext.Provider>
           </DockerAvailabilityProvider>

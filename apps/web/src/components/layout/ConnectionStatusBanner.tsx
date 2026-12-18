@@ -12,11 +12,22 @@ import { useTransportConnectivity } from "@/lib/transport-connectivity";
  */
 export const CONNECTION_BANNER_DELAY_MS = 4_000;
 
-/** Only the workspace on screen owns this notice. Hidden nodes can reconnect independently. */
+/**
+ * Only the workspace on screen owns this notice. Hidden nodes can reconnect
+ * independently. Mount it outside the shell's content host: that host is
+ * hidden while another node's workspace is shown, and so would this be.
+ */
 export function ConnectionStatusBanner({
   delayMs = CONNECTION_BANNER_DELAY_MS,
+  commandNoticeReplaced = false,
 }: {
   delayMs?: number;
+  /**
+   * The window shows its own alert for this machine's backend (the Local
+   * backend stopped). The banner then stays silent for this machine only;
+   * another node shown on screen still gets its notice.
+   */
+  commandNoticeReplaced?: boolean;
 }) {
   const windowScope = useWindowScopeWithFallback();
   useSignal(windowScope.selection);
@@ -29,16 +40,19 @@ export function ConnectionStatusBanner({
   // The outage (identified by its start) whose delay has elapsed.
   const [shownOutage, setShownOutage] = useState<number | null>(null);
 
+  // This machine's own alert is up: no timer for a notice that would not show.
+  const replaced = commandNoticeReplaced && scope?.role !== "leaf";
+
   useEffect(() => {
-    if (!disconnected || since === null) return;
+    if (replaced || !disconnected || since === null) return;
     const timer = setTimeout(
       () => setShownOutage(since),
       Math.max(0, since + delayMs - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [disconnected, since, delayMs]);
+  }, [replaced, disconnected, since, delayMs]);
 
-  if (!disconnected || since === null || shownOutage !== since) return null;
+  if (replaced || !disconnected || since === null || shownOutage !== since) return null;
   return (
     <div
       role="status"

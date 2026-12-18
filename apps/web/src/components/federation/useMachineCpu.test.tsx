@@ -400,3 +400,56 @@ test("six machine tiles read usage with one request per cadence (network-bytes 2
   });
   expect(batches()).toHaveLength(2);
 });
+
+/** Marks `nodeId` unavailable in the command node's summaries, as a lost route does. */
+function markRouteUnavailable(nodeId: string) {
+  act(() =>
+    portalStore.store.setState((state) => ({
+      nodes: state.nodes.map((node) =>
+        node.nodeId === nodeId
+          ? {
+              ...node,
+              view: { ...node.view, connection: { ...node.view.connection, state: "unavailable" } },
+            }
+          : node,
+      ),
+    })),
+  );
+}
+
+test("a shown machine its own scope still reads keeps its figure when the command node's route drops", async () => {
+  openLeafScope("bk_b", 55);
+  renderReadings();
+  await waitFor(() => expect(labels()).toContain("bk_b CPU usage: 55%"));
+  markRouteUnavailable("bk_b");
+  // The tile follows the shown scope's own reads, as the title bar does.
+  expect(labels()).toContain("bk_b CPU usage: 55%");
+  await act(async () => {
+    await reads.clock.advance(MACHINE_CPU_POLL_INTERVAL_MS + 1_000);
+  });
+  expect(labels()).toContain("bk_b CPU usage: 55%");
+  // Never through the command node, whose route is down.
+  expect(usageCalls).not.toContain("bk_b");
+});
+
+test("a shown machine whose own reads fail shows no figure when the command node's route is down", async () => {
+  let leafReads = 0;
+  const client = new FakeNodeClient({
+    nodeId: "bk_b" as BackendId,
+    invoke: {
+      get_system_usage: () => {
+        leafReads += 1;
+        throw new Error("node-unavailable");
+      },
+    },
+  });
+  nodes = [summary("bk_a", "blue"), summary("bk_b", "rose", "unavailable")];
+  leafScopes.push(getWindowScope().open({ role: "leaf", client, tier: "live" }));
+  renderReadings();
+  await waitFor(() => expect(leafReads).toBeGreaterThan(0));
+  await act(async () => {
+    await flushMicrotasks();
+  });
+  expect(labels()).toContain("bk_b CPU usage: unavailable");
+  expect(usageCalls).not.toContain("bk_b");
+});

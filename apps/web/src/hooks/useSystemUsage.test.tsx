@@ -7,6 +7,7 @@ import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { invoke as nativeInvoke } from "@/lib/native/backend";
 import { READ_RETRY_MAX_MS, resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import {
+  FakeClock,
   flushMicrotasks,
   installFakeReadCoordinator,
   type FakeReadEnvironment,
@@ -177,6 +178,86 @@ describe("useSystemUsage", () => {
       cleanup();
       resetReadCoordinatorForTests();
       resetWindowScopeForTests();
+    }
+  });
+
+  test("a leaf scope's meter resumes on that leaf's own answers during its stream outage", async () => {
+    // A leaf's coordinator runs on the real clock; drive it with a fake one.
+    const clock = new FakeClock();
+    const realSetTimeout = globalThis.setTimeout;
+    const spies = [
+      spyOn(performance, "now").mockImplementation(() => clock.now()),
+      spyOn(globalThis, "setTimeout").mockImplementation(((
+        callback: () => void,
+        delayMs?: number,
+      ) => clock.setTimeout(callback, delayMs ?? 0)) as unknown as typeof setTimeout),
+      spyOn(globalThis, "clearTimeout").mockImplementation(((handle: unknown) =>
+        clock.clearTimeout(handle)) as unknown as typeof clearTimeout),
+    ];
+    const leafCalls: number[] = [];
+    let leafFails = false;
+    const leaf = getWindowScope().open({
+      role: "leaf",
+      client: new FakeNodeClient({
+        nodeId: "bk_leaf" as BackendId,
+        invoke: {
+          get_system_usage: () => {
+            leafCalls.push(clock.now());
+            if (leafFails) throw new Error("node-unavailable");
+            return sample(60);
+          },
+          get_projects: [],
+        },
+      }),
+    });
+    const tick = (ms: number) =>
+      act(async () => {
+        await flushMicrotasks();
+        await clock.advance(ms);
+      });
+    function LeafMeter() {
+      views.set("leaf", useSystemUsage({ intervalMs: 5_000, scope: leaf }));
+      return null;
+    }
+    const view = () => views.get("leaf")!;
+    try {
+      render(<LeafMeter />);
+      await tick(0);
+      expect(leafCalls).toEqual([0]);
+      act(() => setTransportDisconnected("gateway-event-stream", true, leaf));
+      await tick(45_000);
+      expect(leafCalls).toEqual([0]);
+      expect(view().stale).toBe(true);
+
+      // Another node answering says nothing about this one.
+      await invokeInScope(getWindowScope().commandScope(), "get_projects").catch(() => undefined);
+      await tick(5_000);
+      expect(leafCalls).toEqual([0]);
+
+      // This leaf answers: its meter polls again and keeps itself going.
+      await invokeInScope(leaf, "get_projects");
+      await tick(0);
+      expect(leafCalls).toEqual([0, 50_000]);
+      await tick(SYSTEM_USAGE_IDLE_STALE_AFTER_MS * 2);
+      expect(leafCalls.at(-1)).toBe(50_000 + SYSTEM_USAGE_IDLE_STALE_AFTER_MS * 2);
+      expect(view().stale).toBe(false);
+      expect(view().sample?.cpuPercent).toBe(60);
+      expect(getNodeConnectivity(leaf).disconnected).toBe(true);
+      // The command scope's coordinator was never involved.
+      expect(usageCalls).toEqual([]);
+
+      // Once its answers stop, the window lapses and the figure ages out.
+      leafFails = true;
+      await tick(SYSTEM_USAGE_IDLE_STALE_AFTER_MS + 5_000);
+      const count = leafCalls.length;
+      await tick(SYSTEM_USAGE_IDLE_STALE_AFTER_MS * 2);
+      expect(leafCalls).toHaveLength(count);
+      expect(view().stale).toBe(true);
+    } finally {
+      cleanup();
+      for (const spy of spies) spy.mockRestore();
+      expect(globalThis.setTimeout).toBe(realSetTimeout);
+      leaf.dispose();
     }
   });
 

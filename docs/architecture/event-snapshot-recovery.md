@@ -498,10 +498,16 @@ observation time). Texts live in `apps/web/src/lib/view-freshness.ts`.
   Local desktop windows using the direct gateway) and, in Electron, the
   active connection in the connection list (a remote `reconnecting` or
   `unreachable`, or Local no longer available). Other nodes report through
-  their own client. Any owner down pauses that node's automatic reads until
-  recovery, when the coordinator reconciles once. After 4 s the banner warns
-  about live updates on the machine on screen. A background machine's outage
-  stays with that machine. Browser `offline` is not an owner.
+  their own client: a lapsed or failed client, or (for browser and iOS
+  leaves) a main stream whose raw state is `disconnected`, which keeps a
+  dropped stream apart from a first connect. Any owner down pauses that
+  node's automatic reads until recovery, when the coordinator reconciles
+  once. After 4 s the banner warns about live updates on the machine on
+  screen. `App` mounts it beside the shell, outside the command workspace's
+  content host, which is hidden while another node's workspace is shown.
+  The Local backend's own alert replaces it for this machine only. A
+  background machine's outage stays with that machine. Browser `offline` is
+  not an owner.
   A link that drops with no answer counts as down once its stream has been
   silent for 60 s, and a stream refused with `401` does not count at all (see
   [remote-gateway.md](remote-gateway.md#event-stream-reconnects)).
@@ -509,7 +515,10 @@ observation time). Texts live in `apps/web/src/lib/view-freshness.ts`.
   requests. An uncached read issued through `invokeInScope` during the outage
   that succeeds lets the same node's host meters and machine tiles poll at
   their usual cadence for 40 s after the answer. Further successful reads
-  renew that window. Hidden scopes still pause and stale samples still show
+  renew that window. A machine tile for a node shown in the window reads on
+  that node's own scope, so it keeps its figure while that scope's reads
+  succeed even when the command node reports its own route to the machine
+  unavailable. Hidden scopes still pause and stale samples still show
   "—". A successful request never signals stream recovery.
 - **Per view**, only failures specific to that view: `stale`, `degraded` and
   `unsupported` mark the View PR action (its tooltip adds the last successful

@@ -1,3 +1,4 @@
+import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import type { AgentInteractionRequest } from "@orkestrator/protocol/agent-interactions";
 import { CoordinatorActionsPanel } from "@/components/projects/CoordinatorActionsPanel";
 import {
@@ -106,6 +107,7 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
   errorMessage?: string | null;
   desynced?: boolean;
   pushRecovering?: boolean;
+  readDelayed?: boolean;
   serverLog?: string | null;
   onRetry: () => void;
 
@@ -244,6 +246,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   errorMessage,
   desynced = false,
   pushRecovering = false,
+  readDelayed = false,
   serverLog,
   onRetry,
   messages,
@@ -411,17 +414,23 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   const composerCentered = centerCompose && !hasTranscriptCards;
   // Select the visible notice once so its layout reservation and dock content
   // always share both eligibility and priority.
+  const showDelay = useDelayedFlag(isActive && readDelayed, {
+    delayMs: 3000,
+    attemptKey: agentExpansionScope,
+  });
   const dockNoticeKind =
     displayAvailable && connectionState === "error"
       ? "connection"
-      : // A transcript still loading has no rows to show the refresh on.
-        refreshingTranscript && (composerCentered || transcriptLoading || !isAtBottom)
-        ? "refresh"
-        : desynced
-          ? "desync"
-          : pushRecovering
-            ? "push-recovery"
-            : null;
+      : showDelay
+        ? "busy"
+        : // A transcript still loading has no rows to show the refresh on.
+          refreshingTranscript && (composerCentered || transcriptLoading || !isAtBottom)
+          ? "refresh"
+          : desynced
+            ? "desync"
+            : pushRecovering
+              ? "push-recovery"
+              : null;
   /*
    * The transcript normally scrolls behind the floating dock. A notice row
    * (reconnect error, refresh shimmer, desync warning) is text the user has to
@@ -582,7 +591,16 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
         <span aria-hidden="true">
           <AgentPlatformIcon platform={platform} className="agent-connecting-logo h-16 w-16" />
         </span>
-        <p className="text-sm">Connecting to {agentLabel}...</p>
+        {showDelay ? (
+          <>
+            <p className="text-sm">Orkestrator is busy. Retrying automatically.</p>
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              Refresh now
+            </Button>
+          </>
+        ) : (
+          <p className="text-sm">Connecting to {agentLabel}...</p>
+        )}
       </div>
     );
   }
@@ -663,7 +681,20 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
     ) : null;
 
   const desyncNotice =
-    dockNoticeKind === "desync" || dockNoticeKind === "push-recovery" ? (
+    dockNoticeKind === "busy" ? (
+      <div
+        role="status"
+        className="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+      >
+        <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          Orkestrator is busy. This conversation may be out of date. Retrying automatically.
+        </span>
+        <Button variant="outline" size="sm" onClick={onRetry} className="h-7">
+          Refresh now
+        </Button>
+      </div>
+    ) : dockNoticeKind === "desync" || dockNoticeKind === "push-recovery" ? (
       <div
         role="status"
         className="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"

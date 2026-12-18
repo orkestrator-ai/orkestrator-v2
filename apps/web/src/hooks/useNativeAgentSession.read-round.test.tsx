@@ -13,7 +13,10 @@ import type {
   NativeAgentTranscriptUpdate,
   NativeAgentViewIdentity,
 } from "@orkestrator/protocol/native-agent";
-import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
+import {
+  NATIVE_AGENT_READ_OVERLOADED,
+  nativeAgentCapabilities,
+} from "@orkestrator/protocol/native-agent";
 import * as realBackend from "@/lib/backend";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
@@ -452,6 +455,138 @@ describe("transcript and state in one request", () => {
     expect(getNativeAgentTranscriptUpdateMock.mock.calls.at(-1)?.[0].knownToken).toBe(
       "transcript-1",
     );
+  });
+
+  test("busy reads keep the transcript, block stale controls and coalesce invalidations until recovery", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    const busy = {
+      viewVersion: 1,
+      status: "unavailable",
+      retryable: true,
+      error: "Native agent read is overloaded",
+    } as const;
+    getNativeAgentLiveUpdateMock.mockImplementationOnce(async () => ({
+      viewVersion: 1,
+      transcript: busy,
+      state: busy,
+    }));
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("unavailable"));
+    expect(view.result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]);
+    const count = sessionReads();
+    await act(async () => {
+      dispatchResourceChange(changeFor(1));
+      await clock.advance(1000);
+    });
+    expect(sessionReads()).toBe(count);
+    await act(() => realTick(550));
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
+    expect(view.result.current.transcriptError).toBeNull();
+    expect(view.result.current.sessionStateError).toBeNull();
+    expect(getNativeAgentSessionStateUpdateMock.mock.calls.at(-1)?.[0].knownToken).toBeUndefined();
+  });
+
+  const busyPart = {
+    viewVersion: 1,
+    status: "unavailable",
+    retryable: true,
+    error: NATIVE_AGENT_READ_OVERLOADED,
+  } as const;
+  const busyRound = () =>
+    getNativeAgentLiveUpdateMock.mockImplementationOnce(async () => ({
+      viewVersion: 1,
+      transcript: busyPart,
+      state: busyPart,
+    }));
+
+  test("repeated overload doubles the wait before the next background read", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    busyRound();
+    // After an unavailable state part the next round reads apart: the retry
+    // reads state on its own, and is refused again.
+    getNativeAgentSessionStateUpdateMock.mockImplementationOnce(async () => busyPart);
+    await act(() => clock.advance(500));
+    await waitFor(() =>
+      expect(view.result.current.sessionStateError).toBe(NATIVE_AGENT_READ_OVERLOADED),
+    );
+    // Within the first 500 ms wait, poll ticks read nothing.
+    const first = sessionReads();
+    await act(() => clock.advance(500));
+    expect(sessionReads()).toBe(first);
+    // The first retry is refused again.
+    await act(() => realTick(550));
+    await act(() => clock.advance(1));
+    await waitFor(() => expect(stateReads()).toBeGreaterThan(0));
+    await waitFor(() => expect(sessionReads()).toBe(first + 1));
+    expect(view.result.current.sessionStateError).toBe(NATIVE_AGENT_READ_OVERLOADED);
+    // The second wait is 1 s: ticks 550 ms in still read nothing.
+    const second = sessionReads();
+    await act(() => realTick(550));
+    await act(() => clock.advance(500));
+    expect(sessionReads()).toBe(second);
+    // After it the view reads and recovers.
+    await act(() => realTick(500));
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
+    expect(sessionReads()).toBeGreaterThan(second);
+    expect(view.result.current.sessionStateError).toBeNull();
+  });
+
+  test("a manual refresh bypasses the backoff and resets it", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    busyRound();
+    await act(() => clock.advance(500));
+    await waitFor(() =>
+      expect(view.result.current.sessionStateError).toBe(NATIVE_AGENT_READ_OVERLOADED),
+    );
+    const before = sessionReads();
+    await act(async () => {
+      await view.result.current.refresh({ manual: true });
+    });
+    expect(sessionReads()).toBeGreaterThan(before);
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
+    expect(view.result.current.sessionStateError).toBeNull();
+    // The reset left no retry pending: the next poll tick reads at once.
+    const after = sessionReads();
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(sessionReads()).toBeGreaterThan(after));
+  });
+
+  test("switching tabs away and back drops the pending backoff", async () => {
+    const { clock } = installFakeReadCoordinator();
+    let isActive = true;
+    const view = renderHookInAppCommandScope(() =>
+      useNativeAgentSession<TestMessage>({
+        platform: "claude",
+        environmentId: "env-1",
+        tabId: "tab-1",
+        isActive,
+        enabled: true,
+      }),
+    );
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
+    await waitFor(() => expect(view.result.current.isRefreshing).toBe(false));
+    await act(() => realTick(0));
+    busyRound();
+    await act(() => clock.advance(500));
+    await waitFor(() =>
+      expect(view.result.current.sessionStateError).toBe(NATIVE_AGENT_READ_OVERLOADED),
+    );
+    isActive = false;
+    view.rerender({});
+    await act(() => realTick(0));
+    isActive = true;
+    view.rerender({});
+    await act(() => realTick(0));
+    // Well inside the old 500 ms retry wait, the reactivated view reads again.
+    const before = sessionReads();
+    await act(() => clock.advance(500));
+    await waitFor(() => expect(sessionReads()).toBeGreaterThan(before));
+    await waitFor(() => expect(view.result.current.sessionStateError).toBeNull());
   });
 
   test("an unavailable state part revokes authority, and the next round reads apart", async () => {

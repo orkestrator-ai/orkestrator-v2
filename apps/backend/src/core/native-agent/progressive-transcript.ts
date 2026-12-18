@@ -1610,13 +1610,6 @@ export class NativeAgentProgressiveTranscript {
       timer?: ProgressiveReadPhaseTimer,
     ): Promise<NativeAgentTranscriptView | null> =>
       this.context.reads.trackProgressiveRequest(input, async () => {
-        // Recovery needs rows even if an already-started conditional poll says
-        // unchanged. Drain it before synchronously claiming fresh source work.
-        if (bypassSourceToken) {
-          while (this.context.reads.progressiveReads.has(key)) {
-            await this.context.reads.progressiveReads.get(key)!.catch(() => undefined);
-          }
-        }
         const read = () => this.readProgressiveTranscript(input, key, timer, bypassSourceToken);
         const cover = () =>
           this.context.reads.progressiveReadCovering(
@@ -1625,8 +1618,8 @@ export class NativeAgentProgressiveTranscript {
             epoch,
             input.forceSnapshot === true,
             timer ? timer.own(read) : read,
-            // A recovery read already drained the running read above; it must
-            // not take a push-observed session's settled answer either.
+            // Recovery drains queued and running conditional reads and
+            // bypasses the observed session’s settled answer.
             bypassSourceToken,
             input.pushObservation,
           );

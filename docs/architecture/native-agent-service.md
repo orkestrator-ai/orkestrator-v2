@@ -93,10 +93,11 @@ public-API fakes did not change.
   tool-detail cache only through its methods (`replaceToolDetail`,
   `dropToolDetail`, `pinToolDetail` and the rest), never by assigning its
   fields.
-- **The progressive reads are four collaborators, not one.** Together they
+- **The progressive views share a scheduler.** Together they
   were about 2,700 lines, over the 2,000-line guideline, so the transcript,
   session-state and discovery views each have a module and share the read
-  scheduling (`NativeAgentProgressiveReads`). Direct history pages and tool
+  scheduling (`NativeAgentProgressiveReads`). Its [admission queue](push-events.md#when-session-reads-are-busy)
+  tracks occupied slots and prioritises visible conversations. Direct history pages and tool
   details are read models of their own.
 - **The state cache keeps the last few views per key.** Beside its current
   view, each key of `NativeAgentProgressiveSessionState` keeps up to three

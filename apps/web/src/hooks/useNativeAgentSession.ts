@@ -1,3 +1,4 @@
+import { NativeReadBackoff } from "./native-read-backoff";
 import type { EstablishedNativeAgentSession } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { unreadResultActivityAt, type UnreadResultRead } from "@/lib/unread-result-view";
@@ -48,6 +49,7 @@ import {
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
   mergeNativeAgentDiscoveryAnswer,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
+  NATIVE_AGENT_READ_OVERLOADED,
   nativeAgentCapabilities,
   withResolvedNativeComposerModel,
 } from "@orkestrator/protocol/native-agent";
@@ -1091,6 +1093,16 @@ export function useNativeAgentSession<TMessage = unknown>({
     >(null);
   /** Background-read invalidation, owned by the read coordinator below. */
   const coordinatedInvalidateRef = useRef<() => void>(() => {});
+  const readBackoff = useRef<NativeReadBackoff | null>(null);
+  useLayoutEffect(() => {
+    if (!enabled || !isActive) return;
+    const backoff = new NativeReadBackoff();
+    readBackoff.current = backoff;
+    return () => {
+      backoff.reset();
+      readBackoff.current = null;
+    };
+  }, [scope, environmentId, platform, sessionKey, enabled, isActive]);
   const pendingDispatchRef = useRef<{
     prompt: string;
     requestId: string;
@@ -2215,6 +2227,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       )
         return null;
       const background = options?.manual === false;
+      const backoff = readBackoff.current;
+      if (background && backoff?.waiting) return projectionRef.current;
+      if (!background) backoff?.reset();
       // Sample the badge before issuing any read. A response already in
       // flight when this event arrived cannot cover it.
       const unreadActivityAt = unreadResultActivityAt(
@@ -2839,6 +2854,16 @@ export function useNativeAgentSession<TMessage = unknown>({
         // A newer refresh ends this wait; both parts' answers are fenced by
         // `stillCurrent`, so one that arrives later changes nothing.
         await Promise.race([Promise.allSettled([transcriptRead, stateRead]), superseded.promise]);
+        if (stillCurrent() && backoff && backoff === readBackoff.current) {
+          if (
+            transcriptErrorRef.current === NATIVE_AGENT_READ_OVERLOADED ||
+            sessionStateErrorRef.current === NATIVE_AGENT_READ_OVERLOADED
+          ) {
+            backoff.retry(() => coordinatedInvalidateRef.current());
+          } else {
+            backoff.reset();
+          }
+        }
         if (
           stillCurrent() &&
           unreadActivityAt !== undefined &&
@@ -3497,15 +3522,26 @@ export function useNativeAgentSession<TMessage = unknown>({
           // new projection found a change no frame announced (design D8).
           const recovery = context.reason === "interval" && pushHealthyRef.current;
           const before = recovery ? projectionRef.current : null;
-          const receivedAt = pushFrameReceivedAt.current;
-          pushFrameReceivedAt.current = null;
+          // While overload backoff holds reads, the frame stays pending: the
+          // retry that applies it is the one that records its latency.
+          const receivedAt = readBackoff.current?.waiting ? null : pushFrameReceivedAt.current;
+          if (receivedAt !== null) pushFrameReceivedAt.current = null;
           const result =
             (await refreshRef.current?.(
               context.reason === "interval"
                 ? { manual: false, round }
                 : { manual: false, reconcileAfterInFlight: true, round },
             )) ?? null;
-          if (result && receivedAt !== null) {
+          if (readBackoff.current?.waiting) {
+            // The read was refused as overloaded; nothing was applied. Keep
+            // the earliest frame time so the sample includes the wait.
+            if (receivedAt !== null) {
+              pushFrameReceivedAt.current = Math.min(
+                pushFrameReceivedAt.current ?? receivedAt,
+                receivedAt,
+              );
+            }
+          } else if (result && receivedAt !== null) {
             pushClientFor(scope).noteObservationApplied(performance.now() - receivedAt);
           }
           if (recovery && before && result && result !== before) {

@@ -315,6 +315,7 @@ import {
   reconcileOptimisticPrompts,
   type OptimisticPrompt,
 } from "./optimistic-prompts";
+import { nativeReadDelay, nativeRecoveringLabel, nativeRetryAction } from "./native-read-delay";
 
 const log = createLogger("web.native-agent");
 
@@ -1685,6 +1686,13 @@ export function SharedNativeAgentController({
     },
     [applyControls],
   );
+  // A busy backend leaves the conversation readable. Keep genuine failures
+  // from the other part visible and leave all authority checks in place.
+  const { transcriptFailure, stateFailure, readDelayed } = nativeReadDelay(
+    transcriptError,
+    sessionStateError,
+    runtimeError,
+  );
   const phase = projection?.turn.phase;
   const settingsLocked =
     queueEditPending || isSubmitting || (phase !== "idle" && phase !== "error");
@@ -1749,7 +1757,7 @@ export function SharedNativeAgentController({
         <LaunchingAgentStatus label={label} />
       ) : phase === "recovering" ? (
         <span role="status" className="text-xs">
-          Reconnecting to {label}…
+          {nativeRecoveringLabel(label, readDelayed)}
         </span>
       ) : (
         agentTurnActivityStatus(label, { compacting, thinkingTokens })
@@ -1761,6 +1769,7 @@ export function SharedNativeAgentController({
       isStopping,
       label,
       launchingSession,
+      readDelayed,
       phase,
       setupInTranscript,
       startingTurn,
@@ -3741,7 +3750,8 @@ export function SharedNativeAgentController({
   // backend answers a held conversation's reads from saved data.
   // Composer errors have their own row. They cannot explain a connection
   // failure and must never obscure which operation the red Retry will repeat.
-  const readError = transcriptError ?? sessionStateError;
+  // An overload refusal is not a failure: the conversation stays readable.
+  const readError = transcriptFailure ?? stateFailure;
   const errorMessage =
     readError ?? (sendingHeld ? null : (runtimeError ?? projection?.turn.error ?? null));
   // An uninitialized inactive tab has neither a projection nor an in-flight
@@ -3757,14 +3767,15 @@ export function SharedNativeAgentController({
   // win over the previous completed-read/error, or the only recovery control
   // stays on screen while the reconnect is already running.
   const connectionState =
-    transcriptError || sessionStateError
+    transcriptFailure || stateFailure
       ? ("error" as const)
       : sendingHeld
         ? isRefreshing || transcriptRefreshing
           ? ("connecting" as const)
           : ("connected" as const)
         : ((sessionStateAuthoritative ? projection?.connection : undefined) ??
-          (isRefreshing ||
+          (readDelayed ||
+          isRefreshing ||
           transcriptRefreshing ||
           sessionStateRefreshing ||
           sessionStateAvailability === "refreshing"
@@ -3831,7 +3842,7 @@ export function SharedNativeAgentController({
   ]);
   // Visibility unmounts retain the intent in the compose store. Reconcile it
   // before replay, including expiry while hidden and provider-session changes.
-  const sessionStateFailure = sessionStateError ?? runtimeError;
+  const sessionStateFailure = stateFailure ?? runtimeError;
   const heldSessionId = projection?.sessionId ?? data.sessionId;
   useEffect(() => {
     if (!heldSubmit) return;
@@ -4939,6 +4950,7 @@ export function SharedNativeAgentController({
       // bare paths instead of pictures.
       containerId={data.containerId}
       connectionState={connectionState}
+      readDelayed={readDelayed}
       pushRecovering={pushRecovering}
       sessionEstablished={hasEstablishedSession}
       transcriptRefreshing={transcriptRefreshing}
@@ -4947,11 +4959,15 @@ export function SharedNativeAgentController({
       displayAvailable={displayAvailable}
       errorMessage={errorMessage}
       onRetry={() => {
-        // Once the session is established, a failed read is retried as a
-        // read: manual, so it waits for capacity and has a deadline, and it
-        // never repeats the adoption or creation that already succeeded. Only
-        // a failed establishment or a session confirmed missing reconnects.
-        if (readError && !runtimeError && sessionEstablished()) {
+        // Once the session is established, a failed or overloaded read is
+        // retried as a read: manual, so it waits for capacity, bypasses the
+        // backoff and has a deadline, and it never repeats the adoption or
+        // creation that already succeeded. Only a failed establishment or a
+        // session confirmed missing reconnects.
+        if (
+          nativeRetryAction(readDelayed) === "refresh" ||
+          (readError && !runtimeError && sessionEstablished())
+        ) {
           // One part can fail while the other is still loading. A visible
           // Retry always starts a new read, even in that window.
           const request = refresh({ manual: true });

@@ -180,7 +180,9 @@ afterAll(() => {
   mock.module("@/components/chat/VirtualizedMessageList", () => realVirtualizedMessageListSnapshot);
 });
 
-const OVERLOAD = "Native agent read is overloaded";
+// A genuine read failure. An overload refusal is not one: it leaves the
+// conversation readable and is retried by the read backoff (native-read-delay).
+const READ_FAILURE = "Provider read failed";
 
 function message(id: string, content: string): TestMessage {
   return {
@@ -247,12 +249,12 @@ function parkedSteer(
     });
 }
 
-const overloaded = async () =>
+const failedRead = async () =>
   ({
     viewVersion: 1,
     status: "unavailable",
     retryable: true,
-    error: OVERLOAD,
+    error: READ_FAILURE,
   }) as never;
 
 function neverSettling<T>(): () => Promise<T> {
@@ -342,13 +344,13 @@ describe("AgentNativeTab read Retry", () => {
       fallbackStateRead = parkedSteer("steer-1");
       renderTab();
       await screen.findByRole("button", { name: "Retry steer" });
-      fallbackStateRead = overloaded;
-      await pollUntil(clock, () => expect(screen.getByText(OVERLOAD)).toBeTruthy());
+      fallbackStateRead = failedRead;
+      await pollUntil(clock, () => expect(screen.getByText(READ_FAILURE)).toBeTruthy());
       const composer = screen.getByRole("textbox");
       fireEvent.input(composer, { target: { textContent: "New draft" } });
       fireEvent.keyDown(composer, { key: "Enter" });
       await screen.findByText(/Resolve the unconfirmed message above/);
-      expect(screen.getByText(OVERLOAD)).toBeTruthy();
+      expect(screen.getByText(READ_FAILURE)).toBeTruthy();
       const adoptedBefore = adoptions.mock.calls.length;
       stateUpdates = [neverSettling()];
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -392,10 +394,10 @@ describe("AgentNativeTab read Retry", () => {
     installFakeReadCoordinator();
     const deadline = installSessionWaitClock();
     try {
-      transcriptUpdates = [overloaded];
-      stateUpdates = [overloaded];
+      transcriptUpdates = [failedRead];
+      stateUpdates = [failedRead];
       renderTab();
-      await screen.findByText(OVERLOAD);
+      await screen.findByText(READ_FAILURE);
       expect(adoptions).toHaveBeenCalledTimes(1);
       const transcriptBefore = transcriptInputs.length;
       const stateBefore = stateInputs.length;
@@ -445,13 +447,13 @@ describe("AgentNativeTab read Retry", () => {
     await screen.findByText("First reply");
     // An ordinary poll: its transcript part never answers and its state fails.
     fallbackTranscriptRead = neverSettling();
-    fallbackStateRead = overloaded;
-    await pollUntil(clock, () => expect(screen.getByText(OVERLOAD)).toBeTruthy());
+    fallbackStateRead = failedRead;
+    await pollUntil(clock, () => expect(screen.getByText(READ_FAILURE)).toBeTruthy());
     fallbackTranscriptRead = undefined;
     transcriptUpdates = [async () => transcriptSnapshot("t2", [message("m1", "First reply")])];
     fallbackStateRead = async () => stateSnapshot("s2", { turn: { phase: "running" } });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.queryByText(OVERLOAD) === null).toBe(true));
+    await waitFor(() => expect(screen.queryByText(READ_FAILURE) === null).toBe(true));
     // New session data arrives through the ordinary polls, although the
     // superseded refresh's transcript part never resolves.
     transcriptUpdates = [
@@ -464,11 +466,11 @@ describe("AgentNativeTab read Retry", () => {
   test("a slow Retry over an unsettled transcript announces its refresh once", async () => {
     installFakeReadCoordinator();
     fallbackTranscriptRead = async () => {
-      throw new Error(OVERLOAD);
+      throw new Error(READ_FAILURE);
     };
     fallbackStateRead = async () => stateSnapshot("s");
     renderTab();
-    await screen.findByText(OVERLOAD);
+    await screen.findByText(READ_FAILURE);
     transcriptUpdates = [neverSettling()];
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     // Past the 200 ms delay before the pinned progress row shows.

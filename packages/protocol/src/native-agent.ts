@@ -2888,6 +2888,9 @@ export interface NativeAgentSessionProjection<TMessage = unknown> {
 /** Current provider-neutral remote synchronization protocol. */
 export const NATIVE_AGENT_SYNC_VERSION = 1 as const;
 
+/** Stable unavailable reason shared with older nodes. */
+export const NATIVE_AGENT_READ_OVERLOADED = "Native agent read is overloaded";
+
 /** Additive transcript/state/discovery synchronization protocol. */
 export const NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION = 1 as const;
 

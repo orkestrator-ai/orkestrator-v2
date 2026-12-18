@@ -200,6 +200,10 @@ export class NativeAgentTranscriptProjection {
     return this.reads.progressiveReadSamples();
   }
 
+  progressiveReadPressure() {
+    return this.reads.progressiveReadPressure();
+  }
+
   /** The push layer observes a session (`NativeAgentProgressiveReads.observeSession`). */
   observePushSession(sessionKey: string): () => void {
     return this.reads.observeSession(sessionKey);

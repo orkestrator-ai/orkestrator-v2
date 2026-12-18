@@ -51,7 +51,6 @@ import {
   nativeAgentSteerRejectionMessage,
   normalizePendingSignIn,
   NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS,
-  NATIVE_AGENT_READ_OVERLOADED,
   nativeAsyncQuestionRequestId,
   nativeAsyncQuestionItemId,
   withResolvedNativeComposerModel,
@@ -315,6 +314,7 @@ import {
   reconcileOptimisticPrompts,
   type OptimisticPrompt,
 } from "./optimistic-prompts";
+import { nativeReadDelay, nativeRecoveringLabel, nativeRetryAction } from "./native-read-delay";
 
 const log = createLogger("web.native-agent");
 
@@ -1678,16 +1678,11 @@ export function SharedNativeAgentController({
   );
   // A busy backend leaves the conversation readable. Keep genuine failures
   // from the other part visible and leave all authority checks in place.
-  const transcriptFailure =
-    transcriptError === NATIVE_AGENT_READ_OVERLOADED ? null : transcriptError;
-  const stateFailure =
-    sessionStateError === NATIVE_AGENT_READ_OVERLOADED ? null : sessionStateError;
-  const readDelayed =
-    !transcriptFailure &&
-    !stateFailure &&
-    !runtimeError &&
-    (transcriptError === NATIVE_AGENT_READ_OVERLOADED ||
-      sessionStateError === NATIVE_AGENT_READ_OVERLOADED);
+  const { transcriptFailure, stateFailure, readDelayed } = nativeReadDelay(
+    transcriptError,
+    sessionStateError,
+    runtimeError,
+  );
   const phase = projection?.turn.phase;
   const settingsLocked =
     queueEditPending || isSubmitting || (phase !== "idle" && phase !== "error");
@@ -1752,7 +1747,7 @@ export function SharedNativeAgentController({
         <LaunchingAgentStatus label={label} />
       ) : phase === "recovering" ? (
         <span role="status" className="text-xs">
-          {readDelayed ? "Checking for updates…" : `Reconnecting to ${label}…`}
+          {nativeRecoveringLabel(label, readDelayed)}
         </span>
       ) : (
         agentTurnActivityStatus(label, { compacting, thinkingTokens })
@@ -4924,7 +4919,7 @@ export function SharedNativeAgentController({
       }
       errorMessage={errorMessage}
       onRetry={() => {
-        if (readDelayed) void refresh({ manual: true });
+        if (nativeRetryAction(readDelayed) === "refresh") void refresh({ manual: true });
         else void connect();
       }}
       coordinatorActionHistory={coordinatorActionHistory}

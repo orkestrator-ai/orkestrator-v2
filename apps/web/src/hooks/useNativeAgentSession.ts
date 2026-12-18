@@ -3473,15 +3473,26 @@ export function useNativeAgentSession<TMessage = unknown>({
           // new projection found a change no frame announced (design D8).
           const recovery = context.reason === "interval" && pushHealthyRef.current;
           const before = recovery ? projectionRef.current : null;
-          const receivedAt = pushFrameReceivedAt.current;
-          pushFrameReceivedAt.current = null;
+          // While overload backoff holds reads, the frame stays pending: the
+          // retry that applies it is the one that records its latency.
+          const receivedAt = readBackoff.current?.waiting ? null : pushFrameReceivedAt.current;
+          if (receivedAt !== null) pushFrameReceivedAt.current = null;
           const result =
             (await refreshRef.current?.(
               context.reason === "interval"
                 ? { manual: false, round }
                 : { manual: false, reconcileAfterInFlight: true, round },
             )) ?? null;
-          if (result && receivedAt !== null) {
+          if (readBackoff.current?.waiting) {
+            // The read was refused as overloaded; nothing was applied. Keep
+            // the earliest frame time so the sample includes the wait.
+            if (receivedAt !== null) {
+              pushFrameReceivedAt.current = Math.min(
+                pushFrameReceivedAt.current ?? receivedAt,
+                receivedAt,
+              );
+            }
+          } else if (result && receivedAt !== null) {
             pushClientFor(scope).noteObservationApplied(performance.now() - receivedAt);
           }
           if (recovery && before && result && result !== before) {

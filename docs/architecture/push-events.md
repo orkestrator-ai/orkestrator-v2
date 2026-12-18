@@ -289,6 +289,13 @@ before starting more observations. Duplicates share the queued or running
 read, with up to 32 waiters per key and 512 overall. Fresh transcript
 confirmations drain conditional reads before requesting the provider.
 An MCP action that cannot start immediately fails without entering the queue.
+Shutdown and environment removal cancel queued reads, and a confirmation
+draining one is cancelled with it rather than starting a new read; once
+shutdown begins, or a removed environment's request is forgotten, no new
+source read starts. Source work that starts drops the session's settled
+answer for that key, and a queued read records its answer with the
+observation generation current when it actually started, so an older answer
+never outlives a newer read.
 
 The active view retries a busy transcript or state read through the shared
 read coordinator after 500 ms, doubling the delay up to eight seconds.
@@ -296,7 +303,9 @@ Intervening background invalidations share that retry. A manual refresh or
 mutation can still request a read immediately. The view keeps the transcript
 visible and requires fresh state before enabling actions that depend on it.
 After three seconds the view reports the delay and offers **Refresh now**.
-Changing sessions or leaving the view cancels its retry timer.
+Changing sessions or leaving the view cancels its retry timer. A push frame
+that arrives while the retry waits keeps its arrival time, and its latency
+sample is recorded only when a read applies it.
 
 In the diagnostic export, `progressive-reads.json` includes `pressure`.
 Its `limits.source` counts encounters with a full pool, including reads

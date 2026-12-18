@@ -13,7 +13,10 @@ import type {
   NativeAgentTranscriptUpdate,
   NativeAgentViewIdentity,
 } from "@orkestrator/protocol/native-agent";
-import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
+import {
+  NATIVE_AGENT_READ_OVERLOADED,
+  nativeAgentCapabilities,
+} from "@orkestrator/protocol/native-agent";
 import {
   PUSH_CHANGED_EVENT,
   PUSH_RECOVERY_POLL_MS,
@@ -396,6 +399,59 @@ describe("useNativeAgentSession over push", () => {
     const before = stateReads();
     await act(() => clock.advance(1_000));
     await waitFor(() => expect(stateReads()).toBeGreaterThan(before));
+  });
+
+  test("a frame held by overload backoff records its latency only once a retry applies it", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    await connectPush();
+    await act(() => clock.advance(10));
+    const frame = (seq: number) =>
+      act(async () => {
+        emit(PUSH_CHANGED_EVENT, {
+          seq,
+          changes: [
+            {
+              topic: "native-session",
+              key: PUSH_KEY,
+              generation: "g1",
+              revision: seq,
+              parts: ["state"],
+            },
+          ],
+        });
+      });
+    const samples = () => pushDiagnostics()?.observationSamples ?? 0;
+    const baseline = samples();
+    const before = stateReads();
+
+    // The frame's read is refused as overloaded: nothing applied, no sample.
+    getNativeAgentSessionStateUpdateMock.mockImplementationOnce(async () => ({
+      viewVersion: 1,
+      status: "unavailable",
+      retryable: true,
+      error: NATIVE_AGENT_READ_OVERLOADED,
+    }));
+    await frame(1);
+    await act(() => clock.advance(1));
+    await waitFor(() =>
+      expect(view.result.current.sessionStateError).toBe(NATIVE_AGENT_READ_OVERLOADED),
+    );
+    expect(stateReads()).toBe(before + 1);
+    expect(samples()).toBe(baseline);
+
+    // A frame during the backoff reads nothing and records nothing.
+    await frame(2);
+    await act(() => clock.advance(1));
+    expect(stateReads()).toBe(before + 1);
+    expect(samples()).toBe(baseline);
+
+    // The retry applies the change and records one sample spanning the wait.
+    await act(() => Bun.sleep(550));
+    await act(() => clock.advance(1));
+    await waitFor(() => expect(view.result.current.sessionStateError).toBeNull());
+    await waitFor(() => expect(samples()).toBe(baseline + 1));
+    expect(pushDiagnostics()?.maxObservationMs).toBeGreaterThanOrEqual(500);
   });
 
   test("unmounting releases the subscription", async () => {

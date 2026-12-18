@@ -7,6 +7,23 @@ const MAX_QUEUE = 64;
 const MAX_QUEUE_BYTES = 256 * 1024;
 const WAIT_MS = 1000;
 
+const cancellations = new WeakSet<Error>();
+
+/**
+ * A read refused because its request stopped (shutdown, environment removal),
+ * as opposed to a provider failure. Drain waiters swallow provider failures but
+ * must propagate this, or they would start new source work after the stop.
+ */
+export function progressiveReadCancelled(): ProviderUnavailableError {
+  const error = new ProviderUnavailableError("Native agent read stopped");
+  cancellations.add(error);
+  return error;
+}
+
+export function isProgressiveReadCancelled(error: unknown): boolean {
+  return error instanceof Error && cancellations.has(error);
+}
+
 type Limit = "source" | "keyWaiters" | "totalWaiters" | "queue" | "deadline" | "observerQueue";
 type Slot = { domain: "transcript" | "state" | "action"; started: number };
 type Waiting = {
@@ -160,7 +177,7 @@ export class ProgressiveAdmission {
     for (const [key, item] of Array.from(this.waiting)) {
       if (sessionKey !== undefined && item.sessionKey !== sessionKey) continue;
       this.remove(key);
-      item.reject(new ProviderUnavailableError("Native agent read stopped"));
+      item.reject(progressiveReadCancelled());
     }
   }
 

@@ -17,7 +17,11 @@ import {
   type NativeAgentSessionStateView,
   type NativeAgentViewIdentity,
 } from "@orkestrator/protocol/native-agent";
-import { ProgressiveAdmission } from "./progressive-admission.js";
+import {
+  isProgressiveReadCancelled,
+  ProgressiveAdmission,
+  progressiveReadCancelled,
+} from "./progressive-admission.js";
 import { randomUUID } from "node:crypto";
 import {
   ProgressiveReadMetrics,
@@ -130,6 +134,9 @@ export class NativeAgentProgressiveReads {
 
   /** Wait for every joined and trailing read to settle (shutdown). */
   async settle(): Promise<void> {
+    // Fence first: a drain waiter resuming after this point must not start
+    // source work that the snapshots below no longer cover.
+    this.stopped = true;
     this.admission.cancel();
     for (const queued of this.observerQueue.values()) queued.cancel();
     this.observerQueue.clear();
@@ -383,6 +390,8 @@ export class NativeAgentProgressiveReads {
     }
   }
 
+  /** Set by {@link settle}; no new source work starts after shutdown began. */
+  private stopped = false;
   private readonly progressiveInstanceId = randomUUID();
   /** Only live requests are registered; settled views carry their own identity. */
   readonly progressiveRequests = new Map<
@@ -440,7 +449,14 @@ export class NativeAgentProgressiveReads {
     }
     this.progressiveReadWaiters.set(key, waiters + 1);
     this.progressiveReadWaiterCount += 1;
-    const result = drain ? pending.catch(() => undefined) : pending;
+    const result = drain
+      ? pending.catch((error: unknown) => {
+          // A provider failure is the drained read's own outcome; a stop is
+          // the caller's too and must not be turned into a fresh start.
+          if (isProgressiveReadCancelled(error)) throw error;
+          return undefined;
+        })
+      : pending;
     return result.finally(() => {
       const remaining = Math.max(0, (this.progressiveReadWaiters.get(key) ?? 1) - 1);
       if (remaining === 0) this.progressiveReadWaiters.delete(key);
@@ -453,6 +469,12 @@ export class NativeAgentProgressiveReads {
   progressiveRead<T>(key: string, read: () => Promise<T>, sessionKey?: string): Promise<T> {
     const pending = this.pendingRead(key);
     if (pending) return this.join(key, pending) as Promise<T>;
+    if (
+      this.stopped ||
+      (sessionKey !== undefined && this.progressiveRequests.get(sessionKey)?.forgotten)
+    ) {
+      return Promise.reject(progressiveReadCancelled());
+    }
     const discovery = key.includes(DISCOVERY_KEY_PREFIX);
     if (!discovery && this.admission.full) {
       // Only defer idempotent reads. An MCP mutation must never run later.
@@ -469,6 +491,9 @@ export class NativeAgentProgressiveReads {
     if (observed) this.sourceObservationGenerations.set(key, observed);
     const hinted = sessionKey === undefined ? undefined : this.hintGenerations.get(sessionKey);
     if (hinted) this.sourceHintGenerations.set(key, hinted);
+    // A settled answer is never older than the source work that follows it:
+    // the read that starts now replaces it, or the next read goes to the source.
+    this.removeObservedSettled(key);
     const operation = read();
     if (!discovery) this.admission.start(key);
     const tracked = operation.finally(() => {
@@ -571,8 +596,19 @@ export class NativeAgentProgressiveReads {
       const shared = this.takeObservedSettled<T>(key, sessionKey, requestedEpoch);
       if (shared !== undefined) return shared;
     }
-    const source = this.progressiveRead(key, read, sessionKey);
-    const generation = this.sourceObservationGenerations.get(key);
+    // The observation generation the answer reflects is the one current when
+    // its source work actually started. A queued read starts later than this
+    // call, so its generation is captured by the read itself.
+    let generation: object | undefined;
+    const source = this.progressiveRead(
+      key,
+      () => {
+        generation = this.observationGenerations.get(sessionKey);
+        return read();
+      },
+      sessionKey,
+    );
+    generation ??= this.sourceObservationGenerations.get(key);
     const value = await source;
     const latest = this.context.projectionEpochs.get(sessionKey) ?? 0;
     if (latest <= requestedEpoch && (!force || latest >= requestedEpoch)) {

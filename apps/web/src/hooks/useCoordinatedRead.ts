@@ -18,6 +18,8 @@ export interface UseCoordinatedReadOptions<T> {
   /** `false` removes the subscription entirely (no demand, no explicit reads). */
   enabled?: boolean;
   demand?: ReadDemand;
+  /** See `ReadSubscriptionOptions.pollAfterSuccessMs`. */
+  pollAfterSuccessMs?: number;
   /** See `ReadSubscriptionOptions.readOnSubscribe`. Defaults to `true`. */
   readOnSubscribe?: boolean;
   /** Evict an instance-scoped entry when its last subscriber unmounts. */
@@ -70,6 +72,7 @@ export function useCoordinatedRead<T>({
   read,
   enabled = true,
   demand,
+  pollAfterSuccessMs = 0,
   readOnSubscribe = true,
   retainOnDispose = true,
   classifyError,
@@ -104,6 +107,7 @@ export function useCoordinatedRead<T>({
       key: keyRef.current,
       read: (context) => readRef.current(context),
       demand: demandRef.current,
+      pollAfterSuccessMs,
       readOnSubscribe,
       retainOnDispose,
       ...(classifyRef.current ? { classifyError: (error) => classifyRef.current!(error) } : {}),
@@ -117,7 +121,15 @@ export function useCoordinatedRead<T>({
       if (handleRef.current === handle) handleRef.current = null;
       handle.dispose();
     };
-  }, [coordinator, enabled, keyId, readOnSubscribe, retainOnDispose, trackState]);
+  }, [
+    coordinator,
+    enabled,
+    keyId,
+    pollAfterSuccessMs,
+    readOnSubscribe,
+    retainOnDispose,
+    trackState,
+  ]);
 
   const active = demand?.active;
   const intervalMs = demand?.intervalMs;

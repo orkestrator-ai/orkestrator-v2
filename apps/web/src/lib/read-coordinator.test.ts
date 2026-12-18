@@ -487,6 +487,44 @@ describe("read coordinator: visibility, focus and reconnect", () => {
     setReadCoordinatorScopeHidden(leaf, true);
   });
 
+  test("polling evidence belongs to one outage and server and expires without another answer", async () => {
+    const { clock, coordinator } = setup({ connectionId: "first" });
+    const calls: number[] = [];
+    try {
+      coordinator.setDisconnected(true);
+      coordinator.subscribe({
+        key: key({ resource: "metrics" }),
+        demand: { intervalMs: 1_000 },
+        pollAfterSuccessMs: 2_000,
+        read: () => calls.push(clock.now()),
+      });
+      const earlierOutage = coordinator.onReadSuccess!;
+      coordinator.setDisconnected(false);
+      coordinator.setDisconnected(true);
+      earlierOutage();
+      await clock.advance(3_000);
+      expect(calls).toEqual([]);
+
+      const previousServer = coordinator.onReadSuccess!;
+      coordinator.setConnection("second");
+      previousServer();
+      await clock.advance(3_000);
+      expect(calls).toEqual([]);
+
+      coordinator.setScopeHidden(true);
+      coordinator.onReadSuccess!();
+      await clock.advance(500);
+      expect(calls).toEqual([]);
+      coordinator.setScopeHidden(false);
+      await clock.advance(4_000);
+      expect(calls).toEqual([6_500, 7_000]);
+      expect(clock.pending).toBe(0);
+      expect(coordinator.getDiagnostics().disconnected).toBe(true);
+    } finally {
+      coordinator.dispose();
+    }
+  });
+
   test("a host-visible frame of a hidden document stays paused", async () => {
     const { clock, document, coordinator } = setup();
     const transport = deferredTransport<string>();

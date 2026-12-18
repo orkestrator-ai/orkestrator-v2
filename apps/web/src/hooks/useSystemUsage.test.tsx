@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
+import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
+import { invokeInScope } from "@/lib/node-scope/scope-transport";
+import { getNodeConnectivity, setTransportDisconnected } from "@/lib/transport-connectivity";
+import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { invoke as nativeInvoke } from "@/lib/native/backend";
 import { READ_RETRY_MAX_MS, resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 import {
@@ -8,6 +12,7 @@ import {
   type FakeReadEnvironment,
 } from "@/lib/testing/read-coordinator";
 import {
+  SYSTEM_USAGE_IDLE_STALE_AFTER_MS,
   SYSTEM_USAGE_STALE_AFTER_MS,
   USAGE_READ_TIMEOUT_MS,
   useEnvironmentProcessUsage,
@@ -107,6 +112,74 @@ afterEach(() => {
 });
 
 describe("useSystemUsage", () => {
+  test("a fresh transcript read restores shared host polling during a stream outage", async () => {
+    const client = new FakeNodeClient({ invoke: { get_native_agent_projection: {} } });
+    resetReadCoordinatorForTests();
+    resetWindowScopeForTests(client);
+    reads = installFakeReadCoordinator();
+    const scope = getWindowScope().commandScope();
+    const projection = () => invokeInScope(scope, "get_native_agent_projection");
+    try {
+      render(
+        <>
+          <Meter id="title" intervalMs={5_000} />
+          <Meter id="tile" intervalMs={30_000} />
+          <Processes intervalMs={5_000} />
+        </>,
+      );
+      await advance(0);
+      setTransportDisconnected("gateway-event-stream", true);
+      await advance(45_000);
+      expect(views.get("title")?.stale).toBe(true);
+      expect(usageCalls).toEqual([0]);
+
+      const clear = scope.prefetched.prime([
+        { command: "get_native_agent_projection", args: {}, snapshot: {} },
+      ]);
+      await projection();
+      clear();
+      await expect(invokeInScope(scope, "get_missing")).rejects.toThrow();
+      await advance(0);
+      expect(usageCalls).toEqual([0]);
+
+      await Promise.all([projection(), projection()]);
+      await advance(0);
+      expect(usageCalls).toEqual([0, 45_000]);
+      expect(views.get("title")?.stale).toBe(false);
+      expect(views.get("tile")?.sample?.cpuPercent).toBe(2);
+      expect(getNodeConnectivity(scope).disconnected).toBe(true);
+      await advance(5_000);
+      expect(usageCalls).toEqual([0, 45_000, 50_000]);
+      expect(processCalls).toEqual([0]);
+
+      reads.document.setVisibility("hidden");
+      await projection();
+      await advance(15_000);
+      expect(usageCalls).toHaveLength(3);
+      reads.document.setVisibility("visible");
+      await advance(0);
+      expect(usageCalls.at(-1)).toBe(65_000);
+
+      nextUsage = async () => {
+        throw new Error("offline");
+      };
+      await advance(SYSTEM_USAGE_IDLE_STALE_AFTER_MS);
+      expect(views.get("title")?.stale).toBe(true);
+      const count = usageCalls.length;
+      await advance(90_000);
+      expect(usageCalls).toHaveLength(count);
+      nextUsage = async () => sample(75);
+      setTransportDisconnected("gateway-event-stream", false);
+      await advance(2_000);
+      expect(views.get("title")?.sample?.cpuPercent).toBe(75);
+      expect(processCalls).toHaveLength(2);
+    } finally {
+      cleanup();
+      resetReadCoordinatorForTests();
+      resetWindowScopeForTests();
+    }
+  });
+
   test("title bar and popover combine into one read at the fastest cadence", async () => {
     const { rerender } = render(<Meter id="title" intervalMs={5_000} />);
     expect(usageCalls).toEqual([0]);

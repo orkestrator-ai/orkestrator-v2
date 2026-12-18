@@ -383,15 +383,23 @@ function ConnectedApp() {
     // coordination, transport state) at mount; the live read below follows.
     const primed = startupConnectionList();
     if (primed) applyConnectionList(primed);
+    // A pushed list can overtake the initial IPC reply. An older outage
+    // must not pause reads again after the desktop announced recovery.
+    let receivedConnectionEvent = false;
+    const unsubscribeConnections = subscribeToConnections((list) => {
+      receivedConnectionEvent = true;
+      applyConnectionList(list);
+    });
     void connectionsApi
       .list()
-      .then(applyConnectionList)
+      .then((list) => {
+        if (!receivedConnectionEvent) applyConnectionList(list);
+      })
       .catch(() => {
-        if (!active) return;
+        if (!active || receivedConnectionEvent) return;
         setActiveConnectionId((current) => current ?? LOCAL_CONNECTION_ID);
         setConnectionScopeResolved(true);
       });
-    const unsubscribeConnections = subscribeToConnections(applyConnectionList);
     const unsubscribeUnavailable = commandClient().listenRaw<{ message?: string }>(
       "local-backend-unavailable",
       (payload) => {

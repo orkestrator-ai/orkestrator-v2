@@ -493,18 +493,24 @@ Views keep showing the last data they received; freshness indicators say so
 without implying a new measurement (stale data keeps its original
 observation time). Texts live in `apps/web/src/lib/view-freshness.ts`.
 
-- **Connection.** `apps/web/src/lib/transport-connectivity.ts` combines two
-  owners: the browser gateway's main stream (`eventStreamConnection` on the
-  gateway API: `idle`, `connecting`, `connected`, `disconnected`) and, in
-  Electron, the active connection in the connection list (a remote
-  `reconnecting` or `unreachable`, or Local no longer available). Any owner
-  down means disconnected: the read coordinator's `setDisconnected` pauses
-  automatic reads and reconciles once when it clears, and
-  `ConnectionStatusBanner` shows one app-wide notice after 4 s, so a blip that
-  recovers on the first retry stays silent. Browser `offline` is not an owner.
+- **Connection.** `apps/web/src/lib/transport-connectivity.ts` tracks each
+  node separately. The command node follows its gateway stream (including
+  Local desktop windows using the direct gateway) and, in Electron, the
+  active connection in the connection list (a remote `reconnecting` or
+  `unreachable`, or Local no longer available). Other nodes report through
+  their own client. Any owner down pauses that node's automatic reads until
+  recovery, when the coordinator reconciles once. After 4 s the banner warns
+  about live updates on the machine on screen. A background machine's outage
+  stays with that machine. Browser `offline` is not an owner.
   A link that drops with no answer counts as down once its stream has been
   silent for 60 s, and a stream refused with `401` does not count at all (see
   [remote-gateway.md](remote-gateway.md#event-stream-reconnects)).
+- **Host meters.** A disconnected event stream can coexist with working
+  requests. An uncached read issued through `invokeInScope` during the outage
+  that succeeds lets the same node's host meters and machine tiles poll at
+  their usual cadence for 40 s after the answer. Further successful reads
+  renew that window. Hidden scopes still pause and stale samples still show
+  "—". A successful request never signals stream recovery.
 - **Per view**, only failures specific to that view: `stale`, `degraded` and
   `unsupported` mark the View PR action (its tooltip adds the last successful
   check time) and the legacy diff badge (the change projection carries its

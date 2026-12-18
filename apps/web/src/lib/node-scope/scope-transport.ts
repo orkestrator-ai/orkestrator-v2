@@ -11,6 +11,7 @@
 
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import type { NodeClient, NodeInvokeOptions } from "@orkestrator/protocol/node-client";
+import { captureReadSuccess } from "@/lib/read-coordinator";
 import type { NodeScope } from "./node-scope";
 import { scopeMutationGate } from "./snapshot-sync";
 
@@ -34,13 +35,21 @@ export async function invokeInScope<T = unknown>(
   // them. Report it before the round trip so a mutation cannot be overtaken by
   // a read that the batch primed earlier in the same reconciliation.
   scope.prefetched.noteInvocation(command);
-  if (!isNodeReadCommand(command)) {
+  const read = isNodeReadCommand(command);
+  if (!read) {
     const gate = scopeMutationGate(scope);
     if (gate) await gate;
   }
-  return options
+  // Prefetched snapshots and client-side terminal acknowledgements are not
+  // evidence that this node can answer a new read during a stream outage.
+  const noteSuccess = read ? captureReadSuccess(scope) : null;
+  const request = options
     ? scope.client.invokeRaw<T>(command, args, options)
     : scope.client.invokeRaw<T>(command, args);
+  if (!noteSuccess) return request;
+  const result = await request;
+  noteSuccess();
+  return result;
 }
 
 /** The shape `listenOn` (`@/lib/native/events`) takes. */

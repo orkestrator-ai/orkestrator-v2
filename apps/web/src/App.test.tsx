@@ -4200,6 +4200,37 @@ describe("App transport activation", () => {
     mock.restore();
   });
 
+  test("a late desktop list cannot reinstate an outage after recovery", async () => {
+    const reads = installFakeReadCoordinator();
+    const initial = Promise.withResolvers<ConnectionList>();
+    const listeners = new Map<string, (payload: ConnectionList) => void>();
+    window.orkestrator = {
+      window: { setZoomFactor: async () => false },
+      invoke: async () => undefined,
+      isolatedViewState: true,
+      connections: { list: () => initial.promise },
+      listen: (event: string, callback: (payload: ConnectionList) => void) => {
+        listeners.set(event, callback);
+        return () => listeners.delete(event);
+      },
+    } as unknown as Window["orkestrator"];
+    delete window.orkestratorGateway;
+    render(<App />);
+    const healthy: ConnectionList = {
+      activeConnectionId: "local",
+      localAvailable: true,
+      connections: [],
+    };
+    await act(async () => {
+      listeners.get("desktop-connections-changed")!(healthy);
+      initial.resolve({ ...healthy, localAvailable: false });
+      await initial.promise;
+    });
+    expect(getTransportConnectivity().disconnected).toBe(false);
+    expect(reads.coordinator.getDiagnostics().disconnected).toBe(false);
+    expect(screen.queryByText(/Local backend stopped/) === null).toBe(true);
+  });
+
   test.each(["reconnecting", "unreachable", "local-unavailable"] as const)(
     "pauses reads and retains displayed data during %s, then reconciles once",
     async (outage) => {

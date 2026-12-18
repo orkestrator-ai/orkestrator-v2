@@ -50,7 +50,7 @@ type GatewayStreamState = ReturnType<NonNullable<OrkestratorApi["eventStreamConn
 const TERMINAL_OUTPUT_EVENT_PREFIX = "terminal-output-";
 
 function connectionStateOf(state: GatewayStreamState | undefined): NodeConnectionState {
-  // Electron reports transport state through `connections`, not the stream.
+  // IPC-only Electron windows report transport state through `connections`.
   if (state === undefined || state === "connected") return "live";
   return "connecting";
 }
@@ -95,7 +95,7 @@ export function commandTransportAvailable(
  * | disconnected`), for the transport-connectivity owner that pauses reads
  * only after a real failure. `NodeConnectionState` folds `idle`, `connecting`
  * and `disconnected` into `connecting`, which cannot tell a first connect from
- * an outage. Electron has none; its connection list reports outages.
+ * an outage. IPC-only windows rely on the desktop connection list.
  */
 export function commandEventStreamConnection(
   host: () => OrkestratorApi | undefined = windowHost,

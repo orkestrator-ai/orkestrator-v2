@@ -241,7 +241,7 @@ completion notes (which open a tab in that node's pane layout, plan item 3013).
 | Per scope | Window-level |
 | --- | --- |
 | The change feed (`resource-sync.ts`): handlers, coalescing, transport. Every function takes an optional trailing `scope`. | The read policy (`read-window-policy.ts`): visibility, host-hidden, data saving, return hints. |
-| The read coordinator: `readCoordinatorFor(scope)`; `getReadCoordinator()` is the command scope's. | The connectivity aggregate (`useTransportConnectivity()`), for the title bar and banner. |
+| The read coordinator: `readCoordinatorFor(scope)`; `getReadCoordinator()` is the command scope's. | The window aggregate (`getTransportConnectivity()`) covers all open nodes. The banner reads only the shown node with `useTransportConnectivity(scope)`. |
 | Connectivity: `setTransportDisconnected(source, down, scope?)`, `getNodeConnectivity(scope)`. | `dataSavingReadPolicyService` (runs on the command scope). |
 
 **Moving a store's change handlers.** `store-resource-sync.ts` binds the feed

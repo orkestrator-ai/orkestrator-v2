@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from "react";
+import { useSignal } from "@/lib/node-scope/providers";
+import { constantSignal, createSignal, type WritableSignal } from "@/lib/node-scope/signal";
 import { LOCAL_CONNECTION_ID, type ConnectionList } from "@orkestrator/protocol/connections";
 import type { NodeConnectionState } from "@orkestrator/protocol/node-client";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
@@ -11,23 +12,21 @@ import { readCoordinatorFor } from "@/lib/read-coordinator";
 
 /**
  * Whether a node's transport is known to be down, per node scope, plus the
- * window aggregate the title bar and banner show (plan item 3014, report
- * §7.4).
+ * window aggregate. The banner follows the node on screen.
  *
  * Two owners can say so for a node, and each reports only what it observes:
  *
  * - `gateway-event-stream`: the node's authoritative main stream (for the
- *   command scope the browser gateway's, in the browser and on iOS; for any
- *   other scope its client's
- *   `connection`);
+ *   command scope the gateway's in browsers, on iOS and on Local desktop
+ *   windows using the direct gateway, otherwise its client's `connection`);
  * - `desktop-connection`: Electron's connection list, for the window's active
  *   connection (a remote transport `reconnecting` or `unreachable`, or the
  *   Local backend having stopped). Only the command scope has one.
  *
  * A node counts as disconnected while any of its owners says so. That node's
  * read coordinator hears every change through `setDisconnected`, so its
- * automatic presentation reads pause during the outage and reconcile once
- * when it ends; other nodes' reads carry on.
+ * automatic reads pause and reconcile once when it ends. Host meters can
+ * resume sooner on evidence that this node still answers requests.
  *
  * The window aggregate is disconnected while any open node is, since the
  * earliest outage began.
@@ -47,7 +46,7 @@ const CONNECTED: TransportConnectivity = { disconnected: false, since: null };
 
 interface NodeConnectivity {
   readonly disconnectedSince: Map<TransportConnectivitySource, number>;
-  snapshot: TransportConnectivity;
+  readonly snapshot: WritableSignal<TransportConnectivity>;
   /** Called each time this node goes from disconnected to connected. */
   readonly reconnectListeners: Set<() => void>;
 }
@@ -60,14 +59,14 @@ let now: () => number = Date.now;
 const nodeConnectivity = defineScopedStore<NodeConnectivity>("transport-connectivity", (scope) => {
   const state: NodeConnectivity = {
     disconnectedSince: new Map(),
-    snapshot: CONNECTED,
+    snapshot: createSignal(CONNECTED),
     reconnectListeners: new Set(),
   };
   // A closing node no longer counts towards the window's outage.
   scope.onDispose("transport-connectivity", () => {
-    const wasDisconnected = state.snapshot.disconnected;
+    const wasDisconnected = state.snapshot.get().disconnected;
     state.disconnectedSince.clear();
-    state.snapshot = CONNECTED;
+    state.snapshot.set(CONNECTED);
     state.reconnectListeners.clear();
     if (wasDisconnected) notifyWindow();
   });
@@ -86,7 +85,7 @@ function aggregate(): TransportConnectivity {
   let since: number | null = null;
   for (const scope of getWindowScope().nodeScopes.get()) {
     if (scope.disposed) continue;
-    const node = connectivityOf(scope).snapshot;
+    const node = connectivityOf(scope).snapshot.get();
     if (node.since !== null && (since === null || node.since < since)) since = node.since;
   }
   return since === null ? CONNECTED : { disconnected: true, since };
@@ -105,9 +104,9 @@ function recompute(scope: NodeScope, state: NodeConnectivity): void {
   const values = Array.from(state.disconnectedSince.values());
   const since = values.length > 0 ? Math.min(...values) : null;
   const next: TransportConnectivity = since === null ? CONNECTED : { disconnected: true, since };
-  const previous = state.snapshot;
+  const previous = state.snapshot.get();
   if (next.disconnected === previous.disconnected && next.since === previous.since) return;
-  state.snapshot = next;
+  state.snapshot.set(next);
   if (next.disconnected !== previous.disconnected) {
     readCoordinatorFor(scope).setDisconnected(next.disconnected);
   }
@@ -158,7 +157,7 @@ export function setTransportDisconnected(
 
 /** One node's connectivity. */
 export function getNodeConnectivity(scope: NodeScope): TransportConnectivity {
-  return scope.disposed ? CONNECTED : connectivityOf(scope).snapshot;
+  return scope.disposed ? CONNECTED : connectivityOf(scope).snapshot.get();
 }
 
 /** The window aggregate: disconnected while any open node is. */
@@ -179,13 +178,11 @@ export function subscribeTransportConnectivity(listener: () => void): () => void
   };
 }
 
-/** The window aggregate, for the title bar and the connection banner. */
-export function useTransportConnectivity(): TransportConnectivity {
-  return useSyncExternalStore(
-    subscribeTransportConnectivity,
-    getTransportConnectivity,
-    getTransportConnectivity,
-  );
+const noOutage = constantSignal(CONNECTED);
+
+/** A different node can change without moving the aggregate's earliest outage. */
+export function useTransportConnectivity(scope: NodeScope | null): TransportConnectivity {
+  return useSignal(scope && !scope.disposed ? connectivityOf(scope).snapshot : noOutage);
 }
 
 /**
@@ -214,8 +211,8 @@ function streamStateOf(state: NodeConnectionState): GatewayEventStreamConnection
 
 /**
  * Where `scope`'s main-stream state comes from. The app's command scope reads
- * the browser gateway's raw state (Electron has none; its owner is the
- * connection list, see `App`); any other scope its client's `connection`.
+ * the gateway's raw state when present. IPC-only windows have just the
+ * desktop connection list. Other scopes use their client's `connection`.
  */
 function eventStreamSourceFor(scope: NodeScope): EventStreamConnectionSource {
   if (scope === appCommandScope()) {
@@ -265,7 +262,7 @@ export function resetTransportConnectivityForTests(clock: () => number = Date.no
     if (scope.disposed) continue;
     const state = connectivityOf(scope);
     state.disconnectedSince.clear();
-    state.snapshot = CONNECTED;
+    state.snapshot.set(CONNECTED);
   }
   windowSnapshot = CONNECTED;
   now = clock;

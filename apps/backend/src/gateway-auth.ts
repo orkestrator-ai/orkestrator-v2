@@ -567,14 +567,13 @@ export class GatewayAuth {
     }
 
     if (url.pathname === `${API_PREFIX}/invoke`) {
-      // A portable worker refuses credential copies itself, whoever sends
-      // them: a direct workspace grant never passes its controller's check.
+      // Direct grants also respect worker topology and GitHub trust restrictions.
       const portable = portableWorker(this.ctx.env);
       const refuseCommand =
         viaGrant || portable
-          ? (command: string, args: Record<string, unknown>) =>
+          ? (command: string) =>
               (viaGrant && !this.admitsWorkspaceCommand(command)) ||
-              (portable && portableDispatchRefusal(command, args) !== null)
+              (portable && portableDispatchRefusal(command) !== null)
           : undefined;
       await this.handlers.handleInvoke(request, response, requestMetrics, {
         ...(refuseCommand ? { refuseCommand } : {}),

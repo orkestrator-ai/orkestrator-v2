@@ -25,6 +25,7 @@ import type {
   AgentSessionAccount,
   AgentSignInTerminal,
   HostAgentSignIn,
+  HostProviderLoginProgress,
   MachineAgentAccounts,
   MachineAgentAccountsResult,
 } from "../../../agent-accounts.js";
@@ -90,6 +91,17 @@ export const AgentAccountLoginProgressSchema = modelRecord<AgentAccountLoginProg
   codeSubmitted: optionalBoolean,
   error: optionalString,
 }).annotate({ identifier: "AgentAccountLoginProgress" });
+
+export const HostProviderLoginProgressSchema = modelRecord<HostProviderLoginProgress>()({
+  state: Schema.String,
+  operationId: optionalString,
+  action: optionalString,
+  url: optionalString,
+  userCode: optionalString,
+  needsCode: optionalBoolean,
+  codeSubmitted: optionalBoolean,
+  error: optionalString,
+}).annotate({ identifier: "HostProviderLoginProgress" });
 
 /** Which of the machine's logins one session's bridge uses; `null` for a platform without accounts. */
 export const AgentSessionAccountSchema = Schema.NullOr(

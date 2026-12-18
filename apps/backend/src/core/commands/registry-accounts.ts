@@ -20,6 +20,10 @@ import {
   listAgentAccountsCommand,
   listMachineAgentAccountsCommand,
   listOpenCodeProviderAuthCommand,
+  startHostProviderLoginCommand,
+  getHostProviderLoginCommand,
+  submitHostProviderLoginCommand,
+  cancelHostProviderLoginCommand,
   openAgentSignInTerminalCommand,
   readHostAgentSignInsCommand,
   reauthenticateAgentAccountCommand,
@@ -39,7 +43,11 @@ import {
 } from "@orkestrator/protocol/contract/domains/accounts";
 
 import type { AnyCommandDef } from "@orkestrator/protocol/contract/command";
-import { peekLocalAgentBridge } from "./servers.js";
+import path from "node:path";
+import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { portableWorker } from "../portable-worker.js";
+import { resolveAgentBinary, resolveBunBinary, resolveManagedAcpBinary } from "./agent-support.js";
+import { peekLocalAgentBridge, prepareBridgePath } from "./servers.js";
 import { HttpBridgeProvider } from "../http-bridge/index.js";
 import type { CommandContext } from "./context.js";
 import { ASYNC_HANDLER, asyncHandlerCheckingFirst } from "./registry-async-decode.js";
@@ -70,7 +78,14 @@ import {
   submitAgentAccountLoginCode,
 } from "../agent-accounts/accounts.js";
 import { listMachineAgentAccounts, setPreferredAgentIdentity } from "../agent-accounts/machines.js";
-import { applySharedUsageReadings, collectSharedUsageReadings } from "../agent-accounts/index.js";
+import {
+  stripInheritedAgentCredentials,
+  antigravityLoginStatus,
+  hostPlatform,
+  ensureBrowserShim,
+  applySharedUsageReadings,
+  collectSharedUsageReadings,
+} from "../agent-accounts/index.js";
 import { accountSwitchGrantState } from "../nodes/index.js";
 import { readSessionAgentAccount } from "../agent-accounts/session.js";
 import { cachedPlanUsage, readProjectUsageLimits } from "../agent-usage-limits.js";
@@ -139,7 +154,13 @@ export function registerAgentAccountCommands(
     const { readAgentSignInStatus } = await import("../agent-sign-in-status.js");
     return readAgentSignInStatus(platform, {
       listAccounts: () => listAgentAccounts(context),
+      portable: portableWorker(),
       antigravityStatus: async () => {
+        const executable = resolveManagedAcpBinary(context, "antigravity");
+        if (executable && context.runtimeFlavor !== "agent-test") {
+          const status = await antigravityLoginStatus(executable);
+          if (status !== "unknown") return status;
+        }
         const environments = await context.storage.loadEnvironments();
         const local = environments.filter((environment) => environment.environmentType === "local");
         const bridges = await Promise.all(
@@ -213,6 +234,106 @@ export function registerAgentAccountCommands(
   define(readHostAgentSignInsCommand, async () => {
     return readHostAgentSignIns();
   });
+  define(startHostProviderLoginCommand, async (args, context) => {
+    const platform = hostPlatform(args.platform);
+    const { action, providerId } = args;
+    if (action !== "oauth" && action !== "api-key" && action !== "logout")
+      throw new Error("Invalid login method.");
+    if (platform === "pi") {
+      const { isProviderId } = await import("../agent-sign-in-status.js");
+      if (typeof providerId !== "string" || !isProviderId(providerId))
+        throw new Error("Enter a valid Pi provider id.");
+    } else if (providerId !== undefined || action === "api-key") {
+      throw new Error("Only Pi accepts a provider here.");
+    }
+    if (context.runtimeFlavor === "agent-test")
+      throw new Error("This profile cannot change host credentials.");
+    // Added accounts have their own Remove action. Only the portable host
+    // needs a remote way to clear the default login.
+    if (isAgentAccountPlatform(platform)) {
+      if (!portableWorker() || action !== "logout")
+        throw new Error("Manage this login in Accounts.");
+      if (context.runtime.accounts.activeLogin()?.state === "pending")
+        throw new Error("Finish signing in first.");
+    }
+    return context.runtime.accounts.hostLogins.start(
+      platform,
+      action,
+      async () => {
+        const cwd = context.storage.getDataDir();
+        const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1" };
+        if (platform === "pi") {
+          const bridge = await prepareBridgePath(context, "pi-bridge");
+          return {
+            executable: resolveBunBinary(context),
+            args: [
+              "--no-env-file",
+              path.join(bridge, "dist", "index.js"),
+              "--settings-login",
+              String(providerId),
+              action,
+            ],
+            env,
+            cwd: bridge,
+          };
+        }
+        if (platform === "antigravity") {
+          const executable = resolveManagedAcpBinary(context, "antigravity");
+          if (!executable) throw new Error("Antigravity is not installed.");
+          env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+          return {
+            executable,
+            args: action === "oauth" ? ["login", "--no-browser"] : ["logout"],
+            env,
+            cwd,
+          };
+        }
+        if (platform === "grok") {
+          const shim = await ensureBrowserShim(
+            path.join(cwd, "agent-accounts", ".grok-login-shim"),
+          );
+          env.PATH = [shim, env.PATH].filter(Boolean).join(path.delimiter);
+          env.BROWSER = path.join(shim, "open");
+          delete env.XAI_API_KEY;
+          delete env.GROK_AUTH_PROVIDER_COMMAND;
+          delete env.GROK_AUTH_METHOD_ID;
+        } else {
+          const store = await context.storage.agentAccounts.loadAgentAccounts();
+          if (store.active[platform]) throw new Error("Select the host login first.");
+          stripInheritedAgentCredentials(env);
+        }
+        return {
+          executable: resolveAgentBinary(context, platform),
+          args:
+            action === "oauth"
+              ? ["login", "--device-auth"]
+              : platform === "claude"
+                ? ["auth", "logout"]
+                : ["logout"],
+          env,
+          cwd,
+        };
+      },
+      () => {
+        context.runtime.localServers.catalogSeeds.resetCooldown(platform);
+        context.emit(agentAccountsChangedEvent, { platform });
+      },
+      args.apiKey,
+    );
+  });
+  define(getHostProviderLoginCommand, async (args, context) =>
+    context.runtime.accounts.hostLogins.progress(hostPlatform(args.platform)),
+  );
+  define(submitHostProviderLoginCommand, async (args, context) =>
+    context.runtime.accounts.hostLogins.submit(
+      hostPlatform(args.platform),
+      args.operationId,
+      args.code,
+    ),
+  );
+  define(cancelHostProviderLoginCommand, async (args, context) =>
+    context.runtime.accounts.hostLogins.cancel(hostPlatform(args.platform), args.operationId),
+  );
   /** A terminal tab on this machine running the platform's own fixed login command. */
   define(openAgentSignInTerminalCommand, async (args, context) => {
     const platform = asNonBlankString(args.platform, "platform");

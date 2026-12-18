@@ -7,6 +7,8 @@ import type {
   AgentSignInTerminal,
   HostAgentSignIns,
   HostSignInPlatform,
+  HostProviderPlatform,
+  HostProviderAction,
   MachineAgentAccountsResult,
   PreferredAgentIdentities,
 } from "@orkestrator/protocol/agent-accounts";
@@ -38,6 +40,24 @@ export type { AccountMachine } from "./client";
  * one. The command-scope binding of `machineInvoker` (`./client`).
  */
 export const machineInvoke: MachineInvoke = machineInvoker(commandBackendClient);
+
+/** The same target resolution as account sign-in, including routed writes. */
+export function hostProviderLogin(platform: HostProviderPlatform, machine: AccountMachine) {
+  const api = accountsOn(commandBackendClient)(machine);
+  return {
+    progress: () => api.get_host_provider_login({ platform }),
+    start: (action: HostProviderAction, providerId?: string, apiKey?: string) =>
+      api.start_host_provider_login({
+        platform,
+        action,
+        ...(providerId ? { providerId } : {}),
+        ...(apiKey ? { apiKey } : {}),
+      }),
+    submit: (operationId: string, code: string) =>
+      api.submit_host_provider_login({ platform, operationId, code }),
+    cancel: (operationId: string) => api.cancel_host_provider_login({ platform, operationId }),
+  };
+}
 
 /** Every machine's accounts, collected by the command node. */
 export async function listMachineAgentAccounts(): Promise<MachineAgentAccountsResult> {

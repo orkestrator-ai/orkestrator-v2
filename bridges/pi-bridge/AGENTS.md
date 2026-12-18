@@ -46,12 +46,11 @@ rather than a name, and "signed in" is one answer per provider.
   developer's saved default or writes `auth.json`/`models-store.json` into
   their `~/.pi/agent`. A focused `bun test` outside `test:bridge` should add
   `--preload ./src/testing/test-isolation.ts` or isolate its own directory.
-- `credentials.ts` reports per-provider status and deliberately implements no
-  sign-in. Pi's login is an interactive multi-step prompt flow with no
-  counterpart in Orkestrator's session surface, and the credential it writes is
-  account-wide rather than per-environment. Users sign in with `/login` in a Pi
-  terminal tab or by writing `auth.json`; containers are handed the resulting
-  directory as a bind mount.
+- `credentials.ts` reports per-provider status. Settings uses a separate
+  `--settings-login` child (`settings-login.ts`) for one account-wide SDK
+  login or logout. Keep keys and pasted codes on stdin and out of progress
+  replies. Pi terminals also support `/login`. Containers receive a restricted
+  copy of the provider inputs.
 
 ## One row per model response
 

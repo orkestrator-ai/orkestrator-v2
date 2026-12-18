@@ -458,14 +458,22 @@ describe("AgentAccountsSection", () => {
       userCode: "ABCD-EFGH1",
       needsCode: false,
     };
-    await mount();
     await act(async () => {
+      render(
+        <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+          <AgentAccountsSection platform="codex" onAccountsChanged={onAccountsChanged} />
+        </AccountMachineProvider>,
+      );
       await clock.advance(0);
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Add account/ }));
     const panel = await screen.findByLabelText("Account sign-in");
     expect(within(panel).getByText("ABCD-EFGH1")).toBeTruthy();
+    expect(calls).toContainEqual({
+      command: "invoke_on_node",
+      args: { nodeId: "bk_worker", command: "start_agent_account_login" },
+    });
 
     fireEvent.click(within(panel).getByRole("button", { name: /Open sign-in page/ }));
     await waitFor(() =>
@@ -514,14 +522,20 @@ describe("AgentAccountsSection", () => {
     },
   );
 
-  test("a Claude sign-in forwards the pasted code", async () => {
+  test("a Claude sign-in forwards the pasted code to the selected portable worker", async () => {
     login = {
       state: "pending",
-      platform: "codex",
+      platform: "claude",
       url: "https://claude.com/cai/oauth/authorize?code=true",
       needsCode: true,
     };
-    await mount();
+    await act(async () => {
+      render(
+        <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+          <AgentAccountsSection platform="claude" onAccountsChanged={onAccountsChanged} />
+        </AccountMachineProvider>,
+      );
+    });
     const input = await screen.findByLabelText("Sign-in code");
 
     fireEvent.change(input, { target: { value: "code#state" } });
@@ -532,6 +546,10 @@ describe("AgentAccountsSection", () => {
         code: "code#state",
       }),
     );
+    expect(calls).toContainEqual({
+      command: "invoke_on_node",
+      args: { nodeId: "bk_worker", command: "submit_agent_account_login_code" },
+    });
   });
 
   test("a signed-out Claude account is signed in again from its own row, without a switch", async () => {

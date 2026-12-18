@@ -108,7 +108,7 @@ export interface MachineAgentAccounts {
 
 /**
  * Platforms with one login per machine and no accounts. The accounts overview
- * shows their sign-in state read-only, with a terminal sign-in on the machine.
+ * links to the selected machine’s Settings sign-in card.
  */
 export const HOST_SIGN_IN_PLATFORMS = ["grok", "pi", "antigravity"] as const;
 export type HostSignInPlatform = (typeof HOST_SIGN_IN_PLATFORMS)[number];
@@ -235,6 +235,20 @@ export interface AgentAccountLoginProgress {
   userCode?: string;
   needsCode?: boolean;
   /** The pasted code was sent and the CLI has not exited yet. */
+  codeSubmitted?: boolean;
+  error?: string;
+}
+
+/** Machine-wide logins outside the Claude/Codex account registry. */
+export type HostProviderPlatform = HostSignInPlatform | "claude" | "codex";
+export type HostProviderAction = "oauth" | "api-key" | "logout";
+export interface HostProviderLoginProgress {
+  state: AgentAccountLoginState;
+  operationId?: string;
+  action?: HostProviderAction;
+  url?: string;
+  userCode?: string;
+  needsCode?: boolean;
   codeSubmitted?: boolean;
   error?: string;
 }

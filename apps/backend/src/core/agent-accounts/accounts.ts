@@ -906,6 +906,8 @@ export async function startAgentAccountLogin(
   if (options.accountId !== undefined && mode !== "reauthenticate") {
     throw new Error("Only a sign-in again can name an account.");
   }
+  if (context.runtime.accounts.hostLogins.progress(platform).state === "pending")
+    throw new Error("Wait for sign-out to finish first.");
   const activeLogin = context.runtime.accounts.activeLogin();
   if (activeLogin?.state === "pending") {
     const targetId =

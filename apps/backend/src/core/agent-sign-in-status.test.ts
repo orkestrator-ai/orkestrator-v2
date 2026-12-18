@@ -91,7 +91,7 @@ describe("settings sign-in status, read without a session", () => {
       await readAgentSignInStatus("antigravity", deps({ files: { [file]: "{}" } })),
     ).toMatchObject({
       state: "unknown",
-      signIn: { kind: "terminal" },
+      signIn: { kind: "browser-url" },
     });
     expect(
       await readAgentSignInStatus(

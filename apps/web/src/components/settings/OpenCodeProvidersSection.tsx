@@ -138,7 +138,7 @@ function ProviderRow({
   );
 }
 
-export function OpenCodeProvidersSection() {
+export function OpenCodeProvidersSection({ onChanged }: { onChanged?: () => void }) {
   const [snapshot, setSnapshot] = useState<OpenCodeProviderAuthSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -168,7 +168,8 @@ export function OpenCodeProvidersSection() {
   const load = useCallback(async () => {
     setLoading(true);
     await read();
-  }, [read]);
+    onChanged?.();
+  }, [read, onChanged]);
 
   useEffect(() => {
     void read();

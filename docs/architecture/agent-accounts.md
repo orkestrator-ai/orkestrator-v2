@@ -519,12 +519,24 @@ hand to bridges:
 - Cursor: the credential `cursorSdkAuthStatus` resolves. The card wraps
   `CursorSdkSignIn`, which keeps its own sign-in and sign-out.
 - Grok: the bridge's checks before `authenticate` (a stored login,
-  `XAI_API_KEY`, an auth-provider command).
+  `XAI_API_KEY`, an auth-provider command). Settings starts `grok login --device-auth`.
+- Antigravity: `login --status` on the selected machine, falling back to
+  active local bridges when unknown. Settings uses `login --no-browser`.
 - Pi and OpenCode: the provider entries in `~/.pi/agent/auth.json` and
   OpenCode's `auth.json` (ids and credential kinds only; a key-shaped id is
   dropped). An empty store reads `unknown`, never `signed-out`, because an
   environment variable or configuration may still hold a key. OpenCode's
   logins are managed under Provider sign-in below the card.
+
+`HostProviderSignIn` observes one operation per machine and platform
+(`start/get/submit/cancel_host_provider_login`). The backend owns the child
+and timeout. Reopening Settings reads its current browser step, and a
+pasted code or cancellation applies only to the matching operation ID.
+Grok and Antigravity run their CLIs, Pi runs a private bridge child for a
+single SDK provider. Only the public verification link and user code cross
+back. API keys and pasted codes go to the child on stdin. Sign-out uses the
+same machine’s CLI or SDK. Portable workers also offer sign-out for the
+active Claude or Codex host login. Added accounts use Remove as usual.
 
 ## OpenCode provider sign-in
 
@@ -558,7 +570,7 @@ it. It calls OpenCode 2's integration and credential routes
   sign-in. One sign-in runs at a time and is given 16 minutes. A browser
   method whose callback is a loopback (ChatGPT's browser sign-in) only
   completes when the browser is on the backend's machine; the headless method
-  works from anywhere.
+  works from anywhere. Settings prefers a headless method for a selected leaf or remote browser.
 - **Sign out:** the provider's credentials are removed through
   `/api/credential`.
 
@@ -1572,7 +1584,7 @@ itself. Where each surface acts:
   in-tab sign-in and the agent information panel act on the machine the
   session runs on. With more than one machine, the card and panel name it.
 - **Settings** belongs to the command node. Each sign-in section (Claude and
-  Codex accounts, OpenCode providers, Cursor sign-in, GitHub CLI) sits under a
+  Codex accounts, Grok, Pi, Antigravity, OpenCode providers, Cursor sign-in, GitHub CLI) sits under a
   "Sign-ins on" machine picker (`AccountMachineScope`). It defaults to the
   machine on screen; closing Settings forgets a choice. Another machine is
   asked on its own scope while the window holds it warm or live, otherwise
@@ -1644,13 +1656,8 @@ itself. Where each surface acts:
     checked against the provider, so an expired login still reads as signed
     in. The command node rebuilds another machine's answer field by field,
     and a machine that predates the read shows no Grok or Pi column.
-    "Sign in on <machine>" calls `open_agent_sign_in_terminal`: the machine
-    opens a plain terminal tab running its fixed login command (`grok login`,
-    or `pi` for Pi's own `/login`) through `launch_terminal_job`, in the
-    environment on screen when it is a running local one there, otherwise its
-    most recently active one. A container's terminal would sign the container
-    in, so only local environments qualify. The window then shows that
-    environment.
+    "Sign in on <machine>" selects the machine and opens its platform
+    [sign-in card](#settings-sign-in-card), even without a running environment.
 - **The agent information panel** places account controls below usage. It reads
   `get_native_agent_session_account` for container or unknown-source messages
   and pending moves to a newly active account. When the machine holds multiple

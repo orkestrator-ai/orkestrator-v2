@@ -18,7 +18,7 @@ import { workerGitHubApplyOptions } from "./core/nodes/worker-github.js";
 import type { NodeLink } from "./core/nodes/node-link.js";
 
 // A portable worker's gateway: its boot credential comes only from private
-// tmpfs, its pairing endpoint is narrow, and it refuses credential copies for
+// tmpfs, its pairing endpoint is narrow, and it enforces GitHub trust for
 // every caller, including a workspace grant that never passes its controller.
 
 const TOKEN = "orkworker_" + "t".repeat(43);
@@ -267,12 +267,9 @@ esac
     expect(await applied.text()).toBe("");
     expect((await post({ ...transfer, grant })).status).toBe(403);
     for (const command of [
-      "connect_linear",
       "set_worker_github_access",
       "start_github_cli_login",
       "set_github_token",
-      "set_cursor_api_key",
-      "create_credential_connection",
     ])
       expect((await invoke({ command, args: transfer })).status).toBe(403);
     const stale = (await post(begin)).headers.get("x-orkestrator-github");
@@ -419,7 +416,7 @@ esac
     expect((await pair(info.browserUrl!)).status).toBe(403);
   });
 
-  test("refuses credential setters from its controller and from a workspace grant", async () => {
+  test("admits provider credentials while retaining the ordinary admin boundary", async () => {
     const { invoke, invoked } = await startWorkerGateway();
     const setter = {
       command: "set_opencode_provider_api_key",
@@ -427,7 +424,7 @@ esac
     };
     for (const bearer of [TOKEN, GRANT]) {
       const response = await invoke(setter, bearer);
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(200);
       expect(await response.text()).not.toContain(secret);
     }
     const saved = await invoke(
@@ -437,15 +434,14 @@ esac
       },
       TOKEN,
     );
-    expect(saved.status).toBe(403);
-    expect(invoked).toEqual([]);
-    // Ordinary workspace commands still run, for both callers.
-    expect((await invoke({ command: "get_projects", args: {} }, TOKEN)).status).toBe(200);
-    expect((await invoke({ command: "get_projects", args: {} }, GRANT)).status).toBe(200);
-    expect(invoked).toEqual(["get_projects", "get_projects"]);
+    expect(saved.status).toBe(200);
+    expect(
+      (await invoke({ command: "create_credential_connection", args: {} }, GRANT)).status,
+    ).toBe(403);
+    expect(invoked).toEqual([setter.command, setter.command, "approve_credential_request"]);
   });
 
-  test("refuses a setter hidden in a batch and still answers the batch's reads", async () => {
+  test("admits a provider setter and reads in one workspace batch", async () => {
     const { invoke, invoked } = await startWorkerGateway();
     const response = await invoke(
       {
@@ -458,6 +454,6 @@ esac
     );
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain(secret);
-    expect(invoked).toEqual(["get_config"]);
+    expect(invoked).toEqual(["get_config", "set_opencode_provider_api_key"]);
   });
 });

@@ -695,7 +695,7 @@ export class NodeLink {
     // Nothing has been sent yet, so a caller that already gave up gets its
     // own reason rather than a request the listener below would never stop.
     options.signal?.throwIfAborted();
-    if (workerSession(token)) assertPortableDispatch(command, args);
+    if (workerSession(token)) assertPortableDispatch(command);
     const json = JSON.stringify(
       options.envelope ? { command, args, ...options.envelope } : { command, args },
     );

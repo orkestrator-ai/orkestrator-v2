@@ -94,3 +94,4 @@ export {
   collectSharedUsageReadings,
   recordCentralUsageReadings,
 } from "./usage-sharing.js";
+export { antigravityLoginStatus, hostPlatform } from "./host-provider-login.js";

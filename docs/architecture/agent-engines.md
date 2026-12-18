@@ -1936,13 +1936,13 @@ display). A session request without a login fails at once with
 sign-in, or the login banner agy may print outside JSON-RPC into a
 `CredentialError`, records it for `/status` readiness for a minute
 (`acp-credentials.ts`), and gives a create the same deferred session Grok's
-file check produces. The user signs in from Settings → Antigravity, which
-opens a host terminal running `agy acp --login` (`agent-sign-ins.ts`); the
+file check produces. Settings → Antigravity runs `login --no-browser` on the
+selected machine and takes the code from the client’s browser. The
 next attach or prompt asks agy again. `authenticate` is sent only when the
 backend names a method in `ORKESTRATOR_ANTIGRAVITY_AUTH_METHOD` (an API key or
-Agent Platform login), bounded at 20 seconds. Settings reports a confirmed
-sign-in when an active bridge has a recent successful ACP session or
-authentication response. A token file alone leaves the status unknown.
+Agent Platform login), bounded at 20 seconds. Settings asks the CLI for `login --status` first.
+When that is unavailable it checks active local bridges for a recent ACP
+session or authentication response. A token file alone leaves status unknown.
 
 ### Sessions
 
@@ -2135,11 +2135,10 @@ user's own credentials, so:
   `default` rather than pinning its first row, so a review row runs where a tab
   would; the launch dialogs offer that choice as a "Pi default" row.
 - **"Signed in" is per provider.** `GET /global/auth` reports each provider's
-  status; there is no single account. Sign-in itself is not served: Pi's login
-  is an interactive multi-step prompt flow (`select`, `text`, `secret`) with no
-  counterpart in Orkestrator's session surface, and the credential it writes is
-  account-wide. Users sign in with `/login` in a Pi terminal tab, and containers
-  receive `~/.pi` as a bind mount the entrypoint copies a bounded subset of.
+  status. Settings runs a separate `--settings-login` bridge child for a
+  single SDK provider, supporting device codes, paste-back, API keys and
+  logout. A Pi terminal can still use `/login`. Containers get the usual
+  restricted copy of provider inputs.
 - **Reasoning is Pi's thinking level** — the same off/minimal/low/medium/high/
   xhigh/max ladder `/thinking` sets, mapped onto the reasoning axis the Codex
   picker already uses, so an application-level effort default carries across

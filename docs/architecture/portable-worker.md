@@ -310,7 +310,7 @@ generation before issuing a short-lived, single-use transfer grant. The
 grant answer also says whether a transferred login is still present, so a
 heartbeat notices a login the worker lost without a new link or generation
 and sends it again; an unchanged, present login is not resent.
-Ordinary commands and the HTTP relay still refuse token setters.
+Ordinary commands and the HTTP relay still refuse GitHub token setters.
 A fresh pairing clears the worker login.
 A saved transfer choice can sync again for the same installation ID.
 It does not travel in a command handover.
@@ -346,32 +346,58 @@ included, and at startup, so a failed clear is finished later. Removal cannot
 recall copies already taken or invalidate the token on GitHub. Revoke the
 token or authorization on GitHub if exposure is possible.
 
-### Other credentials
+### Provider sign-in and other credentials
 
-- **AI logins** stay separate. There is no provider proxy or forwarding of
-  the trusted machine's provider login. Normal [command node](command-nodes.md)
-  settings and usage sharing can expose account metadata such as email
-  addresses. The command node refuses provider key setters, saved
-  connections, ordinary GitHub token setters and the Linear key on the
-  paired link and in its HTTP relay (single, batched and compressed calls),
-  and the worker refuses them again for every caller, including a direct
-  workspace grant. The Linear connect dialog does not offer a worker.
-  Only use a worker's own
-  provider login if the provider permits that use and the operator may see
-  it. Such logins can persist on the volume. Otherwise leave it signed out.
-- **Development tokens** can be entered manually in a requested credential
-  approval on the trusted machine. Choose a temporary value, short lifetime
-  and minimal use count. The supported command bindings are `GH_TOKEN`,
-  `GITHUB_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN` and `DEV_*`. HTTP grants are
-  limited to `api.github.com`, `gitlab.com` and `registry.npmjs.org`.
-  Saved connections cannot be transferred through this flow. See
-  [agent credentials](agent-credentials.md) for revocation.
-- **Every approval sends the value to the worker.** A hostile worker can
-  lie about a request or retain a copy. The checks reject recognizable key
-  formats but cannot classify arbitrary strings. Never put provider secrets
-  in a development grant, prompt, terminal, project config or repository.
-  Grant expiry, revocation and a backend restart stop further managed use.
-  Revoke the underlying token at its issuer if exposure is possible.
+After pairing, open **Settings** on the command node, select the worker in
+the machine picker and open the provider’s page. Check the machine name
+before entering a key. The selected worker signs in just like another leaf.
+Pairing alone never copies the command node’s provider logins. No terminal
+or browser on the worker host is needed.
+
+**Only use credentials you trust this host to hold.** The worker is the
+outer container. Its home and backend data live on the `/home/bun` volume.
+An administrator of the Docker host or code running as the worker user can
+read credentials there or intercept them in use. Protect backups too.
+Use separate, narrowly scoped accounts when possible.
+
+| Provider | In the client | On the worker |
+| --- | --- | --- |
+| Claude | Sign in again or add an account, open the link and paste the returned code. | Claude writes its login to the host or added account home. |
+| Codex | Add an account and enter the displayed device code in the browser. | Codex writes its login to the added account home. |
+| Grok Build | Open the verification page and confirm the displayed code. | Grok polls for approval and saves its login in its home. |
+| Cursor | Open the link and approve in the browser, or save an API key. | The SDK login or saved key lives in the worker’s application data. |
+| OpenCode | Choose Provider sign-in, then a headless method or provider key. | OpenCode stores it in its host database and updates the container hand-off file. |
+| Pi | Choose a provider ID and follow its device or paste-back instructions, or save a key. | Pi’s SDK updates the provider entry in `~/.pi/agent/auth.json`. |
+| Antigravity | Open the link and paste the authorization code. | The CLI uses its own keyring or fallback file. This platform supports local environments only. |
+
+Make an added Claude or Codex account active to use it for new launches.
+Return to the same Settings page to see a pending browser step. For OpenCode,
+a browser method that requires a callback on the worker’s localhost will
+not work in a remote browser. Choose a device or paste-back method when
+offered. For providers without a compatible flow, use a supported key.
+These limitations also apply to ordinary leaves.
+
+Local launches use the worker’s selected account or provider store. New
+containers receive the usual [provider inputs](container-lifecycle.md)
+for enabled platforms, subject to the same sharing and isolation settings
+and refresh-token restrictions as on a normal leaf. A configured key and
+a browser login can be separate sources. See [agent accounts](agent-accounts.md).
+
+Select the worker when connecting **Linear** or saving a connection. The
+Linear integration uses its own stored key. [Saved connections](agent-credentials.md)
+use the worker’s vault (normally owner-only files on a headless worker).
+Agents still need a scoped grant to use a saved connection. Approving a
+manual value sends it to the worker. Neither the Linear key nor the saved
+connections are automatically handed to agents as environment variables.
+
+**To remove access**, sign out on that machine’s provider page or clear
+the saved key. Switch away from an added account before removing it.
+For Pi and OpenCode remove each provider separately. Disconnect Linear,
+revoke grants and delete saved connections separately. Any other credential
+source, including an environment variable, can still authenticate a new
+launch. Unpairing does not erase the volume. Sign-out stops new launches
+using that credential but cannot recall copies already delivered. Revoke
+exposed credentials at the issuer.
 
 ## Diagnose a failed environment
 

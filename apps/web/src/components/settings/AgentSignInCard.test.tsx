@@ -193,7 +193,116 @@ describe("AgentSignInCard", () => {
     expect(line?.textContent).toMatch(text);
   });
 
-  test("names the terminal command for Grok and Pi", async () => {
+  test("the portable worker's Grok code survives reopening Settings and its signed-in badge follows the worker", async () => {
+    let state = "idle";
+    let signedIn = false;
+    const portal = mock(async (_command: string, args: Record<string, unknown>) => {
+      expect(args.nodeId).toBe("bk_worker");
+      const input = args.args as Record<string, unknown>;
+      expect(input.platform).toBe("grok");
+      if (args.command === "get_agent_sign_in_status")
+        return {
+          outcome: "ok",
+          result: {
+            state: signedIn ? "signed-in" : "signed-out",
+            signIn: { kind: "device-code" },
+            signOut: signedIn,
+          },
+        };
+      if (args.command === "start_host_provider_login") {
+        if (input.action === "logout") {
+          signedIn = false;
+          state = "succeeded";
+        } else state = "pending";
+      }
+      return {
+        outcome: "ok",
+        result: {
+          state,
+          action: "oauth",
+          operationId: "worker-1",
+          ...(state === "pending"
+            ? { url: "https://auth.x.ai/device", userCode: "ABCD-EFGH" }
+            : {}),
+        },
+      };
+    });
+    routed = portal;
+    const open = () =>
+      renderInAppCommandScope(
+        <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+          <AgentSignInCard platform="grok" />
+        </AccountMachineProvider>,
+      );
+    const view = open();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in to Grok Build" }));
+    expect(await screen.findByText("ABCD-EFGH")).toBeTruthy();
+    view.unmount();
+    open();
+    expect(await screen.findByText("ABCD-EFGH")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open sign-in page" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        command: "open_in_browser",
+        args: { url: "https://auth.x.ai/device" },
+      }),
+    );
+    signedIn = true;
+    state = "succeeded";
+    expect(await screen.findByText("Signed in", {}, { timeout: 3500 })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out of Grok Build" }));
+    expect(await screen.findByText("Signed out")).toBeTruthy();
+    expect(
+      portal.mock.calls.some(([, args]) => args.command === "open_agent_sign_in_terminal"),
+    ).toBe(false);
+  });
+
+  test.each(["pi", "antigravity"] as const)(
+    "%s submits the browser response only to the worker",
+    async (platform) => {
+      let submitted = false;
+      routed = async (_, args) => {
+        expect(args.nodeId).toBe("bk_worker");
+        if (args.command === "get_agent_sign_in_status")
+          return {
+            outcome: "ok",
+            result: {
+              state: submitted ? "signed-in" : "signed-out",
+              signIn: { kind: "browser-url" },
+            },
+          };
+        if (args.command === "submit_host_provider_login") {
+          expect(args.args).toEqual({ platform, operationId: "op", code: "pasted" });
+          submitted = true;
+        }
+        return {
+          outcome: "ok",
+          result: submitted
+            ? { state: "succeeded" }
+            : {
+                state: "pending",
+                operationId: "op",
+                action: "oauth",
+                url: "https://accounts.google.com/o/oauth2/v2/auth?state=test",
+                needsCode: true,
+              },
+        };
+      };
+      renderInAppCommandScope(
+        <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+          <AgentSignInCard platform={platform} />
+        </AccountMachineProvider>,
+      );
+      fireEvent.change(await screen.findByLabelText("Sign-in code"), {
+        target: { value: "pasted" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      expect(await screen.findByText("Signed in")).toBeTruthy();
+      expect(submitted).toBe(true);
+    },
+  );
+
+  test("names the terminal command for Grok and Pi on older machines", async () => {
     statuses.grok = fixture("grok", "signed-out");
     renderInAppCommandScope(<AgentSignInCard platform="grok" />);
     expect(await screen.findByText("grok login")).toBeTruthy();

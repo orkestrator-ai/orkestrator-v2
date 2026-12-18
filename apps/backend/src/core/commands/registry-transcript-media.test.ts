@@ -5,12 +5,14 @@
  */
 import { registrarFrom } from "./registry-contracts.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import { TRANSCRIPT_MEDIA_PIN_COMMAND } from "@orkestrator/protocol/transcript-media-pins";
+import { coordinatorAttachmentsRoot } from "../storage/coordinators.js";
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registerTranscriptMediaCommands } from "./registry-transcript-media.js";
 
@@ -247,5 +249,98 @@ describe("transcript_media_pin", () => {
     await expect(
       invoke({ ...scope, messageId: "m1", path: path.join(workspace, "missing.png") }),
     ).rejects.toThrow("ENOENT");
+  });
+});
+
+describe("transcript_media_pin for a coordinator conversation", () => {
+  const coordinator = (conversationId?: string) => ({
+    environmentId: coordinatorRuntimeId("c1", conversationId),
+    logicalSessionKey: "tab-1",
+    messageId: "user-1",
+  });
+
+  async function stage(conversationId: string, name: string, bytes: Uint8Array | string) {
+    const directory = path.join(coordinatorAttachmentsRoot(dataDir), "c1", conversationId);
+    await mkdir(directory, { recursive: true });
+    const file = path.join(directory, name);
+    await writeFile(file, bytes);
+    return file;
+  }
+
+  test("a staged attachment gets a cached-as-pinned tile and original without an environment row or a stored pin", async () => {
+    const original = await sharp({
+      create: { width: 2400, height: 1200, channels: 3, background: "navy" },
+    })
+      .png()
+      .toBuffer();
+    const staged = await stage("v1", "staged.png", original);
+    const modified = new Date("2026-12-18T10:00:00.000Z");
+    await utimes(staged, modified, modified);
+
+    const tile = await invoke({ ...coordinator("v1"), path: staged, thumbnail: true });
+    const tileBytes = Buffer.from(tile.dataBase64, "base64");
+    expect(tile).toMatchObject({
+      thumbnail: true,
+      status: "pinned",
+      capturedAt: modified.toISOString(),
+      byteLength: tileBytes.length,
+      sha256: createHash("sha256").update(tileBytes).digest("hex"),
+    });
+    expect(tile.fileModifiedAt).toBeUndefined();
+    expect(tileBytes.length).toBeLessThan(original.length);
+    expect(await sharp(tileBytes).metadata()).toMatchObject({
+      format: "webp",
+      width: 576,
+      height: 288,
+    });
+
+    const full = await invoke({ ...coordinator("v1"), path: staged });
+    expect(full.thumbnail).toBeUndefined();
+    expect(full.status).toBe("pinned");
+    expect(full.dataBase64).toBe(original.toString("base64"));
+    expect(full.sha256).toBe(createHash("sha256").update(original).digest("hex"));
+
+    // Both went through the confined host reader; nothing was saved twice.
+    expect(readerCalls.map(({ name }) => name)).toEqual(["read_file_base64", "read_file_base64"]);
+    expect(await readdir(dataDir)).toEqual(["coordinator-attachments"]);
+  });
+
+  test("a runtime id without a conversation serves any of that coordinator's attachments", async () => {
+    const staged = await stage("v2", "a.png", "bytes");
+    expect(decode(await invoke({ ...coordinator(), path: staged }))).toBe("bytes");
+  });
+
+  test("anything outside the conversation's attachment directory is refused before it is read", async () => {
+    const otherConversation = await stage("v2", "other.png", "other");
+    const workspaceFile = path.join(workspace, "shot.png");
+    await writeFile(workspaceFile, "workspace");
+    const escape = path.join(coordinatorAttachmentsRoot(dataDir), "c1", "v1", "escape.png");
+    await mkdir(path.dirname(escape), { recursive: true });
+    await symlink(workspaceFile, escape);
+    const otherCoordinator = path.join(coordinatorAttachmentsRoot(dataDir), "c2", "v1", "x.png");
+    await mkdir(path.dirname(otherCoordinator), { recursive: true });
+    await writeFile(otherCoordinator, "c2");
+
+    for (const target of [
+      otherConversation,
+      workspaceFile,
+      escape,
+      otherCoordinator,
+      path.join(coordinatorAttachmentsRoot(dataDir), "c1", "v1"),
+      path.join(coordinatorAttachmentsRoot(dataDir), "c1", "v1", "missing.png"),
+      "relative.png",
+    ]) {
+      await expect(invoke({ ...coordinator("v1"), path: target })).rejects.toThrow(
+        "not an attachment of this coordinator conversation",
+      );
+    }
+    expect(readerCalls).toEqual([]);
+  });
+
+  test("a container reference is refused for a coordinator conversation", async () => {
+    await expect(
+      invoke({ ...coordinator("v1"), path: "shot.png", containerId: "c" }),
+    ).rejects.toThrow("a coordinator conversation has no container");
+    expect(readerCalls).toEqual([]);
   });
 });

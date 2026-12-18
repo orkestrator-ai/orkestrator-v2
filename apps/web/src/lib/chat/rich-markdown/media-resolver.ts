@@ -484,10 +484,7 @@ async function readPinned(
   mime: string,
   thumbnail?: boolean,
 ): Promise<Resolution | null> {
-  // Coordinator conversations have no environment row for a pin. Their
-  // pasted images already have unique paths retained with the conversation.
-  // Go straight to the owning node's confined host reader.
-  if (!pin || (!file.containerId && coordinatorIdFromRuntimeId(pin.environmentId))) return null;
+  if (!pin) return null;
   let response: TranscriptMediaPinResponse;
   try {
     const request: TranscriptMediaPinRequest = {
@@ -513,9 +510,15 @@ async function readPinned(
     // A failed pin is not a reason to read the file directly: report it, and
     // let `resolveUncached` decide what a thumbnail failure allows. Detached
     // bug reports have no environment row, and older nodes may lack pins.
+    // A coordinator conversation has no environment row either: the node
+    // pins only its staged attachments (a node predating that pins none), so
+    // any other refusal falls back to the confined direct read. A resize
+    // failure still goes to `resolveUncached`, so a busy or oversized tile is
+    // never answered with the full file.
     if (
       thumbnail &&
       !bugReportIdFromRuntimeId(pin.environmentId) &&
+      !(coordinatorIdFromRuntimeId(pin.environmentId) && !imageThumbnailFailure(error)) &&
       incompatibility(error, TRANSCRIPT_MEDIA_PIN_COMMAND)?.code !== "unknown-command"
     )
       throw error;

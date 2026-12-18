@@ -580,14 +580,9 @@ describe("pinned transcript images", () => {
     expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(1);
   });
 
-  test("a sent coordinator attachment shows immediately and on remount without an environment pin", async () => {
-    const path = "/app data/coordinator-attachments/c1/v1/staged.png";
+  function coordinatorMessage(path: string) {
     const scope = { ...SCOPE, environmentId: coordinatorRuntimeId("c1", "v1") };
-    invokeMock.mockImplementation(async (command: string) => {
-      if (command === "read_file_base64") return png(100);
-      throw new Error("Environment not found");
-    });
-    const message = (
+    return (
       <RichTranscriptScopeContext.Provider value={scope}>
         <RichMessageContext.Provider
           value={{ messageId: "user-1", role: "user", createdAt: MESSAGE_AT }}
@@ -596,12 +591,62 @@ describe("pinned transcript images", () => {
         </RichMessageContext.Provider>
       </RichTranscriptScopeContext.Provider>
     );
-    const first = render(message);
+  }
+
+  test("a sent coordinator attachment shows its resized tile immediately and from the cache on remount", async () => {
+    const path = "/app data/coordinator-attachments/c1/v1/staged.png";
+    invokeMock.mockImplementation(async (command: string, args: { thumbnail?: boolean }) => {
+      if (command !== TRANSCRIPT_MEDIA_PIN_COMMAND) throw new Error(`unexpected ${command}`);
+      return args.thumbnail
+        ? pinResponse(png(60), { thumbnail: true, fileModifiedAt: undefined })
+        : pinResponse(png(1000), { fileModifiedAt: undefined });
+    });
+    const first = render(coordinatorMessage(path));
+    await waitFor(() => expect(imageSource()).toBe(`data:image/webp;base64,${png(60)}`));
+    first.unmount();
+    render(coordinatorMessage(path));
+    await waitFor(() => expect(imageSource()).toBe(`data:image/webp;base64,${png(60)}`));
+    expect(screen.queryByText("Current file") === null).toBe(true);
+    expect(screen.queryByText("Changed since") === null).toBe(true);
+    // One tile pin for both mounts, and never the full file.
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND).map(([, args]) => args)).toEqual([
+      {
+        environmentId: coordinatorRuntimeId("c1", "v1"),
+        logicalSessionKey: "tab-1",
+        messageId: "user-1",
+        path,
+        thumbnail: true,
+      },
+    ]);
+    expect(calls("read_file_base64")).toEqual([]);
+
+    // Opening it shows the original, read once and pinned.
+    fireEvent.click(screen.getByRole("button", { name: /clipboard\.png/ }));
+    await waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll("img")).some(
+          (image) => image.getAttribute("src") === `data:image/png;base64,${png(1000)}`,
+        ),
+      ).toBe(true),
+    );
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(2);
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)[1]?.[1]).not.toHaveProperty("thumbnail");
+    expect(calls("read_file_base64")).toEqual([]);
+  });
+
+  test("a sent coordinator attachment still shows on a node without coordinator pins", async () => {
+    const path = "/app data/coordinator-attachments/c1/v1/staged.png";
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "read_file_base64") return png(100);
+      throw new Error("Environment not found");
+    });
+    const first = render(coordinatorMessage(path));
     await waitFor(() => expect(imageSource()).toBe(`data:image/png;base64,${png(100)}`));
     first.unmount();
-    render(message);
+    render(coordinatorMessage(path));
     await waitFor(() => expect(imageSource()).toBe(`data:image/png;base64,${png(100)}`));
-    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toEqual([]);
+    // A direct read is never cached, so each mount reads again.
+    expect(calls(TRANSCRIPT_MEDIA_PIN_COMMAND)).toHaveLength(2);
     expect(calls("read_file_base64").map(([, args]) => args)).toEqual([
       { filePath: path },
       { filePath: path },

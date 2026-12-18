@@ -15,9 +15,22 @@
  * fallback has its own pin identity (stored row and part).
  * Reader errors propagate unchanged, so the renderer reports the same
  * outside-workspace, denied and too-large states it does for a direct read.
+ *
+ * A coordinator conversation has no environment row. For its runtime id the
+ * command serves only the images staged in that coordinator's own attachment
+ * directory (see readCoordinatorAttachment), and stores no pin: each staged
+ * file is written once under a fresh unique name and never rewritten, so the
+ * file already is the saved copy. That gives a sent image the same resized,
+ * cacheable tile an environment image gets. Any other coordinator path is
+ * refused, and the renderer reads it directly instead.
  */
 import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
+import path from "node:path";
+import {
+  coordinatorConversationIdFromRuntimeId,
+  coordinatorIdFromRuntimeId,
+} from "@orkestrator/protocol/coordinator";
 import { transcriptMediaPinCommand } from "@orkestrator/protocol/contract/domains/transcripts";
 import type {
   TranscriptMediaPinResponse,
@@ -26,13 +39,14 @@ import type {
 import type { CommandContext } from "./context.js";
 import { isOutsideReadableRootsError } from "../path-safety.js";
 import { readPipelineImage } from "./pipeline-image-read.js";
+import { coordinatorAttachmentsRoot } from "../storage/coordinators.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import {
   imageThumbnail,
   containerRelativePath,
   type CommandLookup,
 } from "../transcript-artifacts/index.js";
-import { transcriptMediaPins } from "../native-agent/index.js";
+import { transcriptMediaPins, type TranscriptMediaPinResult } from "../native-agent/index.js";
 
 const MAX_IDENTIFIER_LENGTH = 512;
 const MAX_PATH_LENGTH = 4_096;
@@ -82,6 +96,65 @@ async function hostModifiedAt(filePath: string): Promise<string | undefined> {
   return info ? info.mtime.toISOString() : undefined;
 }
 
+/** Whether `target` is strictly inside `root` (both already resolved). */
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+/**
+ * A coordinator conversation's staged image, read through `read_file_base64`
+ * so the host reader's confinement still applies. Only a file under this
+ * coordinator's attachment directory (this conversation's, when the runtime
+ * id names one) is served; symlinks are resolved before the check. Those
+ * files are created exclusively under a random name and never rewritten, so
+ * the bytes are reported as `pinned` without storing a second copy, and
+ * coordinator deletion, which removes the directory, leaves nothing behind.
+ */
+async function readCoordinatorAttachment(
+  lookup: CommandLookup,
+  context: CommandContext,
+  runtimeId: string,
+  coordinatorId: string,
+  filePath: string,
+): Promise<{ bytes: Uint8Array; capturedAt: string }> {
+  const conversationId = coordinatorConversationIdFromRuntimeId(runtimeId);
+  const directory = path.join(
+    coordinatorAttachmentsRoot(context.storage.getDataDir()),
+    coordinatorId,
+    ...(conversationId ? [conversationId] : []),
+  );
+  const notAttachment = () =>
+    new Error("Access denied: the file is not an attachment of this coordinator conversation");
+  if (!path.isAbsolute(filePath)) throw notAttachment();
+  const [root, target] = await Promise.all([
+    realpath(directory).catch(() => null),
+    realpath(filePath).catch(() => null),
+  ]);
+  if (!root || !target || !isInside(root, target)) throw notAttachment();
+  const bytes = await invokeReader(lookup, "read_file_base64", { filePath: target }, context);
+  const modifiedAt = await hostModifiedAt(target);
+  return { bytes, capturedAt: modifiedAt ?? new Date().toISOString() };
+}
+
+/** The response for authorized original bytes, resized when a tile was asked for. */
+async function pinResponse(
+  result: TranscriptMediaPinResult,
+  thumbnail: boolean | undefined,
+): Promise<TranscriptMediaPinResponse> {
+  const bytes = thumbnail ? await imageThumbnail(result.bytes) : result.bytes;
+  return {
+    ...(thumbnail ? { thumbnail: true } : {}),
+    status: result.status,
+    capturedAt: result.capturedAt,
+    ...(result.fileModifiedAt ? { fileModifiedAt: result.fileModifiedAt } : {}),
+    ...(result.reason ? { reason: result.reason } : {}),
+    sha256: thumbnail ? createHash("sha256").update(bytes).digest("hex") : result.sha256,
+    byteLength: bytes.byteLength,
+    dataBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+  };
+}
+
 export function registerTranscriptMediaCommands(
   register: CommandRegistrar,
   lookup: CommandLookup,
@@ -101,11 +174,32 @@ export function registerTranscriptMediaCommands(
     ) {
       throw new Error("path is required");
     }
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    if (coordinatorId) {
+      if (args.containerId !== undefined) {
+        throw new Error("Access denied: a coordinator conversation has no container");
+      }
+      const staged = await readCoordinatorAttachment(
+        lookup,
+        context,
+        environmentId,
+        coordinatorId,
+        filePath,
+      );
+      return pinResponse(
+        {
+          ...staged,
+          status: "pinned",
+          sha256: createHash("sha256").update(staged.bytes).digest("hex"),
+        },
+        args.thumbnail,
+      );
+    }
     const environment = await context.storage.getEnvironment(environmentId);
     if (!environment) throw new Error("Environment not found");
 
     const pins = transcriptMediaPins(context.storage.getDataDir());
-    let result: Awaited<ReturnType<typeof pins.pin>>;
+    let result: TranscriptMediaPinResult;
     if (args.containerId !== undefined) {
       if (
         typeof args.containerId !== "string" ||
@@ -178,16 +272,6 @@ export function registerTranscriptMediaCommands(
 
     // The pin always stores the original. Resize only the authorized bytes,
     // outside the per-environment pin queue.
-    const bytes = args.thumbnail ? await imageThumbnail(result.bytes) : result.bytes;
-    return {
-      ...(args.thumbnail ? { thumbnail: true } : {}),
-      status: result.status,
-      capturedAt: result.capturedAt,
-      ...(result.fileModifiedAt ? { fileModifiedAt: result.fileModifiedAt } : {}),
-      ...(result.reason ? { reason: result.reason } : {}),
-      sha256: args.thumbnail ? createHash("sha256").update(bytes).digest("hex") : result.sha256,
-      byteLength: bytes.byteLength,
-      dataBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
-    } satisfies TranscriptMediaPinResponse;
+    return pinResponse(result, args.thumbnail);
   });
 }

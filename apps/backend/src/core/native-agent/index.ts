@@ -90,7 +90,11 @@ export {
 } from "./service-projection-artifacts.js";
 export { nativeAgentSessionWithControls } from "./session-controls.js";
 export { nativeAgentSessionStorageKey } from "./session-key.js";
-export { transcriptMediaPins, type TranscriptMediaFileRead } from "./transcript-media-pins.js";
+export {
+  transcriptMediaPins,
+  type TranscriptMediaFileRead,
+  type TranscriptMediaPinResult,
+} from "./transcript-media-pins.js";
 export {
   compareProgressDigests,
   hasProgressSnapshot,

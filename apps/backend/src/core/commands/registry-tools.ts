@@ -7,7 +7,6 @@ import { discoverAgentPlugins } from "../extension-discovery.js";
 import { AGENT_TEST_HOST_CLAUDE_CONFIG_DIR_ENV } from "../agent-credential-files.js";
 import {
   cancelGitHubCliLogin,
-  configureWorkerGitHub,
   getGitHubCliStatus,
   gitHubCliLoginProgress,
   startGitHubCliLogin,
@@ -26,7 +25,6 @@ import {
   getContainerGithubCredentialStatusCommand,
   getGithubCliLoginCommand,
   getGithubCliStatusCommand,
-  configureWorkerGithubCommand,
   hasClaudeCredentialsCommand,
   listAgentPluginsCommand,
   listAgentSkillsCommand,
@@ -144,10 +142,6 @@ export function registerToolingCommands(register: CommandRegistrar): void {
     ]);
   });
   register(checkGithubCliCommand, (_args, context) => checkHostTool(context, "gh"));
-  register(configureWorkerGithubCommand, async ({ action }, context) => {
-    await configureWorkerGitHub(context, action);
-    return getGitHubCliStatus(context);
-  });
   register(getGithubCliStatusCommand, (_args, context) => getGitHubCliStatus(context));
   /**
    * Sign-in is split into start and poll like the agent account sign-in: it

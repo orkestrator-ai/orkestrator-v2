@@ -75,7 +75,7 @@ describe("relaying to a portable worker", () => {
   test("the relay never serves as a GitHub transfer route, even with forged trust", async () => {
     for (const command of [
       "set_worker_github_access",
-      "configure_worker_github",
+      "start_github_cli_login",
       "set_github_token",
       "connect_linear",
       "create_credential_connection",

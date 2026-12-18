@@ -38,6 +38,21 @@ export function changeWorkerGitHub(node: NodeRecord, args: Record<string, unknow
   return { ...node, workerGitHub: policy };
 }
 
+/**
+ * How a portable worker applies a change its gateway accepted. A transfer is
+ * recorded as that command node's login; a removal from a command node clears
+ * only a login it transferred, so detaching or revoking one controller leaves
+ * another's in place. Without a controller (a fresh pairing) a removal is
+ * unconditional.
+ */
+export function workerGitHubApplyOptions(
+  token: string | null,
+  controllerId?: string,
+): { owner?: string; onlyIf?: (owner: string | undefined) => boolean } {
+  if (controllerId === undefined) return {};
+  return token ? { owner: controllerId } : { onlyIf: (owner) => owner === controllerId };
+}
+
 type Target = { node: NodeRecord; generation: string; epoch: number; transport: RelayTarget };
 type Status = NodeView["workerGitHubSync"];
 
@@ -115,6 +130,9 @@ export class WorkerGitHubSync {
         JSON.stringify(latest.node.workerGitHub) === JSON.stringify(policy)
       );
     };
+    // `resolve` rejects when the lookup fails (a timeout, a missing gh), which
+    // fails this sync and keeps the worker's copy. Only a definite "no
+    // credential" below sends a removal.
     const token = policy?.source === "command" ? await this.resolve() : policy?.token;
     if (!valid()) return;
     const available = githubCredential(token);
@@ -124,9 +142,15 @@ export class WorkerGitHubSync {
         JSON.stringify([epoch, generation, policy?.source, containers, available ? token : null]),
       )
       .digest("hex");
-    if (fingerprint === this.sent) return;
-    this.sent = undefined;
-    this.report("pending");
+    const unchanged = fingerprint === this.sent;
+    // A removal or an unavailable credential has nothing on the worker to
+    // verify. A synced credential is checked again on every heartbeat: the
+    // worker can lose it without a new link or generation (a fresh pairing).
+    if (unchanged && !available) return;
+    if (!unchanged) {
+      this.sent = undefined;
+      this.report("pending");
+    }
     const post = async (body: Record<string, unknown>) => {
       const response = await this.fetchImpl(new URL(WORKER_GITHUB_PATH, origin), {
         method: "POST",
@@ -137,11 +161,20 @@ export class WorkerGitHubSync {
       });
       await response.body?.cancel();
       if (response.status !== 204) throw new Error("Worker did not confirm the change");
-      return response.headers.get("x-orkestrator-github");
+      return {
+        grant: response.headers.get("x-orkestrator-github"),
+        present: response.headers.get("x-orkestrator-github-state") === "present",
+      };
     };
     // Older workers and stale pairings fail before any credential leaves.
-    const grant = await post({ trusted: available });
+    const begin = await post({ trusted: available });
     if (available) {
+      if (unchanged && begin.present) return;
+      if (unchanged) {
+        this.sent = undefined;
+        this.report("pending");
+      }
+      const grant = begin.grant;
       if (!grant || !/^[0-9a-f-]{36}$/.test(grant)) throw new Error("Missing grant");
       if (!valid()) return;
       await post({ grant, token, containers });
@@ -149,7 +182,7 @@ export class WorkerGitHubSync {
     if (!valid()) return;
     if (policy === null) {
       // A confirmed removal is a one-time intent. Leaving it in the
-      // registry would erase a later device login on every reconnect.
+      // registry would send it again on every reconnect.
       await this.revoked?.(node);
       this.report(undefined);
       return;

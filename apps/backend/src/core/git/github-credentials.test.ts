@@ -9,8 +9,10 @@ import {
   gitHubCliEnv,
   resolveContainerGitHubToken,
   resolveGitHubToken,
+  resolveGitHubTokenStrict,
   type GitHubCliConfigSource,
 } from "./github-credentials.js";
+import { CommandFailedError } from "../shell.js";
 import type { AppConfig } from "../models.js";
 
 const config = (global: Partial<AppConfig["global"]>) => global as AppConfig["global"];
@@ -193,5 +195,43 @@ if test -n "$GH_TOKEN$GITHUB_TOKEN"; then echo inherited_identity; else echo hos
       source: "host-cli",
       available: false,
     });
+  });
+});
+
+describe("resolveGitHubTokenStrict", () => {
+  const hostCli = config({ useHostGitHubCredentials: true });
+  const failing = (details: ConstructorParameters<typeof CommandFailedError>[1]) =>
+    (async () => {
+      throw new CommandFailedError("gh failed", details);
+    }) as never;
+
+  test("only a definite sign-out or a missing saved token resolves to no credential", async () => {
+    const selection = new GitHubCliSelection();
+    expect(
+      await resolveGitHubTokenStrict(hostCli, selection, (async () => ({
+        stdout: "gho_fixture\n",
+        stderr: "",
+      })) as never),
+    ).toBe("gho_fixture");
+    expect(
+      await resolveGitHubTokenStrict(
+        hostCli,
+        selection,
+        failing({ exitCode: 1, stderr: "no oauth token found for github.com" }),
+      ),
+    ).toBeUndefined();
+    expect(
+      await resolveGitHubTokenStrict(config({ useHostGitHubCredentials: false }), selection),
+    ).toBeUndefined();
+  });
+
+  test.each([
+    { timedOut: true, exitCode: 1, stderr: "no oauth token" },
+    { executableMissing: true },
+    { exitCode: 1, stderr: "could not read the keyring" },
+    { exitCode: 4, stderr: "no oauth token" },
+  ])("a failed lookup rejects without echoing gh output: %j", async (details) => {
+    const result = resolveGitHubTokenStrict(hostCli, new GitHubCliSelection(), failing(details));
+    await expect(result).rejects.toThrow("Could not read the GitHub credential.");
   });
 });

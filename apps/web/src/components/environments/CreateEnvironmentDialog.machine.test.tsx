@@ -90,16 +90,9 @@ describe("CreateEnvironmentDialog target machine", () => {
     expect(remoteView.mock.calls.some(([nodeId]) => nodeId === LEAF)).toBe(true);
   });
 
-  test("the portable worker warning leads to device sign-in and disappears with shared access", async () => {
+  test("the portable worker warning points to trusting its host and disappears with shared access", async () => {
     federated();
-    const status = spyOn(github, "getGitHubCliStatus").mockResolvedValue({
-      authenticated: false,
-      installed: true,
-      canSignIn: true,
-      workerContainers: false,
-      reminderDismissed: false,
-    });
-    spyOn(github, "getGitHubCliLogin").mockResolvedValue({ state: "idle" });
+    const status = spyOn(github, "getGitHubCliStatus");
     const node = { nodeId: LEAF, portableWorker: true, displayName: "Studio" };
     const summary = spyOn(federation, "usePortalNode").mockReturnValue({ view: node } as never);
     const leaf = new FakeNodeClient({ nodeId: LEAF });
@@ -108,8 +101,9 @@ describe("CreateEnvironmentDialog target machine", () => {
       .store(configStore)
       .setState({ config: appCommandStore(configStore).getState().config });
     view.rerender(dialog());
-    expect(await screen.findByRole("button", { name: "Sign in to GitHub" })).toBeTruthy();
-    expect(status).toHaveBeenCalledWith(LEAF);
+    expect(await screen.findByText(/This worker has no GitHub access/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in to GitHub" }) === null).toBe(true);
+    expect(status).not.toHaveBeenCalledWith(LEAF);
     const help = screen.getByText("GitHub settings for Studio");
     fireEvent.click(help);
     expect(screen.getByText(/Settings → Machines → Studio → GitHub access/)).toBeTruthy();

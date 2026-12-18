@@ -103,7 +103,7 @@ assertProxiedModeHost(options);
 if (portableWorker()) {
   delete process.env.GH_TOKEN;
   delete process.env.GITHUB_TOKEN;
-  Object.assign(process.env, workerGitHubEnvironment(options.dataDir));
+  Object.assign(process.env, workerGitHubEnvironment(options.dataDir, process.env));
 }
 // One JSON line per startup phase before the ready line, so a launcher can tell
 // a slow start from a stuck one (flake 0080). Phase names only.

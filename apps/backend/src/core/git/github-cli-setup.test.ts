@@ -16,7 +16,6 @@ import type { ChildProcess } from "node:child_process";
 
 import { withTemporaryStorage } from "../storage/test-support.js";
 import { workerGitHubEnvironment } from "../portable-worker.js";
-import { configureWorkerGitHub } from "./worker-github-login.js";
 import { readPublicationState } from "../build-pipeline/branch-push.js";
 import { createGraphEnvironmentShell } from "../graph/system-environment.js";
 import type { Environment } from "../models.js";
@@ -234,21 +233,44 @@ describe("GitHub CLI setup", () => {
     expect(cancelGitHubCliLogin(contextFor())).toEqual({ state: "idle" });
   });
 
-  test("worker device approval publishes a revocable login to local pipeline PR and Git commands", async () => {
+  test("a portable worker refuses device sign-in: only a trusting command node gives it access", async () => {
+    await withTemporaryStorage(async (storage, dir) => {
+      const before = process.env.ORKESTRATOR_PORTABLE_WORKER;
+      try {
+        process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
+        const context = { ...contextFor(), storage };
+        const fake = fakeSpawn();
+        await expect(
+          startGitHubCliLogin(context, {
+            spawnImpl: fake.spawnImpl,
+            shimDirectory: path.join(root, "shim"),
+          }),
+        ).rejects.toThrow("Settings → Machines");
+        expect(fake.calls).toEqual([]);
+        expect(gitHubCliLoginProgress(context)).toEqual({ state: "idle" });
+        expect((await getGitHubCliStatus(context)).canSignIn).toBe(false);
+        // Nothing was written that a later fresh or revoked worker could use.
+        expect(existsSync(path.join(dir, "worker-github", "hosts.yml"))).toBe(false);
+      } finally {
+        if (before === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+        else process.env.ORKESTRATOR_PORTABLE_WORKER = before;
+      }
+    });
+  });
+
+  test("a transferred worker login serves local pipeline PR and Git commands until removed", async () => {
     await withTemporaryStorage(async (storage, dir) => {
       const env = { ...workerGitHubEnvironment(dir), ORKESTRATOR_PORTABLE_WORKER: "1" };
       const saved = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
       try {
         Object.assign(process.env, env);
-        const context = { ...contextFor(), storage };
-        const fake = fakeSpawn();
         const gh = path.join(root, "gh");
         writeFileSync(
           gh,
           `#!/bin/sh
-grep -q 'gho_device_fixture' "$GH_CONFIG_DIR/hosts.yml" || exit 1
+grep -q 'gho_worker_fixture' "$GH_CONFIG_DIR/hosts.yml" || exit 1
 case "$1 $2" in
-  "auth token") echo gho_device_fixture ;;
+  "auth token") echo gho_worker_fixture ;;
   "pr create"|"pr view"|"pr checks") echo verified ;;
   *) exit 2 ;;
 esac
@@ -257,33 +279,7 @@ esac
         );
         process.env.PATH = root + path.delimiter + (previousPath ?? "/usr/bin:/bin");
         gitHubCliSelection.pin(gh);
-        const started = startGitHubCliLogin(context, {
-          spawnImpl: fake.spawnImpl,
-          shimDirectory: path.join(root, "shim"),
-        });
-        await waitForSpawn(fake.calls);
-        const stage = fake.calls[0]!.env.GH_CONFIG_DIR!;
-        expect(stage).not.toBe(process.env.GH_CONFIG_DIR);
-        fake.child().stderrStream.write(GH_LOGIN_OUTPUT);
-        const progress = await started;
-        expect(progress).toMatchObject({
-          state: "pending",
-          userCode: "A1B2-C3D4",
-          url: "https://github.com/login/device",
-        });
-        expect(gitHubCliLoginProgress(context)).toEqual(progress);
-        writeFileSync(
-          path.join(stage, "hosts.yml"),
-          "github.com:\n    user: builder\n    oauth_token: gho_device_fixture\n",
-        );
-        fake.child().finish(0);
-        for (let i = 0; i < 200 && gitHubCliLoginProgress(context).state === "pending"; i++)
-          await Bun.sleep(5);
-        expect(gitHubCliLoginProgress(context).state).toBe("succeeded");
-        expect(existsSync(stage)).toBe(false);
-        const status = await getGitHubCliStatus(context);
-        expect(status).toMatchObject({ workerAccount: "builder", workerContainers: false });
-        expect(JSON.stringify(status)).not.toContain("gho_device_fixture");
+        await storage.setWorkerGitHub("gho_worker_fixture", false, { owner: "bk_command" });
         const shell = createGraphEnvironmentShell(
           { beginMutation: () => () => {} },
           storage,
@@ -326,44 +322,16 @@ esac
             null,
           ),
         ).toMatchObject({ state: "conflict", branch: "topic", remoteHead: "a".repeat(40) });
-        await configureWorkerGitHub(context, "sign-out");
+        expect(
+          JSON.stringify(await getGitHubCliStatus({ ...contextFor(), storage })),
+        ).not.toContain("gho_worker_fixture");
+        await storage.setWorkerGitHub(null, false, { onlyIf: (owner) => owner === "bk_command" });
         await expect(shell.gh(local, ["pr", "view"])).rejects.toThrow();
         expect((await storage.loadConfig()).global.containerGitHubCredential).toBe("none");
       } finally {
         for (const [key, value] of saved)
           if (value === undefined) delete process.env[key];
           else process.env[key] = value;
-      }
-    });
-  });
-
-  test("worker sign-out while gh starts discards even a staged successful login", async () => {
-    await withTemporaryStorage(async (storage, dir) => {
-      const before = process.env.ORKESTRATOR_PORTABLE_WORKER;
-      try {
-        process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
-        const context = { ...contextFor(), storage };
-        const fake = fakeSpawn();
-        const started = startGitHubCliLogin(context, {
-          spawnImpl: fake.spawnImpl,
-          shimDirectory: path.join(root, "shim"),
-        });
-        await waitForSpawn(fake.calls);
-        const stage = fake.calls[0]!.env.GH_CONFIG_DIR!;
-        writeFileSync(
-          path.join(stage, "hosts.yml"),
-          "github.com:\n  user: builder\n  oauth_token: gho_stale\n",
-        );
-        await configureWorkerGitHub(context, "sign-out");
-        fake.child().stderrStream.write(GH_LOGIN_OUTPUT);
-        fake.child().finish(0);
-        await expect(started).rejects.toThrow("cancelled");
-        for (let i = 0; i < 200 && existsSync(stage); i++) await Bun.sleep(5);
-        expect(existsSync(stage)).toBe(false);
-        expect(await Bun.file(path.join(dir, "worker-github", "hosts.yml")).json()).toEqual({});
-      } finally {
-        if (before === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
-        else process.env.ORKESTRATOR_PORTABLE_WORKER = before;
       }
     });
   });
@@ -479,7 +447,6 @@ esac
 
     test.each([
       "get_github_cli_status",
-      "configure_worker_github",
       "start_github_cli_login",
       "get_github_cli_login",
       "cancel_github_cli_login",

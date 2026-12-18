@@ -321,6 +321,51 @@ echo password=gho_worker_fixture
   await expect(runCommand("git", ["fetch", "origin"], { env, cwd })).rejects.toThrow();
 }, 30_000);
 
+test("an untrusted worker keeps its own SSH remotes and helpers until a login is transferred", async () => {
+  const global = path.join(root, "worker-global.gitconfig");
+  await fs.writeFile(
+    global,
+    '[credential "https://github.com"]\n\thelper = store --file=/dev/null\n',
+  );
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: global,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "user.name",
+    GIT_CONFIG_VALUE_0: "Worker",
+  };
+  Object.assign(env, workerGitHubEnvironment(storage.getDataDir(), env));
+  const routing = async () => ({
+    url: (
+      await runCommand("git", ["ls-remote", "--get-url", "git@github.com:owner/private.git"], {
+        env,
+      })
+    ).stdout.trim(),
+    helpers: (
+      await runCommand("git", ["config", "--get-all", "credential.https://github.com.helper"], {
+        env,
+      })
+    ).stdout
+      .trim()
+      .split("\n"),
+    name: (await runCommand("git", ["config", "user.name"], { env })).stdout.trim(),
+  });
+  const baseline = {
+    url: "git@github.com:owner/private.git",
+    helpers: ["store --file=/dev/null"],
+    name: "Worker",
+  };
+  expect(await routing()).toEqual(baseline);
+  await storage.setWorkerGitHub("gho_worker_fixture", false, { owner: "bk_command" });
+  expect(await routing()).toEqual({
+    url: "https://github.com/owner/private.git",
+    helpers: ["store --file=/dev/null", "", "!gh auth git-credential"],
+    name: "Worker",
+  });
+  await storage.setWorkerGitHub(null, false);
+  expect(await routing()).toEqual(baseline);
+});
+
 test("a signed-out private clone explains how to supply credentials", async () => {
   selectHost("missing");
   await expect(

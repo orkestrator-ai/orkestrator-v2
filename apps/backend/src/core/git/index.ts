@@ -61,6 +61,7 @@ export {
   gitHubCredentialSource,
   resolveContainerGitHubToken,
   resolveGitHubToken,
+  resolveGitHubTokenStrict,
   type ContainerGitHubCredentialSource,
   type GitHubCliConfigSource,
   type GitHubCredentialSource,

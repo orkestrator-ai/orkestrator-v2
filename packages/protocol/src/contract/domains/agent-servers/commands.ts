@@ -446,17 +446,6 @@ export const getGithubCliStatusCommand = defineCommand({
   critical: [],
 });
 
-export const configureWorkerGithubCommand = defineCommand({
-  domain: agentServersDomain,
-  name: "configure_worker_github",
-  since: 1,
-  access: "admin",
-  read: false,
-  args: Schema.Struct({ action: Schema.String }),
-  result: GitHubCliStatusSchema,
-  critical: [],
-});
-
 export const startGithubCliLoginCommand = defineCommand({
   domain: agentServersDomain,
   name: "start_github_cli_login",
@@ -565,7 +554,6 @@ export const AGENT_SERVERS_COMMANDS = [
   getAvailableAiCliCommand,
   getContainerGithubCredentialStatusCommand,
   getGithubCliStatusCommand,
-  configureWorkerGithubCommand,
   startGithubCliLoginCommand,
   getGithubCliLoginCommand,
   cancelGithubCliLoginCommand,

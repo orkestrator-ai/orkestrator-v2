@@ -16,7 +16,6 @@ const MACHINE_ADMINISTRATION = [
   "docker_cleanup_preview",
   "docker_cleanup_execute",
   "set_github_token",
-  "configure_worker_github",
   "set_cursor_api_key",
   "set_anthropic_api_key",
   "set_opencode_zen_api_key",

@@ -86,7 +86,7 @@ async function waitForDelivery() {
   throw new Error("Delivery did not complete");
 }
 
-test("portable worker shares its local login only on opt-in and clears inactive containers on sign-out", async () => {
+test("portable worker shares its local login only on opt-in and clears inactive containers on removal", async () => {
   const { storage } = context;
   const login = path.join(root, "worker-github", "hosts.yml");
   host = async () => JSON.parse(await readFile(login, "utf8"))["github.com"]?.oauth_token ?? "";
@@ -94,7 +94,7 @@ test("portable worker shares its local login only on opt-in and clears inactive 
   expect((await stat(login)).mode & 0o777).toBe(0o600);
   await reconcileGithubDelivery(context);
   expect(writes.at(-1)).toBe("");
-  await storage.setWorkerGitHub(undefined, true);
+  await storage.setWorkerGitHub("gho_fixture", true);
   await reconcileGithubDelivery(context);
   expect(writes.at(-1)).toBe("gho_fixture");
   await storage.setWorkerGitHub("gho_rotated", true);
@@ -132,6 +132,57 @@ test("a local-only replacement is never published under the previous container o
   await reconcileGithubDelivery(context, start);
   expect(writes.at(-1)).toBe("");
   expect(await host()).toBe("gho_local");
+});
+
+test("a removal that fails part way still withdraws the token from containers after a restart", async () => {
+  const login = path.join(root, "worker-github", "hosts.yml");
+  host = async () => JSON.parse(await readFile(login, "utf8"))["github.com"]?.oauth_token ?? "";
+  await context.storage.setWorkerGitHub("gho_shared", true, { owner: "bk_command" });
+  const start = { environmentId: fixtureId, containerId: "fixture" };
+  await reconcileGithubDelivery(context, start);
+  expect(writes.at(-1)).toBe("gho_shared");
+  const save = StorageContext.prototype.saveSensitiveJson;
+  const blocked = spyOn(StorageContext.prototype, "saveSensitiveJson").mockImplementation(
+    async function (this: StorageContext, file, value, options) {
+      if (path.basename(file) === "hosts.yml") throw new Error("Disk failure");
+      return save.call(this, file, value, options);
+    },
+  );
+  try {
+    await expect(context.storage.setWorkerGitHub(null, false)).rejects.toThrow("Disk failure");
+  } finally {
+    blocked.mockRestore();
+  }
+  // The container removal was committed before the live login was touched,
+  // so a restart replays it although the local copy is still there (the
+  // command node retries the unconfirmed removal).
+  await close();
+  await open();
+  expect((await context.storage.loadConfig()).global.containerGitHubCredential).toBe("none");
+  expect(await host()).toBe("gho_shared");
+  await reconcileGithubDelivery(context, start);
+  expect(writes.at(-1)).toBe("");
+  expect(await context.storage.setWorkerGitHub(null, false)).toBe(true);
+  expect(await host()).toBe("");
+  expect(await context.storage.workerGitHubState()).toEqual({ present: false });
+});
+
+test("a removal for another command node leaves the worker's login and container sharing alone", async () => {
+  const login = path.join(root, "worker-github", "hosts.yml");
+  host = async () => JSON.parse(await readFile(login, "utf8"))["github.com"]?.oauth_token ?? "";
+  await context.storage.setWorkerGitHub("gho_owned", true, { owner: "bk_first" });
+  const intent = await context.storage.githubIntent();
+  expect(
+    await context.storage.setWorkerGitHub(null, false, {
+      onlyIf: (owner) => owner === "bk_second",
+    }),
+  ).toBe(false);
+  expect(await host()).toBe("gho_owned");
+  expect(await context.storage.githubIntent()).toEqual(intent);
+  expect((await context.storage.loadConfig()).global.containerGitHubCredential).toBe("host-cli");
+  const gitconfig = await readFile(path.join(root, "worker-github", "gitconfig"), "utf8");
+  expect(gitconfig).toContain("insteadOf = git@github.com:");
+  expect((await stat(path.join(root, "worker-github", "owner.json"))).mode & 0o777).toBe(0o600);
 });
 
 test("a disconnected save survives restart, an inactive environment and a concurrent replacement", async () => {

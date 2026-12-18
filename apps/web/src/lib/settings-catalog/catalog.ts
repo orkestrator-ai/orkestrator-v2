@@ -423,13 +423,7 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     label: "Trust this host with GitHub access",
     description:
       "Open a portable worker’s settings to share a GitHub credential with local environments and containers.",
-    aliases: [
-      "dedicated token",
-      "portable worker",
-      "share with containers",
-      "Sign in to GitHub",
-      "device code",
-    ],
+    aliases: ["dedicated token", "portable worker", "share with containers", "worker GitHub"],
     appliesWhen: "immediately",
     owner: "command-node",
     sensitive: true,

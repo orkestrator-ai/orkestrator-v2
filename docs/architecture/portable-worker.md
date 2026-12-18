@@ -285,51 +285,66 @@ Use only the repository permissions your work needs.
 
 On the command node, open **Settings → Machines**, select the paired
 worker and find **GitHub access**. Credential sharing starts off for each
-worker. Choose one of these routes.
+worker, and it is the only way a worker gets GitHub access: the worker
+refuses `start_github_cli_login` for every caller, so a workspace grant
+cannot sign it in behind the command node's back or replace the login the
+command node manages and revokes.
 
-- **Trust this host with GitHub access** enables credential transfer.
-  Choose **Command node** (the default) to follow its selected GitHub CLI
-  login or saved token, or **Dedicated token** to use a separate personal
-  access token. Confirm with **Trust host and share**. The command node
-  saves the choice per installation in its sensitive machine registry
-  (`NodeRecord.workerGitHub`). Only the dedicated option stores a token in
-  that record. The machine list exposes just the choice and sync state.
-  Changes to the selected command credential are checked on settings sync,
-  reconnect and heartbeat. A missing credential clears the worker copy.
-  Check Settings for a pending or failed sync.
-- **Sign in to GitHub** runs the device flow on the worker. Copy the
-  one-time code and enter it at [github.com/login/device](https://github.com/login/device)
-  on any device. Confirm the request on GitHub. Settings shows the signed-in
-  account. The create-environment warning offers the same sign-in. This
-  authorizes a worker-local login without sending the command node's token.
+**Trust this host with GitHub access** enables credential transfer. Choose
+**Command node** (the default) to follow its selected GitHub CLI login or
+saved token, or **Dedicated token** to use a separate personal access token
+(for example one limited to specific repositories). Confirm with **Trust
+host and share**. The command node saves the choice per installation in its
+sensitive machine registry (`NodeRecord.workerGitHub`). Only the dedicated
+option stores a token in that record. The machine list exposes just the
+choice and sync state. A stored choice that no longer reads fails closed as
+a pending removal. Changes to the selected command credential are checked on
+settings sync, reconnect and heartbeat. Only a definite answer that the
+command node has no credential clears the worker copy; a failed lookup
+(a `gh` timeout, for example) reports a failed sync and leaves the worker as
+it was. Check Settings for a pending or failed sync.
 
 Credential transfer uses a private POST on the authenticated paired HTTPS
 link. The worker checks the attached controller, installation and backend
-generation before issuing a short-lived, single-use transfer grant.
+generation before issuing a short-lived, single-use transfer grant. The
+grant answer also says whether a transferred login is still present, so a
+heartbeat notices a login the worker lost without a new link or generation
+and sends it again; an unchanged, present login is not resent.
 Ordinary commands and the HTTP relay still refuse token setters.
 A fresh pairing clears the worker login.
 A saved transfer choice can sync again for the same installation ID.
 It does not travel in a command handover.
 
-Both routes use the worker's owner-only `worker-github/hosts.yml` under
-its data directory on the volume. Local Git and `gh` use this login for
-fetch, push and pipeline pull request work, including creation, checks and
-conflict resolution. **Share with containers** is separate and off by
-default. Turn it on for private container clones, pushes and pull request
-steps. It selects the worker's `host-cli` container credential. Every agent
-in those containers can read the token. See [GitHub CLI](github-cli.md)
+The worker keeps the login in its owner-only `worker-github/` directory on
+the volume: `hosts.yml` for `gh`, `owner.json` naming the command node that
+transferred it, and `gitconfig`, which adds a github.com credential helper and
+SSH-to-HTTPS rewrites. Every process the worker starts reads the directory
+through `GH_CONFIG_DIR` and a Git `include.path`. `gitconfig` is empty while
+no login is transferred, so an untrusted worker keeps its own SSH remotes and
+credential helpers, and they return after removal. Local Git and `gh` use the
+login for fetch, push and pipeline pull request work, including creation,
+checks and conflict resolution. **Share with containers** is separate and
+off by default. Turn it on for private container clones, pushes and pull
+request steps. It selects the worker's `host-cli` container credential. Every
+agent in those containers can read the token. See [GitHub CLI](github-cli.md)
 for container delivery and credential selection.
-When replacing a shared token with one for local use only, the worker
-disables container sharing before it installs the new token.
 
-To revoke, choose **Sign out** for a device login. For a transferred
-credential, turn off the trust switch and confirm **Remove GitHub access**.
+To revoke, turn off the trust switch and confirm **Remove GitHub access**.
 If the worker is offline, the command node keeps the removal pending until
-the worker confirms it on a later sync. The worker clears its login, resets
-container sharing to `none` and queues removal from existing containers.
-Running containers update in the background and stopped ones reconcile on
-start. Sign-out cannot recall copies already taken or invalidate the token
-on GitHub. Revoke the authorization or token on GitHub if exposure is possible.
+the worker confirms it on a later sync. Whenever sharing stops (a removal,
+or a replacement for local use only), the worker first commits container
+sharing `none` with a new delivery intent, then changes the live login, so a
+failure part way still withdraws the token from containers (delivery replays
+the intent on startup) and the unconfirmed removal is retried. Running
+containers update in the background and stopped ones reconcile on start.
+
+A worker can have several attached command nodes. A login belongs to the one
+that transferred it (the latest transfer wins): another command node's
+removal, or detaching another command node, leaves it in place. Detaching
+the owner clears it. That cleanup runs on every detach request, retries
+included, and at startup, so a failed clear is finished later. Removal cannot
+recall copies already taken or invalidate the token on GitHub. Revoke the
+token or authorization on GitHub if exposure is possible.
 
 ### Other credentials
 

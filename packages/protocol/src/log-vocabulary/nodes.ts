@@ -18,6 +18,8 @@ export const NODES_LOG_AREAS = defineLogAreas({
         "The user synced a file across machines; counts of each outcome only, never paths or content.",
       "contact.record-failed": "The latest controller contact could not be recorded.",
       "settings.send-failed": "Settings could not be sent to a node.",
+      "worker-github.cleanup-failed":
+        "A portable worker could not clear the GitHub login of a detached command node; the next detach request or startup retries.",
       "verification.record-failed": "A node verification could not be recorded.",
       "profile.record-failed": "A node profile could not be recorded.",
       "detach.unconfirmed": "A forgotten node has not confirmed the detach yet.",

@@ -1,12 +1,11 @@
 import { useId, useState } from "react";
 import type { NodeView, WorkerGitHubSource } from "@orkestrator/protocol/command-nodes";
-import { GitHubCliSetup } from "@/components/github/GitHubCliSetup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import { Switch } from "@/components/ui/switch";
-import { setWorkerGitHubAccess } from "@/lib/backend/command-nodes";
+import { setWorkerGithubAccess } from "@/lib/backend/command-nodes";
 import { MachineSection, FormError } from "./machine-ui";
 
 function syncMessage(node: NodeView) {
@@ -30,7 +29,6 @@ function syncMessage(node: NodeView) {
 export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved: () => void }) {
   const id = useId();
   const saved = node.workerGitHub;
-  const [signedIn, setSignedIn] = useState(false);
   const [trusted, setTrusted] = useState(!!saved);
   const [source, setSource] = useState<WorkerGitHubSource>(saved?.source ?? "command");
   const [containers, setContainers] = useState(saved?.containers ?? false);
@@ -46,7 +44,7 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
     setSaving(true);
     setError(false);
     try {
-      await setWorkerGitHubAccess({
+      await setWorkerGithubAccess({
         nodeId: node.nodeId,
         trusted,
         ...(trusted ? { source, containers } : {}),
@@ -72,34 +70,26 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
           Anyone with admin access to this Docker host can read the token and use its GitHub
           permissions.
         </p>
-        {!saved && !trusted && !node.workerGitHubSync && (
-          <GitHubCliSetup
-            workerId={node.nodeId}
-            onStatusChange={(status) => setSignedIn(status.authenticated)}
-          />
-        )}
-        {!signedIn && (
-          <div className="flex items-center justify-between gap-3 border-t border-zinc-800 pt-3">
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-worker-trust`} className="text-sm">
-                Trust this host with GitHub access
-              </Label>
-              <p className="text-muted-foreground">
-                Send a credential instead of signing in on the worker.
-              </p>
-            </div>
-            <Switch
-              id={`${id}-worker-trust`}
-              aria-describedby={`${id}-worker-risk`}
-              checked={trusted}
-              disabled={saving}
-              onCheckedChange={(value) => {
-                setTrusted(value);
-                setToken("");
-              }}
-            />
+        <div className="flex items-center justify-between gap-3 border-t border-zinc-800 pt-3">
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-worker-trust`} className="text-sm">
+              Trust this host with GitHub access
+            </Label>
+            <p className="text-muted-foreground">
+              Off by default. The worker has no GitHub access until you send it a credential.
+            </p>
           </div>
-        )}
+          <Switch
+            id={`${id}-worker-trust`}
+            aria-describedby={`${id}-worker-risk`}
+            checked={trusted}
+            disabled={saving}
+            onCheckedChange={(value) => {
+              setTrusted(value);
+              setToken("");
+            }}
+          />
+        </div>
         {trusted && (
           <>
             <SegmentedSelector<WorkerGitHubSource>

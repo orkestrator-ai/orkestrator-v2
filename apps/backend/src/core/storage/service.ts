@@ -916,11 +916,15 @@ export class StorageService {
   }
 
   setWorkerGitHub(
-    token: string | null | undefined,
-    containers: boolean | undefined,
-    user = "x-access-token",
-  ): Promise<void> {
-    return this.repos.config.setWorkerGitHub(token, containers, user);
+    token: string | null,
+    containers: boolean,
+    options?: { owner?: string; onlyIf?: (owner: string | undefined) => boolean },
+  ): Promise<boolean> {
+    return this.repos.config.setWorkerGitHub(token, containers, options);
+  }
+
+  workerGitHubState(): Promise<{ present: boolean; owner?: string }> {
+    return this.repos.config.workerGitHubState();
   }
 
   setGitHubToken(token: string | null): Promise<AppConfig> {

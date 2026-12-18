@@ -59,7 +59,7 @@ export async function updateNode(input: {
   return nodes().update_node({ ...input });
 }
 
-export async function setWorkerGitHubAccess(input: {
+export async function setWorkerGithubAccess(input: {
   nodeId: string;
   trusted: boolean;
   source?: WorkerGitHubSource;

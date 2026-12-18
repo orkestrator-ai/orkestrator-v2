@@ -631,39 +631,20 @@ describe("Machine settings", () => {
     return screen.findByTestId("machine-settings");
   }
 
-  test("signs a portable worker in on that machine and resumes its device code", async () => {
-    const backend = install({
-      nodes: [{ ...BUILD, portableWorker: true }],
-      respond: ({ command }) => {
-        if (command === "get_github_cli_status")
-          return {
-            installed: true,
-            authenticated: false,
-            canSignIn: true,
-            reminderDismissed: false,
-            workerContainers: false,
-          };
-        if (command === "get_github_cli_login") return { state: "idle" };
-        if (command === "start_github_cli_login")
-          return {
-            state: "pending",
-            userCode: "ABCD-1234",
-            url: "https://github.com/login/device",
-          };
-      },
-    });
+  test("a portable worker offers no device sign-in: access comes only from trusting its host", async () => {
+    const backend = install({ nodes: [{ ...BUILD, portableWorker: true }] });
     await renderPage();
     const settings = within(await openSettings("Build box"));
     expect(settings.getByText(/admin access to this Docker host/)).toBeTruthy();
-    fireEvent.click(await settings.findByRole("button", { name: "Sign in to GitHub" }));
-    expect(await settings.findByText("ABCD-1234")).toBeTruthy();
-    expect(settings.getByRole("button", { name: "Copy code" })).toBeTruthy();
-    expect(settings.getByRole("button", { name: "https://github.com/login/device" })).toBeTruthy();
+    const toggle = settings.getByRole("switch", { name: "Trust this host with GitHub access" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expectDomAbsent(
+      settings.queryByRole("button", { name: "Sign in to GitHub" }),
+      "worker device sign-in",
+    );
     expect(
-      backend.routed.some(
-        (c) => c.nodeId === BUILD.nodeId && c.command === "start_github_cli_login",
-      ),
-    ).toBe(true);
+      backend.routed.some((c) => c.nodeId === BUILD.nodeId && /github_cli/.test(c.command)),
+    ).toBe(false);
     expect(backend.called("set_worker_github_access")).toHaveLength(0);
   });
 
@@ -690,29 +671,6 @@ describe("Machine settings", () => {
         nodeId: BUILD.nodeId,
         trusted: false,
       }),
-    );
-  });
-
-  test("an older worker needs an update before a revocable device login", async () => {
-    install({
-      nodes: [{ ...BUILD, portableWorker: true }],
-      respond: ({ command }) => {
-        if (command === "get_github_cli_status")
-          return {
-            installed: true,
-            authenticated: false,
-            canSignIn: true,
-            reminderDismissed: false,
-          };
-        if (command === "get_github_cli_login") return { state: "idle" };
-      },
-    });
-    await renderPage();
-    const settings = within(await openSettings("Build box"));
-    expect(await settings.findByText(/Update the portable worker/)).toBeTruthy();
-    expectDomAbsent(
-      settings.queryByRole("button", { name: "Sign in to GitHub" }),
-      "legacy worker login",
     );
   });
 
@@ -748,40 +706,6 @@ describe("Machine settings", () => {
       within(await openSettings("Zed")).queryByTestId("worker-github"),
       "ordinary node",
     );
-  });
-
-  test("signed in workers show the account and route container sharing and sign-out to that worker", async () => {
-    const backend = install({
-      nodes: [{ ...BUILD, portableWorker: true }],
-      respond: ({ command, args }) => {
-        if (command === "get_github_cli_status" || command === "configure_worker_github")
-          return {
-            installed: true,
-            authenticated: args.action !== "sign-out",
-            canSignIn: true,
-            workerAccount: "sky",
-            workerContainers: args.action === "share",
-            reminderDismissed: false,
-          };
-        if (command === "get_github_cli_login") return { state: "idle" };
-      },
-    });
-    await renderPage();
-    const settings = within(await openSettings("Build box"));
-    expect(await settings.findByText("Signed in as @sky")).toBeTruthy();
-    const toggle = settings.getByRole("switch", { name: "Share with containers" });
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
-    fireEvent.click(settings.getByRole("button", { name: "Sign out" }));
-    expect(await settings.findByRole("button", { name: "Sign in to GitHub" })).toBeTruthy();
-    expect(
-      backend.routed
-        .filter((c) => c.command === "configure_worker_github")
-        .map((c) => [c.nodeId, c.args.action]),
-    ).toEqual([
-      [BUILD.nodeId, "share"],
-      [BUILD.nodeId, "sign-out"],
-    ]);
   });
 
   test("renames and recolours the machine on itself, through the command node", async () => {

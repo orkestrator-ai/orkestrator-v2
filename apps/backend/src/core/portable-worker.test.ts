@@ -203,13 +203,10 @@ test("every secret-bearing command is refused on a portable worker or exempted w
   // Only the private paired protocol may carry a token after opt-in.
   expect(PORTABLE_REFUSED_COMMANDS.has("set_worker_github_access")).toBe(true);
   expect(manifest.commands.set_worker_github_access?.read).toBe(false);
-  expect(manifest.commands.configure_worker_github?.read).toBe(false);
-  expect(() =>
-    assertPortableDispatch("configure_worker_github", { action: "share" }),
-  ).not.toThrow();
-  expect(() =>
-    assertPortableDispatch("configure_worker_github", { action: "share", token: "ghp_extra" }),
-  ).toThrow("only");
+  // A worker never signs itself in: access comes from a trusting command node.
+  expect(() => assertPortableDispatch("start_github_cli_login", {})).toThrow(
+    "administrative credentials",
+  );
   const unclassified: string[] = [];
   for (const [command, entry] of Object.entries(manifest.commands)) {
     if (entry.read) continue;
@@ -264,16 +261,25 @@ test("trust is per installation, refreshes the selected credential and revokes o
   const paired = pairingFetch(net, () => leaf.token);
   let current: string | undefined = "gho_fixture";
   const sent: Record<string, unknown>[] = [];
+  // The worker's copy: a fresh pairing clears it, as the real gateway does.
+  let present = false;
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.pathname === PAIR_PATH) present = false;
     if (url.pathname !== WORKER_GITHUB_PATH) return paired(input, init);
     expect(url.origin).toBe(route.origin);
     expect(init?.redirect).toBe("error");
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token);
-    sent.push(JSON.parse(String(init?.body)));
+    const body = JSON.parse(String(init?.body));
+    sent.push(body);
+    if (body.token) present = true;
+    if (body.trusted === false) present = false;
     return new Response(null, {
       status: 204,
-      headers: { "x-orkestrator-github": crypto.randomUUID() },
+      headers: {
+        "x-orkestrator-github": crypto.randomUUID(),
+        "x-orkestrator-github-state": present ? "present" : "absent",
+      },
     });
   }) as typeof fetch;
   const controller = await net.add("controller", {
@@ -323,8 +329,13 @@ test("trust is per installation, refreshes the selected credential and revokes o
   const beforePair = sent.length;
   await controller.service.updateNode({ nodeId, token: code });
   await link.github.sync();
-  expect(sent.length).toBe(beforePair + 2);
-  expect(sent.at(-1)?.token).toBe("ghp_dedicated");
+  // The new pairing cleared the worker's copy: the reconnect sends it once
+  // more (begin and transfer), and the next heartbeat only checks it.
+  expect(sent.slice(beforePair).map((body) => body.token ?? body.trusted)).toEqual([
+    true,
+    "ghp_dedicated",
+    true,
+  ]);
   for (const command of PORTABLE_REFUSED_COMMANDS)
     await expect(link.invoke(command, { token: "ghp_forged" })).rejects.toThrow("cannot receive");
   await controller.service.updateNode({ nodeId, enabled: false });
@@ -344,6 +355,132 @@ test("trust is per installation, refreshes the selected credential and revokes o
   await controller.service.reconnectNode(nodeId);
   await link.github.sync();
   expect(sent).toHaveLength(afterRemoval);
+});
+
+test("a failed credential lookup keeps the worker's copy instead of revoking it", async () => {
+  const net = new TestNodeNetwork();
+  const leaf = await net.add("worker", { extra: { portable: true } });
+  leaf.origin = route.origin;
+  leaf.token = token;
+  const paired = pairingFetch(net, () => leaf.token);
+  let lookup: () => Promise<string | undefined> = async () => "gho_fixture";
+  let present = false;
+  const sent: Record<string, unknown>[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.pathname !== WORKER_GITHUB_PATH) return paired(input, init);
+    const body = JSON.parse(String(init?.body));
+    sent.push(body);
+    if (body.token) present = true;
+    if (body.trusted === false) present = false;
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "x-orkestrator-github": crypto.randomUUID(),
+        "x-orkestrator-github-state": present ? "present" : "absent",
+      },
+    });
+  }) as typeof fetch;
+  const controller = await net.add("controller", {
+    forceRegistration: true,
+    extra: { fetchImpl, resolveGitHub: () => lookup() },
+  });
+  const { nodeId } = await controller.service.addNode({ routes: [route], token: code });
+  const link = controller.service.link(nodeId)!;
+  await controller.service.setWorkerGitHubAccess({
+    nodeId,
+    trusted: true,
+    source: "command",
+    containers: true,
+  });
+  expect(link.github.state).toBe("synced");
+  // A heartbeat that finds the credential still present only checks it.
+  const checked = sent.length;
+  await link.github.sync();
+  expect(sent.slice(checked)).toEqual([
+    { installationId: nodeId, generation: "generation-1", trusted: true },
+  ]);
+  // gh timing out or failing is not "signed out": nothing is sent.
+  lookup = async () => {
+    throw new Error("Could not read the GitHub credential.");
+  };
+  const before = sent.length;
+  await link.github.sync();
+  expect(sent).toHaveLength(before);
+  expect(present).toBe(true);
+  expect(link.github.state).toBe("failed");
+  lookup = async () => "gho_fixture";
+  await link.github.sync();
+  expect(link.github.state).toBe("synced");
+  expect(sent.some((body) => body.trusted === false)).toBe(false);
+});
+
+test("a stored GitHub policy that no longer reads fails closed as a pending removal", () => {
+  const record = {
+    nodeId: "bk_worker",
+    routes: [route],
+    routeOrder: [route.id],
+    credential: { token },
+    fallbackName: "worker",
+    enabled: true,
+    source: "portal",
+  };
+  const read = (workerGitHub: unknown) =>
+    readStoredNodeRegistry({ version: 1, nodes: [{ ...record, workerGitHub }] }, true).registry
+      .nodes[0]?.workerGitHub;
+  expect(read(undefined)).toBeUndefined();
+  expect(read(null)).toBeNull();
+  expect(read({ source: "command", containers: false })).toEqual({
+    source: "command",
+    containers: false,
+  });
+  for (const corrupt of [
+    { source: "device", containers: true },
+    { source: "dedicated", containers: true, token: "sk-not-github" },
+    { source: "command" },
+    "trusted",
+  ])
+    expect(read(corrupt)).toBeNull();
+});
+
+test("detaching a controller clears only the GitHub login it transferred, and retries a failed clear", async () => {
+  let owner: string | undefined;
+  let fail = false;
+  const clearWorkerGitHub = async (onlyIf: (owner: string | undefined) => boolean) => {
+    if (fail) {
+      fail = false;
+      throw new Error("Disk failure");
+    }
+    if (onlyIf(owner)) owner = undefined;
+  };
+  const net = new TestNodeNetwork();
+  const leaf = await net.add("worker", { extra: { portable: true, clearWorkerGitHub } });
+  await leaf.service.start();
+  for (const controllerId of ["bk_first", "bk_second"])
+    await leaf.service.attachController({
+      controllerId,
+      displayName: controllerId,
+      portalOrigins: [],
+    });
+  owner = "bk_first";
+  // Another controller never provisioned it.
+  expect(await leaf.service.detachController("bk_second")).toEqual({ detached: true });
+  expect(owner).toBe("bk_first");
+  // The owner's detach removes the attachment, then the clear fails: the
+  // detach rejects so its sender keeps the tombstone and asks again.
+  fail = true;
+  await expect(leaf.service.detachController("bk_first")).rejects.toThrow("Disk failure");
+  expect(owner).toBe("bk_first");
+  expect(leaf.service.listControllers()).toEqual([]);
+  expect(await leaf.service.detachController("bk_first")).toEqual({ detached: false });
+  expect(owner).toBeUndefined();
+
+  // A cleanup interrupted before any retry is finished at the next start.
+  owner = "bk_gone";
+  const restarted = await net.add("restarted", { extra: { portable: true, clearWorkerGitHub } });
+  await restarted.service.start();
+  for (let i = 0; i < 100 && owner !== undefined; i++) await Bun.sleep(5);
+  expect(owner).toBeUndefined();
 });
 
 test("revoking while the worker prepares a grant prevents the credential from leaving", async () => {

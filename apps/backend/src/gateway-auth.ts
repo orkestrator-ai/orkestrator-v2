@@ -136,15 +136,25 @@ export class GatewayAuth {
       )
         throw new Error();
       if (body.trusted === true && Object.keys(body).length === 3) {
+        // The begin step also reports whether a transferred login is still
+        // here (never which one), so a heartbeat notices a worker-side
+        // removal such as a fresh pairing without resending the token.
+        const present = (await hooks.workerGitHubPresent?.()) === true;
         const id = crypto.randomUUID();
         this.githubGrant = { controllerId, id, expires: Date.now() + 30000 };
-        response.writeHead(204, { "cache-control": "no-store", "x-orkestrator-github": id });
+        response.writeHead(204, {
+          "cache-control": "no-store",
+          "x-orkestrator-github": id,
+          "x-orkestrator-github-state": present ? "present" : "absent",
+        });
         response.end();
         return;
       }
       if (body.trusted === false && Object.keys(body).length === 3) {
-        this.githubGrant = undefined;
-        await hooks.applyWorkerGitHub(null, false);
+        if (this.githubGrant?.controllerId === controllerId) this.githubGrant = undefined;
+        // Removes only the login this command node transferred: detaching
+        // or revoking one controller leaves another's in place.
+        await hooks.applyWorkerGitHub(null, false, controllerId);
       } else {
         const grant = this.githubGrant;
         if (
@@ -158,7 +168,7 @@ export class GatewayAuth {
         )
           throw new Error();
         this.githubGrant = undefined;
-        await hooks.applyWorkerGitHub(body.token, body.containers);
+        await hooks.applyWorkerGitHub(body.token, body.containers, controllerId);
       }
       response.writeHead(204, { "cache-control": "no-store" });
       response.end();

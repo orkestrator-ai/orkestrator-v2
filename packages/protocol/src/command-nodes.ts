@@ -298,7 +298,7 @@ export interface NodeView {
    * and from a command node that predates it.
    */
   portableWorker?: true;
-  /** Command-node transfer policy only. Worker-local device sign-in is independent. */
+  /** Command-node transfer policy, the only source of a worker's GitHub access. Never a token. */
   workerGitHub?: WorkerGitHubAccess;
   workerGitHubSync?: "pending" | "unavailable" | "failed" | "synced";
 }

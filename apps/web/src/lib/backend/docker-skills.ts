@@ -235,8 +235,6 @@ export interface AgentSkillFile {
 export type AgentPluginCatalog = Pick<AgentExtensionCatalog, "agent" | "plugins" | "pluginError">;
 
 export interface GitHubCliStatus {
-  workerAccount?: string;
-  workerContainers?: boolean;
   installed: boolean;
   /** `gh` holds a login for github.com. */
   authenticated: boolean;
@@ -537,13 +535,6 @@ export function createDockerSkillsApi(client: BackendClient) {
     return agentServersOn(machine).get_github_cli_status({});
   }
 
-  async function configureWorkerGitHub(
-    machine: string,
-    action: "share" | "unshare" | "sign-out",
-  ): Promise<GitHubCliStatus> {
-    return agentServersOn(machine).configure_worker_github({ action });
-  }
-
   /** Start `gh auth login` with GitHub's device flow; poll with `getGitHubCliLogin`. */
   async function startGitHubCliLogin(machine?: AccountMachine): Promise<GitHubCliLoginProgress> {
     return asWebModel<GitHubCliLoginProgress>(agentServersOn(machine).start_github_cli_login({}));
@@ -693,7 +684,6 @@ export function createDockerSkillsApi(client: BackendClient) {
     readEnvironmentAgentSkill,
     checkGithubCli,
     getGitHubCliStatus,
-    configureWorkerGitHub,
     startGitHubCliLogin,
     getGitHubCliLogin,
     cancelGitHubCliLogin,
@@ -748,7 +738,6 @@ export const {
   readEnvironmentAgentSkill,
   checkGithubCli,
   getGitHubCliStatus,
-  configureWorkerGitHub,
   startGitHubCliLogin,
   getGitHubCliLogin,
   cancelGitHubCliLogin,

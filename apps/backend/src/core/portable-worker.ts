@@ -6,20 +6,35 @@ import path from "node:path";
 import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
 
 export const PORTABLE_RUNTIME = "/dev/shm/ork-worker";
-/** Local agents and terminals inherit only paths and a helper. Each new
- * git/gh call reads the current credential, including after revocation. */
-export function workerGitHubEnvironment(dataDir: string): NodeJS.ProcessEnv {
+/** Git settings a managed worker login adds. The worker writes them to
+ * `worker-github/gitconfig` only while it holds a login a command node
+ * transferred, and empties the file on removal, so an untrusted worker keeps
+ * its own SSH remotes and credential helpers. */
+export const WORKER_GITHUB_GIT_CONFIG = [
+  '[credential "https://github.com"]',
+  "\thelper =",
+  "\thelper = !gh auth git-credential",
+  '[url "https://github.com/"]',
+  "\tinsteadOf = git@github.com:",
+  "\tinsteadOf = ssh://git@github.com/",
+  "",
+].join("\n");
+
+/** Local agents and terminals inherit only paths. Git includes the managed
+ * file on every call (a missing or empty one adds nothing), so each new
+ * git/gh call reads the current login, including after revocation. Entries
+ * the environment already carries in `GIT_CONFIG_COUNT` are kept. */
+export function workerGitHubEnvironment(
+  dataDir: string,
+  inherited: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  const parsed = Number(inherited.GIT_CONFIG_COUNT ?? 0);
+  const count = Number.isSafeInteger(parsed) && parsed >= 0 && parsed < 1000 ? parsed : 0;
   return {
     GH_CONFIG_DIR: path.join(dataDir, "worker-github"),
-    GIT_CONFIG_COUNT: "4",
-    GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
-    GIT_CONFIG_VALUE_0: "",
-    GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
-    GIT_CONFIG_VALUE_1: "!gh auth git-credential",
-    GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf",
-    GIT_CONFIG_VALUE_2: "git@github.com:",
-    GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf",
-    GIT_CONFIG_VALUE_3: "ssh://git@github.com/",
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "include.path",
+    [`GIT_CONFIG_VALUE_${count}`]: path.join(dataDir, "worker-github", "gitconfig"),
   };
 }
 
@@ -231,6 +246,8 @@ export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
   "add_node",
   "update_node",
   "set_worker_github_access",
+  // GitHub access comes only from a command node that trusts this host.
+  "start_github_cli_login",
   "set_cursor_api_key",
   "set_opencode_provider_api_key",
   "set_opencode_zen_api_key",
@@ -247,12 +264,6 @@ export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
 // decision, request revision, expiry and use limit. Never turn that into a
 // saved credential or an account transfer.
 export function assertPortableDispatch(command: string, args: Record<string, unknown>): void {
-  if (
-    command === "configure_worker_github" &&
-    (Object.keys(args).length !== 1 ||
-      !["sign-out", "share", "unshare"].some((action) => args.action === action))
-  )
-    throw new Error("Worker GitHub settings accept only a container preference or sign-out.");
   if (PORTABLE_REFUSED_COMMANDS.has(command))
     throw new Error(
       "Portable workers cannot receive administrative credentials or saved connections.",

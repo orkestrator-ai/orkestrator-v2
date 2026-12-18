@@ -1,12 +1,10 @@
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Check, Copy, ExternalLink, Loader2 } from "lucide-react";
-import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { writeText } from "@/lib/native/clipboard";
 import {
   cancelGitHubCliLogin,
-  configureWorkerGitHub,
   getGitHubCliLogin,
   getGitHubCliStatus,
   openInBrowser,
@@ -39,12 +37,10 @@ export function GitHubCliSetup({
   onStatusChange,
   className,
   pollIntervalMs = POLL_INTERVAL_MS,
-  workerId,
 }: {
   onStatusChange?: (status: GitHubCliStatus) => void;
   className?: string;
   pollIntervalMs?: number;
-  workerId?: string;
 }) {
   const [status, setStatus] = useState<GitHubCliStatus | null>(null);
   const [checking, setChecking] = useState(true);
@@ -53,9 +49,7 @@ export function GitHubCliSetup({
   const [copied, setCopied] = useState(false);
   const mounted = useRef(true);
   // Settings may point this at another machine; the startup reminder never does.
-  const { machine: selectedMachine } = useAccountMachine();
-  const machine = workerId ?? selectedMachine;
-  const [updating, setUpdating] = useState(false);
+  const { machine } = useAccountMachine();
   const onStatusChangeRef = useRef(onStatusChange);
   useEffect(() => {
     onStatusChangeRef.current = onStatusChange;
@@ -134,20 +128,6 @@ export function GitHubCliSetup({
     }
   };
 
-  const updateWorker = (action: "sign-out" | "share" | "unshare") =>
-    run(async () => {
-      if (!workerId) return;
-      setUpdating(true);
-      try {
-        const next = await configureWorkerGitHub(workerId, action);
-        if (!mounted.current) return;
-        setStatus(next);
-        onStatusChangeRef.current?.(next);
-      } finally {
-        if (mounted.current) setUpdating(false);
-      }
-    });
-
   const beginLogin = () =>
     run(async () => {
       setCopied(false);
@@ -191,12 +171,6 @@ export function GitHubCliSetup({
         )}
       </div>
     );
-  } else if (workerId && (status.workerContainers === undefined || !status.installed)) {
-    body = (
-      <p className="text-xs text-muted-foreground">
-        Update the portable worker and its GitHub CLI to enable sign-in.
-      </p>
-    );
   } else if (!status.installed) {
     body = (
       <div className="space-y-2 text-xs text-muted-foreground">
@@ -238,9 +212,7 @@ export function GitHubCliSetup({
         {login.url ? (
           <>
             <p className="text-xs text-muted-foreground">
-              {workerId
-                ? "Enter this code at github.com/login/device on any device."
-                : "Open the page, sign in to GitHub and enter this code:"}
+              Open the page, sign in to GitHub and enter this code:
             </p>
             {login.userCode ? (
               <div className="flex items-center gap-2">
@@ -263,12 +235,10 @@ export function GitHubCliSetup({
               type="button"
               size="sm"
               variant="outline"
-              onClick={() =>
-                void openInBrowser(workerId ? "https://github.com/login/device" : login.url!)
-              }
+              onClick={() => void openInBrowser(login.url!)}
             >
               <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-              {workerId ? "https://github.com/login/device" : "Open sign-in page"}
+              Open sign-in page
             </Button>
             <p className="flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-3 w-3 animate-spin" />
@@ -288,44 +258,11 @@ export function GitHubCliSetup({
     ) : (
       <div className="space-y-2">
         <p className="text-xs text-muted-foreground">
-          {workerId
-            ? "This portable worker has no GitHub credentials."
-            : "The GitHub CLI is installed but not signed in."}
+          The GitHub CLI is installed but not signed in.
         </p>
         <Button type="button" size="sm" onClick={() => void beginLogin()}>
           Sign in to GitHub
         </Button>
-      </div>
-    );
-  } else if (workerId) {
-    body = (
-      <div className="space-y-2 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5">
-            <Check className="size-4 text-success" />
-            {status.workerAccount ? `Signed in as @${status.workerAccount}` : "Signed in to GitHub"}
-          </span>
-          <Button
-            disabled={updating}
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => void updateWorker("sign-out")}
-          >
-            Sign out
-          </Button>
-        </div>
-        <label className="flex items-center justify-between gap-3">
-          Share with containers
-          <Switch
-            disabled={updating}
-            checked={status.workerContainers === true}
-            onCheckedChange={(value) => void updateWorker(value ? "share" : "unshare")}
-          />
-        </label>
-        <p className="text-muted-foreground">
-          Sharing lets agents in every container on this worker read the token.
-        </p>
       </div>
     );
   } else {
@@ -340,7 +277,7 @@ export function GitHubCliSetup({
   return (
     <div className={cn("space-y-2", className)}>
       {body}
-      {!workerId && status?.reminderDismissed && !status.authenticated ? (
+      {status?.reminderDismissed && !status.authenticated ? (
         <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           You won&apos;t be reminded about this at startup.
           <Button
@@ -357,11 +294,7 @@ export function GitHubCliSetup({
       {displayedError ? (
         <p role="alert" className="flex items-start gap-2 text-xs text-failure">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span className="whitespace-pre-wrap">
-            {workerId
-              ? "Could not update GitHub access. Check the worker connection and try again."
-              : displayedError}
-          </span>
+          <span className="whitespace-pre-wrap">{displayedError}</span>
         </p>
       ) : null}
     </div>

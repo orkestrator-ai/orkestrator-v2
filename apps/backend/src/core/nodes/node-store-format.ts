@@ -89,8 +89,11 @@ function nodeRecord(value: unknown): NodeRecord | null {
           : "portal",
     };
     if (workerSession(node.credential?.token) && !node.nodeId.startsWith("provisional:")) {
-      const policy = readWorkerGitHub(entry.workerGitHub);
-      if (policy !== undefined) node.workerGitHub = policy;
+      // A stored policy that no longer reads (a corrupt or unknown record)
+      // fails closed: keep a pending removal, because the worker may still
+      // hold a credential an earlier policy transferred.
+      if (entry.workerGitHub !== undefined)
+        node.workerGitHub = readWorkerGitHub(entry.workerGitHub) ?? null;
     }
     const lastConnectedAt = timestamp(entry.lastConnectedAt);
     if (lastConnectedAt) node.lastConnectedAt = lastConnectedAt;

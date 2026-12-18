@@ -109,8 +109,10 @@ export interface NodeServiceOptions {
   /** `--command-node`: registration is always enabled (the desktop's local backend). */
   forceRegistration?: boolean;
   portable?: boolean;
+  /** The command node's GitHub credential; rejects when the lookup fails. */
   resolveGitHub?: () => Promise<string | undefined>;
-  clearWorkerGitHub?: () => Promise<void>;
+  /** Portable worker: clears its transferred login when `onlyIf` accepts the recorded owner. */
+  clearWorkerGitHub?: (onlyIf: (owner: string | undefined) => boolean) => Promise<unknown>;
   /** Origins clients load this node's portal from; registered on each leaf. */
   portalOrigins?: () => string[];
   /** One SSH provider per node (tunnels and prompts are per node); `null` when SSH is unavailable. */
@@ -244,6 +246,11 @@ export class NodeService {
     this.lastMode = this.mode();
     this.applyMode();
     void this.retryDetaches();
+    void this.clearOrphanedWorkerGitHub().catch((error) =>
+      log.warn("worker-github.cleanup-failed", {
+        error: formatLogError(error, { message: false }),
+      }),
+    );
   }
 
   async stop(): Promise<void> {
@@ -516,14 +523,32 @@ export class NodeService {
       this.applyMode();
       this.emitStatus();
     }
-    // Retry cleanup even if a previous detach removed the attachment but failed to persist.
+    // Retry cleanup even if a previous detach removed the attachment but
+    // failed to persist or to clean up. A failure here rejects the detach,
+    // so the command node keeps its tombstone and asks again.
+    await this.clearOrphanedWorkerGitHub();
     await this.inheritedSettings.forget(controllerId);
-    if (this.options.portable && result.detached) await this.options.clearWorkerGitHub?.();
     return { detached: result.detached };
   }
 
   listControllers(): ControllerView[] {
     return this.controllerViews();
+  }
+
+  /**
+   * A portable worker's GitHub login belongs to the command node that
+   * transferred it. Clear it once that controller is no longer attached, and
+   * never because another one detached. Runs on every detach request
+   * (including a retry after the attachment was already removed) and at
+   * startup, so a failed or interrupted cleanup is finished later.
+   */
+  private async clearOrphanedWorkerGitHub(): Promise<void> {
+    if (!this.options.portable || !this.options.clearWorkerGitHub) return;
+    await this.options.clearWorkerGitHub(
+      (owner) =>
+        owner !== undefined &&
+        !this.attachments.controllers.some((entry) => entry.controllerId === owner),
+    );
   }
 
   /** Let a command node the user detached here attach again. */

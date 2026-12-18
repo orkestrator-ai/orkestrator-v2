@@ -23,6 +23,16 @@
 export const KEY_INFORMATION_FRAMINGS = ["problem", "objective"] as const;
 export type KeyInformationFraming = (typeof KEY_INFORMATION_FRAMINGS)[number];
 
+/** Shared by stage prompts, the update tool and interactive Build handoffs. */
+export const PIPELINE_SUMMARY_GUIDANCE = [
+  "Write in plain language for someone who uses the software.",
+  "When the ticket primarily changes code, lead with what the software now does and the practical impact for the people who use it. Explain why the change was made when useful and supported by evidence.",
+  "For example, “After you send a message, the activity window now opens with a confirmation. You can follow progress immediately without dismissing the old receipt.”",
+  "For an internal change, describe its concrete effect without inventing a visible difference. If the task was primarily to check or investigate, report the finding. If no change was made, say so.",
+  "Keep task instructions, build steps, commits, review activity and test results out of a change summary. Avoid file names, identifiers and jargon.",
+  "Write two to four short paragraphs separated by a blank line, using `- ` bullet lines for lists, never one long block.",
+].join(" ");
+
 export const KEY_INFORMATION_TEST_RESULTS = ["passed", "failed", "skipped", "not-run"] as const;
 export type KeyInformationTestResult = (typeof KEY_INFORMATION_TEST_RESULTS)[number];
 
@@ -152,7 +162,7 @@ export interface KeyInformationUpdate {
 
 export interface BuildPipelineKeyInformation {
   framing: KeyInformationFraming;
-  /** One plain-language paragraph on the change, for a non-technical reader. */
+  /** The change and its impact for users, or the finding of an investigation. */
   summary?: string;
   /** The problem being solved, or the objective being completed. */
   statement?: string;

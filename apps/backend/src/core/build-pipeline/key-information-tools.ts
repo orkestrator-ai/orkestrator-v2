@@ -19,6 +19,7 @@ import {
   KEY_INFORMATION_LIMITS,
   KEY_INFORMATION_TEST_RESULTS,
   KEY_INFORMATION_TOOL_NAMES,
+  PIPELINE_SUMMARY_GUIDANCE,
   type KeyInformationCheck,
   type KeyInformationCheckStatus,
   type KeyInformationPatch,
@@ -56,7 +57,8 @@ function updateInputSchema() {
     summary: Schema.optionalKey(
       describe(
         text(limits.proseLength),
-        "The change as a whole, in plain language for a reader who does not know the code: what changed and why it matters. No file names, identifiers or jargon. Two to four short paragraphs separated by a blank line, with `- ` bullet lines where the points are a list; never one long block.",
+        "Build, Rework and Address Findings only. Cover the whole ticket. Omit this field if the existing summary still describes the outcome. " +
+          PIPELINE_SUMMARY_GUIDANCE,
       ),
     ),
     statement: Schema.optionalKey(
@@ -149,7 +151,10 @@ function updateInputSchema() {
       describe(
         Schema.Struct({
           passed: Schema.optionalKey(Schema.Boolean),
-          summary: text(limits.summaryLength),
+          summary: describe(
+            text(limits.summaryLength),
+            "Use verification.summary for this round's verdict and supporting evidence. Keep the top-level summary about the ticket's outcome.",
+          ),
           checks: list(
             Schema.Struct({
               check: text(limits.checkLength),
@@ -424,7 +429,7 @@ export async function registerKeyInformationTools(
     {
       title: "Update the pipeline's key information",
       description:
-        "Update the key information the user reads in the build pipeline header. Each field you pass replaces that whole section, so include the entries you want to keep; omitted fields are left unchanged. `issues` and `verification` apply to the current round only. The Build stage also says here whether the rest of the pipeline should run (`continueReview`, with `stopKind` and `stopReason` when it should not). Write for a reader who has not seen the transcript: short, specific and accurate. Record observable work and concise engineering decision summaries only. Do not perform reasoning extraction: do not disclose, reconstruct or request private internal reasoning, hidden deliberations or chain of thought.",
+        "Update the key information the user reads in the build pipeline header. Each field replaces its whole section, so keep the entries that still apply. Only Build, Rework and Address Findings can write `summary` (what changed for users and its impact, or the finding of an investigation). Other stages must omit it. A summary-only update from those stages is refused and a mixed update applies only the other fields. `issues` and `verification` apply to the current round only. The Build stage also says here whether the rest of the pipeline should run (`continueReview`, with `stopKind` and `stopReason` when it should not). Write for a reader who has not seen the transcript: short, specific and accurate. Record observable work and concise engineering decision summaries only. Do not perform reasoning extraction: do not disclose, reconstruct or request private internal reasoning, hidden deliberations or chain of thought.",
       inputSchema: toolInput(updateInputSchema(), {
         prepare: prepareKeyInformationInput,
         refusalNote: KEY_INFORMATION_UPDATE_SHAPE,

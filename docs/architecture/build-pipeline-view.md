@@ -539,9 +539,12 @@ it as a panel floating over the tab (`PipelineKeyInformation.tsx`; Escape, the
 close button or a click outside closes it). Its sections, each shown only once
 written:
 
-- **Summary**: the change as a whole, in plain language for a reader who does
-  not know the code, in a few short paragraphs. A brief written before this
-  section existed has none and opens on its Problem or Objective.
+- **Summary**: what the software now does, how that affects someone using it
+  and, when useful and supported, why it changed. Internal changes describe
+  their concrete effect. A check or investigation leads with its finding.
+  Build and Auto-pipeline use the same guidance for these short paragraphs.
+  A brief written before this section existed has none and opens on its
+  Problem or Objective.
 - **Problem** or **Objective**: `framing` is `problem` by default, `objective`
   when the ticket adds or changes something that was not broken.
 - **Context**, **Solution**, **What was done**.
@@ -601,6 +604,13 @@ later). Once admitted under the lock, the tool awaits the persistence result;
 the wait timeout cannot report a committed write as failed. The Build, Rework, Address Findings and Verify prompts end with stage-specific
 guidance on what to record (`keyInformationInstruction`); Review and the PR
 stages do not keep it.
+
+Build writes the overall summary. Rework and Address Findings are asked to
+revise it only when the outcome changes or the summary is missing,
+inaccurate or just a progress report.
+Other stages cannot overwrite it with a progress report. The backend
+refuses a summary-only update from those stages and keeps the other fields
+of a mixed update, including the round verdict in `verification.summary`.
 
 The backend also writes two sections itself, so they are never empty because
 a stage skipped the tool: an accepted review records its round's issues as

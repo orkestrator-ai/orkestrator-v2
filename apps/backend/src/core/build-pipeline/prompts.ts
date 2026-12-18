@@ -1,4 +1,5 @@
 import { PR_MERGE_CHECK_SHELL } from "../pull-request-merge-preflight.js";
+import { PIPELINE_SUMMARY_GUIDANCE } from "@orkestrator/protocol/build-pipeline-key-information";
 import { taskSnapshotCriteria } from "@orkestrator/protocol/build-pipeline";
 import {
   MAX_ATTACHMENT_COUNT,
@@ -1464,15 +1465,23 @@ const KEY_INFORMATION_PREAMBLE =
 const KEY_INFORMATION_CLOSING =
   "These tools write only to Orkestrator's record of the pipeline, never to the workspace, and they do not replace this stage's result. If they are not available, continue without them.";
 
+const FIX_SUMMARY_GUIDANCE =
+  "Omit `summary` unless the overall outcome has changed or the existing summary is missing, inaccurate or only describes pipeline activity. If you revise it, cover the whole ticket and keep earlier effects that still hold. " +
+  PIPELINE_SUMMARY_GUIDANCE;
+
 const KEY_INFORMATION_STAGE_GUIDANCE: Partial<Record<PipelineSessionPhase, string>> = {
   build:
-    'Record: `summary` (the change as a whole, in plain language for a reader who does not know the code: what changed and why it matters, with no file names, identifiers or jargon; write two to four short paragraphs separated by a blank line, using `- ` bullet lines where the points are a list, never one long block); `framing` (`problem` when the ticket fixes something that is wrong, which is the default, or `objective` when it adds or changes something that was not broken); `statement` (the problem or the objective); `context`; `solution` (in `statement`, `context` and `solution` too, separate paragraphs with a blank line and use `- ` bullet lines for lists); `workDone` (what you did); `decisions` (material technical decisions the user should know about: the chosen option, relevant alternatives with their engineering pros and cons, and a brief justification tied to requirements, code, constraints or tests); `notDone` (what was not done or needs further work); and `tests` (each test or check you ran and its result). On a shared connection, pass the signed workflow or worker-mail capability from your trusted turn instructions as `capability` when reporting an outcome. Also set `continueReview`: `true` when there is work ready for the rest of the pipeline (package preparation, validation, review, fixes, verification and the pull request), or `false` when none of that should run, with `stopKind` and `stopReason`. Use `stopKind: "no-work-needed"` when the ticket needs no change (the behaviour already exists, or your investigation shows nothing to change): the pipeline completes without review or a pull request. Use `stopKind: "blocked"` when you had to stop before the work is done and only the user can unblock it: the pipeline pauses for them. `stopReason` says why, in a sentence or two the user can act on. Never stop the pipeline for work you could still do, or to skip review of changes you made.',
+    "Record `summary` (the change as a whole and its impact). " +
+    PIPELINE_SUMMARY_GUIDANCE +
+    ' Also record `framing` (`problem` when the ticket fixes something that is wrong, which is the default, or `objective` when it adds or changes something that was not broken); `statement` (the problem or the objective); `context`; `solution` (in `statement`, `context` and `solution` too, separate paragraphs with a blank line and use `- ` bullet lines for lists); `workDone` (what you did); `decisions` (material technical decisions the user should know about: the chosen option, relevant alternatives with their engineering pros and cons, and a brief justification tied to requirements, code, constraints or tests); `notDone` (what was not done or needs further work); and `tests` (each test or check you ran and its result). On a shared connection, pass the signed workflow or worker-mail capability from your trusted turn instructions as `capability` when reporting an outcome. Also set `continueReview`: `true` when there is work ready for the rest of the pipeline (package preparation, validation, review, fixes, verification and the pull request), or `false` when none of that should run, with `stopKind` and `stopReason`. Use `stopKind: "no-work-needed"` when the ticket needs no change (the behaviour already exists, or your investigation shows nothing to change): the pipeline completes without review or a pull request. Use `stopKind: "blocked"` when you had to stop before the work is done and only the user can unblock it: the pipeline pauses for them. `stopReason` says why, in a sentence or two the user can act on. Never stop the pipeline for work you could still do, or to skip review of changes you made.',
   rework:
-    "Update the sections your fix changes: `summary`, `solution`, `workDone`, `decisions`, `notDone` and `tests`, adding what this round did to the entries that still hold.",
+    "Update `solution`, `workDone`, `decisions`, `notDone` and `tests` where your fix affects them. " +
+    FIX_SUMMARY_GUIDANCE,
   "address-findings":
-    "Record `issues`: every issue the review reported for this round, how you solved it (or why you did not) and its status. Update `summary`, `workDone`, `decisions`, `notDone` and `tests` where your changes affect them.",
+    "Record `issues`: every issue the review reported for this round, how you solved it (or why you did not) and its status. Update `workDone`, `decisions`, `notDone` and `tests` where your changes affect them. " +
+    FIX_SUMMARY_GUIDANCE,
   verify:
-    "Record `verification` for this round: each check with its `status`: `passed`, `failed` with what failed in `details`, or `not-checked` with why in `details` for a check you did not or could not run (never record an unrun check as `failed`). Set `passed` to your verdict. Pass `verification` as a JSON object, not a string. Leave the other sections alone unless one is now wrong.",
+    "Record `verification` for this round: each check with its `status`: `passed`, `failed` with what failed in `details`, or `not-checked` with why in `details` for a check you did not or could not run (never record an unrun check as `failed`). Set `passed` to your verdict. Pass `verification` as a JSON object, not a string. Put the verdict and evidence for this round in `verification.summary` and `verification.checks`. Omit the top-level `summary`. Leave the other sections alone unless one is now wrong.",
 };
 
 /**

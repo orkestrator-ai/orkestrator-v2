@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AUTO_PIPELINE_TOOL_NAME } from "@orkestrator/protocol/build-pipeline";
+import {
+  AUTO_PIPELINE_TOOL_NAME,
+  autoPipelineDraftPrompt,
+} from "@orkestrator/protocol/build-pipeline";
 import { ACCEPTANCE_CRITERIA_RULE } from "@orkestrator/protocol/ticket-sections";
 import { AgentToolsServer } from "./agent-tools.js";
 import type { AutoPipelineToolHost, AutoPipelineToolScope } from "./agent-tools-auto-pipeline.js";
@@ -95,6 +98,17 @@ describe("convert_to_pipeline on the Orkestrator MCP server", () => {
     expect(tool?.description).toContain(ACCEPTANCE_CRITERIA_RULE);
     const schema = tool?.inputSchema as { required: string[] };
     expect(schema.required).toEqual(["title", "description", "acceptanceCriteria", "notes"]);
+    expect(tool?.inputSchema).toMatchObject({
+      properties: {
+        notes: {
+          properties: {
+            summary: { description: expect.stringContaining("what the software now does") },
+          },
+        },
+      },
+    });
+    expect(autoPipelineDraftPrompt()).toContain("what the software now does");
+    expect(autoPipelineDraftPrompt()).toContain("report the finding");
 
     offered = false;
     expect(toolNames(await rpc(tab.url, tab.token, "tools/list"))).not.toContain(

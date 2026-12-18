@@ -190,9 +190,26 @@ export function applyAgentKeyInformationUpdate(
   patch: KeyInformationPatch,
   at = new Date().toISOString(),
 ): void {
+  const author = keyInformationAuthor(pipeline);
+  // A reporting stage can send its round summary at both levels. Keep the
+  // round evidence without letting it replace the ticket's outcome.
+  if (
+    patch.summary !== undefined &&
+    author !== "build" &&
+    author !== "rework" &&
+    author !== "address-findings"
+  ) {
+    const { summary: _summary, ...rest } = patch;
+    if (Object.values(rest).every((value) => value === undefined)) {
+      throw new Error(
+        "Only Build, Rework and Address Findings can write the top-level `summary`. Put this round's verdict in `verification.summary` with its checks.",
+      );
+    }
+    patch = rest;
+  }
   pipeline.keyInformation = applyKeyInformationPatch(pipeline.keyInformation, patch, {
     at,
-    author: keyInformationAuthor(pipeline),
+    author,
     round: pipeline.iteration,
   });
 }

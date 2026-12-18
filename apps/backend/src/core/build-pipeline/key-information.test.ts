@@ -120,6 +120,44 @@ describe("keyInformationAuthor", () => {
 });
 
 describe("the key information host", () => {
+  test("keeps the whole change through review and records Verify's summary separately", async () => {
+    const { host, store } = memoryHost([pipeline()]);
+    const summary = "Soldier numbers in the battle view are now green.";
+    await host.update(SCOPE, { summary });
+    for (const phase of [
+      "preparing-package",
+      "reviewing",
+      "creating-pr",
+      "resolving-conflicts",
+    ] as const) {
+      store.get("pipeline-1")!.phase = phase;
+      await expect(host.update(SCOPE, { summary: "Reviewed the ticket." })).rejects.toThrow(
+        "top-level `summary`",
+      );
+      expect((await host.read(SCOPE))?.keyInformation?.summary).toBe(summary);
+    }
+    store.get("pipeline-1")!.phase = "verifying";
+    const verification = { summary: "All checks passed.", checks: [], passed: true };
+    const after = await host.update(SCOPE, { summary: "Reran tests.", verification });
+    expect(after.keyInformation?.summary).toBe(summary);
+    expect(after.keyInformation?.verifications).toEqual([{ ...verification, round: 0 }]);
+    expect(after.keyInformation?.updates.at(-1)?.sections).toEqual(["verification"]);
+  });
+
+  test("fixes can revise the outcome, and a check-only Build can report its finding", async () => {
+    const { host, store } = memoryHost([pipeline()]);
+    const finding = "The battle view already shows soldier numbers in green.";
+    expect((await host.update(SCOPE, { summary: finding })).keyInformation?.summary).toBe(finding);
+    for (const phase of ["addressing-findings", "reworking"] as const) {
+      store.get("pipeline-1")!.phase = phase;
+      const summary =
+        phase === "reworking"
+          ? "Numbers stay green after reload."
+          : "Numbers are green in both views.";
+      expect((await host.update(SCOPE, { summary })).keyInformation?.summary).toBe(summary);
+    }
+  });
+
   test("reads the owning pipeline's view and records an update as its stage and round", async () => {
     const { host, store } = memoryHost([pipeline({ phase: "reworking", iteration: 1 })]);
 
@@ -792,6 +830,9 @@ describe("AgentToolsServer with a key information host", () => {
     );
     expect(schema).not.toContain("$ref");
     expect(schema).not.toContain("$defs");
+    expect(schema).toContain("what the software now does");
+    expect(schema).toContain("report the finding");
+    expect(schema).toContain("verification.summary");
     expect(schema).toContain("relevant alternatives with engineering pros and cons");
     expect(schema).toContain("Do not perform reasoning extraction");
     expect(schema).toContain("never private internal reasoning or chain of thought");
@@ -803,6 +844,24 @@ describe("AgentToolsServer with a key information host", () => {
 });
 
 describe("keyInformationInstruction", () => {
+  test("separates the ticket outcome from stage activity and verification", () => {
+    for (const phase of ["build", "rework", "address-findings"] as const) {
+      const instruction = keyInformationInstruction(phase);
+      expect(instruction).toContain("what the software now does");
+      expect(instruction).toContain("report the finding");
+      expect(instruction).toContain("practical impact for the people who use it");
+      expect(instruction).toContain("why the change was made when useful");
+      expect(instruction).toContain("You can follow progress immediately");
+      expect(instruction).toContain("Keep task instructions, build steps");
+      expect(instruction).toContain("test results");
+    }
+    for (const phase of ["rework", "address-findings"] as const) {
+      expect(keyInformationInstruction(phase)).toContain("Omit `summary` unless");
+    }
+    expect(keyInformationInstruction("verify")).toContain("`verification.summary`");
+    expect(keyInformationInstruction("verify")).toContain("Omit the top-level `summary`");
+  });
+
   test("requests evidence-based decision summaries and excludes private reasoning in every brief stage", () => {
     for (const phase of ["build", "rework", "address-findings", "verify"] as const) {
       const instruction = keyInformationInstruction(phase);

@@ -19,3 +19,18 @@ export function composeDraftHoldsQueue(value: unknown): boolean {
     (Array.isArray(draft.annotations) && draft.annotations.length > 0)
   );
 }
+
+/**
+ * The request id a persisted native composer draft says it already submitted.
+ *
+ * A native composer records the id of a send in the draft's `metadata` before
+ * it dispatches, and clears the draft once the send is answered. A draft still
+ * naming an id therefore belongs to that submission, not to a new message.
+ */
+export function composeDraftSubmittedRequestId(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const metadata = (value as Record<string, unknown>).metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
+  const requestId = (metadata as Record<string, unknown>).requestId;
+  return typeof requestId === "string" && requestId.trim().length > 0 ? requestId : undefined;
+}

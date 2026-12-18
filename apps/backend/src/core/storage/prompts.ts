@@ -874,6 +874,31 @@ export class PromptsRepository {
     });
   }
 
+  /** Only for a definitive busy refusal of a native prompt, never an uncertain send. */
+  async returnBusyPromptQueueHead(queueKey: string, requestId: string): Promise<void> {
+    await this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
+      this.repos.promptQueues.updatePromptQueue<void>(queueKey, (previous) => {
+        if (
+          !previous?.inFlight ||
+          previous.inFlight.requestId !== requestId ||
+          previous.inFlight.steer ||
+          previous.inFlight.submittingAt
+        )
+          return { result: undefined };
+        const { inFlight, ...rest } = previous;
+        return {
+          result: undefined,
+          value: {
+            ...rest,
+            messages: [inFlight.message, ...previous.messages],
+            revision: previous.revision + 1,
+            updatedAt: nowIso(),
+          },
+        };
+      });
+    });
+  }
+
   async failPromptQueueDispatch(
     queueKey: string,
     requestId: string,

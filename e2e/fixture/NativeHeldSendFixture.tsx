@@ -30,6 +30,9 @@ function installBackend(initiallyReady: boolean) {
   let pendingSignIn = JSON.parse(
     sessionStorage.getItem("held-sign-in") ?? "null",
   ) as NativeAgentPendingSignIn | null;
+  const busy = new URLSearchParams(window.location.search).has("busy");
+  const queued = () => busy && sessionStorage.getItem("held-queued");
+  const prompt = () => sessionStorage.getItem("held-send-prompt") ?? "";
   let dispatchCount = Number(sessionStorage.getItem("held-send-count") ?? "0");
   const waiting = new Set<(value: NativeAgentSessionStateUpdate) => void>();
   const snapshot = (): NativeAgentSessionStateUpdate => ({
@@ -39,7 +42,8 @@ function installBackend(initiallyReady: boolean) {
     value: {
       identity,
       connection: "connected",
-      turn: { phase: "idle" },
+      turn: { phase: queued() ? "running" : "idle" },
+      ...(busy ? { queue: { items: queued() ? [{ id: queued(), text: prompt() }] : [] } } : {}),
       interactions: [],
       composerControls: [],
       ...(initiallyReady
@@ -89,24 +93,35 @@ function installBackend(initiallyReady: boolean) {
         case "get_native_agent_transcript_update": {
           // Background refresh combines the two reads once both tokens exist.
           // A missing command here invalidates session state before a slow send.
+          const delivered = busy && !queued() && prompt();
           const transcript = {
             viewVersion: 1,
             status: "snapshot",
             token: "transcript-1",
             value: {
               identity,
-              freshness: annotationText ? "current" : "empty",
-              messages: annotationText
+              freshness: annotationText || delivered ? "current" : "empty",
+              messages: delivered
                 ? [
                     {
-                      id: "annotation-source",
-                      role: "assistant",
-                      content: annotationText,
-                      parts: [{ type: "text", content: annotationText }],
-                      createdAt: "2026-10-27T12:00:00Z",
+                      id: "delivered",
+                      role: "user",
+                      content: delivered,
+                      parts: [{ type: "text", content: delivered }],
+                      createdAt: "2026-12-18T11:10:00Z",
                     },
                   ]
-                : [],
+                : annotationText
+                  ? [
+                      {
+                        id: "annotation-source",
+                        role: "assistant",
+                        content: annotationText,
+                        parts: [{ type: "text", content: annotationText }],
+                        createdAt: "2026-10-27T12:00:00Z",
+                      },
+                    ]
+                  : [],
               historyEpoch: "epoch-1",
               historyComplete: true,
             },
@@ -143,7 +158,12 @@ function installBackend(initiallyReady: boolean) {
           dispatchCount += 1;
           sessionStorage.setItem("held-send-count", String(dispatchCount));
           sessionStorage.setItem("held-send-prompt", String(args?.prompt ?? ""));
-          result = { outcome: "accepted", requestId: args?.requestId };
+          if (busy) sessionStorage.setItem("held-queued", String(args?.requestId));
+          result = {
+            outcome: "accepted",
+            requestId: args?.requestId,
+            ...(busy ? { deliveredAs: "queued" } : {}),
+          };
           break;
         case "get_compose_draft":
           result = JSON.parse(sessionStorage.getItem(String(args?.draftKey)) ?? "null");
@@ -226,6 +246,7 @@ function installBackend(initiallyReady: boolean) {
       for (const resolve of Array.from(waiting)) resolve(snapshot());
       waiting.clear();
     },
+    deliver: busy ? () => sessionStorage.removeItem("held-queued") : undefined,
     count: () => dispatchCount,
   };
 }
@@ -266,6 +287,7 @@ export function NativeHeldSendFixture({
           <button onClick={() => transport.release()}>Release session state</button>
           <button onClick={() => transport.release(true)}>Require sign in</button>
           <button onClick={() => transport.completeLogin()}>Complete sign in</button>
+          {transport.deliver && <button onClick={transport.deliver}>Deliver queued prompt</button>}
           <button onClick={() => setCount(transport.count())}>Read dispatch count</button>
           <output aria-label="Dispatch count">{count}</output>
         </nav>

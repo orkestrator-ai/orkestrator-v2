@@ -30,10 +30,13 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { recurringWorkMetrics } from "../recurring/index.js";
 import { NativeQueueScheduling } from "./queue-scheduling.js";
-import { PromptRejectedError } from "../agent-provider-contract.js";
+import { PromptRejectedError, ProviderUnavailableError } from "../agent-provider-contract.js";
 import { parseNativeAgentCommandIntent } from "@orkestrator/protocol/agent-command-catalogue";
 import { promptQueueHeadHeldByEdit } from "@orkestrator/protocol/prompt-queue-edit";
-import { composeDraftHoldsQueue } from "../compose-draft-occupancy.js";
+import {
+  composeDraftHoldsQueue,
+  composeDraftSubmittedRequestId,
+} from "../compose-draft-occupancy.js";
 import {
   queueBoolean,
   queueDispatchMode,
@@ -43,6 +46,7 @@ import {
   queueString,
 } from "./queue-message.js";
 import { createLogger } from "@orkestrator/protocol/logger";
+import type { PersistedPromptQueue } from "../models.js";
 
 const log = createLogger("native-agent");
 
@@ -571,6 +575,40 @@ export class NativeAgentPromptQueueDispatcher {
     }
   }
 
+  /**
+   * Whether the session's persisted composer draft holds this queue.
+   *
+   * A draft that still names a request this queue holds, or one the session
+   * already received, is the copy of a send the backend has taken over (a
+   * composer send queued after a busy refusal), left behind by a renderer that
+   * stopped before it cleared the draft. It is the queued message, not a new
+   * one being written, so it does not hold the queue; it is not deleted
+   * either, so any edit in it survives. Every other non-empty draft holds.
+   */
+  private async draftHoldsQueue(
+    draftKey: string,
+    queue: PersistedPromptQueue,
+    sessionStorageKey: string,
+  ): Promise<boolean> {
+    const value = (await this.storage.getComposeDraft(draftKey))?.value;
+    if (!composeDraftHoldsQueue(value)) return false;
+    const submitted = composeDraftSubmittedRequestId(value);
+    if (submitted === undefined) return true;
+    if (
+      queue.inFlight?.requestId === submitted ||
+      queue.messages.some(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          (message as { id?: unknown }).id === submitted,
+      )
+    ) {
+      return false;
+    }
+    const session = await this.storage.getNativeAgentSession(sessionStorageKey);
+    return session?.dispatchedRequestIds?.includes(submitted) !== true;
+  }
+
   private async drainReadyPromptQueue(queueKey: string): Promise<void> {
     if (this.host.isStopped()) return;
     const separator = queueKey.indexOf("\0");
@@ -609,8 +647,12 @@ export class NativeAgentPromptQueueDispatcher {
       return;
     }
     const draftKey = `${agent}:${queue.environmentId}:${encodeURIComponent(logicalSessionKey)}`;
-    const draft = await this.storage.getComposeDraft(draftKey);
-    if (composeDraftHoldsQueue(draft?.value)) return;
+    const sessionStorageKey = nativeAgentSessionStorageKey(
+      queue.environmentId,
+      agent,
+      logicalSessionKey,
+    );
+    if (await this.draftHoldsQueue(draftKey, queue, sessionStorageKey)) return;
 
     const head = queue.inFlight?.message ?? queue.messages[0];
     /*
@@ -789,8 +831,7 @@ export class NativeAgentPromptQueueDispatcher {
       return;
     }
     if (this.host.isStopped()) return;
-    const latestDraft = await this.storage.getComposeDraft(draftKey);
-    if (composeDraftHoldsQueue(latestDraft?.value)) return;
+    if (await this.draftHoldsQueue(draftKey, queue, sessionStorageKey)) return;
     const reservation = await this.storage.reservePromptQueueHeadForDispatch(
       queueKey,
       queue.revision,
@@ -900,6 +941,17 @@ export class NativeAgentPromptQueueDispatcher {
       await this.storage.acknowledgePromptQueueDispatch(queueKey, reservation.requestId);
       this.clearQueueBackoff(queueKey);
     } catch (error) {
+      if (error instanceof ProviderUnavailableError && error.sessionBusy) {
+        // A turn began after the idle read. Put the unsent head back in view
+        // and let the normal turn-end wakeup retry it without a failure latch.
+        await this.storage.returnBusyPromptQueueHead(queueKey, reservation.requestId);
+        // Restoring the row itself wakes the scheduler. Limit those wakeups
+        // to the normal cadence if the status keeps reading idle. A direct
+        // turn-end notification still drains immediately.
+        this.queueAttempts.delete(queueKey);
+        this.queueRetryAt.set(queueKey, Date.now() + QUEUE_RETRY_BASE_MS);
+        return;
+      }
       if (error instanceof PromptRejectedError) {
         await this.storage.failPromptQueueDispatch(queueKey, reservation.requestId, error.message, {
           requestIdRetired: error.requestIdRetired,

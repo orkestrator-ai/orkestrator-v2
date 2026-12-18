@@ -71,6 +71,7 @@ import { takesCapabilitySessionPlugins } from "@orkestrator/protocol/capability-
 import { nativeAgentObservationGroupKey } from "./observation.js";
 import { pipelineReviewTurn } from "./pipeline-review-turn.js";
 import { deliverMissedSteer } from "./missed-steer.js";
+import { busyPromptMessage } from "./queue-message.js";
 import { randomUUID } from "node:crypto";
 import { PromptRejectedError, type ProviderSendOptions } from "../agent-provider-contract.js";
 import { sessionTakesAgentTools } from "./opencode-server.js";
@@ -223,6 +224,9 @@ export interface NativeAgentPromptDispatchHost {
  * It owns no state.
  */
 export class NativeAgentPromptDispatch {
+  /** Tail of each in-progress same-request dispatch chain; see `serializeSameRequest`. */
+  private readonly sameRequestDispatches = new Map<string, Promise<void>>();
+
   constructor(private readonly host: NativeAgentPromptDispatchHost) {}
 
   async dispatchIntent(input: DispatchNativeAgentPromptInput): Promise<NativeAgentDispatchOutcome> {
@@ -332,10 +336,48 @@ export class NativeAgentPromptDispatch {
           error: "This tab has pending teardown; finish closing it before sending more work",
         };
       return await this.host.promptQueues.withSessionMutationIntent(input, () =>
-        this.dispatchIntentUnderIntent(input, preserveExistingPending, prepare),
+        this.serializeSameRequest(input, () =>
+          this.dispatchIntentUnderIntent(input, preserveExistingPending, prepare),
+        ),
       );
     } finally {
       release();
+    }
+  }
+
+  /**
+   * Run same-request dispatches one after another.
+   *
+   * A replay of a request id (a lost reply, a recovery retry) must not overlap
+   * the attempt it replays. The session work fence is released between the
+   * provider attempt and a refusal's cleanup, so an overlapping replay could
+   * otherwise journal the id, lose its own acknowledgement, and then have the
+   * first attempt's busy cleanup erase that record and publish the prompt as
+   * unsent and steerable. Serialized, the replay starts only after the first
+   * attempt has settled: it finds the queued copy, the delivery receipt, or a
+   * parked record, exactly as a later retry would. Bounded by the number of
+   * concurrent callers; the entry is removed when its chain drains.
+   */
+  private async serializeSameRequest<T>(
+    input: DispatchNativeAgentPromptInput,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = [input.environmentId, input.agent, input.logicalSessionKey, input.requestId].join(
+      "\0",
+    );
+    const previous = this.sameRequestDispatches.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.sameRequestDispatches.set(key, tail);
+    try {
+      await previous;
+      return await operation();
+    } finally {
+      release();
+      if (this.sameRequestDispatches.get(key) === tail) this.sameRequestDispatches.delete(key);
     }
   }
 
@@ -347,6 +389,7 @@ export class NativeAgentPromptDispatch {
       provider: NativeAgentRuntimeProvider,
     ) => Promise<PromptDispatchPreparation>,
   ): Promise<NativeAgentDispatchOutcome> {
+    const original = input;
     input = await this.host.trustedSessionInput(input, !preserveExistingPending);
     // A manual prompt to a session with automatic turn recovery claims it
     // first, so a stale automatic continuation cannot be sent alongside.
@@ -369,10 +412,49 @@ export class NativeAgentPromptDispatch {
           requestId: input.requestId,
         });
       }
-      return await this.attemptDispatch(input, true, preserveExistingPending, prepare);
+      const queueKey = `${input.agent}\0${input.logicalSessionKey}`;
+      if (original.queueOnBusy) {
+        // A lost reply must not let a replay bypass a queued copy or its edit lease.
+        const queue = await this.host.storage.getPromptQueue(queueKey);
+        if (
+          queue?.environmentId === input.environmentId &&
+          (queue.inFlight?.requestId === input.requestId ||
+            queue.messages.some((message) => asRecord(message)?.id === input.requestId))
+        ) {
+          return { outcome: "accepted", requestId: input.requestId, deliveredAs: "queued" };
+        }
+      }
+      const result = await this.attemptDispatch(input, true, preserveExistingPending, prepare);
+      if (result.outcome !== "busy") return result;
+      const { status } = await this.host.storage.enqueuePromptQueueMessageIfAbsent(
+        queueKey,
+        input.environmentId,
+        busyPromptMessage(original),
+      );
+      if (status === "consumed") return { outcome: "accepted", requestId: input.requestId };
+      if (status === "queued" && original.userInteraction) {
+        // The user acted now, even though the turn starts later. Only the
+        // insertion counts: a replay finds the copy present, and the drain
+        // that delivers it is not a new user action.
+        try {
+          await this.host.storage.recordEnvironmentInteraction(
+            input.environmentId,
+            new Date(this.host.now()).toISOString(),
+          );
+        } catch {
+          // Recency is advisory. The queue already owns the prompt, so this
+          // must not report the send as rejected and invite a second copy.
+        }
+      }
+      try {
+        this.host.notifyPromptQueueChanged(queueKey);
+      } catch {
+        // A missed wakeup is covered by discovery. The queue already owns the prompt.
+      }
+      return { outcome: "accepted", requestId: input.requestId, deliveredAs: "queued" };
     } catch (error) {
-      // Everything before the first dispatch attempt: session creation, the
-      // manual-prompt claim. A normal send has no earlier record to preserve;
+      // Session creation, the manual-prompt claim or saving an unsent busy
+      // prompt failed. A normal send has no earlier record to preserve;
       // an explicit recovery retry does, and must leave it parked on failure.
       const cleared = !preserveExistingPending && (await this.clearRefusedDispatch(input));
       const transient = cleared && isTransientDispatchRefusal(error);
@@ -412,7 +494,7 @@ export class NativeAgentPromptDispatch {
       session: PersistedNativeAgentSession,
       provider: NativeAgentRuntimeProvider,
     ) => Promise<PromptDispatchPreparation>,
-  ): Promise<NativeAgentDispatchOutcome> {
+  ): Promise<NativeAgentDispatchOutcome | { outcome: "busy" }> {
     const key = nativeAgentSessionStorageKey(
       input.environmentId,
       input.agent,
@@ -482,6 +564,13 @@ export class NativeAgentPromptDispatch {
       const retired = error instanceof PromptRejectedError && error.requestIdRetired;
       const cleared =
         !preserveExistingPending || retired ? await this.clearRefusedDispatch(input) : false;
+      if (
+        input.queueOnBusy &&
+        cleared &&
+        error instanceof ProviderUnavailableError &&
+        error.sessionBusy
+      )
+        return { outcome: "busy" };
       if (retired) void this.host.projections.refreshProjectionState(input).catch(() => undefined);
       return {
         outcome: "rejected",

@@ -1,6 +1,39 @@
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
 import type { ProviderExecutionMode } from "../agent-provider-contract.js";
-import { nonBlank } from "./service-shared.js";
+import { nonBlank, type DispatchNativeAgentPromptInput } from "./service-shared.js";
+
+/**
+ * Save only composer data, before coordinator instructions and other turn
+ * context are added.
+ *
+ * An inherited model (`modelSource: "default"`) is saved without its model,
+ * so the drain inherits the session's model at delivery the way the direct
+ * send did, instead of replaying a stale default as an explicit pick.
+ */
+export function busyPromptMessage(input: DispatchNativeAgentPromptInput) {
+  const inherited = input.modelSource === "default";
+  return {
+    id: input.requestId,
+    requestId: input.requestId,
+    text: input.prompt,
+    command: input.allowProviderCommands === false ? { kind: "literal" } : input.command,
+    attachments: input.attachments,
+    model: inherited ? undefined : input.model,
+    reasoningEffort: inherited ? undefined : input.reasoningEffort,
+    mode: input.mode,
+    ...(input.mode === undefined
+      ? { preserveSessionMode: true }
+      : input.agent === "claude"
+        ? { planModeEnabled: input.mode === "plan" }
+        : {}),
+    fastMode: input.fastMode,
+    agent: input.subAgent,
+    executionAgent: input.executionAgent,
+    includeLocalSettings: input.includeLocalSettings,
+    promptSuggestions: input.promptSuggestions,
+    clientTimeZone: input.clientTimeZone,
+  };
+}
 
 /*
  * Readers for one persisted prompt-queue message. The queue stores renderer

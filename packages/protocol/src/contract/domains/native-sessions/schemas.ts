@@ -696,7 +696,7 @@ export const DispatchOutcomeSchema = openRecord({
   /** A temporary refusal with nothing sent: a new request id may succeed. */
   transient: optionalBoolean,
   origin: optionalString,
-  /** A retried steer that missed its turn: `new-turn` or `queued`. */
+  /** A busy composer send (`queued`) or a missed steer (`new-turn` or `queued`). */
   deliveredAs: optionalString,
 });
 

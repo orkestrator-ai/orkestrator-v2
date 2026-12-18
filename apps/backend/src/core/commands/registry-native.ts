@@ -198,6 +198,10 @@ export function registerNativeAgentCommands(
     }
     const input = asDispatchNativeAgentPromptInput(args);
     await resetAgentMailBudget(context, input.environmentId, input.logicalSessionKey);
+    // Only interactive text and staged attachments can be replayed by the
+    // composer queue. A failure retry is tied to a particular failed turn.
+    if (input.userInteraction && !input.failureSessionId && !input.images?.length && !input.schema)
+      input.queueOnBusy = true;
     return context.nativeAgents.dispatchIntent(input);
   });
 

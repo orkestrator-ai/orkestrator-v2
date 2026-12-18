@@ -20,6 +20,8 @@ import {
 import { COORDINATOR_RULES_POINTER } from "@orkestrator/protocol/coordinator-context";
 import type { NativeAgentRuntimeProvider, ProviderSendOptions } from "./provider.js";
 import { NativeAgentService } from "./service.js";
+import { assertPromptAccepted } from "../http-bridge/prompt-body.js";
+import { collaborators } from "./service-test-collaborators.js";
 import { StorageService, createProject } from "../storage/service.js";
 
 const refusingInvoke = async <T>(command: string): Promise<T> => {
@@ -144,10 +146,54 @@ async function coordinatorFixture(channel: boolean) {
     storage.close();
     await fs.rm(dataDir, { recursive: true, force: true });
   };
-  return { stub, prompt, cleanup, storage, projectId: project.id };
+  return { stub, prompt, cleanup, storage, service, runtimeId, projectId: project.id };
 }
 
 const RULE_LINES = ["Role: read-only coordinator.", COORDINATOR_ROUTING_RULE];
+
+test("a raced coordinator send queues only the user's message and rebuilds context on delivery", async () => {
+  const { stub, cleanup, storage, service, runtimeId } = await coordinatorFixture(true);
+  try {
+    const identity = {
+      environmentId: runtimeId,
+      agent: "claude" as const,
+      logicalSessionKey: "coordinator-coordinator-1:conversation-1",
+    };
+    const queueKey = `claude\0${identity.logicalSessionKey}`;
+    const text = "Check the latest build";
+    const send = stub.provider.send;
+    let busy = false;
+    stub.provider.status = async () => (busy ? "running" : "idle");
+    stub.provider.send = async () => {
+      busy = true;
+      await assertPromptAccepted(
+        "claude",
+        Response.json({ error: "Session is already processing a prompt" }, { status: 409 }),
+      );
+    };
+    const result = await service.dispatchIntent({
+      ...identity,
+      userInteraction: true,
+      queueOnBusy: true,
+      requestId: "raced",
+      prompt: text,
+    });
+    expect(result).toEqual({ outcome: "accepted", requestId: "raced", deliveredAs: "queued" });
+    await Promise.all(collaborators(service).promptQueues.pendingDrains());
+    const queue = await storage.getPromptQueue(queueKey);
+    expect(queue?.messages).toMatchObject([{ id: "raced", text }]);
+    expect(JSON.stringify(queue?.messages)).not.toContain(RULE_LINES[0]!);
+    stub.provider.send = send;
+    busy = false;
+    await service.drainPromptQueueForSession(identity);
+    expect(stub.sent).toHaveLength(1);
+    expect(stub.sent[0]!.prompt.split(RULE_LINES[0]!)).toHaveLength(2);
+    expect(stub.sent[0]!.prompt).toContain(text);
+    expect(stub.sent[0]!.options.requestId).toBe("raced");
+  } finally {
+    await cleanup();
+  }
+});
 
 describe("coordinator rules in the provider's system channel (network-bytes 3007)", () => {
   test("turn two carries no fixed rules; every turn carries the rules beside it", async () => {

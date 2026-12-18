@@ -6,8 +6,10 @@ import {
   DISPATCH_SETTLE_MS,
   reconcileTicketAdmissions,
 } from "../ticket-admission.js";
-import { NodeOutcomeUnknownError } from "../nodes/index.js";
-import { isNotStarted } from "../ticket-admission-copies.js";
+import { NODE_REFUSAL_CODES, NodeRefusalError } from "@orkestrator/protocol/command-nodes";
+import { createProject } from "../storage/service.js";
+import { NodeInvalidResponseError, NodeOutcomeUnknownError } from "../nodes/index.js";
+import { isNotStarted, MAX_EVIDENCE_COPIES } from "../ticket-admission-copies.js";
 import { applyTicketFence, guardReactivation } from "../ticket-fences.js";
 import {
   cleanupMachines,
@@ -17,6 +19,7 @@ import {
   ISSUE_REVISION,
   seed,
   setPhase,
+  REPOSITORY,
   ticketInput,
   type Machine,
 } from "./ticket-operations-test-support.js";
@@ -83,6 +86,105 @@ test("a connection lost reading pipelines falls back to known copies only on a n
   await expect(admit(home, request(a, "z"))).rejects.toThrow("lost connection");
   expect(a.started).toBe(0);
   await expect(admit(home, request(b, "x"))).rejects.toThrow(`may hold ${old.id}`);
+});
+
+test("an unreadable answer from a responding peer stops the launch; a peer that cannot answer falls back", async () => {
+  const { home, leaves, request } = await fleet(2);
+  const [a, b] = [leaves[0]!, leaves[1]!];
+  const old = await seed(a, ticketInput(a.project.id, "x"), "complete");
+  expect(await admit(home, request(b, "w"))).toMatchObject({ taskId: "w" });
+  const list = a.h.commands.get("list_build_pipelines")!;
+  const projects = a.h.commands.get("get_projects")!;
+
+  // A 200 whose body is malformed: the peer answered, so it is not offline.
+  a.h.commands.set("list_build_pipelines", async () => {
+    throw new NodeOutcomeUnknownError("did not finish answering", {
+      cause: new NodeInvalidResponseError("The node returned malformed JSON."),
+    });
+  });
+  await expect(admit(home, request(b, "y"))).rejects.toThrow("did not finish answering");
+  a.h.commands.set("list_build_pipelines", list);
+  a.h.commands.set("get_projects", async () => ({ not: "a list" }));
+  await expect(admit(home, request(b, "y"))).rejects.toThrow("unavailable");
+  expect(b.started).toBe(1);
+
+  // Refusals, HTTP errors and a lost connection are the peer failing to
+  // answer: unrelated work goes on, the same attempt is still blocked.
+  for (const failure of [
+    new NodeRefusalError(NODE_REFUSAL_CODES.nodeIsSubordinate, "refused"),
+    new Error("The node answered HTTP 502."),
+    new NodeOutcomeUnknownError("lost connection"),
+  ]) {
+    a.h.commands.set("get_projects", async () => {
+      throw failure;
+    });
+    expect(await admit(home, request(b, `y-${b.started}`))).toMatchObject({
+      taskId: `y-${b.started - 1}`,
+    });
+    await expect(admit(home, request(b, "x"))).rejects.toThrow(`may hold ${old.id}`);
+  }
+  // The destination itself must answer.
+  await expect(admit(home, request(a, "z"))).rejects.toThrow("lost connection");
+  a.h.commands.set("get_projects", projects);
+  expect(a.started).toBe(0);
+});
+
+test("a copy past the evidence limit still blocks its attempt once its machine is offline", async () => {
+  const { home, leaves, request } = await fleet(2);
+  const [a, b] = [leaves[0]!, leaves[1]!];
+  const list = a.h.commands.get("list_build_pipelines")!;
+  const filler = Array.from({ length: MAX_EVIDENCE_COPIES }, (_, n) => ({
+    snapshot: {
+      id: `filler-${n}`,
+      projectId: a.project.id,
+      phase: "complete",
+      source: { type: "kanban", taskId: `f${n}` },
+      taskId: `f${n}`,
+    },
+  }));
+  // Read last, after every copy the detailed evidence can hold.
+  a.h.commands.set("list_build_pipelines", async (args, context) => [
+    ...filler,
+    ...((await list(args, context)) as unknown[]),
+  ]);
+  const legacy = await seed(a, ticketInput(a.project.id, "x"), "creating-environment");
+  await expect(admit(home, request(b, "x"))).rejects.toThrow(
+    `reserved on ${a.nodeId} (${legacy.id})`,
+  );
+  const [row] = (await home.h.storage.publicOperations.ticketOperations("ticket-evidence")).filter(
+    (item) => item.nodeId === a.nodeId,
+  );
+  expect(row).toMatchObject({ truncated: false, overflow: [expect.any(String)] });
+  expect(row!.copies).toHaveLength(MAX_EVIDENCE_COPIES);
+
+  a.online = false;
+  await expect(admit(home, request(b, "x"))).rejects.toThrow("may hold a copy");
+  expect(await admit(home, request(b, "y"))).toMatchObject({ taskId: "y" });
+  expect(b.started).toBe(1);
+});
+
+test("a connection lost partway through a machine keeps the projects it already read", async () => {
+  const { home, leaves, request } = await fleet(2);
+  const [a, b] = [leaves[0]!, leaves[1]!];
+  // A second checkout of the same repository, read after the first.
+  const second = await a.h.storage.addProject(createProject(`${REPOSITORY.slice(0, -4)}`));
+  const list = a.h.commands.get("list_build_pipelines")!;
+  const stale = await seed(a, ticketInput(a.project.id, "x"), "complete");
+  // The first read records the complete copy in the first project.
+  expect(await admit(home, request(b, "w"))).toMatchObject({ taskId: "w" });
+  await a.h.storage.deleteBuildPipeline(stale.id);
+  a.h.commands.set("list_build_pipelines", async (args, context) => {
+    if (args.projectId === second.id) throw new NodeOutcomeUnknownError("lost connection");
+    return list(args, context);
+  });
+  // The fresh read of the first project shows no copy, so the old one does not block.
+  expect(await admit(home, request(b, "x"))).toMatchObject({ taskId: "x" });
+
+  // A copy the fresh read found is fenced on its machine as usual.
+  const failed = await seed(a, ticketInput(a.project.id, "v"), "failed");
+  expect(await admit(home, request(b, "v"))).toMatchObject({ taskId: "v" });
+  await expect(guardReactivation(a.h.storage, failed.id, ran)).rejects.toThrow("newer build");
+  expect(b.started).toBe(3);
 });
 
 test("a newer admission fences a failed copy against restart, and releases it if it never ran", async () => {

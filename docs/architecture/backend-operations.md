@@ -413,16 +413,22 @@ Every launch, the coordinator's included, runs the same checks before it
 reserves: the destination's outcome probe and a scan of every other copy of
 the repository (`ticket-admission-copies.ts`). The scan reads each node's
 projects and pipelines itself rather than trusting portal summaries, and
-records what it found per node and project (`ticket-evidence`). The
-destination must answer, and malformed project or pipeline records still
-stop the launch. If another machine is offline or loses its connection
-during either read, only evidence of the same ticket attempt blocks the
-launch. A shared project, a missing first read or a truncated inventory
-alone cannot block unrelated work. This means a build absent from both
-the saved evidence and the admission ledger can go undetected until the
-machine reconnects. A recorded dispatch still counts until a newer complete
-read resolves it, even if it failed or finished and could be restarted
-offline.
+records what it found per node and project (`ticket-evidence`): the first
+500 copies in full and the ticket attempts of up to 2,000 more, so a copy
+seen online still blocks its own attempt once its machine is offline. The
+destination must answer. An answer that cannot be read (malformed JSON, an
+incomplete envelope, a response over the size budget; NodeLink marks these
+`NodeInvalidResponseError`) and malformed project or pipeline records stop
+the launch, whichever machine sent them. Another machine that cannot answer
+(offline, a lost connection or timeout, a refusal, an HTTP error, a version
+incompatibility) is judged from what was last seen there: only evidence of
+the same ticket attempt blocks the launch. Projects read in full earlier in
+the same scan keep that fresh read; the others use the saved evidence. A
+shared project, a missing first read or a truncated inventory alone cannot
+block unrelated work. This means a build absent from both the saved
+evidence and the admission ledger can go undetected until the machine
+reconnects. A recorded dispatch still counts until a newer complete read
+resolves it, even if it failed or finished and could be restarted offline.
 A copy built from before the ledger counts like a ledger row. An active copy
 refuses the launch and names the machine, unless it is in the destination's
 own project under the launch's admission key, which the destination's build

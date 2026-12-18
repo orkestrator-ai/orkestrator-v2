@@ -73,6 +73,12 @@ export interface CopyEvidence {
     /** The copy's build admission key, which the owner's build service deduplicates on. */
     admissionKey?: string;
   }>;
+  /**
+   * Compact identities (`evidenceIdentity`) of the copies past the detailed
+   * list's limit, so a copy seen online still blocks its own attempt once
+   * the machine is offline. `truncated` means even these overflowed.
+   */
+  overflow?: string[];
 }
 export interface Batch extends TicketOperation {
   intent: MoveIntent;

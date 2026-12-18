@@ -458,6 +458,17 @@ export class NativeAgentTranscriptProjection {
   }
 
   /**
+   * A durable fact a read may already have captured changed (a parked request
+   * was discarded): move the session's epoch so no read started before it can
+   * answer a forced refresh, and a covering read in flight follows up. Unlike
+   * {@link invalidateProjection} nothing cached is dropped; the identity behind
+   * the session is unchanged.
+   */
+  advanceProjectionEpoch(key: string): void {
+    this.projectionEpochs.set(key, (this.projectionEpochs.get(key) ?? 0) + 1);
+  }
+
+  /**
    * Drop the epoch counter for a key that is neither cached nor being read.
    *
    * The epoch only means anything relative to a read that captured it, so once

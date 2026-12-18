@@ -33,6 +33,7 @@ import { HumanPromptBanner } from "@/components/chat/HumanPromptBanner";
 import { useInFloatingNoticeLayer } from "@/components/ui/floating-notice";
 import { withUserCommandRows } from "@/lib/chat/user-command-rows";
 import { withPermissionRuleRows } from "@/lib/chat/permission-rule-rows";
+import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { usePermissionRuleSession } from "@/hooks/usePermissionRuleSession";
 import { resolvedPlatformSettings } from "@/lib/agent-settings";
 import {
@@ -553,7 +554,15 @@ export function SharedNativeAgentController({
   // hides the recovery card. Tracking them separately keeps the card mounted and
   // its buttons disabled for the duration, instead of making the card vanish the
   // instant the user acts on it.
-  const [isResolvingDispatch, setIsResolvingDispatch] = useState(false);
+  const [resolvingDispatch, setResolvingDispatch] = useState<"retry" | "discard" | null>(null);
+  const isResolvingDispatch = resolvingDispatch !== null;
+  const [blockedByDispatch, setBlockedByDispatch] = useState<string | null>(null);
+  const [retryingRead, setRetryingRead] = useState<Promise<unknown> | null>(null);
+  const showReadProgress = useDelayedFlag(retryingRead !== null, { delayMs: 200 });
+  const showDispatchProgress = useDelayedFlag(isResolvingDispatch, {
+    delayMs: 200,
+    attemptKey: resolvingDispatch,
+  });
   const [earlierRequest, setEarlierRequest] = useState<{ sessionKey: string } | null>(null);
   const [dismissedPlanReviewId, setDismissedPlanReviewId] = useState<string | null>(null);
   const forkLatchRef = useRef(false);
@@ -625,6 +634,7 @@ export function SharedNativeAgentController({
     isDispatching: runtimeIsDispatching,
     connect,
     refresh,
+    sessionEstablished,
     send,
     stop,
     stopBackgroundTask,
@@ -2749,11 +2759,9 @@ export function SharedNativeAgentController({
       // `sendLocked` covers this too, but silently swallowing the keystroke would
       // leave the user pressing Enter at a composer that never responds.
       if (recoverableDispatch) {
-        reportSendError(
-          actionableDispatch
-            ? "Resolve the unconfirmed message above — retry or discard it — before sending another."
-            : `Waiting for ${label} to confirm your last message before sending another.`,
-        );
+        // This refusal belongs to the parked request, not the new draft.
+        reportSendError(null);
+        setBlockedByDispatch(recoverableDispatch.requestId);
         return false;
       }
       /*
@@ -3152,7 +3160,6 @@ export function SharedNativeAgentController({
       projection?.slashCommands,
       turnRunId,
       recoverableDispatch,
-      actionableDispatch,
       releaseRetiredRequestId,
       removeSentLaunchAttachments,
       runGoalCommand,
@@ -3722,15 +3729,21 @@ export function SharedNativeAgentController({
     tabId,
   ]);
 
-  const submissionError = sendError ?? draft.submissionError;
+  const blockedMessage =
+    blockedByDispatch === recoverableDispatch?.requestId && !isResolvingDispatch
+      ? actionableDispatch
+        ? "Resolve the unconfirmed message above — retry or discard it — before sending another."
+        : `Waiting for ${label} to confirm your last message before sending another.`
+      : undefined;
+  const submissionError = sendError ?? draft.submissionError ?? blockedMessage;
   // While sending is held the owner's own notice explains the pane, so a saved
   // view's error is not a second failure. A failed read still is one: the
   // backend answers a held conversation's reads from saved data.
+  // Composer errors have their own row. They cannot explain a connection
+  // failure and must never obscure which operation the red Retry will repeat.
+  const readError = transcriptError ?? sessionStateError;
   const errorMessage =
-    submissionError ??
-    transcriptError ??
-    sessionStateError ??
-    (sendingHeld ? null : (runtimeError ?? projection?.turn.error ?? null));
+    readError ?? (sendingHeld ? null : (runtimeError ?? projection?.turn.error ?? null));
   // An uninitialized inactive tab has neither a projection nor an in-flight
   // refresh. That is still a pending connection, not a failed one: newly added
   // tabs can render for one commit before pane selection marks them active,
@@ -3988,6 +4001,14 @@ export function SharedNativeAgentController({
   // Latched for the rest of the mount once the tab has connected.
   const [hasConnectedSession, setHasConnectedSession] = useState(false);
   if (!hasConnectedSession && connectionState === "connected") setHasConnectedSession(true);
+  // Whether the shell shows the pane rather than its full-pane connection states.
+  const displayAvailable =
+    Boolean(projection?.messages.length) ||
+    (connectionState !== "error" && startupPromptPreview !== null) ||
+    (connectionState !== "error" &&
+      (Boolean(projection) ||
+        (transcriptAvailability !== undefined && transcriptAvailability !== "unavailable"))) ||
+    !hasCompletedRead;
   /**
    * Questions and plan reviews are conversational content, so they render as
    * the last transcript row. Command/file/permission approvals stay pinned
@@ -4256,6 +4277,13 @@ export function SharedNativeAgentController({
     Boolean(requestedResumeSessionId) ||
     (hasConnectedSession &&
       (messages.length > 0 || authenticationRequired || allInteractions.length > 0));
+  // Mirrors the shell's own live region for a refreshing transcript.
+  const shellAnnouncesRefresh =
+    displayAvailable &&
+    connectionState !== "error" &&
+    hasEstablishedSession &&
+    transcriptRefreshing &&
+    !transcriptSettled;
   // Edits queued prompts in place, holding each where it is; `editQueuedPrompt`
   // (the composer edit) is the fallback for slash commands and for nodes that
   // predate in-place edits. Called before the setup overlay's early return.
@@ -4578,6 +4606,18 @@ export function SharedNativeAgentController({
         ) : null}
       </div>
     ) : null,
+    showReadProgress && !readError ? (
+      <div
+        key="retry-read"
+        // The shell already announces an unsettled transcript's refresh in its
+        // own live region; a second one would read the same words twice.
+        role={shellAnnouncesRefresh ? undefined : "status"}
+        className="flex items-center gap-2 text-xs text-muted-foreground"
+      >
+        <Loader2 className="size-3.5 animate-spin" />
+        Refreshing {label} session…
+      </div>
+    ) : null,
     // The backend persists the request id before it reaches the provider — for
     // an ordinary prompt and for a steer alike — so a projection refresh can
     // briefly expose this record while the submission that created it is still
@@ -4605,7 +4645,8 @@ export function SharedNativeAgentController({
             disabled={isResolvingDispatch}
             onClick={() => {
               if (isResolvingDispatch) return;
-              setIsResolvingDispatch(true);
+              setBlockedByDispatch(null);
+              setResolvingDispatch("retry");
               void retryRecoverableDispatch()
                 .then((outcome) => {
                   if (outcome.outcome === "accepted") {
@@ -4629,10 +4670,14 @@ export function SharedNativeAgentController({
                 .catch((error: unknown) => {
                   setSendError(error instanceof Error ? error.message : String(error));
                 })
-                .finally(() => setIsResolvingDispatch(false));
+                .finally(() => setResolvingDispatch(null));
             }}
           >
-            {actionableDispatch.kind === "steer" ? "Retry steer" : "Retry send"}
+            {showDispatchProgress && resolvingDispatch === "retry"
+              ? "Retrying…"
+              : actionableDispatch.kind === "steer"
+                ? "Retry steer"
+                : "Retry send"}
           </Button>
           <Button
             type="button"
@@ -4641,7 +4686,8 @@ export function SharedNativeAgentController({
             disabled={isResolvingDispatch}
             onClick={() => {
               if (isResolvingDispatch) return;
-              setIsResolvingDispatch(true);
+              setBlockedByDispatch(null);
+              setResolvingDispatch("discard");
               void discardRecoverableDispatch()
                 .then(() => {
                   setSendError(null);
@@ -4650,10 +4696,10 @@ export function SharedNativeAgentController({
                 .catch((error: unknown) => {
                   setSendError(error instanceof Error ? error.message : String(error));
                 })
-                .finally(() => setIsResolvingDispatch(false));
+                .finally(() => setResolvingDispatch(null));
             }}
           >
-            Discard
+            {showDispatchProgress && resolvingDispatch === "discard" ? "Discarding…" : "Discard"}
           </Button>
         </div>
       </div>
@@ -4898,17 +4944,24 @@ export function SharedNativeAgentController({
       transcriptRefreshing={transcriptRefreshing}
       transcriptSettled={transcriptSettled}
       transcriptLoading={transcriptLoading}
-      displayAvailable={
-        Boolean(projection?.messages.length) ||
-        (connectionState !== "error" && startupPromptPreview !== null) ||
-        (connectionState !== "error" &&
-          (Boolean(projection) ||
-            (transcriptAvailability !== undefined && transcriptAvailability !== "unavailable"))) ||
-        !hasCompletedRead
-      }
+      displayAvailable={displayAvailable}
       errorMessage={errorMessage}
       onRetry={() => {
-        void connect();
+        // Once the session is established, a failed read is retried as a
+        // read: manual, so it waits for capacity and has a deadline, and it
+        // never repeats the adoption or creation that already succeeded. Only
+        // a failed establishment or a session confirmed missing reconnects.
+        if (readError && !runtimeError && sessionEstablished()) {
+          // One part can fail while the other is still loading. A visible
+          // Retry always starts a new read, even in that window.
+          const request = refresh({ manual: true });
+          setRetryingRead(request);
+          void request.finally(() =>
+            setRetryingRead((active) => (active === request ? null : active)),
+          );
+        } else {
+          void connect();
+        }
       }}
       coordinatorActionHistory={coordinatorActionHistory}
       coordinatorInteractions={allInteractions}

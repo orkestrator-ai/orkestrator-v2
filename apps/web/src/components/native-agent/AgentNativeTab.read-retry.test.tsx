@@ -1,0 +1,498 @@
+/**
+ * The red Retry on a failed read, and recovery of a parked request, on the
+ * progressive view.
+ *
+ * Kept apart from `AgentNativeTab.progressive.test.tsx` (at the file-size
+ * guideline) with a harness of its own. Retry after a failed read repeats the
+ * read, never the session establishment that already succeeded; it waits for
+ * capacity, has a deadline, and takes over from a stalled ordinary refresh so
+ * automatic updates resume. Recovery of a parked request reads session state
+ * from the provider, so a read that loaded the record cannot put it back.
+ */
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import type {
+  NativeAgentSessionStateUpdate,
+  NativeAgentSessionStateView,
+  NativeAgentTabData,
+  NativeAgentTranscriptUpdate,
+  NativeAgentViewIdentity,
+} from "@orkestrator/protocol/native-agent";
+import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
+import type { NativeMessage } from "@/lib/chat/native-message-types";
+import * as realBackend from "@/lib/backend";
+import * as realVirtualizedMessageList from "@/components/chat/VirtualizedMessageList";
+import { environmentStore } from "@/stores/environmentStore";
+import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
+import { installFakeReadCoordinator, type FakeClock } from "@/lib/testing/read-coordinator";
+import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
+import { nativeComposeDraft, nativeComposeStore } from "@/stores/nativeComposeStore";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { appCommandStore } from "@/test/app-command-store";
+import { installSessionWaitClock } from "./session-wait-clock.test-support";
+
+interface TestMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  parts: NativeMessage["parts"];
+}
+
+const realBackendSnapshot = { ...realBackend };
+const realVirtualizedMessageListSnapshot = { ...realVirtualizedMessageList };
+
+// The virtualizer renders nothing in jsdom; render the rows directly.
+mock.module("@/components/chat/VirtualizedMessageList", () => ({
+  ...realVirtualizedMessageListSnapshot,
+  VirtualizedMessageList: (props: {
+    messages: NativeMessage[];
+    header?: unknown;
+    footer?: unknown;
+    emptyState?: unknown;
+    computeItemKey: (index: number, message: NativeMessage) => string;
+    renderMessage: (
+      index: number,
+      message: NativeMessage,
+      previous: NativeMessage | null,
+    ) => unknown;
+  }) => (
+    <div data-testid="progressive-transcript-list">
+      {props.header as never}
+      {props.messages.length === 0 ? (props.emptyState as never) : null}
+      {props.messages.map((entry, index) => (
+        <div key={props.computeItemKey(index, entry)} data-message-id={entry.id}>
+          {
+            props.renderMessage(
+              index,
+              entry,
+              index > 0 ? (props.messages[index - 1] ?? null) : null,
+            ) as never
+          }
+        </div>
+      ))}
+      {props.footer as never}
+    </div>
+  ),
+}));
+
+const identity: NativeAgentViewIdentity = {
+  backendInstanceId: "backend-1",
+  environmentId: "env-1",
+  platform: "codex",
+  logicalSessionKey: "env-env-1:tab-read-retry",
+  providerSessionId: "codex-session",
+  sourceGeneration: "generation-1",
+};
+
+type ReadInput = { freshSource?: boolean; forceSnapshot?: boolean };
+
+let transcriptUpdates: Array<() => Promise<NativeAgentTranscriptUpdate<TestMessage>>> = [];
+let fallbackTranscriptRead: (() => Promise<NativeAgentTranscriptUpdate<TestMessage>>) | undefined;
+let stateUpdates: Array<() => Promise<NativeAgentSessionStateUpdate>> = [];
+let fallbackStateRead: (() => Promise<NativeAgentSessionStateUpdate>) | undefined;
+let transcriptInputs: ReadInput[] = [];
+let stateInputs: ReadInput[] = [];
+let dispatched: string[] = [];
+let adoptionFailure: Error | undefined;
+const adoptions = mock((input: { providerSessionId: string }) => input);
+
+mock.module("@/lib/backend", () => ({
+  ...realBackendSnapshot,
+  getNativeAgentSyncCapabilities: async () => ({
+    historyPagingVersions: [1],
+    progressiveViewVersions: [1],
+  }),
+  ensureNativeAgentSession: async () => ({
+    providerSessionId: identity.providerSessionId,
+    logicalSessionKey: identity.logicalSessionKey,
+    environmentId: identity.environmentId,
+    agent: identity.platform,
+  }),
+  adoptNativeAgentSession: async (input: { providerSessionId: string }) => {
+    adoptions(input);
+    if (adoptionFailure) throw adoptionFailure;
+    return {
+      providerSessionId: input.providerSessionId,
+      logicalSessionKey: identity.logicalSessionKey,
+      environmentId: identity.environmentId,
+      agent: identity.platform,
+    };
+  },
+  getNativeAgentAuthStatus: async () => ({ authenticated: false }),
+  getAgentAccountLogin: async () => ({ state: "idle" }),
+  listAgentAccounts: async () => ({
+    accounts: [],
+    active: { claude: "default", codex: "default" },
+  }),
+  getNativeAgentTranscriptUpdate: async (input: ReadInput) => {
+    transcriptInputs.push({ freshSource: input.freshSource, forceSnapshot: input.forceSnapshot });
+    const next = transcriptUpdates.shift() ?? fallbackTranscriptRead;
+    if (next) return next();
+    return {
+      viewVersion: 1,
+      status: "unchanged",
+      token: "transcript-unscripted",
+      identity,
+    } satisfies NativeAgentTranscriptUpdate<TestMessage>;
+  },
+  getNativeAgentSessionStateUpdate: async (input: ReadInput) => {
+    stateInputs.push({ freshSource: input.freshSource, forceSnapshot: input.forceSnapshot });
+    const next = stateUpdates.shift() ?? fallbackStateRead;
+    if (next) return next();
+    return {
+      viewVersion: 1,
+      status: "unchanged",
+      token: "state-unscripted",
+      identity,
+    } satisfies NativeAgentSessionStateUpdate;
+  },
+  getNativeAgentDiscoveryUpdate: async () => ({
+    viewVersion: 1,
+    status: "snapshot",
+    token: "discovery-1",
+    value: { identity, sections: {} },
+  }),
+  getAgentHandoff: async () => null,
+  retryNativeAgentDispatch: async () => ({
+    outcome: "unknown",
+    requestId: "steer-1",
+    error: "Delivery still unknown",
+  }),
+  discardNativeAgentDispatch: async () => ({ discarded: true }),
+  dispatchNativeAgentIntent: async (input: { prompt?: string }) => {
+    dispatched.push(input.prompt ?? "");
+    return { outcome: "accepted" as const, requestId: "request-1" };
+  },
+  getNativeAgentModelCatalog: async () => [],
+  listNativeAgentResumableSessions: async () => [],
+  getFileTree: async () => [],
+  getLocalFileTree: async () => [],
+}));
+
+const { AgentNativeTab } = await import("./AgentNativeTab");
+const { resetNativeAgentSyncCapabilityForTests } = await import("@/hooks/useNativeAgentSession");
+
+afterAll(() => {
+  resetNativeAgentSyncCapabilityForTests();
+  mock.module("@/lib/backend", () => realBackendSnapshot);
+  mock.module("@/components/chat/VirtualizedMessageList", () => realVirtualizedMessageListSnapshot);
+});
+
+const OVERLOAD = "Native agent read is overloaded";
+
+function message(id: string, content: string): TestMessage {
+  return {
+    id,
+    role: "assistant",
+    content,
+    createdAt: "2026-09-09T00:00:00.000Z",
+    parts: [{ type: "text", content }],
+  };
+}
+
+function transcriptSnapshot(
+  token: string,
+  messages: TestMessage[],
+): NativeAgentTranscriptUpdate<TestMessage> {
+  return {
+    viewVersion: 1,
+    status: "snapshot",
+    token,
+    value: {
+      identity,
+      freshness: messages.length === 0 ? "empty" : "current",
+      messages,
+      historyEpoch: "epoch-1",
+      historyComplete: true,
+    },
+  };
+}
+
+function stateSnapshot(
+  token: string,
+  extras: Partial<NativeAgentSessionStateView> = {},
+): NativeAgentSessionStateUpdate {
+  return {
+    viewVersion: 1,
+    status: "snapshot",
+    token,
+    value: {
+      identity,
+      connection: "connected",
+      turn: { phase: "idle" },
+      interactions: [],
+      composerControls: [],
+      capabilities: nativeAgentCapabilities(identity.platform),
+      notices: [],
+      ...extras,
+    },
+  };
+}
+
+function parkedSteer(
+  requestId: string,
+  status?: "reconciling",
+): () => Promise<NativeAgentSessionStateUpdate> {
+  return async () =>
+    stateSnapshot(`parked-${requestId}-${status ?? "actionable"}`, {
+      turn: { phase: "running" },
+      recoverableDispatch: {
+        kind: "steer",
+        requestId,
+        createdAt: "2026-12-01T00:00:00Z",
+        ...(status ? { status } : {}),
+      },
+    });
+}
+
+const overloaded = async () =>
+  ({
+    viewVersion: 1,
+    status: "unavailable",
+    retryable: true,
+    error: OVERLOAD,
+  }) as never;
+
+function neverSettling<T>(): () => Promise<T> {
+  return () => new Promise<T>(() => {});
+}
+
+beforeEach(() => {
+  resetNativeAgentSyncCapabilityForTests();
+  transcriptUpdates = [];
+  fallbackTranscriptRead = undefined;
+  stateUpdates = [];
+  fallbackStateRead = undefined;
+  transcriptInputs = [];
+  stateInputs = [];
+  dispatched = [];
+  adoptionFailure = undefined;
+  adoptions.mockClear();
+  appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
+  appCommandStore(environmentStore).setState({
+    environments: [
+      {
+        id: "env-1",
+        projectId: "project-1",
+        name: "Read retry test",
+        order: 0,
+        setupPhase: "ready",
+      } as never,
+    ],
+  });
+  appCommandStore(paneLayoutStore).setState({
+    environments: new Map(),
+    hydration: new Map(),
+    activeEnvironmentId: null,
+  });
+  appCommandStore(nativeAgentProjectionStore).getState().reset();
+});
+
+afterEach(() => {
+  cleanup();
+  resetReadCoordinatorForTests();
+  appCommandStore(nativeAgentProjectionStore).getState().reset();
+});
+
+/** Advance the read coordinator one running-turn poll at a time until `assertion` holds. */
+async function pollUntil(clock: FakeClock, assertion: () => void, polls = 10): Promise<void> {
+  for (let poll = 0; ; poll += 1) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (poll >= polls) throw error;
+    }
+    await act(() => clock.advance(500));
+  }
+}
+
+function renderTab() {
+  const data: NativeAgentTabData = {
+    platform: identity.platform,
+    environmentId: "env-1",
+    containerId: "container-1",
+    sessionId: identity.providerSessionId,
+    isLocal: false,
+  };
+  return renderInAppCommandScope(<AgentNativeTab tabId="tab-read-retry" data={data} isActive />);
+}
+
+function currentDraft() {
+  return nativeComposeDraft(
+    appCommandStore(nativeComposeStore).getState(),
+    identity.logicalSessionKey,
+  );
+}
+
+function refreshStatuses() {
+  return screen
+    .queryAllByRole("status")
+    .filter((element) => element.textContent?.includes("Refreshing"));
+}
+
+describe("AgentNativeTab read Retry", () => {
+  test("Retry refreshes a parked steer without re-adopting or sending the draft", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const deadline = installSessionWaitClock();
+    try {
+      transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Saved reply")])];
+      fallbackStateRead = parkedSteer("steer-1");
+      renderTab();
+      await screen.findByRole("button", { name: "Retry steer" });
+      fallbackStateRead = overloaded;
+      await pollUntil(clock, () => expect(screen.getByText(OVERLOAD)).toBeTruthy());
+      const composer = screen.getByRole("textbox");
+      fireEvent.input(composer, { target: { textContent: "New draft" } });
+      fireEvent.keyDown(composer, { key: "Enter" });
+      await screen.findByText(/Resolve the unconfirmed message above/);
+      expect(screen.getByText(OVERLOAD)).toBeTruthy();
+      const adoptedBefore = adoptions.mock.calls.length;
+      stateUpdates = [neverSettling()];
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(deadline.clock.pending).toBe(1));
+      await act(() => deadline.clock.advance(15_000));
+      await screen.findByText(/Reading the session state timed out/);
+      fallbackStateRead = parkedSteer("steer-1");
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true),
+      );
+      expect(adoptions.mock.calls.length).toBe(adoptedBefore);
+      expect(transcriptInputs.at(-1)?.forceSnapshot).toBe(true);
+      transcriptUpdates = [neverSettling(), neverSettling()];
+      fireEvent.click(screen.getByRole("button", { name: "Retry steer" }));
+      await screen.findByText("Delivery still unknown");
+      // Recovery asks the provider: a state read in flight may have loaded
+      // the record before it was settled.
+      const stateReadsBefore = stateInputs.length;
+      fallbackStateRead = async () => stateSnapshot("clear");
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Retry steer" }) === null).toBe(true),
+      );
+      expect(
+        stateInputs
+          .slice(stateReadsBefore)
+          .some((input) => input.freshSource === true && input.forceSnapshot === true),
+      ).toBe(true);
+      expect(screen.queryByText(/Resolve the unconfirmed message above/) === null).toBe(true);
+      expect(currentDraft().text).toBe("New draft");
+      expect(dispatched).toEqual([]);
+      await act(() => deadline.clock.advance(15_000));
+      expect(deadline.clock.pending).toBe(0);
+    } finally {
+      deadline.restore();
+    }
+  });
+
+  test("Retry after both first reads fail reads again with a deadline, without re-adopting", async () => {
+    installFakeReadCoordinator();
+    const deadline = installSessionWaitClock();
+    try {
+      transcriptUpdates = [overloaded];
+      stateUpdates = [overloaded];
+      renderTab();
+      await screen.findByText(OVERLOAD);
+      expect(adoptions).toHaveBeenCalledTimes(1);
+      const transcriptBefore = transcriptInputs.length;
+      const stateBefore = stateInputs.length;
+      transcriptUpdates = [neverSettling()];
+      stateUpdates = [neverSettling()];
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      // Both parts are manual reads: forced, so they wait for capacity, and
+      // each has its own deadline.
+      await waitFor(() => expect(deadline.clock.pending).toBe(2));
+      expect(transcriptInputs.slice(transcriptBefore)).toEqual([
+        { freshSource: undefined, forceSnapshot: true },
+      ]);
+      expect(stateInputs.slice(stateBefore)).toEqual([
+        { freshSource: undefined, forceSnapshot: true },
+      ]);
+      await act(() => deadline.clock.advance(15_000));
+      await screen.findByText(/timed out\. Try again\./);
+      transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Recovered")])];
+      fallbackStateRead = async () => stateSnapshot("s");
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("Recovered");
+      expect(adoptions).toHaveBeenCalledTimes(1);
+    } finally {
+      deadline.restore();
+    }
+  });
+
+  test("Retry reconnects when establishing the session failed", async () => {
+    installFakeReadCoordinator();
+    adoptionFailure = new Error("Bridge unreachable");
+    renderTab();
+    await screen.findByText(/Bridge unreachable/);
+    expect(adoptions).toHaveBeenCalledTimes(1);
+    adoptionFailure = undefined;
+    transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Connected")])];
+    fallbackStateRead = async () => stateSnapshot("s");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("Connected");
+    expect(adoptions).toHaveBeenCalledTimes(2);
+  });
+
+  test("a Retry that supersedes a stalled ordinary refresh lets automatic updates resume", async () => {
+    const { clock } = installFakeReadCoordinator();
+    transcriptUpdates = [async () => transcriptSnapshot("t1", [message("m1", "First reply")])];
+    fallbackStateRead = async () => stateSnapshot("s1", { turn: { phase: "running" } });
+    renderTab();
+    await screen.findByText("First reply");
+    // An ordinary poll: its transcript part never answers and its state fails.
+    fallbackTranscriptRead = neverSettling();
+    fallbackStateRead = overloaded;
+    await pollUntil(clock, () => expect(screen.getByText(OVERLOAD)).toBeTruthy());
+    fallbackTranscriptRead = undefined;
+    transcriptUpdates = [async () => transcriptSnapshot("t2", [message("m1", "First reply")])];
+    fallbackStateRead = async () => stateSnapshot("s2", { turn: { phase: "running" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(OVERLOAD) === null).toBe(true));
+    // New session data arrives through the ordinary polls, although the
+    // superseded refresh's transcript part never resolves.
+    transcriptUpdates = [
+      async () =>
+        transcriptSnapshot("t3", [message("m1", "First reply"), message("m2", "Fresh reply")]),
+    ];
+    await pollUntil(clock, () => expect(screen.getByText("Fresh reply")).toBeTruthy());
+  });
+
+  test("a slow Retry over an unsettled transcript announces its refresh once", async () => {
+    installFakeReadCoordinator();
+    fallbackTranscriptRead = async () => {
+      throw new Error(OVERLOAD);
+    };
+    fallbackStateRead = async () => stateSnapshot("s");
+    renderTab();
+    await screen.findByText(OVERLOAD);
+    transcriptUpdates = [neverSettling()];
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    // Past the 200 ms delay before the pinned progress row shows.
+    await screen.findByText(/Refreshing .+ session…/, { selector: "div" });
+    expect(refreshStatuses()).toHaveLength(1);
+  });
+
+  test("the waiting notice follows the parked request it refused for", async () => {
+    transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Saved reply")])];
+    fallbackStateRead = parkedSteer("steer-1", "reconciling");
+    const { clock } = installFakeReadCoordinator();
+    renderTab();
+    await screen.findByText("Saved reply");
+    const composer = await screen.findByRole("textbox");
+    fireEvent.input(composer, { target: { textContent: "Next" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await screen.findByText(/Waiting for .+ to confirm your last message/);
+    // A different parked request did not refuse this draft yet.
+    fallbackStateRead = parkedSteer("steer-2", "reconciling");
+    await pollUntil(clock, () =>
+      expect(screen.queryByText(/Waiting for .+ to confirm your last message/) === null).toBe(true),
+    );
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await screen.findByText(/Waiting for .+ to confirm your last message/);
+    expect(dispatched).toEqual([]);
+  });
+});

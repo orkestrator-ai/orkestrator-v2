@@ -1,0 +1,75 @@
+#!/bin/sh
+# Only installed on the fixture PATH. Track Docker state in a disposable home.
+set -eu
+cd "$HOME"
+printf '%s\n' "$*" >> calls
+case "$1" in
+  --version) echo 'Docker version 29.0.1, build test' ;;
+  info)
+    if [ -f offline ]; then echo 'error secret-canary' >&2; exit 1; fi
+    case $* in
+      *NCPU*) echo 4 ;;
+      *) echo '29.0.1 linux arm64 runc ["name=seccomp,profile=builtin","name=rootless","secret-canary"] Docker Desktop' ;;
+    esac ;;
+  pull)
+    if [ -f unavailable ]; then echo 'denied secret-canary' >&2; exit 1; fi
+    if [ -f bootstrap ] && [ "${2##*:}" = release ]; then echo 'manifest unknown'; exit 1; fi
+    echo "Digest: sha256:$(cat sha)" ;;
+  image) [ "$2" = inspect ] ;;
+  ps) : ;;
+  container)
+    [ -f state ] || exit 1
+    echo "abcdef $(cat state) $(cat owner)" ;;
+  volume)
+    case $2 in
+      create) if [ ! -f volume ]; then echo "${4#*=}" >volume; fi ;;
+      inspect) cat volume ;;
+      *) exit 1 ;;
+    esac ;;
+  run)
+    case "$*" in
+      *'cat /usr/local/share/worker-seccomp.json') echo '{"defaultAction":"SCMP_ACT_ERRNO"}' ;;
+      *'start --check')
+        case $* in
+          *systempaths=unconfined*) [ ! -f neither ] || { echo 'Nested /proc mount failed.'; exit 1; } ;;
+          *) if [ -f relaxed ]; then echo 'Namespace creation denied. secret-canary' >&2; exit 1; fi ;;
+        esac
+        echo 'No inner cgroups. Set resource limits on the outer worker.' >&2
+        echo 'Private engine ran an isolated container.' ;;
+      *'--name ork-worker '*)
+        for arg in "$@"; do
+          case $arg in dev.orkestrator.portable-worker=*) echo "${arg#*=}" >owner ;; esac
+        done
+        echo running >state ;;
+      *) exit 1 ;;
+    esac ;;
+  start) echo running >state ;;
+  stop) echo exited >state ;;
+  rm) rm state ;;
+  logs)
+    echo 'Private engine ran an isolated container.'
+    echo 'Starting the backend. secret-canary'
+    echo 'orkworker_secret-canary' >&2
+    echo 'orkpair_secret-canary'
+    echo 'https://login.tailscale.com/a/secret-canary'
+    echo 'Bearer secret-canary'
+    echo 'A worker service exited. Stopping this session.' >&2 ;;
+  exec)
+    case $* in
+      *'ts.sock"'*'sleep 1'*) : ;;
+      *' up --hostname='*) shift 5; XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
+      *' serve --bg '*) : ;;
+      *'curl --silent'*)
+        # Run the real wait loop. Only the second request succeeds.
+        shift 2
+        "$@" ;;
+      *' status --json'*) echo 'ork-worker.example.ts.net' ;;
+      *'worker-pair')
+        [ -f ready ] || { echo 'Backend still starting. Retry'; exit 1; }
+        if [ -f race ]; then rm race; echo 'Backend still starting. Retry worker-pair when ready.'; exit 1; fi
+        printf 'Use this once.\r\norkpair_%043d\r\n' 1
+        [ ! -f failpair ] || exit 1 ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac

@@ -8,6 +8,9 @@
 #     `worker-test-<full sha>` tag, and fails for anything else or when a
 #     package manifest in the working directory names another version.
 #
+#   worker-release-tags.sh newest-release
+#     Includes prereleases for the portable worker installer.
+#
 #   worker-release-tags.sh newest-stable
 #     Prints the highest stable release version among the repository's tags
 #     (`1.2.3` or `v1.2.3`), or nothing when there is none.
@@ -37,12 +40,22 @@ case ${1:-} in
     done
     echo "$version"
     ;;
+  newest-release)
+    # Numeric components, then alpha < beta < stable, with a bare prerelease
+    # before its numbered successors. Ignore manual builds and test tags.
+    git tag --list | jq -Rrs '
+      split("\n") | map(ltrimstr("v") |
+        select(test("^[0-9]+[.][0-9]+[.][0-9]+(-(alpha|beta)([.][0-9]+)?)?$"))) |
+      max_by(split("-") as $parts | ($parts[1] // "stable" | split(".")) as $suffix |
+        [($parts[0] | split(".") | map(tonumber)), $suffix[0], ($suffix[1] // "-1" | tonumber)])
+      // empty'
+    ;;
   newest-stable)
     git tag --list | sed -nE 's/^v?([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -t. -k1,1n -k2,2n -k3,3n |
       tail -n 1
     ;;
   *)
-    echo "usage: worker-release-tags.sh version|newest-stable" >&2
+    echo "usage: worker-release-tags.sh version|newest-stable|newest-release" >&2
     exit 2
     ;;
 esac

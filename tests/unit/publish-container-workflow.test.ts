@@ -106,6 +106,22 @@ describe("portable worker publishing", () => {
     expect(publish.steps?.some((step) => step.uses?.startsWith("actions/attest@"))).toBe(true);
   });
 
+  test("the installer tag follows verified releases including prereleases only", () => {
+    const promote = worker.jobs["promote-release"]!;
+    expect(promote.needs).toEqual(["prepare", "publish"]);
+    expect(promote.if).toBe("needs.prepare.outputs.version != ''");
+    expect(promote.concurrency).toEqual({
+      group: "publish-worker-release",
+      "cancel-in-progress": false,
+    });
+    const run = promote.steps?.map((step) => step.run ?? "").join("\n") ?? "";
+    expect(run).toContain("scripts/worker-release-tags.sh newest-release");
+    expect(run).toContain(
+      'docker buildx imagetools create --tag "$IMAGE:release" "$IMAGE@$DIGEST"',
+    );
+    expect(run.indexOf("newest-release")).toBeLessThan(run.indexOf(':release"'));
+  });
+
   test("only one serialized job moves latest, after the release's own tags exist", () => {
     for (const step of publish.steps ?? []) expect(step.run ?? "").not.toContain(":latest");
     const promote = worker.jobs["promote-latest"]!;
@@ -185,7 +201,7 @@ describe("worker release tag selection", () => {
     });
   });
 
-  test("newest-stable compares versions numerically and ignores prereleases", () => {
+  test("release selection orders versions numerically and keeps latest stable-only", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "worker-tags-git-"));
     try {
       const git = (...args: string[]) =>
@@ -196,10 +212,23 @@ describe("worker release tag selection", () => {
         }).exitCode;
       expect(git("init", "-q")).toBe(0);
       expect(run(dir, ["newest-stable"]).out).toBe("");
+      expect(run(dir, ["newest-release"]).out).toBe("");
       expect(git("commit", "-q", "--allow-empty", "-m", "x")).toBe(0);
       for (const tag of ["1.2.0", "v1.10.0", "1.9.9", "2.0.0-beta.1", "worker-test-x"])
         expect(git("tag", tag)).toBe(0);
       expect(run(dir, ["newest-stable"])).toEqual({ code: 0, out: "1.10.0" });
+      expect(run(dir, ["newest-release"]).out).toBe("2.0.0-beta.1");
+      for (const tag of [
+        "v2.0.0-beta",
+        "2.0.0-alpha.3",
+        "2.0.0-beta.10",
+        "2.0.0-beta.2",
+        "3.0.0-rc",
+      ])
+        expect(git("tag", tag)).toBe(0);
+      expect(run(dir, ["newest-release"]).out).toBe("2.0.0-beta.10");
+      expect(git("tag", "v2.0.0")).toBe(0);
+      expect(run(dir, ["newest-release"]).out).toBe("2.0.0");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

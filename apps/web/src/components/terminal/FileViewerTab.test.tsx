@@ -468,6 +468,81 @@ describe("FileViewerTab component", () => {
     expect(readEnvironmentFileBase64Mock).toHaveBeenCalledWith("environment-1", "assets/logo.png");
   });
 
+  test.each([false, true])(
+    "image tabs zoom, pan and reset in place (live diff: %s)",
+    async (live) => {
+      const filePath = ".orkestrator/previews/page.png";
+      renderInAppCommandScope(
+        <FileViewerTab
+          {...liveImageProps}
+          filePath={filePath}
+          changeDiff={live ? { ...liveImageTarget, path: filePath } : undefined}
+        />,
+      );
+      const image = await screen.findByRole("img", { name: filePath });
+      const stage = image.parentElement!;
+      const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+      const fit = screen.getByRole("button", { name: "Fit to window" });
+      // The data URL can finish loading before findByRole resolves. Supply
+      // the dimensions of a tall screenshot for a deterministic load event.
+      Object.defineProperties(stage, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+      Object.defineProperties(image, {
+        naturalWidth: { value: 960 },
+        naturalHeight: { value: 2400 },
+      });
+      fireEvent.load(image);
+      expect(zoomIn.hasAttribute("disabled")).toBe(false);
+      expect(screen.getByText("25%")).toBeTruthy();
+      expect(fit.getAttribute("aria-pressed")).toBe("true");
+
+      fireEvent.click(zoomIn);
+      expect(image.style.height).toBe("750px");
+      fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+      expect(image.style.height).toBe("600px");
+      fireEvent.click(screen.getByRole("button", { name: "Original size" }));
+      expect(image.style.width).toBe("960px");
+      expect(fit.getAttribute("aria-pressed")).toBe("false");
+
+      fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 50, clientY: 50 });
+      fireEvent.pointerMove(stage, { pointerId: 1, clientX: 70, clientY: 150 });
+      fireEvent.pointerUp(stage, { pointerId: 1 });
+      expect(image.style.transform).toBe("translate(-60px, -800px)");
+      fireEvent.click(fit);
+      expect(image.style.transform).toBe("");
+      expect(image.style.width).toBe("");
+      fireEvent.keyDown(fit, { key: "1" });
+      expect(image.style.width).toBe("960px");
+      fireEvent.keyDown(fit, { key: "0" });
+      expect(fit.getAttribute("aria-pressed")).toBe("true");
+      expect(readEnvironmentFileBase64Mock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("an inactive image tab ignores shortcuts and keeps its zoom when reopened", async () => {
+    const tab = (isActive: boolean) => (
+      <FileViewerTab {...liveImageProps} changeDiff={undefined} isActive={isActive} />
+    );
+    const view = renderInAppCommandScope(tab(true));
+    const image = await screen.findByRole("img");
+    fireEvent.load(image);
+    const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+    fireEvent.keyDown(zoomIn, { key: "+" });
+    expect(screen.getByText("125%")).toBeTruthy();
+    view.rerender(tab(false));
+    expect(zoomIn.closest("[inert]")).toBeTruthy();
+    fireEvent.keyDown(zoomIn, { key: "0" });
+    view.rerender(tab(true));
+    expect(screen.getByText("125%")).toBeTruthy();
+    expect(readEnvironmentFileBase64Mock).toHaveBeenCalledTimes(1);
+  });
+
+  test("reports an undecodable linked image without leaving unusable controls", async () => {
+    renderInAppCommandScope(<FileViewerTab {...liveImageProps} changeDiff={undefined} />);
+    fireEvent.error(await screen.findByRole("img"));
+    expect(await screen.findByText("The image could not be decoded.")).toBeTruthy();
+    expect(screen.queryByRole("toolbar") === null).toBe(true);
+  });
+
   test("loads AVIF images with the correct MIME type", async () => {
     renderInAppCommandScope(
       <FileViewerTab

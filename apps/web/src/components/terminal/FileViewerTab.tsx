@@ -2,13 +2,13 @@ import { isEditorFileMissing } from "@orkestrator/protocol/file-write-preconditi
 import { createLogger, formatLogError } from "@/lib/logger";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
-import { useImageViewer } from "@/components/chat/rich/useImageViewer";
-import { TruncatedPath } from "@/components/ui/truncated-path";
+import type { ImageViewState } from "@/components/chat/rich/useImageViewer";
+import { ImageFilePreview } from "./ImageFilePreview";
 import { TabLaunchShimmer } from "@/components/pane-layout/TabLaunchShimmer";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { backendForScope } from "@/lib/backend/scope-backend";
-import { Loader2, AlertCircle, FileCode, Image as ImageIcon } from "lucide-react";
+import { Loader2, AlertCircle, FileCode } from "lucide-react";
 import { useConfigStore, useFileDirtyStore } from "@/stores";
 import { fileDirtyStore, fileSaveBaseline, fileSaveConflict } from "@/stores/fileDirtyStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -170,61 +170,6 @@ interface FileViewerTabProps {
   changeDiff?: ChangeDiffTarget;
 }
 
-function ImageFilePreview({
-  filePath,
-  src,
-  isActive,
-  backgroundColor,
-  onError,
-}: {
-  filePath: string;
-  src: string;
-  isActive: boolean;
-  backgroundColor: string;
-  onError: () => void;
-}) {
-  const viewer = useImageViewer({
-    active: isActive,
-    src,
-    title: filePath,
-    onError,
-    stageClassName: "m-4",
-  });
-  const separator = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
-
-  return (
-    <div
-      className={cn("absolute inset-0 flex flex-col", !isActive && "invisible")}
-      style={{ backgroundColor }}
-      role="region"
-      aria-label={`Image preview: ${filePath}`}
-      tabIndex={-1}
-      inert={!isActive}
-      onKeyDown={(event) => {
-        if (!event.ctrlKey && !event.metaKey && !event.altKey) viewer.onKeyDown(event);
-      }}
-    >
-      <div className="flex items-center gap-2 border-b border-border bg-background px-3 py-1 text-xs text-muted-foreground">
-        <ImageIcon className="size-3 shrink-0" />
-        <TruncatedPath
-          className="flex-1 font-mono"
-          title={filePath}
-          directory={separator > 0 ? filePath.slice(0, separator) : undefined}
-          separator={filePath[separator]}
-          filename={separator > 0 ? filePath.slice(separator + 1) : filePath}
-        />
-        {viewer.natural && (
-          <span className="tabular-nums">{Math.round(viewer.currentScale * 100)}%</span>
-        )}
-        <div role="toolbar" aria-label="Image viewer controls" className="flex items-center gap-1">
-          {viewer.controls}
-        </div>
-      </div>
-      {viewer.stage}
-    </div>
-  );
-}
-
 type LiveImageState =
   | { key: string; kind: "image"; url: string; request: number; signal: AbortSignal }
   | { key: string; kind: "failed" };
@@ -274,6 +219,20 @@ function LiveImageDiffPreview({
   // The environment's node: the image is read there (plan item 4007).
   const imageScope = useNodeScope();
   const requestRef = useRef(0);
+  // A refresh remounts the preview (each read gets its own image element and
+  // decode-error fence). Keep the user's view here, outside it, so reloading
+  // the same picture for this file keeps its zoom and position.
+  const savedView = useRef<{ filePath: string; view: ImageViewState } | null>(null);
+  const restoreView = useCallback(
+    () => (savedView.current?.filePath === filePath ? savedView.current.view : null),
+    [filePath],
+  );
+  const saveView = useCallback(
+    (view: ImageViewState) => {
+      savedView.current = { filePath, view };
+    },
+    [filePath],
+  );
 
   useEffect(() => {
     if (!isActive) return;
@@ -337,6 +296,8 @@ function LiveImageDiffPreview({
       src={image.url}
       isActive={isActive}
       backgroundColor={backgroundColor}
+      restoreView={restoreView}
+      onViewChange={saveView}
       onError={() => {
         if (!image.signal.aborted) setImage({ key, kind: "failed" });
       }}

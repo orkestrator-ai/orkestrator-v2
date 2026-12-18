@@ -12,6 +12,23 @@ import { clamp, panOffset, STEP, wheelGesture, zoomedScale } from "./media-galle
 
 type Zoom = { mode: "fit" } | { mode: "free"; scale: number; x: number; y: number };
 
+/** A viewer's zoom for one image, so a host can restore it after a reload. */
+export type ImageViewState = { zoom: Zoom; width: number; height: number };
+
+/** Keep part of a free-mode image inside the stage after it moves, resizes or reloads. */
+function boundZoom(
+  zoom: Zoom,
+  width: number,
+  height: number,
+  stageWidth: number,
+  stageHeight: number,
+): Zoom {
+  if (zoom.mode !== "free" || !stageWidth || !stageHeight) return zoom;
+  const x = panOffset(zoom.x, width * zoom.scale, stageWidth);
+  const y = panOffset(zoom.y, height * zoom.scale, stageHeight);
+  return x === zoom.x && y === zoom.y ? zoom : { ...zoom, x, y };
+}
+
 function fitScaleFor(
   stage: Pick<HTMLDivElement, "clientWidth" | "clientHeight"> | null,
   width: number,
@@ -31,6 +48,8 @@ export function useImageViewer({
   fallback,
   stageClassName,
   imageKey,
+  restoreView,
+  onViewChange,
 }: {
   active: boolean;
   src: string | null | undefined;
@@ -39,6 +58,10 @@ export function useImageViewer({
   fallback?: ReactNode;
   stageClassName?: string;
   imageKey?: number;
+  /** Read when an image loads; a free view saved for the same dimensions is restored. */
+  restoreView?: () => ImageViewState | null;
+  /** Called with the current view whenever it changes after an image has loaded. */
+  onViewChange?: (view: ImageViewState) => void;
 }) {
   const [zoom, setZoom] = useState<Zoom>({ mode: "fit" });
   const [natural, setNatural] = useState<{ width: number; height: number; fit: number } | null>(
@@ -52,11 +75,16 @@ export function useImageViewer({
     drag.current = null;
   };
 
+  const naturalWidth = natural?.width ?? 0;
+  const naturalHeight = natural?.height ?? 0;
+
   // A pane may resize or first become visible after its image loads. Keep
-  // toolbar steps and the percentage relative to the current fitted image.
+  // toolbar steps and the percentage relative to the current fitted image,
+  // and keep a zoomed image from ending up wholly outside a smaller pane.
   useEffect(() => {
     const stage = stageRef.current;
-    if (!active || !stage || typeof ResizeObserver === "undefined") return;
+    if (!active || !stage || !naturalWidth || !naturalHeight) return;
+    if (typeof ResizeObserver === "undefined") return;
     const resize = () => {
       const { clientWidth, clientHeight } = stage;
       if (!clientWidth || !clientHeight) return;
@@ -65,18 +93,26 @@ export function useImageViewer({
         const fit = fitScaleFor({ clientWidth, clientHeight }, current.width, current.height);
         return current.fit === fit ? current : { ...current, fit };
       });
+      setZoom((previous) =>
+        boundZoom(previous, naturalWidth, naturalHeight, clientWidth, clientHeight),
+      );
     };
     const observer = new ResizeObserver(resize);
     observer.observe(stage);
     return () => observer.disconnect();
-  }, [active]);
+  }, [active, naturalWidth, naturalHeight]);
   const fitScale = natural?.fit ?? 1;
 
+  useEffect(() => {
+    if (natural && onViewChange) {
+      onViewChange({ zoom, width: natural.width, height: natural.height });
+    }
+  }, [zoom, natural, onViewChange]);
+
   const currentScale = zoom.mode === "fit" ? fitScale : zoom.scale;
-  const setScale = (scale: number) => {
+  const applyScale = (next: number) => {
     const stage = stageRef.current;
     if (!natural || !stage) return;
-    const next = clamp(scale, fitScale);
     setZoom({
       mode: "free",
       scale: next,
@@ -84,6 +120,14 @@ export function useImageViewer({
       y: (stage.clientHeight - natural.height * next) / 2,
     });
   };
+  /** An absolute size, such as Original size. */
+  const setScale = (scale: number) => applyScale(clamp(scale, fitScale));
+  /**
+   * A relative step from the toolbar or keyboard. Like the wheel, it never
+   * moves the opposite way to the request when the pane has grown since the
+   * user zoomed below the usual minimum.
+   */
+  const stepScale = (factor: number) => applyScale(zoomedScale(currentScale, factor, fitScale));
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -155,10 +199,10 @@ export function useImageViewer({
     switch (event.key) {
       case "+":
       case "=":
-        setScale(currentScale * STEP);
+        stepScale(STEP);
         break;
       case "-":
-        setScale(currentScale / STEP);
+        stepScale(1 / STEP);
         break;
       case "0":
         setZoom({ mode: "fit" });
@@ -187,8 +231,19 @@ export function useImageViewer({
     active.x = event.clientX;
     active.y = event.clientY;
     if (!dx && !dy) return;
+    const stage = stageRef.current;
+    if (!natural || !stage) return;
+    const { clientWidth, clientHeight } = stage;
     setZoom((previous) =>
-      previous.mode === "free" ? { ...previous, x: previous.x + dx, y: previous.y + dy } : previous,
+      previous.mode === "free"
+        ? boundZoom(
+            { ...previous, x: previous.x + dx, y: previous.y + dy },
+            natural.width,
+            natural.height,
+            clientWidth,
+            clientHeight,
+          )
+        : previous,
     );
   };
 
@@ -203,18 +258,10 @@ export function useImageViewer({
 
   const controls = (
     <>
-      <GalleryButton
-        label="Zoom out"
-        disabled={!natural}
-        onClick={() => setScale(currentScale / STEP)}
-      >
+      <GalleryButton label="Zoom out" disabled={!natural} onClick={() => stepScale(1 / STEP)}>
         <ZoomOut />
       </GalleryButton>
-      <GalleryButton
-        label="Zoom in"
-        disabled={!natural}
-        onClick={() => setScale(currentScale * STEP)}
-      >
+      <GalleryButton label="Zoom in" disabled={!natural} onClick={() => stepScale(STEP)}>
         <ZoomIn />
       </GalleryButton>
       <GalleryButton
@@ -259,6 +306,25 @@ export function useImageViewer({
             const stage = stageRef.current;
             const fit = fitScaleFor(stage, width, height);
             setNatural({ width, height, fit });
+            // A reload of the same picture (a live preview refreshing) keeps
+            // the user's zoom and position; anything else opens fitted.
+            const saved = restoreView?.();
+            if (
+              saved &&
+              saved.zoom.mode === "free" &&
+              saved.width === width &&
+              saved.height === height
+            ) {
+              setZoom(
+                boundZoom(
+                  saved.zoom,
+                  width,
+                  height,
+                  stage?.clientWidth ?? 0,
+                  stage?.clientHeight ?? 0,
+                ),
+              );
+            }
           }}
           onError={onError}
           className={cn(

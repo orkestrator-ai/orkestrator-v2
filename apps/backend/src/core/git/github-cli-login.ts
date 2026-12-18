@@ -59,6 +59,9 @@ export class GitHubCliLoginSlot {
       throw new Error(entry.error);
     }
     if (entry.cancelled) {
+      // Cancellation can win while the browser shim is starting. No other
+      // observer will subscribe to the staged login’s completion in this case.
+      void handle.completion.catch(() => undefined);
       handle.cancel();
       throw new Error("The sign-in was cancelled");
     }

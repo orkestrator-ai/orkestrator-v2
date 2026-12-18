@@ -38,6 +38,7 @@ import { nodesApi } from "@/lib/node-scope/domains/nodes";
 import { cn } from "@/lib/utils";
 import { CommandNodeSection } from "./CommandNodeSection";
 import { DeviceConnectionSection, SaveOnDeviceForm } from "./DeviceConnectionSection";
+import { WorkerGitHubSection } from "./WorkerGitHubSection";
 import { NodeRoutesSection } from "./NodeRoutesSection";
 import { machineInvoke } from "./machine-access";
 import type { MachineEntry } from "./machine-list";
@@ -108,6 +109,13 @@ export function MachineSettingsDialog({
         >
           <ProfileSection machine={machine} onChanged={onChanged} />
           <StatusSection machine={machine} snapshot={snapshot} api={api} onChanged={onChanged} />
+          {node?.portableWorker && (
+            <WorkerGitHubSection
+              key={JSON.stringify([node.nodeId, node.workerGitHub])}
+              node={node}
+              onSaved={onChanged}
+            />
+          )}
           {node ? <NodeRoutesSection key={node.nodeId} node={node} onSaved={onChanged} /> : null}
           {api && connection ? (
             <DeviceConnectionSection

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readStoredNodeRegistry } from "./nodes/node-store-format.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import {
   assertPortableDispatch,
   consumePairCode,
   exchangePairCode,
+  WORKER_GITHUB_PATH,
   PAIR_PATH,
   PORTABLE_REFUSED_COMMANDS,
   PortableWorkerPolicyError,
@@ -124,6 +126,7 @@ test("the controller refuses credential copies before serialization but admits t
     "set_opencode_provider_api_key",
     "set_opencode_zen_api_key",
     "set_github_token",
+    "set_worker_github_access",
     "set_command_node_enabled",
     "connect_linear",
     "add_node",
@@ -197,6 +200,16 @@ test("every secret-bearing command is refused on a portable worker or exempted w
   const manifest = JSON.parse(readFileSync(path.join(contracts, "manifest.json"), "utf8")) as {
     commands: Record<string, { read: boolean; argsDigest: string }>;
   };
+  // Only the private paired protocol may carry a token after opt-in.
+  expect(PORTABLE_REFUSED_COMMANDS.has("set_worker_github_access")).toBe(true);
+  expect(manifest.commands.set_worker_github_access?.read).toBe(false);
+  expect(manifest.commands.configure_worker_github?.read).toBe(false);
+  expect(() =>
+    assertPortableDispatch("configure_worker_github", { action: "share" }),
+  ).not.toThrow();
+  expect(() =>
+    assertPortableDispatch("configure_worker_github", { action: "share", token: "ghp_extra" }),
+  ).toThrow("only");
   const unclassified: string[] = [];
   for (const [command, entry] of Object.entries(manifest.commands)) {
     if (entry.read) continue;
@@ -241,6 +254,96 @@ test("connect_linear and other setters never reach a paired worker over its link
   // The relay sees the flag through the link's transport, and the view marks the worker.
   expect(link.transport()?.portableWorker).toBe(true);
   expect((await controller.service.getNode(nodeId)).portableWorker).toBe(true);
+});
+
+test("trust is per installation, refreshes the selected credential and revokes on reconnect", async () => {
+  const net = new TestNodeNetwork();
+  const leaf = await net.add("worker", { extra: { portable: true } });
+  leaf.origin = route.origin;
+  leaf.token = token;
+  const paired = pairingFetch(net, () => leaf.token);
+  let current: string | undefined = "gho_fixture";
+  const sent: Record<string, unknown>[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.pathname !== WORKER_GITHUB_PATH) return paired(input, init);
+    expect(url.origin).toBe(route.origin);
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token);
+    sent.push(JSON.parse(String(init?.body)));
+    return new Response(null, {
+      status: 204,
+      headers: { "x-orkestrator-github": crypto.randomUUID() },
+    });
+  }) as typeof fetch;
+  const controller = await net.add("controller", {
+    forceRegistration: true,
+    extra: { fetchImpl, resolveGitHub: async () => current },
+  });
+  const { nodeId } = await controller.service.addNode({ routes: [route], token: code });
+  const link = controller.service.link(nodeId)!;
+  await link.github.sync();
+  expect(sent).toEqual([]);
+  const set = (args: Record<string, unknown>) =>
+    controller.service.setWorkerGitHubAccess({ nodeId, ...args });
+  const view = await set({ trusted: true, source: "command", containers: false });
+  expect(view.workerGitHubSync).toBe("synced");
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toEqual({ installationId: nodeId, generation: "generation-1", trusted: true });
+  expect(sent[1]).toMatchObject({ token: current, containers: false });
+  expect(JSON.stringify(view)).not.toContain(current);
+  current = "gho_changed";
+  controller.service.syncSettingsToLeaves();
+  await link.github.sync();
+  expect(sent.at(-1)?.token).toBe(current);
+  current = undefined;
+  await link.github.sync();
+  expect(sent.at(-1)).toMatchObject({ trusted: false });
+  expect((await controller.service.getNode(nodeId)).workerGitHubSync).toBe("unavailable");
+  await expect(
+    set({ trusted: true, source: "dedicated", containers: true, token: "sk-fake" }),
+  ).rejects.toThrow("GitHub");
+  const dedicated = await set({
+    trusted: true,
+    source: "dedicated",
+    containers: true,
+    token: "ghp_dedicated",
+  });
+  expect(JSON.stringify(dedicated)).not.toContain("ghp_dedicated");
+  expect(sent.at(-1)).toMatchObject({ token: "ghp_dedicated", containers: true });
+  const restored = readStoredNodeRegistry(controller.storage.registry, true).registry;
+  expect(restored.nodes[0]?.workerGitHub?.source).toBe("dedicated");
+  const wrongSession = {
+    ...restored,
+    nodes: restored.nodes.map((node) => ({ ...node, credential: null })),
+  };
+  expect(
+    readStoredNodeRegistry(wrongSession, true).registry.nodes[0]?.workerGitHub,
+  ).toBeUndefined();
+  const beforePair = sent.length;
+  await controller.service.updateNode({ nodeId, token: code });
+  await link.github.sync();
+  expect(sent.length).toBe(beforePair + 2);
+  expect(sent.at(-1)?.token).toBe("ghp_dedicated");
+  for (const command of PORTABLE_REFUSED_COMMANDS)
+    await expect(link.invoke(command, { token: "ghp_forged" })).rejects.toThrow("cannot receive");
+  await controller.service.updateNode({ nodeId, enabled: false });
+  expect((await set({ trusted: false })).workerGitHubSync).toBe("pending");
+  expect(JSON.stringify(controller.storage.registry)).not.toContain("ghp_dedicated");
+  await controller.service.updateNode({ nodeId, enabled: true });
+  await controller.service.reconnectNode(nodeId);
+  await link.github.sync();
+  expect(sent.at(-1)).toEqual({
+    installationId: nodeId,
+    generation: "generation-1",
+    trusted: false,
+  });
+  expect((await controller.service.getNode(nodeId)).workerGitHub).toBeUndefined();
+  expect(controller.storage.registry.nodes[0]?.workerGitHub).toBeUndefined();
+  const afterRemoval = sent.length;
+  await controller.service.reconnectNode(nodeId);
+  await link.github.sync();
+  expect(sent).toHaveLength(afterRemoval);
 });
 
 test("a replaced pairing code stays redeemable exactly once", () => {

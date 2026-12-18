@@ -2,7 +2,8 @@ import { defineScopedSlot } from "@/lib/node-scope-slots";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { resolveAgentModeSettings } from "@/lib/build-pipeline-agent";
 import { agentSettingsTiers } from "@/lib/agent-settings";
-import { useFederationScope } from "@/components/federation/FederationProvider";
+import { WorkerGitHubNotice } from "./WorkerGitHubNotice";
+import { useFederationScope, usePortalNode } from "@/components/federation/FederationProvider";
 import { useRemoteMachineView } from "@/components/federation/useMachineViews";
 import {
   resolveAgentPlatformSettings,
@@ -404,6 +405,7 @@ export function CreateEnvironmentDialog({
   const remoteMachine = useRemoteMachineView(
     dialogScope.role === "command" ? null : dialogScope.nodeId,
   );
+  const worker = usePortalNode(dialogScope.role === "command" ? null : dialogScope.nodeId)?.view;
   const targetMachine = dialogScope.role === "command" ? federation.boundMachine : remoteMachine;
   const dockerState = useDockerNotReadyState();
   const dockerAvailable = dockerState === null;
@@ -2335,6 +2337,13 @@ export function CreateEnvironmentDialog({
                 </div>
               </div>
 
+              {worker?.portableWorker && (
+                <WorkerGitHubNotice
+                  key={JSON.stringify([worker.nodeId, worker.workerGitHub])}
+                  node={worker}
+                  local={environmentType === "local"}
+                />
+              )}
               {/* Environment name */}
               <div className="border-b border-divider px-4 py-3 sm:grid sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:items-center sm:gap-4 sm:px-6">
                 <Label

@@ -72,6 +72,23 @@ const setter = {
 };
 
 describe("relaying to a portable worker", () => {
+  test("the relay never serves as a GitHub transfer route, even with forged trust", async () => {
+    for (const command of [
+      "set_worker_github_access",
+      "configure_worker_github",
+      "set_github_token",
+      "connect_linear",
+      "create_credential_connection",
+    ]) {
+      const { response, forwarded } = await relay(
+        Buffer.from(JSON.stringify({ command, args: { trusted: true, token: secret } })),
+        worker,
+      );
+      expect(response.status).toBe(403);
+      expect(forwarded).toEqual([]);
+    }
+  });
+
   test("refuses a single credential setter before forwarding it", async () => {
     const { response, forwarded } = await relay(Buffer.from(JSON.stringify(setter)), worker);
     expect(response.status).toBe(403);

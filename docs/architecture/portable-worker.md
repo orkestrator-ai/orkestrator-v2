@@ -276,11 +276,65 @@ Create a Docker environment on the worker as usual. Its engine stores its
 own images, networks and volumes. Start with a disposable public project
 and check the restricted environment actually starts before sending data.
 
+### GitHub access
+
+A fresh pairing has no GitHub access. Only enable it on a host you trust.
+**Anyone with admin access to the Docker host can read the token and use
+its permissions.** Code running as the worker user can also read it.
+Use only the repository permissions your work needs.
+
+On the command node, open **Settings → Machines**, select the paired
+worker and find **GitHub access**. Choose one of these routes.
+
+- **Sign in to GitHub** runs the device flow on the worker. Copy the
+  one-time code and enter it at [github.com/login/device](https://github.com/login/device)
+  on any device. Confirm the request on GitHub. Settings shows the signed-in
+  account. No terminal on the worker or separate trust switch is needed.
+  The create-environment warning offers the same sign-in.
+- **Trust this host with GitHub access** is the alternative for sending a
+  credential. Choose **Command node** to follow its selected GitHub CLI
+  login or saved token, or **Dedicated token** to use a separate personal
+  access token. Confirm with **Trust host and share**. The command node
+  saves the choice per installation in its sensitive machine registry
+  (`NodeRecord.workerGitHub`). Only the dedicated option stores a token in
+  that record. The machine list exposes just the choice and sync state.
+  Changes to the selected command credential are checked on settings sync,
+  reconnect and heartbeat. A missing credential clears the worker copy.
+  Check Settings for a pending or failed sync.
+
+The first route keeps the GitHub token on the worker. The second uses a
+private POST on the authenticated paired HTTPS link. The worker checks the
+attached controller, installation and backend generation before issuing a
+short-lived, single-use transfer grant. Ordinary commands and the HTTP
+relay still refuse token setters. A fresh pairing clears the worker login.
+A saved transfer choice can sync again for the same installation ID.
+It does not travel in a command handover.
+
+Both routes use the worker's owner-only `worker-github/hosts.yml` under
+its data directory on the volume. Local Git and `gh` use this login for
+fetch, push and pipeline pull request work, including creation, checks and
+conflict resolution. **Share with containers** is separate and off by
+default. Turn it on for private container clones, pushes and pull request
+steps. It selects the worker's `host-cli` container credential. Every agent
+in those containers can read the token. See [GitHub CLI](github-cli.md)
+for container delivery and credential selection.
+
+To revoke, choose **Sign out** for a device login. For a transferred
+credential, turn off the trust switch and confirm **Remove GitHub access**.
+If the worker is offline, the command node keeps the removal pending until
+the worker confirms it on a later sync. The worker clears its login, resets
+container sharing to `none` and queues removal from existing containers.
+Running containers update in the background and stopped ones reconcile on
+start. Sign-out cannot recall copies already taken or invalidate the token
+on GitHub. Revoke the authorization or token on GitHub if exposure is possible.
+
+### Other credentials
+
 - **AI logins** stay separate. There is no provider proxy or forwarding of
   the trusted machine's provider login. Normal [command node](command-nodes.md)
   settings and usage sharing can expose account metadata such as email
-  addresses. Provider key setters, saved connections, GitHub tokens and the
-  Linear key never reach a worker: the command node refuses them on the
+  addresses. The command node refuses provider key setters, saved
+  connections, ordinary GitHub token setters and the Linear key on the
   paired link and in its HTTP relay (single, batched and compressed calls),
   and the worker refuses them again for every caller, including a direct
   workspace grant. The Linear connect dialog does not offer a worker.

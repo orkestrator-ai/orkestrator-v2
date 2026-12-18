@@ -146,6 +146,7 @@ export interface GatewayNodeHooks {
    * answer; the hello reports it to a caller that names itself.
    */
   controllerAttached?(controllerId: string): boolean;
+  applyWorkerGitHub?(token: string | null, containers: boolean): Promise<void>;
   /** Expiry (ms) of a live client grant this token proves, else `null`. */
   authenticateGrant?(token: string): number | null;
   /**

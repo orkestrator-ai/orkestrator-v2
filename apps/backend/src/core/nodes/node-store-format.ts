@@ -18,6 +18,8 @@ import {
   type NodeRecord,
   type NodeRegistry,
 } from "@orkestrator/protocol/command-nodes";
+import { workerSession } from "../portable-worker.js";
+import { readWorkerGitHub } from "./worker-github.js";
 import { isBackendId } from "@orkestrator/protocol/federation";
 
 /**
@@ -86,6 +88,10 @@ function nodeRecord(value: unknown): NodeRecord | null {
           ? entry.source
           : "portal",
     };
+    if (workerSession(node.credential?.token) && !node.nodeId.startsWith("provisional:")) {
+      const policy = readWorkerGitHub(entry.workerGitHub);
+      if (policy !== undefined) node.workerGitHub = policy;
+    }
     const lastConnectedAt = timestamp(entry.lastConnectedAt);
     if (lastConnectedAt) node.lastConnectedAt = lastConnectedAt;
     const importedFrom = shortText(entry.importedFrom, 200);

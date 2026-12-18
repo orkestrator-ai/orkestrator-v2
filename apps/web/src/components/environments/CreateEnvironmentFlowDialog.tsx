@@ -7,6 +7,7 @@ import { resolveStartupLaunchFromSettings } from "@orkestrator/protocol/startup-
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { usePortalNode } from "@/components/federation/FederationProvider";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -163,7 +164,13 @@ export function resolveEnvironmentAgentLaunchSettings(options: ClaudeOptions) {
  */
 export function githubCredentialWarning(
   status: GitHubCredentialStatus | null,
+  worker?: string,
 ): EnvironmentCreateNotice {
+  if (worker)
+    return {
+      title: "GitHub access is unavailable for this container",
+      description: `Private clones and pull requests need a credential. On the command node, open Settings → Machines → ${worker} → GitHub access. Check host trust, credential sync and “Share with containers”.`,
+    };
   const source = status?.source;
   return {
     title:
@@ -321,6 +328,8 @@ function CreateEnvironmentFlow({
   // The node the environment is created on: its activation and selection
   // belong to that node, never to the window's command node.
   const { scope, windowScope } = useScopesWithCommandFallback();
+  const targetView = usePortalNode(scope.role === "command" ? null : scope.nodeId)?.view;
+  const worker = targetView?.portableWorker ? targetView.displayName : undefined;
   const { createEnvironment } = useEnvironmentActions({
     listenForRenameEvents: false,
   });
@@ -537,7 +546,10 @@ function CreateEnvironmentFlow({
           log.error("github-credential.check-failed", { error: formatLogError(result.error) });
         }
         if (!result.status?.available) {
-          setEnvironmentCreateNotice(environment.id, githubCredentialWarning(result.status));
+          setEnvironmentCreateNotice(
+            environment.id,
+            githubCredentialWarning(result.status, worker),
+          );
         }
       });
     }
@@ -759,6 +771,7 @@ function CreateEnvironmentFlow({
 
   const { title: warningTitle, description: warningDescription } = githubCredentialWarning(
     pendingCredentialWarning?.status ?? null,
+    worker,
   );
 
   return (

@@ -41,6 +41,10 @@ export class StorageFiles {
     return this.file("config.json");
   }
 
+  workerGitHubFile(): string {
+    return this.file("worker-github/hosts.yml");
+  }
+
   agentPlatformsFile(): string {
     return this.file("agent-platforms.json");
   }

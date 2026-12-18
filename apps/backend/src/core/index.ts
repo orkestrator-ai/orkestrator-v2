@@ -362,7 +362,7 @@ import {
   withWorkspaceCodeRewindReservation,
 } from "./workspace-code-rewind.js";
 import { WorkspaceWriters } from "./workspace-writers.js";
-import { resolveOutcome } from "./git/index.js";
+import { resolveGitHubToken, resolveOutcome } from "./git/index.js";
 import { resolveTabsSettled } from "./git/pr-auto-merge-resolve-settled.js";
 import { PrAutoMergeController } from "./git/pr-auto-merge.js";
 import { autoPipelineToolHost, createAutoPipelineService } from "./auto-pipeline-wiring.js";
@@ -1060,6 +1060,9 @@ export class OrkestratorBackend {
       emit,
       forceRegistration: options.commandNode === true,
       portable: portableWorker(),
+      resolveGitHub: async () =>
+        resolveGitHubToken((await storage.loadConfig()).global, this.runtime.gitHubCli),
+      clearWorkerGitHub: () => this.applyWorkerGitHub(null, false),
       portalOrigins: () => normalizePortalOrigins(this.portalOriginsSource()),
       selfAccess: () => this.selfAccessSource(),
       // Work this node's coordinators were waiting on there can no longer arrive.
@@ -3546,6 +3549,13 @@ export class OrkestratorBackend {
     };
   }
 
+  private applyWorkerGitHub(token: string | null, containers: boolean) {
+    this.runtime.localServers.gitHubCliLogin.cancel();
+    return this.runtime.prMonitor.viewerPermissions.rotateScope("local-gh", () =>
+      this.context.storage.setWorkerGitHub(token, containers),
+    );
+  }
+
   /**
    * The gateway's view of command-node state: attached command nodes'
    * portal origins are allowed, and their requests record the last contact.
@@ -3554,6 +3564,12 @@ export class OrkestratorBackend {
     return {
       isPortalOriginAllowed: (origin) => this.nodes.isPortalOriginAllowed(origin),
       noteControllerContact: (id) => this.nodes.noteControllerContact(id),
+      ...(portableWorker()
+        ? {
+            applyWorkerGitHub: (token: string | null, containers: boolean) =>
+              this.applyWorkerGitHub(token, containers),
+          }
+        : {}),
       controllerAttached: (id) =>
         this.nodes.listControllers().some((entry) => entry.controllerId === id),
       authenticateGrant: (token) => this.nodePortal.grants.authenticate(token)?.expiresAt ?? null,

@@ -6,6 +6,35 @@ import path from "node:path";
 import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
 
 export const PORTABLE_RUNTIME = "/dev/shm/ork-worker";
+/** Local agents and terminals inherit only paths and a helper. Each new
+ * git/gh call reads the current credential, including after revocation. */
+export function workerGitHubEnvironment(dataDir: string): NodeJS.ProcessEnv {
+  return {
+    GH_CONFIG_DIR: path.join(dataDir, "worker-github"),
+    GIT_CONFIG_COUNT: "4",
+    GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+    GIT_CONFIG_VALUE_0: "",
+    GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
+    GIT_CONFIG_VALUE_1: "!gh auth git-credential",
+    GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf",
+    GIT_CONFIG_VALUE_2: "git@github.com:",
+    GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf",
+    GIT_CONFIG_VALUE_3: "ssh://git@github.com/",
+  };
+}
+
+export const WORKER_GITHUB_PATH = "/__orkestrator/portable-github";
+
+/** github.com issues prefixed tokens and legacy hexadecimal PATs. Reject
+ * provider keys and arbitrary text before either serialization or storage. */
+export function githubCredential(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 1024 &&
+    /^(?:(?:gh[pous]_|github_pat_)[a-zA-Z0-9_]+|[0-9a-f]{40})$/.test(value)
+  );
+}
+
 export const PAIR_PATH = "/__orkestrator/portable-pair";
 const PAIR = /^orkpair_[\w-]{43}$/;
 const SESSION = /^orkworker_[\w-]{43}$/;
@@ -201,6 +230,7 @@ export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
   "set_command_node_enabled",
   "add_node",
   "update_node",
+  "set_worker_github_access",
   "set_cursor_api_key",
   "set_opencode_provider_api_key",
   "set_opencode_zen_api_key",
@@ -217,6 +247,12 @@ export const PORTABLE_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
 // decision, request revision, expiry and use limit. Never turn that into a
 // saved credential or an account transfer.
 export function assertPortableDispatch(command: string, args: Record<string, unknown>): void {
+  if (
+    command === "configure_worker_github" &&
+    (Object.keys(args).length !== 1 ||
+      !["sign-out", "share", "unshare"].some((action) => args.action === action))
+  )
+    throw new Error("Worker GitHub settings accept only a container preference or sign-out.");
   if (PORTABLE_REFUSED_COMMANDS.has(command))
     throw new Error(
       "Portable workers cannot receive administrative credentials or saved connections.",

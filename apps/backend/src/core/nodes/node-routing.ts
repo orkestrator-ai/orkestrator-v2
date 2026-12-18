@@ -44,6 +44,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "list_nodes",
   "add_node",
   "update_node",
+  "set_worker_github_access",
   "forget_node",
   "discard_node_detach",
   "reconnect_node",

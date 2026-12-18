@@ -1,4 +1,7 @@
 import path from "node:path";
+export { configureWorkerGitHub } from "./worker-github-login.js";
+import { portableWorker } from "../portable-worker.js";
+import { beginWorkerGitHubLogin, workerLoginName } from "./worker-github-login.js";
 
 import type { CommandContext } from "../commands/index.js";
 import { getHostGitHubToken } from "./github-credentials.js";
@@ -16,8 +19,8 @@ import { checkHostTool } from "../host-tools.js";
  *
  * It drives the same `gh` every GitHub feature runs: the toolchain's pinned
  * copy, which Orkestrator installs with the agent CLIs, or one on PATH. `gh`
- * keeps the login wherever it always does (Keychain or `~/.config/gh`); this
- * module never sees the token.
+ * keeps ordinary host logins in its regular configuration. Portable workers
+ * publish a staged login to their own private configuration on the volume.
  */
 
 export const GITHUB_HOSTNAME = "github.com";
@@ -27,6 +30,8 @@ const LOGIN_TOTAL_TIMEOUT_MS = 16 * 60_000;
 
 export interface GitHubCliStatus {
   installed: boolean;
+  workerAccount?: string;
+  workerContainers?: boolean;
   /** `gh` holds a login for github.com. Always false when it is not installed. */
   authenticated: boolean;
   /** This runtime may sign `gh` in. False in isolated test profiles. */
@@ -55,6 +60,14 @@ export async function getGitHubCliStatus(context: CommandContext): Promise<GitHu
   ]);
   return {
     installed,
+    ...(portableWorker()
+      ? {
+          workerContainers: config.global.containerGitHubCredential === "host-cli",
+          workerAccount: authenticated
+            ? await workerLoginName(path.join(context.storage.getDataDir(), "worker-github"))
+            : undefined,
+        }
+      : {}),
     authenticated,
     canSignIn: installed && context.runtimeFlavor !== "agent-test",
     reminderDismissed: config.global.githubCliReminderDismissed === true,
@@ -104,6 +117,12 @@ export async function startGitHubCliLogin(
         options.shimDirectory ??
           path.join(context.storage.agentAccounts.agentAccountsDirectory(), ".login-shim"),
       );
+      if (portableWorker())
+        return beginWorkerGitHubLogin(
+          context,
+          gitHubCliLoginCommand(context.runtime.gitHubCli, shim),
+          { spawnImpl: options.spawnImpl, totalTimeoutMs: LOGIN_TOTAL_TIMEOUT_MS },
+        );
       return beginAgentAccountLogin(
         "github",
         gitHubCliLoginCommand(context.runtime.gitHubCli, shim),
@@ -113,10 +132,12 @@ export async function startGitHubCliLogin(
         },
       );
     },
-    () =>
-      context.runtime.prMonitor.viewerPermissions.rotateScope("local-gh", () =>
-        context.storage.githubHostLoginCompleted(),
-      ),
+    portableWorker()
+      ? undefined
+      : () =>
+          context.runtime.prMonitor.viewerPermissions.rotateScope("local-gh", () =>
+            context.storage.githubHostLoginCompleted(),
+          ),
   );
 }
 

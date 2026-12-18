@@ -10,6 +10,7 @@ import type { GitHubCloneRepositoryList } from "@orkestrator/protocol/github-clo
 import type { Project } from "../models.js";
 import { runRemoteGit } from "./noninteractive-env.js";
 import { runCommand } from "../shell.js";
+import { workerGitHubEnvironment } from "../portable-worker.js";
 import { StorageService } from "../storage/service.js";
 
 let root: string;
@@ -266,6 +267,58 @@ test("host login pushes an SSH origin and copies a private HTTPS project without
   await expect(
     runRemoteGit("fetch", ["origin"], { cwd: clone, github: { storage, gitHubCli } }),
   ).rejects.toThrow("gh auth login");
+}, 30_000);
+
+test("a worker terminal clones an SSH remote over HTTPS, pushes and loses access on removal", async () => {
+  selectHost("host_token");
+  const bin = path.join(root, "bin");
+  // Use the worker's helper and live configuration with only the remote
+  // transport and credential lookup replaced. No host gh or network access.
+  await fs.writeFile(
+    path.join(bin, "gh"),
+    `#!/bin/sh
+set -eu
+test "$*" = "auth git-credential get" || exit 0
+grep -q gho_worker_fixture "$GH_CONFIG_DIR/hosts.yml" || exit 1
+echo username=x-access-token
+echo password=gho_worker_fixture
+`,
+    { mode: 0o755 },
+  );
+  const env = {
+    ...process.env,
+    ...workerGitHubEnvironment(storage.getDataDir()),
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ALLOW_PROTOCOL: "https",
+    PATH: bin + path.delimiter + process.env.PATH,
+    GH_TOKEN: undefined,
+    GITHUB_TOKEN: undefined,
+    FAKE_EXPECTED_PASSWORD: "gho_worker_fixture",
+  };
+  await storage.setWorkerGitHub("gho_worker_fixture", false);
+  const cwd = path.join(root, "worker");
+  await runCommand("git", ["clone", "git@github.com:pat-owner/private.git", cwd], { env });
+  await runCommand(
+    "git",
+    [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ],
+    { env, cwd },
+  );
+  await runCommand("git", ["push", "origin", "HEAD:main"], { env, cwd });
+  await runCommand("git", ["fetch", "origin"], { env, cwd });
+  expect(await fs.readFile(path.join(cwd, ".git/config"), "utf8")).not.toContain(
+    "gho_worker_fixture",
+  );
+  await storage.setWorkerGitHub(null, false);
+  await expect(runCommand("git", ["fetch", "origin"], { env, cwd })).rejects.toThrow();
 }, 30_000);
 
 test("a signed-out private clone explains how to supply credentials", async () => {

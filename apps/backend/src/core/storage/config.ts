@@ -1420,6 +1420,32 @@ export class ConfigRepository {
     });
   }
 
+  /** The portable worker has its own gh login directory. Use the normal
+   * sensitive writer, replacing its recovery copy too on every rotation.
+   * Commit a delivery intent even when the container source did not change. */
+  async setWorkerGitHub(
+    token: string | null | undefined,
+    containers: boolean | undefined,
+    user = "x-access-token",
+  ): Promise<void> {
+    await this.enqueueConfigMutation(async () => {
+      const config = await this.loadOwnConfig();
+      const hosts = this.files.workerGitHubFile();
+      if (token !== undefined)
+        await this.context.saveSensitiveJson(
+          hosts,
+          token ? { "github.com": { oauth_token: token, user, git_protocol: "https" } } : {},
+          { backup: false },
+        );
+      delete config.global.githubToken;
+      config.global.useHostGitHubCredentials = true;
+      if (containers !== undefined || config.global.containerGitHubCredential !== "host-cli")
+        config.global.containerGitHubCredential = containers ? "host-cli" : "none";
+      await this.persistConfig(config, { newGitHubIntent: true });
+      this.context.changes.announce("config", "app");
+    });
+  }
+
   async setGitHubToken(token: string | null): Promise<AppConfig> {
     return this.enqueueConfigMutation(async () => {
       const config = await this.loadOwnConfig();

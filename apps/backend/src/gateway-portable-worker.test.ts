@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { OrkestratorGateway } from "./gateway.js";
 import { loadPortableGatewayToken } from "./gateway-support-extra.js";
-import { PAIR_PATH } from "./core/portable-worker.js";
+import { WORKER_GITHUB_PATH, PAIR_PATH } from "./core/portable-worker.js";
 
 // A portable worker's gateway: its boot credential comes only from private
 // tmpfs, its pairing endpoint is narrow, and it refuses credential copies for
@@ -58,7 +58,9 @@ describe("the portable worker's boot credential", () => {
   });
 });
 
-async function startWorkerGateway() {
+async function startWorkerGateway(
+  applyWorkerGitHub?: (token: string | null, containers: boolean) => Promise<void>,
+) {
   const runtime = tempDir("ork-worker-runtime-");
   const dataDir = tempDir("ork-worker-data-");
   writeFileSync(path.join(runtime, "gateway-auth.json"), JSON.stringify({ token: TOKEN }));
@@ -85,7 +87,15 @@ async function startWorkerGateway() {
     controlPort: 0,
     env: { ORKESTRATOR_PORTABLE_WORKER: "1" },
     allowNonTailscaleBind: true,
+    backendHello: async () => ({
+      installationId: "bk_worker",
+      generation: "gen",
+      appVersion: "1",
+      profile: {} as never,
+    }),
     nodeHooks: {
+      controllerAttached: (id: string) => id === "bk_attached",
+      applyWorkerGitHub,
       authenticateGrant: (candidate: string) => (candidate === GRANT ? Date.now() + 60_000 : null),
       noteControllerContact: () => {},
       isPortalOriginAllowed: () => false,
@@ -105,6 +115,49 @@ async function startWorkerGateway() {
 }
 
 describe("a portable worker's gateway", () => {
+  test("GitHub delivery needs a paired controller, matching installation and one-use grant", async () => {
+    const values: (string | null)[] = [];
+    const { info, invoke } = await startWorkerGateway(async (value) => {
+      values.push(value);
+    });
+    const post = (body: object, bearer = TOKEN, id = "bk_attached") =>
+      fetch(new URL(WORKER_GITHUB_PATH, info.browserUrl!), {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + bearer,
+          "x-orkestrator-controller": id,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ installationId: "bk_worker", generation: "gen", ...body }),
+      });
+    const begin = { trusted: true };
+    const transfer = { token: "ghp_fake", containers: true };
+    expect((await post(begin, GRANT)).status).toBe(403);
+    expect((await post(begin, TOKEN, "bk_other")).status).toBe(403);
+    expect((await post({ ...begin, installationId: "bk_other" })).status).toBe(403);
+    expect((await post(transfer)).status).toBe(403);
+    const grant = (await post(begin)).headers.get("x-orkestrator-github");
+    expect(grant).toBeTruthy();
+    expect((await post({ ...transfer, grant, token: "lin_api_fixture" })).status).toBe(403);
+    const applied = await post({ ...transfer, grant });
+    expect(applied.status).toBe(204);
+    expect(await applied.text()).toBe("");
+    expect((await post({ ...transfer, grant })).status).toBe(403);
+    for (const command of [
+      "connect_linear",
+      "set_worker_github_access",
+      "configure_worker_github",
+      "set_github_token",
+      "set_cursor_api_key",
+      "create_credential_connection",
+    ])
+      expect((await invoke({ command, args: transfer })).status).toBe(403);
+    const stale = (await post(begin)).headers.get("x-orkestrator-github");
+    expect((await post({ trusted: false })).status).toBe(204);
+    expect((await post({ ...transfer, grant: stale })).status).toBe(403);
+    expect(values).toEqual(["ghp_fake", null]);
+  });
+
   test("serves with the tmpfs credential and refuses to rotate it", async () => {
     const { gateway, info } = await startWorkerGateway();
     expect(info.token).toBe(TOKEN);

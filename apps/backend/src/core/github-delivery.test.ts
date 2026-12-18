@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -84,6 +84,28 @@ async function waitForDelivery() {
   }
   throw new Error("Delivery did not complete");
 }
+
+test("portable worker shares its local login only on opt-in and clears inactive containers on sign-out", async () => {
+  const { storage } = context;
+  const login = path.join(root, "worker-github", "hosts.yml");
+  host = async () => JSON.parse(await readFile(login, "utf8"))["github.com"]?.oauth_token ?? "";
+  await storage.setWorkerGitHub("gho_fixture", false);
+  expect((await stat(login)).mode & 0o777).toBe(0o600);
+  await reconcileGithubDelivery(context);
+  expect(writes.at(-1)).toBe("");
+  await storage.setWorkerGitHub(undefined, true);
+  await reconcileGithubDelivery(context);
+  expect(writes.at(-1)).toBe("gho_fixture");
+  await storage.setWorkerGitHub("gho_rotated", true);
+  await reconcileGithubDelivery(context);
+  expect(writes.at(-1)).toBe("gho_rotated");
+  await storage.setWorkerGitHub(null, false);
+  await reconcileGithubDelivery(context);
+  expect(writes.at(-1)).toBe("");
+  expect(await host()).toBe("");
+  expect(await readFile(login + ".bak.1", "utf8")).not.toContain("gho_");
+  expect(JSON.stringify(await githubDeliverySnapshot(context, 0))).not.toContain("gho_");
+});
 
 test("a disconnected save survives restart, an inactive environment and a concurrent replacement", async () => {
   await commands.get("patch_global_config")!(

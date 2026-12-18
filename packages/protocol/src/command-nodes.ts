@@ -88,6 +88,12 @@ export interface NodeAttachmentState {
   attachedAt?: string;
 }
 
+export type WorkerGitHubSource = "command" | "dedicated";
+export interface WorkerGitHubAccess {
+  source: WorkerGitHubSource;
+  containers: boolean;
+}
+
 /** Stored registry entry. Only the command node's backend ever holds `credential`. */
 export interface NodeRecord {
   nodeId: BackendId;
@@ -95,6 +101,8 @@ export interface NodeRecord {
   routes: NodeRoute[];
   routeOrder: RouteId[];
   credential: { token: string } | null;
+  /** Sensitive registry only. Never transfer this policy in a handover. */
+  workerGitHub?: (WorkerGitHubAccess & { token?: string }) | null;
   profileCache?: CachedBackendProfile;
   /** Hostname-derived name shown before the first verified hello. */
   fallbackName: string;
@@ -284,12 +292,15 @@ export interface NodeView {
   /** Present after `forget_node` while the detach is still pending. */
   detachPending?: boolean;
   /**
-   * The machine is a portable worker (paired with a worker session). It never
-   * receives saved logins or connections, so pickers leave it out of
+   * The machine is a portable worker (paired with a worker session).
+   * Even with GitHub access, pickers leave it out of
    * credential-copying choices such as connecting Linear. Absent otherwise
    * and from a command node that predates it.
    */
   portableWorker?: true;
+  /** Command-node transfer policy only. Worker-local device sign-in is independent. */
+  workerGitHub?: WorkerGitHubAccess;
+  workerGitHubSync?: "pending" | "unavailable" | "failed" | "synced";
 }
 
 export interface NodeListResult {

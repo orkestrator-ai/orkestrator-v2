@@ -1,3 +1,4 @@
+import { changeWorkerGitHub } from "./worker-github.js";
 import {
   assertAdoptableEntry,
   assertHandoverTarget,
@@ -108,6 +109,8 @@ export interface NodeServiceOptions {
   /** `--command-node`: registration is always enabled (the desktop's local backend). */
   forceRegistration?: boolean;
   portable?: boolean;
+  resolveGitHub?: () => Promise<string | undefined>;
+  clearWorkerGitHub?: () => Promise<void>;
   /** Origins clients load this node's portal from; registered on each leaf. */
   portalOrigins?: () => string[];
   /** One SSH provider per node (tunnels and prompts are per node); `null` when SSH is unavailable. */
@@ -515,6 +518,7 @@ export class NodeService {
     }
     // Retry cleanup even if a previous detach removed the attachment but failed to persist.
     await this.inheritedSettings.forget(controllerId);
+    if (this.options.portable && result.detached) await this.options.clearWorkerGitHub?.();
     return { detached: result.detached };
   }
 
@@ -639,7 +643,10 @@ export class NodeService {
 
   /** This node's inheritable settings changed: send them to every connected leaf. */
   syncSettingsToLeaves(): void {
-    for (const link of this.links.values()) this.syncSettingsTo(link);
+    for (const link of this.links.values()) {
+      this.syncSettingsTo(link);
+      if (link.transport()?.portableWorker) void link.github.sync();
+    }
   }
 
   /**
@@ -791,6 +798,25 @@ export class NodeService {
     return this.getNode(record.nodeId);
   }
 
+  async setWorkerGitHubAccess(args: Record<string, unknown>): Promise<NodeView> {
+    await this.assertCanRegister();
+    const id = await this.mutateRegistry((registry) => {
+      this.assertHandoverEditable(registry);
+      const node = registry.nodes.find((entry) => entry.nodeId === args.nodeId);
+      if (!node) throw new Error("That worker is not registered.");
+      const updated = changeWorkerGitHub(node, args);
+      return {
+        next: {
+          ...registry,
+          nodes: registry.nodes.map((entry) => (entry === node ? updated : entry)),
+        },
+        result: node.nodeId,
+      };
+    });
+    await this.links.get(id)?.github.sync();
+    return this.getNode(id);
+  }
+
   async updateNode(args: Record<string, unknown>): Promise<NodeView> {
     const nodeId = args.nodeId;
     const routes = args.routes === undefined ? undefined : parseNodeRoutes(args.routes);
@@ -799,6 +825,7 @@ export class NodeService {
       throw new Error("Expected enabled to be a boolean.");
     }
     let pairedOrigin: string | undefined;
+    let sameSession = false;
     if (isPairCode(token)) {
       // Local checks first (repeated in the mutation below for concurrent
       // changes), so an edit this node would refuse never consumes the code.
@@ -811,6 +838,7 @@ export class NodeService {
       const target = routes ?? node.routes;
       pairedOrigin = workerOrigin(target).origin;
       token = await exchangePairCode(token!, target, this.options.fetchImpl);
+      sameSession = token === node.credential?.token;
       const hello = await this.identify(target, [], token);
       if (hello.installationId !== nodeId)
         throw new Error("That code belongs to a different worker.");
@@ -844,6 +872,7 @@ export class NodeService {
         result: undefined,
       };
     });
+    if (sameSession) return this.reconnectNode(nodeId);
     return this.getNode(nodeId);
   }
 
@@ -1680,6 +1709,23 @@ export class NodeService {
       }),
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
       ssh: this.sshFor(nodeId),
+      resolveGitHub: this.options.resolveGitHub,
+      onGitHubChange: () => this.publishNodes(),
+      onGitHubRevoked: (worker) =>
+        this.mutateRegistry((current) => {
+          const saved = current.nodes.find((entry) => entry.nodeId === worker.nodeId);
+          if (saved?.workerGitHub !== null || saved.credential?.token !== worker.credential?.token)
+            return { next: null, result: undefined };
+          const cleared = { ...saved };
+          delete cleared.workerGitHub;
+          return {
+            next: {
+              ...current,
+              nodes: current.nodes.map((entry) => (entry === saved ? cleared : entry)),
+            },
+            result: undefined,
+          };
+        }),
       ...(this.options.timers ? { timers: this.options.timers } : {}),
       ...(this.options.heartbeatMs ? { heartbeatMs: this.options.heartbeatMs } : {}),
       onChange: () => {
@@ -1856,7 +1902,16 @@ export class NodeService {
     };
     if (node.profileCache?.colorToken) view.colorToken = node.profileCache.colorToken;
     if (node.lastConnectedAt) view.lastConnectedAt = node.lastConnectedAt;
-    if (workerSession(node.credential?.token)) view.portableWorker = true;
+    if (workerSession(node.credential?.token)) {
+      view.portableWorker = true;
+      if (node.workerGitHub)
+        view.workerGitHub = {
+          source: node.workerGitHub.source,
+          containers: node.workerGitHub.containers,
+        };
+      if (node.workerGitHub !== undefined)
+        view.workerGitHubSync = link?.connected ? (link.github.state ?? "pending") : "pending";
+    }
     return view;
   }
 

@@ -3,6 +3,7 @@ import type {
   NodeRoute,
   NodeStatus,
   NodeView,
+  WorkerGitHubSource,
 } from "@orkestrator/protocol/command-nodes";
 import { parseNodeRefusal } from "@orkestrator/protocol/command-nodes";
 import { NO_ARGS, nodesApi } from "@/lib/node-scope/domains/nodes";
@@ -56,6 +57,16 @@ export async function updateNode(input: {
   token?: string;
 }): Promise<NodeView> {
   return nodes().update_node({ ...input });
+}
+
+export async function setWorkerGitHubAccess(input: {
+  nodeId: string;
+  trusted: boolean;
+  source?: WorkerGitHubSource;
+  containers?: boolean;
+  token?: string;
+}): Promise<NodeView> {
+  return nodes().set_worker_github_access({ ...input });
 }
 
 export async function reconnectNode(nodeId: string): Promise<NodeView> {

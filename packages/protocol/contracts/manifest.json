@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1160,
-    "defined": 1160,
+    "commands": 1162,
+    "defined": 1162,
     "untyped": 0,
     "events": 49
   },
@@ -1583,6 +1583,15 @@
       "critical": [],
       "argsDigest": "sha256:033833e4f9992559dcc96f448b478a7615a5b4fe624fc5c8d058ecc38c3f69ea",
       "resultDigest": "sha256:83d1332fed0360e6f80bae6a7ddc905bc31b65de3775c7a977edec08adb647db"
+    },
+    "configure_worker_github": {
+      "domain": "agent-servers",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:cb7bbc1f66fee06c891d9040980b89d418987f16aa971056ad46baced084d4b9",
+      "resultDigest": "sha256:6bc4bf3ce09e7b19cc4c9cc529e0aa0aa69aec45aae6e8b3bdcb4a2e12c996b4"
     },
     "confirm_auto_pipeline": {
       "domain": "pipelines",
@@ -3946,7 +3955,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
-      "resultDigest": "sha256:9e8141c0765d1b8c170734363e54c312d157c81a23eef1eba64999bcc275de03"
+      "resultDigest": "sha256:6bc4bf3ce09e7b19cc4c9cc529e0aa0aa69aec45aae6e8b3bdcb4a2e12c996b4"
     },
     "get_github_delivery": {
       "domain": "docker",
@@ -8840,6 +8849,15 @@
       "critical": [],
       "argsDigest": "sha256:15a55b47c2bdcd95e0e1d9b5089615e82f71fd9d9ed68f0d5712e24ffe37308b",
       "resultDigest": "sha256:7346775a916d918751c6c577a13030bd88340eeb3405efed58bc26d182695249"
+    },
+    "set_worker_github_access": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:af848f3d46ffd5f7f96a40441ad97fb48b8390cc6092574dc02c379aa64959bb",
+      "resultDigest": "sha256:5ef537ef4e6f52867e307d740b16b7a131ac30bcc58301e8e8192b933f838923"
     },
     "settle_linear_writes": {
       "domain": "ticket-sync",

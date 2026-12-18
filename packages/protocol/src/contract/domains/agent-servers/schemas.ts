@@ -392,6 +392,8 @@ export const AgentPluginCatalogSchema = openRecord({
 
 /** `GitHubCliStatus` (github-cli-setup.ts). */
 export const GitHubCliStatusSchema = openRecord({
+  workerAccount: optionalString,
+  workerContainers: optionalBoolean,
   installed: Schema.Boolean,
   authenticated: Schema.Boolean,
   canSignIn: Schema.Boolean,

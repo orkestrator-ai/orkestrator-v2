@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import * as github from "@/lib/backend";
 import * as federation from "@/components/federation/FederationProvider";
 import * as machineViews from "@/components/federation/useMachineViews";
 import type { MachineView } from "@/lib/federation/aggregate";
@@ -87,6 +88,41 @@ describe("CreateEnvironmentDialog target machine", () => {
     expect(screen.queryByText("Git worktree on Studio") !== null).toBe(true);
     expect(screen.queryByText(/your machine/) === null).toBe(true);
     expect(remoteView.mock.calls.some(([nodeId]) => nodeId === LEAF)).toBe(true);
+  });
+
+  test("the portable worker warning leads to device sign-in and disappears with shared access", async () => {
+    federated();
+    const status = spyOn(github, "getGitHubCliStatus").mockResolvedValue({
+      authenticated: false,
+      installed: true,
+      canSignIn: true,
+      workerContainers: false,
+      reminderDismissed: false,
+    });
+    spyOn(github, "getGitHubCliLogin").mockResolvedValue({ state: "idle" });
+    const node = { nodeId: LEAF, portableWorker: true, displayName: "Studio" };
+    const summary = spyOn(federation, "usePortalNode").mockReturnValue({ view: node } as never);
+    const leaf = new FakeNodeClient({ nodeId: LEAF });
+    const view = renderInNodeScope(<></>, { role: "leaf", client: leaf });
+    view.scope
+      .store(configStore)
+      .setState({ config: appCommandStore(configStore).getState().config });
+    view.rerender(dialog());
+    expect(await screen.findByRole("button", { name: "Sign in to GitHub" })).toBeTruthy();
+    expect(status).toHaveBeenCalledWith(LEAF);
+    const help = screen.getByText("GitHub settings for Studio");
+    fireEvent.click(help);
+    expect(screen.getByText(/Settings → Machines → Studio → GitHub access/)).toBeTruthy();
+    expect(screen.getByText(/admin access to this Docker host/)).toBeTruthy();
+    summary.mockReturnValue({
+      view: {
+        ...node,
+        workerGitHub: { source: "command", containers: true },
+        workerGitHubSync: "synced",
+      },
+    } as never);
+    view.rerender(dialog());
+    expect(screen.queryByText("GitHub settings for Studio") === null).toBe(true);
   });
 
   test("without federation the type hint names no machine", () => {

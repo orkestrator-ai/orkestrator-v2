@@ -41,6 +41,8 @@ sees only its provisioned copy, never a host install on `PATH`.
 | --- | --- |
 | `installed` | `checkHostTool(context, "gh")` |
 | `authenticated` | `gh auth token --hostname github.com` printed a token; always false when not installed |
+| `workerAccount` | Portable worker's device login name, when available |
+| `workerContainers` | Whether a portable worker shares its login with containers |
 | `canSignIn` | Installed, and the runtime is not an agent-test profile |
 | `reminderDismissed` | The global `githubCliReminderDismissed` flag |
 
@@ -64,8 +66,17 @@ code lasts 15 minutes; the login is given 16.
 - `open`/`xdg-open`, `BROWSER` and `GH_BROWSER` point at a no-op shim, so the
   renderer opens the page. That also works from a browser client on another
   machine.
-- `gh` stores the token where it always does. The backend never reads the
-  token during sign-in, and the CLI output is never logged.
+- On ordinary hosts `gh` stores the token where it always does. The backend
+  never reads the token during that sign-in. CLI output is never logged.
+- A [portable worker](portable-worker.md#github-access) stages the device
+  login in a private temporary `GH_CONFIG_DIR` with HTTPS Git and file storage.
+  Only successful approval publishes the github.com login through the sensitive
+  writer. Cancellation discards the staging directory. The worker points local
+  tools at the live directory on the volume and sets a github.com-only Git
+  credential helper and SSH-to-HTTPS rewrites. New calls read the current
+  login, so a sign-out takes effect without restarting the terminal.
+  `configure_worker_github` handles sign-out and container sharing without
+  accepting or returning credentials.
 - An agent-test profile isolates the host's GitHub configuration, so
   `startGitHubCliLogin` refuses to run there.
 

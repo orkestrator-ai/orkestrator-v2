@@ -102,6 +102,13 @@ test("a build that failed after the last read still counts once its machine is o
   });
   await expect(admit(home, request(b))).rejects.toThrow(`may hold ${first.id}`);
   expect(b.started).toBe(0);
+  // A newer partial inventory cannot rule out the recorded dispatch either.
+  home.h.storage.publicOperations.editTicketOperations("ticket-evidence", (rows) => {
+    const read = rows.find((row) => row.nodeId === a.nodeId)!;
+    read.readAt = Date.now() + 1;
+    read.truncated = true;
+  });
+  await expect(admit(home, request(b))).rejects.toThrow(`may hold ${first.id}`);
   // Back online, a fresh read resolves it: the failed copy is fenced instead.
   a.online = true;
   expect(await admit(home, request(b))).toMatchObject({ taskId: "issue" });

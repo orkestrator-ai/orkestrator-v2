@@ -6,6 +6,7 @@ import {
   fenceTicketBuildCommand,
   listBuildPipelinesCommand,
 } from "@orkestrator/protocol/contract/domains/pipelines";
+import { NodeOutcomeUnknownError, NodeUnavailableError } from "./nodes/index.js";
 import { intentFingerprint } from "./public-api/operation-ledger.js";
 import { buildAdmissionKey } from "./build-pipeline/index.js";
 import { applyTicketFence } from "./ticket-fences.js";
@@ -216,20 +217,18 @@ export async function checkOtherCopies(
     const nodeId = node.nodeId;
     if (explicit && nodeId !== destination) continue;
     // Project summaries may be initialising or truncated: read the list itself.
-    let projects: unknown = null;
+    const target = isBackendId(nodeId) && context.nodes.link(nodeId);
     try {
-      projects = await link(context, nodeId).invokeCommand(getProjectsCommand, {});
-    } catch {
-      projects = null;
-    }
-    if (Array.isArray(projects)) {
+      if (!target) throw new NodeUnavailableError(unavailable);
+      const projects: unknown = await target.invokeCommand(getProjectsCommand, {});
+      if (!Array.isArray(projects)) throw new Error(unavailable);
       for (const project of projects as { id?: unknown; gitUrl?: unknown }[]) {
         if (typeof project?.id !== "string") throw new Error(unavailable);
         const hint = repositoryHint(typeof project.gitUrl === "string" ? project.gitUrl : "");
         if (!matches(hint, nodeId, project.id)) continue;
         // Taken before the read: a build recorded after it is newer than this evidence.
         const readAt = Date.now();
-        const records = await link(context, nodeId).invokeCommand(listBuildPipelinesCommand, {
+        const records = await target.invokeCommand(listBuildPipelinesCommand, {
           projectId: project.id,
           omitDetail: true,
         });
@@ -247,20 +246,20 @@ export async function checkOtherCopies(
         judge(nodeId, project.id, copies, true);
       }
       continue;
+    } catch (error) {
+      // A peer can disconnect during either read. Never bypass the destination
+      // scan, an actual conflict, or malformed records from a responding peer.
+      if (
+        nodeId === destination ||
+        !(error instanceof NodeUnavailableError || error instanceof NodeOutcomeUnknownError)
+      )
+        throw error;
     }
-    // Offline. Its own dispatch would fail, so only other machines matter.
-    if (nodeId === destination) continue;
-    // A truncated last-known list cannot show which of its projects match.
-    if (node.truncated) throw new Error(`${unavailable} (${nodeId})`);
+    // A shared repository or incomplete inventory is not a claim on every
+    // ticket. Only positive evidence of this attempt can block another node.
     const known = evidence.filter((row) => row.nodeId === nodeId);
-    for (const project of node.projects) {
-      if (!matches(project.repositoryHint, nodeId, project.ref.projectId)) continue;
-      if (!known.some((row) => row.projectId === project.ref.projectId))
-        throw new Error(`${unavailable} (${nodeId} was never read)`);
-    }
     for (const row of known) {
       if (!matches(row.hint, nodeId, row.projectId)) continue;
-      if (row.truncated) throw new Error(`${unavailable} (${nodeId})`);
       judge(nodeId, row.projectId, row.copies, false);
     }
     // A build this node admitted there after the last read (it may have
@@ -269,7 +268,7 @@ export async function checkOtherCopies(
     for (const row of admissions) {
       if (!dispatchedCopy(row, self, nodeId, source, wanted)) continue;
       const read = known.find((item) => item.projectId === row.projectId);
-      if (!read || read.readAt <= (row.dispatchedAt ?? 0))
+      if (!read || read.truncated || read.readAt <= (row.dispatchedAt ?? 0))
         throw new Error(`${unavailable} (${nodeId} may hold ${row.pipelineId})`);
     }
   }

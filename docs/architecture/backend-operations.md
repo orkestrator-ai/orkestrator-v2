@@ -413,14 +413,16 @@ Every launch, the coordinator's included, runs the same checks before it
 reserves: the destination's outcome probe and a scan of every other copy of
 the repository (`ticket-admission-copies.ts`). The scan reads each node's
 projects and pipelines itself rather than trusting portal summaries, and
-records what it found per node and project (`ticket-evidence`). It fails
-closed when a node's project list is truncated or a pipeline record cannot be
-read. An offline node is judged from its last evidence: it blocks only the
-same ticket, and blocks everything only when it holds a matching project it
-has never been read for. A build this command node dispatched to that node
-after its last read (one that has failed or finished since, and could be
-restarted while offline) also counts, from the admission ledger and from the
-evidence it updates on each recorded outcome, until a newer read resolves it.
+records what it found per node and project (`ticket-evidence`). The
+destination must answer, and malformed project or pipeline records still
+stop the launch. If another machine is offline or loses its connection
+during either read, only evidence of the same ticket attempt blocks the
+launch. A shared project, a missing first read or a truncated inventory
+alone cannot block unrelated work. This means a build absent from both
+the saved evidence and the admission ledger can go undetected until the
+machine reconnects. A recorded dispatch still counts until a newer complete
+read resolves it, even if it failed or finished and could be restarted
+offline.
 A copy built from before the ledger counts like a ledger row. An active copy
 refuses the launch and names the machine, unless it is in the destination's
 own project under the launch's admission key, which the destination's build

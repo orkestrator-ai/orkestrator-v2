@@ -6,6 +6,7 @@ import {
   DISPATCH_SETTLE_MS,
   reconcileTicketAdmissions,
 } from "../ticket-admission.js";
+import { NodeOutcomeUnknownError } from "../nodes/index.js";
 import { isNotStarted } from "../ticket-admission-copies.js";
 import { applyTicketFence, guardReactivation } from "../ticket-fences.js";
 import {
@@ -58,11 +59,30 @@ test("an offline machine fences only the tickets it was last seen holding", asyn
   await fixture.restartHome();
   expect(await admit(home, request(b, "z"))).toMatchObject({ taskId: "z" });
   await expect(admit(home, request(b, "x"))).rejects.toThrow("unavailable");
-  // A machine whose matching project was never read cannot be judged.
+  // A shared project alone is no evidence of a competing build.
   c.summaryProjects = [
     { ref: { nodeId: c.nodeId, projectId: c.project.id }, repositoryHint: HINT },
   ];
-  await expect(admit(home, request(b, "w"))).rejects.toThrow("never read");
+  expect(await admit(home, request(b, "w"))).toMatchObject({ taskId: "w" });
+  home.h.storage.publicOperations.editTicketOperations("ticket-evidence", (rows) => {
+    rows.find((row) => row.nodeId === a.nodeId)!.truncated = true;
+  });
+  expect(await admit(home, request(b, "v"))).toMatchObject({ taskId: "v" });
+  await expect(admit(home, request(b, "x"))).rejects.toThrow("may hold");
+});
+
+test("a connection lost reading pipelines falls back to known copies only on a non-destination", async () => {
+  const { home, leaves, request } = await fleet(2);
+  const [a, b] = [leaves[0]!, leaves[1]!];
+  const old = await seed(a, ticketInput(a.project.id, "x"), "complete");
+  expect(await admit(home, request(b, "w"))).toMatchObject({ taskId: "w" });
+  a.h.commands.set("list_build_pipelines", async () => {
+    throw new NodeOutcomeUnknownError("lost connection");
+  });
+  expect(await admit(home, request(b, "y"))).toMatchObject({ taskId: "y" });
+  await expect(admit(home, request(a, "z"))).rejects.toThrow("lost connection");
+  expect(a.started).toBe(0);
+  await expect(admit(home, request(b, "x"))).rejects.toThrow(`may hold ${old.id}`);
 });
 
 test("a newer admission fences a failed copy against restart, and releases it if it never ran", async () => {
@@ -125,7 +145,12 @@ test("a deleted pipeline or a dispatch that never arrived releases its reservati
 });
 
 test("a local start refused before saving releases the ticket for a corrected start", async () => {
-  const { home } = await fleet(0);
+  const { home, leaves } = await fleet(1);
+  const peer = leaves[0]!;
+  peer.online = false;
+  peer.summaryProjects = [
+    { ref: { nodeId: peer.nodeId, projectId: peer.project.id }, repositoryHint: HINT },
+  ];
   const input = ticketInput(home.project.id);
   await expect(
     admitTicket(home.h.context, input, null, "first", async () => {
@@ -268,8 +293,12 @@ test("coordinator launches recover by association, release definite failures and
 });
 
 test("a coordinator launch to another machine reads its copies and needs outcome reads", async () => {
-  const { home, leaves } = await fleet(2);
-  const [a, b] = leaves as [(typeof leaves)[0], (typeof leaves)[0]];
+  const { home, leaves } = await fleet(3);
+  const [a, b, offline] = [leaves[0]!, leaves[1]!, leaves[2]!];
+  offline.online = false;
+  offline.summaryProjects = [
+    { ref: { nodeId: offline.nodeId, projectId: offline.project.id }, repositoryHint: HINT },
+  ];
   const base = { delegationBaseBranch: "main", delegationBaseCommit: "a".repeat(40) };
   const input = { ...ticketInput(b.project.id, "t", "kanban"), ...base };
   await seed(a, { ...ticketInput(a.project.id, "t", "kanban"), ...base }, "creating-environment");

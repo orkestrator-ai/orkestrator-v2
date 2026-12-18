@@ -170,13 +170,27 @@ map to them). A channel also installs every more stable channel's releases.
      3. It calls `quitAndInstall(true, true)`, which relaunches on AppImage too.
      4. `registerBackendShutdown` holds `will-quit` until the backend has
         drained and exited, for at most `BACKEND_EXIT_WAIT_MS` (20 s).
-   - **Standalone:**
-     1. It copies the release's launcher into place.
-     2. It points `previous` at the old release. When switching Bun, it
-        atomically replaces `service.json` with the new runtime and the old
-        release's rollback settings. It then points `current` at the new release.
-     3. It writes `restart-requested`.
+   - **Standalone:** these steps run under the data directory's activation
+     lock (`withActivationLock`), which `service install` also takes.
+     1. It checks that `service.json` and `current` are still what the job
+        started with. A service reinstalled meanwhile (for example with
+        `--skip-start`) wins: the job fails and changes nothing.
+     2. It writes `restart-requested`, then copies the release's launcher into
+        place.
+     3. It points `previous` at the old release and atomically replaces
+        `service.json` with the runtime the new release runs on and a fresh
+        `rollbackTarget`: the old release's version, Bun and effective
+        arguments. Every version change refreshes it, also when the Bun is
+        reused, so a later rollback never gets a runtime recorded by an older
+        install. A portable worker keeps its `service.json`. It then points
+        `current` at the new release.
      4. It shuts the backend down.
+
+     An error in steps 2–3 restores the previous `service.json` and
+     `previous` link and removes `restart-requested`, so the backend that keeps
+     serving and an ordinary reboot both stay on the current release and its
+     runtime. A process that dies in between leaves `current` equal to
+     `previous`, which the launcher restores (step 4 below).
 7. **Settling.** After publishing readiness, the next backend settles the job from evidence, and
    never resumes it. Standalone settlement requires its instance descriptor,
    which is what the launcher observes:
@@ -239,8 +253,9 @@ the service:
    and a scripted install only print it. It stays advice: a `tailscaled` running
    as this user needs no operator, so nothing refuses to install.
 1. It installs the release.
-2. It points `current` at the release.
-3. It copies `bin/orkestrator-launcher.js` to `<dataDir>/backend/launcher.js`.
+2. Under the activation lock the self-updater also takes, it copies
+   `bin/orkestrator-launcher.js` to `<dataDir>/backend/launcher.js`.
+3. It points `current` at the release.
 4. It records the Bun running the command, and the serve arguments, in
    `service.json`. It records the release it replaced, including its Bun path,
    Bun version and effective serve arguments, as `rollbackTarget`.
@@ -299,13 +314,20 @@ The CLI build takes `version` from `mise.toml` and checks it against the CLI's
 Bun's official `SHASUMS256.txt`, checked in under
 `tests/fixtures/bun-release/` for that version. The package covers macOS and
 Linux on arm64 and x64, including Linux musl and x64 baseline builds for hosts
-without confirmed AVX2 support.
+without confirmed AVX2 support. On Linux the musl choice follows the libc the
+running Bun was linked against, read from its ELF program interpreter; an
+Alpine marker or the musl and glibc loaders present decide only when that
+cannot be read.
 
 The updater fetches only the matching archive from
 `https://github.com/oven-sh/bun/releases/download/bun-v<version>/<filename>`.
 It verifies the SHA-256 before extracting the executable, checks that
 `bun --version` reports the exact pin and installs it at
-`<dataDir>/backend/bun/<version>/bun`. A missing or inconsistent pin,
+`<dataDir>/backend/bun/<version>/bun`. An executable already published there
+that still reports the pin is reused without a download, so a retry after a
+cancelled or failed job does not depend on GitHub. Each release install
+stages in its own temporary directories, so a cancelled job that is still
+unwinding cannot remove a retry's files. A missing or inconsistent pin,
 unsupported host, failed download, bad checksum or failed probe stops the job
 before the service settings or links change. The running backend keeps serving.
 The update leaves the user's PATH, mise and global Bun alone. Keep the original
@@ -332,6 +354,10 @@ The launcher works like this:
    `current`. The restored release runs with its prior arguments, so an install
    that added a flag the old release rejects cannot leave it failing on every
    boot. Older rollback records with only arguments keep the service's Bun.
+   If `service.json` cannot be rewritten, the launcher logs it and boots the
+   restored release with the recorded Bun anyway. The installed entry likewise
+   runs as installed when `service.json` is missing or unreadable or names no
+   existing absolute Bun.
 5. When the backend exits after `restart-requested`, the launcher starts the
    new `current` at once.
 6. SIGTERM and SIGINT are passed to the backend, and the launcher exits with

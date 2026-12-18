@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   activateRelease,
   linkedVersion,
+  nextRollbackTarget,
   readServiceConfig,
   runFile,
   RELEASE_RUNTIME_PATH,
@@ -52,6 +53,7 @@ function runner(
   supportsWorker = false,
   bunPins?: unknown,
   probeVersion?: string,
+  beforeFrozen?: () => Promise<void>,
 ) {
   const binaries: string[] = [];
   const calls: string[][] = [];
@@ -62,6 +64,7 @@ function runner(
       return probeVersion ? { stdout: probeVersion, stderr: "" } : runFile(file, args, options);
     if (args[0] === "install") {
       if (args.includes("--frozen-lockfile")) {
+        await beforeFrozen?.();
         expect(args).toContain("--ignore-scripts");
         expect(await Bun.file(path.join(options.cwd!, "bun.lock")).text()).toBe("fixture lock");
         return { stdout: "", stderr: "" };
@@ -113,6 +116,7 @@ async function setup(
     latest?: string;
     tags?: Record<string, string>;
     fetchImpl?: typeof fetch;
+    beforeFrozen?: () => Promise<void>;
   } = {},
 ) {
   const layout = standaloneLayout(dataDir);
@@ -141,6 +145,7 @@ async function setup(
     options.supportsWorker,
     options.bunPins,
     options.probeVersion,
+    options.beforeFrozen,
   );
   const updater = createStandaloneUpdater({
     service,
@@ -369,6 +374,8 @@ describe("createStandaloneUpdater", () => {
     const retry = service.requestUpdate({ requestedVersion: "2.22.0" });
     await until(() => shutdown.mock.calls.length > 0);
     expect(calls.filter((args) => args[0] === "install")).toHaveLength(2);
+    // The retry reuses the Bun the cancelled job verified and published.
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
     const bun = path.join(layout.root, "bun/1.4.5/bun");
     expect(readServiceConfig(layout)?.bun).toBe(bun);
     cleanups.pop()!();
@@ -379,6 +386,220 @@ describe("createStandaloneUpdater", () => {
     await until(() => restarted.shutdown.mock.calls.length > 0);
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(restarted.binaries).toEqual([bun, bun, bun, bun]);
+  });
+
+  test("a same-Bun update records the outgoing release's runtime, replacing a stale record", async () => {
+    const { layout, service, shutdown } = await setup();
+    // 2.22.0 first ran on another Bun; a reinstall of 2.21.1 left its record.
+    await activateRelease(layout, "2.22.0");
+    await activateRelease(layout, "2.21.1");
+    const config = readServiceConfig(layout)!;
+    await writeServiceConfig(layout, {
+      ...config,
+      args: ["--port", "4000"],
+      rollbackTarget: { version: "2.22.0", bun: "/old/bun", bunVersion: "1.4.0", args: ["--old"] },
+    });
+    service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => shutdown.mock.calls.length > 0);
+    expect(readServiceConfig(layout)).toMatchObject({
+      bun: "/usr/local/bin/bun",
+      bunVersion: "1.4.3",
+      args: ["--port", "4000"],
+      rollbackTarget: {
+        version: "2.21.1",
+        bun: "/usr/local/bin/bun",
+        bunVersion: "1.4.3",
+        args: ["--port", "4000"],
+      },
+    });
+    expect(linkedVersion(layout.previous)).toBe("2.21.1");
+    expect(linkedVersion(layout.current)).toBe("2.22.0");
+  });
+
+  test("a downgrade, a re-upgrade and the next update leave a rollback to the last runtime", async () => {
+    const options = { engines: ">=1.4.5", bunPins: pins };
+    const first = await setup({ ...options, currentVersion: "2.22.0" });
+    const { layout } = first;
+    const y = path.join(layout.root, "bun/1.4.5/bun");
+    // 2.22.0 ran on x. `service install 2.21.1` moved to y (as the installer does).
+    await activateRelease(layout, "2.22.0");
+    await writeServiceConfig(layout, {
+      version: 1,
+      dataDir,
+      bun: "/x/bun",
+      bunVersion: "1.4.6",
+      args: ["--x-flag"],
+      installedAt: "2026-10-16T00:00:00Z",
+    });
+    const reinstalled = readServiceConfig(layout);
+    const rollbackTarget = nextRollbackTarget(layout, reinstalled, "2.22.0", "2.21.1");
+    await activateRelease(layout, "2.21.1");
+    await mkdir(path.dirname(y), { recursive: true });
+    await writeFile(y, "#!/bin/sh\necho 1.4.5\n", { mode: 0o700 });
+    await writeServiceConfig(layout, {
+      version: 1,
+      dataDir,
+      bun: y,
+      bunVersion: "1.4.5",
+      args: [],
+      rollbackTarget,
+      installGeneration: "reinstall",
+      installedAt: "2026-10-17T00:00:00Z",
+    });
+    cleanups.pop()!();
+    // Self-update back to 2.22.0 with y, then on to 2.23.0 with y.
+    for (const [from, to] of [
+      ["2.21.1", "2.22.0"],
+      ["2.22.0", "2.23.0"],
+    ] as const) {
+      const step = await setup({ ...options, currentVersion: from, latest: to });
+      step.service.requestUpdate({ requestedVersion: to });
+      await until(
+        () =>
+          step.shutdown.mock.calls.length > 0 || step.service.snapshot().job?.state === "failed",
+      );
+      expect(step.service.snapshot().job?.error ?? null).toBeNull();
+      cleanups.pop()!();
+    }
+    expect(readServiceConfig(layout)).toMatchObject({
+      bun: y,
+      bunVersion: "1.4.5",
+      rollbackTarget: { version: "2.22.0", bun: y, bunVersion: "1.4.5", args: [] },
+    });
+  });
+
+  test("a failed activation withdraws the restart and leaves the running release selected", async () => {
+    const fetchImpl = mock(async () => new Response(zip));
+    const { layout, service, shutdown } = await setup({
+      engines: ">=1.4.5",
+      bunPins: pins,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    await activateRelease(layout, "2.21.0");
+    await activateRelease(layout, "2.21.1");
+    const before = await Bun.file(layout.serviceFile).text();
+    // A directory where the launcher goes makes activation fail after the
+    // restart marker was written.
+    await mkdir(path.join(layout.launcher, "occupied"), { recursive: true });
+    const job = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => service.job(job.id)?.state === "failed");
+    expect(await Bun.file(layout.serviceFile).text()).toBe(before);
+    expect(linkedVersion(layout.current)).toBe("2.21.1");
+    expect(linkedVersion(layout.previous)).toBe("2.21.0");
+    expect(existsSync(layout.restartMarker)).toBe(false);
+    expect(shutdown).not.toHaveBeenCalled();
+    // A retry once the cause is gone activates normally.
+    await rm(layout.launcher, { recursive: true });
+    service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => shutdown.mock.calls.length > 0);
+    expect(linkedVersion(layout.current)).toBe("2.22.0");
+    expect(readServiceConfig(layout)?.bun).toBe(path.join(layout.root, "bun/1.4.5/bun"));
+  });
+
+  test("an unwritable restart marker fails before anything is switched", async () => {
+    const { layout, service, shutdown } = await setup({
+      engines: ">=1.4.5",
+      bunPins: pins,
+      fetchImpl: (async () => new Response(zip)) as unknown as typeof fetch,
+    });
+    await activateRelease(layout, "2.21.1");
+    const before = await Bun.file(layout.serviceFile).text();
+    await mkdir(path.join(layout.restartMarker, "occupied"), { recursive: true });
+    const job = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => service.job(job.id)?.state === "failed");
+    expect(await Bun.file(layout.serviceFile).text()).toBe(before);
+    expect(linkedVersion(layout.current)).toBe("2.21.1");
+    expect(existsSync(layout.launcher)).toBe(false);
+    expect(shutdown).not.toHaveBeenCalled();
+  });
+
+  for (const change of ["generation", "arguments", "current"] as const) {
+    test(`a reinstall while the update waits for idle wins (${change})`, async () => {
+      const { layout, service, shutdown } = await setup();
+      await activateRelease(layout, "2.21.0");
+      await activateRelease(layout, "2.21.1");
+      let idle = false;
+      let reads = 0;
+      service.setReaders({
+        impact: async () => {
+          reads += 1;
+          return {
+            workingAgents: idle ? 0 : 1,
+            waitingAgents: 0,
+            unknownAgents: 0,
+            activePipelines: 0,
+            terminals: 0,
+            hostServers: 0,
+            measuredAt: new Date().toISOString(),
+          };
+        },
+      });
+      const job = service.requestUpdate({ requestedVersion: "2.22.0", drain: "when-idle" });
+      await until(() => reads >= 2);
+      // `service install --skip-start` publishes a newer install meanwhile.
+      const config = readServiceConfig(layout)!;
+      if (change === "current") await activateRelease(layout, "2.21.0");
+      await writeServiceConfig(layout, {
+        ...config,
+        ...(change === "arguments" ? { args: ["--port", "4100"] } : {}),
+        installGeneration: change === "arguments" ? undefined : "newer-install",
+      });
+      const reinstalled = await Bun.file(layout.serviceFile).text();
+      const current = linkedVersion(layout.current);
+      idle = true;
+      await until(() => service.job(job.id)?.state === "failed");
+      expect(service.job(job.id)?.error).toContain("reinstalled");
+      expect(await Bun.file(layout.serviceFile).text()).toBe(reinstalled);
+      expect(linkedVersion(layout.current)).toBe(current);
+      expect(existsSync(layout.restartMarker)).toBe(false);
+      expect(existsSync(layout.launcher)).toBe(false);
+      expect(shutdown).not.toHaveBeenCalled();
+    });
+  }
+
+  test("a cancel during the Bun download cannot disturb a same-version retry", async () => {
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve));
+    let downloads = 0;
+    // The first download ignores the abort, like an extraction in progress.
+    const fetchImpl = mock(async () => {
+      downloads += 1;
+      if (downloads === 1) await firstHeld;
+      return new Response(zip);
+    });
+    let releaseRetry!: () => void;
+    const retryHeld = new Promise<void>((resolve) => (releaseRetry = resolve));
+    let frozen = 0;
+    const { layout, service, shutdown } = await setup({
+      engines: ">=1.4.5",
+      bunPins: pins,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      beforeFrozen: async () => {
+        frozen += 1;
+        await retryHeld;
+      },
+    });
+    await activateRelease(layout, "2.21.1");
+    const first = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => downloads === 1);
+    service.cancelUpdate(first.id);
+    const retry = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await until(() => frozen === 1);
+    // Both jobs' temporary directories exist; the cancelled one now unwinds.
+    expect((await readdir(layout.releases)).length).toBe(4);
+    expect(downloads).toBe(2);
+    releaseFirst();
+    const unwound = async () => (await readdir(layout.releases)).length === 2;
+    for (let tries = 0; !(await unwound()); tries += 1) {
+      if (tries > 300) throw new Error("the cancelled job did not unwind");
+      await Bun.sleep(5);
+    }
+    releaseRetry();
+    await until(() => shutdown.mock.calls.length > 0);
+    expect(shutdown).toHaveBeenCalledTimes(1);
+    expect(service.job(retry.id)?.state).toBe("restarting");
+    expect(linkedVersion(layout.current)).toBe("2.22.0");
+    expect(await readdir(layout.releases)).toEqual(["2.22.0"]);
   });
 
   for (const failure of [

@@ -85,8 +85,10 @@ async function setup(options: {
   previous?: string;
   lastReady?: string;
   args?: string[];
-  rollbackTarget?: { version: string; args: string[] };
+  rollbackTarget?: { version: string; args: string[]; bun?: string; bunVersion?: string };
   installGeneration?: string;
+  /** Occupy the launcher's service.json temporary path, so rewriting it fails. */
+  blockServiceWrite?: boolean;
 }): Promise<void> {
   const root = path.join(dataDir, "backend");
   await symlink(path.join(root, "releases", options.current), path.join(root, "current"));
@@ -100,7 +102,7 @@ async function setup(options: {
       installGeneration: options.installGeneration,
       dataDir,
       bun: options.bun ?? process.execPath,
-      bunVersion: Bun.version,
+      bunVersion: options.bun ? "1.4.5" : Bun.version,
       args: options.args ?? [],
       ...(options.rollbackTarget ? { rollbackTarget: options.rollbackTarget } : {}),
     }),
@@ -111,7 +113,21 @@ async function setup(options: {
       JSON.stringify({ version: 1, lastReadyVersion: options.lastReady, bootAttempts: {} }),
     );
   }
-  launcher = spawn(process.execPath, [LAUNCHER, dataDir], {
+  // `exec` keeps the shell's PID, which names the launcher's temporary file.
+  const command = options.blockServiceWrite
+    ? [
+        "/bin/sh",
+        [
+          "-c",
+          'mkdir -p "$1/backend/service.json.$$.tmp/occupied" && exec "$2" "$3" "$1"',
+          "sh",
+          dataDir,
+          process.execPath,
+          LAUNCHER,
+        ],
+      ]
+    : [process.execPath, [LAUNCHER, dataDir]];
+  launcher = spawn(command[0] as string, command[1] as string[], {
     stdio: "ignore",
     env: {
       ...process.env,
@@ -308,6 +324,132 @@ describe("orkestrator-launcher", () => {
     expect(await restored.exited).toBe(0);
     expect((await new Response(restored.stdout).text()).trim()).toBe(`${restored.pid} serve`);
     expect(readJson(path.join(root, "service.json"))).toMatchObject({ bun, bunVersion: "9.0.0" });
+  });
+
+  /** Runtimes that log `<name> <command>` and run the test's Bun. */
+  async function runtimes(root: string, ...names: string[]) {
+    const log = path.join(root, "invocations");
+    const files: Record<string, string> = {};
+    for (const name of names) {
+      files[name] = path.join(root, name);
+      await writeFile(
+        files[name],
+        `#!/bin/sh\necho "${name} $2" >> "${log}"\nexec "${process.execPath}" "$@"\n`,
+        { mode: 0o700 },
+      );
+    }
+    return { files, invocations: () => readFileSync(log, "utf8").trim().split("\n") };
+  }
+
+  test("a crash between publishing the runtime and switching current boots the old Bun", async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-crash-window-"));
+    const root = path.join(dataDir, "backend");
+    await release("1.0.0", "good");
+    await release("2.0.0", "good");
+    const { files, invocations } = await runtimes(root, "old", "next");
+    // activateRelease moved previous and published service.json, then stopped.
+    await setup({
+      current: "1.0.0",
+      previous: "1.0.0",
+      bun: files.next,
+      args: ["--new-flag"],
+      rollbackTarget: { version: "1.0.0", args: [], bun: files.old, bunVersion: "1.4.4" },
+    });
+    const state = () => readJson(path.join(root, "launcher-state.json"));
+    await until(() => state()?.lastReadyVersion === "1.0.0");
+    expect(invocations()).toEqual(["old toolchain", "old serve"]);
+    expect(readJson(path.join(root, "service.json"))).toMatchObject({
+      bun: files.old,
+      bunVersion: "1.4.4",
+      args: ["--new-flag"],
+    });
+  }, 30_000);
+
+  test("an unwritable service.json still boots the restored release with its Bun", async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-restore-write-"));
+    const root = path.join(dataDir, "backend");
+    await release("1.0.0", "refuse:--new-flag");
+    const { files, invocations } = await runtimes(root, "old", "next");
+    await setup({
+      current: "1.0.0",
+      previous: "1.0.0",
+      bun: files.next,
+      args: ["--new-flag"],
+      rollbackTarget: { version: "1.0.0", args: [], bun: files.old, bunVersion: "1.4.4" },
+      blockServiceWrite: true,
+    });
+    const state = () => readJson(path.join(root, "launcher-state.json"));
+    await until(() => state()?.lastReadyVersion === "1.0.0");
+    expect(invocations()).toEqual(["old toolchain", "old serve"]);
+    expect(launcher?.exitCode).toBeNull();
+    // The record is repaired by a later boot; this one ran regardless.
+    expect(readJson(path.join(root, "service.json"))).toMatchObject({ bun: files.next });
+  }, 30_000);
+
+  test("rollback after a downgrade and re-upgrade keeps the Bun the restored release last ran", async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-rollback-chain-"));
+    const root = path.join(dataDir, "backend");
+    await release("2.0.0", "good");
+    await release("3.0.0", "crash");
+    const { files, invocations } = await runtimes(root, "x", "y");
+    // 2.0.0 first ran on x; a reinstall of 1.0.0 moved to y, and the self-update
+    // back to 2.0.0 and on to 3.0.0 kept y. Each version change records the
+    // outgoing release's runtime, so the record names y, not x.
+    await setup({
+      current: "3.0.0",
+      previous: "2.0.0",
+      lastReady: "2.0.0",
+      bun: files.y,
+      rollbackTarget: { version: "2.0.0", args: [], bun: files.y, bunVersion: "1.4.5" },
+    });
+    const state = () => readJson(path.join(root, "launcher-state.json"));
+    await until(() => !!state()?.rollback && state()?.bootFailure === null);
+    expect(invocations()).toEqual(
+      ["y", "y", "y"].flatMap((name) => [`${name} toolchain`, `${name} serve`]),
+    );
+    expect(readJson(path.join(root, "service.json"))).toMatchObject({ bun: files.y });
+  }, 30_000);
+
+  test("the entry runs as installed when the service record or its Bun is unusable", async () => {
+    dataDir = await mkdtemp(path.join(tmpdir(), "ork-launcher-entry-guard-"));
+    const dir = await release("2.0.0", "good");
+    const root = path.join(dataDir, "backend");
+    const pkg = path.join(dir, "node_modules/orkestrator");
+    const entry = path.join(pkg, "bin/orkestrator.js");
+    await copyFile(path.join(import.meta.dir, "../bin/orkestrator.js"), entry);
+    await writeFile(path.join(pkg, "package.json"), JSON.stringify({ version: "2.0.0" }));
+    // A stand-in bundle: reaching it proves the entry did not throw first.
+    await mkdir(path.join(pkg, "dist"));
+    await writeFile(
+      path.join(pkg, "dist/client.js"),
+      `export const classifyInvocation = (argv) => ({ mode: "client", argv });
+export const runClientProcess = async (argv) => { console.log("bundle " + argv[0]); return 0; };
+`,
+    );
+    await symlink(dir, path.join(root, "current"));
+    const service = path.join(root, "service.json");
+    for (const record of [
+      null,
+      "{not json",
+      JSON.stringify({ bun: path.join(root, "deleted/bun"), bunVersion: "1.4.5" }),
+      JSON.stringify({ bun: "relative/bun", bunVersion: "1.4.5" }),
+      JSON.stringify({ bun: 42 }),
+      "null",
+    ]) {
+      await rm(service, { force: true });
+      if (record !== null) await writeFile(service, record);
+      for (const args of [
+        ["serve", "--standalone-updater", root],
+        ["toolchain", "install", "--data-dir", dataDir],
+      ]) {
+        const child = Bun.spawn([process.execPath, entry, ...args], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(await child.exited).toBe(0);
+        expect((await new Response(child.stdout).text()).trim()).toBe(`bundle ${args[0]}`);
+      }
+    }
   });
 
   test("forwards SIGTERM and exits with the backend", async () => {

@@ -14,12 +14,24 @@
  *     desktop-service                explicit Electron opt-in, removed on uninstall
  *     launcher-state.json            boot attempts, boot failures, rollback evidence
  *     restart-requested              the backend exited to be restarted
+ *     .activation-lock/              held while an install or update activates
  *     launcher.js                    the launcher, copied from the release
  */
 import { lstatSync, existsSync, readFileSync, readlinkSync } from "node:fs";
-import { copyFile, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { runCommand } from "./command-capture.js";
+import { createProcessOwnerLock } from "./process-owner-lock.js";
 
 export * from "./instance-process.js";
 
@@ -457,13 +469,13 @@ export async function installRelease(
   const run = options.run ?? runFile;
   const timeoutMs = 20 * 60 * 1000;
   await mkdir(layout.releases, { recursive: true });
-  const staging = path.join(layout.releases, `.staging-${version}-${process.pid}`);
-  const fetching = `${staging}-fetch`;
-  await rm(staging, { recursive: true, force: true });
-  await rm(fetching, { recursive: true, force: true });
-  await mkdir(staging, { recursive: true });
-  await mkdir(fetching, { recursive: true });
+  // Unique per call: a cancelled install of this version can still be
+  // unwinding (a Bun download has no abort point inside extraction) while a
+  // retry starts, and its cleanup must not remove the retry's files.
+  const staging = await mkdtemp(path.join(layout.releases, `.staging-${version}-`));
+  let fetching: string | null = null;
   try {
+    fetching = await mkdtemp(path.join(layout.releases, `.fetch-${version}-`));
     await writeReleaseManifest(fetching, version);
     await run(
       options.bun,
@@ -542,7 +554,7 @@ export async function installRelease(
     await rename(staging, target);
   } finally {
     await rm(staging, { recursive: true, force: true });
-    await rm(fetching, { recursive: true, force: true });
+    if (fetching) await rm(fetching, { recursive: true, force: true });
   }
   return target;
 }
@@ -557,21 +569,94 @@ async function pointLink(link: string, target: string): Promise<void> {
 /**
  * Makes `version` current and remembers what was current as `previous`, so
  * the launcher can fall back. Each link moves by one rename.
+ *
+ * With `config`, the new service configuration is published after the
+ * fallback link and before the current link. A crash in between leaves
+ * current === previous, the launcher's rollback case. An error that returns
+ * here instead undoes what was published, so the backend that keeps serving,
+ * and an ordinary reboot, still see the release that is current with the
+ * runtime it ran with.
  */
 export async function activateRelease(
   layout: StandaloneLayout,
   version: string,
-  // Publish the runtime after the fallback link, before the current link. A
-  // crash in between leaves current === previous, the launcher's rollback case.
   config?: StandaloneServiceConfig,
 ): Promise<void> {
   const target = releaseDirectory(layout, version);
   const before = linkedVersion(layout.current);
-  if (before && before !== version) {
-    await pointLink(layout.previous, releaseDirectory(layout, before));
+  const priorPrevious = await readlink(layout.previous).catch(() => null);
+  const priorConfig = config ? await readText(layout.serviceFile) : null;
+  let movedPrevious = false;
+  let wroteConfig = false;
+  try {
+    if (before && before !== version) {
+      await pointLink(layout.previous, releaseDirectory(layout, before));
+      movedPrevious = true;
+    }
+    if (config) {
+      await writeServiceConfig(layout, config);
+      wroteConfig = true;
+    }
+    await pointLink(layout.current, target);
+  } catch (error) {
+    // Configuration first: restoring it alone already keeps the running
+    // release on its own runtime if the link cannot be restored.
+    if (wroteConfig) {
+      await (
+        priorConfig === null
+          ? rm(layout.serviceFile, { force: true })
+          : writeAtomically(layout.serviceFile, priorConfig)
+      ).catch(() => undefined);
+    }
+    if (movedPrevious) {
+      await (
+        priorPrevious === null
+          ? rm(layout.previous, { force: true })
+          : pointLink(layout.previous, priorPrevious)
+      ).catch(() => undefined);
+    }
+    throw error;
   }
-  if (config) await writeServiceConfig(layout, config);
-  await pointLink(layout.current, target);
+}
+
+/** Removes the restart marker of an activation that did not happen. */
+export async function withdrawRestart(layout: StandaloneLayout): Promise<void> {
+  await rm(layout.restartMarker, { force: true });
+}
+
+const ACTIVATION_LOCK_WAIT_MS = 30_000;
+
+/**
+ * Runs `activate` while holding the data directory's activation lock, which
+ * `service install` and the self-updater both take around reading the service
+ * configuration and publishing the launcher, links and configuration. Without
+ * it, an update prepared before an operator's reinstall could publish its
+ * stale configuration over the newer install. The lock belongs to a live
+ * process only: a crashed holder's lock is reclaimed, never expired by age.
+ */
+export async function withActivationLock<T>(
+  layout: StandaloneLayout,
+  activate: () => Promise<T>,
+  options: { waitMs?: number; pollMs?: number } = {},
+): Promise<T> {
+  await mkdir(layout.root, { recursive: true });
+  const acquire = createProcessOwnerLock(layout.root, "activation");
+  const deadline = Date.now() + (options.waitMs ?? ACTIVATION_LOCK_WAIT_MS);
+  let release = acquire();
+  while (!release) {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        "Another service install or update is activating a release in this data directory. Try again when it finishes.",
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 50));
+    release = acquire();
+  }
+  try {
+    return await activate();
+  } finally {
+    release();
+  }
 }
 
 /** Copies the release's launcher into place; the service runs that stable copy. */

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,7 +25,13 @@ function followServiceBun() {
   const current = path.join(root, "current");
   if (!existsSync(current) || realpathSync(current) !== path.resolve(packageRoot, "../..")) return;
   const file = path.join(root, "service.json");
-  const service = JSON.parse(readFileSync(file, "utf8"));
+  let service;
+  try {
+    service = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return; // No usable service record: run as installed, as before.
+  }
+  if (!service || typeof service !== "object") return;
   const previous = path.join(root, "previous");
   const target = service.rollbackTarget;
   if (
@@ -39,15 +45,24 @@ function followServiceBun() {
     service.bun = target.bun;
     service.bunVersion = target.bunVersion;
     const temporary = `${file}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(service, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, file);
+    try {
+      writeFileSync(temporary, `${JSON.stringify(service, null, 2)}\n`, { mode: 0o600 });
+      renameSync(temporary, file);
+    } catch {
+      try {
+        rmSync(temporary, { force: true });
+      } catch {}
+    }
   }
-  if (
-    service.bun !== process.execPath &&
-    realpathSync(service.bun) !== realpathSync(process.execPath)
-  ) {
-    process.execve(service.bun, [service.bun, ...process.argv.slice(1)], process.env);
+  const bun = service.bun;
+  if (typeof bun !== "string" || !path.isAbsolute(bun) || !existsSync(bun)) return;
+  let same;
+  try {
+    same = bun === process.execPath || realpathSync(bun) === realpathSync(process.execPath);
+  } catch {
+    return;
   }
+  if (!same) process.execve(bun, [bun, ...process.argv.slice(1)], process.env);
 }
 followServiceBun();
 

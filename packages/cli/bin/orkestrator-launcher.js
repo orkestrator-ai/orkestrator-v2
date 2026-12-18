@@ -152,8 +152,18 @@ function readService(version, previousVersion) {
       service.bun = target.bun;
       service.bunVersion = target.bunVersion;
       const temporary = `${layout.serviceFile}.${process.pid}.tmp`;
-      writeFileSync(temporary, `${JSON.stringify(service, null, 2)}\n`, { mode: 0o600 });
-      renameSync(temporary, layout.serviceFile);
+      try {
+        writeFileSync(temporary, `${JSON.stringify(service, null, 2)}\n`, { mode: 0o600 });
+        renameSync(temporary, layout.serviceFile);
+      } catch (error) {
+        // Boot the restored release anyway; the next boot retries the write.
+        try {
+          rmSync(temporary, { force: true });
+        } catch {}
+        log(
+          `could not record the restored runtime in ${layout.serviceFile}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
     return { ...service, args: target.args };
   }

@@ -18,6 +18,7 @@ import {
   installLauncher,
   installRelease,
   isNewerVersion,
+  linkedVersion,
   nextRollbackTarget,
   type ServiceBun,
   readServiceConfig,
@@ -26,6 +27,8 @@ import {
   runFile,
   satisfiesBunRange,
   STANDALONE_PACKAGE,
+  withActivationLock,
+  withdrawRestart,
   type CommandRunner,
   type StandaloneLayout,
 } from "@orkestrator/protocol/node/standalone-service";
@@ -47,7 +50,9 @@ const log = createLogger("updater");
  * dependency versions its published lockfile names (Bun verifies the integrity
  * of each tarball), smoke-runs it, installs its pinned toolchain before any
  * downtime, waits for the host to be idle when asked, counts down, then
- * switches `current`, marks the restart and shuts this backend down. The launcher starts the new release; if it never becomes ready
+ * (under the activation lock `service install` also takes, and only if no
+ * reinstall happened meanwhile) marks the restart, switches `current` and
+ * shuts this backend down. The launcher starts the new release; if it never becomes ready
  * the launcher rolls back, and the restored backend reports the job failed
  * from the launcher's evidence.
  */
@@ -169,6 +174,7 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
     try {
       const config = readServiceConfig(layout);
       if (!config) throw new Error(`${layout.serviceFile} is missing; reinstall the service`);
+      const currentAtStart = linkedVersion(layout.current);
       report({ state: "downloading", progressPercent: 0 });
       const selectedChannel = service.updateChannel();
       const target = job.requestedVersion ?? (await latestVersion(selectedChannel));
@@ -241,15 +247,36 @@ export function createStandaloneUpdater(options: StandaloneUpdaterOptions) {
       if (signal.aborted) return;
       const recorded = report({ state: "restarting" });
       if (recorded.job?.id !== job.id || recorded.job.state !== "restarting") return;
-      await installLauncher(layout, releaseDir);
-      const switchBun = runtime.bun !== config.bun || runtime.bunVersion !== config.bunVersion;
-      const rollbackTarget = nextRollbackTarget(layout, config, options.currentVersion, target);
-      await activateRelease(
-        layout,
-        target,
-        switchBun ? { ...config, ...runtime, rollbackTarget } : undefined,
-      );
-      await requestRestart(layout);
+      await withActivationLock(layout, async () => {
+        // An operator may have reinstalled the service while this job was
+        // preparing or waiting. Its configuration and links win.
+        const fresh = readServiceConfig(layout);
+        if (
+          JSON.stringify(fresh) !== JSON.stringify(config) ||
+          linkedVersion(layout.current) !== currentAtStart
+        ) {
+          throw new Error(
+            "The service was reinstalled while this update was preparing; the update was not applied.",
+          );
+        }
+        const switchBun = runtime.bun !== config.bun || runtime.bunVersion !== config.bunVersion;
+        // Every version change records what the outgoing release ran with,
+        // also when the Bun is reused: a record left by an older install would
+        // otherwise hand a later rollback a runtime and arguments that are
+        // not this release's. A portable worker's image owns its runtime.
+        const rollbackTarget = nextRollbackTarget(layout, config, options.currentVersion, target);
+        const next = portable && !switchBun ? undefined : { ...config, ...runtime, rollbackTarget };
+        // The marker goes first: once current moves, nothing may fail
+        // before this backend exits into the new release.
+        await requestRestart(layout);
+        try {
+          await installLauncher(layout, releaseDir);
+          await activateRelease(layout, target, next);
+        } catch (error) {
+          await withdrawRestart(layout).catch(() => undefined);
+          throw error;
+        }
+      });
       log.info("standalone.restarting", { target });
       options.shutdown();
     } catch (error) {

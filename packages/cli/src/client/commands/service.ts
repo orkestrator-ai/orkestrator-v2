@@ -502,25 +502,29 @@ export const serviceCommands: CommandSpec[] = [
       const logFile = path.join(layout.logs, "service.log");
       let connection: ServiceConnection | null = null;
       try {
-        await service.installLauncher(layout, releaseDir);
-        const rollbackTarget = service.nextRollbackTarget(
-          layout,
-          service.readServiceConfig(layout),
-          service.linkedVersion(layout.current),
-          version,
-        );
-        throwIfInterrupted(context.signal);
-        await service.activateRelease(layout, version);
         const installGeneration = randomUUID();
-        await service.writeServiceConfig(layout, {
-          installGeneration,
-          version: 1,
-          dataDir,
-          bun,
-          bunVersion,
-          args: serveArgs,
-          ...(rollbackTarget ? { rollbackTarget } : {}),
-          installedAt: new Date().toISOString(),
+        // The running backend's self-updater takes the same lock before it
+        // activates, and gives up when it finds this newer install.
+        await service.withActivationLock(layout, async () => {
+          await service.installLauncher(layout, releaseDir);
+          const rollbackTarget = service.nextRollbackTarget(
+            layout,
+            service.readServiceConfig(layout),
+            service.linkedVersion(layout.current),
+            version,
+          );
+          throwIfInterrupted(context.signal);
+          await service.activateRelease(layout, version);
+          await service.writeServiceConfig(layout, {
+            installGeneration,
+            version: 1,
+            dataDir,
+            bun,
+            bunVersion,
+            args: serveArgs,
+            ...(rollbackTarget ? { rollbackTarget } : {}),
+            installedAt: new Date().toISOString(),
+          });
         });
         await mkdir(layout.logs, { recursive: true });
         await mkdir(path.dirname(unit.file), { recursive: true });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { loseBunExitEvents } from "../testing/lost-exit.js";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -21,6 +21,7 @@ import {
   satisfiesBunRange,
   standaloneLayout,
   writeServiceConfig,
+  withActivationLock,
   type CommandRunner,
   type StandaloneServiceConfig,
 } from "./standalone-service.js";
@@ -416,4 +417,147 @@ test("an installer that returns after abort cannot publish a release", async () 
     }),
   ).rejects.toThrow("interrupted");
   expect(readdirSync(layout.releases)).toEqual([]);
+});
+
+test("a cancelled install still unwinding cannot delete a same-version retry's files", async () => {
+  const layout = standaloneLayout(dataDir);
+  const cancelled = new AbortController();
+  let releaseFirst!: () => void;
+  const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve));
+  let firstSelecting!: () => void;
+  const firstReachedSelect = new Promise<void>((resolve) => (firstSelecting = resolve));
+  // Like a Bun extraction, the selection ignores the abort until it finishes.
+  const first = installRelease(layout, "2.22.0", {
+    bun: "bun",
+    run: fakeInstall("2.22.0"),
+    signal: cancelled.signal,
+    selectBun: async () => {
+      firstSelecting();
+      await firstHeld;
+      return "bun";
+    },
+  });
+  await firstReachedSelect;
+  cancelled.abort(new Error("cancelled"));
+
+  let releaseRetry!: () => void;
+  const retryHeld = new Promise<void>((resolve) => (releaseRetry = resolve));
+  let retryFrozen!: () => void;
+  const retryReachedFrozen = new Promise<void>((resolve) => (retryFrozen = resolve));
+  const retry = installRelease(layout, "2.22.0", {
+    bun: "bun",
+    run: async (file, args, options) => {
+      if (args.includes("--frozen-lockfile")) {
+        retryFrozen();
+        await retryHeld;
+      }
+      return fakeInstall("2.22.0")(file, args, options);
+    },
+    selectBun: async () => "bun",
+  });
+  // The retry has fetched the package and is installing when the cancelled
+  // call unwinds and cleans up.
+  await retryReachedFrozen;
+  releaseFirst();
+  await expect(first).rejects.toThrow("cancelled");
+  releaseRetry();
+  expect(await retry).toBe(releaseDirectory(layout, "2.22.0"));
+  expect(readReleaseManifest(releaseDirectory(layout, "2.22.0"))?.version).toBe("2.22.0");
+  expect(readdirSync(layout.releases)).toEqual(["2.22.0"]);
+});
+
+describe("activation failure", () => {
+  const NOW = Date.parse("2026-12-18T00:00:00.000Z");
+  afterEach(() => setSystemTime());
+
+  test("restores the configuration and previous link when current cannot move", async () => {
+    const layout = standaloneLayout(dataDir);
+    await mkdir(layout.root, { recursive: true });
+    await activateRelease(layout, "2.21.0");
+    await activateRelease(layout, "2.21.1");
+    const original: StandaloneServiceConfig = {
+      version: 1,
+      dataDir,
+      bun: "/usr/local/bin/bun",
+      bunVersion: "1.4.3",
+      args: ["--port", "1"],
+      installGeneration: "install-1",
+      installedAt: "2026-10-16T00:00:00Z",
+    };
+    await writeServiceConfig(layout, original);
+    const before = await Bun.file(layout.serviceFile).text();
+    // pointLink stages `<link>.<pid>.<Date.now()>.tmp`; a non-empty directory
+    // there makes the current link's switch fail after service.json moved.
+    setSystemTime(new Date(NOW));
+    const blocker = `${layout.current}.${process.pid}.${NOW}.tmp`;
+    await mkdir(blocker, { recursive: true });
+    await writeFile(path.join(blocker, "occupied"), "");
+    await expect(
+      activateRelease(layout, "2.22.0", {
+        ...original,
+        bun: path.join(layout.root, "bun/1.4.5/bun"),
+        bunVersion: "1.4.5",
+        rollbackTarget: { version: "2.21.1", bun: original.bun, bunVersion: "1.4.3", args: [] },
+      }),
+    ).rejects.toThrow();
+    expect(await Bun.file(layout.serviceFile).text()).toBe(before);
+    expect(linkedVersion(layout.current)).toBe("2.21.1");
+    expect(linkedVersion(layout.previous)).toBe("2.21.0");
+  });
+
+  test("a first activation that fails leaves no previous link or configuration behind", async () => {
+    const layout = standaloneLayout(dataDir);
+    await mkdir(layout.root, { recursive: true });
+    await activateRelease(layout, "2.21.1");
+    setSystemTime(new Date(NOW));
+    const blocker = `${layout.current}.${process.pid}.${NOW}.tmp`;
+    await mkdir(blocker, { recursive: true });
+    await writeFile(path.join(blocker, "occupied"), "");
+    await expect(
+      activateRelease(layout, "2.22.0", {
+        version: 1,
+        dataDir,
+        bun: "/usr/local/bin/bun",
+        bunVersion: "1.4.5",
+        args: [],
+        installedAt: "2026-10-16T00:00:00Z",
+      }),
+    ).rejects.toThrow();
+    expect(existsSync(layout.serviceFile)).toBe(false);
+    expect(linkedVersion(layout.previous)).toBeNull();
+    expect(linkedVersion(layout.current)).toBe("2.21.1");
+  });
+});
+
+describe("activation lock", () => {
+  test("serializes holders and refuses after the wait", async () => {
+    const layout = standaloneLayout(dataDir);
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const held = new Promise<void>((resolve) => (releaseFirst = resolve));
+    let entered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => (entered = resolve));
+    const first = withActivationLock(layout, async () => {
+      entered();
+      order.push("first:start");
+      await held;
+      order.push("first:end");
+    });
+    await firstEntered;
+    await expect(
+      withActivationLock(layout, async () => order.push("refused"), { waitMs: 30, pollMs: 5 }),
+    ).rejects.toThrow("activating a release");
+    const second = withActivationLock(layout, async () => order.push("second"), { pollMs: 5 });
+    await Bun.sleep(20);
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first:start", "first:end", "second"]);
+    // A holder that threw still releases it.
+    await expect(
+      withActivationLock(layout, async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    expect(await withActivationLock(layout, async () => "free", { waitMs: 0 })).toBe("free");
+  });
 });

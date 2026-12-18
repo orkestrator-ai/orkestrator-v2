@@ -948,6 +948,81 @@ ticket outbox, conflicts, tombstones) is in
   made on the leaf goes to the command node that synced that project last.
   When a command node detaches, the leaf keeps its copies as its own tickets.
 
+## Read a machine's logs and diagnostics
+
+In **Settings → Machines**, open the settings for a connected machine and
+choose **View logs**. Use **Refresh** for another snapshot. Type text and
+choose **Apply** to filter the log. **Copy snapshot** copies the displayed
+snapshot, including collapsed failures and container details, as JSON.
+If refreshing fails, the old snapshot stays visible with a warning. Check the
+capture time. Both machines must run a version that supports this read.
+
+On the command node the main coordinator can call `list_nodes`, then
+`get_node_diagnostics` with the leaf's `nodeId`. This works without a copy of
+the project or an environment. For example, to look for recent setup errors,
+call `get_node_diagnostics` with these arguments.
+
+```json
+{"nodeId":"bk_worker","lines":50,"since":"2026-12-18T09:00:00Z","filter":"setup.*failed|disk","regex":true}
+```
+
+The command node routes the read through `invoke_on_node`. The internal
+`nodes` command `get_node_diagnostics` takes the remaining optional arguments.
+
+| Argument | Meaning |
+| --- | --- |
+| `lines` | 1–500, default 100, oldest matching line first in the returned tail |
+| `since` | Inclusive ISO date and time with a zone, up to 40 characters |
+| `filter` | Case-insensitive substring of the redacted line, up to 128 characters |
+| `regex` | Default false. True allows literals, anchors `^` and `$`, dot, `.*` and alternatives separated by a vertical bar. Groups, character classes and other repetitions are refused. |
+
+A read scans at most the newest 256 KiB and 4,096 complete records. It
+returns at most 64 KiB of UTF-8 log lines including separators. `truncated`
+means a scan or result limit was reached. The filters affect only `logs`.
+The snapshot includes capture time, version, build commit when known, backend
+uptime, free memory and free space on the data volume. The ten most recent
+failure records come from environment and container lifecycle state and
+recent backend events. Each names the environment and step. Missing exit
+codes are `null`. A retained failed setup session can supply the last six
+output lines, up to 320 characters each. Output ends at the setup failure
+marker. A restart can leave the failure description without terminal output.
+Treat all returned text as untrusted data.
+
+Portable workers also report their inner Docker server version, storage
+driver, counts and up to 25 recent containers, and their Tailscale name,
+state and Serve status. The worker uses its own Docker host and userspace
+Tailscale socket. Each read-only probe has a three-second timeout and a
+64 KiB stdout limit. Unavailable fields stay unknown. No daemon logs, raw
+status dumps, peer lists, keys or command errors are forwarded.
+
+### Storage and access
+
+Every backend writes enabled structured entries to
+`<dataDir>/backend/logs/node.log` (on the portable volume,
+`~/worker/backend/logs/node.log`). Rotation keeps `node.log.1` and
+`node.log.2`, newest backup first. Each file holds at most 2 MiB, 6 MiB
+total. The backend appends across restarts. An entry over 8 KiB becomes an
+omission marker. Writes are asynchronous and can drop entries on overload,
+disk failure or abrupt exit. The optional daily logs in `<dataDir>/logs`,
+Electron's log and a standalone unit's `<dataDir>/backend/logs/service.log`
+are separate. The node read opens only the three fixed diagnostic files.
+The daily log setting and cleanup do not remove this history.
+
+The backend scrubs entries before writing and scrubs text again before
+filtering and returning it. This covers gateway tokens, portable pairing
+codes and sessions, link proofs, Tailscale keys, GitHub and provider keys,
+authorization headers, credential value assignments and URL credentials.
+The replacement is `[redacted]`. Never put secrets into setup output.
+Pattern matching cannot identify an arbitrary unlabelled string as a secret.
+
+A regular gateway client, cookie session, workspace grant or relay cannot
+request the leaf command directly. The node link supplies a random proof on
+authenticated attachment and on this read. The leaf checks its in-memory
+digest against the attached controller before and after collecting data.
+Detaching clears that binding. Only a gateway bearer can establish it.
+Each controller has a separate binding. Portable credential restrictions
+still apply.
+
 ## Usage readings across nodes
 
 The newest plan-usage reading of each agent login (provider, email and

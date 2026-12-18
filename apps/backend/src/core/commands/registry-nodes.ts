@@ -19,6 +19,7 @@ import {
   fingerprintProjectFilesCommand,
   forgetNodeCommand,
   getNodeStatusCommand,
+  getNodeDiagnosticsCommand,
   getNodeSummariesCommand,
   getPortalLayoutCommand,
   getFileSyncMachinesCommand,
@@ -92,6 +93,7 @@ import type { CommandRegistrar } from "./registry-types.js";
 import { coordinatorDeliverNowResult, settleCoordinatorDeliverNow } from "../coordinator/index.js";
 import {
   approveSetupCommandsOnNodes,
+  readNodeDiagnostics,
   parseFileSyncNodeIds,
   parseFileSyncPath,
   parseFileSyncSource,
@@ -175,8 +177,10 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   });
 
   // Leaf side.
-  register(attachControllerCommand, async (args, context) => {
-    return nodes(context).attachController(args);
+  register(getNodeDiagnosticsCommand, readNodeDiagnostics);
+
+  register(attachControllerCommand, async (args, context, invocation) => {
+    return nodes(context).attachController(args, invocation?.diagnosticsLink);
   });
 
   // Called by a command node that forgets this node.

@@ -1,3 +1,4 @@
+import type { DiagnosticsLink } from "./diagnostics-link.js";
 import {
   assertAdoptableEntry,
   assertHandoverTarget,
@@ -409,7 +410,21 @@ export class NodeService {
    * Leaf side
    */
 
-  async attachController(args: Record<string, unknown>): Promise<AttachControllerResult> {
+  private readonly diagnosticsLinks = new Map<BackendId, string>();
+
+  admitsDiagnostics(link: DiagnosticsLink): boolean {
+    const id = link.controllerId;
+    return (
+      isBackendId(id) &&
+      this.diagnosticsLinks.get(id) === link.digest &&
+      this.attachments.controllers.some((entry) => entry.controllerId === id)
+    );
+  }
+
+  async attachController(
+    args: Record<string, unknown>,
+    link?: DiagnosticsLink,
+  ): Promise<AttachControllerResult> {
     const parsed = parseAttachControllerArgs(args);
     const selfId = await this.self();
     if (parsed.controllerId === selfId) {
@@ -472,6 +487,9 @@ export class NodeService {
     this.pendingContacts.delete(parsed.controllerId);
     const wasLeaf = this.isLeaf();
     this.attachments = next;
+    if (link && link.controllerId === parsed.controllerId) {
+      this.diagnosticsLinks.set(parsed.controllerId, link.digest);
+    }
     if (!wasLeaf) this.applyMode();
     this.emitStatus();
     return { nodeId: selfId, mode: this.mode() };
@@ -506,6 +524,7 @@ export class NodeService {
       return { next: value, result: { detached: true, value } };
     });
     this.attachments = result.value;
+    this.diagnosticsLinks.delete(controllerId);
     this.pendingContacts.delete(controllerId);
     this.lastPersistedContact.delete(controllerId);
     if (result.detached) {

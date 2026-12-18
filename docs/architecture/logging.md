@@ -337,7 +337,8 @@ and no site logs a stderr tail.
 | `storage` | `checkpoint.threshold-failed` | `warn` | A connection's `wal_autocheckpoint` could not be changed when its background checkpoint worker started, stopped or failed (`database`, `pages`, SQLite's `code`), usually because its file was removed before it was closed. The connection is skipped; the others are still updated, and the failure no longer escapes the worker's message handler. |
 
 The lines the [essential log](#the-essential-event-log) lists are always kept there;
-the rest reach disk only while **Save logs to disk** is on. A normal agent close
+the daily files depend on **Save logs to disk**. Enabled backend records also
+reach the [rotating node log](command-nodes.md#storage-and-access). A normal agent close
 also writes `agent.exited` at `warn`, on every session close, so filter on
 `requested=false` to find the exits nothing asked for. Stopping a turn sends
 `session/cancel` and keeps the process, so it writes no such line.
@@ -474,10 +475,10 @@ and its spacing constants in `storage/slow-operations.ts`, `SLOW_COMMAND_MS` and
 
 ## The essential event log
 
-With **Save logs to disk** off, which is the default, the saved log keeps nothing, so
-the first occurrence of a crash or a silent fallback would be lost. So a small event
-log is written **whatever that setting says**. This is a deliberate change from
-"nothing persisted unless enabled", and Settings says so.
+With **Save logs to disk** off, the default, daily log files are disabled.
+A small event log is written **whatever that setting says**. The separate
+[backend diagnostics log](command-nodes.md#storage-and-access) follows
+the backend log level and keeps up to 6 MiB even when daily logs are off.
 
 **The privacy rule is the point of the design.** Nobody chose to save this, so every
 entry is an event name and scalar fields. It holds no error message, no stack, no
@@ -1306,7 +1307,7 @@ interrupts a running agent.
 
 | Control | Config keys | Decides |
 | --- | --- | --- |
-| **Save logs to disk**, with retention | `debugLogging`, `debugLogRetentionDays` | Whether what is written reaches the log file, and for how long it stays. The [essential log](#the-essential-event-log) follows neither. |
+| **Save logs to disk**, with retention | `debugLogging`, `debugLogRetentionDays` | Whether daily files are written and how long they stay. The [essential log](#the-essential-event-log) and [node log](command-nodes.md#storage-and-access) follow neither. |
 | **Log detail** | `logDetail` (`level`, `areaLevels`), `logDetailKeepRaised`; `logDetailExpiresAt` is the backend's | What each process writes: a preset, a default level and levels by area. Raised detail goes back to `info` after 24 hours unless kept on. It cannot switch off an essential event. |
 
 An area covers its children unless a child has its own entry: `desktop=debug` also

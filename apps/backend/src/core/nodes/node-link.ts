@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { LINK_HEADER } from "./diagnostics-link.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
 import {
   BACKEND_CAPABILITIES,
@@ -184,6 +186,7 @@ const defaultTimers: NodeLinkTimers = {
 };
 
 export class NodeLink {
+  private readonly linkProof = "orklink_" + randomBytes(32).toString("base64url");
   private record: NodeRecord;
   private readonly deps: NodeLinkDeps;
   private readonly fetchImpl: typeof fetch;
@@ -661,6 +664,9 @@ export class NodeLink {
           "content-type": "application/json",
           ...(coded ? { "content-encoding": "gzip" } : {}),
           [CONTROLLER_HEADER]: this.deps.selfId,
+          ...(command === "attach_controller" || command === "get_node_diagnostics"
+            ? { [LINK_HEADER]: this.linkProof }
+            : {}),
         },
         body: coded
           ? new Uint8Array(coded.buffer as ArrayBuffer, coded.byteOffset, coded.byteLength)

@@ -156,6 +156,8 @@ export interface LoggerConfig {
   areaLevels: Readonly<Record<string, LogLevel>>;
   format: LogFormat;
   sink: LogSink;
+  /** Backend-only copy of enabled structured entries. Never raw process output. */
+  diagnosticsSink?: (record: LogRecord) => void;
   /** Set in the one process that owns the essential log file; see `essential-log.ts`. */
   essentialSink: EssentialLogSink | null;
   /**
@@ -448,7 +450,7 @@ export function escapeLogLine(line: string): string {
   );
 }
 
-function renderText(record: LogRecord): string {
+export function renderText(record: LogRecord): string {
   const tag = areaSpec(record.area)?.tag ?? record.area;
   const parts = [`[${tag}]`, record.event];
   if (record.fields) {
@@ -486,6 +488,11 @@ function deliver(record: LogRecord): boolean {
   } catch {
     // Logging never owns the operation being logged.
     delivered = false;
+  }
+  try {
+    config.diagnosticsSink?.(record);
+  } catch {
+    // A diagnostics write cannot fail delivery to the primary sink.
   }
   offerEssential(record);
   return delivered;

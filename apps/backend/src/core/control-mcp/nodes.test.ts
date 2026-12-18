@@ -91,6 +91,17 @@ function harness(
         };
         routed.push(inner);
         const answers: Record<string, unknown> = {
+          get_node_diagnostics: {
+            version: "2.42",
+            buildCommit: null,
+            capturedAt: "now",
+            freeDiskBytes: 10,
+            freeMemoryBytes: 20,
+            uptimeSeconds: 30,
+            logs: ["line"],
+            failures: [],
+            truncated: false,
+          },
           get_environment: { id: inner.args.environmentId, projectId: "p-leaf", name: "feature-a" },
           create_environment: { id: "e-new", status: "stopped" },
           get_pane_layout: { tabs: [] },
@@ -162,6 +173,33 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
         },
       ],
     });
+  });
+
+  test("diagnostics route by machine without any project lookup", async () => {
+    const { call, descriptions, calls, routed } = harness({ leafProjects: [] });
+    expect(descriptions.get("get_node_diagnostics")).toContain("64 KiB");
+    const input = {
+      nodeId: "bk_leaf",
+      lines: 12,
+      filter: "disk",
+      regex: false,
+      since: "2026-12-01T00:00:00Z",
+    };
+    expect(await call("get_node_diagnostics", input)).toMatchObject({
+      nodeId: "bk_leaf",
+      logs: ["line"],
+    });
+    expect(calls.map((call) => call.command)).toEqual(["get_node_status", "invoke_on_node"]);
+    expect(routed).toEqual([
+      {
+        nodeId: "bk_leaf",
+        command: "get_node_diagnostics",
+        args: { lines: 12, filter: "disk", regex: false, since: input.since },
+      },
+    ]);
+    await expect(call("get_node_diagnostics", { nodeId: "bk_self" })).rejects.toThrow(
+      "connected leaf",
+    );
   });
 
   test("a node without this project refuses and points at asking the user", async () => {

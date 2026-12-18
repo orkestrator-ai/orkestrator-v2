@@ -43,6 +43,7 @@ import { machineInvoke } from "./machine-access";
 import type { MachineEntry } from "./machine-list";
 import { MachineSection, MachineStatusDot, errorText, formatMachineTime } from "./machine-ui";
 import type { ConnectionsApi } from "./useMachines";
+import { MachineDiagnostics } from "./MachineDiagnostics";
 import { MachineAgentAccountsSection } from "./MachineAgentAccountsSection";
 
 const MODE_TEXT = { standalone: "Standalone", command: "Command node", leaf: "Leaf" } as const;
@@ -108,6 +109,9 @@ export function MachineSettingsDialog({
         >
           <ProfileSection machine={machine} onChanged={onChanged} />
           <StatusSection machine={machine} snapshot={snapshot} api={api} onChanged={onChanged} />
+          {node && machine.connected && machine.role === "node" ? (
+            <MachineDiagnostics key={`diagnostics-${node.nodeId}`} nodeId={node.nodeId} />
+          ) : null}
           {node ? <NodeRoutesSection key={node.nodeId} node={node} onSaved={onChanged} /> : null}
           {api && connection ? (
             <DeviceConnectionSection

@@ -123,6 +123,17 @@ describe("CreateEnvironmentDialog target machine", () => {
     } as never);
     view.rerender(dialog());
     expect(screen.queryByText("GitHub settings for Studio") === null).toBe(true);
+    summary.mockReturnValue({
+      view: {
+        ...node,
+        workerGitHub: { source: "dedicated", containers: false },
+        workerGitHubSync: "synced",
+      },
+    } as never);
+    view.rerender(dialog());
+    expect(screen.getByText("GitHub access is off for containers.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Local" }));
+    expect(screen.queryByText("GitHub settings for Studio") === null).toBe(true);
   });
 
   test("without federation the type hint names no machine", () => {

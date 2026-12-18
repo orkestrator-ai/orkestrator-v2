@@ -6,6 +6,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { OrkestratorGateway } from "./gateway.js";
+import { TestNodeNetwork, stopTestNodeNetworks } from "./core/nodes/node-network-test-support.js";
+import { StorageService } from "./core/storage/service.js";
+import { GitHubCliSelection } from "./core/git/github-cli-binary.js";
+import { resolveContainerGitHubToken } from "./core/git/github-credentials.js";
+import { createGraphEnvironmentShell } from "./core/graph/system-environment.js";
+import type { Environment } from "./core/models.js";
 import { loadPortableGatewayToken } from "./gateway-support-extra.js";
 import { WORKER_GITHUB_PATH, PAIR_PATH } from "./core/portable-worker.js";
 
@@ -21,6 +27,7 @@ const secret = "fixture-provider-key";
 const directories: string[] = [];
 const gateways: OrkestratorGateway[] = [];
 afterEach(async () => {
+  await stopTestNodeNetworks();
   for (const gateway of gateways.splice(0)) await gateway.stop();
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -115,6 +122,79 @@ async function startWorkerGateway(
 }
 
 describe("a portable worker's gateway", () => {
+  test("only a trusted link provisions the worker's pipeline shell and optional container login", async () => {
+    const dir = tempDir("ork-worker-store-");
+    const storage = new StorageService(dir);
+    await storage.init();
+    try {
+      const { info, runtime } = await startWorkerGateway((token, containers) =>
+        storage.setWorkerGitHub(token, containers),
+      );
+      seedPairCode(runtime);
+      const net = new TestNodeNetwork();
+      const leaf = await net.add("worker", { extra: { portable: true } });
+      leaf.origin = "https://paired-worker.example.ts.net";
+      leaf.token = TOKEN;
+      leaf.helloOverrides = { generation: "gen" };
+      // The network fakes hello and attachment. Exercise both private POSTs
+      // over the real gateway, preserving the link's headers and bodies.
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input.toString());
+        if (url.pathname === PAIR_PATH || url.pathname === WORKER_GITHUB_PATH)
+          return fetch(new URL(url.pathname, info.browserUrl!), init);
+        return net.fetch(input, init);
+      }) as typeof fetch;
+      const { service } = await net.add("attached", {
+        forceRegistration: true,
+        extra: { fetchImpl, resolveGitHub: async () => "gho_link_fixture" },
+      });
+      const { nodeId } = await service.addNode({
+        token: CODE,
+        routes: [{ id: "primary", kind: "https", enabled: true, origin: leaf.origin }],
+      });
+      const gh = path.join(dir, "gh");
+      await writeFile(
+        gh,
+        `#!/bin/sh
+set -eu
+test -z "\${GH_TOKEN:-}\${GITHUB_TOKEN:-}"
+grep -q gho_link_fixture "$(dirname "$0")/worker-github/hosts.yml" || exit 1
+case "$1 $2" in
+  "auth token") echo gho_link_fixture ;;
+  "pr create"|"pr view"|"pr checks") echo verified ;;
+  *) exit 2 ;;
+esac
+`,
+        { mode: 0o700 },
+      );
+      const selection = new GitHubCliSelection();
+      selection.pin(gh);
+      const shell = createGraphEnvironmentShell(
+        { beginMutation: () => () => {} },
+        storage,
+        selection,
+      );
+      const local = { id: "local", worktreePath: dir, environmentType: "local" } as Environment;
+      const containerToken = async () =>
+        resolveContainerGitHubToken((await storage.loadConfig()).global, selection);
+      await expect(shell.gh(local, ["pr", "view"])).rejects.toThrow();
+      const set = (containers: boolean) =>
+        service.setWorkerGitHubAccess({ nodeId, trusted: true, source: "command", containers });
+      expect((await set(false)).workerGitHubSync).toBe("synced");
+      for (const step of ["create", "view", "checks"])
+        expect((await shell.gh(local, ["pr", step])).trim()).toBe("verified");
+      expect(await containerToken()).toBeUndefined();
+      expect((await set(true)).workerGitHubSync).toBe("synced");
+      expect(await containerToken()).toBe("gho_link_fixture");
+      await service.setWorkerGitHubAccess({ nodeId, trusted: false });
+      await expect(shell.gh(local, ["pr", "view"])).rejects.toThrow();
+      expect(await containerToken()).toBeUndefined();
+      expect(JSON.stringify(await storage.loadConfig())).not.toContain("gho_link_fixture");
+    } finally {
+      storage.close();
+    }
+  });
+
   test("GitHub delivery needs a paired controller, matching installation and one-use grant", async () => {
     const values: (string | null)[] = [];
     const { info, invoke } = await startWorkerGateway(async (value) => {

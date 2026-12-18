@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { NodeView, WorkerGitHubSource } from "@orkestrator/protocol/command-nodes";
 import { GitHubCliSetup } from "@/components/github/GitHubCliSetup";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,7 @@ function syncMessage(node: NodeView) {
 }
 
 export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved: () => void }) {
+  const id = useId();
   const saved = node.workerGitHub;
   const [signedIn, setSignedIn] = useState(false);
   const [trusted, setTrusted] = useState(!!saved);
@@ -67,7 +68,7 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
       description="Allow this portable worker to use private repositories and run pull request steps."
     >
       <div className="space-y-3 rounded-md border border-zinc-800 p-3 text-xs text-zinc-300">
-        <p id="worker-risk" className="leading-relaxed text-amber-300">
+        <p id={`${id}-worker-risk`} className="leading-relaxed text-amber-300">
           Anyone with admin access to this Docker host can read the token and use its GitHub
           permissions.
         </p>
@@ -80,7 +81,7 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
         {!signedIn && (
           <div className="flex items-center justify-between gap-3 border-t border-zinc-800 pt-3">
             <div className="space-y-1">
-              <Label htmlFor="worker-trust" className="text-sm">
+              <Label htmlFor={`${id}-worker-trust`} className="text-sm">
                 Trust this host with GitHub access
               </Label>
               <p className="text-muted-foreground">
@@ -88,8 +89,8 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
               </p>
             </div>
             <Switch
-              id="worker-trust"
-              aria-describedby="worker-risk"
+              id={`${id}-worker-trust`}
+              aria-describedby={`${id}-worker-risk`}
               checked={trusted}
               disabled={saving}
               onCheckedChange={(value) => {
@@ -116,10 +117,10 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
             />
             {dedicated ? (
               <div className="space-y-1.5">
-                <Label htmlFor="worker-pat">GitHub personal access token</Label>
+                <Label htmlFor={`${id}-worker-pat`}>GitHub personal access token</Label>
                 <Input
                   type="password"
-                  id="worker-pat"
+                  id={`${id}-worker-pat`}
                   autoComplete="off"
                   spellCheck={false}
                   value={token}
@@ -142,11 +143,11 @@ export function WorkerGitHubSection({ node, onSaved }: { node: NodeView; onSaved
               </p>
             )}
             <div className="flex items-center justify-between gap-3">
-              <Label htmlFor="worker-containers" className="text-sm">
+              <Label htmlFor={`${id}-worker-containers`} className="text-sm">
                 Share with containers
               </Label>
               <Switch
-                id="worker-containers"
+                id={`${id}-worker-containers`}
                 checked={containers}
                 disabled={saving}
                 onCheckedChange={setContainers}

@@ -1431,17 +1431,24 @@ export class ConfigRepository {
     await this.enqueueConfigMutation(async () => {
       const config = await this.loadOwnConfig();
       const hosts = this.files.workerGitHubFile();
+      // gh reads a separate file. Fence the old container delivery revision
+      // before publishing a replacement that is meant for local use only.
+      // Otherwise a concurrent start could read it under the old host-cli
+      // setting, even if the subsequent config write fails.
+      const stopSharingFirst =
+        token && containers === false && config.global.containerGitHubCredential === "host-cli";
+      delete config.global.githubToken;
+      config.global.useHostGitHubCredentials = true;
+      if (containers !== undefined || config.global.containerGitHubCredential !== "host-cli")
+        config.global.containerGitHubCredential = containers ? "host-cli" : "none";
+      if (stopSharingFirst) await this.persistConfig(config, { newGitHubIntent: true });
       if (token !== undefined)
         await this.context.saveSensitiveJson(
           hosts,
           token ? { "github.com": { oauth_token: token, user, git_protocol: "https" } } : {},
           { backup: false },
         );
-      delete config.global.githubToken;
-      config.global.useHostGitHubCredentials = true;
-      if (containers !== undefined || config.global.containerGitHubCredential !== "host-cli")
-        config.global.containerGitHubCredential = containers ? "host-cli" : "none";
-      await this.persistConfig(config, { newGitHubIntent: true });
+      if (!stopSharingFirst) await this.persistConfig(config, { newGitHubIntent: true });
       this.context.changes.announce("config", "app");
     });
   }

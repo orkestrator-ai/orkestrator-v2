@@ -9,6 +9,7 @@ import { buildSyncContainerGitHubCredentialCommand } from "./commands/files.js";
 import { createCommandRegistry } from "./commands/registry.js";
 import * as shell from "./shell.js";
 import { createEnvironment, StorageService } from "./storage/service.js";
+import { StorageContext } from "./storage/context.js";
 import {
   GitHubDeliveryWorker,
   githubDeliverySnapshot,
@@ -105,6 +106,32 @@ test("portable worker shares its local login only on opt-in and clears inactive 
   expect(await host()).toBe("");
   expect(await readFile(login + ".bak.1", "utf8")).not.toContain("gho_");
   expect(JSON.stringify(await githubDeliverySnapshot(context, 0))).not.toContain("gho_");
+});
+
+test("a local-only replacement is never published under the previous container opt-in", async () => {
+  const { storage } = context;
+  const login = path.join(root, "worker-github", "hosts.yml");
+  host = async () => JSON.parse(await readFile(login, "utf8"))["github.com"]?.oauth_token ?? "";
+  await storage.setWorkerGitHub("gho_shared", true);
+  const save = StorageContext.prototype.saveSensitiveJson;
+  const blocked = spyOn(StorageContext.prototype, "saveSensitiveJson").mockImplementation(
+    async function (this: StorageContext, file, value, options) {
+      if (path.basename(file) === "config.json") throw new Error("Config unavailable");
+      return save.call(this, file, value, options);
+    },
+  );
+  try {
+    await expect(storage.setWorkerGitHub("gho_local", false)).rejects.toThrow("Config unavailable");
+  } finally {
+    blocked.mockRestore();
+  }
+  const start = { environmentId: fixtureId, containerId: "fixture" };
+  await reconcileGithubDelivery(context, start);
+  expect(writes.at(-1)).toBe("gho_shared");
+  await storage.setWorkerGitHub("gho_local", false);
+  await reconcileGithubDelivery(context, start);
+  expect(writes.at(-1)).toBe("");
+  expect(await host()).toBe("gho_local");
 });
 
 test("a disconnected save survives restart, an inactive environment and a concurrent replacement", async () => {

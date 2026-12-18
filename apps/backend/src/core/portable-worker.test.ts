@@ -346,6 +346,54 @@ test("trust is per installation, refreshes the selected credential and revokes o
   expect(sent).toHaveLength(afterRemoval);
 });
 
+test("revoking while the worker prepares a grant prevents the credential from leaving", async () => {
+  const net = new TestNodeNetwork();
+  const leaf = await net.add("worker", { extra: { portable: true } });
+  leaf.origin = route.origin;
+  leaf.token = token;
+  const paired = pairingFetch(net, () => leaf.token);
+  const requested = Promise.withResolvers<void>();
+  const grant = Promise.withResolvers<Response>();
+  const sent: Record<string, unknown>[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.pathname !== WORKER_GITHUB_PATH) return paired(input, init);
+    const body = JSON.parse(String(init?.body));
+    sent.push(body);
+    if (body.trusted === true) {
+      requested.resolve();
+      return grant.promise;
+    }
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const controller = await net.add("controller", { forceRegistration: true, extra: { fetchImpl } });
+  const { nodeId } = await controller.service.addNode({ routes: [route], token: code });
+  const enable = controller.service.setWorkerGitHubAccess({
+    nodeId,
+    trusted: true,
+    source: "dedicated",
+    containers: true,
+    token: "ghp_never_sent",
+  });
+  await requested.promise;
+  const revoked = Promise.withResolvers<void>();
+  const unsubscribe = controller.service.subscribe(() => {
+    if (controller.storage.registry.nodes[0]?.workerGitHub === null) revoked.resolve();
+  });
+  const revoke = controller.service.setWorkerGitHubAccess({ nodeId, trusted: false });
+  await revoked.promise;
+  unsubscribe();
+  grant.resolve(
+    new Response(null, {
+      status: 204,
+      headers: { "x-orkestrator-github": crypto.randomUUID() },
+    }),
+  );
+  await Promise.all([enable, revoke]);
+  expect(sent.map((body) => body.trusted)).toEqual([true, false]);
+  expect(JSON.stringify(sent)).not.toContain("ghp_never_sent");
+});
+
 test("a replaced pairing code stays redeemable exactly once", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "ork-pair-"));
   const publish = (value: string) => {

@@ -284,15 +284,11 @@ its permissions.** Code running as the worker user can also read it.
 Use only the repository permissions your work needs.
 
 On the command node, open **Settings → Machines**, select the paired
-worker and find **GitHub access**. Choose one of these routes.
+worker and find **GitHub access**. Credential sharing starts off for each
+worker. Choose one of these routes.
 
-- **Sign in to GitHub** runs the device flow on the worker. Copy the
-  one-time code and enter it at [github.com/login/device](https://github.com/login/device)
-  on any device. Confirm the request on GitHub. Settings shows the signed-in
-  account. No terminal on the worker or separate trust switch is needed.
-  The create-environment warning offers the same sign-in.
-- **Trust this host with GitHub access** is the alternative for sending a
-  credential. Choose **Command node** to follow its selected GitHub CLI
+- **Trust this host with GitHub access** enables credential transfer.
+  Choose **Command node** (the default) to follow its selected GitHub CLI
   login or saved token, or **Dedicated token** to use a separate personal
   access token. Confirm with **Trust host and share**. The command node
   saves the choice per installation in its sensitive machine registry
@@ -301,12 +297,17 @@ worker and find **GitHub access**. Choose one of these routes.
   Changes to the selected command credential are checked on settings sync,
   reconnect and heartbeat. A missing credential clears the worker copy.
   Check Settings for a pending or failed sync.
+- **Sign in to GitHub** runs the device flow on the worker. Copy the
+  one-time code and enter it at [github.com/login/device](https://github.com/login/device)
+  on any device. Confirm the request on GitHub. Settings shows the signed-in
+  account. The create-environment warning offers the same sign-in. This
+  authorizes a worker-local login without sending the command node's token.
 
-The first route keeps the GitHub token on the worker. The second uses a
-private POST on the authenticated paired HTTPS link. The worker checks the
-attached controller, installation and backend generation before issuing a
-short-lived, single-use transfer grant. Ordinary commands and the HTTP
-relay still refuse token setters. A fresh pairing clears the worker login.
+Credential transfer uses a private POST on the authenticated paired HTTPS
+link. The worker checks the attached controller, installation and backend
+generation before issuing a short-lived, single-use transfer grant.
+Ordinary commands and the HTTP relay still refuse token setters.
+A fresh pairing clears the worker login.
 A saved transfer choice can sync again for the same installation ID.
 It does not travel in a command handover.
 
@@ -318,6 +319,8 @@ default. Turn it on for private container clones, pushes and pull request
 steps. It selects the worker's `host-cli` container credential. Every agent
 in those containers can read the token. See [GitHub CLI](github-cli.md)
 for container delivery and credential selection.
+When replacing a shared token with one for local use only, the worker
+disables container sharing before it installs the new token.
 
 To revoke, choose **Sign out** for a device login. For a transferred
 credential, turn off the trust switch and confirm **Remove GitHub access**.

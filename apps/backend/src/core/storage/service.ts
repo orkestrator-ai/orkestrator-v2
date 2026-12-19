@@ -1425,6 +1425,14 @@ export class StorageService {
     return this.repos.nativeAgentDeliveries.recordNativeAgentSignInResend(key, resend);
   }
 
+  markNativeAgentSignInResendSignedIn(key: string, requestId: string, signedInAt: string) {
+    return this.repos.nativeAgentDeliveries.markNativeAgentSignInResendSignedIn(
+      key,
+      requestId,
+      signedInAt,
+    );
+  }
+
   takeNativeAgentSignInResend(key: string, requestId: string) {
     return this.repos.nativeAgentDeliveries.takeNativeAgentSignInResend(key, requestId);
   }

@@ -275,7 +275,11 @@ clears it in the same write. The sign-in sends it once, under a request id deriv
 from the refused one, only while the notice is still the latest exchange.
 A focused draft in that tab pauses the resend. The backend checks focus again
 just before sending and resumes on an activity sweep after focus leaves or the
-hold expires. Saved text stays intact. An ambiguous resend parks for the user
+hold expires. The deferral records the completed sign-in on the held prompt
+(`signedInAt`), so a restarted backend still resumes it, and a read that fails
+before the prompt is taken is retried with backoff (2 s doubling to 60 s), as is
+an environment that was stopped at release. Once the prompt is taken it is
+never retried automatically. Saved text stays intact. An ambiguous resend parks for the user
 like any other dispatch. The
 card promises the resend only when `get_native_agent_sign_in_resend` says the
 backend holds the prompt (that read joins a turn-end check for the same

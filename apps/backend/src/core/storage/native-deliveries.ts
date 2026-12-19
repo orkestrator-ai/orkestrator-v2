@@ -426,6 +426,31 @@ export class NativeAgentDeliveries {
   }
 
   /**
+   * Record that a sign-in covering the held refusal `requestId` completed, so
+   * a resend deferred by a focused draft can still go out after a restart.
+   * False when the session no longer holds that refusal.
+   */
+  async markNativeAgentSignInResendSignedIn(
+    key: string,
+    requestId: string,
+    signedInAt: string,
+  ): Promise<boolean> {
+    return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
+      const held = session ? sessionSignInResend(session) : undefined;
+      if (!session || !held || held.requestId !== requestId) return false;
+      if (held.signedInAt) return true;
+      const updated = {
+        ...session,
+        signInResend: { ...held, signedInAt },
+        updatedAt: nowIso(),
+      };
+      await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);
+      return true;
+    });
+  }
+
+  /**
    * Remove and return a held prompt, under the session's lease. Exactly one
    * caller gets it, so one refusal is re-sent at most once however many
    * sign-ins or clients race.

@@ -1,3 +1,4 @@
+import type { BackendId } from "@orkestrator/protocol/federation";
 import { create } from "zustand";
 
 /**
@@ -14,6 +15,9 @@ export interface ProjectCopyDialogRequest {
   paths?: string[];
   /** The coordinator request this copy approves. */
   actionRequestId?: string;
+  owner?: BackendId;
+  /** The review left the pending list, possibly in another window. */
+  settled?: boolean;
   reason?: string;
 }
 

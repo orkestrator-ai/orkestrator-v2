@@ -86,12 +86,12 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   // A fleet self-improvement run reads its leaves over the link only.
   "collect_self_improvement_diagnostics",
   "collect_self_improvement_conversations",
+  // Only the owner creates a request. Admin clients may list, preview and
+  // resolve it over the node link. These commands stay outside workspace grants.
   "create_node_action_request",
-  "list_node_action_requests",
   // Each machine's standing permission is for its own coordinators only.
   "run_granted_agent_account_switch",
   "run_timer_agent_account_switch",
-  "resolve_node_action_request",
   // Transfers and comparisons are run by the command node, not through it.
   "transfer_node_files",
   "list_node_transfers",
@@ -149,10 +149,8 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "get_coordinator_worker_goal",
   "pause_coordinator_worker_goal",
   "clear_coordinator_worker_goal",
-  // An AGENTS.md proposal and its review belong to the coordinator's command
-  // node; the read and the pull request run on the node owning the copy.
+  // The coordinator proposes on its own node. Clients can route the preview there.
   "request_coordinator_agents_md_update",
-  "preview_agents_md_update",
   "get_node_summaries",
   "watch_node_events",
   "unwatch_node_events",

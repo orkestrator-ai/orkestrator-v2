@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -12,19 +12,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import {
-  listNodeActionRequests,
-  resolveNodeActionRequest,
-  type NodeActionRequestView,
-} from "@/lib/portal/portal-store";
-import { commandScopeListenAuthoritative } from "@/lib/portal/command-scope";
+import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
+import { actionKey, watchActionRequests } from "@/lib/portal/action-requests";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 import { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
 import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
 import { WorkerQuestionApprovalDialog } from "./WorkerQuestionApprovalDialog";
 
-export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
+export { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "@/lib/portal/action-requests";
 
 const ProjectHomeMessageApprovalDialog = lazy(() =>
   import("./ProjectHomeMessageApprovalDialog").then((module) => ({
@@ -68,14 +64,17 @@ const TITLES: Record<NodeActionRequestView["kind"], string> = {
 
 interface RequestQueue {
   pending: NodeActionRequestView[];
-  // A failed answer may be retried after a read started at this revision or later.
-  answered: ReadonlyMap<string, number | null>;
+  answering: boolean;
   deletionConfirmation: "required" | "confirmed" | null;
 }
 
-function updatePending(queue: RequestQueue, pending: NodeActionRequestView[]): RequestQueue {
+function updatePending(
+  queue: RequestQueue,
+  pending: NodeActionRequestView[],
+  answering: boolean,
+): RequestQueue {
   const previous = queue.pending[0];
-  const current = pending.find((entry) => entry.requestId === previous?.requestId);
+  const current = pending.find((entry) => previous && actionKey(entry) === actionKey(previous));
   // An earlier request returning for retry must not replace an open editor.
   if (current && current !== pending[0]) {
     pending = [current, ...pending.filter((entry) => entry !== current)];
@@ -83,11 +82,11 @@ function updatePending(queue: RequestQueue, pending: NodeActionRequestView[]): R
   const next = pending[0];
   // A follow-on deletion needs its own confirmation before Delete is enabled.
   return {
-    ...queue,
     pending,
+    answering,
     deletionConfirmation: current
       ? queue.deletionConfirmation
-      : next?.kind === "delete-environment" && (previous || queue.answered.size > 0)
+      : next?.kind === "delete-environment" && (previous || queue.answering)
         ? "required"
         : null,
   };
@@ -104,89 +103,58 @@ function updatePending(queue: RequestQueue, pending: NodeActionRequestView[]): R
  * and environment involved.
  */
 export function NodeActionRequestsDialog() {
-  const { kind } = useFederationScope();
+  const { kind, boundMachine } = useFederationScope();
   const selfId = usePortalSelfId();
   const copyRequest = useProjectCopyStore((state) => state.request);
   const openCopy = useProjectCopyStore((state) => state.open);
   const [queue, setQueue] = useState<RequestQueue>(() => ({
     pending: [],
-    answered: new Map(),
+    answering: false,
     deletionConfirmation: null,
   }));
 
-  const revision = useRef(0);
-  const readPending = useCallback((failedId?: string) => {
-    const request = ++revision.current;
-    if (failedId) {
-      setQueue((current) => ({
-        ...current,
-        answered: new Map(current.answered).set(failedId, request),
-      }));
-    }
-    void listNodeActionRequests()
-      .then((value) => {
-        if (revision.current !== request) return;
-        setQueue((current) => {
-          const answered = new Map<string, number | null>();
-          const pending = value.filter(({ requestId }) => {
-            const retryFrom = current.answered.get(requestId);
-            if (retryFrom === undefined || (retryFrom !== null && request >= retryFrom)) {
-              return true;
-            }
-            answered.set(requestId, retryFrom);
-            return false;
-          });
-          return { ...updatePending(current, pending), answered };
-        });
-      })
-      .catch(() => undefined);
-  }, []);
-  const refresh = useCallback(() => readPending(), [readPending]);
-
+  const watcher = useRef<ReturnType<typeof watchActionRequests> | null>(null);
   useEffect(() => {
     if (kind === "none") return;
-    let stop: (() => void) | null = null;
-    let active = true;
-    void commandScopeListenAuthoritative(NODE_ACTION_REQUESTS_CHANGED_EVENT, refresh, {
-      onResync: refresh,
-      resyncOnSubscribe: true,
-    }).then((unlisten) => {
-      if (active) stop = unlisten;
-      else unlisten();
+    const subscription = watchActionRequests((pending, answering) => {
+      setQueue((current) => updatePending(current, pending, answering));
     });
+    watcher.current = subscription;
     return () => {
-      active = false;
-      stop?.();
+      watcher.current = null;
+      subscription.stop();
     };
-  }, [kind, refresh]);
+  }, [kind]);
 
-  const request = queue.pending[0];
-  if (!request) return null;
-  // A copy request is reviewed in the copy dialog, where the user settles
-  // the location and files before approving.
-  if (copyRequest?.actionRequestId === request.requestId) return null;
+  const first = queue.pending[0];
+  const reviewingCopy =
+    !!copyRequest?.actionRequestId &&
+    copyRequest.actionRequestId === first?.requestId &&
+    copyRequest.owner === first.owner;
+  useEffect(() => {
+    if (copyRequest?.actionRequestId && !reviewingCopy && !copyRequest.settled) {
+      openCopy({ ...copyRequest, settled: true });
+    }
+  }, [copyRequest, reviewingCopy, openCopy]);
+
+  if (!first || reviewingCopy) return null;
+  const request = { ...first, ownerName: first.ownerName ?? boundMachine?.name };
+  const key = actionKey(request);
+  const refresh = () => watcher.current?.refresh(request);
   // The user picks which changed files go to the worker in their own dialog.
   if (request.kind === "apply-root-changes")
-    return (
-      <RootChangesApprovalDialog key={request.requestId} request={request} onSettled={refresh} />
-    );
+    return <RootChangesApprovalDialog key={key} request={request} onSettled={refresh} />;
   // The user reviews the section diff and may edit the entries in their own dialog.
   if (request.kind === "update-agents-md")
-    return <AgentsMdApprovalDialog key={request.requestId} request={request} onSettled={refresh} />;
+    return <AgentsMdApprovalDialog key={key} request={request} onSettled={refresh} />;
   // The user reviews, may edit, and confirms the coordinator's proposed answer.
   if (request.kind === "answer-worker-question")
-    return (
-      <WorkerQuestionApprovalDialog key={request.requestId} request={request} onSettled={refresh} />
-    );
+    return <WorkerQuestionApprovalDialog key={key} request={request} onSettled={refresh} />;
   // The user reads the message and the coordinator's reason before sending it.
   if (request.kind === "message-project-home")
     return (
       <Suspense fallback={null}>
-        <ProjectHomeMessageApprovalDialog
-          key={request.requestId}
-          request={request}
-          onSettled={refresh}
-        />
+        <ProjectHomeMessageApprovalDialog key={key} request={request} onSettled={refresh} />
       </Suspense>
     );
   const label = targetLabel(request);
@@ -194,7 +162,8 @@ export function NodeActionRequestsDialog() {
     request.kind === "create-project" && request.requestedBy && selfId
       ? () =>
           openCopy({
-            source: { nodeId: selfId!, projectId: request.requestedBy!.projectId },
+            owner: request.owner,
+            source: { nodeId: request.owner ?? selfId!, projectId: request.requestedBy!.projectId },
             targetNodeId: request.targets[0]?.nodeId,
             ...(request.targets[0]?.location ? { location: request.targets[0].location } : {}),
             paths: request.targets[0]?.files ?? [],
@@ -206,12 +175,8 @@ export function NodeActionRequestsDialog() {
   const decide = async (decision: "approve" | "reject") => {
     const settled = request;
     if (decision === "approve" && queue.deletionConfirmation === "required") return;
-    setQueue((current) =>
-      updatePending(
-        { ...current, answered: new Map(current.answered).set(settled.requestId, null) },
-        current.pending.filter((entry) => entry.requestId !== settled.requestId),
-      ),
-    );
+    const finish = watcher.current?.dismiss(settled);
+    if (!finish) return;
     const progress =
       decision === "approve"
         ? toast.loading(
@@ -222,7 +187,12 @@ export function NodeActionRequestsDialog() {
         : undefined;
     const options = progress === undefined ? undefined : { id: progress };
     try {
-      const resolved = await resolveNodeActionRequest(settled.requestId, decision);
+      const resolved = await resolveNodeActionRequest(
+        settled.requestId,
+        decision,
+        undefined,
+        settled.owner,
+      );
       if (decision === "approve") {
         if (resolved.state === "executed")
           toast.success(resolved.result?.message ?? "Done.", options);
@@ -232,27 +202,26 @@ export function NodeActionRequestsDialog() {
             description: resolved.result?.message,
           });
       }
-      refresh();
     } catch (error) {
       toast.error("Could not resolve the request", {
         ...options,
         description: error instanceof Error ? error.message : String(error),
       });
-      // A lost reply can mean the backend accepted the decision. Wait for a
-      // fresh pending list before offering the request again.
-      readPending(settled.requestId);
+    } finally {
+      finish();
     }
   };
 
   return (
-    <AlertDialog key={request.requestId} open>
+    <AlertDialog key={key} open>
       <AlertDialogContent data-testid="node-action-request">
         <AlertDialogHeader>
           <AlertDialogTitle>
             {TITLES[request.kind]} {label}?
           </AlertDialogTitle>
           <AlertDialogDescription>
-            The project Coordinator asked for this. Nothing happens unless you approve it.
+            The project Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} asked for
+            this. Nothing happens unless you approve it.
             {request.reason ? ` Its reason: “${request.reason}”` : ""}
             {request.askedBecause ? ` You are asked because: ${request.askedBecause}` : ""}
             {request.kind === "delete-environment"
@@ -269,7 +238,7 @@ export function NodeActionRequestsDialog() {
               checked={queue.deletionConfirmation === "confirmed"}
               onCheckedChange={(checked) => {
                 setQueue((current) => {
-                  if (current.pending[0]?.requestId !== request.requestId) return current;
+                  if (!current.pending[0] || actionKey(current.pending[0]) !== key) return current;
                   return {
                     ...current,
                     deletionConfirmation: checked === true ? "confirmed" : "required",

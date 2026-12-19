@@ -34,7 +34,12 @@ export function ProjectHomeMessageApprovalDialog({
   const decide = async (decision: "approve" | "reject") => {
     setBusy(true);
     try {
-      const resolved = await resolveNodeActionRequest(request.requestId, decision);
+      const resolved = await resolveNodeActionRequest(
+        request.requestId,
+        decision,
+        undefined,
+        request.owner,
+      );
       if (decision === "approve") {
         if (resolved.state === "executed") toast.success(resolved.result?.message ?? "Sent.");
         else toast.warning("Message not sent", { description: resolved.result?.message });
@@ -58,7 +63,8 @@ export function ProjectHomeMessageApprovalDialog({
             Send the Coordinator&apos;s message to the project home “{home}”?
           </DialogTitle>
           <DialogDescription>
-            The project home is your own checkout. An agent working there can conflict with your own
+            {request.ownerName ? `The Coordinator on ${request.ownerName} requested this. ` : ""}The
+            project home is your own checkout. An agent working there can conflict with your own
             changes, so the Coordinator normally uses an isolated environment. Nothing is sent
             unless you approve; approving also lets its further messages to the project home through
             without asking for the next 3 hours.

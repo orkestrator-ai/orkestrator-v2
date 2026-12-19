@@ -1092,24 +1092,34 @@ when an affected leaf cannot supply enough evidence. The model is in
   every copy (`nodes/node-project-copy.ts`): a background clone on the
   target, then bounded, batched file transfer that never replaces a file the
   target already has, so running a failed copy again finishes it.
+- A coordinator stores its approval requests on its own machine. Each client
+  listens for `node-action-requests-changed` on its command node and every
+  connected leaf, even when their workspaces are closed. It reads each
+  pending list after subscribing and on resync, and identifies a request by
+  both the machine and the request ID. A handover does not move the records.
+  Reconnecting the original machine restores any pending requests.
+  The admin client can route `list_node_action_requests`,
+  `preview_agents_md_update` and `resolve_node_action_request` over the node
+  link. Workspace grants cannot use these commands. The owner accepts one
+  decision and announces the resulting change to all clients.
 - A coordinator never creates a project on a leaf without asking.
   `request_project_on_node` (with an optional location and suggested files)
   creates a request the user reviews in the same copy dialog, where the
   location and files are settled before approving; the outcome wakes the
   coordinator. `request_root_changes` uses the same request flow (kind
   `apply-root-changes`) for a worker on the coordinator's own node or, with
-  `nodeId`, on a leaf: the request and its approval stay on the command node,
-  the patch is built from the command node's checkout after approval, and
+  `nodeId`, on a leaf: the coordinator keeps the request on its own node,
+  builds the patch from its checkout after approval, and
   only that patch (at most 16 MiB) crosses the link to the leaf's
   `apply_controller_root_patch`; see
   [coordinator.md](coordinator.md#worker-surfaces). So does
   `propose_agents_md_update` (kind `update-agents-md`): the request and its
-  review stay on the command node, and with `nodeId` the section is read and
+  review belong to the coordinator's node, and with `nodeId` the section is read and
   the pull request opened on the leaf that owns that copy
   (`read_project_agents_md_section`, `open_project_agents_md_pr`, routed); see
   [coordinator.md](coordinator.md#saving-decisions-to-agentsmd). So does
   `answer_worker_question` (kind `answer-worker-question`): the request stays
-  on the command node, and with `nodeId` the question is read from the leaf's
+  on the coordinator's node, and with `nodeId` the question is read from the leaf's
   worker tab and the approved answer sent through
   `answer_controller_worker_question`, a node-link-only command; see
   [coordinator.md](coordinator.md#worker-surfaces).

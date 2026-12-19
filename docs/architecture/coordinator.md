@@ -4415,8 +4415,10 @@ node action request and returns at once (`delivery: "async"`); it writes
 nothing. A retry with the same `requestId` returns the same request with its
 current `state` and, once opened, `prUrl`.
 
-**The review.** The request opens `AgentsMdApprovalDialog` in every window of
-the command node. It reads the section from the freshly fetched base branch on
+**The review.** The request opens `AgentsMdApprovalDialog` in each client connected
+to the coordinator's machine directly or through a command node. The window
+routes the preview and decision to the machine holding the request, even when
+the target project copy is elsewhere. It reads the section from the freshly fetched base branch on
 the node owning the project copy (`preview_agents_md_update` →
 `read_project_agents_md_section`) and shows the change as a line diff,
 computed by the same merge the backend runs. The user can edit each entry's

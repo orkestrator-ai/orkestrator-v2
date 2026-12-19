@@ -188,3 +188,25 @@ test("a read whose signal is already aborted is never sent to the node", async (
   ).rejects.toThrow("caller left");
   expect(invoke).not.toHaveBeenCalled();
 });
+
+test("only an admin client can review a coordinator request across the node link", async () => {
+  expect(isNodeRoutingExcludedCommand("create_node_action_request")).toBe(true);
+  for (const command of [
+    "list_node_action_requests",
+    "preview_agents_md_update",
+    "resolve_node_action_request",
+  ]) {
+    expect(grantAdmits(command)).toBe(false);
+    const invoke = mock(async <T>() => "reviewed" as T);
+    const args = { requestId: "from-leaf" };
+    const result = await routeToNode({
+      nodeId: "bk_leaf" as never,
+      command,
+      args,
+      link: { connected: true, invoke: invoke as never },
+      outcomes: new NodeOutcomeLedger(),
+    });
+    expect(result).toEqual({ outcome: "ok", result: "reviewed" });
+    expect(invoke).toHaveBeenCalledWith(command, args);
+  }
+});

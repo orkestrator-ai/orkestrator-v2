@@ -83,6 +83,7 @@ const setPushSubscriptionsMock = mock(
   }),
 );
 
+let transcriptVersion = 1;
 let discoveryAvailability: "ready" | "stale" = "ready";
 const getNativeAgentDiscoveryUpdate = mock(async (): Promise<NativeAgentDiscoveryUpdate> => ({
   viewVersion: 1,
@@ -103,11 +104,11 @@ mock.module("@/lib/backend", () => ({
   getNativeAgentTranscriptUpdate: async (): Promise<NativeAgentTranscriptUpdate<TestMessage>> => ({
     viewVersion: 1,
     status: "snapshot",
-    token: "transcript-1",
+    token: `transcript-${transcriptVersion}`,
     value: {
       identity: identity(),
       freshness: "current",
-      messages: [{ id: "m1", text: "hello" }],
+      messages: [{ id: "m1", text: "hello" + transcriptVersion }],
       historyEpoch: "epoch-1",
       historyComplete: true,
     },
@@ -189,6 +190,7 @@ const announcement = () => ({
 });
 
 beforeEach(() => {
+  transcriptVersion = 1;
   handlers.clear();
   listenMock.mockImplementation((event, handler) => {
     handlers.set(event, handler);
@@ -244,6 +246,7 @@ describe("useNativeAgentSession over push", () => {
     await act(() => clock.advance(10_000));
     expect(stateReads()).toBe(afterSubscribe);
 
+    transcriptVersion++;
     // A frame for this session reads at once.
     await act(async () => {
       emit(PUSH_CHANGED_EVENT, {
@@ -262,6 +265,7 @@ describe("useNativeAgentSession over push", () => {
     await act(() => clock.advance(1));
     await waitFor(() => expect(stateReads()).toBe(afterSubscribe + 1));
 
+    await waitFor(() => expect(pushDiagnostics()?.transcriptPush).toBe(1));
     // Another session's frame does not.
     await act(async () => {
       emit(PUSH_CHANGED_EVENT, {
@@ -280,10 +284,13 @@ describe("useNativeAgentSession over push", () => {
     await act(() => clock.advance(100));
     expect(stateReads()).toBe(afterSubscribe + 1);
 
+    transcriptVersion++;
     // The recovery poll still runs, at its own slow cadence.
     await act(() => clock.advance(PUSH_RECOVERY_POLL_MS));
     await waitFor(() => expect(stateReads()).toBeGreaterThanOrEqual(afterSubscribe + 2));
     expect(stateReads()).toBeLessThanOrEqual(afterSubscribe + 3);
+    await waitFor(() => expect(pushDiagnostics()?.transcriptBackstop).toBe(1));
+    expect(pushDiagnostics()?.transcriptPush).toBe(1);
   });
 
   test("while healthy an activity announcement reads once, through its push frame", async () => {

@@ -1,3 +1,4 @@
+import { selectVisit, closeVisit, renameVisit, retainedRoute, scopeReady } from "@/lib/open-timing";
 /**
  * What one renderer window owns regardless of which node it shows (report
  * §5.1): the node-qualified selection, the shared byte budgets, and the
@@ -189,6 +190,7 @@ export class WindowScope {
     if (former === nodeId) return true;
     if (!isProvisionalBackendId(former) || isProvisionalBackendId(nodeId)) return false;
     if (this.registry.has(nodeId)) return false;
+    renameVisit(this, former, nodeId);
     scope.adoptNodeId(nodeId);
     // Re-keyed in place, so `nodeScopes` keeps its opening order.
     const entries = Array.from(this.registry);
@@ -215,11 +217,18 @@ export class WindowScope {
    */
   select(selection: NodeSelection | null): void {
     if (sameNodeSelection(selection, this.selectionSignal.get())) return;
+    const scope = selection && this.get(selection.nodeId);
+    selectVisit(this, selection, scope?.role === "command");
+    if (scope?.role === "leaf") {
+      const route = retainedRoute(scope.client);
+      if (route) scopeReady(scope.nodeId, route);
+    }
     this.selectionSignal.set(selection);
   }
 
   /** Disposes every node scope, then the window. Idempotent. */
   dispose(): void {
+    closeVisit(this);
     this.lifetime.close();
   }
 

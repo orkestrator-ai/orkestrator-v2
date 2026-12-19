@@ -1,3 +1,5 @@
+import { relayTiming, startRelayTiming } from "./relay-timing.js";
+import { timingId } from "@orkestrator/protocol/open-timing";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { Duplex } from "node:stream";
@@ -377,7 +379,7 @@ export function relayedInvokeCommands(body: Buffer): string[] | undefined {
 /** Every command of a relayed invoke body, single or batched, with its arguments. */
 export function relayedInvokeEntries(
   body: Buffer,
-): { command: string; args: Record<string, unknown> }[] | undefined {
+): { command: string; args: Record<string, unknown>; openId?: string }[] | undefined {
   const argsOf = (value: unknown): Record<string, unknown> =>
     value && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -391,11 +393,18 @@ export function relayedInvokeEntries(
         ? batch.entries.map((entry) => ({
             command: entry.command as string,
             args: argsOf(entry.args),
+            ...(timingId(entry.openId) ? { openId: timingId(entry.openId) } : {}),
           }))
         : undefined;
     }
     return typeof parsed.command === "string"
-      ? [{ command: parsed.command, args: argsOf(parsed.args) }]
+      ? [
+          {
+            command: parsed.command,
+            args: argsOf(parsed.args),
+            ...(timingId(parsed.openId) ? { openId: timingId(parsed.openId) } : {}),
+          },
+        ]
       : undefined;
   } catch {
     return undefined;
@@ -672,6 +681,7 @@ export async function relayHttp(
           }
         }
       }
+      startRelayTiming(response, entries);
       // A leaf that cannot decode the coded body gets the decoded one.
       if (decoded.kind === "coded" && !target.codedInvokeBodies) {
         body = decoded.body;
@@ -708,6 +718,8 @@ export async function relayHttp(
     await upstream.body?.cancel().catch(() => undefined);
     return true;
   }
+  const timing = relayTiming(response);
+  if (timing) timing.headersAt = performance.now();
   const headers: Record<string, string> = {};
   upstream.headers.forEach((value, name) => {
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;

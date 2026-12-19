@@ -13,6 +13,8 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
   desktop: {
     description: "The Electron main process: startup, windows, quit and the Local backend's life.",
     events: {
+      "scope.opened": "Desktop node scope through the bound hello.",
+      "invoke.slow": "Desktop invoke response and parse times.",
       "backend.docker-context-seed-failed":
         "An agent-test profile fell back to the default Docker context.",
       "backend.exited": {

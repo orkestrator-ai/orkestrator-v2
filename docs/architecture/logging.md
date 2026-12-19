@@ -834,6 +834,93 @@ can cause a duplicate count after reload; this is best-effort diagnostic deliver
   is unchanged. It is also separate from `recentRendererErrors`, the bug report's
   in-memory list, which does hold messages and is redacted by the agent.
 
+## Environment open timings
+
+Enable **Save logs to disk** at info or more verbose on the desktop, command
+node and owner before opening environments. Export diagnostics soon afterwards
+(`logs/debug` has only the newest 8 MiB, include relevant container logs).
+In a browser use the renderer console. For a remote snapshot follow
+[Read a machine's logs and diagnostics](command-nodes.md#read-a-machines-logs-and-diagnostics)
+and filter by the `openId` from `open.complete` on each machine. A random UUID
+identifies one selection. It travels beside invoke arguments, including batch
+entries, and in the optional internal bridge header `x-orkestrator-open-id`.
+Older peers can ignore it. Unrelated background work, previously started
+prefetches and older hops can lack an ID. Compare elapsed milliseconds within
+a hop. Clocks can differ and nested phases can overlap.
+
+All events below use info. A missing measurement means it was not observed.
+Only fixed command names and labels, counts, flags, durations, byte sizes and
+the UUID are recorded. Pane numbers are local to the open.
+
+| Area and event | When | Fields besides optional openId |
+| --- | --- | --- |
+| web.environment open.complete | Once after a second of settled panes, on selection change or page hide, or at 60 s for unfinished opens | Offsets from selectionMs (0), scopeMs, route (command/direct/relay), layoutMs, layout (retained/prefetch/read), dependenciesMs, mountedMs, durationMs excluding settling grace, panes and pane0…pane21 |
+| web.environment transcript.changes | First detected change, then at most once per minute plus a final dirty flush on leaving | pane, cumulative push and backstop counts for that visible interval. Use the latest sample. A changed transcript token on a frame-driven refresh counts as push. An interval discovery counts as backstop and may mean late delivery. |
+| desktop scope.opened | Each successful renderer node open, including checks before probing and the bound gateway hello | durationMs, route, folded (0) |
+| desktop invoke.slow | ≥150 ms | command when recognized, scope (command/direct/relay), headersMs, bodyMs, parseMs, bytes of decoded JSON |
+| backend read.slow | Selected layout, session and progressive reads and establishment commands ≥150 ms | command, admissionMs, providerMs including reuseMs and cold spawnMs to ready (containerLaunchMs for container launch) and healthMs, trustedMs, fenceMs, statusMs, mappingMs, bridgeMs to bridge headers, bridgeBodyMs for bounded body reads and parsing, source (memory/persisted preview/provider/degraded), joined, schedulerWaitMs, sourceMs, normalizeMs, encodeMs, bytes |
+| backend relay.slow | Relayed invoke ≥150 ms through response finish | command when recognized, batch count, upstreamMs to headers, bufferMs, bufferedBytes, encodeMs, writeMs, coding, noSlot for compression fallback. Batch entries share these times. Streaming transfer is included in writeMs. |
+| bridge.claude claude.hydrated | Persisted transcript hydration | rows, rolloutBytes when supplied by the SDK |
+| bridge.claude claude.evicted | Sweep with evictions | scanned, evicted |
+| bridge.codex codex.attached | Reattachment | resumeMs, replayMs, rows, rolloutBytes when read from a rollout |
+
+Each pane is a JSON string with platform, held (projection present),
+establishment (retained/adopt/ensure), establishedMs, answerMs, status,
+rows (snapshot rows or delta upserts and patches), bytes from the existing
+encoded size check (whole answer for combined live reads), source
+(retained/seed/preview/provider), paintedMs (second animation frame after
+rows commit, a paint estimate), unlockedMs (authoritative state) and historyMs
+(first automatic page applied). Empty tabs can lack a paint mark.
+
+Slow and bridge events also have durationMs and folded. The first qualifying
+sample per event and command is logged, repeats within 60 seconds are counted
+on the next emitted sample. A shared read's starter owns its provider phases.
+See `progressive-reads.json` → `openTimings` for backend totals since startup
+(site, count, slow, maxMs), including fast reads. Push client diagnostics
+include transcriptPush and transcriptBackstop. Slow samples are biased and
+cannot give an all-request median.
+
+For a stage summary run this in an extracted bundle or daily log directory.
+It accepts text and JSON lines and prints only medians and the ten slowest
+selection IDs with elapsed milliseconds.
+
+```bash
+python3 - <<'PY'
+import collections, json, pathlib, shlex, statistics, uuid
+samples = collections.defaultdict(list)
+opens = {}
+for file in pathlib.Path(".").rglob("*"):
+    if file.suffix not in (".log", ".jsonl") or not file.is_file():
+        continue
+    with file.open(errors="replace") as lines:
+        for line in lines:
+            if "open.complete" not in line:
+                continue
+            try:
+                if line.lstrip().startswith("{"):
+                    record = json.loads(line)
+                    if record["event"] != "open.complete":
+                        continue
+                    f = record["fields"]
+                else:
+                    f = dict(x.split("=", 1) for x in shlex.split(line.split("open.complete ", 1)[1]))
+                key = str(uuid.UUID(f["openId"]))
+                if key in opens:
+                    continue
+                opens[key] = int(f["durationMs"])
+                for row in [f] + [json.loads(f["pane"+str(i)]) for i in range(min(22, int(f["panes"])))]:
+                    for stage in "scope layout dependencies mounted established answer painted unlocked history duration".split():
+                        if stage+"Ms" in row:
+                            samples[stage].append(int(row[stage+"Ms"]))
+            except (ValueError, TypeError, KeyError, IndexError):
+                continue
+for stage, values in samples.items():
+    print(stage, len(values), statistics.median(values), "ms")
+for key in sorted(opens, key=opens.get, reverse=True)[:10]:
+    print(key, opens[key], "ms")
+PY
+```
+
 ## Desktop launch timings
 
 The desktop writes one `desktop.launch` `mark` line per stage of its launch,
@@ -1729,7 +1816,10 @@ The renderer's console does not reach the log. Only the seven allowlisted
 `[DesktopStartup]` markers cross, matched exactly in the main frame, as
 [bridge-diagnostics.md](bridge-diagnostics.md) describes. A renderer using the logger
 does not change that: `isDesktopStartupMessage` only accepts those exact strings. So
-every renderer `web.*` and `terminal` line stays in the browser console.
+every renderer `web.*` and `terminal` console line stays in the browser console.
+For [environment open timings](#environment-open-timings) a separate desktop
+IPC handler reconstructs two reports from allowlisted fields and writes them
+with the main process logger. It never accepts a console line.
 
 ```mermaid
 flowchart LR

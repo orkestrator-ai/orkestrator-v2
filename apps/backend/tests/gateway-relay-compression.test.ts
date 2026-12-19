@@ -702,3 +702,53 @@ describe("relayed invoke bodies (G-6)", () => {
     expect(leaf.seen).toHaveLength(0);
   });
 });
+
+test("a slow relayed read joins the leaf timing without logging arguments or body", async () => {
+  const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+  const { activeRead } = await import("@orkestrator/protocol/node/open-timing");
+  const openId = crypto.randomUUID();
+  const leaf = await startGateway({
+    backend: {
+      invoke: async () => {
+        await Bun.sleep(170);
+        const timing = activeRead.getStore();
+        if (timing) timing.providerMs = 40;
+        return { value: LARGE, private: "sensitive-result" };
+      },
+      hasCommand: () => true,
+    },
+  });
+  const { info } = await startGateway({
+    nodeHooks: {
+      isPortalOriginAllowed: mock(() => false),
+      noteControllerContact: mock(() => undefined),
+      relayTarget: () => ({
+        baseUrl: leaf.info.url,
+        headers: { authorization: "Bearer " + leaf.info.token },
+      }),
+      relayWorkspaceOpen: () => true,
+    },
+  });
+  const logs = captureLogs();
+  try {
+    const reply = await relayedInvoke(
+      info.url,
+      info.token,
+      "gzip",
+      JSON.stringify({
+        command: "get_pane_layout",
+        args: { environmentId: "sensitive-argument" },
+        openId,
+      }),
+    );
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(decoded(reply)).result.private).toBe("sensitive-result");
+    const owner = logs.records().find((r) => r.event === "read.slow");
+    expect(owner?.fields).toMatchObject({ openId, command: "get_pane_layout", providerMs: 40 });
+    const relay = logs.records().find((r) => r.event === "relay.slow");
+    expect(relay?.fields).toMatchObject({ openId, coding: "gzip", noSlot: false });
+    expect(logs.lines.join("")).not.toContain("sensitive-");
+  } finally {
+    logs.restore();
+  }
+});

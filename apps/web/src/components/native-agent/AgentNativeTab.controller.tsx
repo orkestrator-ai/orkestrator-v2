@@ -1,3 +1,4 @@
+import { visit } from "@/lib/open-timing";
 import { APPROVE_PLAN_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { focusedVisitTrace } from "@/lib/focused-visit-trace";
 import { useRenderedUnreadResult } from "@/lib/unread-result-view";
@@ -1308,13 +1309,29 @@ export function SharedNativeAgentController({
       }
       const request = { sessionKey };
       setEarlierRequest(request);
+      const opening = visit(composeScope.nodeId, data.environmentId);
+      if (opening) {
+        opening.pendingHistory++;
+        opening.settle();
+      }
       try {
         await loadEarlierMessages({ automatic: true });
       } finally {
+        if (opening) {
+          opening.pendingHistory--;
+          opening.settle();
+        }
         setEarlierRequest((current) => (current === request ? null : current));
       }
     },
-    [loadEarlierMessages, loadEarlierPlace, scrollProps.controller, sessionKey],
+    [
+      composeScope,
+      data.environmentId,
+      loadEarlierMessages,
+      loadEarlierPlace,
+      scrollProps.controller,
+      sessionKey,
+    ],
   );
   // History the reader was in can drop under them (a bridge restart renames
   // the rows it joined to); page it back and return them to their place.
@@ -3848,6 +3865,43 @@ export function SharedNativeAgentController({
       connected: connectionState === "connected" && sessionStateAuthoritative,
     });
   }, [connectionState, data.environmentId, sessionStateAuthoritative, tabId]);
+  const visibleRows = visibleDisplayMessageIds.length;
+  const hasProjection = !!projection;
+  useLayoutEffect(() => {
+    if (!isActive || hiddenByLayout) return;
+    const v = visit(composeScope.nodeId, data.environmentId);
+    if (!v) return;
+    const pane = v.tab(tabId, platform, hasProjection);
+    if (!pane) return;
+    if (sessionStateAuthoritative) {
+      pane.unlockedMs ??= v.elapsed();
+      if (pane.held && !pane.establishment) {
+        pane.establishment = "retained";
+        pane.establishedMs = v.elapsed();
+      }
+    }
+    if (visibleRows && !pane.source) pane.source = "retained";
+    v.settle();
+    if (!visibleRows || pane.paintedMs !== undefined || typeof requestAnimationFrame !== "function")
+      return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        pane.paintedMs = v.elapsed();
+        v.settle();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    composeScope,
+    data.environmentId,
+    tabId,
+    platform,
+    isActive,
+    hiddenByLayout,
+    sessionStateAuthoritative,
+    visibleRows,
+    hasProjection,
+  ]);
   useEffect(() => {
     const opening = coordinatorOpeningPrompt;
     if (!opening || !onCoordinatorOpeningPromptSettled || !claimCoordinatorOpeningPrompt) return;

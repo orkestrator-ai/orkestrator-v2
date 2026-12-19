@@ -66,6 +66,8 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
     description:
       "The Claude bridge: its routes, sessions, parked interactions and the Agent SDK turn loop.",
     events: {
+      "claude.evicted": "Claude idle transcript sweep released rows.",
+      "claude.hydrated": "Claude rollout hydration.",
       "capability-plugins.refused":
         "A prompt's Agent Capabilities session plugin was outside the backend's root or not a plugin; it was not loaded (`reason`, `count`).",
       "commands.read-failed": "The command catalogue read failed; the cached answer stands.",
@@ -207,6 +209,7 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
   "bridge.codex": {
     description: "The Codex bridge: its routes, sessions and the app-server child it supervises.",
     events: {
+      "codex.attached": "Codex thread resume and replay.",
       "account.connector-recovery-failed":
         "Recovering account connectors failed; the account answer stands.",
       "account.login-reload-failed": "Reloading the stored account login failed.",

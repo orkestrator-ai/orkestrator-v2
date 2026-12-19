@@ -1,3 +1,4 @@
+import { activeRead, recordTiming } from "@orkestrator/protocol/node/open-timing";
 import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
 import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
 import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
@@ -639,7 +640,9 @@ export class CodexRuntimeLifecycle {
         existing && existing.engineGeneration !== generation
           ? promptThreadConfig(config)
           : existing?.promptThreadConfig;
+      const resumeStart = performance.now();
       const thread = await this.ctx.options.engine.resumeThread(threadId, { config });
+      const resumed = performance.now();
       if (
         this.ctx.registry.getSession(sessionId) !== session ||
         this.ctx.closingSessionIds.has(sessionId)
@@ -664,7 +667,17 @@ export class CodexRuntimeLifecycle {
       context.name = thread.name ?? context.name;
       // It had a rollout to resume from, so it is materialized by definition.
       context.materialized = true;
+      const replayStart = performance.now();
       await this.hydrateAttachedTranscript(context, session, thread);
+      const timing = activeRead.getStore();
+      const end = performance.now();
+      recordTiming("codex.attached", end - resumeStart, {
+        openId: timing?.openId,
+        resumeMs: resumed - resumeStart,
+        replayMs: end - replayStart,
+        rolloutBytes: timing?.rolloutBytes,
+        rows: context.messages.length,
+      });
       await this.synchronizeAttachedModelOverrides(context, modelsBeforeAttach);
       this.ctx.reattachedThreads += 1;
       return this.ctx.registry.getSession(sessionId) === session &&

@@ -1,3 +1,4 @@
+import { activeRead, recordTiming } from "@orkestrator/protocol/node/open-timing";
 import { boundedWaitOrThrow } from "@orkestrator/protocol/node/bounded-wait";
 import { MAX_IMAGE_ATTACHMENT_BYTES, parseBase64ImageData } from "./image-attachment-data.js";
 export {
@@ -209,6 +210,7 @@ export async function reconcilePersistedSessions(): Promise<void> {
  */
 export const persistedMaterializations = new Map<string, Promise<SessionState | undefined>>();
 
+const rolloutSizes = new WeakMap<SessionState, number>();
 export async function materializePersistedSessionState(
   sessionId: string,
   sdkId: string,
@@ -260,6 +262,7 @@ export async function materializePersistedSessionState(
         ? { dispatchJournalComplete: true }
         : {}),
   };
+  if (typeof info.fileSize === "number") rolloutSizes.set(state, info.fileSize);
   touchSession(state);
   sessions.set(sessionId, state);
   // Registered first: the alias repair is durability housekeeping and must not
@@ -314,6 +317,7 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
   | undefined
 > {
   if (!session.sdkSessionId) return undefined;
+  const hydrationStart = performance.now();
   const sdk = await claudeSdk();
   const [persisted, commandChanges, preferences] = await Promise.all([
     // No `limit`/`offset`: the SDK parses the whole JSONL and rebuilds the
@@ -363,6 +367,11 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
     task.outputTail ??= fields.outputTail;
     task.error ??= fields.error;
   }
+  recordTiming("claude.hydrated", performance.now() - hydrationStart, {
+    openId: activeRead.getStore()?.openId,
+    rolloutBytes: rolloutSizes.get(session),
+    rows: normalized.messages.length,
+  });
   const first = persisted[0];
   return first
     ? { ...normalized, firstRecord: { type: first.type, uuid: first.uuid } }
@@ -477,6 +486,7 @@ export function getLastIdleTranscriptSweep(): IdleTranscriptSweepStats | undefin
  * the unref'd sweep timer below.
  */
 export function evictIdleHydratedTranscripts(now: number = Date.now()): string[] {
+  const sweepStart = performance.now();
   const evicted: string[] = [];
   const skipped: Record<string, number> = {};
   let scanned = 0;
@@ -570,6 +580,11 @@ export function evictIdleHydratedTranscripts(now: number = Date.now()): string[]
     evicted.push(session.id);
   }
 
+  if (evicted.length)
+    recordTiming("claude.evicted", performance.now() - sweepStart, {
+      scanned,
+      evicted: evicted.length,
+    });
   lastIdleTranscriptSweep = { scanned, evicted: evicted.length, skipped };
   if (isDebugLoggingEnabled() || evicted.length > 0) {
     debugLog("[session-manager] Idle hydrated transcript sweep", {

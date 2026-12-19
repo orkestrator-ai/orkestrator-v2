@@ -1,3 +1,4 @@
+import { phaseStart, phaseEnd } from "@orkestrator/protocol/node/open-timing";
 import { loginScopedModelCatalog, resolveLaunchEffort } from "../codex-launch-effort.js";
 import { DEFAULT_AGENT_ACCOUNT_ID } from "@orkestrator/protocol/agent-accounts";
 import { recurringDiagnosticsRegistry } from "../recurring/index.js";
@@ -1727,7 +1728,9 @@ export class NativeAgentService {
   private readonly codexSessionCreations = new Map<string, Promise<EnsuredNativeAgentSession>>();
 
   async ensureSession(input: EnsureNativeAgentSessionInput): Promise<EnsuredNativeAgentSession> {
+    const trustStart = phaseStart();
     input = await this.trustedSessionInput(input);
+    phaseEnd("trustedMs", trustStart);
     this.assertAcceptingWork();
     if (
       !nonBlank(input.environmentId) ||
@@ -1744,7 +1747,9 @@ export class NativeAgentService {
     );
     await this.assertEnvironmentLive(input.environmentId);
     const provider = await this.provider(input);
+    const mappingStart = phaseStart();
     let existing = await this.storage.getNativeAgentSession(key);
+    phaseEnd("mappingMs", mappingStart);
     // The opening prompt and the tab race to create the same Codex session.
     // A second model lookup can finish after dispatch has taken the session
     // lease for thread/start. Wait only for publication, then use the normal
@@ -1784,7 +1789,9 @@ export class NativeAgentService {
        * failed every later ensure/dispatch on the *previous* turn's failure, so
        * the tab could never send the message that would have cleared it.
        */
+      const statusStart = phaseStart();
       const { status } = await readProviderStatus(provider, existing.providerSessionId);
+      phaseEnd("statusMs", statusStart);
       await this.assertEnvironmentLive(input.environmentId);
       if (status !== "missing") {
         // Restate session-held authority even after a backend restart. Providers
@@ -1907,6 +1914,7 @@ export class NativeAgentService {
         approvalMode,
       };
     }
+    const mappingStart = phaseStart();
     const session = await this.storage.getOrCreateNativeAgentSession(
       {
         key,
@@ -1926,6 +1934,7 @@ export class NativeAgentService {
       },
       () => this.createProviderSession(provider, input),
     );
+    phaseEnd("mappingMs", mappingStart);
     // A concurrent ensure may have created the session first, with its own
     // controls; only report a substitution this session actually carries.
     return modelSubstitution && session.controls?.modelId === modelSubstitution.modelId
@@ -1978,15 +1987,19 @@ export class NativeAgentService {
   }
 
   async adoptSession(input: AdoptNativeAgentSessionInput): Promise<PersistedNativeAgentSession> {
-    return this.promptQueues.withSessionMutationFence(input, () =>
-      this.adoptSessionUnderFence(input),
-    );
+    const fenceStart = phaseStart();
+    return this.promptQueues.withSessionMutationFence(input, () => {
+      phaseEnd("fenceMs", fenceStart);
+      return this.adoptSessionUnderFence(input);
+    });
   }
 
   private async adoptSessionUnderFence(
     input: AdoptNativeAgentSessionInput,
   ): Promise<PersistedNativeAgentSession> {
+    const trustStart = phaseStart();
     input = await this.trustedSessionInput(input);
+    phaseEnd("trustedMs", trustStart);
     this.assertAcceptingWork();
     if (
       !nonBlank(input.environmentId) ||
@@ -2035,11 +2048,14 @@ export class NativeAgentService {
         });
         // Same liveness-only rule as ensureSession: a failed last turn is not a
         // missing session, and adopting one must still succeed.
+        const statusStart = phaseStart();
         const { status } = await readProviderStatus(provider, input.providerSessionId);
+        phaseEnd("statusMs", statusStart);
         await this.assertEnvironmentLive(input.environmentId);
         if (status === "missing") {
           throw new NativeAgentProviderSessionMissingError();
         }
+        const mappingStart = phaseStart();
         const session = await this.storage.adoptNativeAgentSession({
           key,
           environmentId: input.environmentId,
@@ -2063,6 +2079,7 @@ export class NativeAgentService {
               }
             : {}),
         });
+        phaseEnd("mappingMs", mappingStart);
         const retired = input.expectedProviderSessionId;
         if (retired && retired !== session.providerSessionId) {
           this.options.onConversationRetired?.(

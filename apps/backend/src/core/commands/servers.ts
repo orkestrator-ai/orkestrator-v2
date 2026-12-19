@@ -1,3 +1,4 @@
+import { activeRead, phaseStart, phaseEnd } from "@orkestrator/protocol/node/open-timing";
 import { featureRuntime, isFeatureRuntime } from "../feature-runtime.js";
 import { LOCAL_BRIDGE_READY_PREFIX } from "@orkestrator/protocol/node/local-bridge-readiness";
 import { applyAgentTestAnthropicOrigin } from "../agent-test-fixtures.js";
@@ -333,6 +334,7 @@ export async function waitForLocalServerStartup(
   kind: LocalServerKind,
   headers?: Record<string, string>,
   options: {
+    spawnStart?: number;
     health?: Parameters<typeof waitForLocalServerHealth>[3];
     /**
      * This start's own token. A healthy answer is confirmed against it, so a
@@ -352,10 +354,14 @@ export async function waitForLocalServerStartup(
       kind === "opencode"
         ? `server listening on http://127.0.0.1:${port}`
         : `${LOCAL_BRIDGE_READY_PREFIX}${port}`;
+    let readyAt: number | undefined;
     const output = watchLocalServerOutput(
       [child.stdout, child.stderr],
       () => complete(new LocalServerPortTakenError(port, "bind-failed")),
       readyLine,
+      () => {
+        if (options.spawnStart !== undefined) readyAt = performance.now();
+      },
     );
     const timeout = setTimeout(
       () => complete(new Error(`Server on port ${port} did not become healthy`)),
@@ -417,7 +423,14 @@ export async function waitForLocalServerStartup(
       },
     }).then(
       () => {
-        if (!exited) complete();
+        if (!exited) {
+          if (readyAt !== undefined && options.spawnStart !== undefined) {
+            phaseEnd("healthMs", readyAt);
+            const timing = activeRead.getStore();
+            if (timing) timing.spawnMs = readyAt - options.spawnStart;
+          }
+          complete();
+        }
       },
       (error: unknown) => {
         if (!exited) complete(error instanceof Error ? error : new Error(String(error)));
@@ -852,6 +865,7 @@ async function startLocalServerAttempt(
   const cursorApiKey = cursorCredentials?.apiKey;
   const cursorCredentialFingerprint = cursorCredentials?.fingerprint;
   const localServers = context.runtime.localServers;
+  const reuseStart = phaseStart();
   const existing = localServers.process(key);
   if (existing && !existing.killed && existing.pid) {
     const env = await localRuntimeEnvironment(environmentId, context);
@@ -916,6 +930,7 @@ async function startLocalServerAttempt(
             path: localServerHealthPath(kind),
           });
       if (health.healthy) {
+        phaseEnd("reuseMs", reuseStart);
         if (!reused) {
           localServers.recordHealthy(key, { child: existing, port, authToken, at: Date.now() });
         }
@@ -969,6 +984,7 @@ async function startLocalServerAttempt(
     await localServers.terminate(key, existing, `replacing bridge: ${replaceReason}`);
   }
 
+  phaseEnd("reuseMs", reuseStart);
   // Resolved before the worktree check so an unassigned or unqualified
   // conversation reports what is actually wrong. `localRuntimeEnvironment`
   // synthesizes its Environment from a *ready* runtime, so those cases would
@@ -1378,6 +1394,7 @@ async function startLocalServerAttempt(
   const releaseOpenCodeHostStart =
     kind === "opencode" ? await localServers.openCode2.startGate.acquire() : () => undefined;
   let child: ChildProcessWithoutNullStreams;
+  const spawnStart = phaseStart();
   try {
     // Shutdown may have begun while this start waited for the host's turn.
     assertLocalServerStartAllowed(context, environmentId);
@@ -1455,8 +1472,12 @@ async function startLocalServerAttempt(
             : undefined,
         // OpenCode's own health check already requires its password.
         kind !== "opencode"
-          ? { identityHeaders: bearerBridgeHeaders(authToken), requireAuthenticatedReadiness: true }
-          : {},
+          ? {
+              spawnStart,
+              identityHeaders: bearerBridgeHeaders(authToken),
+              requireAuthenticatedReadiness: true,
+            }
+          : { spawnStart },
       );
     } finally {
       releaseOpenCodeHostStart();

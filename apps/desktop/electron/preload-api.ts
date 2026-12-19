@@ -381,8 +381,10 @@ export type NodeApi = {
   ): Promise<T>;
   /** Opens the node's scope in this window if it is not open yet. */
   listen<T = unknown>(event: string, callback: EventCallback<T>): () => void;
+  /** Transport selected by the last completed open. */
+  openRoute(): unknown;
   /** Settles once the node's scope (and so its event stream) is open. */
-  eventStreamReady(event: string): Promise<void>;
+  eventStreamReady(event: string, openId?: string): Promise<void>;
   eventStreamConnection: {
     state(): NodeStreamConnectionState;
     subscribe(listener: (state: NodeStreamConnectionState) => void): () => void;
@@ -406,6 +408,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
     listeners: Map<string, Set<EventCallback<unknown>>>;
     state: NodeStreamConnectionState;
     stateListeners: Set<(state: NodeStreamConnectionState) => void>;
+    route?: unknown;
     opening: Promise<void> | null;
   };
   const entries = new Map<string, NodeEntry>();
@@ -436,17 +439,21 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
       },
     );
   };
-  const open = (entry: NodeEntry): Promise<void> => {
+  const open = (entry: NodeEntry, openId?: string): Promise<void> => {
     if (!entry.opening) {
       if (entry.state !== "connected") setState(entry, "connecting");
-      const opening = ipcRenderer.invoke<unknown>("orkestrator:nodes:open", entry.api.nodeId).then(
-        () => undefined,
-        (error: unknown) => {
-          if (entry.opening === opening) entry.opening = null;
-          setState(entry, "disconnected");
-          throw error;
-        },
-      );
+      const opening = ipcRenderer
+        .invoke<unknown>("orkestrator:nodes:open", entry.api.nodeId, ...(openId ? [openId] : []))
+        .then(
+          (snapshot) => {
+            entry.route = (snapshot as { path?: unknown } | null)?.path;
+          },
+          (error: unknown) => {
+            if (entry.opening === opening) entry.opening = null;
+            setState(entry, "disconnected");
+            throw error;
+          },
+        );
       entry.opening = opening;
     }
     return entry.opening;
@@ -464,6 +471,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
       opening: null,
       api: {
         nodeId,
+        openRoute: () => entry.route,
         invoke<T = unknown>(
           command: string,
           args?: Record<string, unknown>,
@@ -494,8 +502,8 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
             }
           };
         },
-        eventStreamReady: (event: string) =>
-          open(entry).then(() =>
+        eventStreamReady: (event: string, openId?: string) =>
+          open(entry, openId).then(() =>
             event && entry.listeners.has(event)
               ? ipcRenderer.invoke<void>("orkestrator:nodes:listen-ready", nodeId, event)
               : undefined,
@@ -783,6 +791,9 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       },
       setZoomFactor(factor: number): Promise<boolean> {
         return ipcRenderer.invoke("orkestrator:window:set-zoom-factor", factor);
+      },
+      recordOpenTiming(report: unknown): Promise<void> {
+        return ipcRenderer.invoke("orkestrator:window:open-timing", report);
       },
       /** This renderer's debug logging preference, so Help can offer DevTools. */
       setRendererDebugLogging(enabled: boolean): Promise<boolean> {

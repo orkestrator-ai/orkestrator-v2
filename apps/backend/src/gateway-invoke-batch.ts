@@ -1,3 +1,5 @@
+import { timingCommand, timingId } from "@orkestrator/protocol/open-timing";
+import { activeRead, recordTiming, type ReadTiming } from "@orkestrator/protocol/node/open-timing";
 import { codedErrorWire } from "@orkestrator/protocol/contract/errors";
 import {
   MAX_INVOKE_BATCH_ENTRIES,
@@ -56,10 +58,28 @@ export async function executeGatewayCommand(
   signal: AbortSignal,
   isRegistered: (command: string, errorMessage: string) => boolean,
   prepare?: () => Promise<boolean>,
+  openId?: unknown,
 ): Promise<GatewayCommandOutcome | null> {
+  const name = timingCommand(command);
+  const timing: ReadTiming | undefined = name ? { openId: timingId(openId) } : undefined;
+  let encodeAt: number | undefined;
+  let durationMs = 0;
+  function completed(body: Buffer) {
+    const end = Date.now();
+    durationMs = Math.max(0, end - startedAt);
+    if (timing) {
+      timing.bytes = body.byteLength;
+      if (encodeAt !== undefined) timing.encodeMs = Math.max(0, end - encodeAt);
+    }
+    return durationMs;
+  }
   try {
     if (prepare && !(await prepare())) return null;
-    const result = await ctx.backend.invoke(command, args, { ...invocation, signal });
+    const options = { ...invocation, signal };
+    const result = await (timing
+      ? activeRead.run(timing, () => ctx.backend.invoke(command, args, options))
+      : ctx.backend.invoke(command, args, options));
+    if (timing) encodeAt = Date.now();
     // A transcript answer's rows were each encoded already to size and hash
     // them; splice those encodings in rather than serializing them again.
     // Either way the body is encoded to bytes once, here, and its length
@@ -67,15 +87,10 @@ export async function executeGatewayCommand(
     const body =
       (isSpliceableResult(result) ? spliceEncodedJsonBytes({ result }) : undefined) ??
       Buffer.from(JSON.stringify({ result }));
-    ctx.metrics.recordInvoke(
-      command,
-      requestBytes,
-      body.byteLength,
-      Math.max(0, Date.now() - startedAt),
-      true,
-    );
+    ctx.metrics.recordInvoke(command, requestBytes, body.byteLength, completed(body), true);
     return { status: 200, body };
   } catch (error) {
+    if (timing) encodeAt = Date.now();
     const message = error instanceof Error ? error.message : String(error);
     const code = (error as { code?: unknown } | null)?.code;
     // A registered code also names its bounded details (an
@@ -95,14 +110,14 @@ export async function executeGatewayCommand(
     // name rejected before the registry is even consulted — during shutdown,
     // say — still cannot become a label.
     const metricCommand = isRegistered(command, message) ? command : METRIC_UNKNOWN_COMMAND_KEY;
-    ctx.metrics.recordInvoke(
-      metricCommand,
-      requestBytes,
-      body.byteLength,
-      Math.max(0, Date.now() - startedAt),
-      false,
-    );
+    ctx.metrics.recordInvoke(metricCommand, requestBytes, body.byteLength, completed(body), false);
     return { status: 500, body };
+  } finally {
+    if (timing) {
+      if (timing.bytes !== undefined) recordTiming("read.slow", durationMs, timing, name);
+      // A timer or observer started by the read can outlive this response.
+      timing.openId = undefined;
+    }
   }
 }
 
@@ -199,6 +214,8 @@ export async function runInvokeBatch(
       Date.now(),
       signal,
       deps.isRegistered,
+      undefined,
+      entry.openId,
     );
     if (!outcome) return null;
     if (outcome.status === 200) return outcome.body;

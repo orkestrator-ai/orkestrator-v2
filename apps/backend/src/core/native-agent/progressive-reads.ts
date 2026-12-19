@@ -1,3 +1,4 @@
+import { activeRead, phaseStart, phaseEnd } from "@orkestrator/protocol/node/open-timing";
 import type {
   StorageService,
   NativeAgentRuntimeProvider,
@@ -596,8 +597,14 @@ export class NativeAgentProgressiveReads {
       // Only defer idempotent reads. An MCP mutation must never run later.
       if (!sessionKey || key.includes("\0progressive-v1\0mcp-action:"))
         return Promise.reject(this.admission.overload("source"));
+      const timing = activeRead.getStore();
+      const queued = phaseStart();
+      const start = () => {
+        phaseEnd("admissionMs", queued);
+        return this.progressiveRead(key, read, sessionKey);
+      };
       return this.admission.enqueue(key, sessionKey, () =>
-        this.progressiveRead(key, read, sessionKey),
+        timing ? activeRead.run(timing, start) : start(),
       );
     }
     if (sessionKey)

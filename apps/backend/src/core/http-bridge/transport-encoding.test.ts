@@ -114,3 +114,23 @@ describe("bridge Accept-Encoding", () => {
     expect(bridge.seen).toEqual(["identity", "gzip"]);
   });
 });
+
+test("a measured read forwards only its open ID and a subsequent read carries none", async () => {
+  const { activeRead, OPEN_HEADER } = await import("@orkestrator/protocol/node/open-timing");
+  const sample = { openId: crypto.randomUUID() };
+  const recorded = recordingFetch();
+  const read = () =>
+    bridgeFetch(
+      hostConnection("http://bridge.test"),
+      "/session/s/messages",
+      {},
+      recorded.fetchImpl,
+    );
+  await activeRead.run(sample, read);
+  await read();
+  expect(recorded.headers.map((headers) => headers.get(OPEN_HEADER))).toEqual([
+    sample.openId,
+    null,
+  ]);
+  expect(sample).toHaveProperty("bridgeMs");
+});

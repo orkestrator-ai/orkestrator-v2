@@ -1,3 +1,5 @@
+import { timingCommand, timingId, READ_THRESHOLD_MS } from "@orkestrator/protocol/open-timing";
+import { recordTiming } from "@orkestrator/protocol/node/open-timing";
 import {
   PUSH_CHANGED_EVENT,
   PUSH_RESYNC_EVENT,
@@ -524,6 +526,7 @@ export type InvokeEnvelopeFields = {
   domain?: unknown;
   version?: unknown;
   critical?: unknown;
+  openId?: string;
 };
 
 /**
@@ -1000,7 +1003,16 @@ export class BackendHttpClient {
     this.noteTerminalUse(command, args);
     const sequenced = this.terminalInput.invoke(command, args);
     if (sequenced) return sequenced as Promise<T>;
+    const openId = timingId(options?.envelope?.openId);
     const contract = invokeEnvelopeFields(options?.envelope);
+    if (openId || options?.envelope?.leafRoute)
+      return this.request<T>(
+        command,
+        args,
+        undefined,
+        { ...contract, openId },
+        options?.envelope?.leafRoute,
+      );
     return contract
       ? this.request<T>(command, args, undefined, contract)
       : this.request<T>(command, args);
@@ -1019,8 +1031,10 @@ export class BackendHttpClient {
     args: Record<string, unknown>,
     signal?: AbortSignal,
     contract?: InvokeEnvelopeFields,
+    leafRoute?: unknown,
   ): Promise<T> {
     const generation = this.credentialGeneration;
+    const started = performance.now();
     const response = await fetch(
       this.endpoint("/__orkestrator/invoke"),
       this.init({
@@ -1030,13 +1044,33 @@ export class BackendHttpClient {
         signal,
       }),
     );
-    const payload = (await response.json().catch((error) => {
-      if (!response.ok) return {};
-      throw new Error("Backend command returned malformed JSON", { cause: error });
-    })) as {
-      result?: T;
-      error?: string;
-    };
+    const headersAt = performance.now();
+    let payload: { result?: T; error?: string } = {};
+    let bodyAt = headersAt;
+    let text = "";
+    try {
+      text = await response.text();
+      bodyAt = performance.now();
+      payload = JSON.parse(text);
+    } catch (error) {
+      if (response.ok) throw new Error("Backend command returned malformed JSON", { cause: error });
+    } finally {
+      const end = performance.now();
+      if (end - started >= READ_THRESHOLD_MS)
+        recordTiming(
+          "invoke.slow",
+          end - started,
+          {
+            openId: contract?.openId,
+            scope: leafRoute === "relay" || leafRoute === "direct" ? leafRoute : "command",
+            headersMs: headersAt - started,
+            bodyMs: bodyAt - headersAt,
+            parseMs: end - bodyAt,
+            bytes: Buffer.byteLength(text),
+          },
+          timingCommand(command),
+        );
+    }
     if (!response.ok) {
       // A registered code keeps its class, code and bounded details (a typed
       // incompatibility's 1005 class, or `CodedError`), so main's

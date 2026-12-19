@@ -1,3 +1,4 @@
+import { phaseStart, phaseEnd } from "@orkestrator/protocol/node/open-timing";
 /**
  * The native-agent service's cache of runtime providers, one per environment
  * and agent, and everything that decides when one is reused, replaced or
@@ -130,38 +131,43 @@ export class ProviderRegistry {
     input: EnsureNativeAgentSessionInput,
     purpose: ProviderResolution = "full",
   ): Promise<NativeAgentRuntimeProvider> {
-    this.deps.assertAcceptingWork();
-    const cacheKey = providerCacheKey(input.environmentId, input.agent);
-    const environment = await this.deps.assertEnvironmentLive(input.environmentId);
-    const cached = this.providers.get(cacheKey);
+    const started = phaseStart();
+    try {
+      this.deps.assertAcceptingWork();
+      const cacheKey = providerCacheKey(input.environmentId, input.agent);
+      const environment = await this.deps.assertEnvironmentLive(input.environmentId);
+      const cached = this.providers.get(cacheKey);
 
-    const injected = this.deps.options.provider;
-    if (injected) {
-      if (cached) return cached;
-      const provider = await injected(input, environment);
+      const injected = this.deps.options.provider;
+      if (injected) {
+        if (cached) return cached;
+        const provider = await injected(input, environment);
+        await this.deps.assertEnvironmentLive(input.environmentId);
+        this.deps.assertAcceptingWork();
+        this.cache(cacheKey, provider);
+        return provider;
+      }
+      // A renderer readiness request or tab teardown can replace the bridge
+      // without going through this service. Re-resolve its generation before
+      // trusting a cached provider, otherwise that provider keeps sending to the
+      // dead port/token for the rest of the backend process.
+      const connection = await this.deps.bridgeConnection(
+        input.agent,
+        environment,
+        input.model,
+        input.reasoningEffort,
+        purpose,
+      );
+      const connectionIdentity = bridgeConnectionIdentity(connection);
+      if (cached && this.connections.get(cacheKey) === connectionIdentity) return cached;
       await this.deps.assertEnvironmentLive(input.environmentId);
       this.deps.assertAcceptingWork();
-      this.cache(cacheKey, provider);
+      const provider = this.deps.createProvider(connection, input.environmentId, cacheKey);
+      this.cache(cacheKey, provider, connectionIdentity);
       return provider;
+    } finally {
+      phaseEnd("providerMs", started);
     }
-    // A renderer readiness request or tab teardown can replace the bridge
-    // without going through this service. Re-resolve its generation before
-    // trusting a cached provider, otherwise that provider keeps sending to the
-    // dead port/token for the rest of the backend process.
-    const connection = await this.deps.bridgeConnection(
-      input.agent,
-      environment,
-      input.model,
-      input.reasoningEffort,
-      purpose,
-    );
-    const connectionIdentity = bridgeConnectionIdentity(connection);
-    if (cached && this.connections.get(cacheKey) === connectionIdentity) return cached;
-    await this.deps.assertEnvironmentLive(input.environmentId);
-    this.deps.assertAcceptingWork();
-    const provider = this.deps.createProvider(connection, input.environmentId, cacheKey);
-    this.cache(cacheKey, provider, connectionIdentity);
-    return provider;
   }
 
   /**
@@ -177,34 +183,39 @@ export class ProviderRegistry {
   async observe(
     input: EnsureNativeAgentSessionInput,
   ): Promise<NativeAgentRuntimeProvider | undefined> {
-    this.deps.assertAcceptingWork();
-    const cacheKey = providerCacheKey(input.environmentId, input.agent);
-    if (this.isBridgeKnownAbsent(cacheKey)) {
-      return undefined;
-    }
-    const environment = await this.deps.assertEnvironmentLive(input.environmentId);
-    const cached = this.providers.get(cacheKey);
-    if (cached) return cached;
+    const started = phaseStart();
+    try {
+      this.deps.assertAcceptingWork();
+      const cacheKey = providerCacheKey(input.environmentId, input.agent);
+      if (this.isBridgeKnownAbsent(cacheKey)) {
+        return undefined;
+      }
+      const environment = await this.deps.assertEnvironmentLive(input.environmentId);
+      const cached = this.providers.get(cacheKey);
+      if (cached) return cached;
 
-    const injected = this.deps.options.provider;
-    if (injected) {
-      const provider = await injected(input, environment);
+      const injected = this.deps.options.provider;
+      if (injected) {
+        const provider = await injected(input, environment);
+        await this.deps.assertEnvironmentLive(input.environmentId);
+        this.deps.assertAcceptingWork();
+        this.install(cacheKey, provider);
+        this.connections.delete(cacheKey);
+        return provider;
+      }
+      const connection = await this.deps.observeBridgeConnection(input.agent, environment);
+      if (!connection) {
+        this.markBridgeAbsent(cacheKey);
+        return undefined;
+      }
       await this.deps.assertEnvironmentLive(input.environmentId);
       this.deps.assertAcceptingWork();
-      this.install(cacheKey, provider);
-      this.connections.delete(cacheKey);
+      const provider = this.deps.createProvider(connection, input.environmentId, cacheKey);
+      this.cache(cacheKey, provider, bridgeConnectionIdentity(connection));
       return provider;
+    } finally {
+      phaseEnd("providerMs", started);
     }
-    const connection = await this.deps.observeBridgeConnection(input.agent, environment);
-    if (!connection) {
-      this.markBridgeAbsent(cacheKey);
-      return undefined;
-    }
-    await this.deps.assertEnvironmentLive(input.environmentId);
-    this.deps.assertAcceptingWork();
-    const provider = this.deps.createProvider(connection, input.environmentId, cacheKey);
-    this.cache(cacheKey, provider, bridgeConnectionIdentity(connection));
-    return provider;
   }
 
   cached(cacheKey: string): NativeAgentRuntimeProvider | undefined {

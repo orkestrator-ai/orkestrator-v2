@@ -1,3 +1,9 @@
+import {
+  activeRead,
+  phaseStart,
+  phaseEnd,
+  OPEN_HEADER,
+} from "@orkestrator/protocol/node/open-timing";
 import { turnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import {
   boundedRetryAfterMs,
@@ -451,6 +457,7 @@ export async function boundedJson(
   operation: string,
   budget = { remaining: AGENT_INTERACTION_LIMITS.maxSerializedPayloadBytes },
 ): Promise<unknown> {
+  const bodyStart = phaseStart();
   const reader = response.body?.getReader();
   const decoder = new TextDecoder();
   let text = "";
@@ -472,6 +479,8 @@ export async function boundedJson(
     return JSON.parse(text);
   } catch {
     throw new ProviderUnavailableError(`${operation} is malformed`);
+  } finally {
+    phaseEnd("bridgeBodyMs", bodyStart);
   }
 }
 
@@ -569,6 +578,9 @@ export async function bridgeFetch(
   // Every bridge request crosses here once; charged to the recurring job that
   // issued it, or to the unattributed bucket for user-initiated calls.
   recurringWorkMetrics.work("provider-request");
+  const openId = activeRead.getStore()?.openId;
+  if (openId) headers.set(OPEN_HEADER, openId);
+  const started = phaseStart();
   try {
     return await fetchImpl(`${connection.baseUrl}${path}`, {
       ...init,
@@ -586,6 +598,8 @@ export async function bridgeFetch(
     throw new ProviderUnavailableError(`${connection.agent} bridge is unavailable`, {
       cause: error,
     });
+  } finally {
+    phaseEnd("bridgeMs", started);
   }
 }
 

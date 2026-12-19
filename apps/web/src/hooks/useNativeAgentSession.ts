@@ -1,3 +1,4 @@
+import { inheritAnswerSize, visit, updateCounter } from "@/lib/open-timing";
 import { NativeReadBackoff } from "./native-read-backoff";
 import type { EstablishedNativeAgentSession } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
@@ -1083,11 +1084,22 @@ export function useNativeAgentSession<TMessage = unknown>({
   useLayoutEffect(() => {
     backgroundRefreshEnabledRef.current = enabled && isActive;
   }, [enabled, isActive]);
+  const changes = useRef<ReturnType<typeof updateCounter> | null>(null);
+  useEffect(() => {
+    if (!enabled || !isActive) return;
+    const counter = updateCounter(scope.nodeId, environmentId, tabId);
+    changes.current = counter;
+    return () => {
+      changes.current = null;
+      counter.flush();
+    };
+  }, [scope, environmentId, tabId, enabled, isActive]);
   const refreshRef =
     useRef<
       (options?: {
         manual?: boolean;
         reconcileAfterInFlight?: boolean;
+        discovery?: "push" | "backstop";
         round?: NativeSessionReadRound;
       }) => Promise<NativeAgentSessionProjection<TMessage> | null>
     >(null);
@@ -2207,6 +2219,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       /** Read session state from the provider, never from a read already in flight. */
       freshState?: boolean;
       reconcileAfterInFlight?: boolean;
+      discovery?: "push" | "backstop";
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
       seed?: () => Promise<AgentSeed<TMessage> | null>;
@@ -2579,12 +2592,15 @@ export function useNativeAgentSession<TMessage = unknown>({
         const firstTranscript = seed
           ? Promise.resolve(seed.transcript)
           : liveUpdate
-            ? liveUpdate.then(({ transcript }) => {
+            ? liveUpdate.then((response) => {
+                const { transcript } = response;
                 const part = leanBase
                   ? expandNativeAgentLeanTranscriptPart(transcript, leanBase)
                   : (transcript as
                       NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate);
-                return part === null || part.status === "pending" ? requestTranscript(false) : part;
+                if (part === null || part.status === "pending") return requestTranscript(false);
+                inheritAnswerSize(part, response);
+                return part;
               })
             : earlyTranscript
               ? earlyTranscript.then((early) =>
@@ -2601,6 +2617,8 @@ export function useNativeAgentSession<TMessage = unknown>({
         const transcriptRead = firstTranscript
           .then(async (update) => {
             if (!update || !stillCurrent()) return;
+            visit(scope.nodeId, environmentId)?.answer(tabId, update, !!seed);
+            const previousToken = progressiveTranscriptTokenRef.current;
             let result = applyTranscriptUpdate(
               update,
               progressiveTranscriptTokenRef.current !== undefined && update.status !== "snapshot",
@@ -2637,6 +2655,17 @@ export function useNativeAgentSession<TMessage = unknown>({
                   transcriptError: undefined,
                 });
               }
+            }
+            if (
+              result === "applied" &&
+              options?.discovery &&
+              previousToken &&
+              progressiveTranscriptTokenRef.current &&
+              previousToken !== progressiveTranscriptTokenRef.current &&
+              backgroundRefreshEnabledRef.current
+            ) {
+              changes.current?.change(options.discovery);
+              pushClientFor(scope).noteTranscriptChange(options.discovery);
             }
           })
           .catch((error) => {
@@ -3103,6 +3132,19 @@ export function useNativeAgentSession<TMessage = unknown>({
         executionProfileId: initialExecutionProfileId,
         parameterValues: defaultParameterValues,
       });
+      const opening = visit(scope.nodeId, environmentId);
+      if (opening)
+        void ensured.then(
+          () => {
+            const pane = opening.panes.get(tabId);
+            if (pane) {
+              pane.establishedMs = opening.elapsed();
+              pane.establishment = "ensure";
+              opening.settle();
+            }
+          },
+          () => undefined,
+        );
       if (!trace) return ensured;
       return ensured.then((result) => {
         tracedEstablishmentAt = performance.now();
@@ -3125,6 +3167,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           });
           adoptedOriginalSession = adopted?.providerSessionId === initialProviderSessionId;
           if (adoptedOriginalSession) established = adopted;
+          const opening = visit(scope.nodeId, environmentId);
+          const pane = opening?.panes.get(tabId);
+          if (adopted && opening && pane) {
+            pane.establishedMs = opening.elapsed();
+            pane.establishment = "adopt";
+            opening.settle();
+          }
           if (trace && adopted) {
             tracedEstablishmentAt = performance.now();
             trace.record({ kind: "adopt", startedAt, answeredAt: tracedEstablishmentAt });
@@ -3529,8 +3578,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           const result =
             (await refreshRef.current?.(
               context.reason === "interval"
-                ? { manual: false, round }
-                : { manual: false, reconcileAfterInFlight: true, round },
+                ? { manual: false, round, discovery: receivedAt !== null ? "push" : "backstop" }
+                : {
+                    manual: false,
+                    reconcileAfterInFlight: true,
+                    round,
+                    discovery: receivedAt !== null ? "push" : undefined,
+                  },
             )) ?? null;
           if (readBackoff.current?.waiting) {
             // The read was refused as overloaded; nothing was applied. Keep
@@ -4451,10 +4505,15 @@ export function useNativeAgentSession<TMessage = unknown>({
           },
         },
       });
-      return commitSyncMaterialization(plan);
+      const projection = commitSyncMaterialization(plan);
+      const opening = visit(scope.nodeId, identity.environmentId);
+      const pane = opening?.panes.get(tabId);
+      if (options?.automatic && opening && pane) pane.historyMs ??= opening.elapsed();
+      return projection;
     },
     [
       scope,
+      tabId,
       canLoadEarlierAutomatically,
       commitSyncMaterialization,
       historyRequestBudget,

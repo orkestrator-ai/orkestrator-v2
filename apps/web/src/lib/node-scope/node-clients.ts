@@ -1,3 +1,4 @@
+import { scopeReady, rememberRoute } from "@/lib/open-timing";
 /**
  * The browser's per-node client registry (report §6.2 steps 4-5, plan item
  * 2004): for every leaf a window works with, one short-lived workspace grant
@@ -722,6 +723,8 @@ export function createNodeClientRegistry(
       const open = windowScope.get(nodeId);
       if (open) return open;
       const client = await registry.acquire(nodeId);
+      rememberRoute(client, () => client.route.get().path);
+      scopeReady(nodeId, client.route.get().path);
       const raced = windowScope.get(nodeId);
       if (raced) {
         client.dispose();

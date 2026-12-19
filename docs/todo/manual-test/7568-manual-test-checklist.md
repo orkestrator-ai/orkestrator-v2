@@ -276,7 +276,7 @@ reopen, under the same area in Decisions, approvals and outward actions, and
 
 ### Tasks
 
-1. **Manual tests and live checks** (404 items): run each check under
+1. **Manual tests and live checks** (405 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -462,8 +462,8 @@ agent can apply it.
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 20 | 1 |
-| Transcripts, observation and bandwidth | 39 | 2 |
-| **Total** | 404 | 14 |
+| Transcripts, observation and bandwidth | 40 | 2 |
+| **Total** | 405 | 14 |
 
 
 ## Outstanding work
@@ -1187,6 +1187,8 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **[8379](../previews-and-annotations/8379-direct-capture-comparison-reads.md) task 2: capture bitmap parity checks on Windows.** On a Windows machine with a checkout of this repository and its dependencies installed (`bun install`), run `mise run bench:capture-bitmaps -- --verify`. It runs the Electron buffer-ownership checks and checks the expected masks against the shipping helper in a temporary bundle. Record: Windows and Electron versions, the exit status and the printed `parity` line, in 8379 task 2's Investigation.
 
 #### Transcripts, observation and bandwidth
+
+- [ ] **[7568](7568-manual-test-checklist.md#manual-tests-and-live-checks) task 1 (ork-1089): Gather environment open timings after release.** On your own installation, collect normal local, direct and relayed opens using the [timing recipe](../../architecture/logging.md#environment-open-timings). Record the version, sample counts, stage medians, slowest stages and push versus backstop counts for the coordinator. Keep raw logs private.
 
 - [ ] **[0048](../transcripts-and-observation/0048-recurring-work-qualification.md) task 5: live GitHub PR monitoring, the four PR latency rows, a UI merge and a host batch read.** On a `dev:test` profile (`mise run dev:test --profile <name> --fixture --fixture-environments local,container`) signed in to `gh`, with a disposable repository under your account, script PRs that are opened, closed, replaced and reopened, and merge one from the app's UI. Read `get_recurring_work_diagnostics` (or the `recurringWork` block of the gateway's `/__orkestrator/metrics`) before, during and after. Do not exhaust the token's rate limit; the cooldown is covered by `pr-monitor-policy.test.ts` and `pr-monitor-boundary.test.ts`. Record, in a new "Live GitHub (<date>)" evidence section of 0048: the commit and `gh` version; terminal discovery cadence against `DEFAULT_PR_MONITOR_POLICY` (5 min plus 30 s jitter); replacement and reopen discovery times; `external-pr` admission queue delay under real `gh` latency; p50/p95 as a client shows them for PR merge confirmation after merge-pending (budget ≤ 3 s), PR created after create-pending (≤ 10 s), open PR state change (≤ 30 s) and terminal PR replacement or reopen (≤ 5 min); whether the UI merge confirmed; and the `pr-check-rollup` and per-entry cooldown counts task 12's two PR candidates need.
 

@@ -1,3 +1,4 @@
+import { reportFields, timingId } from "@orkestrator/protocol/open-timing";
 import type {
   BrowserPreviewTraceResult,
   BrowserPreviewTraceStatus,
@@ -89,7 +90,7 @@ type BackendInvoker = {
 
 /** Node scopes of the sending window (`node-ipc.ts`). */
 export type NodeScopeIpc = {
-  open(event: IpcEventLike, nodeId: string): Promise<unknown>;
+  open(event: IpcEventLike, nodeId: string, openId?: string): Promise<unknown>;
   release(event: IpcEventLike, nodeId: string): void;
   gateway(event: IpcEventLike, nodeId: string): unknown;
   /**
@@ -497,8 +498,8 @@ export function registerMainIpc({
     if (!nodes) throw new Error("Node scopes are unavailable");
     return nodes;
   };
-  handle("orkestrator:nodes:open", (event, nodeId: unknown) =>
-    nodeScopes().open(event, parseNodeId(nodeId)),
+  handle("orkestrator:nodes:open", (event, nodeId: unknown, id: unknown) =>
+    nodeScopes().open(event, parseNodeId(nodeId), ...(timingId(id) ? [timingId(id)] : [])),
   );
   handle("orkestrator:nodes:release", (event, nodeId: unknown) => {
     nodeScopes().release(event, parseNodeId(nodeId));
@@ -733,6 +734,12 @@ export function registerMainIpc({
     return true;
   });
 
+  const visits = createLogger("web.environment");
+  handle("orkestrator:window:open-timing", (_event, input: unknown) => {
+    const fields = reportFields(input);
+    if (fields)
+      visits.info("durationMs" in fields ? "open.complete" : "transcript.changes", fields);
+  });
   handle("orkestrator:window:set-renderer-debug", (event, enabled: unknown) => {
     if (typeof enabled !== "boolean") throw new Error("Expected renderer debug logging on or off");
     if (!setRendererDebugLogging) return false;

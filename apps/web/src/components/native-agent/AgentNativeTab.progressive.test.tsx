@@ -1918,3 +1918,29 @@ describe("AgentNativeTab progressive controller", () => {
     }
   });
 });
+
+test("records establishment, row paint and composer readiness on the selected node only", async () => {
+  const { selectVisit, visit, closeVisit } = await import("@/lib/open-timing");
+  const { appCommandScope } = await import("@/lib/node-scope-slots");
+  const nodeId = appCommandScope().nodeId;
+  const owner = {};
+  selectVisit(owner, { nodeId, environmentId: "env-1" }, true);
+  try {
+    transcriptUpdates = [async () => transcriptSnapshot("timed", [message("m1", "Visible row")])];
+    stateUpdates = [async () => stateSnapshot("timed-state")];
+    renderTab();
+    await waitFor(() => expect(screen.getByText("Visible row")).toBeTruthy());
+    const pane = visit(nodeId, "env-1")?.panes.get("tab-progressive");
+    await waitFor(() => expect(pane?.paintedMs).toBeNumber());
+    expect(pane?.establishedMs).toBeNumber();
+    expect(pane?.unlockedMs).toBeNumber();
+    expect(pane).toMatchObject({
+      platform: "codex",
+      rows: 1,
+      status: "snapshot",
+      source: "provider",
+    });
+  } finally {
+    closeVisit(owner);
+  }
+});

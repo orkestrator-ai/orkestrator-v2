@@ -2187,6 +2187,7 @@ export const responseCompressionContexts = new WeakMap<
 >();
 
 export type PreparedBody = {
+  noSlot?: boolean;
   body: Buffer;
   encoding: ContentEncoding;
   variesByEncoding: boolean;
@@ -2219,7 +2220,7 @@ export async function prepareCompressedBody(
     return { body, encoding, variesByEncoding: true };
   }
   if (!canStartDynamicCompression(activeDynamicCompressions)) {
-    return { body, encoding: "identity", variesByEncoding: true };
+    return { noSlot: true, body, encoding: "identity", variesByEncoding: true };
   }
   activeDynamicCompressions += 1;
   try {

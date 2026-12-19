@@ -1,3 +1,4 @@
+import { activeRead } from "@orkestrator/protocol/node/open-timing";
 /**
  * Reading Codex's own on-disk state: rollout transcripts and the session index.
  *
@@ -1225,6 +1226,8 @@ export async function hydrateMessagesFromPersistedSession(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const snapshot = await acquireTranscriptSnapshot(meta.transcriptPath);
     if (snapshot.status === "unavailable") break;
+    const timing = activeRead.getStore();
+    if (timing) timing.rolloutBytes = snapshot.sourceBytes;
     const messages = await replayPersistedRollout(threadId, snapshot, meta, structuredTurns);
     if (messages) {
       return {

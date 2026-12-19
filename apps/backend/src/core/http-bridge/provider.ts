@@ -485,6 +485,24 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     return (await this.observeSession(sessionId)).status;
   }
 
+  async sessionLiveness(sessionId: string): Promise<ProviderStatus | undefined> {
+    if (this.agent !== "claude") return undefined;
+    // Keep this partial answer out of the authoritative state caches.
+    const response = await bridgeFetch(
+      this.connection,
+      `/session/${encodeURIComponent(sessionId)}/liveness`,
+      {},
+      this.fetchImpl,
+    );
+    if (response.status === 404 || response.status === 405) return undefined;
+    assertOk(response, "Claude session liveness");
+    const status = asRecord(await boundedJson(response, "Claude session liveness"))?.status;
+    if (status === "idle" || status === "running" || status === "error" || status === "missing") {
+      return status;
+    }
+    throw new ProviderUnavailableError("Claude returned malformed session liveness");
+  }
+
   async refreshUsage(sessionId: string): Promise<NativeAgentContextUsage | undefined> {
     const response = await bridgeFetch(
       this.connection,

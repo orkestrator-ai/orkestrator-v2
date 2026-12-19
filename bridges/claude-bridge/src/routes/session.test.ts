@@ -534,6 +534,19 @@ describe("session routes", () => {
     });
   });
 
+  describe("GET /session/:id/liveness", () => {
+    test("reports absence in band and propagates lookup failures", async () => {
+      const missing = await app.request("/session/unknown/liveness");
+      expect(missing.status).toBe(200);
+      expect(await jsonBody(missing)).toEqual({ status: "missing" });
+
+      mockEnsurePersistedSession.mockRejectedValueOnce(new Error("unreadable"));
+      const failed = await app.request("/session/unknown/liveness");
+      expect(failed.status).toBe(500);
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+    });
+  });
+
   // --- GET /session/:id ---
   describe("GET /session/:id", () => {
     test("returns session details", async () => {
@@ -3588,6 +3601,15 @@ describe("persisted session routes", () => {
             >
           | undefined,
       };
+      mockGetSession.mockReturnValueOnce(undefined);
+      mockEnsurePersistedSession.mockResolvedValueOnce(
+        persisted as ReturnType<typeof mockGetSession>,
+      );
+      const liveness = await app.request("/session/s-1/liveness");
+      expect(await jsonBody(liveness)).toEqual({ status: "idle" });
+      expect(mockEnsurePersistedSession).toHaveBeenCalledWith("s-1");
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+
       mockGetSession.mockImplementationOnce(() => persisted as ReturnType<typeof mockGetSession>);
       mockHydratePersistedSessionMessages.mockImplementationOnce(async () => {
         persisted.persistedMessagesLoaded = true;

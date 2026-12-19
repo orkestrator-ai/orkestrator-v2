@@ -1,5 +1,6 @@
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { describe, expect, mock, test } from "bun:test";
+import { httpProvider } from "../agent-provider-test-support.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
 
@@ -351,6 +352,53 @@ describe("NativeAgentService", () => {
 
         expect(stub.createSession).toHaveBeenCalledTimes(1);
         expect(delays).toEqual([]);
+      },
+    );
+  });
+
+  test("Claude establishment replaces only confirmed missing sessions and supports old bridges", async () => {
+    const identity = {
+      environmentId: "env-1",
+      agent: "claude" as const,
+      logicalSessionKey: "env-env-1:claude-tab",
+    };
+    const saved = { ...identity, providerSessionId: "saved" };
+    let mode = "error";
+    const { provider, requests } = httpProvider((url) => {
+      if (url.endsWith("/create")) return Response.json({ sessionId: "replacement" });
+      if (url.endsWith("/liveness")) {
+        if (mode === "offline") throw new Error("connection failed");
+        if (mode === "legacy") return new Response(null, { status: 404 });
+        return Response.json({ status: mode });
+      }
+      return Response.json({ status: "idle" });
+    });
+    await withService(
+      { prefix: "orkestrator-native-claude-liveness-", provider: async () => provider },
+      async ({ service }) => {
+        await expect(service.adoptSession(saved)).resolves.toMatchObject(saved);
+        await expect(service.ensureSession(identity)).resolves.toMatchObject(saved);
+        expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+          "/session/saved/liveness",
+          "/session/saved/liveness",
+        ]);
+
+        mode = "offline";
+        await expect(service.ensureSession(identity)).rejects.toThrow();
+        expect(requests).toHaveLength(3);
+
+        mode = "legacy";
+        await expect(service.ensureSession(identity)).resolves.toMatchObject(saved);
+        expect(requests.at(-1)?.url).toBe("http://claude.test/session/saved");
+
+        mode = "missing";
+        await expect(service.adoptSession(saved)).rejects.toThrow(
+          NativeAgentProviderSessionMissingError,
+        );
+        await expect(service.ensureSession(identity)).resolves.toMatchObject({
+          providerSessionId: "replacement",
+        });
+        expect(requests.filter(({ url }) => url.endsWith("/create"))).toHaveLength(1);
       },
     );
   });

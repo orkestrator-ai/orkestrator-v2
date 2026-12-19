@@ -1848,11 +1848,6 @@ export class StorageService {
 
   // DraftsRepository
 
-  /** Synchronous so focus and the submitted id can be checked together at provider send. */
-  readComposeDraft(draftKey: string): PersistedComposeDraft | null {
-    return this.repos.drafts.readComposeDraft(draftKey);
-  }
-
   getComposeDraft(draftKey: string): Promise<PersistedComposeDraft | null> {
     return this.repos.drafts.getComposeDraft(draftKey);
   }

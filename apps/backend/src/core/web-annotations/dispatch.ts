@@ -64,7 +64,6 @@ export type WebAnnotationDispatchStorage = Pick<
   | "getNativeAgentSession"
   | "getPromptQueue"
   | "mailDraftFocus"
-  | "readComposeDraft"
   | "getPaneLayout"
   | "enqueuePromptQueueMessageIfAbsent"
   | "removePromptQueueMessage"

@@ -230,10 +230,6 @@ export class DraftsRepository {
   ) {}
 
   async getComposeDraft(draftKey: string): Promise<PersistedComposeDraft | null> {
-    return this.readComposeDraft(draftKey);
-  }
-
-  readComposeDraft(draftKey: string): PersistedComposeDraft | null {
     if (!isNonBlankString(draftKey)) throw new Error("Compose draft key must not be blank");
     const stored = this.context.loadStoreRow(this.files.composeDraftsFile(), draftKey);
     return isPersistedComposeDraft(stored, draftKey) ? stored : null;

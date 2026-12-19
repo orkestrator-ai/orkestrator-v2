@@ -478,9 +478,7 @@ announceBridgeReady();
     const snapshot = await coordinator.ensure(ORKESTRATOR_WORKSPACE_ID);
     const conversation = snapshot.workspace.conversations[0]!;
     await coordinator.assignConversationAgent(ORKESTRATOR_WORKSPACE_ID, conversation.id, "claude");
-    const issue = mock(() => {
-      throw new Error("Home cannot use project tools");
-    });
+    const issue = mock(() => ({ url: "http://127.0.0.1/home", token: "home-only" }));
     const context = {
       storage,
       coordinators: coordinator,
@@ -522,11 +520,13 @@ announceBridgeReady();
         cwd: os.homedir(),
         policy: "coordinator-read-only",
         protectedDataDir: storage.getDataDir(),
-        mcpUrl: null,
-        mcpToken: null,
+        mcpUrl: "http://127.0.0.1/home",
+        mcpToken: "home-only",
       },
     );
-    expect(issue).not.toHaveBeenCalled();
+    expect(issue).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: ["home-projects"] }),
+    );
   });
 
   test("a Cursor coordinator launch carries the coordinator process policy", async () => {
@@ -1125,8 +1125,9 @@ announceBridgeReady();
               controlMcp: {
                 getSettings: () => ({ running: true }),
                 revokeCoordinatorCredentials: () => {},
-                issueCoordinatorCredential: () => {
-                  throw new Error("Home cannot use project tools");
+                issueCoordinatorCredential: (scope) => {
+                  expect(scope.capabilities).toEqual(["home-projects"]);
+                  return { url: "http://127.0.0.1/home", token: "home-only" };
                 },
               },
             }
@@ -1191,8 +1192,8 @@ announceBridgeReady();
       expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "no-mcp.json"), "utf8"))).toEqual(
         {
           cwd: await fs.realpath(owner === "home" ? os.homedir() : checkout),
-          url: null,
-          token: null,
+          url: owner === "home" ? "http://127.0.0.1/home" : null,
+          token: owner === "home" ? "home-only" : null,
         },
       );
     },

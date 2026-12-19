@@ -75,6 +75,7 @@ test("a dispatch reaches the service with every key the parser reads", async () 
     promptSuggestions: false,
     schema: { type: "object" },
     clientTimeZone: "Europe/London",
+    machineFilter: ["bk_selected"],
     command: { kind: "literal" },
     unknownKey: "dropped",
   };
@@ -101,6 +102,7 @@ test("a dispatch reaches the service with every key the parser reads", async () 
     promptSuggestions: false,
     schema: { type: "object" },
     clientTimeZone: "Europe/London",
+    machineFilter: ["bk_selected"],
     command: { kind: "literal" },
   });
   expect(input).not.toHaveProperty("unknownKey");

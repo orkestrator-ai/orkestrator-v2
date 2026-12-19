@@ -273,6 +273,7 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
    * (`CoordinatorWorkspace.userTimeZone`); nothing else reads it.
    */
   clientTimeZone?: string;
+  machineFilter?: readonly string[];
 }
 
 export type MailInjectDispatchOutcome =

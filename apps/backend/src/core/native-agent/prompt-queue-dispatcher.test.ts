@@ -618,6 +618,7 @@ test("a coordinator's queued message waits for the running turn, then is sent as
       id: "queued-1",
       text: "also check the open pull requests",
       clientTimeZone: "Asia/Tokyo",
+      machineFilter: ["bk_second"],
     });
 
     await dispatcher.drainPromptQueueForSession(coordinator);
@@ -635,6 +636,7 @@ test("a coordinator's queued message waits for the running turn, then is sent as
       requestId: "queued-1",
       // The queueing renderer's zone travels with the prompt to dispatch.
       clientTimeZone: "Asia/Tokyo",
+      machineFilter: ["bk_second"],
     });
     expect((await storage.getPromptQueue(coordinatorQueueKey))?.messages ?? []).toHaveLength(0);
   } finally {

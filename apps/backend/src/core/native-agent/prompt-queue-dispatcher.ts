@@ -1,3 +1,4 @@
+import { readCoordinatorMachineFilter } from "@orkestrator/protocol/coordinator";
 import { goalContinuationRequestId } from "@orkestrator/protocol/native-agent-goal";
 import type { TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import type {
@@ -932,6 +933,9 @@ export class NativeAgentPromptQueueDispatcher {
         requestId: reservation.requestId,
         // The zone of the renderer that queued it; validated where it is recorded.
         clientTimeZone: queueString(message, "clientTimeZone"),
+        ...(message.machineFilter !== undefined
+          ? { machineFilter: readCoordinatorMachineFilter(message.machineFilter) }
+          : {}),
         // Revalidated now, at dequeue: a selection whose binding changed while
         // queued fails with its reason instead of running something else.
         ...(parseNativeAgentCommandIntent(message.command)

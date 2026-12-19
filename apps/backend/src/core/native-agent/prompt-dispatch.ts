@@ -1833,6 +1833,13 @@ export class NativeAgentPromptDispatch {
                             ...conversation,
                             lastTurnOrigin: userTurn ? ("user" as const) : ("mail" as const),
                             lastTurnStartedAt: startedAt,
+                            // Only an admitted user turn changes the directory.
+                            // A queued request must not redirect the turn still running.
+                            ...(userTurn &&
+                            owner.projectId === ORKESTRATOR_WORKSPACE_ID &&
+                            conversation.role === "main"
+                              ? { homeMachineFilter: input.machineFilter ?? [] }
+                              : {}),
                             // Mail turns keep the user's last prompt time
                             // (the sidebar's "Most recent" project order).
                             lastUserTurnStartedAt: userTurn

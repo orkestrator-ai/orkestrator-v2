@@ -62,15 +62,27 @@ above the project list both select the command node's top-level coordinator.
 Its reserved owner key `orkestrator:home` occupies the `projectId` slot in
 coordinator records only. It has no project, project home environment or Git
 checkout. The backend resolves the user's home directory for the runtime,
-uses global agent defaults and skips repository sync. It receives no project
-Control MCP credential. The same conversation
+uses global agent defaults and skips repository sync. The same conversation
 and session keys keep the chat available across project switches.
 
-Because it holds no project tools, its context carries none of the project
-coordinator's directives: no node line (whose launch, ticket and mail
-directives need that credential), and a side conversation is told it is a
-side agent beside Orkestrator rather than Orkestrator itself
-(`orkestratorHomeRules`). Pull request links it shows are not watched: the
+When Control MCP is running, only the main home conversation gets a
+directory credential. It lists two read-only tools, `list_visible_projects`
+and `resolve_project_coordinator`. Each read rebuilds the directory from
+the command node's projects, connected and loaded remote summaries and the
+portal layout. The sidebar and these tools share the grouping and selection
+functions in `packages/protocol/src/repository-list.ts`. The sending window's
+machine filter travels with the prompt, including queued messages, and takes
+effect when its user turn starts. An older client sends no filter (all machines).
+
+A repository key identifies the group, or a node-qualified project key
+identifies a project without a repository. Resolve the key again before
+contact. The result names the node, project and main role, so it never pins
+a conversation that might later become a side agent. Neither tool starts a
+coordinator or sends mail. A missing group returns `unavailable`.
+
+Home gets no project coordinator directives or project tools. A side
+conversation gets no directory credential and is told it is a side agent
+beside Orkestrator (`orkestratorHomeRules`). Pull request links it shows are not watched: the
 renderer skips the report and the backend answers `no-repository` in band.
 `!` commands run as the user in the home directory (`coordinatorLocation`).
 Orkestrator's data directory normally lies under home, so the Claude bridge's

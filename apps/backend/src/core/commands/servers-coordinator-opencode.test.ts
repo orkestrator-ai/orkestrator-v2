@@ -171,7 +171,7 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     expect(reused.pid).toBe(started.pid);
   });
 
-  test("the Orkestrator home conversation launches in home with no Control MCP credential", async () => {
+  test("the Orkestrator home conversation attaches only the directory credential per session", async () => {
     // The real home directory, as the Codex home launch test uses: the stand-in
     // server only reports where it started and writes nothing there.
     const { context, runtimeId, tabConnection } = await coordinatorContext({ home: true });
@@ -185,12 +185,16 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     });
     const connection = peekOpenCode2HostServer(context, runtimeId)!;
     expect(connection.coordinator?.policy.id).toBe("coordinator-read-only");
-    // Nothing to attach per session: home has no project whose tools it holds.
-    expect(connection.coordinator?.controlConnection()).toBeUndefined();
+    expect(connection.coordinator?.controlConnection()).toEqual({
+      url: SCOPED_URL,
+      token: "scoped-token",
+    });
     const issue = (
       context.controlMcp as unknown as { issueCoordinatorCredential: ReturnType<typeof mock> }
     ).issueCoordinatorCredential;
-    expect(issue).not.toHaveBeenCalled();
+    expect(issue).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: ["home-projects"] }),
+    );
     expect(tabConnection).not.toHaveBeenCalled();
   });
 

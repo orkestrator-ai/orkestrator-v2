@@ -10,6 +10,7 @@ import { coordinatorRoleCapabilities } from "./tools.js";
 import { coordinatorDelegationPresentationFrom } from "../coordinator/delegation-authority.js";
 import {
   COORDINATOR_CONTROL_TOOL_NAMES,
+  HOME_PROJECT_TOOL_NAMES,
   COORDINATOR_WORKFLOW_STATUS_WAKE,
 } from "@orkestrator/protocol/coordinator";
 import {
@@ -310,7 +311,9 @@ describe("Orkestrator control MCP server", () => {
     const definitions = metadata.body.result!.tools!;
     // Bridges gate a coordinator's tools by this list (Pi); it must not drift.
     expect(definitions.map((tool) => tool.name).toSorted()).toEqual(
-      [...COORDINATOR_CONTROL_TOOL_NAMES].toSorted(),
+      COORDINATOR_CONTROL_TOOL_NAMES.filter(
+        (name) => !HOME_PROJECT_TOOL_NAMES.some((home) => home === name),
+      ).toSorted(),
     );
     expect(definitions.find((tool) => tool.name === "launch_multi_review")?.description).toContain(
       "Preferred complete Multi Review button action",

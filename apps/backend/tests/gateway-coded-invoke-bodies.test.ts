@@ -49,9 +49,20 @@ describe("coded invoke bodies", () => {
   test("a gzip body decodes to the same command and records its wire bytes", async () => {
     const invoke = mock(async (_command: string, args: Record<string, unknown>) => args);
     const { info } = await startGateway({ backend: { invoke } });
-    const args = { contentBase64: Buffer.from("x".repeat(64 * 1024)).toString("base64") };
+    // Distinct lines, not one repeated byte: a run of identical bytes
+    // compresses past MAX_CODED_INVOKE_BODY_RATIO (Bun 1.5's zlib packs 64 KiB
+    // of "x" into 182 bytes), which this gateway correctly refuses with 413.
+    const source = Array.from(
+      { length: 2_600 },
+      (_, i) => `export const value${i} = ${(i * 7919) % 10007};\n`,
+    ).join("");
+    const args = { contentBase64: Buffer.from(source).toString("base64") };
     const json = JSON.stringify({ command: "get_projects", args });
     const coded = gzipSync(json);
+    expect(coded.byteLength * MAX_CODED_INVOKE_BODY_RATIO).toBeGreaterThanOrEqual(
+      Buffer.byteLength(json),
+    );
+    expect(coded.byteLength).toBeLessThan(Buffer.byteLength(json));
     const response = await requestUrl(`${info.url}__orkestrator/invoke`, {
       method: "POST",
       headers: invokeHeaders(info.token, "gzip"),

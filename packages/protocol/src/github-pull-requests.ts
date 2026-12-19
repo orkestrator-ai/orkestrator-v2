@@ -410,6 +410,19 @@ export function gitHubPullRequestUrl(ref: GitHubPullRequestRef): string {
   return `https://github.com/${ref.owner}/${ref.repo}/pull/${ref.number}`;
 }
 
+/** Bare branch names only. GitHub checks existence in the base repository. */
+export function isPullRequestBranchName(name: string): boolean {
+  return (
+    name.length <= 1024 &&
+    !name.startsWith("-") &&
+    !name.endsWith(".") &&
+    !name.includes("..") &&
+    !name.includes("@{") &&
+    !/[\x00-\x20\x7f~^:?*[\\]/.test(name) &&
+    name.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"))
+  );
+}
+
 export function isGitHubPullRequestRef(value: unknown): value is GitHubPullRequestRef {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;

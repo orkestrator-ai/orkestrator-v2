@@ -96,6 +96,8 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
    * yet", so the bottom layout is what the loaded history replaces (LZ-8a).
    */
   transcriptLoading?: boolean;
+  /** Saved rows can be read before session establishment, never acted on. */
+  previewingTranscript?: boolean;
   /**
    * Whether a provider session already existed before the current connect.
    * Connecting is then a refresh, and cached content stays readable behind a
@@ -242,6 +244,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   transcriptRefreshing = false,
   transcriptSettled = false,
   transcriptLoading = false,
+  previewingTranscript = false,
   sessionEstablished = true,
   errorMessage,
   desynced = false,
@@ -450,13 +453,13 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
         assistantLabel={agentLabel}
         containerId={containerId}
         agentExpansionScope={agentExpansionScope}
-        actions={messageActions?.(message)}
+        actions={previewingTranscript ? undefined : messageActions?.(message)}
         resolveModelLabel={resolveModelLabel}
-        loadToolDetails={loadToolDetails}
-        stopBackgroundTask={stopBackgroundTask}
+        loadToolDetails={previewingTranscript ? undefined : loadToolDetails}
+        stopBackgroundTask={previewingTranscript ? undefined : stopBackgroundTask}
         asyncQuestionResponses={asyncQuestionResponses}
         asyncQuestionResponsesCurrent={asyncQuestionResponsesCurrent}
-        respondToAsyncQuestion={respondToAsyncQuestion}
+        respondToAsyncQuestion={previewingTranscript ? undefined : respondToAsyncQuestion}
         platform={platform}
       />
     ),
@@ -468,6 +471,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
       containerId,
       loadToolDetails,
       messageActions,
+      previewingTranscript,
       platform,
       resolveModelLabel,
       respondToAsyncQuestion,
@@ -773,6 +777,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
         <VirtualizedMessageList
           onVisibleEnd={coordinatorNavigate ? setVisibleEnd : undefined}
           messages={messages}
+          inertRows={previewingTranscript}
           computeItemKey={messageItemKey}
           highlight={conversationHighlight}
           animateArrivals
@@ -790,7 +795,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
           annotation={
             onAddAnnotation && onUpdateAnnotationComment
               ? {
-                  enabled: isActive && annotationInteractionEnabled,
+                  enabled: isActive && !previewingTranscript && annotationInteractionEnabled,
                   annotations,
                   onAdd: onAddAnnotation,
                   onUpdateComment: onUpdateAnnotationComment,

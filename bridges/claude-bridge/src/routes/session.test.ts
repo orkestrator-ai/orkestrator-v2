@@ -534,6 +534,39 @@ describe("session routes", () => {
     });
   });
 
+  describe("GET /session/:id/liveness", () => {
+    test("reports absence in band and propagates lookup failures", async () => {
+      const missing = await app.request("/session/unknown/liveness");
+      expect(missing.status).toBe(200);
+      expect(await jsonBody(missing)).toEqual({ status: "missing" });
+
+      mockEnsurePersistedSession.mockRejectedValueOnce(new Error("unreadable"));
+      const failed = await app.request("/session/unknown/liveness");
+      expect(failed.status).toBe(500);
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+    });
+
+    test("never answers a not_found lookup failure with 404, which means an older bridge", async () => {
+      mockEnsurePersistedSession.mockRejectedValueOnce(
+        Object.assign(new Error("rollout lookup failed"), { code: "not_found" }),
+      );
+      const failed = await app.request("/session/unknown/liveness");
+      expect(failed.status).toBe(500);
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+    });
+
+    test("reports an in-memory session's status without touching persistence", async () => {
+      mockGetSession.mockImplementationOnce((id: string) =>
+        id === "s-live" ? ({ id, status: "running" as const } as never) : undefined,
+      );
+      const live = await app.request("/session/s-live/liveness");
+      expect(live.status).toBe(200);
+      expect(await jsonBody(live)).toEqual({ status: "running" });
+      expect(mockEnsurePersistedSession).not.toHaveBeenCalled();
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+    });
+  });
+
   // --- GET /session/:id ---
   describe("GET /session/:id", () => {
     test("returns session details", async () => {
@@ -3588,6 +3621,15 @@ describe("persisted session routes", () => {
             >
           | undefined,
       };
+      mockGetSession.mockReturnValueOnce(undefined);
+      mockEnsurePersistedSession.mockResolvedValueOnce(
+        persisted as ReturnType<typeof mockGetSession>,
+      );
+      const liveness = await app.request("/session/s-1/liveness");
+      expect(await jsonBody(liveness)).toEqual({ status: "idle" });
+      expect(mockEnsurePersistedSession).toHaveBeenCalledWith("s-1");
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+
       mockGetSession.mockImplementationOnce(() => persisted as ReturnType<typeof mockGetSession>);
       mockHydratePersistedSessionMessages.mockImplementationOnce(async () => {
         persisted.persistedMessagesLoaded = true;

@@ -184,6 +184,24 @@ is a fresh page load that:
    seeded transcript row separately from the sidebar switch. Setup seeds
    the transcript with a fake-model turn in a separate browser context.
 
+The first visit to `switch-b` also measures a cold agent tab. Setup gives
+its first Claude tab a completed loopback turn and restores the saved
+session ID in the layout. Before each timed click the harness stops B's
+local Claude bridge and verifies it is down. The terminal has focus, so
+the visible chat pane has to load its own rows. The backend stays up and
+can answer from its in-memory view or persisted display tail.
+
+The three **Cold agent visit** samples time the first visible saved user row,
+the editable composer and the same row while it is still the read-only
+preview (its content inert) from the sidebar click. They are separate from
+the five parts used for last paint. Editing is possible while a send is
+still held. The provisional-row milestone is required: with B's bridge
+stopped, adoption has to start it again, so a run whose saved row appears
+only after adoption never matches it and fails. Compare the row time with the
+first completed `adopt_native_agent_session` for `switch-b-a1` in the request
+waterfall to see by how much history led adoption. After the switch settles,
+the harness checks for one copy of the saved prompt and no inert row content.
+
 With `--focused-tabs` (to-do 8373 task 1) two more environments of the same
 shape take part: `switch-d`, whose saved focus (the layout's `activePaneId`)
 is its first Claude tab, and `switch-e`, whose saved focus is its file tab.
@@ -268,7 +286,7 @@ until both finish, returns, and then reloads. The report says whether the
 terminal lines and agent steps were present once each and in order, before
 and after the reload. On reload the harness returns an unknown-command error
 for the seed read to exercise the older-node fallback. The command fails after saving the report if any of
-these four checks fail, if a first-chat milestone is missing, if either
+these four checks fail, if a cold visit or first-chat milestone is missing, if either
 the return switches have no complete paint sample,
 if any first visit has a missing paint milestone or incomplete terminal content,
 or if a complete sample shows the sidebar highlight or tab bar arriving
@@ -282,6 +300,27 @@ first visits and verifies the state response that supplied the connected
 composer before its measured paint.
 The review scheduler lists this command for changes to the switch surfaces
 and the timing harness.
+
+### Cold visit comparison
+
+On 2026-12-19, `mise run test:agent:environment-switch` ran on the same
+Apple M5 Pro Mac with the Vite renderer, headless Chromium 159.0.8154.6
+at 1440×900 and no link throttling. All three runs used
+the populated B fixture above, based on `e451e8e1e`. Times are milliseconds
+from the click. Report IDs are the suffixes under `output/interaction-timing/`.
+
+| Renderer | Report | First saved row | First adoption response | Editable composer |
+| --- | --- | ---: | ---: | ---: |
+| Before | `008f68f7` | 518.1 | 459.9 | 234.6 |
+| With preview, visual check | `7cce1e04` | 286.7 | 447.3 | 226.5 |
+| With preview, final run | `28bd7801` | 416.4 | 576.5 | 319.9 |
+
+The first row moved from 58 ms after the first adoption response to
+about 160 ms before it in both preview runs. The first two runs also
+captured the pane for visual inspection. Each row is a single sample.
+The comparison shows the order of events on a stopped bridge with a
+running backend. It does not isolate SQLite read time or measure a change
+in bridge startup.
 
 ## The report
 

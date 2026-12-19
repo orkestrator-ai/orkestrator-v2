@@ -147,7 +147,7 @@ export class NativeAgentToolDetailReads {
     } as const;
     // Bypass conditional reads locally; changing cached metadata would lose
     // its token when the recovered view hashes identically to the kept view.
-    await this.context.transcript.getTranscriptUpdate(update, true).catch(() => undefined);
+    await this.context.transcript.getTranscriptUpdate(update, "tool-detail").catch(() => undefined);
     return this.context.parts.toolDetail(input.detailRef) ?? reregister();
   }
 

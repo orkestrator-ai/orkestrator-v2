@@ -209,6 +209,21 @@ afterEach(() => {
 });
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Wait, in real time, until `condition` holds or `timeoutMs` passes; the
+ * caller asserts afterwards. The writer runs on a 5 ms interval, and a fixed
+ * count of zero-delay turns is no clock: on Bun 1.5 thirty of them finish
+ * before its next tick is due.
+ */
+async function eventually(
+  condition: () => boolean | Promise<boolean>,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!(await condition()) && performance.now() < deadline) await sleep(1);
+}
 
 async function settle(rounds = 8): Promise<void> {
   for (let round = 0; round < rounds; round += 1) await flush();
@@ -259,7 +274,7 @@ function pendingReads(scope: NodeScope): readonly string[] {
 async function writeCaches(scope: NodeScope): Promise<void> {
   await snapshotStore.write(captureNodeSnapshot(scope));
   const stop = startListCacheWriter(scope, { firstWriteMs: 0 });
-  for (let round = 0; round < 20 && !listBackend.bodies.has(LEAF); round += 1) await flush();
+  await eventually(() => listBackend.bodies.has(LEAF));
   stop();
   expect(listBackend.bodies.has(LEAF)).toBe(true);
 }
@@ -369,7 +384,7 @@ test("a running writer reseals authoritative lists after its backend restarts", 
   const { scope } = await pageLoad(backend, { hydrate: false });
   const stop = startListCacheWriter(scope, { firstWriteMs: 0, intervalMs: 5 });
   stops.push(stop);
-  for (let round = 0; round < 30 && !listBackend.bodies.has(LEAF); round += 1) await flush();
+  await eventually(() => listBackend.bodies.has(LEAF));
   const sealedBefore = listBackend.bodies.get(LEAF);
   expect(sealedBefore).toBeDefined();
 
@@ -378,15 +393,14 @@ test("a running writer reseals authoritative lists after its backend restarts", 
   await settle();
   await hydrateBuildPipelinesForProject(project.id, undefined, scope);
   const key = await importListCacheKey(backend.key);
-  let rewritten: ListCachePayload | null = null;
-  for (let round = 0; round < 50; round += 1) {
+  // Assigned inside the poll below, so keep its declared type unnarrowed.
+  let rewritten = null as ListCachePayload | null;
+  await eventually(async () => {
     const body = listBackend.bodies.get(LEAF);
-    if (body && body !== sealedBefore) {
-      rewritten = await openSealedListCache(JSON.parse(body), key);
-      if (rewritten?.pipelines[0]?.generation === backend.generation) break;
-    }
-    await flush();
-  }
+    if (!body || body === sealedBefore) return false;
+    rewritten = await openSealedListCache(JSON.parse(body), key);
+    return rewritten?.pipelines[0]?.generation === backend.generation;
+  });
   expect(rewritten?.environments[0]?.generation).toBe(backend.generation);
   expect(rewritten?.pipelines[0]?.generation).toBe(backend.generation);
   await snapshotStore.write(captureNodeSnapshot(scope));

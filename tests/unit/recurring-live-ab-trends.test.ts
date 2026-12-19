@@ -37,6 +37,28 @@ describe("soak cache gauges", () => {
     expect(soakCacheGauges({ recurringWork: { schedulers: [] } })).toBeNull();
     expect(soakCacheGauges(null)).toBeNull();
   });
+
+  test("never trends a cache's cumulative counters, which only rise within a run", () => {
+    const sample = (evictions: number) =>
+      soakCacheGauges({
+        recurringWork: {
+          caches: [
+            {
+              name: "native-projection",
+              sources: 1,
+              gauges: { displayTailsHeld: 4 },
+              counters: { displayTailEvictions: evictions, displayTailFirstReadMisses: evictions },
+            },
+          ],
+        },
+      });
+    expect(sample(3)).toEqual({
+      "cache:native-projection:sources": 1,
+      "cache:native-projection:displayTailsHeld": 4,
+    });
+    const samples = [0, 2, 4, 6, 8, 10, 12, 14, 16].map((value) => sample(value)!);
+    expect(gaugeTrends(samples).filter((trend) => trend.growing)).toEqual([]);
+  });
 });
 
 describe("soak gauge trends", () => {

@@ -215,6 +215,13 @@ export type EnsuredNativeAgentSession = PersistedNativeAgentSession & {
 const COORDINATOR_CONTEXT_APPLIED = Symbol("orkestrator.coordinatorContextApplied");
 const BUG_REPORT_CONTEXT_APPLIED = Symbol("orkestrator.bugReportContextApplied");
 
+async function establishmentStatus(provider: NativeAgentRuntimeProvider, sessionId: string) {
+  return (
+    (await provider.sessionLiveness?.(sessionId)) ??
+    (await readProviderStatus(provider, sessionId)).status
+  );
+}
+
 export class NativeAgentService {
   /** Orders publication admission against dispatch and Stop for this session only. */
   withSessionWorkFence<T>(
@@ -1790,7 +1797,7 @@ export class NativeAgentService {
        * the tab could never send the message that would have cleared it.
        */
       const statusStart = phaseStart();
-      const { status } = await readProviderStatus(provider, existing.providerSessionId);
+      const status = await establishmentStatus(provider, existing.providerSessionId);
       phaseEnd("statusMs", statusStart);
       await this.assertEnvironmentLive(input.environmentId);
       if (status !== "missing") {
@@ -2049,7 +2056,7 @@ export class NativeAgentService {
         // Same liveness-only rule as ensureSession: a failed last turn is not a
         // missing session, and adopting one must still succeed.
         const statusStart = phaseStart();
-        const { status } = await readProviderStatus(provider, input.providerSessionId);
+        const status = await establishmentStatus(provider, input.providerSessionId);
         phaseEnd("statusMs", statusStart);
         await this.assertEnvironmentLive(input.environmentId);
         if (status === "missing") {

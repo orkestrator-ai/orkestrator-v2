@@ -1039,13 +1039,34 @@ describe("remote gateway", () => {
         scriptPath,
         `
       import { randomBytes } from "node:crypto";
+      import { createRequire } from "node:module";
       import { createServer, request as httpRequest, ServerResponse } from "node:http";
       import { connect } from "node:net";
-      import { OrkestratorGateway } from ${JSON.stringify(gatewayModule)};
 
       setTimeout(() => { console.log("TIMED_OUT"); process.exit(1); }, 25000);
 
-      // Base64 compresses slowly enough to hold request A in the codec.
+      // The buffered case needs request A still in the gateway's codec when A's
+      // client leaves. A large body was once slow enough to hold it there, but
+      // Bun 1.5's zlib gzips 16 MB before request B arrives, so A was always
+      // answered first. Hold the codec explicitly instead: the gateway's
+      // one-shot gzip (promisified at load, so patched before the gateway is
+      // imported) waits until A's client has gone. The real codec still runs.
+      let codecHeld = false;
+      let releaseCodec = () => {};
+      const zlib = createRequire(import.meta.url)("node:zlib");
+      const originalGzip = zlib.gzip;
+      zlib.gzip = function (buffer, ...rest) {
+        if (!${streaming} && buffer?.byteLength >= 1024 * 1024) {
+          codecHeld = true;
+          let resume = () => {};
+          new Promise((resolve) => { resume = resolve; }).then(() => originalGzip.call(this, buffer, ...rest));
+          releaseCodec = () => { releaseCodec = () => {}; resume(); };
+          return;
+        }
+        return originalGzip.call(this, buffer, ...rest);
+      };
+      const { OrkestratorGateway } = await import(${JSON.stringify(gatewayModule)});
+
       const body = randomBytes(${streaming ? 256 * 1024 : 12 * 1024 * 1024}).toString("base64");
       let downstreamFinished = false;
       // A's streaming response must still be unable to finish when A leaves.
@@ -1128,6 +1149,8 @@ describe("remote gateway", () => {
         downstreamFinished = false;
         downstreamDelayed = false;
         downstreamBlocked = false;
+        releaseCodec();
+        codecHeld = false;
         const finishedBig = new Promise((resolve) => { onBig = resolve; });
         const clientA = connect({ host: gatewayUrl.hostname, port: Number(gatewayUrl.port) }, () => {
           clientA.write([
@@ -1162,9 +1185,11 @@ describe("remote gateway", () => {
         });
         await heldArrived;
         // Checked synchronously before A leaves, so neither hold can lapse in between.
-        const preconditions = heldPort === bigPort && !answered && !downstreamFinished && (!${streaming} || downstreamDelayed || downstreamBlocked);
+        const preconditions = heldPort === bigPort && !answered && !downstreamFinished && (${streaming} ? downstreamDelayed || downstreamBlocked : codecHeld);
         clientA.destroy();
         await Bun.sleep(50);
+        // A's codec finishes only now, after its client left.
+        releaseCodec();
         releaseHeld();
         const result = await clientB;
         if (!preconditions) continue;

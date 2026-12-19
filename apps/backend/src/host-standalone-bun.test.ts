@@ -191,9 +191,9 @@ describe("detectHost", () => {
   });
 });
 
-// ZIP containing bun-linux-x64/bun, a shell script printing 1.4.5.
+// ZIP containing bun-linux-x64/bun, a shell script printing 1.5.0.
 const zip = Buffer.from(
-  "UEsDBBQAAAAAAAAAIQAjL24uFQAAABUAAAARAAAAYnVuLWxpbnV4LXg2NC9idW4jIS9iaW4vc2gKZWNobyAxLjQuNQpQSwECFAMUAAAAAAAAACEAIy9uLhUAAAAVAAAAEQAAAAAAAAAAAAAAgAEAAAAAYnVuLWxpbnV4LXg2NC9idW5QSwUGAAAAAAEAAQA/AAAARAAAAAAA",
+  "UEsDBBQAAAAAAAAAIQADvKXrFQAAABUAAAARAAAAYnVuLWxpbnV4LXg2NC9idW4jIS9iaW4vc2gKZWNobyAxLjUuMApQSwECFAMUAAAAAAAAACEAA7yl6xUAAAAVAAAAEQAAAAAAAAAAAAAAgAEAAAAAYnVuLWxpbnV4LXg2NC9idW5QSwUGAAAAAAEAAQA/AAAARAAAAAAA",
   "base64",
 );
 const host: BunHost = { platform: "linux", arch: "x64", avx2: true, musl: false };
@@ -209,11 +209,11 @@ describe.skipIf(process.platform === "win32")("provisionBun download", () => {
     await writeFile(
       path.join(runtime, "bun-pins.json"),
       JSON.stringify({
-        version: "1.4.5",
+        version: "1.5.0",
         sha256: { "bun-linux-x64.zip": createHash("sha256").update(zip).digest("hex") },
       }),
     );
-    const installed = path.join(layout.root, "bun/1.4.5/bun");
+    const installed = path.join(layout.root, "bun/1.5.0/bun");
     const provision = (
       fetchImpl: typeof fetch,
       limits?: { maxArchiveBytes?: number; timeoutMs?: number },
@@ -222,7 +222,7 @@ describe.skipIf(process.platform === "win32")("provisionBun download", () => {
       provisionBun({
         layout,
         releaseDir,
-        range: ">=1.4.5",
+        range: ">=1.5.0",
         run: runFile,
         fetchImpl,
         signal,
@@ -261,10 +261,10 @@ describe.skipIf(process.platform === "win32")("provisionBun download", () => {
         return new Response(null, { status: 302, headers: { location: ASSET } });
       return streamed(zip);
     }) as unknown as typeof fetch;
-    expect(await provision(fetchImpl)).toEqual({ bun: installed, bunVersion: "1.4.5" });
+    expect(await provision(fetchImpl)).toEqual({ bun: installed, bunVersion: "1.5.0" });
     expect(requests).toEqual([
       {
-        url: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip",
+        url: "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip",
         redirect: "manual",
       },
       { url: ASSET, redirect: "manual" },
@@ -354,14 +354,14 @@ describe.skipIf(process.platform === "win32")("provisionBun download", () => {
       requests += 1;
       return new Response(null, { status: 503 });
     }) as unknown as typeof fetch;
-    expect(await provision(unavailable)).toEqual({ bun: installed, bunVersion: "1.4.5" });
+    expect(await provision(unavailable)).toEqual({ bun: installed, bunVersion: "1.5.0" });
     expect(requests).toBe(0);
   });
 
   test("replaces a published Bun that no longer reports the pin", async () => {
     const { installed, provision } = await fixture();
     await mkdir(path.dirname(installed), { recursive: true });
-    await writeFile(installed, "#!/bin/sh\necho 1.4.4\n", { mode: 0o700 });
+    await writeFile(installed, "#!/bin/sh\necho 1.4.5\n", { mode: 0o700 });
     let requests = 0;
     const fetchImpl = (async () => {
       requests += 1;
@@ -370,7 +370,7 @@ describe.skipIf(process.platform === "win32")("provisionBun download", () => {
     expect((await provision(fetchImpl)).bun).toBe(installed);
     expect(requests).toBe(1);
     expect((await runFile(installed, ["--version"], { timeoutMs: 5_000 })).stdout.trim()).toBe(
-      "1.4.5",
+      "1.5.0",
     );
   });
 });

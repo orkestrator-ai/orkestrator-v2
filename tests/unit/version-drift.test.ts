@@ -509,12 +509,16 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
 
   test("Bun: package metadata requires the pinned runtime version", () => {
     const misePin = getMiseToolVersion("bun");
-    const rootPackage = JSON.parse(read("package.json")) as { packageManager?: string };
+    const rootPackage = JSON.parse(read("package.json")) as {
+      packageManager?: string;
+      engines?: { bun?: string };
+    };
     const cliPackage = JSON.parse(read("packages/cli/package.json")) as {
       engines?: { bun?: string };
     };
 
     expect(rootPackage.packageManager).toBe(`bun@${misePin}`);
+    expect(rootPackage.engines?.bun).toBe(`>=${misePin}`);
     expect(cliPackage.engines?.bun).toBe(`>=${misePin}`);
   });
 
@@ -527,6 +531,16 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     expect(readme).toContain("mise run package:mac");
     expect(readme).toContain("mise run package:release");
     expect(readme).toContain("mise run package:linux");
+  });
+
+  test("Bun: editors use the TypeScript version embedded in bun check", () => {
+    for (const lockfile of lockfilePaths()) {
+      if (lockfileRootDependencies(lockfile, "devDependencies").typescript) {
+        expect(process.versions.typescript, lockfile).toBe(
+          lockfileResolvedVersion(lockfile, "typescript"),
+        );
+      }
+    }
   });
 
   test("Bun: every declared @types/bun range tracks the pinned runtime's minor", () => {

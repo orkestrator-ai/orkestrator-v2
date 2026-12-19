@@ -122,6 +122,16 @@ function harness(overrides: Partial<DisplayTailSchedulerOptions> = {}) {
 }
 
 describe("NativeAgentDisplayTailScheduler", () => {
+  test("the default backlog stays at 128 even when disk holds more sessions", async () => {
+    const { scheduler, update, timers } = harness();
+    for (let index = 0; index < 129; index++) update(`key-${index}`, "pending");
+    expect(scheduler.size).toBe(128);
+    expect(scheduler.stats().droppedAdmission).toBe(1);
+    scheduler.discardEnvironment("env-1");
+    await scheduler.shutdown();
+    expect(timers.pending).toBe(0);
+  });
+
   test("checkpoints after the quiet period with one pending latest value per key", async () => {
     const { timers, written, update, builds, scheduler } = harness();
     for (let index = 0; index < 50; index += 1) update("key", `v${index}`);

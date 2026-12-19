@@ -262,13 +262,12 @@ they are clear and recovery finishes the delete. A recorded
 
 ### Watches and the event loop
 
-Bun keeps every directory watch of a process in one FSEvents stream. Each
-`fs.watch` or `close()` makes its FSEvents thread rebuild that stream, holding a
-lock across calls into `fseventsd`, and the next call on the JavaScript thread
-waits for the lock. With `fseventsd` busy, as it is on a Mac where agents rewrite
-thousands of files, one call blocks for seconds, and the rebuild covers every
-other environment's watches too. Every timer, request and child-exit callback
-waits with it, so the deletes queued behind appear stuck.
+Bun shares FSEvents streams across directory watches in a process. Earlier
+releases held a lock across calls into `fseventsd` during a rebuild. On a busy
+Mac the next watch registration or close could block the JavaScript thread
+for seconds, delaying timers, requests and child-exit callbacks. Bun 1.5.0
+releases that lock before rebuilding the streams, but
+[watch churn still loses events](../upstream-issues/bun-fsevents-rebuild-loses-events.md).
 
 A standalone Bun process starting and closing 40 recursive watches on its own
 empty directories, in the conditions below, spent 109 s in the starts (up to
@@ -281,7 +280,7 @@ On macOS the watches therefore live in one helper process (`watch-host.ts`,
 started with `bun -e`). Subscribers with the same path and recursion mode share
 one watch. For example, adding another linked worktree can reuse the watches on
 the common Git directory and its refs. Only the first open and last close of
-each watch rebuild the stream. Each subscriber can close independently.
+each watch rebuild the streams. Each subscriber can close independently.
 The backend only exchanges messages with the helper, so a start
 or close returns at once and events arrive as bounded batches. A watch reports
 `established` once the helper's `fs.watch` has returned; until then its watcher
@@ -290,7 +289,7 @@ watch, whose owner falls back to polling and retries; the next start spawns a ne
 helper. Linux keeps `fs.watch` in the backend: inotify has no shared stream to
 rebuild.
 
-Each rebuild also starts the stream from "now", so whatever happens under every
+Each rebuild starts the streams from "now", so whatever happens under every
 other watch while it is rebuilt, about 30 ms, is lost rather than delayed. The
 helper therefore flags every other live watch after each start or close, the
 close it makes itself after a watch's error included, and their owners rescan

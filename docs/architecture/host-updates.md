@@ -515,8 +515,8 @@ same name that is already there (a `--keep` run) rather than claim it. Every
 Docker call is pinned to the validated socket with `--host`, and
 `DOCKER_CONTEXT` and the TLS selectors are cleared from its environment, so
 no context can send the `--privileged` container to another daemon. The image
-pins Bun 1.4.5 and 1.4.3 for x64 and arm64 (from Bun's `SHASUMS256.txt`); only
-x64 has been run.
+pins Bun 1.5.0 for the host and 1.4.5 for the upgrade fixture on x64 and arm64,
+using each release's `SHASUMS256.txt`.
 `scripts/qualify-standalone-service.ts` is the service part on its own, for a
 disposable VM or a spare macOS account.
 
@@ -535,7 +535,7 @@ disposable VM or a spare macOS account.
   broken `<to>.990` served by a private registry, which the launcher boots
   twice and rolls back. A second service uses two private copies of the built
   CLI so the starting release already contains the new updater. Its fixture
-  floor matches the starting Bun (1.4.3 in the container). The target keeps
+  floor matches the starting Bun (1.4.5 in the container). The target keeps
   the build's actual floor and pins, and refuses to boot under any other Bun.
   The check requires a successful restart, a private runtime path and the
   previous runtime recorded for rollback.

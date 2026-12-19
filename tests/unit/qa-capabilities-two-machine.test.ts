@@ -295,8 +295,22 @@ test.each([
     const script = `
     import { runCapabilityQualification } from ${JSON.stringify(module)};
     process.exitCode = await runCapabilityQualification(async (signal) => {
-      console.log(${JSON.stringify(phase)});
-      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      // A real phase waits on SSH children and sockets, which keep the event
+      // loop alive. An abort listener alone does not: with nothing referenced
+      // Bun 1.5 ends the process (exit 13, unsettled top-level await) before
+      // the signal arrives. Hold a referenced timer until the abort, the
+      // stand-in for the phase's own work, and announce the phase only once
+      // the listener is in place.
+      const keepAlive = setInterval(() => {}, 60_000);
+      try {
+        const aborted = new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+        console.log(${JSON.stringify(phase)});
+        await aborted;
+      } finally {
+        clearInterval(keepAlive);
+      }
       return true;
     }, async () => console.log("cleaned"), () => {});
   `;

@@ -44,6 +44,7 @@ import {
   queueString,
 } from "./queue-message.js";
 import { createLogger } from "@orkestrator/protocol/logger";
+import type { PromptQueueReservation } from "../storage/prompts.js";
 
 const log = createLogger("native-agent");
 
@@ -535,14 +536,20 @@ export class NativeAgentPromptQueueDispatcher {
 
   /**
    * Return a reserved item a live draft withdrew before anything was sent.
-   * A record of this request on the session (a parked send or steer, or a
-   * delivery) means it may have reached the provider, so it stays reserved.
+   * Only a reservation this attempt made is returned: one an earlier attempt
+   * left (`resumed`) may have reached the provider without an acknowledgement
+   * (the queue's dispatch journals no parked record), so it stays reserved
+   * and the next pass retries it under the same id. A record of this request
+   * on the session (a parked send or steer, or a delivery) keeps it reserved
+   * too.
    */
   private async returnUnsentHead(
     queueKey: string,
     sessionKey: string,
-    requestId: string,
+    reservation: PromptQueueReservation,
   ): Promise<void> {
+    if (reservation.resumed) return;
+    const requestId = reservation.requestId;
     const session = await this.storage.getNativeAgentSession(sessionKey);
     if (
       session?.pendingDispatch?.requestId === requestId ||
@@ -769,7 +776,7 @@ export class NativeAgentPromptQueueDispatcher {
       let held = false;
       try {
         if (draftHeld(latestSession)) {
-          await this.returnUnsentHead(queueKey, session.key, reservation.requestId);
+          await this.returnUnsentHead(queueKey, session.key, reservation);
           return;
         }
         const outcome = await this.host.dispatchQueuedAsyncQuestionAnswer(
@@ -783,7 +790,7 @@ export class NativeAgentPromptQueueDispatcher {
           },
         );
         if (held) {
-          await this.returnUnsentHead(queueKey, session.key, reservation.requestId);
+          await this.returnUnsentHead(queueKey, session.key, reservation);
           return;
         }
         if (outcome.outcome === "applied") {
@@ -967,7 +974,7 @@ export class NativeAgentPromptQueueDispatcher {
         // Nothing reached the provider. Put the item back at the head with its
         // identity, so observers see it queued (and can cancel it) while the
         // draft holds it, instead of a delivery in progress.
-        await this.returnUnsentHead(queueKey, session.key, reservation.requestId);
+        await this.returnUnsentHead(queueKey, session.key, reservation);
         return;
       }
       await this.storage.acknowledgePromptQueueDispatch(queueKey, reservation.requestId);

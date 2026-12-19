@@ -533,6 +533,61 @@ describe("NativeAgentPromptQueueDispatcher after a restart-interrupted turn", ()
     });
   });
 
+  test("focus returning while an unacknowledged head is retried keeps it reserved", async () => {
+    await withPersistedQueue(async (storage, { dispatcher, host }) => {
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, {
+        id: "queued",
+        text: "sent once, answer lost",
+      });
+      host.provider = observing(() => ({ status: "idle" }));
+      const draftKey = `codex:${identity.environmentId}:${encodeURIComponent(identity.logicalSessionKey)}`;
+      type Prepare = (
+        session: unknown,
+      ) => Promise<{ dispatch: boolean; stillEligible?: () => boolean }>;
+      const dispatch = host.dispatchPrompt as ReturnType<typeof mock>;
+      // The provider may have run the first attempt; only its answer was lost.
+      dispatch.mockImplementationOnce(async () => {
+        throw new Error("socket hang up");
+      });
+      await dispatcher.drainPromptQueueForSession(identity);
+      expect((await storage.getPromptQueue(queueKey))?.inFlight?.requestId).toBe("queued");
+
+      // The retry is withdrawn: the person returns to the draft while it prepares.
+      dispatch.mockImplementationOnce(async (_input: unknown, prepare: Prepare) => {
+        storage.mailDraftFocus.report("editor", 1, draftKey);
+        const decision = await prepare(null);
+        if (decision.dispatch && decision.stillEligible?.() !== false) {
+          throw new Error("expected the retry to be withdrawn");
+        }
+        return null;
+      });
+      dispatcher.forTesting().queueRetryAt.delete(queueKey);
+      await dispatcher.drainPromptQueueForSession(identity);
+      expect(dispatch).toHaveBeenCalledTimes(2);
+
+      // Still in flight under the same id: not editable, not cancellable.
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.inFlight?.requestId).toBe("queued");
+      expect(queue?.messages).toEqual([]);
+      const removal = await storage.removePromptQueueMessage(
+        queueKey,
+        identity.environmentId,
+        "queued",
+      );
+      expect(removal.removed).toBeNull();
+      expect(removal.queue?.inFlight?.requestId).toBe("queued");
+
+      // Released, the same id is retried for reconciliation, never re-minted.
+      storage.mailDraftFocus.report("editor", 2, null);
+      dispatcher.forTesting().queueRetryAt.delete(queueKey);
+      await dispatcher.drainPromptQueueForSession(identity);
+      expect(
+        dispatch.mock.calls.map((call) => (call[0] as DispatchNativeAgentPromptInput).requestId),
+      ).toEqual(["queued", "queued", "queued"]);
+      expect((await storage.getPromptQueue(queueKey))?.inFlight).toBeUndefined();
+    });
+  });
+
   test("any other terminal error still holds the queue with back-off", async () => {
     await withPersistedQueue(async (storage, { dispatcher, host }) => {
       await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, {

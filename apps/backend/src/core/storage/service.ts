@@ -45,6 +45,7 @@ import { StorageContext } from "./context.js";
 import { StorageRepositories } from "./repositories.js";
 import type { AgentAccountsStorage } from "./agent-accounts.js";
 import type { AgentHandoffsStorage } from "./drafts.js";
+import type { PromptQueueReservation } from "./prompts.js";
 import type { NativeAgentDispatchOutcome } from "./native-deliveries.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
@@ -1645,7 +1646,7 @@ export class StorageService {
   reservePromptQueueHeadForDispatch(
     queueKey: string,
     expectedRevision?: number,
-  ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
+  ): Promise<PromptQueueReservation | null> {
     return this.repos.prompts.reservePromptQueueHeadForDispatch(queueKey, expectedRevision);
   }
 

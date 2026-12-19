@@ -81,6 +81,11 @@ type LoadedNativeAgentSessions = shared.LoadedNativeAgentSessions;
 type PersistedOpenCodeModelCatalogStore = shared.PersistedOpenCodeModelCatalogStore;
 type ResourceChangeListener = shared.ResourceChangeListener;
 
+/** A queue head reserved for dispatch; `resumed` when an earlier attempt reserved it. */
+export type PromptQueueReservation = NonNullable<PersistedPromptQueue["inFlight"]> & {
+  resumed?: true;
+};
+
 export type StorageLayerTypes = [
   AgentInteractionOrigin,
   AgentInteractionPolicy,
@@ -755,45 +760,52 @@ export class PromptsRepository {
     });
   }
 
+  /**
+   * Reserve the queue head, or answer the reservation an earlier attempt left.
+   * The latter carries `resumed: true` (not persisted): that attempt may have
+   * reached the provider, so only a fresh reservation is provably this
+   * attempt's to give back.
+   */
   async reservePromptQueueHeadForDispatch(
     queueKey: string,
     expectedRevision?: number,
-  ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
+  ): Promise<PromptQueueReservation | null> {
     if (!isNonBlankString(queueKey)) {
       throw new Error("Prompt queue key must not be blank");
     }
     return this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
-      return this.repos.promptQueues.updatePromptQueue<NonNullable<
-        PersistedPromptQueue["inFlight"]
-      > | null>(queueKey, (previous) => {
-        if (!previous) return { result: null };
-        // A transfer may have installed a draft and changed the head after
-        // the drainer checked focus. Start over with the current head.
-        if (expectedRevision !== undefined && previous.revision !== expectedRevision)
-          return { result: null };
-        if (previous.dispatchError) return { result: null };
-        if (previous.inFlight) return { result: previous.inFlight };
-        const message = previous.messages[0];
-        if (!isRecord(message) || !isNonBlankString(message.id)) return { result: null };
-        // Someone is editing the head (`prompt-queue-edit.ts`). It is held,
-        // not skipped: the items behind it wait so the order never changes.
-        if (promptQueueEditLease(previous, message.id)) return { result: null };
-        const inFlight = {
-          message,
-          requestId: isNonBlankString(message.requestId) ? message.requestId : message.id,
-          reservedAt: nowIso(),
-        };
-        return {
-          result: inFlight,
-          value: {
-            ...previous,
-            messages: previous.messages.slice(1),
-            inFlight,
-            updatedAt: nowIso(),
-            revision: previous.revision + 1,
-          },
-        };
-      });
+      return this.repos.promptQueues.updatePromptQueue<PromptQueueReservation | null>(
+        queueKey,
+        (previous) => {
+          if (!previous) return { result: null };
+          // A transfer may have installed a draft and changed the head after
+          // the drainer checked focus. Start over with the current head.
+          if (expectedRevision !== undefined && previous.revision !== expectedRevision)
+            return { result: null };
+          if (previous.dispatchError) return { result: null };
+          if (previous.inFlight) return { result: { ...previous.inFlight, resumed: true } };
+          const message = previous.messages[0];
+          if (!isRecord(message) || !isNonBlankString(message.id)) return { result: null };
+          // Someone is editing the head (`prompt-queue-edit.ts`). It is held,
+          // not skipped: the items behind it wait so the order never changes.
+          if (promptQueueEditLease(previous, message.id)) return { result: null };
+          const inFlight = {
+            message,
+            requestId: isNonBlankString(message.requestId) ? message.requestId : message.id,
+            reservedAt: nowIso(),
+          };
+          return {
+            result: inFlight,
+            value: {
+              ...previous,
+              messages: previous.messages.slice(1),
+              inFlight,
+              updatedAt: nowIso(),
+              revision: previous.revision + 1,
+            },
+          };
+        },
+      );
     });
   }
 

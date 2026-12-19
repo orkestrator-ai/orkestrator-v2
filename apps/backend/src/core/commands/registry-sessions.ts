@@ -151,8 +151,8 @@ export function registerSessionCommands(
       storage.getPaneLayout(asString(args.environmentId, "environmentId")),
     ),
   );
-  register(openEnvironmentCommand, (args, context) =>
-    openEnvironment(args, context, conditionalManifestSnapshot),
+  register(openEnvironmentCommand, (args, context, invocation) =>
+    openEnvironment(args, context, conditionalManifestSnapshot, invocation),
   );
   register(
     savePaneLayoutCommand,

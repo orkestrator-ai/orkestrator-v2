@@ -352,6 +352,7 @@ export interface NativeAgentProgressiveInput {
 }
 
 export interface NativeAgentTranscriptUpdateInput extends NativeAgentProgressiveInput {
+  firstWindow?: true;
   liveWindow: NativeAgentLiveWindow;
   /** Part-level message patches the client can apply (step 14); absent: none. */
   patchVersion?: 2;

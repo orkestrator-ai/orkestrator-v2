@@ -44,7 +44,7 @@ describe("native-sessions definitions", () => {
     const names = NATIVE_SESSIONS_COMMANDS.map((def) => def.name);
     expect(names).toHaveLength(91);
     expect(new Set(names).size).toBe(91);
-    expect(nativeSessionsDomain).toMatchObject({ name: "native-sessions", version: 8, min: 1 });
+    expect(nativeSessionsDomain).toMatchObject({ name: "native-sessions", version: 9, min: 1 });
     const addedSince: Record<string, number> = {
       get_native_agent_tool_output: 5,
       get_prompt_transfer: 7,
@@ -163,9 +163,9 @@ describe("native-sessions definitions", () => {
     expect(result._tag).toBe("Success");
   });
 
-  it("lists its client in DOMAIN_CLIENTS with adapters 8 to 3", () => {
+  it("lists its client in DOMAIN_CLIENTS with adapters 9 to 3", () => {
     expect(DOMAIN_CLIENTS).toContain(nativeSessionsClient);
-    expect(nativeSessionsClient.versions).toEqual([8, 7, 6, 5, 4, 3]);
+    expect(nativeSessionsClient.versions).toEqual([9, 8, 7, 6, 5, 4, 3]);
   });
 });
 
@@ -198,7 +198,7 @@ function fakeNode(
 }
 
 const NATIVE_SESSIONS_V3 = { "native-sessions": { min: 1, max: 3 } };
-const NATIVE_SESSIONS_CURRENT = { "native-sessions": { min: 1, max: 8 } };
+const NATIVE_SESSIONS_CURRENT = { "native-sessions": { min: 1, max: 9 } };
 
 const dispatch = {
   environmentId: "env-1",
@@ -210,6 +210,32 @@ const dispatch = {
 };
 
 describe("native-sessions client", () => {
+  it.each([8, 9])("negotiates both first reads on version %i", async (version) => {
+    const node = fakeNode({ "native-sessions": { min: 1, max: version } }, (command) =>
+      command === "open_environment"
+        ? { layout: null, focusedTabId: null, focused: { kind: "none" } }
+        : { status: "missing" },
+    );
+    const api = createDomainClient(nativeSessionsClient, node.options).api();
+    const firstWindow = { messages: 20, targetBytes: 65536 } as const;
+    await api.open_environment({ environmentId: "e", firstWindow });
+    await api.get_native_agent_transcript_update({
+      environmentId: "e",
+      agent: "codex",
+      logicalSessionKey: "k",
+      viewVersion: 1,
+      liveWindow: { messages: 100, targetBytes: 524288 },
+      firstWindow,
+    });
+    expect(node.sent).toHaveLength(2);
+    for (const { args, envelope } of node.sent) {
+      expect(envelope?.version).toBe(version);
+      expect((args as { firstWindow?: unknown }).firstWindow).toEqual(
+        version === 9 ? firstWindow : undefined,
+      );
+    }
+  });
+
   it.each([6, 7])("keeps layout and terminal-only open reads on version %i", async (version) => {
     const answer = { layout: null, focusedTabId: "agent", focused: { kind: "none" } };
     const node = fakeNode({ "native-sessions": { min: 1, max: version } }, () => answer);
@@ -220,14 +246,14 @@ describe("native-sessions client", () => {
     );
   });
 
-  it("version 8: typed calls carry the envelope and its critical keys, results decode", async () => {
+  it("version 9: typed calls carry the envelope and its critical keys, results decode", async () => {
     const node = fakeNode(NATIVE_SESSIONS_CURRENT, (command) =>
       command === "dispatch_native_agent_intent"
         ? { outcome: "accepted", requestId: "r1", extra: "kept" }
         : null,
     );
     const client = createDomainClient(nativeSessionsClient, node.options);
-    expect(client.version()).toBe(8);
+    expect(client.version()).toBe(9);
     const api = client.api();
     await expect(api.dispatch_native_agent_intent(dispatch)).resolves.toEqual({
       outcome: "accepted",
@@ -237,7 +263,7 @@ describe("native-sessions client", () => {
     expect(node.sent[0]).toEqual({
       command: dispatchNativeAgentIntentCommand.name,
       args: dispatch,
-      envelope: { domain: "native-sessions", version: 8, critical: ["requestId", "schema"] },
+      envelope: { domain: "native-sessions", version: 9, critical: ["requestId", "schema"] },
     });
     await expect(
       api.get_native_agent_session({

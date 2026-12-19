@@ -16,6 +16,8 @@
  * are fixed marker strings kept in memory; no prompt, terminal output, file
  * content or token is written anywhere.
  */
+import { createHash } from "node:crypto";
+import { DEFAULT_NATIVE_AGENT_LIVE_WINDOW } from "@orkestrator/protocol/native-agent";
 import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -39,12 +41,14 @@ import {
 } from "./interaction-timing-probe";
 import { formatTable, median, reduceTimings } from "./interaction-timing-reducer";
 import {
+  WINDOW_MARKER,
   CHAT_OPEN_MARKER,
   COLD_CHAT_MARKER,
   COLD_VISIT_MILESTONES,
   fillCommand,
   followInactivePath,
   formatFocusedFirstVisits,
+  formatFocusedTranscripts,
   formatWaterfalls,
   installAgentPaintTrace,
   LAST_LATE_LINE,
@@ -978,6 +982,37 @@ test("interaction timing", async ({ browser }) => {
 
 type SwitchEnvironments = SwitchEnvironmentsOf<Environment>;
 
+async function populateFocusedTranscript(controlPage: Page, invoke: Invoke, environmentId: string) {
+  // Distinct, reproducible payloads so compression cannot collapse the whole window.
+  for (let i = 0; i <= DEFAULT_NATIVE_AGENT_LIVE_WINDOW.messages / 2; i++) {
+    const marker = `${WINDOW_MARKER}${i}X`;
+    const body = Array.from({ length: 46 }, (_, j) =>
+      createHash("sha256").update(`${i}/${j}`).digest("base64"),
+    ).join(" ");
+    if (i % 10 === 0) progress(`populating focused transcript: turn ${i + 1}`);
+    await fillComposer(controlPage, `${marker} ${body}`);
+    await composer(controlPage).press("Enter");
+    await expect(controlPage.locator(assistantRow(marker)).first()).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(stopButton(controlPage)).toHaveCount(0, { timeout: 60_000 });
+  }
+  const snapshot = await invoke<{ value?: { messages: unknown[] } }>(
+    "get_native_agent_transcript_update",
+    {
+      environmentId,
+      agent: "claude",
+      logicalSessionKey: `env-${environmentId}:${switchIds("d").firstAgent}`,
+      viewVersion: 1,
+      liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+      forceSnapshot: true,
+    },
+  );
+  const count = snapshot.value?.messages.length;
+  progress(`focused transcript: ${count} rows`);
+  expect(count).toBe(DEFAULT_NATIVE_AGENT_LIVE_WINDOW.messages);
+}
+
 async function prepareSwitchEnvironments(
   invoke: Invoke,
   project: Project,
@@ -1066,6 +1101,7 @@ test("environment switch timing", async ({ browser }) => {
         key,
         key === "a" ? ids.secondAgent : ids.firstAgent,
       );
+      if (key === "d") await populateFocusedTranscript(controlPage, invoke, environments[key]!.id);
       if (key === "a" || key === "b") {
         const marker = key === "a" ? CHAT_OPEN_MARKER : COLD_CHAT_MARKER;
         await fillComposer(controlPage, marker);
@@ -1230,6 +1266,7 @@ test("environment switch timing", async ({ browser }) => {
       ),
       "",
       ...formatFocusedFirstVisits(measurements),
+      ...formatFocusedTranscripts(measurements),
       "",
       ...formatWaterfalls(measurements),
       "",
@@ -1254,7 +1291,7 @@ test("environment switch timing", async ({ browser }) => {
       focusedTabs: FOCUSED_TABS,
       slowLink: SLOW_LINK ? { ...SLOW_LINK_PROFILE, appliedAfter: "first page load" } : null,
       method:
-        "Per switch: input event timeStamp to the frame that rendered the sidebar highlight, tab bar, terminal, agent, or file; last paint is the latest. B also times a saved conversation with its bridge stopped before the click. Requests are tracked from the click until 1.5 s of quiet. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage. A separate first activation of the second chat tab in the loaded first environment times the editable composer and first seeded transcript row.",
+        "Per switch: input event timeStamp to the frame that rendered the sidebar highlight, tab bar, terminal, agent, or file; last paint is the latest. The populated agent visit also records the first transcript row separately. B also times a saved conversation with its bridge stopped before the click. Requests are tracked from the click until 1.5 s of quiet. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage. A separate first activation of the second chat tab in the loaded first environment times the editable composer and first seeded transcript row.",
       rows,
       samples,
       environmentSwitch: {
@@ -1273,7 +1310,8 @@ test("environment switch timing", async ({ browser }) => {
     console.log(`\n${table}\n`);
   }
   // Check the trace in each completed sample even if a separate fixture run failed.
-  for (const { run, agentPaintTrace } of measurements.filter(({ to }) => to === "d")) {
+  for (const { run, agentPaintTrace, firstRowMs } of measurements.filter(({ to }) => to === "d")) {
+    expect(firstRowMs, `run ${run}: populated transcript painted`).toEqual(expect.any(Number));
     expect(agentPaintTrace, `run ${run}: focused agent paint dependencies`).toMatchObject({
       layout: { kind: "layout" },
       state: { kind: "state" },

@@ -40,6 +40,7 @@ import {
   SuborkTranscriptSchema,
   ToolDetailsSchema,
   ToolOutputReadSchema,
+  FirstWindowSchema,
   ViewUpdateSchema,
 } from "./schemas.js";
 
@@ -290,6 +291,7 @@ export const getNativeAgentTranscriptUpdateCommand = defineCommand({
     ...progressive,
     freshSource: Schema.optionalKey(Schema.Boolean),
     liveWindow: optionalUnknown,
+    firstWindow: Schema.optionalKey(FirstWindowSchema),
     patchVersion: optionalUnknown,
   }),
   result: ViewUpdateSchema,

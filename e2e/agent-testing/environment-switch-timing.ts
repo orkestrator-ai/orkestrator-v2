@@ -337,6 +337,7 @@ export function lateOutputCommand(): string {
 const paneTab = (environmentId: string, paneId: string, tabId: string) =>
   ["pane-tab", environmentId, paneId, tabId].map((part) => encodeURIComponent(part)).join(":");
 
+export const WINDOW_MARKER = "TIMINGWINDOW";
 export const COLD_CHAT_MARKER = "Summarize the latest changes";
 /** The cold agent visit's samples, in the order their conditions are timed. */
 export const COLD_VISIT_MILESTONES = ["first saved row", "editable composer", "provisional row"];
@@ -647,6 +648,8 @@ export interface SwitchMeasurement {
   waterfall: SwitchWaterfall | null;
   /** Switches to an unvisited environment only: `fillTailConsistent` once settled. */
   terminalContentConsistent: boolean | null;
+  /** First rendered message in the populated D visit, independent of the composer. */
+  firstRowMs?: number | null;
   /** Renderer transitions for the first visit with an agent tab focused. */
   agentPaintTrace?: AgentPaintTrace;
 }
@@ -813,7 +816,14 @@ export async function performSwitchRun(context: SwitchRunContext) {
       await tagXterm(page, first, tag);
     }
     await settle(page);
-    const conditions = switchConditions(switchEnvironmentId(environments, step.to), step.to);
+    const target = switchEnvironmentId(environments, step.to);
+    const conditions = switchConditions(target, step.to);
+    if (step.to === "d") {
+      conditions.push({
+        selector: `${agentPanel(target, "d", switchIds("d").firstAgent)} [data-testid="transcript-region"] [data-transcript-item="message"]`,
+        text: WINDOW_MARKER,
+      });
+    }
     if (step.to === "b") {
       // Keep the existing five switch milestones comparable. Measure the saved
       // conversation separately, in the visible pane beside the focused terminal.
@@ -841,6 +851,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
     );
     const start = timed.inputEpochMs;
     const partsMs = timed.durationsMs.slice(0, SWITCH_PARTS.length);
+    const firstRowMs = timed.durationsMs[SWITCH_PARTS.length];
     if (step.to === "b") {
       for (const [offset, name] of COLD_VISIT_MILESTONES.entries()) {
         samples.push({
@@ -921,6 +932,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       sameXterm,
       waterfall,
       terminalContentConsistent,
+      ...(step.to === "d" && { firstRowMs: firstRowMs ?? null }),
       ...(agentPaintTrace && { agentPaintTrace }),
     });
     const occurrence = (occurrences.get(step.name) ?? 0) + 1;
@@ -1103,6 +1115,25 @@ export async function followInactivePath(options: {
     await page.unroute(invokeRoute, refuseSeed);
   }
   return result;
+}
+
+/** Keep separate reads visible when a late seed times out or a full window follows. */
+export function formatFocusedTranscripts(measurements: readonly SwitchMeasurement[]): string[] {
+  return measurements
+    .filter(({ to }) => to === "d")
+    .map(({ run, firstRowMs, waterfall }) => {
+      const reads = waterfall?.requests
+        .filter(
+          ({ subject, command }) =>
+            subject === waterfall.focusedTabId &&
+            (command === "open_environment" || command === "get_native_agent_transcript_update"),
+        )
+        .map(
+          ({ command, encodedBytes, endMs }) =>
+            `${command} ${encodedBytes ?? "-"} encoded bytes at ${endMs?.toFixed(0) ?? "-"} ms`,
+        );
+      return `Focused transcript run ${run} | first row ${firstRowMs?.toFixed(0) ?? "-"} ms | ${reads?.join(" | ") || "-"}`;
+    });
 }
 
 /** One table row per switch kind: medians of last paint, highlight, reads; scroll kept. */

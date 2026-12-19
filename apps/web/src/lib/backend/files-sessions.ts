@@ -1,3 +1,4 @@
+import { NATIVE_AGENT_FIRST_WINDOW } from "@orkestrator/protocol/native-agent";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { focusedVisitTrace } from "@/lib/focused-visit-trace";
 import { asWebModel, nativeSessions } from "@/lib/node-scope/domains/native-sessions";
@@ -918,7 +919,11 @@ export function createFilesSessionsApi(client: BackendClient) {
 
   // Hydration reads the layout separately.
   async function openEnvironment(environmentId: string): Promise<OpenEnvironmentResult> {
-    return native().open_environment({ environmentId, omitLayout: true });
+    return native().open_environment({
+      environmentId,
+      omitLayout: true,
+      firstWindow: NATIVE_AGENT_FIRST_WINDOW,
+    });
   }
 
   async function savePaneLayout(

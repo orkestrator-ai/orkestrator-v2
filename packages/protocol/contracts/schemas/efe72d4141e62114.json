@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:efe72d4141e621146be6344b0ac85cbe5de9550363ec2c4129522198dac62ebf",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "environmentId": {
+          "type": "string"
+        },
+        "firstWindow": {
+          "additionalProperties": true,
+          "properties": {
+            "messages": {
+              "enum": [20],
+              "type": "number"
+            },
+            "targetBytes": {
+              "enum": [65536],
+              "type": "number"
+            }
+          },
+          "required": ["messages", "targetBytes"],
+          "type": "object"
+        },
+        "forceSnapshot": {},
+        "freshSource": {
+          "type": "boolean"
+        },
+        "knownToken": {},
+        "liveWindow": {},
+        "logicalSessionKey": {
+          "type": "string"
+        },
+        "patchVersion": {},
+        "viewVersion": {}
+      },
+      "required": ["agent", "environmentId", "logicalSessionKey"],
+      "type": "object"
+    }
+  }
+}

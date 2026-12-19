@@ -35,7 +35,7 @@ export function whenIdle(callback: () => void): () => void {
  * a `requestAnimationFrame` callback runs just before the paint, and a task
  * queued from it runs after. Returns a cancel.
  */
-function afterNextPaint(callback: () => void): () => void {
+export function afterNextPaint(callback: () => void): () => void {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   if (typeof requestAnimationFrame !== "function") {
     timeout = setTimeout(callback, 0);

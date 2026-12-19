@@ -321,6 +321,7 @@ export function createWorkflowsApi(client: BackendClient) {
     logicalSessionKey: string;
     viewVersion: 1;
     liveWindow: NativeAgentLiveWindow;
+    firstWindow?: typeof import("@orkestrator/protocol/native-agent").NATIVE_AGENT_FIRST_WINDOW;
     knownToken?: string;
     forceSnapshot?: boolean;
     freshSource?: boolean;

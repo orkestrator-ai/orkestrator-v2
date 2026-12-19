@@ -294,6 +294,40 @@ backend's unmarked `unchanged`, a cached delta) falls back to the forced
 snapshot read with `freshSource`, which is also what a view with no token
 sends. The state half of the confirmation is still a forced state snapshot.
 
+### First transcript window
+
+A cold tab requests `firstWindow` on `open_environment` and on its own
+`get_native_agent_transcript_update` if it needs one. The native-sessions
+version 9 adapter sends this option. Older adapters omit it and the server
+requires the versioned envelope. The normal live window stays fixed.
+Unread confirmations still go straight to the full source.
+
+The backend projects up to 20 newest messages and reserves 2 KiB of the
+64 KiB budget for metadata. It checks the encoded transcript update including
+metadata before sending it. An oversized answer means no seed or a retry
+with the normal window. Provider reads use the cursor at the smaller
+boundary. A saved tail has no durable cursor, so paging resumes with the
+provider snapshot. The first read never publishes a small live base or
+writes a restart checkpoint. When it answers from the saved tail, it installs
+the whole tail as the normal window's base, as a normal first read does.
+Otherwise the forced full read would have no base, and a restarted provider's
+empty, cached, incomplete preview would replace the painted rows with a
+loading state until hydration finishes. A cached tail is never checkpointed,
+and a view published meanwhile is kept. The cold reader has no older rows to update, so
+out-of-window revisions travel with the full read. Including them in the
+first response can exhaust its budget even when the newest rows fit.
+
+After painting the first rows, the tab requests a forced snapshot without
+a token. A superseding refresh cancels that wait. The normal merge handles
+overlap and pages loaded in the meantime. A different generation needs
+reconciliation before its rows can replace the preview. Until that snapshot
+lands, the hook reports `transcriptWidening`. A reader who leaves the newest
+rows meanwhile gets the held-place restoration a history page uses. List
+prepend compensation counts only the new rows, so without it the old first
+row's added top gap moved the reader by that gap. A reader still following
+keeps following. See the
+[measurement harness](../development/interaction-timing.md#environment-switch-mode).
+
 ### Response encoding
 
 Three transcript reads and the legacy whole projection mark their result
@@ -804,6 +838,7 @@ These are ceilings, not targets to raise.
 
 | Bound | Value | Constant |
 | --- | --- | --- |
+| Negotiated first transcript | 20 messages, 64 KiB including metadata | `NATIVE_AGENT_FIRST_WINDOW` (`packages/protocol/src/native-agent.ts`) |
 | Live window | 100 messages, 512 KiB | `DEFAULT_NATIVE_AGENT_LIVE_WINDOW` (`packages/protocol/src/native-agent.ts`) |
 | Projected history | 4,096 messages, 16 MiB | `NATIVE_PROJECTION_MAX_WINDOW_MESSAGES`, `NATIVE_PROJECTION_MAX_BYTES` (`native-agent/service-shared.ts`) |
 | Client retained history | 4,096 messages and 8 MiB per session, 32 MiB in total | `CLIENT_HISTORY_MAX_MESSAGES`, `CLIENT_HISTORY_MAX_BYTES`, `CLIENT_HISTORY_TOTAL_MAX_BYTES` (`apps/web/src/hooks/useNativeAgentSession.ts`) |

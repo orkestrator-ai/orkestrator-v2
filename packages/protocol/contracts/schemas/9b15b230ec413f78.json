@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:9b15b230ec413f788eeba0ce9d0135fa2b5f77c5e7cd822b8cb384e3e0cb477d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "environmentId": {
+          "type": "string"
+        },
+        "firstWindow": {
+          "additionalProperties": true,
+          "properties": {
+            "messages": {
+              "enum": [20],
+              "type": "number"
+            },
+            "targetBytes": {
+              "enum": [65536],
+              "type": "number"
+            }
+          },
+          "required": ["messages", "targetBytes"],
+          "type": "object"
+        },
+        "knownManifestGeneration": {},
+        "knownResourceRevision": {},
+        "omitLayout": {
+          "type": "boolean"
+        }
+      },
+      "required": ["environmentId"],
+      "type": "object"
+    }
+  }
+}

@@ -341,6 +341,26 @@ describe("the focused native tab's seed", () => {
     }
   });
 
+  test.each([8, 9])(
+    "only negotiates a first window from a version 9 envelope (v%i)",
+    async (version) => {
+      const { context: ctx } = context({ layout: agentLayout(ENV) });
+      const read = mock(async (_input: unknown) => views);
+      await openEnvironment(
+        { environmentId: ENV, firstWindow: { messages: 20, targetBytes: 65536 } },
+        withAgents(ctx, read),
+        unconditional,
+        { domain: "native-sessions", version },
+      );
+      expect(read.mock.calls[0]?.[0]).toEqual({
+        environmentId: ENV,
+        agent: "codex",
+        logicalSessionKey: "env-env-1:a1",
+        ...(version === 9 ? { firstWindow: true } : {}),
+      });
+    },
+  );
+
   test("a full layout answer carries the layout beside the agent seed", async () => {
     const saved = agentLayout(ENV);
     const { context: ctx } = context({ layout: saved });

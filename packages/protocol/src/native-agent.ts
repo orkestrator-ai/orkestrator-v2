@@ -2912,6 +2912,8 @@ export interface NativeAgentViewIdentity {
 export type NativeAgentTranscriptFreshness = "cached" | "current" | "empty";
 
 export interface NativeAgentTranscriptView<TMessage = unknown> {
+  /** A bounded first paint. Replace with an unconditional live snapshot. */
+  firstWindow?: true;
   identity: NativeAgentViewIdentity;
   freshness: NativeAgentTranscriptFreshness;
   messages: TMessage[];
@@ -3201,6 +3203,8 @@ export interface NativeAgentLiveWindow {
   targetBytes: number;
 }
 
+/** Negotiated cold read only. Its token cannot resume a live read. */
+export const NATIVE_AGENT_FIRST_WINDOW = { messages: 20, targetBytes: 65_536 } as const;
 export const DEFAULT_NATIVE_AGENT_LIVE_WINDOW = {
   messages: 100,
   targetBytes: 512 * 1024,

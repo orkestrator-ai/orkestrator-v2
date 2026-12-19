@@ -309,12 +309,19 @@ export function registerNativeAgentCommands(
     return { sessions };
   });
 
-  register(getNativeAgentTranscriptUpdateCommand, async (args, context) => {
+  register(getNativeAgentTranscriptUpdateCommand, async (args, context, invocation) => {
     if (!context.nativeAgents) throw new Error("Native agent service is unavailable");
     if (args.viewVersion !== 1) throw new Error("Native agent progressive view is unsupported");
     assertNativeAgentLiveWindow(args.liveWindow);
     return markSpliceableResult(
       await context.nativeAgents.getTranscriptUpdate({
+        ...(invocation?.domain === "native-sessions" &&
+        (invocation.version ?? 0) >= 9 &&
+        args.firstWindow &&
+        args.knownToken === undefined &&
+        !args.freshSource
+          ? { firstWindow: true as const }
+          : {}),
         environmentId: asNonBlankString(args.environmentId, "environmentId"),
         agent: asString(args.agent, "agent") as import("../models.js").NativeAgentProvider,
         logicalSessionKey: asNonBlankString(args.logicalSessionKey, "logicalSessionKey"),

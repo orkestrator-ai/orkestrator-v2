@@ -18,6 +18,7 @@ import {
   ProviderUnavailableError,
 } from "./service-shared.js";
 import {
+  NATIVE_AGENT_FIRST_WINDOW,
   NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
   NATIVE_AGENT_REVISED_MESSAGES_MAX,
   type NativeAgentTranscriptDelta,
@@ -1407,10 +1408,12 @@ export class NativeAgentProgressiveTranscript {
       return this.keptProgressiveProjection(previous, overlay);
     }
     const snapshot = this.resolveProgressiveSnapshot(key, providerResult);
-    if (snapshot.sourceToken) this.progressiveSourceTokens.set(key, snapshot.sourceToken);
+    if (snapshot.sourceToken && !input.firstWindow)
+      this.progressiveSourceTokens.set(key, snapshot.sourceToken);
     else this.progressiveSourceTokens.delete(key);
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
+      !input.firstWindow &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,
@@ -1470,7 +1473,7 @@ export class NativeAgentProgressiveTranscript {
           // The provider bound only ever trims the oldest row of its window.
           holdsPreview ? trimmedPreviewHeadId : undefined,
         ),
-        transient: !!input.seedSession || resolved.transient,
+        transient: !!input.seedSession || !!input.firstWindow || resolved.transient,
         ...(resolved.provider.setSessionTitle
           ? {
               setProviderTitle: (id: string, value: string) =>
@@ -1635,6 +1638,28 @@ export class NativeAgentProgressiveTranscript {
     firstReadLookup?: { readers: number; countedEpoch?: number },
   ): Promise<NativeAgentTranscriptUpdate> {
     const bypassSourceToken = purpose === "tool-detail" || input.freshSource === true;
+    // Keep the projected provider boundary (including its direct cursor), leaving
+    // space for identity, cursor and window metadata under the hard wire budget.
+    let normalBase: { input: NativeAgentTranscriptUpdateInput; key: string } | undefined;
+    if (input.firstWindow) {
+      const normalKey = this.context.reads.progressiveKey(
+        input,
+        `transcript:${input.liveWindow.messages}:${input.liveWindow.targetBytes}`,
+      );
+      const normalInput = { ...input };
+      delete normalInput.firstWindow;
+      normalBase = { input: normalInput, key: normalKey };
+      input = {
+        // A saved tail can lag a resident view. Ask the resident provider
+        // for the cursor before the new boundary instead of slicing the old one.
+        ...input,
+        forceSnapshot: input.forceSnapshot || this.progressiveTranscriptCache.has(normalKey),
+        liveWindow: {
+          ...NATIVE_AGENT_FIRST_WINDOW,
+          targetBytes: NATIVE_AGENT_FIRST_WINDOW.targetBytes - 2048,
+        },
+      };
+    }
     this.host.assertProjectionInput(input);
     if (input.viewVersion !== NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION) {
       throw new Error("Native agent progressive view version is unsupported");
@@ -1662,6 +1687,7 @@ export class NativeAgentProgressiveTranscript {
         // Saved reads must not replace a wider cached view or checkpoint a
         // smaller held window over the durable tail.
         const saved = held.view;
+        if (input.firstWindow) return firstTranscriptSnapshot(saved);
         const token = createHash("sha256").update(JSON.stringify(saved)).digest("base64url");
         if (!input.forceSnapshot && input.knownToken === token) {
           return { viewVersion: 1, status: "unchanged", token, identity: saved.identity };
@@ -1699,6 +1725,9 @@ export class NativeAgentProgressiveTranscript {
         const projection = await (timer ? timer.covering(cover) : cover());
         if (!projection || this.context.reads.progressiveRequests.get(sessionKey)?.forgotten)
           return null;
+        // First reads are ephemeral. Never publish a small base, schedule a
+        // checkpoint or replace the restart tail, even for an empty answer.
+        if (input.firstWindow) return projection.value;
         const commit = () => this.commitProgressiveTranscript(key, input, projection);
         if (timer) timer.normalize(commit);
         else commit();
@@ -1751,6 +1780,34 @@ export class NativeAgentProgressiveTranscript {
           ...(messageWindow ? { messageWindow } : {}),
           ...(persisted.title ? { title: persisted.title } : {}),
         };
+        if (input.firstWindow) {
+          /*
+           * The forced full read that widens this preview skips the persisted
+           * tail. Install the whole tail as the normal window's base, as a
+           * normal first read would, so a restarted provider's empty, cached,
+           * incomplete preview cannot erase the rows painted here. A cached
+           * tail is never checkpointed, and a view published meanwhile wins.
+           */
+          if (normalBase && !this.progressiveTranscriptCache.has(normalBase.key)) {
+            this.commitProgressiveTranscript(normalBase.key, normalBase.input, { value });
+          }
+          const bounded = this.context.parts.boundedProjectedMessages(
+            value.messages,
+            input.liveWindow.messages,
+            input.liveWindow.targetBytes,
+          );
+          return firstTranscriptSnapshot({
+            ...value,
+            messages: bounded.messages,
+            historyComplete: value.historyComplete && !bounded.window.truncated,
+            messageWindow: {
+              ...messageWindow,
+              ...bounded.window,
+              truncated: !!messageWindow?.truncated || bounded.window.truncated,
+              canLoadEarlier: false,
+            },
+          });
+        }
         const token = this.commitProgressiveTranscript(key, input, { value });
         if (first) this.displayTailFirstReadHits += 1;
         if (!input.seedSession) void publish().catch(() => undefined);
@@ -1801,6 +1858,7 @@ export class NativeAgentProgressiveTranscript {
         );
         return { viewVersion: 1, status: "missing" };
       }
+      if (input.firstWindow) return firstTranscriptSnapshot(value);
       const entry = this.progressiveTranscriptCache.get(key)!;
       if (!input.forceSnapshot && input.knownToken === entry.token) {
         this.context.reads.recordProgressiveMetric(
@@ -1876,4 +1934,27 @@ export class NativeAgentProgressiveTranscript {
       };
     }
   }
+}
+
+/** A single row can exceed the soft target. Never split its detail locators
+ * or move a direct cursor past a row to make the answer fit. */
+function firstTranscriptSnapshot(view: NativeAgentTranscriptView): NativeAgentTranscriptUpdate {
+  // A cold reader has no earlier rows to patch. The forced full snapshot
+  // delivers revisions and is the first base eligible for incremental reads.
+  const value = { ...view, firstWindow: true as const };
+  delete value.revisedMessages;
+  const token = "first:" + createHash("sha256").update(JSON.stringify(value)).digest("base64url");
+  const update = { viewVersion: 1, status: "snapshot", token, value } as const;
+  if (
+    value.messages.length > NATIVE_AGENT_FIRST_WINDOW.messages ||
+    Buffer.byteLength(JSON.stringify(update)) > NATIVE_AGENT_FIRST_WINDOW.targetBytes
+  ) {
+    return {
+      viewVersion: 1,
+      status: "unavailable",
+      retryable: true,
+      error: "First transcript window exceeded its budget",
+    };
+  }
+  return update;
 }

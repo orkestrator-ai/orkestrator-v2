@@ -20,7 +20,31 @@ test("registers every native-sessions command with its definition", () => {
       defined: true,
     });
   }
-  expect(registry.helloDomains()["native-sessions"]).toEqual({ min: 1, max: 8 });
+  expect(registry.helloDomains()["native-sessions"]).toEqual({ min: 1, max: 9 });
+});
+
+test("only a negotiated, cursor-free first read may shrink the transcript", async () => {
+  const getTranscriptUpdate = mock(async (_input: unknown) => ({ status: "missing" }));
+  const ctx = { nativeAgents: { getTranscriptUpdate } } as unknown as CommandContext;
+  const command = createCommandRegistry().get("get_native_agent_transcript_update")!;
+  const args = {
+    ...identity,
+    viewVersion: 1,
+    liveWindow: { messages: 100, targetBytes: 524288 },
+    firstWindow: { messages: 20, targetBytes: 65536 },
+  };
+  for (const version of [undefined, 8, 9]) {
+    await command(args, ctx, version ? { domain: "native-sessions", version } : undefined);
+    expect((getTranscriptUpdate.mock.calls.at(-1)![0] as { firstWindow?: true }).firstWindow).toBe(
+      version === 9 ? true : undefined,
+    );
+  }
+  await command({ ...args, knownToken: "held" }, ctx, { domain: "native-sessions", version: 9 });
+  expect(getTranscriptUpdate.mock.calls.at(-1)![0]).not.toHaveProperty("firstWindow");
+  // An unread confirmation keeps its authoritative full provider read.
+  await command({ ...args, freshSource: true }, ctx, { domain: "native-sessions", version: 9 });
+  expect(getTranscriptUpdate.mock.calls.at(-1)![0]).not.toHaveProperty("firstWindow");
+  expect(getTranscriptUpdate.mock.calls.at(-1)![0]).toMatchObject({ freshSource: true });
 });
 
 test("a dispatch reaches the service with every key the parser reads", async () => {

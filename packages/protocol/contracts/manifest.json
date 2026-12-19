@@ -74,7 +74,7 @@
       "min": 1
     },
     "native-sessions": {
-      "version": 8,
+      "version": 9,
       "min": 1
     },
     "node-files": {
@@ -4593,7 +4593,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:ae8d2e8d4df7a808715394368362efa7144d1f7df9e9e03f7089c0abf9e85e01",
+      "argsDigest": "sha256:efe72d4141e621146be6344b0ac85cbe5de9550363ec2c4129522198dac62ebf",
       "resultDigest": "sha256:c77141b5221ccedacfd7df5c4938853e6eeff7ab74e9b0a984b0611cffe1d1c8"
     },
     "get_node_diagnostics": {
@@ -6671,7 +6671,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:e43dd82442c57281cde217907f4fd4c5a27029d844be59dd05cac9bd242f1b05",
+      "argsDigest": "sha256:9b15b230ec413f788eeba0ce9d0135fa2b5f77c5e7cd822b8cb384e3e0cb477d",
       "resultDigest": "sha256:f6b1f6420e83b8c5dd2749be40005338cf37a9b4d50202a508832e90abc233d1"
     },
     "open_in_browser": {

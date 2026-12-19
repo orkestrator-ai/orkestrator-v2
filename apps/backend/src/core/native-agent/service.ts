@@ -288,7 +288,7 @@ export class NativeAgentService {
   }
 
   /** Only a resident provider and an existing mapping can answer a first open. */
-  async readAgentSeed(input: NativeAgentProjectionInput) {
+  async readAgentSeed(input: NativeAgentProjectionInput & { firstWindow?: true }) {
     this.assertProjectionInput(input);
     const { environmentId, agent, logicalSessionKey } = input;
     const key = nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey);
@@ -310,6 +310,7 @@ export class NativeAgentService {
       this.projections.getSessionStateUpdate(read),
       this.projections.getTranscriptUpdate({
         ...read,
+        firstWindow: input.firstWindow,
         liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
       }),
     ]);

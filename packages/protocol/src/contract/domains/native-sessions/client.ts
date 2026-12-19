@@ -116,12 +116,21 @@ function currentApi(
   call: CommandCall,
   guardedFailureRetry = false,
   toolOutputOccurrence = false,
+  firstWindow = false,
 ): NativeSessionsApi {
   return Object.freeze({
     ...commandApi(async (command, args) => {
       if (!guardedFailureRetry) checkFailureRetry(args);
       if (!toolOutputOccurrence && command.name === "get_native_agent_tool_output") {
         checkToolOutputOccurrence(args);
+      }
+      if (
+        !firstWindow &&
+        (command.name === "open_environment" ||
+          command.name === "get_native_agent_transcript_update")
+      ) {
+        const { firstWindow: _ignored, ...legacy } = args as ArgsOf<typeof command>;
+        return call(command, legacy as ArgsOf<typeof command>);
       }
       return call(command, args as ArgsOf<typeof command>);
     }),
@@ -131,6 +140,7 @@ function currentApi(
 }
 
 export const nativeSessionsClient = domainClient(nativeSessionsDomain, {
+  9: (call) => currentApi(call, true, true, true),
   8: (call) => currentApi(call, true, true),
   7: (call) => currentApi(call, true, true),
   6: (call) => currentApi(call, true, true),

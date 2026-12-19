@@ -1,3 +1,4 @@
+import { HOME_STATUS_READS } from "./home-status.js";
 import { CREDENTIAL_HUMAN_ONLY_COMMANDS } from "@orkestrator/protocol/contract/domains/config";
 import { GITHUB_ANY_REPOSITORY_WRITE_COMMANDS } from "@orkestrator/protocol/contract/domains/pull-requests";
 import { StorageService } from "../storage/service.js";
@@ -559,7 +560,13 @@ export class ControlMcpServer {
       options?: InvokeOptions,
     ) => {
       const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
-      if (projectId && projectId !== coordinatorScope.projectId) {
+      // Home has no project of its own. Its status tool supplies project ids
+      // only from the freshly filtered directory, never from tool arguments.
+      const homeRead =
+        coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID &&
+        coordinatorScope.capabilities.includes("home-projects") &&
+        HOME_STATUS_READS.has(command);
+      if (projectId && projectId !== coordinatorScope.projectId && !homeRead) {
         throw new Error("Coordinator credential cannot access another project");
       }
       if (typeof args.environmentId === "string") {

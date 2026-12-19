@@ -16,13 +16,18 @@ import {
   type PortalLayout,
 } from "@orkestrator/protocol/portal-layout";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
-import { int, str, toolInput, withDefault } from "../tool-schema.js";
+import { createProjectStatusReader } from "./home-status.js";
+import { int, list, str, toolInput, withDefault } from "../tool-schema.js";
 
 export const HOME_TOOLS: ReadonlySet<string> = new Set(HOME_PROJECT_TOOL_NAMES);
 
 /** Resolve a logical main, never a selected tab or a cached conversation id.
  * Consumers must call this again at contact time. No RPC to the target. */
-export async function visibleProjects(invoke: ControlMcpInvoker, filter: readonly string[]) {
+async function visibleProjects(
+  invoke: ControlMcpInvoker,
+  filter: readonly string[],
+  includeActivity = false,
+) {
   const status = await invoke<NodeStatus>("get_node_status");
   if (status.mode === "leaf") throw new Error("Project discovery requires the command node.");
   const [layout, { selfId, nodes }, local, profile] = await Promise.all([
@@ -30,7 +35,10 @@ export async function visibleProjects(invoke: ControlMcpInvoker, filter: readonl
     invoke<NodeSummariesResult>("get_node_summaries"),
     // The command sidebar has the full project list. The portal's cached
     // self summary can be truncated and survives a failed refresh.
-    invoke<Record<string, unknown>[]>("get_projects"),
+    invoke<Record<string, unknown>[]>(
+      "get_projects",
+      includeActivity ? { includeCoordinatorPromptTime: true, summaryIcons: true } : {},
+    ),
     invoke<{ displayName: string }>("get_backend_profile"),
   ]);
   const machines = orderMachines(
@@ -68,13 +76,20 @@ export async function visibleProjects(invoke: ControlMcpInvoker, filter: readonl
     const members = entry.kind === "folder" ? entry.projects : [entry.project];
     const target = repositoryOpenTarget(members, selfId)!;
     return {
-      key: entry.kind === "folder" ? entry.name : entry.project.id,
-      label: entry.kind === "folder" ? repositoryLabel(entry.name) : entry.project.name,
-      coordinator: {
-        nodeId: target.machine.backendId,
-        machine: target.machine.name,
-        projectId: target.project.ref.projectId,
-        role: "main" as const,
+      copies: members.map(({ machine, project }) => ({
+        machine: machine.name,
+        local: machine.backendId === selfId,
+        project,
+      })),
+      project: {
+        key: entry.kind === "folder" ? entry.name : entry.project.id,
+        label: entry.kind === "folder" ? repositoryLabel(entry.name) : entry.project.name,
+        coordinator: {
+          nodeId: target.machine.backendId,
+          machine: target.machine.name,
+          projectId: target.project.ref.projectId,
+          role: "main" as const,
+        },
       },
     };
   });
@@ -112,7 +127,7 @@ export function homeProjectTools(
       const projects = await visibleProjects(invoke, filter);
       const page = projects.slice(offset, offset + 50);
       return result({
-        projects: page,
+        projects: page.map((entry) => entry.project),
         nextOffset: offset + page.length < projects.length ? offset + page.length : null,
       });
     },
@@ -126,12 +141,52 @@ export function homeProjectTools(
       inputSchema: toolInput(Schema.Struct({ key: str({ min: 1, max: 4096 }) })),
     },
     async ({ key }) => {
-      const project = (await visibleProjects(invoke, filter)).find((item) => item.key === key);
+      const project = (await visibleProjects(invoke, filter)).find(
+        (item) => item.project.key === key,
+      )?.project;
       return result(
         project
           ? { status: "available", ...project }
           : { status: "unavailable", message: "Project unavailable." },
       );
+    },
+  );
+  server.registerTool(
+    "get_project_status",
+    {
+      description:
+        "Read current activity, pipelines, monitored pull requests and tickets for 1–4 exact keys from list_visible_projects. Each project includes up to three visible copies. Follow nextCopyOffset for that key alone using copyOffset. Lists prioritize active and recent items and include totals. Null sections are unavailable. Starts no work.",
+      annotations: { ...annotations, openWorldHint: true },
+      inputSchema: toolInput(
+        Schema.Struct({
+          keys: list(str({ min: 1, max: 4096 }), { min: 1, max: 4 }),
+          copyOffset: withDefault(int({ min: 0 }), 0),
+        }),
+      ),
+    },
+    async ({ keys, copyOffset }) => {
+      const directory = await visibleProjects(invoke, filter, true).catch(() => []);
+      const read = createProjectStatusReader(invoke);
+      const projects = await Promise.all(
+        Array.from(new Set(keys), async (key) => {
+          const entry = directory.find((item) => item.project.key === key);
+          if (!entry) return { key, status: "unavailable" };
+          const page = entry.copies.slice(copyOffset, copyOffset + 3);
+          const copies = await Promise.all(page.map(read));
+          const end = copyOffset + copies.length;
+          return {
+            ...entry.project,
+            status: copies.every((copy) => copy.status === "unavailable")
+              ? "unavailable"
+              : copies.every((copy) => copy.status === "available")
+                ? "available"
+                : "partial",
+            copies,
+            nextCopyOffset: end < entry.copies.length ? end : null,
+          };
+        }),
+      );
+      return result({ projects });
     },
   );
   return server;

@@ -519,10 +519,21 @@ live focus, including edits awaiting a save. Native dispatch asks once more
 inside the dispatch window, immediately before the provider send, because the
 pending-record write and change tracking's capture run after admission. A
 queued Codex answer steered into a running turn is asked under the session
-lease just before the steer. Tmux asks under its environment and input locks,
-before anything is pasted; a submission refused there types nothing, mail
-reads it as a draft hold, and a queued prompt returns to the head of its
-queue.
+lease just before the steer. A queued `/goal` is asked just before the goal
+changes, and a queued `/compact` after its idle read, just before the provider
+acts. Tmux asks under its environment and input locks, and again after the
+paste buffer has loaded, just before the paste; a submission refused there
+types nothing (the loaded buffer is deleted), mail reads it as a draft hold,
+and a queued prompt returns to the head of its queue.
+
+A withdrawn native send returns its queue item to the head only when this
+attempt reserved it. A reservation an earlier attempt left (one whose
+acknowledgement was lost, say) may already have reached the provider, so it
+stays in flight under the same request ID until it is retried and reconciled.
+A withdrawn coordinator send puts back the turn origin and timestamps its
+admission recorded, unless a later attempt has replaced them. Nothing withdrawn
+names the environment: the first-prompt naming intent, and the tmux
+first-prompt claim, are committed only once the prompt is sent or typed.
 
 **Presence.** Native inject uses `mailInjectPresence` (queue, focused draft,
 pending dispatch, environment readiness, then turn activity). Drain admits

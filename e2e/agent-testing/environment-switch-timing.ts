@@ -10,6 +10,7 @@
  * - the time from the click to the frame that showed each of the sidebar
  *   highlight, the incoming tab bar, its terminal, its agent tab and its file
  *   tab, and the latest of those ("last paint");
+ * - in B, the first row of a saved chat whose bridge was stopped before the click;
  * - the backend reads the page sent from the click until the switch settled,
  *   by command name;
  * - for a switch back to A, whether A's terminal kept the scroll position the
@@ -258,14 +259,20 @@ export function switchLayout(
   environmentId: string,
   key: SwitchEnvironmentKey,
   activeAgent: "first" | "second" = "first",
+  savedFirstSession?: string,
 ) {
   const ids = switchIds(key);
-  const agent = (id: string, title: string) => ({
+  const agent = (id: string, title: string, sessionId?: string) => ({
     id,
     type: "agent-native",
     displayTitle: title,
-    nativeAgentData: { environmentId, platform: "claude", isLocal: true },
-    initialAgentModel: "haiku",
+    nativeAgentData: {
+      environmentId,
+      platform: "claude",
+      isLocal: true,
+      ...(sessionId ? { sessionId } : {}),
+    },
+    ...(sessionId ? {} : { initialAgentModel: "haiku" }),
   });
   return {
     kind: "split",
@@ -295,7 +302,7 @@ export function switchLayout(
             id: ids.agentsPane,
             activeTabId: activeAgent === "first" ? ids.firstAgent : ids.secondAgent,
             tabs: [
-              agent(ids.firstAgent, "Switch agent 1"),
+              agent(ids.firstAgent, "Switch agent 1", savedFirstSession),
               agent(ids.secondAgent, "Switch agent 2"),
             ],
           },
@@ -326,6 +333,7 @@ export function lateOutputCommand(): string {
 const paneTab = (environmentId: string, paneId: string, tabId: string) =>
   ["pane-tab", environmentId, paneId, tabId].map((part) => encodeURIComponent(part)).join(":");
 
+export const COLD_CHAT_MARKER = "Summarize the latest changes";
 export const CHAT_OPEN_MARKER = "TIMINGCHATOPENX";
 
 const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
@@ -732,6 +740,7 @@ export interface SwitchRunContext {
   environments: SwitchEnvironments;
   settle: (page: Page) => Promise<void>;
   resultTimeoutMs: number;
+  stopColdBridge: () => Promise<void>;
   /** Directory for key frames until a complete run has been captured. */
   framesDir: string | null;
 }
@@ -798,14 +807,38 @@ export async function performSwitchRun(context: SwitchRunContext) {
       await tagXterm(page, first, tag);
     }
     await settle(page);
+    const conditions = switchConditions(switchEnvironmentId(environments, step.to), step.to);
+    if (step.to === "b") {
+      // Keep the existing five switch milestones comparable. Measure the saved
+      // conversation separately, in the visible pane beside the focused terminal.
+      const panel = agentPanel(environments.b.id, "b", switchIds("b").firstAgent);
+      const row = submittedUserRow(COLD_CHAT_MARKER);
+      conditions.push(
+        { ...row, selector: `${panel} ${row.selector}` },
+        {
+          selector: `${panel} [data-testid="shared-native-compose-bar"] [role="textbox"][contenteditable="true"]`,
+        },
+      );
+      await context.stopColdBridge();
+    }
     const timed = await timeInteraction(
       page,
-      switchConditions(switchEnvironmentId(environments, step.to), step.to),
+      conditions,
       () => sidebar(step.to).click(),
       context.resultTimeoutMs,
     );
     const start = timed.inputEpochMs;
-    const partsMs = timed.durationsMs;
+    const partsMs = timed.durationsMs.slice(0, SWITCH_PARTS.length);
+    if (step.to === "b") {
+      for (const [offset, name] of ["first saved row", "editable composer"].entries()) {
+        samples.push({
+          interaction: `Cold agent visit: ${name}`,
+          run,
+          occurrence: 1,
+          durationMs: timed.durationsMs[SWITCH_PARTS.length + offset] ?? null,
+        });
+      }
+    }
     const agentPaintTrace =
       step.to === "d"
         ? await readAgentPaintTrace(page, start, partsMs[SWITCH_PARTS.indexOf("agent")] ?? null)
@@ -827,6 +860,16 @@ export async function performSwitchRun(context: SwitchRunContext) {
       ? null
       : Math.max(...(partsMs as number[]));
     const requestCounts = await requestsSince(page, requests, start);
+    if (step.to === "b") {
+      // After the provider takes over, the saved prompt must still appear
+      // exactly once and no preview controls may remain locked.
+      const panel = page.locator(agentPanel(environments.b.id, "b", switchIds("b").firstAgent));
+      const row = submittedUserRow(COLD_CHAT_MARKER);
+      await expect(panel.locator(row.selector).filter({ hasText: COLD_CHAT_MARKER })).toHaveCount(
+        1,
+      );
+      await expect(panel.locator("[data-chat-message-key][inert]")).toHaveCount(0);
+    }
     const waterfall = visited.has(step.to)
       ? null
       : describeWaterfall(waterfallSince(requests, start), step.to, partsMs);

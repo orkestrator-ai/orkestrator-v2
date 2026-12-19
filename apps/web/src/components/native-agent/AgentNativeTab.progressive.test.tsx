@@ -59,6 +59,7 @@ mock.module("@/components/chat/VirtualizedMessageList", () => ({
   ...realVirtualizedMessageListSnapshot,
   VirtualizedMessageList: (props: {
     messages: NativeMessage[];
+    inertRows?: boolean;
     header?: unknown;
     footer?: unknown;
     emptyState?: unknown;
@@ -73,7 +74,11 @@ mock.module("@/components/chat/VirtualizedMessageList", () => ({
       {props.header as never}
       {props.messages.length === 0 ? (props.emptyState as never) : null}
       {props.messages.map((entry, index) => (
-        <div key={props.computeItemKey(index, entry)} data-message-id={entry.id}>
+        <div
+          key={props.computeItemKey(index, entry)}
+          data-message-id={entry.id}
+          inert={props.inertRows}
+        >
           {
             props.renderMessage(
               index,
@@ -1357,6 +1362,76 @@ describe("AgentNativeTab progressive controller", () => {
     await waitFor(() => expect(screen.getByText("Approve command")).toBeTruthy());
   }
 
+  test("reconciles a read-only saved tail in the same scroller and waits for state to offer actions", async () => {
+    const adoption = deferred<unknown>();
+    adoptionRead = () => adoption.promise;
+    const state = deferred<NativeAgentSessionStateUpdate>();
+    stateUpdates = [() => state.promise];
+    transcriptUpdates = [
+      async () =>
+        transcriptSnapshot("saved", [message("a", "Saved answer")], { freshness: "cached" }),
+      async () =>
+        transcriptSnapshot("current", [
+          message("a", "Revised answer"),
+          message("b", "Latest answer"),
+        ]),
+    ];
+    renderTab();
+    await screen.findByText("Saved answer");
+    const list = screen.getByTestId("progressive-transcript-list");
+    list.scrollTop = 137;
+    expect(screen.getByText("Saved answer").closest("[inert]")).toBeTruthy();
+    expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+    expect(screen.queryByText("Approve command") === null).toBe(true);
+    await holdMessage("wait for current state");
+    await act(async () => adoption.resolve({ providerSessionId: identity.providerSessionId }));
+    await screen.findByText("Latest answer");
+    expect(screen.getAllByText("Revised answer")).toHaveLength(1);
+    expect(screen.queryByText("Saved answer") === null).toBe(true);
+    expect(screen.getByTestId("progressive-transcript-list")).toBe(list);
+    expect(list.scrollTop).toBe(137);
+    expect(screen.getByText("Revised answer").closest("[inert]") === null).toBe(true);
+    expect(dispatched).toEqual([]);
+    await act(async () =>
+      state.resolve(
+        stateSnapshot("current", { interactions: pendingApproval, turn: { phase: "blocked" } }),
+      ),
+    );
+    await screen.findByText("Approve command");
+    expect(dispatched).toEqual([]);
+  });
+
+  for (const reason of [
+    "provider session was not found",
+    "Native agent session provider collision",
+  ]) {
+    test(`withdraws the preview and follows the new mapping on ${reason}`, async () => {
+      const adoption = deferred<unknown>();
+      adoptionRead = () => adoption.promise;
+      replacementSessionId = "replacement";
+      const next = { ...identity, providerSessionId: replacementSessionId };
+      const transcript = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
+      transcriptUpdates = [
+        async () =>
+          transcriptSnapshot("old", [message("a", "Old conversation")], { freshness: "cached" }),
+        () => transcript.promise,
+      ];
+      stateUpdates = [async () => stateSnapshot("replacement", { identity: next })];
+      renderTab();
+      await screen.findByText("Old conversation");
+      await act(async () => adoption.reject(new Error(reason)));
+      await waitFor(() => expect(transcriptReads).toBe(2));
+      expect(screen.queryByText("Old conversation") === null).toBe(true);
+      await act(async () =>
+        transcript.resolve(
+          transcriptSnapshot("new", [message("b", "New conversation")], { identity: next }),
+        ),
+      );
+      await screen.findByText("New conversation");
+      expect(screen.queryByText("Old conversation") === null).toBe(true);
+    });
+  }
+
   test("keeps the transcript header and scroll position stable while a non-pageable preview hydrates", async () => {
     transcriptUpdates = [
       async () =>
@@ -1503,8 +1578,8 @@ describe("AgentNativeTab progressive controller", () => {
       renderTab();
       await waitFor(() => expect(transcriptReads).toBe(2));
       expect(screen.getByRole("status", { name: "Loading conversation" })).toBeTruthy();
-      // The speculative cold-open read stays private to the attempt, so the
-      // ordinary read installs the preview and each poll below repeats it.
+      // An empty speculative reply has no rows to paint. The provider
+      // read installs this incomplete preview and each poll repeats it.
       for (let read = 3; read <= PENDING_PREVIEW_CONFIRMATION_LIMIT + 1; read += 1) {
         await act(() => clock.advance(1_500));
         await waitFor(() => expect(transcriptReads).toBe(read));

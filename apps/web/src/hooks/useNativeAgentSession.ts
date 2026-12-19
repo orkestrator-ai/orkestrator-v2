@@ -717,6 +717,14 @@ export function useNativeAgentSession<TMessage = unknown>({
   const isInitializedRef = useRef(false);
   const lastInitTimeRef = useRef(0);
   const forkInFlightRef = useRef(false);
+  // A cold-open tail is presentation only. In particular it must never enter
+  // projectionRef, the shared store, the token chain or prompt echo detection.
+  const [savedPreview, setSavedPreview] = useState<{
+    scope: NodeScope;
+    identity: NativeAgentViewIdentity;
+    messages: TMessage[];
+  } | null>(null);
+  const cancelPreview = useRef<(() => void) | null>(null);
   const [runtimeProjection, setRuntimeProjection] =
     useState<NativeAgentSessionProjection<TMessage> | null>(null);
   const sharedProjection = useNativeAgentProjectionStore((state) =>
@@ -1422,9 +1430,9 @@ export function useNativeAgentSession<TMessage = unknown>({
   );
 
   /**
-   * The provider session `connect` created because the tab's own was gone
-   * (adoption answered "missing"). Its views belong to this tab although the
-   * tab still names the missing session; installing the first one moves the
+   * The provider session `connect` found or created after a collision or
+   * missing conversation. Its views belong to this tab although the
+   * tab still names the old session. Installing the first one moves the
    * tab onto it (`applyProjection`), after which the tab names it itself.
    */
   const replacedProviderSessionRef = useRef<{ requested: string; replacement: string } | null>(
@@ -2216,6 +2224,8 @@ export function useNativeAgentSession<TMessage = unknown>({
        * (the open answer carried no views) is still used.
        */
       earlyTranscript?: () => Promise<NativeAgentTranscriptUpdate<TMessage> | null> | undefined;
+      /** The old conversation's saved tail cannot answer for the new mapping. */
+      remapped?: boolean;
       tracedEstablishmentAt?: number;
       tracedProjectionAt?: number;
     }) => {
@@ -2587,17 +2597,19 @@ export function useNativeAgentSession<TMessage = unknown>({
                 return part === null || part.status === "pending" ? requestTranscript(false) : part;
               })
             : earlyTranscript
-              ? earlyTranscript.then((early) =>
-                  early?.status === "snapshot" &&
-                  early.value.freshness !== "cached" &&
-                  stillCurrent() &&
-                  identityBelongsToView(early.value.identity)
-                    ? early
-                    : stillCurrent()
-                      ? requestTranscript(false)
-                      : null,
-                )
-              : requestTranscript(false);
+              ? earlyTranscript.then((early) => {
+                  if (!stillCurrent()) return null;
+                  if (
+                    early?.status === "snapshot" &&
+                    early.value.freshness === "current" &&
+                    identityBelongsToView(early.value.identity)
+                  )
+                    return early;
+                  // An unforced read can return the same cached tail again.
+                  // Even "empty" can be a checkpoint from before the first turn.
+                  return requestTranscript(true);
+                })
+              : requestTranscript(options?.remapped === true);
         const transcriptRead = firstTranscript
           .then(async (update) => {
             if (!update || !stillCurrent()) return;
@@ -3029,12 +3041,11 @@ export function useNativeAgentSession<TMessage = unknown>({
     const seed = adoptWritesControls ? undefined : capturedSeed;
     const seedEpoch = projectionOperationEpochRef.current;
     let established: EstablishedNativeAgentSession | undefined;
-    // Read only the transcript on a cold open. Until adoption succeeds, the
-    // reply stays private to this attempt and cannot authorize composer actions.
-    // With an open answer pending it starts only once that answer carries no
-    // views for this tab, or once it is late enough to miss the seed wait, so
-    // a seeded open makes no separate read and an unseeded one still overlaps
-    // the adopt.
+    cancelPreview.current?.();
+    // Read only the transcript on a cold open. Show a matching saved tail
+    // while adoption runs, without giving it any session authority.
+    // When a seed can satisfy refresh, give it the usual head start.
+    // Unread confirmation always bypasses the seed, so preview immediately.
     let earlyTranscript: Promise<NativeAgentTranscriptUpdate<TMessage> | null> | undefined;
     let earlyTranscriptClosed = false;
     let earlyTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3048,9 +3059,27 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...identity,
             viewVersion: 1,
             liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
-            forceSnapshot: true,
           }),
         )
+        .then((update) => {
+          if (
+            !earlyTranscriptClosed &&
+            !scope.disposed &&
+            seedEpoch === projectionOperationEpochRef.current &&
+            !projectionRef.current &&
+            update.status === "snapshot" &&
+            update.value.freshness === "cached" &&
+            update.value.messages.length > 0 &&
+            identityBelongsToView(update.value.identity)
+          ) {
+            setSavedPreview({
+              scope,
+              identity: update.value.identity,
+              messages: update.value.messages,
+            });
+          }
+          return update;
+        })
         .catch(() => null);
     };
     const closeEarlyTranscript = () => {
@@ -3058,8 +3087,20 @@ export function useNativeAgentSession<TMessage = unknown>({
       clearTimeout(earlyTranscriptTimer);
       earlyTranscriptTimer = undefined;
     };
+    const discardPreview = () => {
+      closeEarlyTranscript();
+      if (cancelPreview.current !== discardPreview) return;
+      cancelPreview.current = null;
+      setSavedPreview(null);
+    };
     if (initialProviderSessionId && cached === null) {
-      if (!seed) startEarlyTranscript();
+      cancelPreview.current = discardPreview;
+      const unread = unreadResultActivityAt(
+        scope.store(environmentStore).getState().getEnvironmentById(environmentId),
+        sessionKey,
+      );
+      if (!seed || (unread !== undefined && unreadReadRef.current?.activityAt !== unread))
+        startEarlyTranscript();
       else {
         earlyTranscriptTimer = setTimeout(startEarlyTranscript, AGENT_SEED_WAIT_MS);
         void seed.offered.then((offered) => {
@@ -3125,30 +3166,33 @@ export function useNativeAgentSession<TMessage = unknown>({
           });
           adoptedOriginalSession = adopted?.providerSessionId === initialProviderSessionId;
           if (adoptedOriginalSession) established = adopted;
+          else {
+            discardPreview();
+            if (adopted?.providerSessionId) {
+              replacedProviderSessionRef.current = {
+                requested: initialProviderSessionId,
+                replacement: adopted.providerSessionId,
+              };
+            }
+          }
           if (trace && adopted) {
             tracedEstablishmentAt = performance.now();
             trace.record({ kind: "adopt", startedAt, answeredAt: tracedEstablishmentAt });
           }
         } catch (error) {
+          discardPreview();
           if (requireExistingResumeSession) throw error;
-          if (isProviderSessionCollisionError(error)) {
-            // The backend already maps this tab to another conversation (a
-            // resume made while this tab was not mounted). Follow the mapping;
-            // the projection read below rewrites the pane's stale id to it.
-            const followed = await ensureTabSession();
-            if (followed.modelSubstitution) onModelSubstituted?.(followed.modelSubstitution);
-          } else {
-            if (!isProviderSessionMissingError(error)) throw error;
-            // A restored pane may point at a rollout deleted outside
-            // Orkestrator. Only an authoritative provider "missing" result may
-            // replace it; transport failures remain retryable and never create a
-            // surprise second session.
-            const replacement = await ensureTabSession();
-            if (replacement.modelSubstitution) onModelSubstituted?.(replacement.modelSubstitution);
-            replacedProviderSessionRef.current = {
-              requested: initialProviderSessionId,
-              replacement: replacement.providerSessionId,
-            };
+          // A collision follows the backend's existing mapping. Only an
+          // authoritative "missing" may replace a deleted conversation.
+          const collision = isProviderSessionCollisionError(error);
+          if (!collision && !isProviderSessionMissingError(error)) throw error;
+          const replacement = await ensureTabSession();
+          if (replacement.modelSubstitution) onModelSubstituted?.(replacement.modelSubstitution);
+          replacedProviderSessionRef.current = {
+            requested: initialProviderSessionId,
+            replacement: replacement.providerSessionId,
+          };
+          if (!collision) {
             await onResumeSessionReplaced?.({
               requestedProviderSessionId: initialProviderSessionId,
               replacementProviderSessionId: replacement.providerSessionId,
@@ -3217,6 +3261,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       }
       return await refresh({
         seed: consumeSeed,
+        remapped: Boolean(initialProviderSessionId && !adoptedOriginalSession),
         earlyTranscript: adoptedOriginalSession
           ? () => {
               const early = earlyTranscript;
@@ -3242,7 +3287,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       setHasCompletedRead(true);
       return null;
     } finally {
-      closeEarlyTranscript();
+      discardPreview();
       if (capturedSeed && !projectionRef.current) seededEstablishmentRef.current = null;
       // Backstop for a path that returned before the settle above, and the
       // point where a reconciliation coalesced during establishment is run.
@@ -3259,6 +3304,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     defaultReasoningEffort,
     environmentId,
     identity,
+    identityBelongsToView,
     initialAgentModel,
     initialConversationMode,
     initialFastMode,
@@ -3433,6 +3479,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       return;
     }
     void connect().then(() => undefined);
+    return () => cancelPreview.current?.();
   }, [
     connect,
     enabled,
@@ -4615,6 +4662,20 @@ export function useNativeAgentSession<TMessage = unknown>({
     sessionKey,
     projection: effectiveProjection,
     runtimeProjection: effectiveProjection,
+    // A state-only snapshot has no transcript yet. Keep the tail in place
+    // until its own replacement arrives, whichever read answers first.
+    transcriptPreview:
+      savedPreview?.scope === scope &&
+      enabled &&
+      isActive &&
+      savedPreview.identity.logicalSessionKey === sessionKey &&
+      savedPreview.identity.platform === platform &&
+      savedPreview.identity.providerSessionId === initialProviderSessionId &&
+      (!effectiveProjection || effectiveProjection.sessionId === initialProviderSessionId) &&
+      !effectiveProjection?.messages.length &&
+      transcriptAvailability === "unavailable"
+        ? savedPreview.messages
+        : null,
     runtimeError,
     resumeSessionReplacement,
     isRefreshing,

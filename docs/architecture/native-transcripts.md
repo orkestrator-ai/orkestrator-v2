@@ -655,6 +655,28 @@ each, `NATIVE_DISPLAY_TAIL_MAX_SESSIONS` (128) sessions and
 `NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES` (64 MiB), with LRU eviction
 (`native-agent/display-tails.ts`).
 
+On a first open with a saved session ID and no renderer projection,
+`useNativeAgentSession` asks for the transcript alongside adoption. This
+read has no token, `forceSnapshot` or `freshSource`, so the backend can
+answer from memory or SQLite while it refreshes from the provider. Each
+visible pane's active tab can do this. A usable focused-tab seed avoids
+the extra read. A tab with unread work bypasses that seed.
+
+A nonempty `cached` snapshot for the same node, environment, platform,
+logical tab and provider session can immediately populate the existing
+scrolling list. The rows are inert and local to this connection attempt.
+They never enter the shared projection, supply a token, confirm a prompt,
+clear an unread badge or enable an action. Without such a preview the
+usual loading skeleton stays in place.
+
+After adoption a matching `current` answer can supply the transcript.
+A cached or empty checkpoint needs a forced provider snapshot. An unread
+tab always makes its own [confirmation](#backend-projection-and-client-delivery).
+Session state can arrive independently without blanking the preview. The
+provider rows replace it in the same list, keyed by message ID. A failed
+adoption or changed conversation drops the preview before any replacement
+is loaded.
+
 `NativeAgentDisplayTailScheduler` holds at most one pending value per session.
 A session becomes due `NATIVE_DISPLAY_TAIL_WRITE_DEBOUNCE_MS` (2 s) after its
 last update, but no later than `NATIVE_DISPLAY_TAIL_MAX_CHECKPOINT_AGE_MS`

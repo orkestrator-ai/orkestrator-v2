@@ -623,6 +623,7 @@ export function SharedNativeAgentController({
   const {
     sessionKey,
     runtimeProjection: projection,
+    transcriptPreview,
     runtimeError,
     resumeSessionReplacement,
     isRefreshing,
@@ -1271,6 +1272,16 @@ export function SharedNativeAgentController({
     addressFindingsReport,
     transcriptMessages,
   ]);
+  // Keep saved rows out of the action, recovery and dispatch paths above and
+  // below. Only the display list and its scroll controller see the preview.
+  const previewRows = useMemo(() => {
+    if (!transcriptPreview) return null;
+    const rows = presentPeerMailRows(normalizeNativeMessages(transcriptPreview), presentCarrierRow);
+    return withholdStructuredOutput
+      ? hideMachineOutputText(rows, { stripTrailingPayload: true })
+      : rows;
+  }, [transcriptPreview, withholdStructuredOutput]);
+  const visibleMessages = previewRows ?? messages;
   // "Open full conversation" (web annotations) parks a scroll target for this
   // tab; it is consumed here once the message is rendered.
   const requestActionNavigation = useCallback(
@@ -1329,7 +1340,7 @@ export function SharedNativeAgentController({
   }, [loadEarlierMessages, sessionKey]);
   const restoringDroppedPlace = useRestorePlaceAfterHistoryDrop({
     sessionKey,
-    messages,
+    messages: visibleMessages,
     controller: scrollProps.controller,
     loading: loadingEarlier,
     canLoadEarlier: canLoadEarlierHistory,
@@ -1338,7 +1349,7 @@ export function SharedNativeAgentController({
   });
   useRestoreHeldPlace(
     loadEarlierPlace,
-    messages,
+    visibleMessages,
     scrollToIndex,
     loadingEarlier,
     restoringDroppedPlace,
@@ -4199,7 +4210,7 @@ export function SharedNativeAgentController({
    * A tab reopening a conversation that already exists has history on its
    * way: drawing the empty centered layout until it lands would move the
    * composer to the bottom a moment later. Such a tab starts in the bottom
-   * layout with a skeleton where the transcript goes (LZ-8a).
+   * layout with saved rows, or a skeleton until rows arrive (LZ-8a).
    *
    * Session state can identify such a conversation before the tab knows its
    * id. A conversation this tab has just started itself is not one: it has no
@@ -4217,7 +4228,7 @@ export function SharedNativeAgentController({
   const transcriptLoading =
     historyExpected &&
     (!hasCompletedRead || transcriptRefreshing || unreadResultPending) &&
-    messages.length === 0 &&
+    visibleMessages.length === 0 &&
     connectionState !== "error" &&
     !transcriptSettled;
   // The history a preview promised never arrived: say so and offer a retry
@@ -4511,7 +4522,7 @@ export function SharedNativeAgentController({
     !authenticationRequired &&
     connectionState !== "error";
   const composerCentered =
-    (messages.length === 0 || onlyOptimisticFirstPrompt) &&
+    (visibleMessages.length === 0 || (!previewRows && onlyOptimisticFirstPrompt)) &&
     !transcriptLoading &&
     // The centered layout hides the transcript, and with it the retry.
     !showHistoryRetry &&
@@ -5046,10 +5057,13 @@ export function SharedNativeAgentController({
       }}
       coordinatorActionHistory={coordinatorActionHistory}
       coordinatorInteractions={allInteractions}
-      coordinatorNavigate={coordinatorProjectId ? requestActionNavigation : undefined}
+      coordinatorNavigate={
+        coordinatorProjectId && !previewRows ? requestActionNavigation : undefined
+      }
       coordinatorMarkedActions={coordinatorActionMarking.marked}
       onMarkCoordinatorAction={coordinatorActionMarking.onMark}
-      messages={messages}
+      messages={visibleMessages}
+      previewingTranscript={Boolean(previewRows)}
       agentActivityAnnouncement={agentActivityAnnouncement}
       resolveModelLabel={resolveModelLabel}
       loadToolDetails={loadToolDetails}

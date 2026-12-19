@@ -130,6 +130,8 @@ interface VirtualizedMessageListProps<TMessage> {
    * height rather than appearing at full size (`lib/transcript-scroll/arrivals.ts`).
    */
   animateArrivals?: boolean;
+  /** Lock controls inside provisional rows without locking the scroller or footer. */
+  inertRows?: boolean;
   find?: {
     isActive: boolean;
     /**
@@ -363,6 +365,7 @@ function TranscriptRow({
   tracker,
   arrivals,
   isCurrentFindMessage,
+  inert,
   highlight,
   children,
 }: {
@@ -371,6 +374,7 @@ function TranscriptRow({
   tracker: TranscriptRowVisibilityTracker;
   arrivals: LiveArrivalBatch;
   isCurrentFindMessage: boolean;
+  inert: boolean;
   /** This row's jump highlight, when it is the jumped-to row. */
   highlight: ConversationTargetHighlight | null;
   children: ReactNode;
@@ -410,6 +414,7 @@ function TranscriptRow({
   return (
     <div
       ref={ref}
+      inert={inert}
       data-chat-message-index={index}
       data-chat-message-key={rowKey}
       data-conversation-target={highlight ? "true" : undefined}
@@ -441,6 +446,7 @@ export function VirtualizedMessageList<TMessage>({
   onVisibleEnd,
   highlight = null,
   animateArrivals = false,
+  inertRows = false,
   find,
   annotation,
 }: VirtualizedMessageListProps<TMessage>) {
@@ -1203,6 +1209,7 @@ export function VirtualizedMessageList<TMessage>({
           tracker={tracker}
           arrivals={arrivals}
           isCurrentFindMessage={currentFindIndex === index}
+          inert={inertRows}
           highlight={highlight !== null && rowKey === highlight.messageId ? highlight : null}
         >
           {renderMessage(
@@ -1223,6 +1230,7 @@ export function VirtualizedMessageList<TMessage>({
       currentFindIndex,
       firstItemIndex,
       highlight,
+      inertRows,
       messages,
       renderMessage,
       resolvePreviousMessage,

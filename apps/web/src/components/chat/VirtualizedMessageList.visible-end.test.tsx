@@ -80,10 +80,11 @@ function rows(count: number, from = 0): Row[] {
 
 const followOutput = (atBottom: boolean) => (atBottom ? ("auto" as const) : false);
 
-function list(messages: Row[], onVisibleEnd: (index: number) => void) {
+function list(messages: Row[], onVisibleEnd: (index: number) => void, inertRows = false) {
   return (
     <VirtualizedMessageList
       messages={messages}
+      inertRows={inertRows}
       computeItemKey={(_index, row) => row.id}
       renderMessage={(_index, row) => <p>{row.text}</p>}
       scrollProps={{
@@ -126,6 +127,18 @@ function intersect(container: HTMLElement, id: string, height: number) {
     ]),
   );
 }
+
+test("saved rows stay mounted while their controls unlock, leaving the scroller usable", () => {
+  const messages = rows(2);
+  const { container, rerender, getByText } = render(list(messages, () => {}, true));
+  const scroller = container.querySelector("[data-virtuoso-scroller]")!;
+  expect(scroller.closest("[inert]") === null).toBe(true);
+  const row = getByText("Message 1");
+  expect(row.closest("[inert]")).toBeTruthy();
+  rerender(list(messages, () => {}));
+  expect(getByText("Message 1")).toBe(row);
+  expect(row.closest("[inert]") === null).toBe(true);
+});
 
 test("the viewport cutoff changes while Virtuoso's expanded range stays still", () => {
   const ends: number[] = [];

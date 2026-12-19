@@ -15,6 +15,8 @@ import type {
 } from "@orkestrator/protocol/native-agent";
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import * as realBackend from "@/lib/backend";
+import { environmentStore } from "@/stores/environmentStore";
+import type { Environment } from "@/types";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
@@ -35,14 +37,17 @@ const identity: NativeAgentViewIdentity = {
   sourceGeneration: "generation-1",
 };
 
-const transcriptSnapshot = (): NativeAgentTranscriptUpdate<TestMessage> => ({
+const transcriptSnapshot = (
+  freshness: "cached" | "current" = "current",
+  viewIdentity = identity,
+): NativeAgentTranscriptUpdate<TestMessage> => ({
   viewVersion: 1,
   status: "snapshot",
   token: "transcript-1",
   value: {
-    identity,
-    freshness: "current",
-    messages: [{ id: "m1", text: "hello" }],
+    identity: viewIdentity,
+    freshness,
+    messages: [{ id: "m1", text: freshness === "cached" ? "saved" : "hello" }],
     historyEpoch: "epoch-1",
     historyComplete: true,
   },
@@ -55,7 +60,10 @@ const events: string[] = [];
 let seedAnswer: unknown;
 
 const getNativeAgentTranscriptUpdateMock = mock(
-  async (): Promise<NativeAgentTranscriptUpdate<TestMessage>> => {
+  async (_input: {
+    forceSnapshot?: boolean;
+    freshSource?: boolean;
+  }): Promise<NativeAgentTranscriptUpdate<TestMessage>> => {
     events.push("transcript-read");
     if (transcriptGate) await transcriptGate;
     events.push("transcript-answered");
@@ -187,11 +195,112 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  appCommandStore(environmentStore).setState({ environments: [] });
   resetReadCoordinatorForTests();
   appCommandStore(nativeAgentProjectionStore).getState().reset();
 });
 
+function markUnread(activityAt: string) {
+  appCommandStore(environmentStore).setState({
+    environments: [
+      {
+        id: identity.environmentId,
+        hasUnreadWork: true,
+        unreadSessionKeys: [identity.logicalSessionKey],
+        lastActivityAt: activityAt,
+      } as Environment,
+    ],
+  });
+}
+
 describe("a saved session's first open with nothing cached", () => {
+  for (const unread of [false, true]) {
+    test(`paints only saved rows until a provider read confirms them (unread=${unread})`, async () => {
+      const activityAt = "2026-12-18T09:00:00.000Z";
+      if (unread) markUnread(activityAt);
+      getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () =>
+        transcriptSnapshot("cached"),
+      );
+      let release!: () => void;
+      transcriptGate = new Promise((resolve) => {
+        release = resolve;
+      });
+      const { result } = renderSavedSessionTab();
+      const saved = [{ id: "m1", text: "saved" }];
+      await waitFor(() => expect(result.current.transcriptPreview).toEqual(saved));
+      expect(getNativeAgentTranscriptUpdateMock.mock.calls[0]![0].forceSnapshot).toBeUndefined();
+      expect(getNativeAgentTranscriptUpdateMock.mock.calls[0]![0].freshSource).toBeUndefined();
+      expect(result.current.projection).toBeNull();
+      expect(result.current.sessionStateAvailability).toBe("unavailable");
+      expect(result.current.sessionEstablished()).toBe(false);
+      expect(result.current.unreadRead).toBeUndefined();
+      expect(getNativeAgentSessionStateUpdateMock).not.toHaveBeenCalled();
+      expect((await result.current.send("too early")).outcome).toBe("rejected");
+      expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+      const store = appCommandStore(nativeAgentProjectionStore).getState();
+      expect(store.projections.has(identity.logicalSessionKey)).toBe(false);
+      expect(store.progressiveCaches.has(identity.logicalSessionKey)).toBe(false);
+
+      await act(async () => settleAdopt!.resolve());
+      await waitFor(() => expect(result.current.sessionStateAvailability).toBe("current"));
+      const confirmation = getNativeAgentTranscriptUpdateMock.mock.calls[1]![0];
+      expect(confirmation.forceSnapshot).toBe(true);
+      expect(confirmation.freshSource).toBe(unread ? true : undefined);
+      expect(result.current.transcriptPreview).toEqual(saved);
+      expect(result.current.unreadRead).toBeUndefined();
+      await act(async () => release());
+      await waitFor(() =>
+        expect(result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]),
+      );
+      expect(result.current.transcriptPreview).toBeNull();
+      expect(result.current.unreadRead).toEqual(
+        unread ? { activityAt, sessionId: identity.providerSessionId } : undefined,
+      );
+    });
+  }
+
+  test("ignores another conversation's tail and reads the adopted session", async () => {
+    getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => {
+      events.push("transcript-answered");
+      return transcriptSnapshot("cached", { ...identity, providerSessionId: "other" });
+    });
+    const { result } = renderSavedSessionTab();
+    await waitFor(() => expect(events).toContain("transcript-answered"));
+    expect(result.current.transcriptPreview).toBeNull();
+    await act(async () => settleAdopt!.resolve());
+    await waitFor(() => expect(result.current.projection?.messages[0]?.text).toBe("hello"));
+  });
+
+  test("an empty checkpoint cannot hide a later turn", async () => {
+    getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => {
+      const empty = transcriptSnapshot();
+      if (empty.status === "snapshot") {
+        empty.value.freshness = "empty";
+        empty.value.messages = [];
+      }
+      events.push("transcript-answered");
+      return empty;
+    });
+    const { result } = renderSavedSessionTab();
+    await waitFor(() => expect(events).toContain("transcript-answered"));
+    expect(result.current.transcriptPreview).toBeNull();
+    await act(async () => settleAdopt!.resolve());
+    await waitFor(() => expect(result.current.projection?.messages[0]?.text).toBe("hello"));
+    expect(getNativeAgentTranscriptUpdateMock.mock.calls[1]![0].forceSnapshot).toBe(true);
+  });
+
+  test("withdraws the saved tail when adoption fails", async () => {
+    getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () =>
+      transcriptSnapshot("cached"),
+    );
+    const { result } = renderSavedSessionTab();
+    await waitFor(() => expect(result.current.transcriptPreview?.[0]?.text).toBe("saved"));
+    await act(async () => settleAdopt!.reject(new Error("Bridge unavailable")));
+    await waitFor(() => expect(result.current.runtimeError).toBe("Bridge unavailable"));
+    expect(result.current.transcriptPreview).toBeNull();
+    expect(result.current.projection).toBeNull();
+  });
+
   test("issues the transcript read before the adopt resolves", async () => {
     const { result } = renderSavedSessionTab();
     await waitFor(() => expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(1));
@@ -273,6 +382,7 @@ describe("a saved session's first open with nothing cached", () => {
 
 for (const scenario of [
   "match",
+  "unread",
   "ensure",
   "revision",
   "generation",
@@ -345,6 +455,12 @@ for (const scenario of [
       ]),
     });
     expect(startOpenEnvironmentSeed("env-1", getWindowScope().commandScope())).toBe(true);
+    if (scenario === "unread") {
+      markUnread("2026-12-18T10:00:00.000Z");
+      getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () =>
+        transcriptSnapshot("cached"),
+      );
+    }
     const { result } = renderSavedSessionTab(undefined, saved);
     // An open answer without views, a late one, or one a control-writing adopt
     // makes unusable all leave the transcript read beside the adopt.
@@ -356,6 +472,10 @@ for (const scenario of [
         await waitFor(() => expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(1));
         expect(events).not.toContain("adopt-resolved");
       }
+      if (scenario === "unread") {
+        await waitFor(() => expect(result.current.transcriptPreview?.[0]?.text).toBe("saved"));
+        expect(result.current.unreadRead).toBeUndefined();
+      }
       if (scenario === "switched")
         appCommandStore(paneLayoutStore).setState({ activeEnvironmentId: "env-2" });
       await act(async () => settleAdopt!.resolve());
@@ -366,7 +486,9 @@ for (const scenario of [
       expect(result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]),
     );
     expect(getNativeAgentSessionStateUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
-    expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
+    expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(
+      scenario === "unread" ? 2 : seeded ? 0 : 1,
+    );
     if (scenario === "controls") {
       expect(adoptNativeAgentSessionMock).toHaveBeenCalledWith(
         expect.objectContaining({ model: "test-model" }),

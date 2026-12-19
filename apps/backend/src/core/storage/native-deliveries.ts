@@ -427,6 +427,31 @@ export class NativeAgentDeliveries {
   }
 
   /**
+   * Record that a sign-in covering the held refusal `requestId` completed, so
+   * a resend deferred by a focused draft can still go out after a restart.
+   * False when the session no longer holds that refusal.
+   */
+  async markNativeAgentSignInResendSignedIn(
+    key: string,
+    requestId: string,
+    signedInAt: string,
+  ): Promise<boolean> {
+    return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
+      const held = session ? sessionSignInResend(session) : undefined;
+      if (!session || !held || held.requestId !== requestId) return false;
+      if (held.signedInAt) return true;
+      const updated = {
+        ...session,
+        signInResend: { ...held, signedInAt },
+        updatedAt: nowIso(),
+      };
+      await this.repos.nativeAgentSessions.saveNativeAgentSession(key, updated);
+      return true;
+    });
+  }
+
+  /**
    * Remove and return a held prompt, under the session's lease. Exactly one
    * caller gets it, so one refusal is re-sent at most once however many
    * sign-ins or clients race.
@@ -849,11 +874,16 @@ export class NativeAgentDeliveries {
    * exact record therefore stays parked as `unknown` and every retry reuses it.
    * Only a returned, verified `rejected` outcome (never a thrown error) proves
    * the provider refused the request before delivery.
+   *
+   * `stillEligible` may withdraw a new steer, never a parked one: it is asked
+   * under this session's lease before the record is written and again just
+   * before `dispatch`. A withdrawal settles as `idle` with nothing sent.
    */
   async dispatchNativeAgentSteerOnce(
     key: string,
     pendingSteer: PersistedNativeAgentPendingSteer,
     dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentSessionActionOutcome>,
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     if (
       !isNonBlankString(key) ||
@@ -880,6 +910,7 @@ export class NativeAgentDeliveries {
     return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
       let session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
       if (!session) throw new Error("Native agent session was not found");
+      let fresh = false;
       if (session.pendingDispatch) {
         throw new PendingNativeAgentDispatchError(session.pendingDispatch.requestId);
       }
@@ -902,6 +933,8 @@ export class NativeAgentDeliveries {
           return { outcome: "unknown", requestId: pendingSteer.requestId };
         }
       } else {
+        if (stillEligible?.() === false) return { outcome: "idle" };
+        fresh = true;
         session = {
           ...session,
           pendingSteer,
@@ -914,7 +947,10 @@ export class NativeAgentDeliveries {
       pendingSteer = session.pendingSteer ?? pendingSteer;
       let outcome: NativeAgentSessionActionOutcome;
       try {
-        outcome = await dispatch(session);
+        // Nothing has been handed to the provider yet, so a withdrawal here is
+        // definite and settles like idle: the record goes and nothing is sent.
+        outcome =
+          fresh && stillEligible?.() === false ? { outcome: "idle" } : await dispatch(session);
       } catch {
         outcome = { outcome: "unknown", requestId: pendingSteer.requestId };
       }

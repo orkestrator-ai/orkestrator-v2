@@ -9,8 +9,8 @@ import type { StorageService } from "./storage/index.js";
 import type { Environment } from "./models.js";
 import { isGeneratedEnvironmentName } from "./environments/index.js";
 import { promptQueueHeadHeldByEdit } from "@orkestrator/protocol/prompt-queue-edit";
-import { composeDraftHoldsQueue } from "./compose-draft-occupancy.js";
 import { recurringWorkMetrics } from "./recurring/index.js";
+import { claudeTmuxDraftKey, isTmuxSubmitHeldByDraft } from "./tmux/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("tmux");
@@ -121,8 +121,8 @@ export class PromptQueueDrainer {
    * Types agent mail into an idle tab. The session's liveness is always probed
    * afresh (`claude_tmux_status` without a reuse age), so mail never reaches a
    * dead session on an answer the poll loop gave seconds ago, and the
-   * environment, queue and draft are read again after that probe, then the
-   * draft once more inside the queue boundary.
+   * environment, queue and editor focus are checked again after that probe,
+   * with a final focus check inside the queue boundary.
    *
    * `presence` is what {@link mailInjectPresence} answered for this tab in the
    * same pass. When it is `idle` those reads have just been made, so the
@@ -142,7 +142,7 @@ export class PromptQueueDrainer {
   > {
     const stateKey = createClaudeTmuxStateKey(input.environmentId, input.tabId);
     const queueKey = `${TMUX_AGENT}\0${stateKey}`;
-    const draftKey = `${TMUX_AGENT}:${input.environmentId}:${encodeURIComponent(stateKey)}`;
+    const draftKey = claudeTmuxDraftKey(input.environmentId, input.tabId);
     if (input.presence !== "idle") {
       const held = await this.mailInjectHold(input.environmentId, queueKey, draftKey);
       if (held) return held;
@@ -159,8 +159,7 @@ export class PromptQueueDrainer {
       queueKey,
       input.environmentId,
       async () => {
-        const finalDraft = await this.storage.getComposeDraft(draftKey);
-        if (this.composeDraftHoldsQueue(finalDraft?.value)) {
+        if (this.storage.mailDraftFocus.holds(draftKey)) {
           return { outcome: "held", reason: "draft" } as const;
         }
         try {
@@ -170,7 +169,10 @@ export class PromptQueueDrainer {
             text: input.text,
           });
           return { outcome: "accepted" } as const;
-        } catch {
+        } catch (error) {
+          // Refused under the tmux locks before anything was typed: a draft
+          // hold like any other, not an ambiguous send.
+          if (isTmuxSubmitHeldByDraft(error)) return { outcome: "held", reason: "draft" } as const;
           return { outcome: "unknown" } as const;
         }
       },
@@ -184,10 +186,9 @@ export class PromptQueueDrainer {
     queueKey: string,
     draftKey: string,
   ): Promise<{ outcome: "held"; reason: "queue" | "draft" | "environment-unready" } | null> {
-    const [environment, queue, draft] = await Promise.all([
+    const [environment, queue] = await Promise.all([
       this.storage.getEnvironment(environmentId),
       this.storage.getPromptQueue(queueKey),
-      this.storage.getComposeDraft(draftKey),
     ]);
     if (
       !environment ||
@@ -199,7 +200,7 @@ export class PromptQueueDrainer {
     if (queue && (queue.inFlight !== undefined || queue.messages.length > 0)) {
       return { outcome: "held", reason: "queue" };
     }
-    if (this.composeDraftHoldsQueue(draft?.value)) return { outcome: "held", reason: "draft" };
+    if (this.storage.mailDraftFocus.holds(draftKey)) return { outcome: "held", reason: "draft" };
     return null;
   }
 
@@ -217,13 +218,12 @@ export class PromptQueueDrainer {
   ): Promise<"idle" | "working" | "draft" | "environment_unready"> {
     const stateKey = createClaudeTmuxStateKey(input.environmentId, input.tabId);
     const queueKey = `${TMUX_AGENT}\0${stateKey}`;
-    const draftKey = `${TMUX_AGENT}:${input.environmentId}:${encodeURIComponent(stateKey)}`;
-    const [environment, queue, draft] = await Promise.all([
+    const draftKey = claudeTmuxDraftKey(input.environmentId, input.tabId);
+    const [environment, queue] = await Promise.all([
       known.environment !== undefined
         ? known.environment
         : this.storage.getEnvironment(input.environmentId),
       this.storage.getPromptQueue(queueKey),
-      this.storage.getComposeDraft(draftKey),
     ]);
     if (
       !environment ||
@@ -232,7 +232,7 @@ export class PromptQueueDrainer {
     ) {
       return "environment_unready";
     }
-    if (this.composeDraftHoldsQueue(draft?.value)) return "draft";
+    if (this.storage.mailDraftFocus.holds(draftKey)) return "draft";
     if (queue && (queue.inFlight !== undefined || queue.messages.length > 0)) return "working";
     const status = await this.invoke<TmuxStatusSnapshot | null>("claude_tmux_status", {
       ...input,
@@ -349,11 +349,9 @@ export class PromptQueueDrainer {
       return;
     }
 
-    // The composer owns the pane while the user is mid-draft. Draining under it
-    // would type the queued prompt into whatever they are still writing.
-    const draftKey = `${TMUX_AGENT}:${queue.environmentId}:${encodeURIComponent(stateKey)}`;
-    const draft = await this.storage.getComposeDraft(draftKey);
-    if (this.composeDraftHoldsQueue(draft?.value)) return;
+    const draftKey = claudeTmuxDraftKey(target.environmentId, target.tabId);
+    const draftHeld = () => this.storage.mailDraftFocus.holds(draftKey);
+    if (draftHeld()) return;
 
     let status = await this.invoke<TmuxStatusSnapshot | null>("claude_tmux_status", {
       environmentId: target.environmentId,
@@ -376,11 +374,7 @@ export class PromptQueueDrainer {
     // picks the queue up. Backing off here would delay it for no reason.
     if (status.busy === true) return;
 
-    if (this.stopped) return;
-    // Re-read the draft: the whole point of the interlock is the window between
-    // the first check and taking the head.
-    const latestDraft = await this.storage.getComposeDraft(draftKey);
-    if (this.composeDraftHoldsQueue(latestDraft?.value)) return;
+    if (this.stopped || draftHeld()) return;
 
     const reservation = await this.storage.reservePromptQueueHeadForDispatch(
       queueKey,
@@ -422,11 +416,10 @@ export class PromptQueueDrainer {
 
     // Revalidate every durable routing fact after reservation. Environment
     // deletion and queue replacement can both race the earlier asynchronous
-    // status/draft checks.
-    const [latestEnvironment, latestQueue, finalDraft] = await Promise.all([
+    // status check.
+    const [latestEnvironment, latestQueue] = await Promise.all([
       this.storage.getEnvironment(target.environmentId),
       this.storage.getPromptQueue(queueKey),
-      this.storage.getComposeDraft(draftKey),
     ]);
     if (
       !latestEnvironment ||
@@ -443,9 +436,10 @@ export class PromptQueueDrainer {
       this.clearBackoff(queueKey);
       return;
     }
-    if (this.composeDraftHoldsQueue(finalDraft?.value)) {
-      // The reservation stays durable and will be revisited after the draft is
-      // cleared. It has not crossed the irreversible submission boundary.
+    // Nothing has been typed: a focused draft puts the head back, under its
+    // own identity, to wait visibly until focus moves away.
+    if (draftHeld()) {
+      await this.storage.returnUnsentPromptQueueHead(queueKey, reservation.requestId);
       return;
     }
     const message = reservation.message as Record<string, unknown>;
@@ -461,16 +455,21 @@ export class PromptQueueDrainer {
       attachments,
       latestEnvironment.containerId ?? undefined,
     );
-    await this.renameEnvironmentFromFirstPrompt(latestEnvironment, prompt);
+    // Recheck inside the queue write after waiting for the lease.
     const submitting = await this.storage.markPromptQueueDispatchSubmitting(
       queueKey,
       reservation.requestId,
+      () => !draftHeld(),
     );
     if (
       submitting?.inFlight?.requestId !== reservation.requestId ||
       !submitting.inFlight.submittingAt
-    )
+    ) {
+      // Refused inside the queue write: unfenced, so certainly not typed.
+      if (draftHeld())
+        await this.storage.returnUnsentPromptQueueHead(queueKey, reservation.requestId);
       return;
+    }
     try {
       await this.invoke("claude_tmux_submit_queued", {
         environmentId: target.environmentId,
@@ -478,6 +477,15 @@ export class PromptQueueDrainer {
         text: prompt,
       });
     } catch (error) {
+      if (isTmuxSubmitHeldByDraft(error)) {
+        // Focus returned while tmux waited for its locks, and the submission
+        // was refused there before anything was typed. Lift the fence and put
+        // the prompt back at the head, so it waits visibly for the draft.
+        await this.storage.returnUnsentPromptQueueHead(queueKey, reservation.requestId, {
+          nothingTyped: true,
+        });
+        return;
+      }
       // `send-keys` can fail after typing some or all of the prompt. There is no
       // safe automatic retry after crossing this boundary, so park it for an
       // explicit, informed user decision.
@@ -489,6 +497,9 @@ export class PromptQueueDrainer {
       this.clearBackoff(queueKey);
       return;
     }
+    // Named only from a prompt that was typed: a submission withdrawn for a
+    // focused draft can be cancelled, and must not leave its text as the name.
+    await this.renameEnvironmentFromFirstPrompt(latestEnvironment, prompt);
     this.confirmedSubmissions.set(queueKey, reservation.requestId);
     const submitted = await this.storage.markPromptQueueDispatchSubmitted(
       queueKey,
@@ -528,16 +539,6 @@ export class PromptQueueDrainer {
   private clearBackoff(queueKey: string): void {
     this.queueAttempts.delete(queueKey);
     this.queueRetryAt.delete(queueKey);
-  }
-
-  /**
-   * A draft that cannot be read is treated as holding the composer.
-   *
-   * Failing closed is the safe direction: the cost is a queue that waits, and
-   * the alternative is typing over what the user is writing.
-   */
-  private composeDraftHoldsQueue(value: unknown): boolean {
-    return composeDraftHoldsQueue(value);
   }
 
   private async renameEnvironmentFromFirstPrompt(

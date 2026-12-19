@@ -96,11 +96,7 @@ describe("overlapping retries of one request id", () => {
         await Promise.all(collaborators(service).promptQueues.pendingDrains());
         // A draft being written keeps the background drain off the
         // reservation below, so only the replay could send it.
-        await storage.saveComposeDraft(draftKey, "environment", identity.environmentId, {
-          text: "Next thought",
-          mentions: [],
-          attachments: [],
-        });
+        storage.mailDraftFocus.report("editor", 1, draftKey);
         const queue = await storage.getPromptQueue(queueKey);
         await storage.reservePromptQueueHeadForDispatch(queueKey, queue!.revision);
         expect((await storage.getPromptQueue(queueKey))?.inFlight?.requestId).toBe(input.requestId);
@@ -310,7 +306,7 @@ describe("a composer draft left behind after the busy fallback", () => {
     metadata: requestId ? { requestId } : {},
   });
 
-  test("the submitted draft does not hold its own queued copy; a newer draft still holds the queue", async () => {
+  test("a focused submitted copy does not hold its own queued copy; new focused text still holds", async () => {
     let running = false;
     const stub = createProviderStub("claude", {
       status: async () => (running ? "running" : "idle"),
@@ -326,8 +322,9 @@ describe("a composer draft left behind after the busy fallback", () => {
       { prefix: "native-busy-draft-", provider: async () => stub.provider },
       async ({ service, storage }) => {
         const context = { nativeAgents: service, storage } as CommandContext;
-        // What a renderer persists before it dispatches; it then stops
-        // before it can clear the draft.
+        // A stopped renderer can leave both its submitted draft and an
+        // unexpired focus report naming the copy it showed.
+        storage.mailDraftFocus.report("editor", 1, draftKey, input.requestId);
         await storage.saveComposeDraft(
           draftKey,
           "environment",
@@ -346,30 +343,36 @@ describe("a composer draft left behind after the busy fallback", () => {
           text: input.prompt,
         });
 
-        // The same draft keeps not holding later items: its id was delivered.
+        // The same unchanged copy keeps not holding later items: its id was delivered.
         await storage.savePromptQueue(queueKey, identity.environmentId, [
           { id: "after", text: "After" },
         ]);
         await service.drainPromptQueueForSession(identity);
         expect(stub.send).toHaveBeenCalledTimes(3);
 
-        // A draft being written (no submitted id, or another one) still holds.
-        for (const held of [draftValue("Still typing"), draftValue("Edited", "never-submitted")]) {
-          const current = await storage.getComposeDraft(draftKey);
-          await storage.saveComposeDraft(
-            draftKey,
-            "environment",
-            identity.environmentId,
-            held,
-            current?.revision,
-          );
+        const stillHeld = async () => {
           const before = stub.send.mock.calls.length;
           await storage.savePromptQueue(queueKey, identity.environmentId, [
             { id: `held-${before}`, text: "Held" },
           ]);
           await service.drainPromptQueueForSession(identity);
           expect(stub.send).toHaveBeenCalledTimes(before);
-        }
+        };
+        // A second editor typing new text holds, whatever the first one shows.
+        storage.mailDraftFocus.report("other-editor", 1, draftKey);
+        await stillHeld();
+        storage.mailDraftFocus.report("other-editor", 2, null);
+        // A copy the editor says it submitted but no queue or session knows of.
+        storage.mailDraftFocus.report("editor", 2, draftKey, "never-submitted");
+        await stillHeld();
+        // A follow-up typed after the send: the saved draft still names the
+        // delivered request (saves are debounced), but the editor's own report
+        // carries no submitted id, so it holds.
+        storage.mailDraftFocus.report("editor", 3, draftKey);
+        await stillHeld();
+        storage.mailDraftFocus.report("editor", 4, null);
+        await service.drainPromptQueueForSession(identity);
+        expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([]);
       },
     );
   });

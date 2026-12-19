@@ -32,6 +32,7 @@ import {
   type NativeComposeQueueState,
 } from "@/components/chat/NativeComposeBar";
 import { Button } from "@/components/ui/button";
+import { useMailDraftFocus } from "@/hooks/useMailDraftFocus";
 import { useEnvironmentMentionSearch } from "@/hooks/useEnvironmentMentionSearch";
 import { createFileMention, useFileMentions } from "@/hooks/useFileMentions";
 import type { useFileSearch } from "@/hooks/useFileSearch";
@@ -81,6 +82,7 @@ export interface AgentNativeComposerSendState {
 
 export interface AgentNativeComposerProps {
   testId?: string;
+  activeDraftKey?: string | undefined;
   sessionKey: string;
   tabId: string;
   platform: AgentPlatform;
@@ -145,6 +147,7 @@ export interface AgentNativeComposerProps {
 
 export function AgentNativeComposer({
   testId,
+  activeDraftKey,
   sessionKey,
   tabId,
   platform,
@@ -192,6 +195,14 @@ export function AgentNativeComposer({
   const joinFollowUp = useNativeComposeStore((state) => state.joinFollowUp);
   const shows = launchOwnsDraft ? NOTHING_SHOWN : nativeComposerContent(draft);
   const hidden = draft.composerHidden === true;
+  // The top-level content keeps its request id only until it is edited, so a
+  // shown draft with one is the unchanged copy of that submission. A follow-up
+  // shown over a hidden send is new text and never carries the earlier id.
+  useMailDraftFocus(
+    inputContainerRef,
+    composerContentIsEmpty(shows) ? undefined : activeDraftKey,
+    launchOwnsDraft || hidden ? undefined : draft.requestId,
+  );
   const submissionPending = draft.submissionPending === true;
   // Edits wait for the submission they would otherwise be cleared with.
   const lockedForSubmission = ownSubmissionPending && !hidden;

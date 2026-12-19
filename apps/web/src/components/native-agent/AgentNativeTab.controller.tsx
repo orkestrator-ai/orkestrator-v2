@@ -5341,6 +5341,13 @@ export function SharedNativeAgentController({
       composer={
         <AgentNativeComposer
           testId="shared-native-compose-bar"
+          activeDraftKey={
+            // Not shortcut ownership: a visible split pane the person tabbed
+            // into holds too. The hook still requires the input's own focus.
+            isActive && !hiddenByLayout
+              ? composeDraftKey(platform, data.environmentId, sessionKey)
+              : undefined
+          }
           sessionKey={sessionKey}
           tabId={tabId}
           platform={platform}

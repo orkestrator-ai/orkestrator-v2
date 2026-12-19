@@ -19,6 +19,7 @@ const NOTICE = "Not logged in · Please run /login";
 const ENVIRONMENT = "env-1";
 const LOGICAL = `env-${ENVIRONMENT}:tab-1`;
 const KEY = nativeAgentSessionStorageKey(ENVIRONMENT, "claude", LOGICAL);
+const DRAFT_KEY = `claude:${ENVIRONMENT}:${encodeURIComponent(LOGICAL)}`;
 const PROVIDER_SESSION = "claude-session";
 
 const refusedRows = [
@@ -58,6 +59,10 @@ async function withResends(
     setMessageReader: (reader: () => Promise<unknown[]>) => void;
     session: () => Promise<PersistedNativeAgentSession>;
     settle: () => Promise<void>;
+    /** Moves the resends' clock (not the focus clock) forward. */
+    advance: (ms: number) => void;
+    /** A fresh instance on the same storage, as after a backend restart. */
+    restart: () => NativeAgentSignInResends;
   }) => Promise<void>,
   options: { environment?: Record<string, unknown>; hostCredentials?: boolean } = {},
 ): Promise<void> {
@@ -105,14 +110,17 @@ async function withResends(
   } as unknown as NativeAgentRuntimeProvider;
   const dispatch = mock(async (_input: DispatchNativeAgentPromptInput) => undefined);
   const tracked: Promise<void>[] = [];
-  const resends = new NativeAgentSignInResends({
-    storage,
-    now: () => Date.parse("2026-11-01T00:00:00.000Z"),
-    provider: async () => provider,
-    observeProvider: async () => provider,
-    dispatch,
-    trackScan: (task) => tracked.push(task),
-  });
+  let nowMs = Date.parse("2026-11-01T00:00:00.000Z");
+  const create = () =>
+    new NativeAgentSignInResends({
+      storage,
+      now: () => nowMs,
+      provider: async () => provider,
+      observeProvider: async () => provider,
+      dispatch: (input) => dispatch(input),
+      trackScan: (task) => tracked.push(task),
+    });
+  const resends = create();
   const session = async () => (await storage.getNativeAgentSession(KEY))!;
   try {
     await run({
@@ -129,6 +137,10 @@ async function withResends(
       settle: async () => {
         await Promise.all(tracked);
       },
+      advance: (ms) => {
+        nowMs += ms;
+      },
+      restart: create,
     });
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -591,18 +603,87 @@ describe("sending it again after a sign-in", () => {
     });
   });
 
-  test("never sends over a message the user has started since", async () => {
+  test("an unfocused saved draft survives a sign-in resend without blocking it", async () => {
     await withResends(async ({ resends, storage, dispatch, session, settle }) => {
       await hold(resends, session, settle);
-      await storage.saveComposeDraft(
-        `claude:${ENVIRONMENT}:${encodeURIComponent(LOGICAL)}`,
-        "environment",
-        ENVIRONMENT,
-        { text: "Something else", mentions: [], attachments: [] },
-      );
-      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
-      expect(dispatch).not.toHaveBeenCalled();
+      const draft = { text: "Something else", mentions: [], attachments: [] };
+      await storage.saveComposeDraft(DRAFT_KEY, "environment", ENVIRONMENT, draft);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY + "-other");
+      await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0]![0].prompt).toBe(INPUT.prompt);
+      expect((await storage.getComposeDraft(DRAFT_KEY))?.value).toEqual(draft);
       expect((await session()).signInResend).toBeUndefined();
+    });
+  });
+
+  test("a focused unsaved draft defers the resend until the last editor releases it", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("one", 1, DRAFT_KEY);
+      storage.mailDraftFocus.report("two", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      storage.mailDraftFocus.report("one", 2, null);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await session()).signInResend?.requestId).toBe(INPUT.requestId);
+
+      storage.mailDraftFocus.report("two", 2, null);
+      resends.resumeAfterDraftRelease();
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0]![0].requestId).toBe(signInResendRequestId(INPUT.requestId));
+      expect((await session()).signInResend).toBeUndefined();
+    });
+  });
+
+  test("the editor's unchanged copy of the refused prompt does not hold its own resend", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY, INPUT.requestId);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("an expired focus hold lets an interrupted turn continue without another sign-in", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, setRows, settle }) => {
+      setRows(interruptedRows);
+      await hold(resends, session, settle);
+      const clock = spyOn(performance, "now").mockReturnValue(100);
+      try {
+        storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+        resends.resendAll();
+        await settle();
+        expect(dispatch).not.toHaveBeenCalled();
+        clock.mockReturnValue(12_100);
+        resends.resumeAfterDraftRelease();
+        await settle();
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(dispatch.mock.calls[0]![0].prompt).toBe(SIGN_IN_CONTINUE_PROMPT);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  test("releasing focus cannot resend a newer refusal that still needs a sign-in", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      const newer = { ...INPUT, requestId: "newer" };
+      await storage.dispatchNativeAgentPromptOnce(KEY, newer.requestId, async () => undefined);
+      resends.remember(await session(), newer, newer.prompt, { literalPrompt: true });
+      resends.noteTurnEnded(await session());
+      await settle();
+      storage.mailDraftFocus.report("editor", 2, null);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await session()).signInResend?.requestId).toBe(newer.requestId);
     });
   });
 
@@ -613,6 +694,134 @@ describe("sending it again after a sign-in", () => {
       await expect(resends.resendHeldPrompts()).resolves.toBe(0);
       expect(dispatch).not.toHaveBeenCalled();
       expect((await session()).signInResend?.requestId).toBe("request-1");
+    });
+  });
+
+  test("a restart during the deferral still resends once the draft is released", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle, restart }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      expect((await session()).signInResend?.signedInAt).toBeString();
+
+      // The new process has no memory of the sign-in; focus is not persisted.
+      const restarted = restart();
+      restarted.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+      restarted.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+
+      storage.mailDraftFocus.report("editor", 2, null);
+      restarted.resumeAfterDraftRelease();
+      restarted.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0]![0].requestId).toBe(signInResendRequestId(INPUT.requestId));
+      expect((await session()).signInResend).toBeUndefined();
+    });
+  });
+
+  test("after a restart a newer refusal with no sign-in stays pending", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle, restart }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      const newer = { ...INPUT, requestId: "newer" };
+      await storage.dispatchNativeAgentPromptOnce(KEY, newer.requestId, async () => undefined);
+      resends.remember(await session(), newer, newer.prompt, { literalPrompt: true });
+      resends.noteTurnEnded(await session());
+      await settle();
+      expect((await session()).signInResend?.signedInAt).toBeUndefined();
+
+      storage.mailDraftFocus.report("editor", 2, null);
+      const restarted = restart();
+      restarted.resumeAfterDraftRelease();
+      await settle();
+      restarted.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await session()).signInResend?.requestId).toBe(newer.requestId);
+    });
+  });
+
+  test("a transient read failure after release is retried with backoff, sending once", async () => {
+    await withResends(
+      async ({ resends, storage, dispatch, session, settle, setMessageReader, advance }) => {
+        await hold(resends, session, settle);
+        storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+        await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+
+        let failures = 1;
+        setMessageReader(async () => {
+          if (failures-- > 0) throw new Error("bridge unavailable");
+          return refusedRows;
+        });
+        storage.mailDraftFocus.report("editor", 2, null);
+        resends.resumeAfterDraftRelease();
+        await settle();
+        expect(dispatch).not.toHaveBeenCalled();
+        expect((await session()).signInResend?.requestId).toBe(INPUT.requestId);
+
+        // Still backing off: no second read yet.
+        resends.resumeAfterDraftRelease();
+        await settle();
+        expect(dispatch).not.toHaveBeenCalled();
+
+        advance(2_000);
+        resends.resumeAfterDraftRelease();
+        resends.resumeAfterDraftRelease();
+        await settle();
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(dispatch.mock.calls[0]![0].requestId).toBe(signInResendRequestId(INPUT.requestId));
+        expect((await session()).signInResend).toBeUndefined();
+
+        advance(60_000);
+        resends.resumeAfterDraftRelease();
+        await settle();
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
+  test("an environment stopped at release resends once it runs again", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle, advance }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      await storage.updateEnvironment(ENVIRONMENT, { status: "stopped" });
+      storage.mailDraftFocus.report("editor", 2, null);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await session()).signInResend?.requestId).toBe(INPUT.requestId);
+
+      await storage.updateEnvironment(ENVIRONMENT, { status: "running" });
+      advance(2_000);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("a dispatch that fails after taking the record is not retried", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle, advance }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      dispatch.mockImplementationOnce(async () => {
+        throw new Error("ambiguous");
+      });
+      storage.mailDraftFocus.report("editor", 2, null);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+
+      advance(60_000);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).toHaveBeenCalledTimes(1);
     });
   });
 

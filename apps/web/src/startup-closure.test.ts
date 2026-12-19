@@ -90,6 +90,10 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
+  // The design client and its domain load when a design surface is first used;
+  // the file tree and the delete dialog's notice reach them dynamically.
+  "lib/design-client.ts",
+  "../../../packages/protocol/src/contract/domains/design/index.ts",
   // The aggregate events barrel names every domain's events: shell code
   // imports the one domain's `events` it listens to (plan item 3003). The
   // annotation and MCP vocabularies are only reached through features.
@@ -156,8 +160,13 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * includes the terminal importing its one prompt builder by path: through
  * the `prompts` facade, which also pulls in the 17 KB PR prompt, the graph
  * measures 891 modules and 7,663,363 bytes.
+ * Loading the design client and its contract domain (about 52 KB, reached
+ * eagerly from the file tree's design-file open and the delete dialog's
+ * design notice) on first use, merged with main at 319aa7682, left 884
+ * modules and 7,607,251 bytes; the budget is that figure plus one module, the
+ * bytes rounded up to the next 10,000.
  */
-const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
+const STARTUP_BUDGET = { modules: 885, sourceBytes: 7_610_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

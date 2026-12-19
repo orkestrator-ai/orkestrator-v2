@@ -365,6 +365,7 @@ describe("NativeAgentPromptQueueDispatcher restored legacy claims", () => {
         expect(host.dispatchPrompt).toHaveBeenCalledTimes(1);
         expect(host.dispatchPrompt).toHaveBeenCalledWith(
           expect.objectContaining({ requestId: head.id, prompt: "recovered" }),
+          expect.any(Function),
         );
         await dispatcher.forTesting().drainPromptQueues();
         expect(host.dispatchPrompt).toHaveBeenCalledTimes(1);
@@ -400,6 +401,7 @@ test("conversation-bound corrections require an existing binding and keep the se
         mode: undefined,
         requireProviderSessionId: "provider-1",
       }),
+      expect.any(Function),
     );
     expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([]);
     expect((await storage.getNativeAgentSession(sessionKey))?.controls?.mode).toBe("plan");
@@ -486,6 +488,7 @@ describe("NativeAgentPromptQueueDispatcher after a restart-interrupted turn", ()
       expect(host.dispatchPrompt).toHaveBeenCalledTimes(1);
       expect(host.dispatchPrompt).toHaveBeenLastCalledWith(
         expect.objectContaining({ requestId: "queued" }),
+        expect.any(Function),
       );
       // Sent on the first pass: no back-off was counted and nothing was parked.
       expect(dispatcher.forTesting().queueAttempts.has(queueKey)).toBe(false);
@@ -547,6 +550,61 @@ describe("NativeAgentPromptQueueDispatcher after a restart-interrupted turn", ()
       expect(queue?.inFlight).toBeUndefined();
       expect(queue?.messages.map((message) => (message as { id: string }).id)).toEqual(["later"]);
       expect(dispatcher.forTesting().queueAttempts.has(queueKey)).toBe(false);
+    });
+  });
+
+  test("focus returning while an unacknowledged head is retried keeps it reserved", async () => {
+    await withPersistedQueue(async (storage, { dispatcher, host }) => {
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, {
+        id: "queued",
+        text: "sent once, answer lost",
+      });
+      host.provider = observing(() => ({ status: "idle" }));
+      const draftKey = `codex:${identity.environmentId}:${encodeURIComponent(identity.logicalSessionKey)}`;
+      type Prepare = (
+        session: unknown,
+      ) => Promise<{ dispatch: boolean; stillEligible?: () => boolean }>;
+      const dispatch = host.dispatchPrompt as ReturnType<typeof mock>;
+      // The provider may have run the first attempt; only its answer was lost.
+      dispatch.mockImplementationOnce(async () => {
+        throw new Error("socket hang up");
+      });
+      await dispatcher.drainPromptQueueForSession(identity);
+      expect((await storage.getPromptQueue(queueKey))?.inFlight?.requestId).toBe("queued");
+
+      // The retry is withdrawn: the person returns to the draft while it prepares.
+      dispatch.mockImplementationOnce(async (_input: unknown, prepare: Prepare) => {
+        storage.mailDraftFocus.report("editor", 1, draftKey);
+        const decision = await prepare(null);
+        if (decision.dispatch && decision.stillEligible?.() !== false) {
+          throw new Error("expected the retry to be withdrawn");
+        }
+        return null;
+      });
+      dispatcher.forTesting().queueRetryAt.delete(queueKey);
+      await dispatcher.drainPromptQueueForSession(identity);
+      expect(dispatch).toHaveBeenCalledTimes(2);
+
+      // Still in flight under the same id: not editable, not cancellable.
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.inFlight?.requestId).toBe("queued");
+      expect(queue?.messages).toEqual([]);
+      const removal = await storage.removePromptQueueMessage(
+        queueKey,
+        identity.environmentId,
+        "queued",
+      );
+      expect(removal.removed).toBeNull();
+      expect(removal.queue?.inFlight?.requestId).toBe("queued");
+
+      // Released, the same id is retried for reconciliation, never re-minted.
+      storage.mailDraftFocus.report("editor", 2, null);
+      dispatcher.forTesting().queueRetryAt.delete(queueKey);
+      await dispatcher.drainPromptQueueForSession(identity);
+      expect(
+        dispatch.mock.calls.map((call) => (call[0] as DispatchNativeAgentPromptInput).requestId),
+      ).toEqual(["queued", "queued", "queued"]);
+      expect((await storage.getPromptQueue(queueKey))?.inFlight).toBeUndefined();
     });
   });
 

@@ -29,6 +29,7 @@ import {
   ProviderSessionFailedError,
   type ProviderTurnInterruption,
   type ProviderSessionActivity,
+  type ProviderStatus,
   BridgePolicyWideningRefusedError,
   ProviderUnavailableError,
   ProviderUnreachableError,
@@ -243,6 +244,59 @@ export async function readProviderActivityObservation(
     ...(changeEvidence ? { changeEvidence } : {}),
     ...(contextGeneration ? { contextGeneration } : {}),
   };
+}
+
+/**
+ * The Claude bridge's metadata-only `/liveness` read, used to establish a tab
+ * without waiting for transcript hydration. `undefined` means the route is
+ * absent (an older bridge answers 404 or 405) and the caller falls back to the
+ * authoritative state read. The bridge answers an unknown session in band as
+ * `missing`, so every other failure or a malformed body throws: a failed
+ * lookup is never evidence that the conversation is gone. The answer is
+ * partial and must stay out of the authoritative state caches. Other agents
+ * have no such route and answer `undefined`.
+ */
+export async function readClaudeSessionLiveness(
+  connection: BridgeConnection,
+  sessionId: string,
+  fetchImpl: typeof fetch,
+): Promise<ProviderStatus | undefined> {
+  if (connection.agent !== "claude") return undefined;
+  const response = await bridgeFetch(
+    connection,
+    `/session/${encodeURIComponent(sessionId)}/liveness`,
+    {},
+    fetchImpl,
+  );
+  if (response.status === 404 || response.status === 405) return undefined;
+  assertOk(response, "Claude session liveness");
+  const status = asRecord(await boundedJson(response, "Claude session liveness"))?.status;
+  if (status === "idle" || status === "running" || status === "error" || status === "missing") {
+    return status;
+  }
+  throw new ProviderUnavailableError("Claude returned malformed session liveness");
+}
+
+/**
+ * The detailed `/usage` read. `undefined` means the route is absent: usage is
+ * an additive capability, so older bridges and providers without a detailed
+ * account endpoint keep their last ordinary status snapshot.
+ */
+export async function readBridgeSessionUsage(
+  connection: BridgeConnection,
+  sessionId: string,
+  fetchImpl: typeof fetch,
+): Promise<{ contextUsage: unknown } | undefined> {
+  const response = await bridgeFetch(
+    connection,
+    `/session/${encodeURIComponent(sessionId)}/usage`,
+    {},
+    fetchImpl,
+  );
+  if (response.status === 404 || response.status === 405) return undefined;
+  assertOk(response, `${connection.agent} usage read`);
+  const body = asRecord(await boundedJson(response, `${connection.agent} usage read`));
+  return { contextUsage: body?.contextUsage };
 }
 
 /** Validate a bridge's sign-in route; an unknown kind drops the route, not its readiness. */

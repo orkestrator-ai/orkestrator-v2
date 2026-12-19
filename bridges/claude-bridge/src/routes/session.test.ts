@@ -545,6 +545,26 @@ describe("session routes", () => {
       expect(failed.status).toBe(500);
       expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
     });
+
+    test("never answers a not_found lookup failure with 404, which means an older bridge", async () => {
+      mockEnsurePersistedSession.mockRejectedValueOnce(
+        Object.assign(new Error("rollout lookup failed"), { code: "not_found" }),
+      );
+      const failed = await app.request("/session/unknown/liveness");
+      expect(failed.status).toBe(500);
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+    });
+
+    test("reports an in-memory session's status without touching persistence", async () => {
+      mockGetSession.mockImplementationOnce((id: string) =>
+        id === "s-live" ? ({ id, status: "running" as const } as never) : undefined,
+      );
+      const live = await app.request("/session/s-live/liveness");
+      expect(live.status).toBe(200);
+      expect(await jsonBody(live)).toEqual({ status: "running" });
+      expect(mockEnsurePersistedSession).not.toHaveBeenCalled();
+      expect(mockHydratePersistedSessionMessages).not.toHaveBeenCalled();
+    });
   });
 
   // --- GET /session/:id ---

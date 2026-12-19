@@ -93,6 +93,8 @@ import {
   bridgeSnapshotTurnRunIdField,
   bridgeSessionErrorFields,
   fetchSessionSnapshot,
+  readBridgeSessionUsage,
+  readClaudeSessionLiveness,
   readProviderActivityObservation,
   resolvePromptAttachments,
   sessionSnapshotBudget,
@@ -485,37 +487,14 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     return (await this.observeSession(sessionId)).status;
   }
 
-  async sessionLiveness(sessionId: string): Promise<ProviderStatus | undefined> {
-    if (this.agent !== "claude") return undefined;
-    // Keep this partial answer out of the authoritative state caches.
-    const response = await bridgeFetch(
-      this.connection,
-      `/session/${encodeURIComponent(sessionId)}/liveness`,
-      {},
-      this.fetchImpl,
-    );
-    if (response.status === 404 || response.status === 405) return undefined;
-    assertOk(response, "Claude session liveness");
-    const status = asRecord(await boundedJson(response, "Claude session liveness"))?.status;
-    if (status === "idle" || status === "running" || status === "error" || status === "missing") {
-      return status;
-    }
-    throw new ProviderUnavailableError("Claude returned malformed session liveness");
-  }
+  /** Metadata-only establishment read; see {@link readClaudeSessionLiveness}. */
+  sessionLiveness = (sessionId: string): Promise<ProviderStatus | undefined> =>
+    readClaudeSessionLiveness(this.connection, sessionId, this.fetchImpl);
 
+  /** Detailed usage; see {@link readBridgeSessionUsage}. */
   async refreshUsage(sessionId: string): Promise<NativeAgentContextUsage | undefined> {
-    const response = await bridgeFetch(
-      this.connection,
-      `/session/${encodeURIComponent(sessionId)}/usage`,
-      {},
-      this.fetchImpl,
-    );
-    // Usage is an additive capability. Older bridges and providers without a
-    // detailed account endpoint keep their last ordinary status snapshot.
-    if (response.status === 404 || response.status === 405) return undefined;
-    assertOk(response, `${this.agent} usage read`);
-    const body = asRecord(await boundedJson(response, `${this.agent} usage read`));
-    return this.contextUsage(body?.contextUsage);
+    const read = await readBridgeSessionUsage(this.connection, sessionId, this.fetchImpl);
+    return read && this.contextUsage(read.contextUsage);
   }
 
   /**

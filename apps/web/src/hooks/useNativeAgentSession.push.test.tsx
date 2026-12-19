@@ -84,6 +84,8 @@ const setPushSubscriptionsMock = mock(
 );
 
 let transcriptVersion = 1;
+let transcriptReads = 0;
+let transcriptGate: Promise<void> | null = null;
 let discoveryAvailability: "ready" | "stale" = "ready";
 const getNativeAgentDiscoveryUpdate = mock(async (): Promise<NativeAgentDiscoveryUpdate> => ({
   viewVersion: 1,
@@ -101,18 +103,24 @@ mock.module("@/lib/backend", () => ({
     historyPagingVersions: [1],
     progressiveViewVersions: [1],
   }),
-  getNativeAgentTranscriptUpdate: async (): Promise<NativeAgentTranscriptUpdate<TestMessage>> => ({
-    viewVersion: 1,
-    status: "snapshot",
-    token: `transcript-${transcriptVersion}`,
-    value: {
-      identity: identity(),
-      freshness: "current",
-      messages: [{ id: "m1", text: "hello" + transcriptVersion }],
-      historyEpoch: "epoch-1",
-      historyComplete: true,
-    },
-  }),
+  getNativeAgentTranscriptUpdate: async (): Promise<NativeAgentTranscriptUpdate<TestMessage>> => {
+    transcriptReads++;
+    // The answer describes the transcript when the read was sent.
+    const version = transcriptVersion;
+    if (transcriptGate) await transcriptGate;
+    return {
+      viewVersion: 1,
+      status: "snapshot",
+      token: `transcript-${version}`,
+      value: {
+        identity: identity(),
+        freshness: "current",
+        messages: [{ id: "m1", text: "hello" + version }],
+        historyEpoch: "epoch-1",
+        historyComplete: true,
+      },
+    };
+  },
   getNativeAgentSessionStateUpdate: getNativeAgentSessionStateUpdateMock,
   getNativeAgentDiscoveryUpdate,
   ensureNativeAgentSession: async () => ({
@@ -191,6 +199,8 @@ const announcement = () => ({
 
 beforeEach(() => {
   transcriptVersion = 1;
+  transcriptReads = 0;
+  transcriptGate = null;
   handlers.clear();
   listenMock.mockImplementation((event, handler) => {
     handlers.set(event, handler);
@@ -406,6 +416,66 @@ describe("useNativeAgentSession over push", () => {
     const before = stateReads();
     await act(() => clock.advance(1_000));
     await waitFor(() => expect(stateReads()).toBeGreaterThan(before));
+  });
+
+  test("ordinary polling while push is unhealthy never counts as a missed push", async () => {
+    const { clock } = installFakeReadCoordinator();
+    await settledSession();
+    await waitFor(() => expect(handlers.has(PUSH_STREAM_STATE_EVENT)).toBe(true));
+    await act(async () => emit(PUSH_STREAM_STATE_EVENT, { state: "connected", offer: null }));
+    for (let i = 0; i < 3; i++) {
+      const before = transcriptReads;
+      transcriptVersion++;
+      await act(() => clock.advance(1_000));
+      await waitFor(() => expect(transcriptReads).toBeGreaterThan(before));
+    }
+    // Each poll found a new transcript; none of it was a push that went missing.
+    await act(() => clock.advance(1));
+    expect(pushDiagnostics()?.transcriptBackstop ?? 0).toBe(0);
+    expect(pushDiagnostics()?.transcriptPush ?? 0).toBe(0);
+  });
+
+  test("a frame deferred behind a read in flight is counted when its trailing read finds the change", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    await connectPush();
+    await act(() => clock.advance(10));
+    // A manual refresh holds the read gate.
+    const gate = Promise.withResolvers<void>();
+    transcriptGate = gate.promise;
+    const before = transcriptReads;
+    let manual: Promise<unknown> | undefined;
+    await act(async () => {
+      manual = view.result.current.refresh({ manual: true });
+    });
+    await waitFor(() => expect(transcriptReads).toBe(before + 1));
+    // The frame arrives while that read is in flight: its read is deferred.
+    await act(async () => {
+      emit(PUSH_CHANGED_EVENT, {
+        seq: 1,
+        changes: [
+          {
+            topic: "native-session",
+            key: PUSH_KEY,
+            generation: "g1",
+            revision: 1,
+            parts: ["transcript"],
+          },
+        ],
+      });
+    });
+    await act(() => clock.advance(1));
+    expect(transcriptReads).toBe(before + 1);
+    // The held read answers unchanged; the trailing read finds the change.
+    transcriptVersion++;
+    transcriptGate = null;
+    await act(async () => {
+      gate.resolve();
+      await manual;
+    });
+    await act(() => clock.advance(1));
+    await waitFor(() => expect(pushDiagnostics()?.transcriptPush).toBe(1));
+    expect(pushDiagnostics()?.transcriptBackstop).toBe(0);
   });
 
   test("a frame held by overload backoff records its latency only once a retry applies it", async () => {

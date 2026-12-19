@@ -367,6 +367,8 @@ export type InvokeOptions = { nodeId?: string; envelope?: Record<string, unknown
 export const NODE_EVENT_CHANNEL = "orkestrator:node-event";
 /** Must match `NODE_SCOPE_RELEASED_EVENT` in `node-ipc.ts`. */
 const NODE_SCOPE_RELEASED_EVENT = "node-scope-released";
+/** Must match `NODE_SCOPE_CHANGED_EVENT` in `node-scopes.ts`. */
+const NODE_SCOPE_CHANGED_EVENT = "node-scope-changed";
 const NATIVE_EVENT_STREAM_CONNECTED_EVENT = "native-event-stream-connected";
 
 export type NodeStreamConnectionState = "idle" | "connecting" | "connected" | "disconnected";
@@ -438,6 +440,14 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
         for (const callback of Array.from(callbacks)) callback(payload);
       },
     );
+    // A rebound scope (relay upgraded to direct, say) names its new path, so
+    // later opens on a held scope report the route its invokes now take.
+    ipcRenderer.on("orkestrator:event", (_event, name: unknown, payload: unknown) => {
+      if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
+      const { nodeId, path } = payload as { nodeId?: unknown; path?: unknown };
+      const entry = typeof nodeId === "string" ? entries.get(nodeId) : undefined;
+      if (entry && (path === "relay" || path === "direct")) entry.route = path;
+    });
   };
   const open = (entry: NodeEntry, openId?: string): Promise<void> => {
     if (!entry.opening) {

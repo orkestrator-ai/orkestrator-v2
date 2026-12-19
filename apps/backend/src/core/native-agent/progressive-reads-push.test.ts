@@ -53,6 +53,50 @@ describe("forced reads under load", () => {
     expect(r.providerReads()).toBe(1);
   });
 
+  test("a queued forced read runs in its own open's context, not the one freeing the slot", async () => {
+    const { activeRead } = await import("@orkestrator/protocol/node/open-timing");
+    const r = reads();
+    const gate = Promise.withResolvers<void>();
+    const openA = { openId: crypto.randomUUID() };
+    const openB: { openId: string; admissionMs?: number } = { openId: crypto.randomUUID() };
+    // Open A saturates every slot; its reads' `finally` drains the queue.
+    const busy = activeRead.run(openA, () =>
+      Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          r.instance.progressiveRead(String(i), () => gate.promise),
+        ),
+      ),
+    );
+    let seenBy: string | undefined;
+    const forced = activeRead.run(openB, () =>
+      r.instance.progressiveReadCovering(KEY, SESSION, 0, true, async () => {
+        seenBy = activeRead.getStore()?.openId;
+        return { value: 1 };
+      }),
+    );
+    // A read queued with no open runs with none, whoever releases it.
+    let unmeasuredSaw: unknown = "unset";
+    const unmeasured = r.instance.progressiveReadCovering(
+      `${SESSION}\u0000progressive-v1\u0000transcript:x`,
+      SESSION,
+      0,
+      true,
+      async () => {
+        unmeasuredSaw = activeRead.getStore();
+        return { value: 2 };
+      },
+    );
+    await Bun.sleep(5);
+    activeRead.run(openA, () => gate.resolve());
+    await busy;
+    await Promise.all([forced, unmeasured]);
+    expect(seenBy).toBe(openB.openId);
+    expect(unmeasuredSaw).toBeUndefined();
+    // The queued wait is charged to B.
+    expect(openB.admissionMs).toBeGreaterThanOrEqual(4);
+    expect(openA).not.toHaveProperty("admissionMs");
+  });
+
   test("a forced read can recover from the per-key join limit", async () => {
     const r = reads();
     const gate = Promise.withResolvers<void>();

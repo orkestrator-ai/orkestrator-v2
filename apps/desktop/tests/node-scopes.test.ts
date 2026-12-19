@@ -326,7 +326,9 @@ describe("renewing and rebinding node scopes", () => {
     setSystemTime(new Date(Date.now() + WORKSPACE_DIRECT_RETRY_MS));
     await h.nodeScopes.ensureNodeScope(w.context, "bk_a");
     await until(() => w.sent.length === 1);
-    expect(w.sent).toEqual([["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a" }]]);
+    expect(w.sent).toEqual([
+      ["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a", path: "direct" }],
+    ]);
     expect(h.manager.rebindWorkspace).toHaveBeenCalledTimes(1);
     expect(h.manager.rebindWorkspace.mock.calls[0]?.[0]).toBe("w1:node:bk_a");
     expect(record.target).toMatchObject({ nodeId: "bk_a", path: "direct", routeKind: "https" });
@@ -342,7 +344,11 @@ describe("renewing and rebinding node scopes", () => {
     const record = await h.nodeScopes.ensureNodeScope(w.context, "A");
     h.unavailable.get("w1:node:A")!();
     await until(() => w.sent.length === 1);
-    expect(w.sent[0]).toEqual(["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "A" }]);
+    expect(w.sent[0]).toEqual([
+      "orkestrator:event",
+      NODE_SCOPE_CHANGED_EVENT,
+      { nodeId: "A", path: record.target?.path },
+    ]);
     expect(h.opens()).toHaveLength(2);
     expect(record.target?.nodeId).toBe("A");
     await until(() => h.revoked.includes("grant-1-A"));

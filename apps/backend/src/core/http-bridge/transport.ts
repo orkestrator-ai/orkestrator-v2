@@ -458,27 +458,31 @@ export async function boundedJson(
   budget = { remaining: AGENT_INTERACTION_LIMITS.maxSerializedPayloadBytes },
 ): Promise<unknown> {
   const bodyStart = phaseStart();
-  const reader = response.body?.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  if (reader) {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      budget.remaining -= value.byteLength;
-      if (budget.remaining < 0) {
-        // Cancellation may wait on the source or another branch of a tee.
-        void reader.cancel().catch(() => undefined);
-        throw new ProviderUnavailableError(`${operation} is oversized`);
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-    text += decoder.decode();
-  }
+  // Body consumption and parsing are one timed phase: a stream error or an
+  // oversize refusal still reports how long the body held the read.
   try {
-    return JSON.parse(text);
-  } catch {
-    throw new ProviderUnavailableError(`${operation} is malformed`);
+    const reader = response.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        budget.remaining -= value.byteLength;
+        if (budget.remaining < 0) {
+          // Cancellation may wait on the source or another branch of a tee.
+          void reader.cancel().catch(() => undefined);
+          throw new ProviderUnavailableError(`${operation} is oversized`);
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new ProviderUnavailableError(`${operation} is malformed`);
+    }
   } finally {
     phaseEnd("bridgeBodyMs", bodyStart);
   }

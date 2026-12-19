@@ -362,6 +362,7 @@ export class DesktopNodeScopes {
       if (!context.contents.isDestroyed())
         context.contents.send("orkestrator:event", NODE_SCOPE_CHANGED_EVENT, {
           nodeId: record.nodeId,
+          path: target.path,
         });
     };
     const program = Effect.gen(function* () {

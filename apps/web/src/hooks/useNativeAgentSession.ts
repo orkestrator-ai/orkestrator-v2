@@ -1050,6 +1050,9 @@ export function useNativeAgentSession<TMessage = unknown>({
    */
   const supersedeRefreshesRef = useRef(new Set<() => void>());
   const reconcileAfterInFlightRef = useRef(false);
+  // A push frame whose read was deferred behind one in flight: the trailing
+  // read it asked for is the one that discovers the change.
+  const deferredPushAtRef = useRef<number | null>(null);
   /**
    * How many `connect()` calls are still establishing this tab's provider
    * session — that is, still inside `adopt`/`ensure`.
@@ -1100,6 +1103,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         manual?: boolean;
         reconcileAfterInFlight?: boolean;
         discovery?: "push" | "backstop";
+        pushReceivedAt?: number;
         round?: NativeSessionReadRound;
       }) => Promise<NativeAgentSessionProjection<TMessage> | null>
     >(null);
@@ -2220,6 +2224,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       freshState?: boolean;
       reconcileAfterInFlight?: boolean;
       discovery?: "push" | "backstop";
+      /** When the push frame behind this read arrived; kept if the read is deferred. */
+      pushReceivedAt?: number;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
       seed?: () => Promise<AgentSeed<TMessage> | null>;
@@ -2271,6 +2277,11 @@ export function useNativeAgentSession<TMessage = unknown>({
         if (options.reconcileAfterInFlight) {
           reconcileAfterInFlightRef.current = true;
         }
+        if (options.pushReceivedAt !== undefined)
+          deferredPushAtRef.current = Math.min(
+            deferredPushAtRef.current ?? options.pushReceivedAt,
+            options.pushReceivedAt,
+          );
         return projectionRef.current;
       }
       for (const supersede of Array.from(supersedeRefreshesRef.current)) supersede();
@@ -2642,6 +2653,8 @@ export function useNativeAgentSession<TMessage = unknown>({
               }
               const snapshot = await requestTranscript(true);
               if (!stillCurrent()) return;
+              // The fallback snapshot may be what first brings rows.
+              visit(scope.nodeId, environmentId)?.answer(tabId, snapshot, false);
               result = applyTranscriptUpdate(snapshot, false);
               if (result === "retry-snapshot") {
                 setTranscriptRefreshing(false);
@@ -3548,6 +3561,7 @@ export function useNativeAgentSession<TMessage = unknown>({
   useEffect(
     () => () => {
       pushFrameReceivedAt.current = null;
+      deferredPushAtRef.current = null;
     },
     [scope, pushKey, isActive],
   );
@@ -3573,19 +3587,39 @@ export function useNativeAgentSession<TMessage = unknown>({
           const before = recovery ? projectionRef.current : null;
           // While overload backoff holds reads, the frame stays pending: the
           // retry that applies it is the one that records its latency.
-          const receivedAt = readBackoff.current?.waiting ? null : pushFrameReceivedAt.current;
+          let receivedAt = readBackoff.current?.waiting ? null : pushFrameReceivedAt.current;
           if (receivedAt !== null) pushFrameReceivedAt.current = null;
+          // A frame deferred behind an earlier read is consumed by the read
+          // that actually starts (deferring again puts it back).
+          if (!readBackoff.current?.waiting && deferredPushAtRef.current !== null) {
+            receivedAt = Math.min(
+              receivedAt ?? deferredPushAtRef.current,
+              deferredPushAtRef.current,
+            );
+            deferredPushAtRef.current = null;
+          }
+          const pushed = receivedAt !== null;
           const result =
             (await refreshRef.current?.(
               context.reason === "interval"
-                ? { manual: false, round, discovery: receivedAt !== null ? "push" : "backstop" }
+                ? {
+                    manual: false,
+                    round,
+                    // Only a recovery poll under a healthy subscription can
+                    // find a change push missed; ordinary polling while push
+                    // is unhealthy is neither.
+                    discovery: pushed ? "push" : recovery ? "backstop" : undefined,
+                    ...(pushed ? { pushReceivedAt: receivedAt! } : {}),
+                  }
                 : {
                     manual: false,
                     reconcileAfterInFlight: true,
                     round,
-                    discovery: receivedAt !== null ? "push" : undefined,
+                    discovery: pushed ? "push" : undefined,
+                    ...(pushed ? { pushReceivedAt: receivedAt! } : {}),
                   },
             )) ?? null;
+          const deferred = pushed && deferredPushAtRef.current !== null;
           if (readBackoff.current?.waiting) {
             // The read was refused as overloaded; nothing was applied. Keep
             // the earliest frame time so the sample includes the wait.
@@ -3595,7 +3629,7 @@ export function useNativeAgentSession<TMessage = unknown>({
                 receivedAt,
               );
             }
-          } else if (result && receivedAt !== null) {
+          } else if (result && receivedAt !== null && !deferred) {
             pushClientFor(scope).noteObservationApplied(performance.now() - receivedAt);
           }
           if (recovery && before && result && result !== before) {

@@ -367,9 +367,15 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
     task.outputTail ??= fields.outputTail;
     task.error ??= fields.error;
   }
+  // The listing's size describes the rollout as it was when the session was
+  // materialized: true for this first hydration only. A later rehydration
+  // (after an idle eviction, perhaps after more turns) omits the size rather
+  // than report a stale one; reading the file's size again would add a disk read.
+  const rolloutBytes = rolloutSizes.get(session);
+  rolloutSizes.delete(session);
   recordTiming("claude.hydrated", performance.now() - hydrationStart, {
     openId: activeRead.getStore()?.openId,
-    rolloutBytes: rolloutSizes.get(session),
+    rolloutBytes,
     rows: normalized.messages.length,
   });
   const first = persisted[0];

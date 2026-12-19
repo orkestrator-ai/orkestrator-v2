@@ -224,7 +224,7 @@ function harness() {
     openConnectionWindow: unused as never,
     trustedRendererUrl: TRUSTED,
     nodes: {
-      open: (event, nodeId) => nodeIpc.openForRenderer(forEvent(event), nodeId),
+      open: (event, nodeId, openId) => nodeIpc.openForRenderer(forEvent(event), nodeId, openId),
       release: (event, nodeId) => nodeIpc.release(forEvent(event), nodeId),
       gateway: (event, nodeId) => nodeIpc.gateway(forEvent(event), nodeId),
       listen: (event, nodeId, name) => windows.addNodeListen(event as never, nodeId, name),
@@ -682,6 +682,34 @@ describe("node-addressed invoke and events through main", () => {
     await a.eventStreamReady("project-updated");
     expect(h.opens()).toHaveLength(2);
     expect(a.eventStreamConnection.state()).toBe("connected");
+  });
+});
+
+describe("node open timing", () => {
+  test("a renderer open logs scope.opened with its open ID and route, and leaf invokes carry the route", async () => {
+    const logs = captureLogs();
+    cleanups.push(() => logs.restore());
+    const h = harness();
+    const w = h.renderer(1);
+    const a = w.api.node("bk_a");
+    const openId = "3c2b1a0f-9e8d-4c7b-a6f5-0e1d2c3b4a59";
+    await a.eventStreamReady("", openId);
+    const opened = logs.records().filter((r) => r.event === "scope.opened");
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.fields).toMatchObject({ openId, route: "relay", folded: 0 });
+    expect(a.openRoute()).toBe("relay");
+    await a.invoke("get_projects", {});
+    // The route travels to the connection manager for desktop timing only.
+    expect((h.manager.invoke.mock.calls.at(-1) as unknown[] | undefined)?.[3]).toEqual({
+      envelope: { leafRoute: "relay" },
+    });
+    // A rebound scope names its new path; a held scope reports it without reopening.
+    w.context.contents.send("orkestrator:event", "node-scope-changed", {
+      nodeId: "bk_a",
+      path: "direct",
+    });
+    expect(a.openRoute()).toBe("direct");
+    expect(h.opens()).toHaveLength(1);
   });
 });
 

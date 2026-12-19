@@ -26,6 +26,20 @@ const commands = new Set([
 export function timingCommand(command: string) {
   return commands.has(command) ? command : undefined;
 }
+const COMMAND_NAME = /^[a-z][a-z0-9_]{1,79}$/;
+/**
+ * A label for a desktop or relay timing sample. The fixed read list always
+ * names itself; any other command is named only once the backend's own
+ * registry answered it (`answered`), so a fabricated name never becomes a
+ * label. Callers outside that rule use `timingCommand`.
+ */
+export function answeredCommand(command: string, answered: boolean) {
+  return timingCommand(command) ?? (answered && COMMAND_NAME.test(command) ? command : undefined);
+}
+/** True for a name `answeredCommand` could have produced. */
+export function isTimingLabel(command: string) {
+  return COMMAND_NAME.test(command);
+}
 export function timingId(value: unknown) {
   return typeof value === "string" &&
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value)
@@ -52,7 +66,7 @@ export interface OpenReport {
   openId: string;
   route?: "command" | "direct" | "relay";
   scopeMs?: number;
-  layout?: "prefetch" | "read" | "retained";
+  layout?: "prefetch" | "read" | "retained" | "failed";
   layoutMs?: number;
   dependenciesMs?: number;
   mountedMs?: number;
@@ -92,7 +106,7 @@ export function reportFields(input: unknown) {
     selectionMs: 0,
     route: label(r.route, ["command", "direct", "relay"]),
     scopeMs: numberField(r.scopeMs),
-    layout: label(r.layout, ["prefetch", "read", "retained"]),
+    layout: label(r.layout, ["prefetch", "read", "retained", "failed"]),
     layoutMs: numberField(r.layoutMs),
     dependenciesMs: numberField(r.dependenciesMs),
     mountedMs: numberField(r.mountedMs),

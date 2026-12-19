@@ -854,13 +854,13 @@ the UUID are recorded. Pane numbers are local to the open.
 
 | Area and event | When | Fields besides optional openId |
 | --- | --- | --- |
-| web.environment open.complete | Once after a second of settled panes, on selection change or page hide, or at 60 s for unfinished opens | Offsets from selectionMs (0), scopeMs, route (command/direct/relay), layoutMs, layout (retained/prefetch/read), dependenciesMs, mountedMs, durationMs excluding settling grace, panes and pane0…pane21 |
-| web.environment transcript.changes | First detected change, then at most once per minute plus a final dirty flush on leaving | pane, cumulative push and backstop counts for that visible interval. Use the latest sample. A changed transcript token on a frame-driven refresh counts as push. An interval discovery counts as backstop and may mean late delivery. |
+| web.environment open.complete | Once after a second of settled panes, on selection change or page hide, or at 60 s for unfinished opens. Visible agent tabs whose code is still loading hold the open until they mount (or the 60 s deadline). | Offsets from selectionMs (0), scopeMs, route (command/direct/relay), layoutMs, layout (retained/prefetch/read/failed), dependenciesMs (absent when the layout read failed), mountedMs, durationMs (the latest recorded stage), panes and pane0…pane21 |
+| web.environment transcript.changes | First detected change, then at most once per minute plus a final dirty flush on leaving | pane, push and backstop counts, cumulative for the open and pane across tab switches. Use the latest sample. A changed transcript token on a frame-driven refresh counts as push, including a frame whose read was deferred behind another. A recovery poll under a healthy subscription that finds a change counts as backstop and may mean late delivery; ordinary polling while push is unhealthy counts as neither. A tab with no registered pane (hidden by layout) publishes nothing. |
 | desktop scope.opened | Each successful renderer node open, including checks before probing and the bound gateway hello | durationMs, route, folded (0) |
-| desktop invoke.slow | ≥150 ms | command when recognized, scope (command/direct/relay), headersMs, bodyMs, parseMs, bytes of decoded JSON |
+| desktop invoke.slow | ≥150 ms | command (the read list, or any command the backend answered), scope (command/direct/relay), outcome (answered/body-failed/failed), bytes of decoded JSON. During a measured open (an openId) also headersMs, bodyMs (until the body was read or failed) and parseMs (only when parsing began). |
 | backend read.slow | Selected layout, session and progressive reads and establishment commands ≥150 ms | command, admissionMs, providerMs including reuseMs and cold spawnMs to ready (containerLaunchMs for container launch) and healthMs, trustedMs, fenceMs, statusMs, mappingMs, bridgeMs to bridge headers, bridgeBodyMs for bounded body reads and parsing, source (memory/persisted preview/provider/degraded), joined, schedulerWaitMs, sourceMs, normalizeMs, encodeMs, bytes |
-| backend relay.slow | Relayed invoke ≥150 ms through response finish | command when recognized, batch count, upstreamMs to headers, bufferMs, bufferedBytes, encodeMs, writeMs, coding, noSlot for compression fallback. Batch entries share these times. Streaming transfer is included in writeMs. |
-| bridge.claude claude.hydrated | Persisted transcript hydration | rows, rolloutBytes when supplied by the SDK |
+| backend relay.slow | Relayed invoke ≥150 ms through response finish, or close when the client disconnected | command (the read list, or a single command the leaf answered with 200), batch count, outcome (answered/upstream-failed/aborted/refused), mode (buffered/overflow/stream/pipe), upstreamMs to headers or to the upstream failure, bufferMs and bufferedBytes (whole body, or the held prefix on overflow), encodeMs, writeMs, coding, noSlot for compression fallback. Fields a path did not observe are absent, never zero. Batch entries share these times. Streaming transfer is included in writeMs. |
+| bridge.claude claude.hydrated | Persisted transcript hydration | rows, rolloutBytes for the first hydration after materialization (a rehydration after eviction omits it, since the rollout may have grown) |
 | bridge.claude claude.evicted | Sweep with evictions | scanned, evicted |
 | bridge.codex codex.attached | Reattachment | resumeMs, replayMs, rows, rolloutBytes when read from a rollout |
 
@@ -874,7 +874,10 @@ rows commit, a paint estimate), unlockedMs (authoritative state) and historyMs
 
 Slow and bridge events also have durationMs and folded. The first qualifying
 sample per event and command is logged, repeats within 60 seconds are counted
-on the next emitted sample. A shared read's starter owns its provider phases.
+on the next emitted sample. `scope.opened`, `claude.hydrated` and
+`codex.attached` are never folded: each is one user-driven open. In the totals
+`slow` counts samples of at least 150 ms for every event, and at most 128
+command labels per event get their own bucket. A shared read's starter owns its provider phases.
 See `progressive-reads.json` → `openTimings` for backend totals since startup
 (site, count, slow, maxMs), including fast reads. Push client diagnostics
 include transcriptPush and transcriptBackstop. Slow samples are biased and
@@ -883,6 +886,15 @@ cannot give an all-request median.
 For a stage summary run this in an extracted bundle or daily log directory.
 It accepts text and JSON lines and prints only medians and the ten slowest
 selection IDs with elapsed milliseconds.
+
+The timing cost on the fast path is bounded. A desktop invoke reads the clock
+twice (start and end) unless it belongs to a measured open; bridges enter an
+async context only for a request carrying the open header. The owner enters
+one for every read on the timing list, so background reads keep their phase
+split. Measured with Bun 1.4 on a Linux development host (median of 11 runs
+of 200,000 iterations): entering the context with a timing object and one
+phase added about 94 ns per read, two clock reads about 37 ns each, against a
+loopback invoke round trip of about 44 µs (0.2%).
 
 ```bash
 python3 - <<'PY'

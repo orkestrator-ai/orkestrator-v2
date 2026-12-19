@@ -114,6 +114,9 @@ function artifactConnectionToken(value: unknown): string | undefined {
 export { CODEX_RESTARTED_MID_TURN_MESSAGE } from "./sessions/thread-registry.js";
 export { patchCommandChangePart } from "./app-server-runtime-rows.js";
 
+/** Rollout size of the replay an attach just ran, read once by its timing line. */
+const attachedRolloutBytes = new WeakMap<object, number>();
+
 export class CodexRuntimeLifecycle {
   /** Continues turns the model refused for capacity. */
   readonly capacityRetry: CodexCapacityRetry;
@@ -669,13 +672,14 @@ export class CodexRuntimeLifecycle {
       context.materialized = true;
       const replayStart = performance.now();
       await this.hydrateAttachedTranscript(context, session, thread);
-      const timing = activeRead.getStore();
       const end = performance.now();
+      const rolloutBytes = attachedRolloutBytes.get(context);
+      attachedRolloutBytes.delete(context);
       recordTiming("codex.attached", end - resumeStart, {
-        openId: timing?.openId,
+        openId: activeRead.getStore()?.openId,
         resumeMs: resumed - resumeStart,
         replayMs: end - replayStart,
-        rolloutBytes: timing?.rolloutBytes,
+        rolloutBytes,
         rows: context.messages.length,
       });
       await this.synchronizeAttachedModelOverrides(context, modelsBeforeAttach);
@@ -759,6 +763,8 @@ export class CodexRuntimeLifecycle {
       // incomplete preview (and the next attach retries) instead of an
       // authoritative empty history that would overwrite a display tail.
       if (hydrated.readFailed) return;
+      if (hydrated.rolloutBytes !== undefined)
+        attachedRolloutBytes.set(context, hydrated.rolloutBytes);
       context.messages = hydrated.messages;
       // Rows noted against the retained tail name nothing in the new history.
       for (const sessionId of context.bridgeSessionIds) {

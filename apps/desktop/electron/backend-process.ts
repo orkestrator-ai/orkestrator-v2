@@ -1,4 +1,4 @@
-import { timingCommand, timingId, READ_THRESHOLD_MS } from "@orkestrator/protocol/open-timing";
+import { answeredCommand, timingId, READ_THRESHOLD_MS } from "@orkestrator/protocol/open-timing";
 import { recordTiming } from "@orkestrator/protocol/node/open-timing";
 import {
   PUSH_CHANGED_EVENT,
@@ -1034,25 +1034,46 @@ export class BackendHttpClient {
     leafRoute?: unknown,
   ): Promise<T> {
     const generation = this.credentialGeneration;
+    // Two clock reads per call (start and end) decide the threshold. The
+    // headers/body/parse boundaries cost two more, so they are taken only
+    // during a measured open (an `openId`), which bounds them to the first
+    // minute after a selection; other slow lines carry the total alone.
+    const phases = contract?.openId !== undefined;
     const started = performance.now();
-    const response = await fetch(
-      this.endpoint("/__orkestrator/invoke"),
-      this.init({
-        method: "POST",
-        headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-        body: JSON.stringify(contract ? { command, args, ...contract } : { command, args }),
-        signal,
-      }),
-    );
-    const headersAt = performance.now();
-    let payload: { result?: T; error?: string } = {};
-    let bodyAt = headersAt;
+    let headersAt: number | undefined;
+    let bodyAt: number | undefined;
+    let parsing = false;
     let text = "";
+    let payload: { result?: T; error?: string } = {};
+    let response: Response | undefined;
     try {
-      text = await response.text();
-      bodyAt = performance.now();
-      payload = JSON.parse(text);
+      response = await fetch(
+        this.endpoint("/__orkestrator/invoke"),
+        this.init({
+          method: "POST",
+          headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+          body: JSON.stringify(contract ? { command, args, ...contract } : { command, args }),
+          signal,
+        }),
+      );
+      if (phases) headersAt = performance.now();
+      try {
+        text = await response.text();
+      } finally {
+        // An interrupted transfer still ends the body phase; parsing never began.
+        if (phases) bodyAt = performance.now();
+      }
+      parsing = true;
+      try {
+        payload = JSON.parse(text);
+      } catch (error) {
+        if (response.ok)
+          throw new Error("Backend command returned malformed JSON", { cause: error });
+      }
     } catch (error) {
+      if (!response || parsing) throw error;
+      // A body that could not be read answers as before: an empty payload for
+      // a failed status, a malformed-JSON error for a successful one.
       if (response.ok) throw new Error("Backend command returned malformed JSON", { cause: error });
     } finally {
       const end = performance.now();
@@ -1063,14 +1084,18 @@ export class BackendHttpClient {
           {
             openId: contract?.openId,
             scope: leafRoute === "relay" || leafRoute === "direct" ? leafRoute : "command",
-            headersMs: headersAt - started,
-            bodyMs: bodyAt - headersAt,
-            parseMs: end - bodyAt,
-            bytes: Buffer.byteLength(text),
+            outcome: response ? (parsing ? "answered" : "body-failed") : "failed",
+            headersMs: headersAt === undefined ? undefined : headersAt - started,
+            bodyMs:
+              headersAt === undefined || bodyAt === undefined ? undefined : bodyAt - headersAt,
+            parseMs: bodyAt === undefined || !parsing ? undefined : end - bodyAt,
+            bytes: parsing ? Buffer.byteLength(text) : undefined,
           },
-          timingCommand(command),
+          // Named only when this backend's registry answered the command.
+          answeredCommand(command, response?.ok === true),
         );
     }
+    if (!response) throw new Error("Backend request failed");
     if (!response.ok) {
       // A registered code keeps its class, code and bounded details (a typed
       // incompatibility's 1005 class, or `CodedError`), so main's

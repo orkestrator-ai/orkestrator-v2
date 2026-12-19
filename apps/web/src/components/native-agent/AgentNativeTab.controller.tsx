@@ -3866,12 +3866,13 @@ export function SharedNativeAgentController({
     });
   }, [connectionState, data.environmentId, sessionStateAuthoritative, tabId]);
   const visibleRows = visibleDisplayMessageIds.length;
+  const hasRows = visibleRows > 0;
   const hasProjection = !!projection;
   useLayoutEffect(() => {
     if (!isActive || hiddenByLayout) return;
     const v = visit(composeScope.nodeId, data.environmentId);
     if (!v) return;
-    const pane = v.tab(tabId, platform, hasProjection);
+    const pane = v.tab(tabId, platform, hasProjection, visibleRows);
     if (!pane) return;
     if (sessionStateAuthoritative) {
       pane.unlockedMs ??= v.elapsed();
@@ -3880,17 +3881,7 @@ export function SharedNativeAgentController({
         pane.establishedMs = v.elapsed();
       }
     }
-    if (visibleRows && !pane.source) pane.source = "retained";
     v.settle();
-    if (!visibleRows || pane.paintedMs !== undefined || typeof requestAnimationFrame !== "function")
-      return;
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        pane.paintedMs = v.elapsed();
-        v.settle();
-      });
-    });
-    return () => cancelAnimationFrame(frame);
   }, [
     composeScope,
     data.environmentId,
@@ -3902,6 +3893,23 @@ export function SharedNativeAgentController({
     visibleRows,
     hasProjection,
   ]);
+  // The first paint of rows: two frames after rows first become visible. Row
+  // updates and authority changes do not restart it, only losing visibility
+  // or rows does.
+  useLayoutEffect(() => {
+    if (!isActive || hiddenByLayout || !hasRows || typeof requestAnimationFrame !== "function")
+      return;
+    const v = visit(composeScope.nodeId, data.environmentId);
+    const pane = v?.panes.get(tabId);
+    if (!v || !pane || pane.paintedMs !== undefined) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        pane.paintedMs ??= v.elapsed();
+        v.settle();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [composeScope, data.environmentId, tabId, isActive, hiddenByLayout, hasRows]);
   useEffect(() => {
     const opening = coordinatorOpeningPrompt;
     if (!opening || !onCoordinatorOpeningPromptSettled || !claimCoordinatorOpeningPrompt) return;

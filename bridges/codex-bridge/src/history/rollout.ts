@@ -1,4 +1,3 @@
-import { activeRead } from "@orkestrator/protocol/node/open-timing";
 /**
  * Reading Codex's own on-disk state: rollout transcripts and the session index.
  *
@@ -1185,6 +1184,8 @@ export interface PersistedSessionHydration {
    * evidence of an empty session.
    */
   transcriptStatus: TranscriptReadStatus;
+  /** Size of the rollout snapshot that was replayed, for timing logs. */
+  rolloutBytes?: number;
   /**
    * True only when a rollout exists but could not be read. A thread with no
    * rollout on disk yet is a different, genuinely empty case.
@@ -1226,8 +1227,6 @@ export async function hydrateMessagesFromPersistedSession(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const snapshot = await acquireTranscriptSnapshot(meta.transcriptPath);
     if (snapshot.status === "unavailable") break;
-    const timing = activeRead.getStore();
-    if (timing) timing.rolloutBytes = snapshot.sourceBytes;
     const messages = await replayPersistedRollout(threadId, snapshot, meta, structuredTurns);
     if (messages) {
       return {
@@ -1235,6 +1234,7 @@ export async function hydrateMessagesFromPersistedSession(
         title: meta.title,
         titleSource: meta.titleSource,
         transcriptStatus: snapshot.status,
+        rolloutBytes: snapshot.sourceBytes,
       };
     }
   }

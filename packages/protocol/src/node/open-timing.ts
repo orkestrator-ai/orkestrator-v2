@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "../logger.js";
-import { READ_THRESHOLD_MS, timingId, timingCommand } from "../open-timing.js";
+import { READ_THRESHOLD_MS, timingId, isTimingLabel } from "../open-timing.js";
 
 const log = createLogger("backend");
 const desktop = createLogger("desktop");
@@ -53,8 +53,13 @@ export function phaseEnd(
   if (t && start !== undefined) t[key] = (t[key] ?? 0) + performance.now() - start;
 }
 export const OPEN_HEADER = "x-orkestrator-open-id";
+/**
+ * A bridge route joins an open only when the backend named one. Requests
+ * without the header (every background poll) enter no async context.
+ */
 export function bridgeTiming(id: unknown, next: () => Promise<void>) {
-  return activeRead.run({ openId: timingId(id) }, next);
+  const openId = timingId(id);
+  return openId ? activeRead.run({ openId }, next) : next();
 }
 interface Stats {
   count: number;
@@ -63,8 +68,11 @@ interface Stats {
   last: number;
   folded: number;
 }
-// Only the static event and command sets can allocate a bucket. Form display
-// names when diagnostics are requested, outside the polling path.
+// Only the static event set and bounded command labels can allocate a bucket:
+// the fixed read list, or a command its backend answered (`answeredCommand`),
+// at most MAX_SITES per event. Form display names when diagnostics are
+// requested, outside the polling path.
+const MAX_SITES = 128;
 const totals = new Map<Event, Map<string | undefined, Stats>>();
 export function timingTotals() {
   return Array.from(totals, ([event, sites]) =>
@@ -76,30 +84,40 @@ export function timingTotals() {
     })),
   ).flat();
 }
+// Only slow samples of these compete for a line; the rest are counted.
+const THRESHOLDED: ReadonlySet<Event> = new Set(["read.slow", "relay.slow", "invoke.slow"]);
+// Low-volume, user-driven events: every sample is logged. Hydration and
+// reattach are one per conversation a user opens; folding them would keep
+// the first (often fast) sample of a minute and hide a later slow one.
+const UNFOLDED: ReadonlySet<Event> = new Set(["scope.opened", "claude.hydrated", "codex.attached"]);
 export function recordTiming(
   event: Event,
   durationMs: number,
   fields: Fields | ReadTiming,
   command?: string,
 ) {
-  if (command) command = timingCommand(command);
+  if (command !== undefined && !isTimingLabel(command)) command = undefined;
   let sites = totals.get(event);
   if (!sites) {
     sites = new Map();
     totals.set(event, sites);
   }
   let stats = sites.get(command);
+  if (!stats && command !== undefined && sites.size >= MAX_SITES) {
+    command = undefined;
+    stats = sites.get(command);
+  }
   if (!stats) {
     stats = { count: 0, slow: 0, maxMs: 0, last: -Infinity, folded: 0 };
     sites.set(command, stats);
   }
   stats.count++;
   stats.maxMs = Math.max(stats.maxMs, Math.round(durationMs));
-  const thresholded = event === "read.slow" || event === "relay.slow" || event === "invoke.slow";
-  if (thresholded && durationMs < READ_THRESHOLD_MS) return;
-  stats.slow++;
+  // `slow` means at or over the threshold for every event, logged or not.
+  if (durationMs >= READ_THRESHOLD_MS) stats.slow++;
+  if (THRESHOLDED.has(event) && durationMs < READ_THRESHOLD_MS) return;
   const now = performance.now();
-  if (event !== "scope.opened" && now - stats.last < 60000) {
+  if (!UNFOLDED.has(event) && now - stats.last < 60000) {
     stats.folded++;
     return;
   }

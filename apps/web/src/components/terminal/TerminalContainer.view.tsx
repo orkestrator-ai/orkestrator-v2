@@ -300,9 +300,13 @@ export function TerminalContainer({
     if (!v) return;
     scopeReady(paneLayoutScope.nodeId);
     if (hydrationStatus !== "done" || !currentEnvState) return;
-    v.report.layout ??= "retained";
-    v.report.layoutMs ??= v.elapsed();
-    v.report.dependenciesMs ??= v.elapsed();
+    // Only a layout this open never had to read is retained; a read it made
+    // (answered or failed) already recorded its own stages.
+    if (v.report.layout === undefined) {
+      v.report.layout = "retained";
+      v.report.layoutMs = v.elapsed();
+      v.report.dependenciesMs ??= v.elapsed();
+    }
     v.report.mountedMs ??= v.elapsed();
     v.settle();
   }, [isActive, paneLayoutScope, environmentId, hydrationStatus, currentEnvState]);
@@ -954,7 +958,11 @@ export function TerminalContainer({
             opening.report.layout = prefetchedLayout ? "prefetch" : "read";
             opening.report.layoutMs = opening.elapsed();
           },
-          () => undefined,
+          () => {
+            // A rejected read reused nothing: say it failed, not "retained".
+            opening.report.layout = "failed";
+            opening.report.layoutMs = opening.elapsed();
+          },
         );
       void Promise.allSettled([
         layoutAnswer,
@@ -973,7 +981,9 @@ export function TerminalContainer({
             dependenciesUnknown = true;
           }
         }
-        if (opening) opening.report.dependenciesMs = opening.elapsed();
+        // No dependencies were read for a failed layout read: leave the stage out.
+        if (opening && layoutResult.status === "fulfilled")
+          opening.report.dependenciesMs = opening.elapsed();
         const paneStore = paneLayouts.getState();
         // A stop/replacement can clear hydration and start another request
         // before this read settles. "pending" alone cannot identify it.

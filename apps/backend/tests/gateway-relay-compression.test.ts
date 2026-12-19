@@ -752,3 +752,66 @@ test("a slow relayed read joins the leaf timing without logging arguments or bod
     logs.restore();
   }
 });
+
+test("an identity relay and a failed leaf report what they observed, not defaults", async () => {
+  const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+  const { createServer } = await import("node:http");
+  const leaf = await startGateway({
+    backend: {
+      invoke: async () => {
+        await Bun.sleep(170);
+        return { value: "ok" };
+      },
+      hasCommand: () => true,
+    },
+  });
+  // A leaf that accepts the request, stalls, then drops the connection.
+  const dropping = createServer((request) => {
+    setTimeout(() => request.socket.destroy(), 200);
+  });
+  await new Promise<void>((resolve) => dropping.listen(0, "127.0.0.1", resolve));
+  const address = dropping.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP address");
+  let target = leaf.info.url;
+  const { info } = await startGateway({
+    nodeHooks: {
+      isPortalOriginAllowed: mock(() => false),
+      noteControllerContact: mock(() => undefined),
+      relayTarget: () => ({
+        baseUrl: target,
+        headers: { authorization: "Bearer " + leaf.info.token },
+      }),
+      relayWorkspaceOpen: () => true,
+    },
+  });
+  const logs = captureLogs();
+  try {
+    // A client that asks for identity goes through the plain pipe.
+    const piped = await relayedInvoke(info.url, info.token, "identity");
+    expect(piped.status).toBe(200);
+    const pipe = logs.records().find((r) => r.event === "relay.slow")?.fields;
+    expect(pipe).toMatchObject({ command: "get_projects", mode: "pipe", coding: "identity" });
+    expect(pipe?.bufferMs).toBeUndefined();
+    expect(pipe?.bufferedBytes).toBeUndefined();
+    expect(pipe?.upstreamMs as number).toBeGreaterThanOrEqual(150);
+
+    target = `http://127.0.0.1:${address.port}/`;
+    const failed = await relayedInvoke(
+      info.url,
+      info.token,
+      "gzip",
+      JSON.stringify({ command: "get_environments", args: {} }),
+    );
+    expect(failed.status).toBe(502);
+    const failure = logs
+      .records()
+      .find((r) => r.event === "relay.slow" && r.fields?.outcome === "upstream-failed")?.fields;
+    expect(failure?.upstreamMs as number).toBeGreaterThanOrEqual(180);
+    expect(failure?.writeMs as number).toBeLessThan(100);
+    expect(failure?.coding).toBeUndefined();
+  } finally {
+    logs.restore();
+    dropping.closeAllConnections();
+    await new Promise<void>((resolve) => dropping.close(() => resolve()));
+  }
+});

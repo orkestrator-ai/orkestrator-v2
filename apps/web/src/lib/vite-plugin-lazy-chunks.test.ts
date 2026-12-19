@@ -162,7 +162,7 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
     codeSplitting: { groups: [startup] },
   }).codeSplitting.groups;
   expect(preserved).toBe(startup);
-  expect(groups.map((group) => group.priority)).toEqual([3, 2, 1, 1]);
+  expect(groups.map((group) => group.priority)).toEqual([3, 3, 2, 1, 1]);
   expect(groups.every((group) => !group.includeDependenciesRecursively)).toBe(true);
 
   const matches = (id: string) =>
@@ -170,7 +170,12 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
       .filter((group) => group.test(id))
       .map(({ name }) => (typeof name === "function" ? name(id) : name));
   expect(matches(grammar)).toEqual([]);
+  const gallery = "/m/components/chat/rich/MediaGallery.tsx";
+  const viewer = "/m/components/chat/rich/useImageViewer.tsx";
+  const icon = "/n/node_modules/icons/zoom.js";
   split = reference([
+    chunk("gallery.js", { moduleIds: [gallery], imports: ["viewer.js"] }),
+    chunk("viewer.js", { moduleIds: [viewer, icon], size: LAZY_CHUNK_FLOOR + 1 }),
     chunk("icons.js", { moduleIds: [vendor] }),
     chunk("helper.js", { moduleIds: [app] }),
     chunk("grammar.js", { isDynamicEntry: true, moduleIds: [grammar] }),
@@ -180,6 +185,9 @@ test("the lazy plugin preserves startup groups and assigns only matching on-dema
       moduleSizes: { [library]: LAZY_LIBRARY_FLOOR },
     }),
   ]);
+  expect(matches(gallery)).toEqual(["image-viewer"]);
+  expect(matches(viewer)).toEqual(["image-viewer"]);
+  expect(matches(icon)).toEqual(["image-viewer"]);
   expect(matches(grammar)).toEqual(["monaco-languages"]);
   expect(matches(vendor)).toEqual(["lazy-small-vendor"]);
   expect(matches(app)).toEqual(["lazy-small-app"]);

@@ -5,6 +5,8 @@ export interface Throttle {
   /** Queue, delayed write and destination writable buffer, across both directions. */
   bufferedBytes(): number;
   peakBufferedBytes(): number;
+  /** A write to a downstream socket is waiting for drain. */
+  downstreamBlocked(): boolean;
   close(): Promise<void>;
 }
 
@@ -15,6 +17,7 @@ export async function startThrottle(
   latencyMs: number,
 ): Promise<Throttle> {
   const sockets = new Set<Socket>();
+  const blockedClients = new Set<Socket>();
   const disposers = new Set<() => void>();
   const measurements = new Set<() => number>();
   let peak = 0;
@@ -51,8 +54,10 @@ export async function startThrottle(
             queued -= chunk.byteLength;
             blocked = !target.write(chunk);
             sample();
-            if (blocked) source.pause();
-            else pull();
+            if (blocked) {
+              if (target === client) blockedClients.add(client);
+              source.pause();
+            } else pull();
             pump();
           },
           Math.max(0, sendAt - now),
@@ -60,6 +65,7 @@ export async function startThrottle(
       };
       target.on("drain", () => {
         blocked = false;
+        blockedClients.delete(target);
         pull();
         pump();
       });
@@ -87,6 +93,7 @@ export async function startThrottle(
     forward(upstream, client, rateKbps > 0 ? rateKbps / 8 : Infinity);
     const close = () => {
       for (const cleanup of cleanups) cleanup();
+      blockedClients.delete(client);
       disposers.delete(close);
       client.destroy();
       upstream.destroy();
@@ -109,6 +116,7 @@ export async function startThrottle(
     port: address.port,
     bufferedBytes,
     peakBufferedBytes: () => peak,
+    downstreamBlocked: () => blockedClients.size > 0,
     close: async () => {
       for (const dispose of disposers) dispose();
       for (const socket of sockets) socket.destroy();

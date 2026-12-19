@@ -211,7 +211,7 @@ export class StorageService {
   readonly capabilities: CapabilitiesStorage;
   /** In-place edits of queued prompts (`@orkestrator/protocol/prompt-queue-edit`). */
   readonly promptQueueEdits: PromptQueueEditsStorage;
-  /** Live composer focus that holds agent mail (`../mail-draft-focus.ts`); in memory only. */
+  /** Live composer focus that holds agent mail and queued prompts (`../mail-draft-focus.ts`); in memory only. */
   readonly mailDraftFocus = new MailDraftFocus();
 
   constructor(dataDir: string, options: { snapshots?: boolean } = {}) {
@@ -1649,8 +1649,9 @@ export class StorageService {
   markPromptQueueDispatchSubmitting(
     queueKey: string,
     requestId: string,
+    stillEligible?: () => boolean,
   ): Promise<PersistedPromptQueue | null> {
-    return this.repos.prompts.markPromptQueueDispatchSubmitting(queueKey, requestId);
+    return this.repos.prompts.markPromptQueueDispatchSubmitting(queueKey, requestId, stillEligible);
   }
 
   markPromptQueueDispatchSubmitted(
@@ -1840,6 +1841,11 @@ export class StorageService {
   }
 
   // DraftsRepository
+
+  /** Synchronous so focus and the submitted id can be checked together at provider send. */
+  readComposeDraft(draftKey: string): PersistedComposeDraft | null {
+    return this.repos.drafts.readComposeDraft(draftKey);
+  }
 
   getComposeDraft(draftKey: string): Promise<PersistedComposeDraft | null> {
     return this.repos.drafts.getComposeDraft(draftKey);

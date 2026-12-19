@@ -2247,7 +2247,7 @@ describe("NativeAgentService", () => {
         annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
       },
     ],
-  ])("holds queued work for persisted compose draft %s", async (_label, value) => {
+  ])("holds queued work only while the composer with %s is focused", async (_label, value) => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-native-draft-"));
     const storage = await createStorage(dataDir);
     await addEnvironment(storage);
@@ -2257,7 +2257,8 @@ describe("NativeAgentService", () => {
     await storage.savePromptQueue(queueKey, "env-1", [
       { id: "row-1", text: "Wait for draft", planModeEnabled: false },
     ]);
-    await storage.saveComposeDraft(draftKey, "environment", "env-1", value);
+    const saved = await storage.saveComposeDraft(draftKey, "environment", "env-1", value);
+    storage.mailDraftFocus.report("editor", 1, draftKey);
     const send = mock(async () => undefined);
     const provider = {
       agent: "claude",
@@ -2280,9 +2281,12 @@ describe("NativeAgentService", () => {
     try {
       await drain();
       expect(send).not.toHaveBeenCalled();
-      await storage.deleteComposeDraft(draftKey);
+      // Switching to another tab leaves the old draft in storage.
+      storage.mailDraftFocus.report("editor", 2, `${draftKey}-other`);
       await drain();
       expect(send).toHaveBeenCalledTimes(1);
+      expect(await storage.getComposeDraft(draftKey)).toEqual(saved);
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([]);
     } finally {
       await service.shutdown();
       await fs.rm(dataDir, { recursive: true, force: true });

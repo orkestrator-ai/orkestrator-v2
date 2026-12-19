@@ -620,7 +620,7 @@ while the bridge that ran the turn is still up.
 
 | Observation | Request state |
 | --- | --- |
-| In queue | `queued`, with a hold reason: unsent chat draft, environment stopped, earlier parked prompt, agent busy, destination deleted |
+| In queue | `queued`, with a hold reason: focused chat draft, environment stopped, earlier parked prompt, agent busy, destination deleted |
 | In flight | `dispatching` |
 | Queue dispatch error for this id | `queued`, held `dispatch-rejected`; the queue stays parked for the user — **Retry** (same id) or **Cancel** |
 | Removed from the chat queue (queue tombstone) | `cancelled` (`cancelSource: "chat-queue"`) |

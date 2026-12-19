@@ -471,46 +471,72 @@ describe("PromptQueueDrainer", () => {
     }
   });
 
-  test("never types over a draft the user is still writing", async () => {
+  test.each([
+    { text: "half-written thought", annotations: [] },
+    { text: "", annotations: [{ id: "reference-1", text: "selected text", comment: "" }] },
+  ])("only a focused draft holds a queued tmux prompt (%p)", async (content) => {
     const context = await harness();
     try {
       await enqueue(context.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
-      await context.storage.saveComposeDraft(DRAFT_KEY, "environment", ENVIRONMENT_ID, {
-        text: "half-written thought",
-        mentions: [],
-        attachments: [],
-      });
-
+      const saved = await context.storage.saveComposeDraft(
+        DRAFT_KEY,
+        "environment",
+        ENVIRONMENT_ID,
+        {
+          ...content,
+          mentions: [],
+          attachments: [],
+        },
+      );
+      context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
       await context.drainer.drainAll();
-
-      expect(context.submits()).toHaveLength(0);
+      expect(context.calls).toEqual([]);
       expect((await context.queue())?.messages).toHaveLength(1);
+
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      expect(context.submits()[0]?.args.text).toBe("Queued");
+      expect(await context.storage.getComposeDraft(DRAFT_KEY)).toEqual(saved);
     } finally {
       await context.dispose();
     }
   });
 
-  test("never types over an annotation-only draft", async () => {
+  test("focus before the first save holds after the probe and at the tmux submission boundary", async () => {
     const context = await harness();
     try {
       await enqueue(context.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
-      await context.storage.saveComposeDraft(DRAFT_KEY, "environment", ENVIRONMENT_ID, {
-        text: "",
-        mentions: [],
-        attachments: [],
-        annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
-      });
-
+      context.onStatus = async () => context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
       await context.drainer.drainAll();
-
       expect(context.submits()).toHaveLength(0);
       expect((await context.queue())?.messages).toHaveLength(1);
+
+      context.onStatus = undefined;
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      const mark = context.storage.markPromptQueueDispatchSubmitting.bind(context.storage);
+      context.storage.markPromptQueueDispatchSubmitting = async (...args) => {
+        context.storage.mailDraftFocus.report("editor", 3, DRAFT_KEY);
+        return mark(...args);
+      };
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(0);
+      const reserved = (await context.queue())?.inFlight;
+      expect(reserved?.requestId).toBe("m-1");
+      expect(reserved?.submittingAt).toBeUndefined();
+
+      context.storage.markPromptQueueDispatchSubmitting = mark;
+      context.storage.mailDraftFocus.report("editor", 4, null);
+      await context.drainer.drainAll();
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      expect((await context.queue())?.inFlight).toBeUndefined();
     } finally {
       await context.dispose();
     }
   });
 
-  test("fails closed for malformed or unreadable durable drafts", async () => {
+  test("unfocused malformed or unreadable durable drafts cannot block delivery", async () => {
     const malformed = await harness();
     try {
       await enqueue(malformed.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
@@ -520,7 +546,7 @@ describe("PromptQueueDrainer", () => {
         attachments: [],
       });
       await malformed.drainer.drainAll();
-      expect(malformed.submits()).toHaveLength(0);
+      expect(malformed.submits()).toHaveLength(1);
     } finally {
       await malformed.dispose();
     }
@@ -532,8 +558,8 @@ describe("PromptQueueDrainer", () => {
         throw new Error("draft store unavailable");
       };
       await unreadable.drainer.drainAll();
-      expect(unreadable.submits()).toHaveLength(0);
-      expect((await unreadable.queue())?.messages).toHaveLength(1);
+      expect(unreadable.submits()).toHaveLength(1);
+      expect((await unreadable.queue())?.messages).toEqual([]);
     } finally {
       await unreadable.dispose();
     }

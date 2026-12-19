@@ -21,8 +21,8 @@ interface Ordering {
 }
 
 /**
- * Shared by native and tmux mail on one backend, independent of draft
- * persistence. Ordering history is kept apart from the live holds: a hold
+ * Native and tmux mail and prompt queues share this state on each backend.
+ * Ordering history is separate from both draft persistence and live holds. A hold
  * expires 12 seconds after its last renewal, but the editor's sequence is
  * remembered for ten minutes, so a late report never outranks a newer one.
  */

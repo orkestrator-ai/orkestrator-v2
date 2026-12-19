@@ -26,7 +26,7 @@ import {
 export { rememberedDestinationTabId };
 
 const HOLD_LABELS: Record<WebAnnotationDestinationOption["holds"][number], string> = {
-  "compose-draft": "An unsent draft in this chat will hold the queue",
+  "compose-draft": "Delivery waits while the draft has focus",
   "parked-dispatch": "An earlier prompt needs attention before this runs",
   "queued-prompts": "Queued prompts run first",
 };

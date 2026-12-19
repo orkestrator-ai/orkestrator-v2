@@ -768,7 +768,7 @@ export class PromptsRepository {
       > | null>(queueKey, (previous) => {
         if (!previous) return { result: null };
         // A transfer may have installed a draft and changed the head after
-        // the drainer checked occupancy. Start over with both fresh snapshots.
+        // the drainer checked focus. Start over with the current head.
         if (expectedRevision !== undefined && previous.revision !== expectedRevision)
           return { result: null };
         if (previous.dispatchError) return { result: null };
@@ -828,8 +828,9 @@ export class PromptsRepository {
   async markPromptQueueDispatchSubmitting(
     queueKey: string,
     requestId: string,
+    stillEligible?: () => boolean,
   ): Promise<PersistedPromptQueue | null> {
-    return this.markPromptQueueDispatchBoundary(queueKey, requestId, "submittingAt");
+    return this.markPromptQueueDispatchBoundary(queueKey, requestId, "submittingAt", stillEligible);
   }
 
   /** Records that tmux accepted a fenced prompt so acknowledgement can retry safely. */
@@ -844,6 +845,7 @@ export class PromptsRepository {
     queueKey: string,
     requestId: string,
     field: "submittingAt" | "submittedAt",
+    stillEligible?: () => boolean,
   ): Promise<PersistedPromptQueue | null> {
     if (!isNonBlankString(queueKey) || !isNonBlankString(requestId)) {
       throw new Error("Prompt queue dispatch identity must not be blank");
@@ -859,6 +861,7 @@ export class PromptsRepository {
             throw new Error("Prompt queue dispatch was not fenced before submission");
           }
           if (previous.inFlight[field] !== undefined) return { result: previous };
+          if (stillEligible?.() === false) return { result: null };
           const saved: PersistedPromptQueue = {
             ...previous,
             inFlight: {

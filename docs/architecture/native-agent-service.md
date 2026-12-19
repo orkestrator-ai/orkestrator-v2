@@ -236,7 +236,11 @@ queued copy, the provider's receipt or a parked record. An inherited model
 the session's model as the refused send did. The busy enqueue records the
 user's interaction once, and a replay or the delivery does not. A tab that
 retries a send whose reply was lost reuses the draft's request ID through
-this path even when it now shows the running turn. A persisted composer draft
+this path even when it now shows the running turn.
+
+As with [agent mail](agent-messaging.md), a draft pauses the queue only
+while the nonempty input has focus in a visible tab of the active environment.
+The drain checks focus again just before sending. A persisted composer draft
 that still names the queued, or already delivered, request ID is that send's
 leftover copy and does not hold the queue. It is not deleted.
 

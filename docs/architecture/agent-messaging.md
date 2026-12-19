@@ -498,9 +498,10 @@ active environment. In a desktop split that includes a pane reached by
 keyboard, which does not own global shortcuts; a pane the mobile switcher
 covers does not hold. Text, mentions, attachments and annotations count.
 Moving focus elsewhere, switching tabs or environments, or leaving the window
-releases the hold. The next mail pass can deliver without changing the draft.
-Queued user prompts keep their own saved-draft checks and their priority over
-mail.
+releases the hold. The next delivery pass can send queued user prompts
+and agent mail without changing the draft. Queued prompts take priority
+over mail. A native draft that still names a queued or already delivered
+request is a copy of that submission and does not hold the queue.
 
 The editor reports only its draft key, editor ID and sequence to its node
 through `report_mail_draft_focus`. Each editor renews every four seconds

@@ -4971,9 +4971,9 @@ nobody answers, and startup never opens a window. The annotation spec also
 renders the real Notes column beside the native view. It checks the view's
 bounds at app zoom 0.8, 1 and 1.25, overlays, the narrow Preview/Notes switch
 at app zoom 1.5, and keyboard traversal for create and send. The held Discuss
-request is cancelled and verified absent from the queue before its compose-draft
-hold is removed;
-a profile-local Codex probe refuses and records accidental provider launches.
+request is cancelled and verified absent from the queue before the test
+releases its simulated composer focus. A profile-local Codex probe refuses
+and records accidental provider launches.
 Capture pixels are compared with the target at preview zoom 0.8, 1 and 1.5 in
 both fixed and Notes-offset views, at natural DPR and forced DPR 1 and 2 with
 `--force-device-scale-factor`. Views stay small enough to assert native image

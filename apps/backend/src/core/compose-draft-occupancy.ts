@@ -1,5 +1,9 @@
+import type { PersistedNativeAgentSession, PersistedPromptQueue } from "./models.js";
+import type { StorageService } from "./storage/service.js";
+
 /**
- * Whether a persisted compose draft must hold background work behind the user.
+ * Whether a persisted draft occupies the composer for transfers and sign-in recovery.
+ * Automatic queue delivery uses live editor focus instead.
  *
  * Unknown and malformed shapes fail closed. `annotations` is optional for
  * drafts written by older renderers, but when present it must be an array and
@@ -33,4 +37,31 @@ export function composeDraftSubmittedRequestId(value: unknown): string | undefin
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
   const requestId = (metadata as Record<string, unknown>).requestId;
   return typeof requestId === "string" && requestId.trim().length > 0 ? requestId : undefined;
+}
+
+/**
+ * A live editor can hold the queue before its first save. Only read storage
+ * to recognize a submitted copy left behind after a busy send. A request
+ * already queued or delivered must never wait on its own copy.
+ */
+export function nativeDraftHoldsQueue(
+  storage: Pick<StorageService, "mailDraftFocus" | "readComposeDraft">,
+  draftKey: string,
+  queue: PersistedPromptQueue | null,
+  session: PersistedNativeAgentSession | null,
+): boolean {
+  if (!storage.mailDraftFocus.holds(draftKey)) return false;
+  const submitted = composeDraftSubmittedRequestId(storage.readComposeDraft(draftKey)?.value);
+  if (!submitted) return true;
+  return (
+    queue?.inFlight?.requestId !== submitted &&
+    !queue?.messages.some(
+      (message) =>
+        typeof message === "object" &&
+        message !== null &&
+        "id" in message &&
+        message.id === submitted,
+    ) &&
+    !session?.dispatchedRequestIds?.includes(submitted)
+  );
 }

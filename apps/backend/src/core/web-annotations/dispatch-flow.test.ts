@@ -426,6 +426,7 @@ describe("web annotation request flow (real queue and adapter)", () => {
     const draftValue = { text: "my unsent chat draft", mentions: [], attachments: [] };
     await storage.saveComposeDraft(draftKey(ENV_A), "environment", ENV_A, draftValue);
     const before = await storage.getComposeDraft(draftKey(ENV_A));
+    storage.mailDraftFocus.report("editor", 1, draftKey(ENV_A));
     const x = await note(ENV_A, "Reword the banner");
     await sendRequest(ENV_A, [x.annotationId], "req-flow-5");
     await service.reconcileOnce();

@@ -92,3 +92,44 @@ test("focus that returns while the turn is being prepared keeps mail out of the 
     },
   );
 });
+
+test("a queued prompt keeps its request id if focus returns just before provider send", async () => {
+  const stub = createProviderStub("claude");
+  const queueKey = `claude\0${identity.logicalSessionKey}`;
+  let focusDuringCapture: (() => void) | undefined;
+  const hooks: NativeAgentChangeTrackingHooks = {
+    prepareTurnStart: async () => {
+      focusDuringCapture?.();
+      return { kind: "untracked" };
+    },
+    markTurnDispatched: () => undefined,
+    noteProviderObserved: () => undefined,
+    noteFork: () => undefined,
+  };
+  await withService(
+    {
+      prefix: "native-queue-focus-race-",
+      provider: async () => stub.provider,
+      changeTracking: () => hooks,
+    },
+    async ({ storage, service }) => {
+      const session = await service.ensureSession(identity);
+      focusDuringCapture = () => storage.mailDraftFocus.report("editor", 1, draftKey);
+      await storage.savePromptQueue(queueKey, identity.environmentId, [
+        { id: "queued", text: "Queued prompt" },
+      ]);
+      await service.drainPromptQueueForSession(identity);
+      expect(stub.send).not.toHaveBeenCalled();
+      expect((await storage.getPromptQueue(queueKey))?.inFlight?.requestId).toBe("queued");
+      expect((await storage.getNativeAgentSession(session.key))?.pendingDispatch).toBeUndefined();
+
+      focusDuringCapture = undefined;
+      storage.mailDraftFocus.report("editor", 2, null);
+      await service.drainPromptQueueForSession(identity);
+      await service.drainPromptQueueForSession(identity);
+      expect(stub.send).toHaveBeenCalledTimes(1);
+      expect(stub.send.mock.calls[0]?.[2].requestId).toBe("queued");
+      expect((await storage.getPromptQueue(queueKey))?.inFlight).toBeUndefined();
+    },
+  );
+});

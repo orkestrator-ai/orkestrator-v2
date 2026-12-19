@@ -9,7 +9,6 @@ import type { StorageService } from "./storage/index.js";
 import type { Environment } from "./models.js";
 import { isGeneratedEnvironmentName } from "./environments/index.js";
 import { promptQueueHeadHeldByEdit } from "@orkestrator/protocol/prompt-queue-edit";
-import { composeDraftHoldsQueue } from "./compose-draft-occupancy.js";
 import { recurringWorkMetrics } from "./recurring/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -346,11 +345,9 @@ export class PromptQueueDrainer {
       return;
     }
 
-    // The composer owns the pane while the user is mid-draft. Draining under it
-    // would type the queued prompt into whatever they are still writing.
     const draftKey = `${TMUX_AGENT}:${queue.environmentId}:${encodeURIComponent(stateKey)}`;
-    const draft = await this.storage.getComposeDraft(draftKey);
-    if (this.composeDraftHoldsQueue(draft?.value)) return;
+    const draftHeld = () => this.storage.mailDraftFocus.holds(draftKey);
+    if (draftHeld()) return;
 
     let status = await this.invoke<TmuxStatusSnapshot | null>("claude_tmux_status", {
       environmentId: target.environmentId,
@@ -373,11 +370,7 @@ export class PromptQueueDrainer {
     // picks the queue up. Backing off here would delay it for no reason.
     if (status.busy === true) return;
 
-    if (this.stopped) return;
-    // Re-read the draft: the whole point of the interlock is the window between
-    // the first check and taking the head.
-    const latestDraft = await this.storage.getComposeDraft(draftKey);
-    if (this.composeDraftHoldsQueue(latestDraft?.value)) return;
+    if (this.stopped || draftHeld()) return;
 
     const reservation = await this.storage.reservePromptQueueHeadForDispatch(
       queueKey,
@@ -419,11 +412,10 @@ export class PromptQueueDrainer {
 
     // Revalidate every durable routing fact after reservation. Environment
     // deletion and queue replacement can both race the earlier asynchronous
-    // status/draft checks.
-    const [latestEnvironment, latestQueue, finalDraft] = await Promise.all([
+    // status check.
+    const [latestEnvironment, latestQueue] = await Promise.all([
       this.storage.getEnvironment(target.environmentId),
       this.storage.getPromptQueue(queueKey),
-      this.storage.getComposeDraft(draftKey),
     ]);
     if (
       !latestEnvironment ||
@@ -440,11 +432,8 @@ export class PromptQueueDrainer {
       this.clearBackoff(queueKey);
       return;
     }
-    if (this.composeDraftHoldsQueue(finalDraft?.value)) {
-      // The reservation stays durable and will be revisited after the draft is
-      // cleared. It has not crossed the irreversible submission boundary.
-      return;
-    }
+    // A reserved head stays durable until focus moves away.
+    if (draftHeld()) return;
     const message = reservation.message as Record<string, unknown>;
     const attachments = parseTmuxPromptAttachments(message.attachments);
     if (!nonBlank(message.text) && attachments.length === 0) {
@@ -459,9 +448,11 @@ export class PromptQueueDrainer {
       latestEnvironment.containerId ?? undefined,
     );
     await this.renameEnvironmentFromFirstPrompt(latestEnvironment, prompt);
+    // Recheck inside the queue write after naming and waiting for the lease.
     const submitting = await this.storage.markPromptQueueDispatchSubmitting(
       queueKey,
       reservation.requestId,
+      () => !draftHeld(),
     );
     if (
       submitting?.inFlight?.requestId !== reservation.requestId ||
@@ -525,16 +516,6 @@ export class PromptQueueDrainer {
   private clearBackoff(queueKey: string): void {
     this.queueAttempts.delete(queueKey);
     this.queueRetryAt.delete(queueKey);
-  }
-
-  /**
-   * A draft that cannot be read is treated as holding the composer.
-   *
-   * Failing closed is the safe direction: the cost is a queue that waits, and
-   * the alternative is typing over what the user is writing.
-   */
-  private composeDraftHoldsQueue(value: unknown): boolean {
-    return composeDraftHoldsQueue(value);
   }
 
   private async renameEnvironmentFromFirstPrompt(

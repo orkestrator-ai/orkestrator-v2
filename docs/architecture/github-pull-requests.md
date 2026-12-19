@@ -292,8 +292,9 @@ session and the queue:
   not, because the prompt may be running.
 - A running or blocked tab, or one with prompts already waiting, gets it through
   the durable prompt queue, so it runs when that work ends and overtakes nothing.
-  It never steers or interrupts. Repeated submissions with the same request key join the original run. A draft in that tab's composer holds the queue, as
-  it does for any queued prompt.
+  It never steers or interrupts. Repeated submissions with the same request key join the original run. As with
+  any queued prompt, a draft holds delivery only while its composer has focus
+  in the active tab and environment.
 - `NativeAgentService.promptReadiness` answers `unavailable` for a missing
   session, a tab being closed, a parked dispatch or queue, and a provider session
   that is gone. A failed session with an ordinary backlog is also unavailable,

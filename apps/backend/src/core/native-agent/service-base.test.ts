@@ -2172,7 +2172,7 @@ describe("NativeAgentService", () => {
     );
   });
 
-  test("rechecks the persisted compose draft after an asynchronous status lookup", async () => {
+  test("rechecks focus on an unsaved draft after an asynchronous status lookup", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-native-draft-race-"));
     const storage = await createStorage(dataDir);
     await addEnvironment(storage);
@@ -2218,11 +2218,7 @@ describe("NativeAgentService", () => {
     try {
       const pendingDrain = drain();
       await statusEntered;
-      await storage.saveComposeDraft(draftKey, "environment", "env-1", {
-        text: "created during status",
-        mentions: [],
-        attachments: [],
-      });
+      storage.mailDraftFocus.report("editor", 1, draftKey);
       releaseStatus?.();
       await pendingDrain;
 
@@ -2231,7 +2227,7 @@ describe("NativeAgentService", () => {
         messages: [{ id: "row-1" }],
       });
 
-      await storage.deleteComposeDraft(draftKey);
+      storage.mailDraftFocus.report("editor", 2, null);
       await drain();
       expect(send).toHaveBeenCalledTimes(1);
     } finally {

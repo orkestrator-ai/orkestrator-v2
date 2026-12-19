@@ -25,7 +25,7 @@ export function mailBenchmarkFixture(root: string, response?: () => Response) {
     events.push(event);
     appendFileSync(path.join(root, "events"), `${event}\n`);
   };
-  let draft = false;
+  let focused = false;
   let counter = 10;
   let origin = "";
   const runtime = {
@@ -41,8 +41,7 @@ export function mailBenchmarkFixture(root: string, response?: () => Response) {
         if (command === "claude_tmux_stop") record(`stop:${args.tabId}:${cleanup}`);
         if (command === "enqueue_prompt_queue_message") record("prompt-enqueued");
         if (command === "launch_terminal_job") record(`launch:${args.tabId}`);
-        if (command === "save_compose_draft") draft = true;
-        if (command === "delete_compose_draft") draft = false;
+        if (command === "report_mail_draft_focus") focused = args.draftKey !== null;
         const result =
           command === "get_projects"
             ? [{ id: "project" }]
@@ -53,7 +52,7 @@ export function mailBenchmarkFixture(root: string, response?: () => Response) {
                 : command === "send_agent_mail"
                   ? { id: "message" }
                   : command === "get_agent_mail_status"
-                    ? { injectedAt: draft ? undefined : "now" }
+                    ? { injectedAt: focused ? undefined : "now" }
                     : {};
         return result as T;
       },
@@ -83,7 +82,7 @@ export function mailBenchmarkFixture(root: string, response?: () => Response) {
       return {
         ...fake,
         callsWith: (marker: string) =>
-          marker.endsWith("-held") && draft
+          marker.endsWith("-held") && focused
             ? []
             : [
                 {

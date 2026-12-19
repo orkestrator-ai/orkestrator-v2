@@ -345,6 +345,7 @@ describe("NativeAgentPromptQueueDispatcher restored legacy claims", () => {
         expect(host.dispatchPrompt).toHaveBeenCalledTimes(1);
         expect(host.dispatchPrompt).toHaveBeenCalledWith(
           expect.objectContaining({ requestId: head.id, prompt: "recovered" }),
+          expect.any(Function),
         );
         await dispatcher.forTesting().drainPromptQueues();
         expect(host.dispatchPrompt).toHaveBeenCalledTimes(1);
@@ -380,6 +381,7 @@ test("conversation-bound corrections require an existing binding and keep the se
         mode: undefined,
         requireProviderSessionId: "provider-1",
       }),
+      expect.any(Function),
     );
     expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([]);
     expect((await storage.getNativeAgentSession(sessionKey))?.controls?.mode).toBe("plan");
@@ -466,6 +468,7 @@ describe("NativeAgentPromptQueueDispatcher after a restart-interrupted turn", ()
       expect(host.dispatchPrompt).toHaveBeenCalledTimes(1);
       expect(host.dispatchPrompt).toHaveBeenLastCalledWith(
         expect.objectContaining({ requestId: "queued" }),
+        expect.any(Function),
       );
       // Sent on the first pass: no back-off was counted and nothing was parked.
       expect(dispatcher.forTesting().queueAttempts.has(queueKey)).toBe(false);

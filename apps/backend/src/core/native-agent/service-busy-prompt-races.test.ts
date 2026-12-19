@@ -96,11 +96,7 @@ describe("overlapping retries of one request id", () => {
         await Promise.all(collaborators(service).promptQueues.pendingDrains());
         // A draft being written keeps the background drain off the
         // reservation below, so only the replay could send it.
-        await storage.saveComposeDraft(draftKey, "environment", identity.environmentId, {
-          text: "Next thought",
-          mentions: [],
-          attachments: [],
-        });
+        storage.mailDraftFocus.report("editor", 1, draftKey);
         const queue = await storage.getPromptQueue(queueKey);
         await storage.reservePromptQueueHeadForDispatch(queueKey, queue!.revision);
         expect((await storage.getPromptQueue(queueKey))?.inFlight?.requestId).toBe(input.requestId);
@@ -310,7 +306,7 @@ describe("a composer draft left behind after the busy fallback", () => {
     metadata: requestId ? { requestId } : {},
   });
 
-  test("the submitted draft does not hold its own queued copy; a newer draft still holds the queue", async () => {
+  test("the submitted draft does not hold its own queued copy; a newer focused draft still holds the queue", async () => {
     let running = false;
     const stub = createProviderStub("claude", {
       status: async () => (running ? "running" : "idle"),
@@ -326,8 +322,9 @@ describe("a composer draft left behind after the busy fallback", () => {
       { prefix: "native-busy-draft-", provider: async () => stub.provider },
       async ({ service, storage }) => {
         const context = { nativeAgents: service, storage } as CommandContext;
-        // What a renderer persists before it dispatches; it then stops
-        // before it can clear the draft.
+        // A stopped renderer can leave both its submitted draft and an
+        // unexpired focus report behind.
+        storage.mailDraftFocus.report("editor", 1, draftKey);
         await storage.saveComposeDraft(
           draftKey,
           "environment",

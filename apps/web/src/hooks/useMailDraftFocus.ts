@@ -10,8 +10,8 @@ import { createUuid } from "@/lib/uuid";
 const COMMAND = reportMailDraftFocusCommand.name;
 
 /**
- * Reports, renews and releases the mail hold of one composer. Only a tab laid
- * out on screen supplies a key, and only while its draft has content; the
+ * Reports, renews and releases one composer’s hold on mail and queued prompts.
+ * Only a visible tab with a nonempty draft supplies a key. The
  * hold itself is taken only while that composer's input has keyboard focus in
  * a visible, focused window, so a split pane the person tabbed into holds as
  * well as one they clicked.

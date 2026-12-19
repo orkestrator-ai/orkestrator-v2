@@ -1,3 +1,9 @@
+import {
+  idleTranscriptTail,
+  IDLE_TAIL_ROWS,
+  IDLE_TAIL_BYTES,
+  IDLE_TAIL_TOTAL_BYTES,
+} from "./idle-transcript-tail.js";
 import { describe, expect, jest, mock, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1335,6 +1341,64 @@ describe("evictIdleHydratedTranscripts", () => {
     expect(rehydrated.map((message) => message.id)).toEqual([U1, A1, A2, U2]);
     expect(state.persistedMessagesLoaded).toBe(true);
     expect(mockSdkGetSessionMessages).toHaveBeenCalledTimes(2);
+  });
+
+  test("retains a contiguous suffix bounded by row count and UTF-8 bytes", async () => {
+    const state = await hydratedIdleSession();
+    const sample = state.messages[0]!;
+    state.messages = Array.from({ length: IDLE_TAIL_ROWS + 2 }, (_, i) => ({
+      ...sample,
+      id: String(i),
+      sdkUuid: String(i),
+    }));
+    const expected = state.messages.slice(-IDLE_TAIL_ROWS);
+    markStale(state);
+    evictIdleHydratedTranscripts();
+    expect(idleTranscriptTail(state)?.messages).toEqual(expected);
+    await hydratePersistedSessionMessages(state.id);
+    expect(idleTranscriptTail(state)).toBeUndefined();
+    state.messages[2]!.content = "界".repeat(Math.ceil(IDLE_TAIL_BYTES / 3));
+    markStale(state);
+    evictIdleHydratedTranscripts();
+    expect(idleTranscriptTail(state)?.messages.map((m) => m.id)).toEqual([U2]);
+  });
+
+  test("excludes a live-only notice without inventing a rollout id", async () => {
+    const state = await hydratedIdleSession();
+    state.messages.push({
+      ...state.messages.at(-1)!,
+      role: "system",
+      id: "generated",
+      sdkUuid: undefined,
+    });
+    markStale(state);
+    evictIdleHydratedTranscripts();
+    expect(idleTranscriptTail(state)?.messages.map((m) => m.id)).toEqual([U1, A1, A2, U2]);
+  });
+
+  test("drops the least recently read previews across sweeps and invalidates their tokens", async () => {
+    const sessions = [];
+    const now = Date.now();
+    const capacity = IDLE_TAIL_TOTAL_BYTES / IDLE_TAIL_BYTES;
+    for (let i = 0; i < capacity + 1; i++) {
+      const state = await hydratedIdleSession();
+      state.messages.at(-1)!.content = "x".repeat(IDLE_TAIL_BYTES - 512);
+      state.lastAccessedAt = now - IDLE_TRANSCRIPT_EVICTION_MS - (i === 1 ? 1000 : 100) + i;
+      sessions.push(state);
+      if (i === 1) evictIdleHydratedTranscripts(now);
+    }
+    const oldest = sessions[1]!;
+    const epoch = oldest.transcriptEpoch;
+    expect(idleTranscriptTail(oldest)).toBeDefined();
+    evictIdleHydratedTranscripts(now);
+    expect(idleTranscriptTail(oldest)).toBeUndefined();
+    expect(oldest.transcriptEpoch).not.toBe(epoch);
+    expect(idleTranscriptTail(sessions[0]!)).toBeDefined();
+    const tails = sessions.flatMap((s) => idleTranscriptTail(s) ?? []);
+    expect(tails).toHaveLength(capacity);
+    expect(tails.reduce((sum, tail) => sum + tail.bytes, 0)).toBeLessThanOrEqual(
+      IDLE_TAIL_TOTAL_BYTES,
+    );
   });
 
   test("keeps timestamp-less task settlement positioned after eviction and re-hydration", async () => {

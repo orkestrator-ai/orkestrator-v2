@@ -7,6 +7,7 @@ import {
   bridgeTranscriptRouteBody,
   type BridgeTranscriptSource,
 } from "@orkestrator/protocol/node/bridge-transcript-routes";
+import { idleTranscriptTail } from "../services/idle-transcript-tail.js";
 import { earlierHistoryFor } from "../services/earlier-history.js";
 import {
   getSessionMessages,
@@ -58,7 +59,7 @@ export function claudeTranscriptSource(
   return {
     needsHydration,
     source: {
-      messages,
+      messages: needsHydration ? (idleTranscriptTail(sessionData)?.messages ?? messages) : messages,
       sessionIdentity: id,
       generation,
       // The prefix keeps the long-standing preview/hydrated distinction

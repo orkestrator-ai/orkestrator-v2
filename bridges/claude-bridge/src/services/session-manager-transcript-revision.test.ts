@@ -572,7 +572,11 @@ describe("GET /session/:id/transcript revisions", () => {
 
     const evicted = await readTranscript(app, state.id, hydrated.token);
     const evictedValue = snapshot(evicted);
-    expect(evictedValue).toMatchObject({ complete: false, freshness: "cached", messages: [] });
+    expect(evictedValue).toMatchObject({
+      complete: false,
+      freshness: "cached",
+      messages: hydratedValue.messages,
+    });
     expect(evictedValue.contentEpoch).not.toBe(hydratedValue.contentEpoch);
 
     release();

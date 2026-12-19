@@ -27,6 +27,7 @@
  * and its marker: a read in that gap would pair new content with an old
  * token, which the reader would then cache as current.
  */
+import { forgetIdleTranscriptTail } from "./idle-transcript-tail.js";
 import type { NormalizedMessage, SessionState } from "../types/index.js";
 
 let lastStamp = 0;
@@ -63,6 +64,7 @@ export function markTranscriptChanged(session: SessionState): void {
  */
 export function resetTranscriptEpoch(session: SessionState): void {
   // Ids noted against the previous history name nothing in the new one.
+  forgetIdleTranscriptTail(session);
   session.revisedRows?.clear();
   session.transcriptEpoch = nextStamp();
   session.transcriptRevision = nextStamp();

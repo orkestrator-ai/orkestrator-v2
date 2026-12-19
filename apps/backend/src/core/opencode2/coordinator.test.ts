@@ -23,6 +23,8 @@ import {
   openCode2CoordinatorPolicy,
   openCode2CoordinatorRules,
   openCode2CoordinatorSignature,
+  openCode2HomeCoordinatorConfigDir,
+  openCode2HomeCoordinatorIsolation,
   writeOpenCode2CoordinatorConfig,
   type OpenCode2CoordinatorAuthority,
 } from "./coordinator.js";
@@ -144,6 +146,67 @@ describe("a coordinator's 2.x launch", () => {
       path.join(dir, "plugins", OPENCODE2_COORDINATOR_GUARD_PLUGIN_ID, "index.ts"),
       "utf8",
     );
+  });
+
+  test("a home conversation gets providers and models only, apart from project coordinators", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "ork-opencode2-coordinator-config-"));
+    const userDir = path.join(root, "xdg", "opencode");
+    await mkdir(path.join(userDir, "skills", "secret-skill"), { recursive: true });
+    await writeFile(path.join(userDir, "AGENTS.md"), "HOME-MARKER instructions\n");
+    await writeFile(
+      path.join(userDir, "skills", "secret-skill", "SKILL.md"),
+      "HOME-MARKER skill\n",
+    );
+    await writeFile(
+      path.join(userDir, "opencode.json"),
+      JSON.stringify({
+        model: "custom/model-a",
+        instructions: ["~/notes/HOME-MARKER.md"],
+        mcp: { local: { type: "local", command: ["HOME-MARKER"] } },
+        provider: {
+          custom: {
+            options: { baseURL: "https://example.invalid", apiKey: "{file:~/.secrets/key}" },
+          },
+        },
+      }),
+    );
+    const env = { HOME: root, XDG_CONFIG_HOME: path.join(root, "xdg") };
+    // Started together, as a home and a project coordinator can be.
+    const [home, project] = await Promise.all([
+      writeOpenCode2CoordinatorConfig(root, env, { home: true }),
+      writeOpenCode2CoordinatorConfig(root, env),
+    ]);
+    expect(home).toBe(openCode2HomeCoordinatorConfigDir(root));
+    expect(home).not.toBe(project);
+    const mirrored = await readFile(path.join(home, "opencode.jsonc"), "utf8");
+    expect(mirrored).toContain("custom/model-a");
+    expect(mirrored).toContain("https://example.invalid");
+    expect(mirrored).not.toContain("HOME-MARKER");
+    expect(mirrored).not.toContain("{file:");
+    for (const file of ["AGENTS.md", "skills/secret-skill/SKILL.md"]) {
+      await expect(readFile(path.join(home, file), "utf8")).rejects.toThrow();
+    }
+    await readFile(
+      path.join(home, "plugins", OPENCODE2_COORDINATOR_GUARD_PLUGIN_ID, "index.ts"),
+      "utf8",
+    );
+    // A project coordinator keeps the user's instructions.
+    expect(await readFile(path.join(project, "AGENTS.md"), "utf8")).toContain("HOME-MARKER");
+    const launch = openCode2CoordinatorLaunchEnv({
+      dataDir: root,
+      research: { mode: "off", servers: [] },
+      home: true,
+    });
+    const isolation = openCode2HomeCoordinatorIsolation(root);
+    expect(launch).toMatchObject({
+      OPENCODE_TEST_HOME: isolation.home,
+      XDG_CONFIG_HOME: isolation.xdgConfig,
+      OPENCODE_DISABLE_CLAUDE_CODE: "1",
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    });
+    expect(
+      openCode2CoordinatorLaunchEnv({ dataDir: root, research: { mode: "off", servers: [] } }),
+    ).not.toHaveProperty("OPENCODE_TEST_HOME");
   });
 });
 

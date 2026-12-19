@@ -60,7 +60,8 @@ describe("CoordinatorToolbar freshness", () => {
 
 describe("CoordinatorToolbar project and home controls", () => {
   // Control MCP down and messaging off: a project coordinator warns about
-  // both, the home conversation (which never has either) about neither.
+  // both. The home conversation has no delegation, but its home folder tools
+  // need Control MCP, so it says those are unavailable.
   const degraded = {
     controlMcp: { enabled: true, running: false, error: null },
     agentMessaging: { enabled: false },
@@ -92,6 +93,9 @@ describe("CoordinatorToolbar project and home controls", () => {
     expect(screen.queryByRole("button", { name: /Sync/ }) === null).toBe(true);
     expect(screen.queryByRole("combobox") === null).toBe(true);
     expect(screen.queryByText(/Orchestration controls are unavailable/) === null).toBe(true);
+    expect(screen.getByText(/Home folder tools are unavailable/).textContent).toContain(
+      "Control MCP is not running",
+    );
     expect(screen.queryByText(/Delegation unavailable/) === null).toBe(true);
     expect(screen.getByText("Orkestrator · Read-only")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Pause/ }).getAttribute("title")).toBe(

@@ -532,7 +532,7 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     section: "coordinator",
     label: "Orkestrator home folder access",
     description:
-      "Read-only access to files and folders under ~ on this machine, including in open conversations.",
+      "Read-only access to files and folders under ~ on this machine, including in open conversations. Credential stores are never readable.",
     aliases: ["home directory", "read files", "permissions", "privacy", "remote"],
     appliesWhen: "immediately",
     value: stored("orkestratorHomeAccess", true, onOff),

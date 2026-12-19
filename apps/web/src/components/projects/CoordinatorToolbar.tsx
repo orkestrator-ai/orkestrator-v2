@@ -257,10 +257,10 @@ export function CoordinatorToolbar({
         {gitError && gitError !== announcedError ? (
           <CoordinatorErrorDetails label="Repository error" message={gitError} />
         ) : null}
-        {!home && (!snapshot.controlMcp.enabled || !snapshot.controlMcp.running) ? (
+        {!snapshot.controlMcp.enabled || !snapshot.controlMcp.running ? (
           <p className="mt-1 text-xs text-amber-300">
-            Orchestration controls are unavailable because Control MCP is{" "}
-            {snapshot.controlMcp.enabled ? "not running" : "disabled"}
+            {home ? "Home folder tools are" : "Orchestration controls are"} unavailable because
+            Control MCP is {snapshot.controlMcp.enabled ? "not running" : "disabled"}
             {snapshot.controlMcp.error ? `: ${snapshot.controlMcp.error}` : "."}
           </p>
         ) : null}

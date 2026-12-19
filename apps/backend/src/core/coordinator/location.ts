@@ -10,12 +10,13 @@ import type { StorageService } from "../storage/service.js";
 export async function coordinatorLocation(
   storage: Pick<StorageService, "getProject">,
   projectId: string,
-  dataDir: string,
+  /** Read only for Orkestrator's home workspace; project coordinators never need it. */
+  dataDir: () => string,
 ): Promise<{ localPath: string | null } | null> {
   return projectId === ORKESTRATOR_WORKSPACE_ID
     ? // Never grant a provider the login home as a native read root. The
       // owner's settings can change while that same provider is running.
-      { localPath: path.join(dataDir, "coordinator-runtime", "home-workspace") }
+      { localPath: path.join(dataDir(), "coordinator-runtime", "home-workspace") }
     : storage.getProject(projectId);
 }
 

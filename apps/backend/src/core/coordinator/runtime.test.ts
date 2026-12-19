@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { coordinatorRuntimeId, type CoordinatorWorkspace } from "@orkestrator/protocol/coordinator";
+import path from "node:path";
+import {
+  coordinatorRuntimeId,
+  ORKESTRATOR_WORKSPACE_ID,
+  type CoordinatorWorkspace,
+} from "@orkestrator/protocol/coordinator";
 import {
   coordinatorRuntimeUnavailableMessage,
   heldCoordinatorConversation,
@@ -47,6 +52,27 @@ describe("resolveCoordinatorRuntime", () => {
     if (failed.status !== "unavailable") throw new Error("expected unavailable");
     // An older renderer has no pane notice, so this message is what it shows.
     expect(coordinatorRuntimeUnavailableMessage(failed)).toContain("bridge failed");
+  });
+
+  test("Orkestrator runs in its private home workspace, never the login home", async () => {
+    const workspace = {
+      id: "coordinator-1",
+      projectId: ORKESTRATOR_WORKSPACE_ID,
+      lifecycleState: "ready",
+      conversations: [{ id: "main", agent: "codex", role: "main" }],
+    } as unknown as CoordinatorWorkspace;
+    const storage = {
+      coordinators: { getCoordinatorWorkspaceById: async () => workspace },
+      loadConfig: async () => ({ global: { coordinatorProviderTiers: "advisory" } }),
+      getDataDir: () => "/data",
+      getProject: async () => {
+        throw new Error("Orkestrator has no project");
+      },
+    } as never;
+    expect(await resolveCoordinatorRuntime(storage, runtime("main"))).toMatchObject({
+      status: "ready",
+      project: { localPath: path.join("/data", "coordinator-runtime", "home-workspace") },
+    });
   });
 
   test("a paused workspace refuses every conversation", async () => {

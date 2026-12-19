@@ -1308,7 +1308,7 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
           <SettingsRow
             label="Orkestrator home folder access"
             htmlFor="orkestrator-home-access"
-            description="Allow Orkestrator to list folders and read files in your home folder (~) on this machine. Access is read-only. Turning this off also stops new reads in open conversations."
+            description="Allow Orkestrator to list folders and read files in your home folder (~) on this machine. Access is read-only. Credential stores such as ~/.ssh and ~/.aws are never readable. Turning this off also stops new reads in open conversations."
           >
             <Switch
               id="orkestrator-home-access"

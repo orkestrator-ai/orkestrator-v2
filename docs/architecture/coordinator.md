@@ -73,12 +73,43 @@ every page, including in an open conversation. It defaults to on. Turning
 it off stops further reads on that machine and persists across reconnects.
 It cannot withdraw content already in the conversation.
 
+The check reads only authoritative state (`orkestratorHomeAccessAllowed`):
+a denial is also recorded in `orkestrator-home-access-denied` beside
+`config.json`, written before it, so a `config.json` recovered from an older
+backup cannot restore access. An unreadable or invalid `config.json`, or any
+stored value other than `true`, denies; only a readable file without the key,
+or no file at all on a fresh install, follows the default. A whole-settings
+save that omits the key keeps the stored choice; only a patch, an unset or a
+reset changes it. A non-boolean value is refused on write and read back as
+off.
+
 Reads are bounded and read-only. The backend checks the named and resolved
-paths, refuses escapes and its own data directory, and opens canonical paths
+paths, refuses escapes, its own data directory and well-known credential
+stores under `~` (`HOME_CREDENTIAL_PATHS`: `.ssh`, `.aws`, `.gnupg`,
+`.config/gh`, agent logins such as `.claude/.credentials.json`, and so on, at
+their usual place and wherever that resolves), and opens canonical paths
 without following links again. Files must be regular and single-linked.
+Each page's serialised result stays within `HOME_RESULT_BUDGET_BYTES`, below
+the Pi and Cursor bridges' 50,000-character result cut: an escape-heavy text
+page or folder page ends early and its `nextOffset` continues at the first
+byte or entry not delivered. A folder is listed in a short-lived worker thread
+with a time limit, so a hung network mount refuses the request instead of
+stalling the backend, and a read error part-way through refuses the page
+rather than returning a short listing.
 Providers run in a private working directory with native reads restricted,
 so retaining a session cannot retain a grant to the login home. Advisory
 providers cannot enforce this restriction and are unavailable for Orkestrator.
+An OpenCode home server gets its own configuration directory
+(`home-coordinator-config`) holding only the user's providers and models,
+without `{file:...}` references, instructions, agents, commands, skills or
+MCP servers, and runs with an empty private home and XDG config directory and
+the Claude Code compatibility prompt and skills off, so its own discovery
+loads nothing from the login home.
+A bridge started while Control MCP was not running has no home tools. The
+launch signature records whether the listener was running, so once it binds
+the next start replaces an idle bridge to issue the credential (a busy one is
+kept until its work ends). The Orkestrator toolbar says the home folder tools
+are unavailable while Control MCP is down.
 The user's explicit `!` commands still run as the user in the command node's
 home directory (`userCommandLocation`), independently of the agent's tools.
 

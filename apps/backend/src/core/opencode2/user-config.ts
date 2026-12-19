@@ -402,3 +402,79 @@ export async function mirrorOpenCodeUserConfig(input: {
     await rm(input.customConfigFile, { force: true });
   }
 }
+
+/**
+ * The top-level keys Orkestrator's home conversation keeps from the user's
+ * configuration: which providers and models it may use, nothing that loads
+ * instructions, agents, commands, skills, MCP servers or files.
+ */
+export const OPENCODE2_HOME_CONFIG_KEYS = Object.freeze([
+  "$schema",
+  "provider",
+  "model",
+  "small_model",
+  "enabled_providers",
+  "disabled_providers",
+]);
+
+/**
+ * Drop every string carrying a `{file:...}` reference. OpenCode expands those
+ * when it loads the configuration, before any tool guard runs, so in a home
+ * conversation they would read the login home regardless of its switch.
+ */
+function withoutFileReferences(value: unknown): unknown {
+  if (typeof value === "string") return value.includes("{file:") ? undefined : value;
+  if (Array.isArray(value)) {
+    return value.map(withoutFileReferences).filter((item) => item !== undefined);
+  }
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "__proto__") continue;
+    const kept = withoutFileReferences(item);
+    if (kept !== undefined) out[key] = kept;
+  }
+  return out;
+}
+
+/**
+ * Orkestrator's home conversation reads the login home only through its home
+ * tools, which check the machine's switch on every page. Its configuration
+ * keeps the user's providers and models and nothing OpenCode would load from
+ * the home folder: no AGENTS.md, instruction files, agents, commands, skills,
+ * MCP servers, `OPENCODE_CONFIG` file or `{file:...}` references.
+ */
+export async function mirrorOpenCodeHomeProviderConfig(input: {
+  configDir: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const home = input.env.HOME?.trim() || os.homedir();
+  const userDir = openCodeUserConfigDirectory(input.env, home);
+  // Nothing linked from the user's directory, even one left by an older start.
+  for (const entry of OPENCODE2_LINKED_USER_ENTRIES) {
+    await ensureLink(path.join(input.configDir, entry), undefined);
+  }
+  await rm(path.join(input.configDir, "opencode.json"), { force: true });
+  const read: OpenCodeUserConfigFile[] = [];
+  for (const name of OPENCODE_USER_CONFIG_FILES) {
+    const text = await readOptional(path.join(userDir, name)).catch(() => undefined);
+    if (text !== undefined) read.push({ name, directory: userDir, text });
+  }
+  const merged = mergeOpenCodeUserConfig(read);
+  const parsed = merged.text
+    ? (Bun.JSONC.parse(merged.text) as Record<string, unknown>)
+    : ({} as Record<string, unknown>);
+  const kept: Record<string, unknown> = {};
+  for (const key of OPENCODE2_HOME_CONFIG_KEYS) {
+    if (!Object.hasOwn(parsed, key)) continue;
+    const value = withoutFileReferences(parsed[key]);
+    if (value !== undefined) kept[key] = value;
+  }
+  Object.assign(kept, OPENCODE2_FORCED_CONFIG);
+  await publish(
+    path.join(input.configDir, OPENCODE2_USER_CONFIG_MIRROR_FILE),
+    "// Written by Orkestrator for its home conversation: providers and models only.\n" +
+      "// Replaced whenever one starts; edit the original instead.\n" +
+      `${JSON.stringify(kept, null, 2)}\n`,
+  );
+}

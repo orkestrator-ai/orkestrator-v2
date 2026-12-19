@@ -1422,7 +1422,7 @@ export class NativeAgentSessionsRepository {
       const project = await coordinatorLocation(
         this.repos.projects,
         workspace.projectId,
-        this.context.dataDir,
+        () => this.context.dataDir,
       );
       if (!project?.localPath) throw new Error(`${label} coordinator checkout is unavailable`);
       return {

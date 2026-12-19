@@ -107,7 +107,9 @@ export async function resolveCoordinatorRuntime(
     return { status: "unavailable", coordinatorId, reason: "unsupported-agent" };
   }
 
-  const project = await coordinatorLocation(storage, workspace.projectId, storage.getDataDir());
+  const project = await coordinatorLocation(storage, workspace.projectId, () =>
+    storage.getDataDir(),
+  );
   if (!project?.localPath) {
     return { status: "unavailable", coordinatorId, reason: "checkout" };
   }

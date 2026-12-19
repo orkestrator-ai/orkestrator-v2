@@ -865,12 +865,16 @@ async function startLocalServerAttempt(
         normalizeCoordinatorResearchMcpServers(researchConfig.coordinatorResearchMcpServers),
       )
     : undefined;
-  const launchSignature = coordinatorId
-    ? JSON.stringify({
-        research: researchEnv ?? null,
-        role: await coordinatorLaunchRole(context, coordinatorId, environmentId),
-      })
-    : "";
+  const launchRole = coordinatorId
+    ? await coordinatorLaunchRole(context, coordinatorId, environmentId)
+    : null;
+  // A bridge started while the listener was down has no tool credential. Once
+  // it binds, the next idle start replaces that bridge to issue one.
+  const signatureFor = (controlMcp: boolean) =>
+    coordinatorId
+      ? JSON.stringify({ research: researchEnv ?? null, role: launchRole, controlMcp })
+      : "";
+  const launchSignature = signatureFor(context.controlMcp?.getSettings().running === true);
   const cursorCredentials =
     kind === "cursor" ? await resolveCursorHostCredentialMaterial(context) : undefined;
   const cursorApiKey = cursorCredentials?.apiKey;
@@ -1350,9 +1354,11 @@ async function startLocalServerAttempt(
   assertLocalServerStartAllowed(context, environmentId);
 
   // Orkestrator receives only the home tools, never a project grant.
-  if (coordinatorId && selectedConversation && context.controlMcp?.getSettings().running) {
-    context.controlMcp.revokeCoordinatorCredentials(coordinatorId, selectedConversation.id);
-    agentToolConnection = context.controlMcp.issueCoordinatorCredential({
+  const controlMcp = context.controlMcp;
+  const controlMcpRunning = controlMcp?.getSettings().running === true;
+  if (coordinatorId && selectedConversation && controlMcp && controlMcpRunning) {
+    controlMcp.revokeCoordinatorCredentials(coordinatorId, selectedConversation.id);
+    agentToolConnection = controlMcp.issueCoordinatorCredential({
       role: "coordinator",
       projectId: environment.projectId,
       coordinatorId,
@@ -1447,7 +1453,7 @@ async function startLocalServerAttempt(
     tokenExpiresAt: launchedTokenExpiresAt,
     loginless: launchedLoginless,
   });
-  if (coordinatorId) coordinatorLaunches.set(child, launchSignature);
+  if (coordinatorId) coordinatorLaunches.set(child, signatureFor(controlMcpRunning));
   localServers.reportBridgeStart(key, child);
   forwardBridgeOutput(child, `${kind}:${environmentId}`);
   child.once("exit", (code, signal) => {

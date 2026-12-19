@@ -526,6 +526,96 @@ announceBridgeReady();
     expect(issue).toHaveBeenCalledWith(expect.objectContaining({ capabilities: ["home"] }));
   });
 
+  test("a home bridge started during a Control MCP outage gets home tools once it recovers", async () => {
+    const bridge = path.join(root, "bridges", "claude-bridge", "dist");
+    await fs.mkdir(bridge, { recursive: true });
+    await fs.writeFile(
+      path.join(bridge, "index.js"),
+      `await Bun.write(process.env.CLAUDE_CONFIG_DIR + "/captured.json", JSON.stringify({ mcpToken: process.env.ORKESTRATOR_AGENT_MCP_TOKEN ?? null }));
+${FAKE_BRIDGE_STARTUP}
+const server = Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch(request) {
+  const status = new URL(request.url).pathname === "/global/auth-check"
+    ? bridgeAuthStatus(request.headers.get("authorization")) : 200;
+  return Response.json({ ok: status === 200 }, { status });
+} });
+const stop = () => { server.stop(true); process.exit(0); };
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+announceBridgeReady();
+`,
+    );
+    let running = false;
+    let busy = false;
+    const coordinator = new CoordinatorService(storage, () => ({
+      enabled: true,
+      running,
+      error: null,
+    }));
+    const snapshot = await coordinator.ensure(ORKESTRATOR_WORKSPACE_ID);
+    const conversation = snapshot.workspace.conversations[0]!;
+    await coordinator.assignConversationAgent(ORKESTRATOR_WORKSPACE_ID, conversation.id, "claude");
+    const issue = mock(() => ({ url: "http://127.0.0.1:1234/mcp", token: "home-only" }));
+    const context = {
+      storage,
+      coordinators: coordinator,
+      appRoot: root,
+      resourceRoot: root,
+      emit: () => undefined,
+      environmentLifecycleTasks: {} as CommandContext["environmentLifecycleTasks"],
+      runtime: trackedRuntime(),
+      nativeAgents: { hasObservedLiveWork: async () => busy },
+      controlMcp: {
+        getSettings: () => ({ running }),
+        revokeCoordinatorCredentials: () => undefined,
+        issueCoordinatorCredential: issue,
+      },
+    } as unknown as CommandContext;
+    const runtimeId = coordinatorRuntimeId(snapshot.workspace.id, conversation.id);
+    cleanupContext = context;
+    cleanupRuntimeId = runtimeId;
+    cleanupKind = "claude";
+    const hostCredentialRead = spyOn(
+      commandFiles,
+      "readRuntimeHostClaudeCredentials",
+    ).mockImplementation(() =>
+      fs.readFile(path.join(process.env.CLAUDE_CONFIG_DIR!, ".credentials.json"), "utf8"),
+    );
+    restoreHostCredentialRead = () => hostCredentialRead.mockRestore();
+    const captured = async () =>
+      JSON.parse(
+        await fs.readFile(
+          path.join(
+            storage.getDataDir(),
+            "coordinator-runtime",
+            snapshot.workspace.id,
+            "conversations",
+            conversation.id,
+            "claude-home",
+            "captured.json",
+          ),
+          "utf8",
+        ),
+      );
+    const first = await startLocalServerUnlocked(runtimeId, context, "claude");
+    expect(await captured()).toEqual({ mcpToken: null });
+    expect(issue).not.toHaveBeenCalled();
+    // Still down: the bridge is reused as it is.
+    expect((await startLocalServerUnlocked(runtimeId, context, "claude")).pid).toBe(first.pid);
+    running = true;
+    // A turn in progress keeps its bridge; the next start is asked to retry.
+    busy = true;
+    await expect(startLocalServerUnlocked(runtimeId, context, "claude")).rejects.toThrow(
+      "current work finishes",
+    );
+    busy = false;
+    const recovered = await startLocalServerUnlocked(runtimeId, context, "claude");
+    expect(recovered.pid).not.toBe(first.pid);
+    expect(await captured()).toEqual({ mcpToken: "home-only" });
+    expect(issue).toHaveBeenCalledWith(expect.objectContaining({ capabilities: ["home"] }));
+    // Once it holds a credential it is reused again.
+    expect((await startLocalServerUnlocked(runtimeId, context, "claude")).pid).toBe(recovered.pid);
+  });
+
   test("a Cursor coordinator launch carries the coordinator process policy", async () => {
     const bridge = path.join(root, "bridges", "cursor-bridge", "dist");
     await fs.mkdir(bridge, { recursive: true });

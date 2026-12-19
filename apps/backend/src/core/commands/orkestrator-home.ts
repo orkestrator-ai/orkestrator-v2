@@ -16,6 +16,45 @@ import { attachedController } from "./registry-ticket-sync.js";
 type Request = ArgsOf<typeof readOrkestratorHomeCommand>;
 type Answer = ResultOf<typeof readOrkestratorHomeCommand>;
 const PAGE_BYTES = 32 * 1024;
+/**
+ * Bound on a page's serialised tool result. JSON escaping can more than double
+ * a text page, and the Pi and Cursor bridges cut a result at 50,000 characters
+ * or UTF-8 bytes, which would drop content and the continuation offset. UTF-8
+ * bytes never undercount UTF-16 characters, so one byte budget covers both.
+ */
+export const HOME_RESULT_BUDGET_BYTES = 45_000;
+/** Room for the result's own fields around the content or entries. */
+const RESULT_OVERHEAD_BYTES = 200;
+
+/**
+ * Well-known credential stores under ~. Refused like the data directory, both
+ * at the conventional location and wherever that location resolves to.
+ */
+export const HOME_CREDENTIAL_PATHS = Object.freeze([
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".azure",
+  ".kube",
+  ".docker/config.json",
+  ".config/gh",
+  ".config/hub",
+  ".config/gcloud",
+  ".config/op",
+  ".git-credentials",
+  ".netrc",
+  ".npmrc",
+  ".pypirc",
+  ".vault-token",
+  ".password-store",
+  ".terraform.d/credentials.tfrc.json",
+  ".local/share/keyrings",
+  "Library/Keychains",
+  ".claude/.credentials.json",
+  ".codex/auth.json",
+  ".pi/agent/auth.json",
+  ".grok/auth.json",
+]);
 
 const DENIED = "Home access denied. Choose an accessible file or folder under ~ on this machine.";
 
@@ -42,7 +81,31 @@ async function homeTarget(home: string, dataDir: string, input: string) {
   const target = await realpath(named);
   if (target.includes("\\") || !inside(root, target) || inside(await realpath(dataDir), target))
     throw new Error(DENIED);
+  for (const relative of HOME_CREDENTIAL_PATHS) {
+    const conventional = path.join(root, relative);
+    if (inside(conventional, target)) throw new Error(DENIED);
+    const resolved = await realpath(path.join(home, relative)).catch(() => null);
+    if (resolved && inside(resolved, target)) throw new Error(DENIED);
+  }
   return { root, target };
+}
+
+/** Bytes `text` occupies inside a JSON string, escapes included. */
+function escapedBytes(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text)) - 2;
+}
+
+/** The longest prefix whose escaped form fits `budget`, cut at a code point. */
+function escapedPrefix(text: string, budget: number): string {
+  let used = 0;
+  let end = 0;
+  for (const point of text) {
+    const cost = escapedBytes(point);
+    if (used + cost > budget) break;
+    used += cost;
+    end += point.length;
+  }
+  return text.slice(0, end);
 }
 
 async function readFilePage(root: string, target: string, offset: number): Promise<Answer> {
@@ -59,13 +122,19 @@ async function readFilePage(root: string, target: string, offset: number): Promi
     if (!bytes.includes(0)) {
       try {
         // Leave a partial final code point for the next page.
-        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, {
+        const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, {
           stream: more,
         });
+        // An escape-heavy page is shortened so the serialised result fits,
+        // and continues at the first byte not delivered.
+        const budget = HOME_RESULT_BUDGET_BYTES - RESULT_OVERHEAD_BYTES;
+        const content = escapedBytes(decoded) > budget ? escapedPrefix(decoded, budget) : decoded;
+        const delivered = Buffer.byteLength(content);
+        const remains = more || delivered < bytes.length;
         return {
           content,
           encoding: "utf8",
-          nextOffset: more ? offset + Buffer.byteLength(content) : null,
+          nextOffset: remains ? offset + delivered : null,
         };
       } catch {
         // Binary data is returned losslessly.
@@ -107,13 +176,12 @@ export async function readOrkestratorHome(args: Request, context: CommandContext
       }
     }
   }
-  const access = (await context.storage.loadOwnConfig()).global.orkestratorHomeAccess;
-  if (access !== undefined && access !== true)
+  if (!(await context.storage.orkestratorHomeAccessAllowed()))
     throw new Error("Home folder access is disabled on this machine in Coordinator settings.");
   try {
     const { root, target } = await homeTarget(os.homedir(), context.storage.getDataDir(), input);
     return operation === "list"
-      ? await listDirectory(target, offset)
+      ? await listDirectory(target, offset, HOME_RESULT_BUDGET_BYTES - RESULT_OVERHEAD_BYTES)
       : await readFilePage(root, target, offset);
   } catch {
     throw new Error(DENIED);

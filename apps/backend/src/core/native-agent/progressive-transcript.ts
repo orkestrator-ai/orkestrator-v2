@@ -75,6 +75,8 @@ import {
   type NativeAgentProjectionContext,
 } from "./projection-context.js";
 
+type TranscriptReadPurpose = "view" | "tool-detail" | "tool-output";
+
 /**
  * The progressive transcript view (`get_native_agent_transcript_update`): the
  * bounded view cache with its delta bases and patches, the background
@@ -88,6 +90,16 @@ export class NativeAgentProgressiveTranscript {
   private readonly host: NativeAgentTranscriptProjectionHost;
   private readonly storage: StorageService;
   private readonly options: NativeAgentServiceOptions;
+  private displayTailFirstReadHits = 0;
+  private displayTailFirstReadMisses = 0;
+  /**
+   * Live cold, tokenless view requests per session, for counting one
+   * first-read sample across overlapping requests. Only these requests hold an
+   * entry (never state reads or background refreshes), and the last to settle
+   * removes it. `countedEpoch` is the projection epoch already sampled, so a
+   * lookup after an invalidation is a new sample.
+   */
+  private readonly firstReadLookups = new Map<string, { readers: number; countedEpoch?: number }>();
 
   constructor(private readonly context: NativeAgentProjectionContext) {
     this.host = context.host;
@@ -120,6 +132,7 @@ export class NativeAgentProgressiveTranscript {
 
   /** Key counts and charged bytes of the transcript caches, for `native-projection` diagnostics. */
   cacheGauges(): Record<string, number> {
+    const tails = this.storage.nativeAgentDisplayTailStats?.();
     return {
       progressiveTranscripts: this.progressiveTranscriptCache.size,
       progressiveTranscriptBytes: this.progressiveTranscriptBytes,
@@ -131,6 +144,26 @@ export class NativeAgentProgressiveTranscript {
       progressiveHydrationReadStarts: this.progressiveHydrationReadStarts.size,
       progressivePreviewFills: this.progressivePreviewFills.size,
       displayTailCheckpoints: this.displayTailScheduler.size,
+      displayTailsHeld: tails?.tailsHeld ?? 0,
+      displayTailBytesHeld: tails?.bytesHeld ?? 0,
+      displayTailFirstReadLookups: this.firstReadLookups.size,
+    };
+  }
+
+  /**
+   * Cumulative restart-preview totals for this backend run, for
+   * `native-projection` diagnostics. They only rise, so they are reported as
+   * counters, apart from the gauges a soak trends.
+   */
+  cacheCounters(): Record<string, number> {
+    const tails = this.storage.nativeAgentDisplayTailStats?.();
+    return {
+      displayTailEvictions: tails?.evictions ?? 0,
+      displayTailSessionEvictions: tails?.sessionEvictions ?? 0,
+      displayTailByteEvictions: tails?.byteEvictions ?? 0,
+      displayTailOccupancySampleFailures: tails?.occupancySampleFailures ?? 0,
+      displayTailFirstReadHits: this.displayTailFirstReadHits,
+      displayTailFirstReadMisses: this.displayTailFirstReadMisses,
     };
   }
 
@@ -1549,19 +1582,59 @@ export class NativeAgentProgressiveTranscript {
 
   getTranscriptUpdate(
     input: NativeAgentTranscriptUpdateInput,
-    bypassSourceToken = false,
+    purpose: TranscriptReadPurpose = "view",
   ): Promise<NativeAgentTranscriptUpdate> {
-    return this.context.reads.trackProgressiveRequest(input, () =>
+    const lookup =
+      purpose === "view" && input.knownToken === undefined
+        ? this.enterFirstReadLookup(input)
+        : undefined;
+    const read = this.context.reads.trackProgressiveRequest(input, () =>
       // A forced view confirms unread work only from the provider, after
       // any earlier conditional read has settled.
-      this.getTranscriptUpdateOnce(input, bypassSourceToken || input.freshSource === true),
+      this.getTranscriptUpdateOnce(input, purpose, lookup?.entry),
     );
+    if (!lookup) return read;
+    return read.finally(lookup.release);
+  }
+
+  /** Registers a live first-read candidate; `release` is idempotent. */
+  private enterFirstReadLookup(
+    input: NativeAgentTranscriptUpdateInput,
+  ): { entry: { readers: number; countedEpoch?: number }; release: () => void } | undefined {
+    let sessionKey: string;
+    try {
+      sessionKey = nativeAgentSessionStorageKey(
+        input.environmentId,
+        input.agent,
+        input.logicalSessionKey,
+      );
+    } catch {
+      // The read itself rejects the malformed input.
+      return undefined;
+    }
+    const entry = this.firstReadLookups.get(sessionKey) ?? { readers: 0 };
+    entry.readers += 1;
+    this.firstReadLookups.set(sessionKey, entry);
+    let released = false;
+    return {
+      entry,
+      release: () => {
+        if (released) return;
+        released = true;
+        entry.readers -= 1;
+        if (entry.readers === 0 && this.firstReadLookups.get(sessionKey) === entry) {
+          this.firstReadLookups.delete(sessionKey);
+        }
+      },
+    };
   }
 
   private async getTranscriptUpdateOnce(
     input: NativeAgentTranscriptUpdateInput,
-    bypassSourceToken = false,
+    purpose: TranscriptReadPurpose,
+    firstReadLookup?: { readers: number; countedEpoch?: number },
   ): Promise<NativeAgentTranscriptUpdate> {
+    const bypassSourceToken = purpose === "tool-detail" || input.freshSource === true;
     this.host.assertProjectionInput(input);
     if (input.viewVersion !== NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION) {
       throw new Error("Native agent progressive view version is unsupported");
@@ -1639,7 +1712,25 @@ export class NativeAgentProgressiveTranscript {
     const confirmsSource = input.freshSource === true;
     if (!cached && !input.forceSnapshot && !input.pushObservation && !confirmsSource) {
       const persisted = await this.storage.getNativeAgentDisplayTail(sessionKey).catch(() => null);
-      if (persisted && persisted.logicalSessionKey === input.logicalSessionKey) {
+      // A seed must come from the provider session the seed resolved: a
+      // logical key resumed onto another conversation can still hold the
+      // previous session's tail, which the seed's identity check would
+      // reject. Treat it as a miss and read the provider instead.
+      const usable =
+        persisted?.logicalSessionKey === input.logicalSessionKey &&
+        (!input.seedSession ||
+          persisted.providerSessionId === input.seedSession.session.providerSessionId);
+      // A slow combined read and its standalone retry can overlap. Count
+      // one cold, tokenless view lookup per projection epoch across the
+      // overlapping view requests, including a first-open seed. No session
+      // identity survives for diagnostics.
+      const lookupEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
+      const first =
+        purpose === "view" &&
+        firstReadLookup !== undefined &&
+        firstReadLookup.countedEpoch !== lookupEpoch;
+      if (first) firstReadLookup.countedEpoch = lookupEpoch;
+      if (usable) {
         const historyComplete = persisted.historyComplete === true;
         const messageWindow = displayTailRecoveryWindow(persisted.messageWindow);
         const value: NativeAgentTranscriptView = {
@@ -1661,10 +1752,12 @@ export class NativeAgentProgressiveTranscript {
           ...(persisted.title ? { title: persisted.title } : {}),
         };
         const token = this.commitProgressiveTranscript(key, input, { value });
+        if (first) this.displayTailFirstReadHits += 1;
         if (!input.seedSession) void publish().catch(() => undefined);
         this.context.reads.recordProgressiveMetric("transcript", startedAt, "persisted", "cached");
         return { viewVersion: 1, status: "snapshot", token, value };
       }
+      if (first) this.displayTailFirstReadMisses += 1;
     }
     if (
       cached &&

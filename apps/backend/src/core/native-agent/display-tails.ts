@@ -4,7 +4,9 @@ import { deepFreeze } from "../storage/index.js";
 export const NATIVE_DISPLAY_TAIL_VERSION = 2 as const;
 export const NATIVE_DISPLAY_TAIL_SCHEMA = "native-agent-display-tail-v2";
 export const NATIVE_DISPLAY_TAIL_MAX_BYTES = 512 * 1024;
-export const NATIVE_DISPLAY_TAIL_MAX_SESSIONS = 128;
+// Two 128-session waves in the restart fixture fit well inside the same
+// byte budget. See "Restart previews" in docs/architecture/native-transcripts.md.
+export const NATIVE_DISPLAY_TAIL_MAX_SESSIONS = 256;
 export const NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 /** Quiet period after the last update before a restart-preview checkpoint. */
 export const NATIVE_DISPLAY_TAIL_WRITE_DEBOUNCE_MS = 2_000;

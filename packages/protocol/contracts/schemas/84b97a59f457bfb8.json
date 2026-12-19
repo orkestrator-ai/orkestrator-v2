@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:84b97a59f457bfb898686feb30000b4fe323a9f073f05c33623cf2b4895d8bf9",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "baseRef": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedBaseRef": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "number": {
+          "type": "number"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": ["baseRef", "expectedBaseRef", "number", "owner", "repo"],
+      "type": "object"
+    }
+  }
+}

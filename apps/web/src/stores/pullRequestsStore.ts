@@ -218,6 +218,11 @@ export interface PullRequestsState {
       projectId?: string;
     },
   ) => Promise<GitHubPullRequestMergeResult>;
+  changeBase: (
+    ref: GitHubPullRequestRef,
+    expectedBaseRef: string,
+    baseRef: string,
+  ) => Promise<void>;
   updateState: (ref: GitHubPullRequestRef, action: GitHubPullRequestStateAction) => Promise<void>;
   addComment: (ref: GitHubPullRequestRef, body: string) => Promise<GitHubPullRequestComment>;
   editComment: (
@@ -475,10 +480,18 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
     /** The scope's node's GitHub commands (the named exports on the app's command scope). */
     const api = () => backendApiForScope(scope, createGithubPullRequestsApi, backend);
     const reloadDetail = (ref: GitHubPullRequestRef) => get().loadDetail(ref);
-    const reloadTimelineIfLoaded = (ref: GitHubPullRequestRef) =>
-      get().timelines.has(gitHubPullRequestKey(ref)) ? get().loadTimeline(ref) : Promise.resolve();
-    const reloadFilesIfLoaded = (ref: GitHubPullRequestRef) =>
-      get().files.has(gitHubPullRequestKey(ref)) ? get().loadFiles(ref) : Promise.resolve();
+    const reloadTimelineIfLoaded = (ref: GitHubPullRequestRef) => {
+      const key = gitHubPullRequestKey(ref);
+      return get().timelines.has(key) || get().loading.has(resourceKey("timeline", key))
+        ? get().loadTimeline(ref)
+        : Promise.resolve();
+    };
+    const reloadFilesIfLoaded = (ref: GitHubPullRequestRef) => {
+      const key = gitHubPullRequestKey(ref);
+      return get().files.has(key) || get().loading.has(resourceKey("files", key))
+        ? get().loadFiles(ref)
+        : Promise.resolve();
+    };
 
     // Keep the authoritative toggle fields while edits are in flight. A poll
     // replaces that base and renders every pending edit over the new snapshot.
@@ -694,10 +707,61 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
 
       merge: (ref, options) =>
         runMutation(set, get, `merge:${gitHubPullRequestKey(ref)}`, async () => {
+          if (get().mutations.has(`base:${gitHubPullRequestKey(ref)}`)) {
+            throw new Error("Wait for the target branch change to finish.");
+          }
           const result = await api().mergeGitHubPullRequest(ref, options);
           void Promise.all([reloadDetail(ref), reloadTimelineIfLoaded(ref)]);
           return result;
         }),
+
+      changeBase: (ref, expectedBaseRef, baseRef) => {
+        const key = gitHubPullRequestKey(ref);
+        return runMutation(set, get, `base:${key}`, async () => {
+          if (get().mutations.has(`merge:${key}`)) {
+            throw new Error("A merge is already in progress.");
+          }
+          try {
+            const updated = await api().changeGitHubPullRequestBase(ref, expectedBaseRef, baseRef);
+            // The PATCH confirmed the branch. Keep it even if a follow-up read
+            // fails, but never offer a merge using the old comparison's checks.
+            set((state) => {
+              const lists = new Map(state.lists);
+              let loading = state.loading;
+              for (const [listKey, list] of state.lists) {
+                if (
+                  gitHubPullRequestKey({ ...list.repository, number: ref.number }) !== key ||
+                  !list.pullRequests.some((item) => item.number === ref.number)
+                )
+                  continue;
+                const loadKey = resourceKey("list", listKey);
+                nextRequest(requestSequence, loadKey);
+                loading = without(loading, loadKey);
+                lists.set(listKey, {
+                  ...list,
+                  pullRequests: list.pullRequests.map((item) =>
+                    item.number === ref.number ? { ...item, baseRef: updated.baseRef } : item,
+                  ),
+                });
+              }
+              return {
+                ...patchDetail(state, key, (detail) => ({
+                  ...detail,
+                  baseRef: updated.baseRef,
+                  mergeability: "unknown",
+                })),
+                lists,
+                loading,
+              };
+            });
+          } catch (error) {
+            // Another viewer may have changed the destination before our write.
+            void reloadDetail(ref);
+            throw error;
+          }
+          void get().refreshAll(ref);
+        });
+      },
 
       updateState: (ref, action) =>
         runMutation(set, get, `state:${gitHubPullRequestKey(ref)}`, async () => {

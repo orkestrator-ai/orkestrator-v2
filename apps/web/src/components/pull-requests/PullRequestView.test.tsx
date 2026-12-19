@@ -473,3 +473,118 @@ test("refreshes a rejected destination and asks for fresh consent on the same he
     "abc1234def5678",
   ]);
 });
+
+describe("changing the pull request target", () => {
+  for (const layout of ["sidebar", "page"] as const) {
+    test(`${layout} filters branches and only changes the target after confirmation`, async () => {
+      trackWidgetProject("release/2");
+      let detail = makeDetail({ isDraft: true });
+      installBackend({
+        get_github_pull_request: () => detail,
+        list_github_repository_branches: () => ({
+          branches: ["main", "feature/usage", "develop", "release/2"],
+          truncated: false,
+        }),
+        change_github_pull_request_base: () => {
+          detail = { ...detail, baseRef: "release/2" };
+          return { baseRef: detail.baseRef };
+        },
+      });
+      renderInAppCommandScope(<PullRequestView pullRequest={prRef} layout={layout} />);
+      const trigger = await screen.findByRole("button", { name: /Change target branch.*main/ });
+      expect(callsFor("list_github_repository_branches")).toHaveLength(0);
+      fireEvent.click(trigger);
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(await dialog.findByText("Project target")).toBeTruthy();
+      expect(callsFor("list_github_repository_branches")).toEqual([
+        { owner: "acme", repo: "widget" },
+      ]);
+      expect(dialog.queryByRole("button", { name: "feature/usage" })).toBeNull();
+      expect(dialog.queryByRole("button", { name: "main" })).toBeNull();
+      const save = dialog.getByRole("button", { name: "Change target" });
+      expect(save.hasAttribute("disabled")).toBe(true);
+      fireEvent.change(dialog.getByLabelText("New target branch"), { target: { value: "REL" } });
+      expect(dialog.queryByText("develop")).toBeNull();
+      fireEvent.click(dialog.getByRole("button", { name: /release\/2/ }));
+      expect(callsFor("change_github_pull_request_base")).toHaveLength(0);
+      fireEvent.click(save);
+      await screen.findByRole("button", { name: /Change target branch.*release\/2/ });
+      expect(callsFor("change_github_pull_request_base")).toEqual([
+        { ...prRef, expectedBaseRef: "main", baseRef: "release/2" },
+      ]);
+      expect(screen.getByTestId("pull-request-base-ref").hasAttribute("data-target-mismatch")).toBe(
+        false,
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+  }
+
+  test("shows the refreshed destination on a stale edit and requires fresh consent", async () => {
+    let baseRef = "main";
+    installBackend({
+      get_github_pull_request: () => makeDetail({ baseRef }),
+      list_github_repository_branches: () => ({
+        branches: ["main", "develop", "release"],
+        truncated: false,
+      }),
+      change_github_pull_request_base: () => {
+        baseRef = "develop";
+        throw new Error("The target branch changed.");
+      },
+    });
+    renderInAppCommandScope(<PullRequestView pullRequest={prRef} layout="sidebar" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Change target branch/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const input = dialog.getByLabelText("New target branch") as HTMLInputElement;
+    await dialog.findByText("release");
+    fireEvent.change(input, { target: { value: "rel" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("release");
+    expect(callsFor("change_github_pull_request_base")).toHaveLength(0);
+    const save = dialog.getByRole("button", { name: "Change target" });
+    fireEvent.click(save);
+    await dialog.findByText(/Close and reopen/);
+    expect(dialog.getByText(/currently targets/).textContent).toContain(
+      "currently targets develop",
+    );
+    expect(save.hasAttribute("disabled")).toBe(true);
+    expect(callsFor("change_github_pull_request_base")).toHaveLength(1);
+  });
+
+  test("allows exact entry when suggestions fail, keeps a refused edit and cancels without writing again", async () => {
+    installBackend({
+      get_github_pull_request: () => makeDetail({ isCrossRepository: true }),
+      list_github_repository_branches: () => Promise.reject(new Error("Unavailable")),
+      change_github_pull_request_base: () => Promise.reject(new Error("Permission denied")),
+    });
+    renderInAppCommandScope(<PullRequestView pullRequest={prRef} layout="page" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Change target branch/ }));
+    await screen.findByText(/Enter the exact branch name/);
+    const input = screen.getByLabelText("New target branch") as HTMLInputElement;
+    const save = screen.getByRole("button", { name: "Change target" });
+    for (const value of ["main", "  ", "bad name"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(save.hasAttribute("disabled")).toBe(true);
+    }
+    fireEvent.change(input, { target: { value: "feature/usage" } });
+    fireEvent.click(save);
+    expect(await screen.findByText("Permission denied")).toBeTruthy();
+    expect(input.value).toBe("feature/usage");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByTestId("pull-request-base-ref").textContent).toBe("main");
+    expect(callsFor("change_github_pull_request_base")).toHaveLength(1);
+  });
+
+  for (const detail of [
+    makeDetail({ state: "closed" }),
+    makeDetail({ state: "merged" }),
+    makeDetail({ viewerPermissions: { canWrite: false, canMerge: false, isAuthor: false } }),
+  ]) {
+    test(`keeps the branch read-only for a non-editable ${detail.state} PR`, async () => {
+      renderView(detail);
+      await screen.findByTestId("pull-request-base-ref");
+      expect(screen.queryByRole("button", { name: /Change target branch/ })).toBeNull();
+    });
+  }
+});

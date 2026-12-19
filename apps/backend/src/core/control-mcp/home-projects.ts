@@ -30,15 +30,23 @@ async function visibleProjects(
 ) {
   const status = await invoke<NodeStatus>("get_node_status");
   if (status.mode === "leaf") throw new Error("Project discovery requires the command node.");
-  const [layout, { selfId, nodes }, local, profile] = await Promise.all([
+  const plain = () =>
+    invoke<Record<string, unknown>[]>("get_projects").then((rows) => ({
+      rows,
+      activityKnown: false,
+    }));
+  const [layout, { selfId, nodes }, { rows: local, activityKnown }, profile] = await Promise.all([
     invoke<PortalLayout>("get_portal_layout"),
     invoke<NodeSummariesResult>("get_node_summaries"),
     // The command sidebar has the full project list. The portal's cached
     // self summary can be truncated and survives a failed refresh.
-    invoke<Record<string, unknown>[]>(
-      "get_projects",
-      includeActivity ? { includeCoordinatorPromptTime: true, summaryIcons: true } : {},
-    ),
+    // Coordinator activity is optional: losing it must not lose the projects.
+    includeActivity
+      ? invoke<Record<string, unknown>[]>("get_projects", {
+          includeCoordinatorPromptTime: true,
+          summaryIcons: true,
+        }).then((rows) => ({ rows, activityKnown: true }), plain)
+      : plain(),
     invoke<{ displayName: string }>("get_backend_profile"),
   ]);
   const machines = orderMachines(
@@ -79,6 +87,7 @@ async function visibleProjects(
       copies: members.map(({ machine, project }) => ({
         machine: machine.name,
         local: machine.backendId === selfId,
+        activityKnown: machine.backendId === selfId && activityKnown,
         project,
       })),
       project: {
@@ -155,7 +164,7 @@ export function homeProjectTools(
     "get_project_status",
     {
       description:
-        "Read current activity, pipelines, monitored pull requests and tickets for 1–4 exact keys from list_visible_projects. Each project includes up to three visible copies. Follow nextCopyOffset for that key alone using copyOffset. Lists prioritize active and recent items and include totals. Null sections are unavailable. Starts no work.",
+        "Read current activity, pipelines, monitored pull requests and tickets for 1–4 exact keys from list_visible_projects. Each project includes up to three of its copyCount visible copies. Follow nextCopyOffset for that key alone using copyOffset; a key with no copies at that offset returns none. Lists prioritize active and recent items and include totals. Null sections are unavailable; a null coordinatorActivity is unknown, not idle. Starts no work.",
       annotations: { ...annotations, openWorldHint: true },
       inputSchema: toolInput(
         Schema.Struct({
@@ -165,24 +174,37 @@ export function homeProjectTools(
       ),
     },
     async ({ keys, copyOffset }) => {
-      const directory = await visibleProjects(invoke, filter, true).catch(() => []);
+      const unique = Array.from(new Set(keys));
+      const directory = await visibleProjects(invoke, filter, true).catch(() => null);
+      // Not knowing which projects are visible is not the same as a project
+      // being gone: say which one it is.
+      if (!directory) {
+        return result({
+          projects: unique.map((key) => ({ key, status: "unavailable" })),
+          error: "Project directory unavailable.",
+        });
+      }
       const read = createProjectStatusReader(invoke);
       const projects = await Promise.all(
-        Array.from(new Set(keys), async (key) => {
+        unique.map(async (key) => {
           const entry = directory.find((item) => item.project.key === key);
           if (!entry) return { key, status: "unavailable" };
+          const copyCount = entry.copies.length;
           const page = entry.copies.slice(copyOffset, copyOffset + 3);
           const copies = await Promise.all(page.map(read));
           const end = copyOffset + copies.length;
           return {
             ...entry.project,
-            status: copies.every((copy) => copy.status === "unavailable")
-              ? "unavailable"
-              : copies.every((copy) => copy.status === "available")
-                ? "available"
+            // Checked first so an empty page (an offset past this key's
+            // copies), which says nothing about them, stays visible.
+            status: copies.every((copy) => copy.status === "available")
+              ? "available"
+              : copies.every((copy) => copy.status === "unavailable")
+                ? "unavailable"
                 : "partial",
+            copyCount,
             copies,
-            nextCopyOffset: end < entry.copies.length ? end : null,
+            nextCopyOffset: end < copyCount ? end : null,
           };
         }),
       );

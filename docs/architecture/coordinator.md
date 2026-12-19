@@ -94,10 +94,19 @@ three visible copies per key per page, grouped by project and machine.
 Each remote inventory is checked again once per call before reading that
 machine's project records. The tool reads environment snapshots with PR
 monitor health, pipeline list rows and tickets. Each section reports totals
-and up to six active or recent items. An unavailable section is null. A
-failed machine or project is identified alongside the other results. PR
-confirmation comes from the owning monitor and ticket checks are the last
-recorded results. No workspace needs to be open.
+and up to six active or recent items. A pipeline counts as active in any
+phase short of paused, complete or failed, so a stalled build or one still
+setting up is never pushed out by newer finished ones; `working` and
+`stalled` say whether its agents are in flight. An unavailable section is
+null. A failed machine or project is identified alongside the other results.
+Coordinator activity is optional enrichment: when only it fails, the plain
+project inventory still confirms each copy and `coordinatorActivity` is null
+(unknown, not idle). When the directory itself cannot be read, every key is
+`unavailable` and the result carries an `error` saying so. `copyCount` gives
+each key's visible copies, and an offset past them returns no copies without
+marking the project unavailable. PR confirmation comes from the owning
+monitor and ticket checks are the last recorded results. No workspace needs
+to be open.
 
 Home gets no project coordinator directives or project action tools. A side
 conversation gets no directory credential and is told it is a side agent

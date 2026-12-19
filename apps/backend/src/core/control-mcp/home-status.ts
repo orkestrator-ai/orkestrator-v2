@@ -1,3 +1,4 @@
+import { isActiveBuildPhase, type BuildPhase } from "@orkestrator/protocol/build-pipeline";
 import { parseGitHubPullRequestLink } from "@orkestrator/protocol/github-pull-requests";
 import {
   NODE_SUMMARY_ENVIRONMENT_READ_ARGS,
@@ -6,7 +7,7 @@ import {
   type NodeProjectSummary,
 } from "@orkestrator/protocol/node-summaries";
 import { acceptanceCriteriaTally } from "@orkestrator/protocol/ticket-sections";
-import { runWithTimeout } from "../abortable-timing.js";
+import { runWithTimeout, WorkTimeoutError } from "../abortable-timing.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import { isWorkingPipelineRecord } from "../nodes/index.js";
 import { isRecord, type JsonRecord } from "./tool-support.js";
@@ -18,7 +19,17 @@ const reads = {
 };
 export const HOME_STATUS_READS: ReadonlySet<string> = new Set(Object.keys(reads));
 
-type Copy = { machine: string; local: boolean; project: NodeProjectSummary };
+/** `activityKnown`: the local inventory carried coordinator activity. A remote
+ * copy learns it from the leaf's live inventory instead. */
+type Copy = {
+  machine: string;
+  local: boolean;
+  project: NodeProjectSummary;
+  activityKnown?: boolean;
+};
+
+const ENRICHED_INVENTORY = { summaryIcons: true, includeCoordinatorPromptTime: true };
+const PLAIN_INVENTORY = { summaryIcons: true };
 
 function text(value: unknown) {
   return typeof value === "string" ? value.slice(0, 160) : undefined;
@@ -62,6 +73,8 @@ function pipeline(row: JsonRecord) {
     environmentId: text(row.environmentId),
     title: text(snapshot.taskTitle),
     phase: text(snapshot.phase),
+    // Agents in flight. A stalled or setting-up build is still ongoing
+    // (`active`) but not working.
     working: isWorkingPipelineRecord({ snapshot }),
     stalled: snapshot.stallWarning !== undefined,
     updatedAt: text(row.updatedAt),
@@ -96,8 +109,8 @@ function recent<T extends { updatedAt?: string | undefined }>(
 /** One cache per tool call. A leaf may have removed or repointed a project
  * since its last summary. Confirm membership before asking for its records. */
 export function createProjectStatusReader(invoke: ControlMcpInvoker, timeoutMs = 4000) {
-  const inventories = new Map<string, Promise<unknown>>();
-  function read(copy: Copy, command: string, args: JsonRecord) {
+  const inventories = new Map<string, Promise<{ rows: unknown; activityKnown: boolean }>>();
+  function attempt(copy: Copy, command: string, args: JsonRecord) {
     return runWithTimeout(
       async (signal) => {
         if (copy.local) return invoke<unknown>(command, args, { signal });
@@ -113,23 +126,36 @@ export function createProjectStatusReader(invoke: ControlMcpInvoker, timeoutMs =
         return routed.outcome === "ok" ? routed.result : null;
       },
       { timeoutMs },
-    ).catch(() => null);
+    );
+  }
+  function read(copy: Copy, command: string, args: JsonRecord) {
+    return attempt(copy, command, args).catch(() => null);
+  }
+  /** Coordinator activity is optional enrichment: when only it fails, the
+   * plain inventory still confirms the copy. A timed-out leaf is not asked
+   * twice. */
+  async function inventory(copy: Copy) {
+    const enriched = await attempt(copy, "get_projects", ENRICHED_INVENTORY).catch(
+      (error: unknown) => (error instanceof WorkTimeoutError ? error : null),
+    );
+    if (Array.isArray(enriched)) return { rows: enriched, activityKnown: true };
+    if (enriched instanceof WorkTimeoutError) return { rows: null, activityKnown: false };
+    return { rows: await read(copy, "get_projects", PLAIN_INVENTORY), activityKnown: false };
   }
 
   return async (copy: Copy) => {
     const { backendId: nodeId, projectId } = copy.project.ref;
     const identity = { nodeId, machine: copy.machine, projectId };
     let project = copy.project;
+    let activityKnown = copy.local && copy.activityKnown === true;
     if (!copy.local) {
-      let inventory = inventories.get(nodeId);
-      if (!inventory) {
-        inventory = read(copy, "get_projects", {
-          summaryIcons: true,
-          includeCoordinatorPromptTime: true,
-        });
-        inventories.set(nodeId, inventory);
+      let live = inventories.get(nodeId);
+      if (!live) {
+        live = inventory(copy);
+        inventories.set(nodeId, live);
       }
-      const rows = await inventory;
+      const { rows, activityKnown: known } = await live;
+      activityKnown = known;
       const row =
         Array.isArray(rows) && rows.find((item) => isRecord(item) && item.id === projectId);
       const current = isRecord(row) && toNodeProjectSummary(nodeId, row, 0);
@@ -159,7 +185,12 @@ export function createProjectStatusReader(invoke: ControlMcpInvoker, timeoutMs =
           (env) => env.activity !== "idle" || !!env.waiting || !!env.buildActive,
         ),
       ),
-      section("list_build_pipelines", (rows) => recent(rows.map(pipeline), (item) => item.working)),
+      section("list_build_pipelines", (rows) =>
+        recent(
+          rows.map(pipeline),
+          (item) => item.phase !== undefined && isActiveBuildPhase(item.phase as BuildPhase),
+        ),
+      ),
       section("get_kanban_tasks", (rows) =>
         recent(
           rows.map(ticket),
@@ -171,7 +202,8 @@ export function createProjectStatusReader(invoke: ControlMcpInvoker, timeoutMs =
     return {
       ...identity,
       status: missing === 3 ? "unavailable" : missing ? "partial" : "available",
-      coordinatorActivity: project.coordinatorActivity,
+      // Null when the activity could not be read, unlike an idle coordinator.
+      coordinatorActivity: activityKnown ? (project.coordinatorActivity ?? "idle") : null,
       environments,
       pipelines,
       tickets,

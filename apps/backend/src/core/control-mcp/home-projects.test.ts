@@ -6,7 +6,7 @@ import {
 import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
 import { toNodeProjectSummary, type SummaryFreshness } from "@orkestrator/protocol/node-summaries";
 import type { BackendId } from "@orkestrator/protocol/federation";
-import type { InvokeOptions } from "../control-shared-actions.js";
+import type { ControlMcpInvoker, InvokeOptions } from "../control-shared-actions.js";
 import { createProjectStatusReader } from "./home-status.js";
 import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 
@@ -400,9 +400,268 @@ describe("Orkestrator's project directory", () => {
       ],
     });
     expect(JSON.stringify(answer)).not.toContain("private");
+    // The lost leaf is asked once more without activity; the answering one once.
     expect(
-      harness.invocations.filter((i) => i.command === "invoke_on_node").map((i) => i.args.command),
-    ).toEqual(["get_projects", "get_projects"]);
+      harness.invocations.filter((i) => i.command === "invoke_on_node").map((i) => i.args),
+    ).toEqual([
+      expect.objectContaining({ nodeId: "bk_first", command: "get_projects" }),
+      expect.objectContaining({ nodeId: "bk_second", command: "get_projects" }),
+      expect.objectContaining({
+        nodeId: "bk_first",
+        command: "get_projects",
+        args: { summaryIcons: true },
+      }),
+    ]);
+  });
+
+  test("a coordinator activity failure keeps every project and marks only the activity unknown", async () => {
+    const { call, nodes, filter } = setup();
+    const remote = nodes[0]!.projects[1]!.key;
+    filter.push("bk_self", "bk_first");
+    const { overrides, invocations } = harness;
+    const local = overrides.get("get_projects")!;
+    overrides.set("get_projects", (args) => {
+      if (args.includeCoordinatorPromptTime) throw new Error("coordinator workspaces unreadable");
+      return local(args);
+    });
+    overrides.set("get_environment_snapshots", () => []);
+    overrides.set("list_build_pipelines", () => []);
+    overrides.set("get_kanban_tasks", () => []);
+    overrides.set("invoke_on_node", ({ command, args }) => {
+      const { includeCoordinatorPromptTime } = args as Record<string, unknown>;
+      if (command === "get_projects") {
+        if (includeCoordinatorPromptTime) return { outcome: "failed" };
+        return {
+          outcome: "ok",
+          result: [
+            { id: "copy", gitUrl: "https://" + key, coordinatorActivity: "working" },
+            { id: "other" },
+          ],
+        };
+      }
+      return { outcome: "ok", result: [] };
+    });
+    expect(await call("get_project_status", { keys: [key, remote] })).toEqual({
+      projects: [
+        expect.objectContaining({
+          key,
+          status: "available",
+          copyCount: 2,
+          copies: [
+            expect.objectContaining({
+              machine: "Command",
+              status: "available",
+              coordinatorActivity: null,
+            }),
+            expect.objectContaining({
+              machine: "bk_first",
+              status: "available",
+              coordinatorActivity: null,
+            }),
+          ],
+        }),
+        expect.objectContaining({
+          key: remote,
+          status: "available",
+          copies: [expect.objectContaining({ projectId: "other", coordinatorActivity: null })],
+        }),
+      ],
+    });
+    // One enriched and one plain inventory per leaf, shared by both keys.
+    expect(
+      invocations
+        .filter((i) => i.command === "invoke_on_node" && i.args.command === "get_projects")
+        .map((i) => i.args.args),
+    ).toEqual([{ summaryIcons: true, includeCoordinatorPromptTime: true }, { summaryIcons: true }]);
+    // With activity readable, an idle coordinator is reported as idle, not unknown.
+    overrides.set("get_projects", local);
+    expect(await call("get_project_status", { keys: [key] })).toMatchObject({
+      projects: [{ copies: [{ machine: "Command", coordinatorActivity: "idle" }, {}] }],
+    });
+  });
+
+  test("a leaf that times out on its inventory is not asked a second time", async () => {
+    const { self } = setup();
+    const remote = {
+      ...self.projects[0]!,
+      ref: { ...self.projects[0]!.ref, backendId: "bk_first" },
+    };
+    const asked: unknown[] = [];
+    const read = createProjectStatusReader(
+      (async <T>(command: string, args?: Record<string, unknown>, options?: InvokeOptions) => {
+        asked.push(args?.args);
+        if (command !== "invoke_on_node") return [] as T;
+        return new Promise<T>((_, reject) =>
+          options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
+          }),
+        );
+      }) as ControlMcpInvoker,
+      20,
+    );
+    expect(
+      await read({
+        local: false,
+        machine: "bk_first",
+        project: remote as (typeof self.projects)[0],
+      }),
+    ).toMatchObject({ status: "unavailable" });
+    expect(asked).toEqual([{ summaryIcons: true, includeCoordinatorPromptTime: true }]);
+  });
+
+  test("an unreadable directory is reported as such rather than as missing projects", async () => {
+    const { call } = setup();
+    harness.overrides.set("get_node_summaries", () => {
+      throw new Error("private failure");
+    });
+    const answer = await call("get_project_status", { keys: [key, "other", key] });
+    expect(answer).toEqual({
+      projects: [
+        { key, status: "unavailable" },
+        { key: "other", status: "unavailable" },
+      ],
+      error: "Project directory unavailable.",
+    });
+    expect(JSON.stringify(answer)).not.toContain("private");
+    expect(harness.invocations.some((i) => i.command === "invoke_on_node")).toBe(false);
+  });
+
+  test("stalled and setting-up builds stay ahead of newer finished ones", async () => {
+    const { call, filter } = setup();
+    filter.push("bk_self");
+    harness.overrides.set("get_environment_snapshots", () => []);
+    harness.overrides.set("get_kanban_tasks", () => []);
+    harness.overrides.set("list_build_pipelines", ({ projectId }) => [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        projectId,
+        updatedAt: `2026-12-0${i + 2}T00:00:00.000Z`,
+        snapshot: { taskTitle: "Done " + i, phase: "complete" },
+      })),
+      {
+        projectId,
+        updatedAt: "2026-11-01T00:00:00.000Z",
+        snapshot: {
+          taskTitle: "Stalled",
+          phase: "reviewing",
+          stallWarning: { sessionId: "s", detectedAt: "2026-11-01T00:00:00.000Z" },
+        },
+      },
+      {
+        projectId,
+        updatedAt: "2026-11-02T00:00:00.000Z",
+        snapshot: { taskTitle: "Setting up", phase: "waiting-for-setup" },
+      },
+      {
+        projectId,
+        updatedAt: "2026-11-03T00:00:00.000Z",
+        snapshot: { taskTitle: "Paused", phase: "paused" },
+      },
+    ]);
+    const answer = await call("get_project_status", { keys: [key] });
+    expect(answer).toMatchObject({
+      projects: [
+        {
+          copies: [
+            {
+              pipelines: {
+                total: 9,
+                active: 2,
+                items: [
+                  {
+                    title: "Setting up",
+                    phase: "waiting-for-setup",
+                    working: false,
+                    stalled: false,
+                  },
+                  { title: "Stalled", phase: "reviewing", working: false, stalled: true },
+                  { title: "Done 5" },
+                  {},
+                  {},
+                  {},
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(JSON.stringify(answer)).not.toContain("Paused");
+  });
+
+  test("an offset past one key's copies returns none for it without calling it unavailable", async () => {
+    const { call, self, filter } = setup();
+    filter.push("bk_self");
+    self.projects.push(
+      ...Array.from({ length: 3 }, (_, index) =>
+        toNodeProjectSummary(
+          "bk_self" as BackendId,
+          { id: "extra-" + index, gitUrl: "https://" + key },
+          index + 2,
+        )!,
+      ),
+    );
+    const single = self.projects[1]!.key;
+    harness.overrides.set("get_environment_snapshots", () => []);
+    harness.overrides.set("list_build_pipelines", () => []);
+    harness.overrides.set("get_kanban_tasks", () => []);
+    expect(await call("get_project_status", { keys: [key, single], copyOffset: 3 })).toMatchObject({
+      projects: [
+        {
+          key,
+          status: "available",
+          copyCount: 4,
+          copies: [{ projectId: "extra-2" }],
+          nextCopyOffset: null,
+        },
+        { key: single, status: "available", copyCount: 1, copies: [], nextCopyOffset: null },
+      ],
+    });
+    for (const copyOffset of [1, 4, 9]) {
+      const answer = await call("get_project_status", { keys: [single], copyOffset });
+      expect(answer).toMatchObject({
+        projects: [{ key: single, status: "available", copies: [], nextCopyOffset: null }],
+      });
+    }
+  });
+
+  test("the home credential reads other projects only through the status commands", async () => {
+    setup();
+    const guarded = harness.server as unknown as {
+      coordinatorInvoker(
+        scope: Record<string, unknown>,
+      ): Promise<{ ok: boolean; invoke: ControlMcpInvoker }>;
+    };
+    const scope = {
+      role: "coordinator",
+      projectId: ORKESTRATOR_WORKSPACE_ID,
+      coordinatorId: "home",
+      conversationId: "main",
+      mailboxIncarnationId: "box",
+      capabilities: ["home-projects"],
+    };
+    for (const command of ["get_environment_snapshots", "list_build_pipelines", "get_kanban_tasks"])
+      harness.overrides.set(command, () => []);
+    const home = await guarded.coordinatorInvoker(scope);
+    expect(home.ok).toBe(true);
+    for (const command of ["get_environment_snapshots", "list_build_pipelines", "get_kanban_tasks"])
+      await home.invoke(command, { projectId: "foreign" });
+    for (const command of ["create_kanban_task", "list_environments", "get_project"]) {
+      await expect(home.invoke(command, { projectId: "foreign" })).rejects.toThrow(
+        "Coordinator credential cannot access another project",
+      );
+    }
+    // Without the directory capability the status reads are refused too.
+    const bare = await guarded.coordinatorInvoker({ ...scope, capabilities: [] });
+    expect(bare.ok).toBe(true);
+    await expect(bare.invoke("get_kanban_tasks", { projectId: "foreign" })).rejects.toThrow(
+      "Coordinator credential cannot access another project",
+    );
+    expect(
+      harness.invocations
+        .filter((i) => i.args.projectId === "foreign")
+        .map((i) => i.command)
+        .sort(),
+    ).toEqual(["get_environment_snapshots", "get_kanban_tasks", "list_build_pipelines"]);
   });
 
   test("pages copies, bounds details and prioritizes ongoing work", async () => {

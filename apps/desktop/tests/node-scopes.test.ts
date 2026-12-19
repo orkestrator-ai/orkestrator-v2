@@ -385,7 +385,9 @@ describe("renewing and rebinding node scopes", () => {
       expect(h.manager.rebindWorkspace).not.toHaveBeenCalled();
       jest.advanceTimersByTime(helloDelayMs - DIRECT_GRACE_MS);
       await until(() => w.sent.length === 1);
-      expect(w.sent).toEqual([["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a" }]]);
+      expect(w.sent).toEqual([
+        ["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a", path: "direct" }],
+      ]);
       expect(h.manager.rebindWorkspace).toHaveBeenCalledTimes(1);
       expect(h.manager.rebindWorkspace.mock.calls[0]?.[0]).toBe("w1:node:bk_a");
       expect(h.manager.rebindWorkspace.mock.calls[0]?.[1]).toMatchObject({

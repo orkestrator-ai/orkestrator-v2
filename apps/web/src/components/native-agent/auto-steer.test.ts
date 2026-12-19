@@ -190,6 +190,9 @@ describe("queuedSteerNote", () => {
     expect(queuedSteerNote({ ...steerable, steerable: false, command: true })).toContain(
       "Commands run as their own turn",
     );
+    expect(queuedSteerNote({ ...steerable, steerable: false, automatedBuild: true })).toBe(
+      "This automated request runs as its own Build turn, so it starts when the turn ends.",
+    );
   });
 
   test("a row whose attachments are named by path has no text-only blocker", () => {

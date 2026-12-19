@@ -100,6 +100,8 @@ export function queuedSteerNote(input: {
   /** Every attachment is named by workspace path in the row's text. */
   attachmentsReferencedByPath: boolean;
   command: boolean;
+  /** An automated Build request (a queued Resolve) that keeps its own turn. */
+  automatedBuild?: boolean;
   /** What happened when this row was last steered, if it was refused. */
   refusal?: string;
   label: string;
@@ -124,6 +126,9 @@ export function queuedSteerNote(input: {
     return "Steering carries text only, so this is sent with its attachments when the turn ends.";
   }
   if (input.command) return "Commands run as their own turn, so this runs when the turn ends.";
+  if (input.automatedBuild) {
+    return "This automated request runs as its own Build turn, so it starts when the turn ends.";
+  }
   return undefined;
 }
 

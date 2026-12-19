@@ -3,6 +3,7 @@ import {
   LAZY_CHUNK_FLOOR,
   LAZY_LIBRARY_FLOOR,
   MONACO_LANGUAGES,
+  imageViewerModules,
   lazyChunkGroupsEnabled,
   lazyChunksPlugin,
   lazyLibraryChunks,
@@ -128,6 +129,67 @@ test("the Monaco grammar pattern matches tokenizer definitions only", () => {
   const root = "/n/node_modules/monaco-editor/esm/vs/languages";
   expect(MONACO_LANGUAGES.test(`${root}/definitions/yaml/yaml.js`)).toBe(true);
   expect(MONACO_LANGUAGES.test(`${root}/features/css/cssMode.js`)).toBe(false);
+});
+
+describe("imageViewerModules", () => {
+  const gallery = "/m/components/chat/rich/MediaGallery.tsx";
+  const viewer = "/m/components/chat/rich/useImageViewer.tsx";
+  const icon = "/n/node_modules/icons/zoom.js";
+  const pair = (
+    galleryOverrides: Partial<ReferenceChunk> = {},
+    viewerOverrides: Partial<ReferenceChunk> = {},
+  ) => [
+    chunk("gallery.js", { moduleIds: [gallery], imports: ["viewer.js"], ...galleryOverrides }),
+    chunk("viewer.js", { moduleIds: [viewer, icon], ...viewerOverrides }),
+    chunk("other.js", { moduleIds: ["/m/other.tsx"], imports: ["viewer.js"] }),
+  ];
+
+  test("groups the gallery with the viewer it imports, and nothing else", () => {
+    expect([...imageViewerModules(reference(pair()))].sort()).toEqual(
+      [gallery, viewer, icon].sort(),
+    );
+  });
+
+  test("matches Windows module paths", () => {
+    const winGallery = "C:\\m\\components\\chat\\rich\\MediaGallery.tsx";
+    const winViewer = "C:\\m\\components\\chat\\rich\\useImageViewer.tsx";
+    const plan = imageViewerModules(
+      reference(pair({ moduleIds: [winGallery] }, { moduleIds: [winViewer] })),
+    );
+    expect([...plan].sort()).toEqual([winGallery, winViewer].sort());
+  });
+
+  test("groups nothing when the gallery does not import the viewer chunk", () => {
+    expect(imageViewerModules(reference(pair({ imports: [] })))).toEqual(new Set());
+    expect(imageViewerModules(reference(pair({ imports: ["other.js"] })))).toEqual(new Set());
+  });
+
+  test("groups nothing when either chunk is an entry or a dynamic entry", () => {
+    for (const overrides of [{ isEntry: true }, { isDynamicEntry: true }]) {
+      expect(imageViewerModules(reference(pair(overrides)))).toEqual(new Set());
+      expect(imageViewerModules(reference(pair({}, overrides)))).toEqual(new Set());
+    }
+  });
+
+  test("groups nothing when either chunk holds startup code", () => {
+    for (const retained of ["/m/boot.js", "/m/app.js"]) {
+      expect(imageViewerModules(reference(pair({ moduleIds: [gallery, retained] })))).toEqual(
+        new Set(),
+      );
+      expect(imageViewerModules(reference(pair({}, { moduleIds: [viewer, retained] })))).toEqual(
+        new Set(),
+      );
+    }
+  });
+
+  test("groups nothing when the gallery or the viewer is absent", () => {
+    const [galleryChunk, viewerChunk, other] = pair();
+    expect(imageViewerModules(reference([viewerChunk!, other!]))).toEqual(new Set());
+    expect(imageViewerModules(reference([{ ...galleryChunk!, imports: [] }, other!]))).toEqual(
+      new Set(),
+    );
+    expect(imageViewerModules(reference([]))).toEqual(new Set());
+  });
 });
 
 test("the groups are on unless the environment turns them off", () => {

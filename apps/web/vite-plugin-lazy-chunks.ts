@@ -146,7 +146,7 @@ export function lazyLibraryChunks(
  * request. Keep the pair together, including their icons, without making
  * unrelated lazy views download them through the general small-chunk group.
  */
-function imageViewerModules(reference: StartupReference): Set<string> {
+export function imageViewerModules(reference: StartupReference): Set<string> {
   const shared = reference.chunks.filter(
     (chunk) =>
       !chunk.isEntry &&

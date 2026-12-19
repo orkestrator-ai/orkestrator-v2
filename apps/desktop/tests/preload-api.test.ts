@@ -920,8 +920,10 @@ describe("node(nodeId)", () => {
     emit(42, "project-updated", {});
     emit("bk_b", undefined, {});
     expect(onB).toHaveBeenCalledTimes(1);
-    // Command-node events are not node events.
-    expect(count("orkestrator:event")).toBe(1);
+    // Command-node events are not node events: the window's own listener and
+    // the node APIs' one rebinding listener (node-scope-changed) are the only
+    // listeners there, however many nodes and names are listened to.
+    expect(count("orkestrator:event")).toBe(2);
   });
 
   test("the stream state follows main's frames, and a release lets the node reopen", async () => {

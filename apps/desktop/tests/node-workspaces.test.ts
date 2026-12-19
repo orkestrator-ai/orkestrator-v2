@@ -164,6 +164,51 @@ test("a direct panel is never re-probed on use", async () => {
   }
 });
 
+for (const retained of [false, true]) {
+  test(`only the background upgrade asks for the full direct window (retained access=${retained})`, async () => {
+    setSystemTime(new Date("2026-10-25T00:00:00Z"));
+    const flags: Array<[string, boolean | undefined]> = [];
+    const scopes = new NodeWorkspaceScopes(async () => ({}));
+    const reopen = (via: string) => async (upgrade?: boolean) => {
+      flags.push([via, upgrade]);
+      return binding(`relay-${flags.length}`, 45000 + flags.length);
+    };
+    scopes.track("panel", "old", {
+      invoke: async () => ({}),
+      relayed: true,
+      reopen: reopen("scope"),
+      ...(retained
+        ? {
+            retain: async () => ({
+              invoke: async () => ({}),
+              reopen: reopen("retained"),
+              release: () => undefined,
+            }),
+          }
+        : {}),
+    });
+    try {
+      const via = retained ? "retained" : "scope";
+      setSystemTime(new Date(Date.now() + WORKSPACE_DIRECT_RETRY_MS));
+      scopes.noteUse("panel");
+      await settle();
+      await settle();
+      expect(flags).toEqual([[via, true]]);
+      // A reconcile replaces a lost grant: a foreground open, grace and all.
+      scopes.invalidate("panel");
+      await settle();
+      await settle();
+      expect(flags).toEqual([
+        [via, true],
+        [via, undefined],
+      ]);
+    } finally {
+      scopes.releaseAll();
+      setSystemTime();
+    }
+  });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
@@ -754,6 +799,8 @@ test("a verified SSH forward can win while direct routes are stalled", async () 
 });
 
 test("when the relay returns null, only timed-out direct routes get the patient probe", async () => {
+  const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+  const logs = captureLogs();
   jest.useFakeTimers();
   try {
     const calls: string[] = [];
@@ -776,14 +823,102 @@ test("when the relay returns null, only timed-out direct routes get the patient 
         return leaf.fetchImpl(input, init);
       }) as typeof fetch,
     });
-    await driveFakeTime(opening);
+    const elapsed = await driveFakeTime(opening);
     const opened = await opening;
     expect(opened.baseUrl).toBe(slow);
     expect(opened.params.path).toBe("direct");
     expect(relay).toHaveBeenCalledTimes(1);
     expect(requests).toEqual([unreachable, slow, slow]);
     expect(calls).toEqual(["open_node_workspace"]);
+    // The grace period did not cut the slow route's first check short: it ran
+    // its full timeout, and only then did the patient probe start.
+    const outcomes = logs
+      .records()
+      .filter((record) => record.event === "workspace.route-probed")
+      .map(({ fields }) => [fields?.outcome, fields?.patient ?? false]);
+    expect(outcomes).toEqual([
+      ["unreachable", false],
+      ["timeout", false],
+      ["hello", true],
+    ]);
+    expect(elapsed).toBeGreaterThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + 5_000);
+    expect(elapsed).toBeLessThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + 5_000 + 200);
   } finally {
     jest.useRealTimers();
+    logs.restore();
   }
 });
+
+for (const scenario of [
+  { name: "grace period", relay: true, abortAfterMs: 200 },
+  { name: "patient probe", relay: false, abortAfterMs: DIRECT_PROBE_TIMEOUT_MS + 500 },
+] as const) {
+  test(`aborting the caller during the ${scenario.name} cancels each probe once and revokes the grant`, async () => {
+    const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+    const logs = captureLogs();
+    jest.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const leaf = slowLeaf(null);
+      const relay = mock(() => ({ baseUrl: "http://127.0.0.1:45001", token: "command-b-token" }));
+      const caller = new AbortController();
+      const reason = new Error("Node scope was released");
+      const opening = openNodeWorkspace({
+        nodeId: "bk_c",
+        commandNodeName: "B",
+        now: () => 0,
+        signal: caller.signal,
+        invoke: leafWorkspace(calls, {
+          directOrigins: ["https://one.test", "https://two.test"],
+        }),
+        fetchImpl: leaf.fetchImpl,
+        ...(scenario.relay ? { relay } : {}),
+      });
+      const outcome = opening.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await settle();
+      jest.advanceTimersByTime(scenario.abortAfterMs);
+      await settle();
+      await settle();
+      const probesBefore = scenario.relay ? 2 : 4;
+      expect(leaf.requests).toHaveLength(probesBefore);
+      let settled = false;
+      void outcome.then(() => (settled = true));
+      caller.abort(reason);
+      // Settles without advancing the clock: no grace or probe timer is awaited.
+      for (let i = 0; i < 20 && !settled; i++) await settle();
+      expect(settled).toBe(true);
+      expect(await outcome).toBe(reason);
+      expect(relay).not.toHaveBeenCalled();
+      expect(calls).toEqual(["open_node_workspace", "close_node_workspace"]);
+      const outcomes = () =>
+        logs
+          .records()
+          .filter((record) => record.event === "workspace.route-probed")
+          .map(({ fields }) => [fields?.outcome, fields?.patient ?? false]);
+      const expected = scenario.relay
+        ? [
+            ["cancelled", false],
+            ["cancelled", false],
+          ]
+        : [
+            ["timeout", false],
+            ["timeout", false],
+            ["cancelled", true],
+            ["cancelled", true],
+          ];
+      expect(outcomes()).toEqual(expected);
+      // Nothing more is logged or opened once the timers would have fired.
+      jest.advanceTimersByTime(PATIENT_PROBE_TIMEOUT_MS + DIRECT_PROBE_TIMEOUT_MS);
+      await settle();
+      expect(outcomes()).toEqual(expected);
+      expect(leaf.requests).toHaveLength(probesBefore);
+      expect(calls).toEqual(["open_node_workspace", "close_node_workspace"]);
+    } finally {
+      jest.useRealTimers();
+      logs.restore();
+    }
+  });
+}

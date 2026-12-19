@@ -316,6 +316,9 @@ const FloatingNoticesFixture = lazy(async () => ({
 const AutoMergeErrorFixture = lazy(async () => ({
   default: (await import("./AutoMergeErrorFixture")).AutoMergeErrorFixture,
 }));
+const ToolbarTooltipClearanceFixture = lazy(async () => ({
+  default: (await import("./ToolbarTooltipClearanceFixture")).ToolbarTooltipClearanceFixture,
+}));
 const EnvironmentNetworkPolicyFixture = lazy(async () => ({
   default: (await import("./EnvironmentNetworkPolicyFixture")).EnvironmentNetworkPolicyFixture,
 }));
@@ -2402,6 +2405,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <FloatingNoticesFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/toolbar-tooltip-clearance") {
+    return (
+      <Suspense fallback={null}>
+        <ToolbarTooltipClearanceFixture />
       </Suspense>
     );
   }

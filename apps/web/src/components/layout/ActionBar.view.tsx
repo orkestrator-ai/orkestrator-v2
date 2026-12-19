@@ -243,9 +243,11 @@ function ToolbarContextMenuTrigger({
 }
 
 function ToolbarTooltipTrigger({
+  align,
   children,
   tooltip,
 }: {
+  align?: "center" | "end";
   children: ReactElement;
   tooltip: ReactNode;
 }) {
@@ -265,6 +267,7 @@ function ToolbarTooltipTrigger({
       {children}
       {tooltipsEnabled && (
         <HoverTooltipContent
+          align={align}
           anchorRef={tooltipAnchorRef}
           open={tooltipState.open}
           onMouseEnter={tooltipState.show}
@@ -620,6 +623,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
    */
   const createPrControl = (
     <ToolbarTooltipTrigger
+      align="end"
       tooltip={
         !isRunning ? (
           "Container must be running"
@@ -678,6 +682,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
   const deleteEnvironmentControl =
     selectedEnvironment && !selectedEnvironment.projectHome && !isPRFinished ? (
       <ToolbarTooltipTrigger
+        align="end"
         tooltip={isMerging ? "Merge in progress..." : "Delete this environment"}
       >
         {/*
@@ -1664,6 +1669,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
 
               {(isGrid || canToggleFilesPanel) && (
                 <ToolbarTooltipTrigger
+                  align="end"
                   tooltip={
                     <>
                       <p>{filesPanelOpen ? "Hide" : "Show"} file panel</p>

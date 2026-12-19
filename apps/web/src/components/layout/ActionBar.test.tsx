@@ -1219,6 +1219,31 @@ describe("ActionBar grid presentation", () => {
     }
   });
 
+  test.each([
+    ["Show file panel", 16, "16px"],
+    ["Create PR", -9, "4px"],
+    ["Delete environment", 48, "48px"],
+  ] as const)(
+    "gives the %s tooltip room to expand left above the PR header",
+    async (name, inset, expectedRight) => {
+      await withTooltipClocks(async ({ open }) => {
+        currentEnvironment = { ...selectedEnvironment, prUrl: null, prState: null };
+        renderInAppCommandScope(<ActionBar />);
+        const button = screen.getByRole("button", { name });
+        const anchor = button.parentElement!;
+        anchor.getBoundingClientRect = () =>
+          new DOMRect(window.innerWidth - inset - 32, 44, 32, 32);
+        fireEvent.mouseEnter(button);
+        await fireTooltipTimer(open);
+        const tooltip = document.querySelector<HTMLElement>(
+          '[data-slot="hover-tooltip-arrow"]',
+        )!.parentElement!;
+        expect(tooltip.style.right).toBe(expectedRight);
+        expect(tooltip.style.left).toBe("");
+      });
+    },
+  );
+
   test("keeps context-menu tooltips enabled on desktop hover", async () => {
     await withTooltipClocks(async ({ open, close }) => {
       renderInAppCommandScope(<ActionBar />);

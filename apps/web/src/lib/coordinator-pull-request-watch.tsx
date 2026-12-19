@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import {
   gitHubPullRequestKey,
   parseGitHubPullRequestLink,
@@ -71,6 +72,9 @@ export function reportCoordinatorPullRequest(
   /** The coordinator's node (plan item 4007); the app's command scope when omitted. */
   scope: NodeScope = appCommandScope(),
 ): void {
+  // The Orkestrator home conversation has no project, so no repository to
+  // watch a pull request in; reporting would only earn a refusal.
+  if (projectId === ORKESTRATOR_WORKSPACE_ID) return;
   const key = `${scope.nodeId}\0${projectId}\0${gitHubPullRequestKey(ref)}`;
   const last = reported.get(key);
   if (

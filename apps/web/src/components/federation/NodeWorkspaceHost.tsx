@@ -1,7 +1,7 @@
 import { filesPanelStore } from "@/stores/filesPanelStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AddProjectDialog } from "@/components/projects/AddProjectDialog";
+import { LazyAddProjectDialog } from "@/components/projects/LazyAddProjectDialog";
 import { useSidebarHydration } from "@/components/sidebar/useSidebarHydration";
 import { useEnvironments } from "@/hooks/useEnvironments";
 import { useEnvironmentListSync } from "@/hooks/useEnvironmentListSync";
@@ -267,7 +267,7 @@ export function NodeWorkspaceHost() {
 
   return (
     <>
-      <AddProjectDialog
+      <LazyAddProjectDialog
         open={showAddProject}
         onOpenChange={(open) => {
           if (!open) closeDialog();

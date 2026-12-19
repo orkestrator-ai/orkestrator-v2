@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import type { StateCreator } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { projectFolderKey } from "@orkestrator/protocol/project-folders";
@@ -382,9 +383,10 @@ export const uiStore = defineScopedStore<UIState>("ui", (scope) => {
               : state.projectBoardTabs,
             selectedEnvironmentId: null,
             selectedEnvironmentIds: [],
-            recentProjectIds: projectId
-              ? addRecentProject(state.recentProjectIds, projectId)
-              : state.recentProjectIds,
+            recentProjectIds:
+              projectId && projectId !== ORKESTRATOR_WORKSPACE_ID
+                ? addRecentProject(state.recentProjectIds, projectId)
+                : state.recentProjectIds,
           };
         }),
 

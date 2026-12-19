@@ -10,6 +10,8 @@ import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { uiStore } from "@/stores/uiStore";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { OrkestratorButton } from "./OrkestratorButton";
 import { useMergePrRequestStore } from "@/stores/mergePrRequestStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
 import { useBugReportStore } from "@/stores/bugReportStore";
@@ -263,13 +265,51 @@ describe("MobileAppShellLayout", () => {
     expect(title.querySelector("[data-merge-ready]") === null).toBe(true);
   });
 
+  test("the header's Orkestrator button is labelled and opens the home conversation", () => {
+    const ui = appCommandStore(uiStore);
+    const before = ui.getState();
+    try {
+      renderLayout();
+      const button = screen.getByRole("button", { name: "Orkestrator" });
+      expect(button.getAttribute("title")).toBe("Orkestrator");
+      fireEvent.click(button);
+      expect(ui.getState()).toMatchObject({
+        selectedProjectId: ORKESTRATOR_WORKSPACE_ID,
+        selectedEnvironmentId: null,
+        projectBoardTab: "coordinator",
+      });
+    } finally {
+      ui.setState(before, true);
+    }
+  });
+
+  test("the drawer's Orkestrator row opens the home conversation and closes the drawer", async () => {
+    const ui = appCommandStore(uiStore);
+    const before = ui.getState();
+    try {
+      renderLayout({ sidebar: <OrkestratorButton sidebar /> }, { keepInitialDrawerOpen: true });
+      const dialog = screen.getByRole("dialog", { name: "Projects and environments" });
+      const row = [...dialog.querySelectorAll("button")].find(
+        (item) => item.getAttribute("aria-label") === "Orkestrator",
+      );
+      expect(row).toBeTruthy();
+      fireEvent.click(row!);
+      expect(ui.getState().selectedProjectId).toBe(ORKESTRATOR_WORKSPACE_ID);
+      await waitFor(() =>
+        expectDomAbsent(screen.queryByRole("dialog", { name: "Projects and environments" })),
+      );
+    } finally {
+      ui.setState(before, true);
+    }
+  });
+
   test("bounds the mobile title and toggles its full text with touch taps", async () => {
     const title = "A project and environment name that is far too long for a mobile title bar";
     const { props } = renderLayout({ title });
 
     const titleButton = screen.getByRole("button", { name: title });
     expect(titleButton.classList.contains("truncate")).toBe(true);
-    expect(titleButton.classList.contains("ml-12")).toBe(true);
+    expect(titleButton.classList.contains("ml-20")).toBe(true);
     expect(titleButton.classList.contains("flex-1")).toBe(true);
     expect([...titleButton.classList].some((name) => name.startsWith("right-"))).toBe(false);
 

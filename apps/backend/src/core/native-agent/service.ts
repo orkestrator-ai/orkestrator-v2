@@ -90,6 +90,7 @@ import {
   coordinatorRuntimeUnavailableMessage,
   heldCoordinatorConversation,
   loadCoordinatorResearch,
+  orkestratorHomeRules,
   pendingCheckoutUpdate,
   readCoordinatorWaitingOn,
   renderCheckoutUpdate,
@@ -101,6 +102,9 @@ import {
   type CoordinatorContextDelegation,
 } from "@orkestrator/protocol/coordinator-context";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
+  COORDINATOR_CONTEXT_OPEN_TAG,
+  COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_EXECUTION_POLICY,
   agentSessionOwnerKey,
   type CoordinatorConversation,
@@ -1425,6 +1429,7 @@ export class NativeAgentService {
     if (
       message &&
       coordinator.status === "ready" &&
+      coordinator.workspace.projectId !== ORKESTRATOR_WORKSPACE_ID &&
       coordinator.conversation.role !== "side" &&
       coordinator.conversation.agent === input.agent &&
       !(COORDINATOR_CONTEXT_APPLIED in input) &&
@@ -1442,7 +1447,11 @@ export class NativeAgentService {
           .catch(() => undefined);
       coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
     }
-    if (coordinator.status === "ready" && this.options.waitForMergeSync) {
+    if (
+      coordinator.status === "ready" &&
+      coordinator.workspace.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+      this.options.waitForMergeSync
+    ) {
       await this.options.waitForMergeSync(coordinator.workspace.projectId);
       coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
     }
@@ -1562,6 +1571,26 @@ export class NativeAgentService {
       typeof input.prompt === "string" &&
       !(COORDINATOR_CONTEXT_APPLIED in input)
     ) {
+      if (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) {
+        const rules = orkestratorHomeRules(coordinator.conversation);
+        // No node line: its directives name project tools (launch_environment,
+        // create_ticket, send_message, ...) that need the project Control MCP
+        // credential the home conversation is never given.
+        const context = [
+          COORDINATOR_CONTEXT_OPEN_TAG,
+          rules,
+          coordinatorResearchLine(research),
+          COORDINATOR_CONTEXT_CLOSE_TAG,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return {
+          ...trusted,
+          [COORDINATOR_CONTEXT_APPLIED]: true,
+          prompt: `${context}\n\n${input.prompt}`,
+          coordinatorInstructions: rules,
+        } as T;
+      }
       const status = workspace.repositoryStatus;
       // Workers start where a normal environment would: the latest commit of
       // the configured base branch, not wherever this checkout happens to be.

@@ -853,6 +853,9 @@ describe("node(nodeId)", () => {
       emit: (...args: unknown[]) => {
         for (const listener of listeners.get(NODE_EVENT_CHANNEL) ?? []) listener({}, ...args);
       },
+      emitOn: (channel: string, ...args: unknown[]) => {
+        for (const listener of listeners.get(channel) ?? []) listener({}, ...args);
+      },
       opens: () => invoke.mock.calls.filter(([channel]) => channel === "orkestrator:nodes:open"),
     };
   }
@@ -888,7 +891,7 @@ describe("node(nodeId)", () => {
   });
 
   test("demultiplexes by node over one IPC listener, and unlisten stops delivery", () => {
-    const { ipc, emit, count, opens } = nodeIpc();
+    const { ipc, emit, emitOn, count, opens } = nodeIpc();
     const api = createOrkestratorElectronApi(ipc);
     const a = api.node("bk_a");
     const b = api.node("bk_b");
@@ -920,8 +923,13 @@ describe("node(nodeId)", () => {
     emit(42, "project-updated", {});
     emit("bk_b", undefined, {});
     expect(onB).toHaveBeenCalledTimes(1);
-    // Command-node events are not node events.
+    // Command-node events are not node events. The window has one
+    // `orkestrator:event` listener; it hands the node APIs only
+    // `node-scope-changed`, to learn a rebound scope's route.
     expect(count("orkestrator:event")).toBe(1);
+    emitOn("orkestrator:event", "project-updated", { from: "command" });
+    expect(onA2).toHaveBeenCalledTimes(2);
+    expect(onB).toHaveBeenCalledTimes(1);
   });
 
   test("a rebound scope's command-node notice updates the node's route", async () => {

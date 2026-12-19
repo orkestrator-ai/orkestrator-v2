@@ -111,6 +111,7 @@ import {
   COORDINATOR_COMMAND_SANDBOX_ENV,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
   COORDINATOR_EXECUTION_POLICY,
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -1099,7 +1100,7 @@ async function startLocalServerAttempt(
   }
   // A worktree's own Compose project and port block, so the agent's commands
   // cannot reach another environment's services. A coordinator works in the
-  // project checkout and a bug report in a scratch directory: neither is an
+  // project checkout or home and a bug report in a scratch directory: neither is an
   // environment with a reservation.
   const isolation =
     !coordinatorId && !bugReportId
@@ -1330,7 +1331,13 @@ async function startLocalServerAttempt(
   // leave valid, unused authority behind.
   assertLocalServerStartAllowed(context, environmentId);
 
-  if (coordinatorId && selectedConversation && context.controlMcp?.getSettings().running) {
+  // Orkestrator has no project whose tools it can be granted.
+  if (
+    coordinatorId &&
+    selectedConversation &&
+    environment.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+    context.controlMcp?.getSettings().running
+  ) {
     context.controlMcp.revokeCoordinatorCredentials(coordinatorId, selectedConversation.id);
     agentToolConnection = context.controlMcp.issueCoordinatorCredential({
       role: "coordinator",

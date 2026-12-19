@@ -1,0 +1,52 @@
+import { useStore } from "zustand";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { Button } from "@/components/ui/button";
+import { useWindowScope } from "@/lib/node-scope/providers";
+import { noteDrawerNavigation } from "@/lib/mobile-shell";
+import { uiStore } from "@/stores/uiStore";
+import { cn } from "@/lib/utils";
+
+export function OrkestratorButton({
+  sidebar = false,
+  compact = false,
+  nativeTitle = compact && sidebar,
+}: {
+  sidebar?: boolean;
+  compact?: boolean;
+  /**
+   * Show the name as a native title. An icon-only instance needs a visible
+   * label: the compact sidebar row and the phone header have no tooltip of
+   * their own, while the toolbar wraps the button in one and passes `false`.
+   */
+  nativeTitle?: boolean;
+}) {
+  // Even a toolbar rendered inside another machine's workspace returns to
+  // the command node. Its selection also clears the previous environment.
+  const ui = useWindowScope().commandScope().store(uiStore);
+  const active = useStore(ui, (state) => state.selectedProjectId === ORKESTRATOR_WORKSPACE_ID);
+  return (
+    <Button
+      variant="ghost"
+      size={compact ? "icon" : "sm"}
+      className={cn(
+        "h-8 shrink-0 gap-2",
+        compact && "w-8",
+        sidebar && (compact ? "mx-auto my-1" : "mx-2 my-1 justify-start"),
+        active && "bg-accent text-accent-foreground",
+      )}
+      aria-label="Orkestrator"
+      aria-pressed={active}
+      title={nativeTitle ? "Orkestrator" : undefined}
+      onClick={() => {
+        ui.getState().selectProject(ORKESTRATOR_WORKSPACE_ID, {
+          landingTab: "coordinator",
+          resetTab: true,
+        });
+        noteDrawerNavigation();
+      }}
+    >
+      <img src="./orkestrator.webp" alt="" className="size-5 object-contain" />
+      {!compact && "Orkestrator"}
+    </Button>
+  );
+}

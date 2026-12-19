@@ -23,8 +23,9 @@ import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
 
-// Each request kind reviewed in its own dialog loads on first use: none is
-// needed before a request arrives, so they stay off the startup path.
+// Each kind's own review dialog shows only while such a request is pending,
+// so it and its protocol module load then, not at startup
+// (startup-closure.test.ts).
 const RootChangesApprovalDialog = lazy(() =>
   import("./RootChangesApprovalDialog").then((module) => ({
     default: module.RootChangesApprovalDialog,
@@ -40,7 +41,6 @@ const WorkerQuestionApprovalDialog = lazy(() =>
     default: module.WorkerQuestionApprovalDialog,
   })),
 );
-
 const ProjectHomeMessageApprovalDialog = lazy(() =>
   import("./ProjectHomeMessageApprovalDialog").then((module) => ({
     default: module.ProjectHomeMessageApprovalDialog,

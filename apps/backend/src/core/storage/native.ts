@@ -98,6 +98,7 @@ type PersistedOpenCodeModelCatalogStore = shared.PersistedOpenCodeModelCatalogSt
 type ResourceChangeListener = shared.ResourceChangeListener;
 
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
+import { coordinatorLocation } from "../coordinator/index.js";
 import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import { bugReportRuntimeEnvironment } from "../bug-report-runtime.js";
 import type { IncompleteTurnNotice } from "../models.js";
@@ -1418,7 +1419,7 @@ export class NativeAgentSessionsRepository {
       if (workspace.lifecycleState === "paused") {
         throw new Error(`${label} coordinator is paused`);
       }
-      const project = await this.repos.projects.getProject(workspace.projectId);
+      const project = await coordinatorLocation(this.repos.projects, workspace.projectId);
       if (!project?.localPath) throw new Error(`${label} coordinator checkout is unavailable`);
       return {
         id: environmentId,

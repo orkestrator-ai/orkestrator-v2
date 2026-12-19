@@ -567,6 +567,7 @@ type TransportProbe = {
   protocol: string;
   host: string[] | null;
   hostOrigin: string | null;
+  hostResolvedOrigin: string | null;
   gatewayClient: boolean;
   streamState: string | null;
   eventResource: string | null;
@@ -592,7 +593,11 @@ async function probeTransport(): Promise<TransportProbe> {
   const page = window as unknown as {
     orkestrator: Api;
     orkestratorGateway?: unknown;
-    orkestratorDesktopHost?: { api: Api; baseUrl: string };
+    orkestratorDesktopHost?: {
+      api: Api;
+      baseUrl: string;
+      resolveBaseUrl?: () => string | null;
+    };
   };
   const api = page.orkestrator;
   const host = page.orkestratorDesktopHost;
@@ -635,6 +640,10 @@ async function probeTransport(): Promise<TransportProbe> {
     protocol: location.protocol,
     host: host ? Object.keys(host).sort() : null,
     hostOrigin: host ? new URL(host.baseUrl).origin : null,
+    hostResolvedOrigin: (() => {
+      const resolved = host?.resolveBaseUrl?.();
+      return resolved ? new URL(resolved).origin : null;
+    })(),
     gatewayClient: "orkestratorGateway" in page,
     streamState: api.eventStreamConnection?.state() ?? null,
     eventResource,
@@ -789,7 +798,10 @@ for (const transport of ["default", "legacy"] as const) {
       // Commands and events went straight to the local backend over HTTP,
       // from a file:// page: main's Origin rewrite and the packaged policy's
       // connect-src both let them through, and main relayed nothing.
-      expect(probe.host).toEqual(["api", "baseUrl"]);
+      // `resolveBaseUrl` (#2852) lets the page follow a service that comes
+      // back on another port; it answers the same local origin.
+      expect(probe.host).toEqual(["api", "baseUrl", "resolveBaseUrl"]);
+      expect(probe.hostResolvedOrigin).toBe(probe.hostOrigin);
       expect(probe.streamState).not.toBeNull();
       expect(probe.invokesOverHttp.length).toBeGreaterThanOrEqual(2);
       // The control listener main already uses, on loopback; not the gateway port.

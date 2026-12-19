@@ -629,6 +629,7 @@ export function SharedNativeAgentController({
     hasCompletedRead,
     transcriptAvailability,
     transcriptRefreshing,
+    transcriptWidening,
     transcriptError,
     unreadResultPending,
     transcriptHistoryStalled,
@@ -1343,6 +1344,28 @@ export function SharedNativeAgentController({
     loadingEarlier,
     restoringDroppedPlace,
   );
+  // A first-window preview widens into the full live window, which puts rows
+  // above it. A reader who left the newest rows meanwhile is held on the row
+  // they were reading, as for a history page; a follower keeps following.
+  const wideningPlace = useHeldTranscriptPlace(sessionKey);
+  useLayoutEffect(() => {
+    if (!transcriptWidening) return;
+    const controller = scrollProps.controller;
+    let holding = false;
+    const track = () => {
+      if (!holding && controller.hasScroller && !controller.wantsFollow) {
+        holding = true;
+        // The controller re-captures the place just before the snapshot commits.
+        wideningPlace.hold(null, controller);
+      } else if (holding && controller.wantsFollow) {
+        holding = false;
+        wideningPlace.release();
+      }
+    };
+    track();
+    return controller.subscribe(track);
+  }, [scrollProps.controller, transcriptWidening, wideningPlace]);
+  useRestoreHeldPlace(wideningPlace, messages, scrollToIndex, transcriptWidening);
   // Opens with a history page above the live window, and pages on as the
   // reader nears the top, without the button.
   const autoLoadEarlierSentinel = useAutoLoadEarlier({

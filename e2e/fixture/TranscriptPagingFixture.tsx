@@ -11,6 +11,7 @@ import { useNativeAgentProjectionStore } from "../../apps/web/src/stores/nativeA
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
 import { disableAutoLoadEarlier } from "../../apps/web/src/components/native-agent/useAutoLoadEarlier";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
+import contractAdapters from "../../packages/protocol/contracts/adapters.json";
 
 const identity: NativeAgentViewIdentity = {
   backendInstanceId: "paging-fixture",
@@ -48,6 +49,26 @@ const streamed: Array<{
   createdAt: string;
   parts: Array<{ type: "text"; content: string }>;
 }> = [];
+// `first` answers a negotiated first read with a bounded preview of the
+// newest rows (native-sessions 9) and holds the full read that widens it until
+// a test calls `releasePagingFixtureFullRead`, so the test can move the reader
+// while the wider snapshot is pending.
+const first = query.has("first");
+const FIRST_WINDOW_ROWS = 12;
+let firstReads = 0;
+let fullReadsHeld = 0;
+let fullReadsReleased = false;
+const fullReadGate = Promise.withResolvers<void>();
+(window as unknown as { pagingFixtureFirstReads: () => number }).pagingFixtureFirstReads = () =>
+  firstReads;
+(
+  window as unknown as { pagingFixtureFullReadPending: () => boolean }
+).pagingFixtureFullReadPending = () => fullReadsHeld > 0;
+(window as unknown as { releasePagingFixtureFullRead: () => void }).releasePagingFixtureFullRead =
+  () => {
+    fullReadsReleased = true;
+    fullReadGate.resolve();
+  };
 // The native tab pages history in by itself as the reader nears the top.
 // Without `auto` that is off, so a test can drive the button.
 if (!query.has("auto")) disableAutoLoadEarlier();
@@ -98,13 +119,26 @@ const tail = [
     parts: [{ type: "text" as const, content: "Trail complete" }],
   },
   ...(short
-    ? Array.from({ length: 20 }, (_, index) => ({
-        id: `after-${index}`,
-        role: "assistant" as const,
-        content: `Later message ${index}`,
-        createdAt: "2026-10-18T01:35:00.000Z",
-        parts: [{ type: "text" as const, content: `Later message ${index}` }],
-      }))
+    ? Array.from({ length: 20 }, (_, index) => {
+        // The first-window preview holds only these rows, so in `first` mode
+        // each is tall enough for the preview alone to scroll.
+        const content = first
+          ? `Later message ${index}\n\n${"A longer paragraph that wraps across lines. ".repeat(6).trim()}`
+          : `Later message ${index}`;
+        return {
+          id: `after-${index}`,
+          role: "assistant" as const,
+          content,
+          createdAt: "2026-10-18T01:35:00.000Z",
+          parts: [
+            {
+              type: "text" as const,
+              content,
+              ...(first ? { sourcePartId: `after-part-${index}` } : {}),
+            },
+          ],
+        };
+      })
     : []),
 ];
 // `prompt` starts the conversation with the reader's prompt, as a live one
@@ -303,6 +337,35 @@ function installBackend() {
       },
     };
   };
+  const firstTranscript = () => {
+    firstReads += 1;
+    const messages = tail.slice(-FIRST_WINDOW_ROWS);
+    return {
+      viewVersion: 1,
+      status: "snapshot",
+      token: `first:${firstReads}`,
+      value: {
+        identity,
+        freshness: "current",
+        firstWindow: true,
+        messages,
+        historyEpoch: "epoch-1",
+        historyComplete: false,
+        messageWindow: { limit: 20, truncated: true, canLoadEarlier: false },
+      },
+    };
+  };
+  const transcriptRead = async (args?: Record<string, unknown>) => {
+    if (first && args?.firstWindow) return firstTranscript();
+    if (first && !fullReadsReleased) {
+      // Every full read is held until the test releases them, so whichever
+      // refresh owns the view (StrictMode mounts twice) widens only then.
+      fullReadsHeld += 1;
+      await fullReadGate.promise;
+      fullReadsHeld -= 1;
+    }
+    return transcriptUpdate(args?.knownToken);
+  };
   const transcriptUpdate = (knownToken: unknown) => {
     transcriptReads += 1;
     const live = liveTail();
@@ -334,6 +397,33 @@ function installBackend() {
   };
   window.orkestrator = {
     ...window.orkestrator!,
+    // A first read is negotiated (native-sessions 9): advertise every domain
+    // at the version this build speaks, as a current backend's hello does.
+    ...(first
+      ? {
+          hello: async () => ({
+            schemaVersion: 1,
+            installationId: "bk_paging-fixture",
+            generation: "paging-generation",
+            appVersion: "0.0.0",
+            clientApi: { minVersion: 1, maxVersion: 1 },
+            capabilities: {},
+            profile: {
+              revision: 1,
+              displayName: "Paging fixture",
+              colorToken: "teal",
+              updatedAt: "2026-10-18T00:00:00.000Z",
+            },
+            endpointRole: "client",
+            domains: Object.fromEntries(
+              Object.entries(contractAdapters.domains).map(([name, { current, adapters }]) => [
+                name,
+                { min: Math.min(...adapters), max: current },
+              ]),
+            ),
+          }),
+        }
+      : {}),
     listen: () => () => {},
     invoke: async <T,>(command: string, args?: Record<string, unknown>) => {
       let result: unknown;
@@ -345,7 +435,7 @@ function installBackend() {
           result = stateUpdate(args?.knownToken);
           break;
         case "get_native_agent_transcript_update":
-          result = transcriptUpdate(args?.knownToken);
+          result = await transcriptRead(args);
           break;
         case "get_native_agent_live_update":
           result = {

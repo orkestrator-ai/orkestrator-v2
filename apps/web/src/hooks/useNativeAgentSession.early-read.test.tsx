@@ -229,14 +229,48 @@ describe("a saved session's first open with nothing cached", () => {
       expect(next).not.toHaveProperty("firstWindow");
       expect(result.current.projection?.messages).toEqual(first.value.messages);
       expect(result.current.transcriptRefreshing).toBe(false);
+      // The tab holds a reader who scrolls up while the preview widens.
+      expect(result.current.transcriptWidening).toBe(true);
       await act(async () => gate.resolve());
       await waitFor(() =>
         expect(result.current.projection?.messages).toEqual(
           mode === "generation" ? first.value.messages : full.value.messages,
         ),
       );
+      await waitFor(() => expect(result.current.transcriptWidening).toBe(false));
     },
   );
+
+  test("a cold direct first window over its budget falls back to the full read", async () => {
+    // A single newest row larger than the first window's budget: the backend
+    // refuses to split it and answers retryable `unavailable`.
+    getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => ({
+      viewVersion: 1,
+      status: "unavailable",
+      retryable: true,
+      error: "First transcript window exceeded its budget",
+    }));
+    const { result } = renderSavedSessionTab(undefined, false);
+    await waitFor(() => expect(result.current.projection?.messages).toHaveLength(1));
+    const [initial, next, ...rest] = getNativeAgentTranscriptUpdateMock.mock.calls.map(
+      (call) => (call as unknown as [Record<string, unknown>])[0],
+    );
+    expect(initial?.firstWindow).toEqual({ messages: 20, targetBytes: 65536 });
+    expect(next).toMatchObject({
+      forceSnapshot: true,
+      liveWindow: { messages: 100, targetBytes: 524288 },
+    });
+    expect(next).not.toHaveProperty("firstWindow");
+    expect(next).not.toHaveProperty("knownToken");
+    // The fallback answered; no later read repeats the small window.
+    for (const call of rest) expect(call).not.toHaveProperty("firstWindow");
+    expect(result.current.projection?.messages).toEqual(
+      (transcriptSnapshot() as { value: { messages: TestMessage[] } }).value.messages,
+    );
+    expect(result.current.transcriptError).toBeNull();
+    expect(result.current.transcriptRefreshing).toBe(false);
+    expect(result.current.transcriptWidening).toBe(false);
+  });
 
   test("an empty incomplete first view never settles the loading transcript", async () => {
     const preview = transcriptSnapshot();

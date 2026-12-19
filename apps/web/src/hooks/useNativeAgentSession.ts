@@ -804,6 +804,14 @@ export function useNativeAgentSession<TMessage = unknown>({
   );
   const [transcriptRefreshing, setTranscriptRefreshing] = useState(enabled);
   /*
+   * A first-window preview is on screen and the full live window that widens
+   * it is pending. The full snapshot puts rows above the preview, so the tab
+   * holds a reader who scrolled up across it, as it does for a history page.
+   * Owned by the refresh sequence that painted the preview.
+   */
+  const [transcriptWidening, setTranscriptWidening] = useState(false);
+  const transcriptWideningOwnerRef = useRef<number | null>(null);
+  /*
    * The pending preview this view is waiting on (see
    * `PENDING_PREVIEW_CONFIRMATION_LIMIT`). Repeat answers of the same preview
    * count towards the limit and never restart it; only a different preview,
@@ -2627,6 +2635,8 @@ export function useNativeAgentSession<TMessage = unknown>({
             if (update.status === "snapshot" && update.value.firstWindow) {
               const preview = update.value;
               applyTranscriptUpdate(update, false);
+              transcriptWideningOwnerRef.current = sequence;
+              setTranscriptWidening(true);
               // Give the newest rows a frame. A superseded refresh owns no
               // follow-up and must not wait on a hidden window's frame clock.
               await new Promise<void>((resolve) => {
@@ -2698,6 +2708,12 @@ export function useNativeAgentSession<TMessage = unknown>({
             updateProgressiveCache({ transcriptRefreshing: false, transcriptError: message });
           })
           .then(() => {
+            // Cleared after the full snapshot applied (or the read ended), in
+            // the same render, so a held place resolves against its rows.
+            if (transcriptWideningOwnerRef.current === sequence) {
+              transcriptWideningOwnerRef.current = null;
+              setTranscriptWidening(false);
+            }
             // Answered or failed, this read covered the unread result it
             // sampled; the view no longer waits on it.
             if (readUnread && unreadActivityAt !== undefined && stillCurrent()) {
@@ -4675,6 +4691,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     hasCompletedRead,
     transcriptAvailability,
     transcriptRefreshing,
+    transcriptWidening,
     transcriptError,
     unreadResultPending:
       unreadActivityAt !== undefined &&

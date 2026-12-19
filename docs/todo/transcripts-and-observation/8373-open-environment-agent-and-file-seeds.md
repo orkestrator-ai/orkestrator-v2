@@ -552,6 +552,25 @@ snapshot without a token and checks the generation before merging it.
 The full read owns recovery. An unread confirmation needs current provider
 evidence and keeps its original full read.
 
+### Task 4: review fixes to the widening read
+
+Review found two gaps in widening the first window.
+
+- **A restarted provider blanked the saved rows.** A first read answered
+  from the saved tail left the normal window with no base. The forced full
+  read then had no recovery guard against a restarted Codex bridge's empty,
+  cached, incomplete preview. Chosen: the saved-tail first read installs the
+  whole tail as the normal window's base, as a normal first read already did.
+  A cached view is never checkpointed. The alternative, keeping displayed rows
+  in the renderer across any pending full snapshot, would also hide genuine
+  empty answers, which the backend guard already tells apart.
+- **The reader's row moved.** A browser test held the full read, scrolled up
+  and released it. On desktop the row settled 16 px lower: list prepend
+  compensation counts only the new rows, not the old first row's new top gap.
+  Chosen: the hook reports `transcriptWidening`, and the tab holds a reader
+  who left the newest rows with the same held-place restoration a history page
+  uses. A reader still following is not held, so follow stays armed.
+
 ## Related
 
 - [Manual-test checklist](../manual-test/7568-manual-test-checklist.md#transcripts-observation-and-bandwidth) for task 4's two-machine comparison.

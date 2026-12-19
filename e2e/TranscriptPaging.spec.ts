@@ -809,3 +809,113 @@ test("coarse-pointer targets preserve dock and transcript row heights", async ({
   expect(before.row).toBe(after.row);
   expect(before.dock).toBe(after.dock);
 });
+
+// A cold tab paints a bounded first window (native-sessions 9), then forces
+// the full live window after paint. That snapshot prepends rows above the
+// preview; a reader who scrolled away from the bottom meanwhile keeps the
+// same row at the same offset when it lands.
+test("native: widening the first window holds a reader who scrolled up", async ({ page }) => {
+  await page.goto("/transcript-paging?short=1&first=1");
+  const list = page.locator("[data-transcript-scroller]");
+  const fixture = () =>
+    page.evaluate(() => {
+      const target = window as unknown as {
+        pagingFixtureFirstReads: () => number;
+        pagingFixtureFullReadPending: () => boolean;
+        pagingFixtureRowIds: () => string[];
+      };
+      return {
+        firstReads: target.pagingFixtureFirstReads(),
+        fullPending: target.pagingFixtureFullReadPending(),
+        rows: target.pagingFixtureRowIds(),
+      };
+    });
+  await expect(list.getByText("Later message 19", { exact: true })).toBeVisible();
+  // The preview painted and its widening read is held.
+  await expect.poll(async () => (await fixture()).fullPending).toBe(true);
+  // StrictMode mounts the tab twice, so more than one cold read asks for it.
+  expect((await fixture()).firstReads).toBeGreaterThanOrEqual(1);
+  expect((await fixture()).rows).toEqual(Array.from({ length: 12 }, (_, i) => `after-${i + 8}`));
+  expect(await list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(200);
+
+  await list.hover();
+  await page.mouse.wheel(0, -240);
+  await expect
+    .poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeGreaterThan(100);
+  // Let the wheel settle, then hold the first preview row whose top is on screen.
+  await page.waitForTimeout(400);
+  const held = await list.evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    return Array.from(el.querySelectorAll<HTMLElement>("[data-transcript-part-id^='after-part-']"))
+      .find((part) => part.getBoundingClientRect().top - top >= 0)
+      ?.getAttribute("data-transcript-part-id");
+  });
+  expect(held).toBeDefined();
+  const offsetOf = () =>
+    list.evaluate((el, id) => {
+      const part = el.querySelector<HTMLElement>(`[data-transcript-part-id="${id}"]`);
+      return part ? part.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+    }, held!);
+  const before = await offsetOf();
+  expect(before).not.toBeNull();
+  await startAnchorProbe(list, held!);
+
+  await page.evaluate(() =>
+    (
+      window as unknown as { releasePagingFixtureFullRead: () => void }
+    ).releasePagingFixtureFullRead(),
+  );
+  await expect.poll(async () => (await fixture()).rows.length).toBe(23);
+  // Let late measurement and any restoration frames finish.
+  await page.waitForTimeout(800);
+  const probe = await stopAnchorProbe(list);
+  expect(probe.count).toBeGreaterThan(10);
+  expect(probe.missing).toBe(0);
+  expect(probe.maxError).toBeLessThanOrEqual(2);
+  const after = await offsetOf();
+  expect(Math.abs(after! - before!)).toBeLessThan(3);
+  // The full snapshot really did land above the reader, once per row.
+  const rows = (await fixture()).rows;
+  expect(rows.slice(0, 3)).toEqual(["row-58", "row-59", "answer"]);
+  expect(new Set(rows).size).toBe(rows.length);
+});
+
+test("native: a reader following the first window still follows once it widens", async ({
+  page,
+}) => {
+  await page.goto("/transcript-paging?short=1&first=1");
+  const list = page.locator("[data-transcript-scroller]");
+  const distanceFromBottom = () =>
+    list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const fullPending = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { pagingFixtureFullReadPending: () => boolean }
+      ).pagingFixtureFullReadPending(),
+    );
+  await expect(list.getByText("Later message 19", { exact: true })).toBeVisible();
+  await expect.poll(fullPending).toBe(true);
+  await expect.poll(distanceFromBottom).toBeLessThanOrEqual(2);
+  await page.evaluate(() =>
+    (
+      window as unknown as { releasePagingFixtureFullRead: () => void }
+    ).releasePagingFixtureFullRead(),
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { pagingFixtureRowIds: () => string[] }).pagingFixtureRowIds()
+            .length,
+      ),
+    )
+    .toBe(23);
+  await page.waitForTimeout(400);
+  await expect.poll(distanceFromBottom).toBeLessThanOrEqual(2);
+  await page.evaluate(() =>
+    (window as unknown as { appendPagingFixtureRows: () => void }).appendPagingFixtureRows(),
+  );
+  await expect(list.getByText("Live message 11", { exact: true })).toBeInViewport();
+  await expect.poll(distanceFromBottom).toBeLessThanOrEqual(2);
+});

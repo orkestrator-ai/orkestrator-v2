@@ -1340,6 +1340,12 @@ export class NativeAgentProgressiveTranscript {
   ): Promise<ProjectedProgressiveTranscript | null> {
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
+    const sessionKey = nativeAgentSessionStorageKey(
+      input.environmentId,
+      input.agent,
+      input.logicalSessionKey,
+    );
+    const startedEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const previous = this.progressiveTranscriptCache.get(key);
     // The artifact ledger is read once per transcript read and passed on
     // (efficiency 2005, T-7), before the provider read: a publication that
@@ -1386,12 +1392,15 @@ export class NativeAgentProgressiveTranscript {
             freshness: "current" as const,
           } satisfies ProviderTranscriptSnapshot);
     phases?.sourceEnded();
-    const sessionKey = nativeAgentSessionStorageKey(
-      input.environmentId,
-      input.agent,
-      input.logicalSessionKey,
-    );
     if (this.context.reads.progressiveRequests.get(sessionKey)?.forgotten) return null;
+    /*
+     * The session was invalidated while the provider answered: the snapshot
+     * predates it, and the invalidation dropped this view's recovery and its
+     * preview-fill answer. Recovering or measuring that old revision again
+     * would be wasted, so leave both to the trailing read the invalidation
+     * marked this read for, which sees the current revision.
+     */
+    const superseded = (this.context.projectionEpochs.get(sessionKey) ?? 0) !== startedEpoch;
     // A concurrent normal read may already have published a newer view.
     if (input.seedSession && this.progressiveTranscriptCache.get(key) !== previous) return null;
     if ("unchanged" in providerResult) {
@@ -1414,6 +1423,7 @@ export class NativeAgentProgressiveTranscript {
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
       !input.firstWindow &&
+      !superseded &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,

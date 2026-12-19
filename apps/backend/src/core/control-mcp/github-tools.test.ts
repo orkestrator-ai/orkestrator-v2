@@ -239,6 +239,23 @@ describe("Control MCP GitHub tools", () => {
       number: 3,
     });
   });
+  test("a scheduled action cannot merge, whatever turn set its schedule", async () => {
+    overrides.set("merge_coordinator_pr", () => ({ url: "unexpected", method: "merge", sha: "x" }));
+    for (const turnOrigin of ["user", "mail"] as const) {
+      const descriptor = coordinatorCredential(coordinatorRoleCapabilities("main"), {
+        turnOrigin,
+      });
+      const answer = await rpc(descriptor.url, descriptor.token, "tools/call", {
+        name: "github_write",
+        arguments: { kind: "merge", number: 3 },
+      });
+      const result = answer.body.result as
+        { isError?: boolean; content?: Array<{ text?: string }> } | undefined;
+      expect(result?.isError).toBe(true);
+      expect(result?.content?.[0]?.text).toContain("Scheduled actions cannot merge");
+    }
+    expect(argsOf("merge_coordinator_pr")).toBeUndefined();
+  });
   test("a write missing its target is refused before any command runs", async () => {
     for (const args of [
       { kind: "comment", body: "x" },

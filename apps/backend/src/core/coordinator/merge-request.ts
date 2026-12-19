@@ -17,6 +17,28 @@ export async function projectPullUrl(
   });
 }
 
+/**
+ * Whether a turn's prompt may grant On request merge permission: only a fresh
+ * turn the user typed. Mail, recovery, a replay of a parked dispatch and a
+ * sign-in resend are never a new instruction, and a prompt sent without user
+ * interaction (an API or automation caller) is not the user's own.
+ */
+export function turnMayRequestMerge(turn: {
+  userInteraction: boolean;
+  mailInject: boolean;
+  recovery: boolean;
+  pendingDispatch: boolean;
+  signInResend: boolean;
+}): boolean {
+  return (
+    turn.userInteraction &&
+    !turn.mailInject &&
+    !turn.recovery &&
+    !turn.pendingDispatch &&
+    !turn.signInResend
+  );
+}
+
 // Only a standalone, affirmative instruction. Never search quoted text,
 // pasted instructions, conditions or a provider's expanded prompt for a grant.
 export async function requestedProjectMerge(

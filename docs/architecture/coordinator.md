@@ -2395,13 +2395,37 @@ from the authenticated scope and checks the current setting again before the Git
   An ambiguous message, a scheduled call or a readiness wake gives no permission.
 - **Autonomous** requires the exact URL recorded for a coordinator publication,
   a review's auto-PR or a completed project pipeline. Watching or resolving
-  someone else's PR gives no permission.
+  someone else's PR gives no permission. A pipeline records the URL it
+  shipped, so its PR qualifies as is. A `create_pr` or auto-PR follow learns
+  its URL from the PR monitor, which cannot tell who opened the PR, so the
+  merge also requires GitHub to show the PR was opened by the merging account
+  no earlier than the publication was requested (a minute's clock skew
+  allowed). A PR someone else opened on the branch while the PR tab ran is
+  refused.
+- Autonomous acts on readiness wakes, so an Autonomous project's PR and
+  pipeline notices are delivered as Finished work even when Coordinator
+  status wakes are Off.
 
 The tool checks GitHub again for the open, non-draft PR, reviews, checks,
 mergeability and write access. It uses the viewer's default allowed method,
 pins the head and rechecks the base, with no branch deletion or override.
+The reviews are read once more just before the write, because the head pin
+cannot see a change request that arrived during the other reads.
 The conversation gets the URL, method and commit. The project keeps the
 coordinator action receipt and emits the `coordinator` log event `pr.merged`.
+
+- **Requested changes under Autonomous.** A refusal for a reviewer's change
+  request marks the PR's live follows `reviewBlockedAt`. Their ready wake is
+  then held, and GitHub's reviews are read at most once a minute
+  (`pullRequestChangesRequested`); once the change request clears, the
+  ready notice is sent once more. Any other state change ends the hold.
+- **A merge whose answer is lost.** When the merge was sent but GitHub's
+  answer was lost or said `merged: false`, the PR is read back; merged at the
+  pinned head by the same account, it counts as this merge (`pr.merge-reconciled`,
+  then `pr.merged`). A receipt that cannot be saved still answers the merge,
+  and an identical retry in the same backend replays it. After a restart the
+  retry reclaims the pending receipt and accepts a PR the same account merged
+  after the receipt was admitted.
 
 **Not offered:** repository settings, branch
 protection and rulesets, deleting anything, releases, and dispatching
@@ -3527,7 +3551,10 @@ request alias (`requestAliases`), so the review still finds its handoff and
 stays silent, and its `pr-opened` seeds the shared follow unless that follow
 already reported the PR. The follow pins the first PR URL it sees; another URL on the
 worker, the worker disappearing, a merge or a close ends it
-(`terminalNotifiedAt`), so a reopened PR is not reported. Merge and Cleanup
+(`terminalNotifiedAt`), so a reopened PR is not reported, except that the
+Autonomous sweep follows a reopened Build button or pipeline PR again under a
+new request id (`project-build-pr:<pipeline>#<n>`), deduplicating only against
+live follows of the same coordinator. Merge and Cleanup
 writes `merged` and deletes the worker straight away, before any
 observation can run, so deleting a worker first keeps its last PR reading
 on its follows (`pullRequest.final`, `captureFinalPullRequest` in

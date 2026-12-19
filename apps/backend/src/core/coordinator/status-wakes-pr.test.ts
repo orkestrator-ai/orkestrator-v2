@@ -20,7 +20,7 @@ import {
   CoordinatorStatusWakes,
   type CoordinatorStatusWakeTimers,
 } from "./status-wakes.js";
-import type { StorageService } from "../storage/service.js";
+import { createEnvironment, type StorageService } from "../storage/service.js";
 import { multiReviewAddressFindingsIdentity } from "../review/address-findings-identity.js";
 import type { Environment } from "../models.js";
 
@@ -67,6 +67,8 @@ let timers: ManualTimers;
 /** What this node's PR monitor has announced, per environment. */
 let health: Map<string, CoordinatorPrHealth>;
 let activity: Map<string, AgentActivityState | "unknown">;
+/** GitHub's answer for a review-blocked follow (`pullRequestChangesRequested`). */
+let changesRequested: { blocked: boolean; asked: number };
 
 afterEach(async () => {
   await world?.close();
@@ -78,9 +80,14 @@ async function createWorld(settings: Partial<AgentMessagingSettings> = {}): Prom
   timers = new ManualTimers();
   health = new Map();
   activity = new Map();
+  changesRequested = { blocked: true, asked: 0 };
   world = await MailWorld.create({
     statusWakes: {
       timers,
+      pullRequestChangesRequested: async () => {
+        changesRequested.asked += 1;
+        return changesRequested.blocked;
+      },
       workerActivity: async (environmentId, tabId) =>
         activity.get(`${environmentId}:${tabId}`) ?? "unknown",
       lastAssistantExcerpt: async () => undefined,
@@ -895,4 +902,165 @@ test("a queued Resolve remains pending beyond the start grace", async () => {
   tab = "idle";
   await settle(current);
   expect(states(current, coordinator)).toEqual(["resolve-finished"]);
+});
+
+describe("Authorized merge: Autonomous", () => {
+  const READY: Partial<Environment> = {
+    prUrl: PR_URL,
+    prState: "open",
+    hasMergeConflicts: false,
+    prMergeability: "clean",
+  };
+  const PASSING = { confirmed: true, checks: { passed: 2, total: 2, pending: 0 } };
+
+  async function autonomous(current: MailWorld) {
+    await current.storage.patchRepositorySettings(current.projectId, {
+      authorizedMerge: "autonomous",
+    });
+  }
+
+  test("delivers a followed PR's readiness even with status wakes Off", async () => {
+    const current = await createWorld({ coordinatorStatusWakes: "off" });
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("pr-env");
+    await follow(current, worker, "create-pr", { prUrl: PR_URL });
+    await autonomous(current);
+    await monitor(current, worker, READY, PASSING);
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-ready"]);
+  });
+
+  test("Off and On request projects still hear nothing with status wakes Off", async () => {
+    for (const mode of ["off", "on-request"] as const) {
+      const current = await createWorld({ coordinatorStatusWakes: "off" });
+      const coordinator = await current.main();
+      const worker = await current.addEnvironment("pr-env");
+      await follow(current, worker, "create-pr", { prUrl: PR_URL });
+      await current.storage.patchRepositorySettings(current.projectId, { authorizedMerge: mode });
+      await monitor(current, worker, READY, PASSING);
+      await settle(current);
+      expect(current.wakes(coordinator)).toBe(0);
+      await current.close();
+      world = null;
+    }
+  });
+
+  test("a review-blocked ready wake is held until the change request clears, then sent once", async () => {
+    const current = await createWorld();
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("pr-env");
+    const followed = await follow(current, worker, "create-pr", { prUrl: PR_URL });
+    await autonomous(current);
+    await monitor(current, worker, READY, PASSING);
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-ready"]);
+    await current.finishTurn(coordinator);
+
+    // The merge was refused for an advisory change request.
+    await current.storage.coordinators.updateCoordinatorWorkflowAssociation(followed.id, (item) => {
+      item.pullRequest = { ...item.pullRequest!, reviewBlockedAt: new Date().toISOString() };
+      return true;
+    });
+    await settle(current);
+    timers.advance(60_001);
+    await settle(current);
+    expect(current.wakes(coordinator)).toBe(1);
+    expect(changesRequested.asked).toBe(2);
+
+    // Asked at most once a minute.
+    changesRequested.blocked = false;
+    await settle(current);
+    expect(changesRequested.asked).toBe(2);
+    expect(current.wakes(coordinator)).toBe(1);
+
+    timers.advance(60_001);
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-ready", "pr-ready"]);
+    expect((await followOf(current, worker))?.pullRequest?.reviewBlockedAt).toBeUndefined();
+    await current.finishTurn(coordinator);
+    await settle(current);
+    expect(current.wakes(coordinator)).toBe(2);
+  });
+
+  test("a review-blocked PR that changes state is reported as usual and ends the hold", async () => {
+    const current = await createWorld();
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("pr-env");
+    const followed = await follow(current, worker, "create-pr", { prUrl: PR_URL });
+    await autonomous(current);
+    await monitor(current, worker, READY, PASSING);
+    await settle(current);
+    await current.finishTurn(coordinator);
+    await current.storage.coordinators.updateCoordinatorWorkflowAssociation(followed.id, (item) => {
+      item.pullRequest = { ...item.pullRequest!, reviewBlockedAt: new Date().toISOString() };
+      return true;
+    });
+    await monitor(current, worker, { hasMergeConflicts: true, prMergeability: "dirty" }, PASSING);
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-ready", "pr-conflicts"]);
+    expect((await followOf(current, worker))?.pullRequest?.reviewBlockedAt).toBeUndefined();
+  });
+
+  async function buildButtonPr(current: MailWorld, mode: "off" | "on-request" | "autonomous") {
+    // A Build button pipeline's worker: no coordinator workflow names it.
+    const environment = createEnvironment(current.projectId, {
+      name: "button-pr",
+      environmentType: "local",
+      buildPipelineId: "button",
+    });
+    await current.storage.addEnvironment(environment);
+    const worker = { environmentId: environment.id } as MailActor;
+    await current.storage.saveBuildPipeline("button", current.projectId, worker.environmentId, 1, {
+      id: "button",
+      environmentId: worker.environmentId,
+      projectId: current.projectId,
+      phase: "complete",
+      shippedPullRequestUrl: PR_URL,
+    });
+    await current.storage.patchRepositorySettings(current.projectId, { authorizedMerge: mode });
+    await monitor(current, worker, READY, PASSING);
+    return worker;
+  }
+
+  async function pullRequestFollows(current: MailWorld) {
+    return (
+      await current.storage.coordinators.listCoordinatorWorkflowAssociations(current.projectId)
+    ).filter((item) => item.kind === "pull-request");
+  }
+
+  test("Off and On request projects do not follow Build button PRs", async () => {
+    for (const mode of ["off", "on-request"] as const) {
+      const current = await createWorld();
+      const coordinator = await current.main();
+      await buildButtonPr(current, mode);
+      await settle(current);
+      expect(await pullRequestFollows(current)).toHaveLength(0);
+      expect(current.wakes(coordinator)).toBe(0);
+      await current.close();
+      world = null;
+    }
+  });
+
+  test("a reopened Build button PR is followed again and reports its readiness once", async () => {
+    const current = await createWorld();
+    const coordinator = await current.main();
+    const worker = await buildButtonPr(current, "autonomous");
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-ready"]);
+    await current.finishTurn(coordinator);
+
+    await monitor(current, worker, { prState: "closed" }, PASSING);
+    await settle(current);
+    expect(states(current, coordinator).at(-1)).toBe("pr-closed");
+    await current.finishTurn(coordinator);
+    expect((await pullRequestFollows(current)).every((item) => item.terminalNotifiedAt)).toBe(true);
+
+    await monitor(current, worker, READY, PASSING);
+    await settle(current);
+    await settle(current);
+    expect(states(current, coordinator)).toEqual(["pr-ready", "pr-closed", "pr-ready"]);
+    const follows = await pullRequestFollows(current);
+    expect(follows).toHaveLength(2);
+    expect(follows.filter((item) => !item.terminalNotifiedAt)).toHaveLength(1);
+  });
 });

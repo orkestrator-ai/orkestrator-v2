@@ -1088,6 +1088,97 @@ export function verifyMergeCandidate(ref: GitHubPullRequestRef, pull: Record<str
   return { expectedBaseRef, expectedHeadSha, mergeable };
 }
 
+const CHANGES_REQUESTED = Symbol("changes-requested");
+
+/** A reviewer's outstanding change request: the merge is refused until it clears. */
+export function isChangesRequestedError(error: unknown): boolean {
+  return (
+    error instanceof Error && (error as { [CHANGES_REQUESTED]?: true })[CHANGES_REQUESTED] === true
+  );
+}
+
+function loadReviews(client: GitHubPullRequestClient, ref: GitHubPullRequestRef) {
+  return getList(client, `${pullPath(ref)}/reviews`, "load pull request reviews", MAX_REVIEWS);
+}
+
+/** Fail closed on a truncated or malformed review list; refuse any outstanding change request. */
+function assertReviewsAllowMerge(
+  ref: GitHubPullRequestRef,
+  pull: Record<string, unknown>,
+  reviews: { values: unknown[]; truncated: boolean },
+): void {
+  if (
+    reviews.truncated ||
+    reviews.values.some(
+      (review) => !isRecord(review) || !prUser(review.user) || !reviewStateFromApi(review.state),
+    )
+  )
+    throw new Error("GitHub reviews incomplete.");
+  if (buildReviewers(ref, pull, reviews.values).some((r) => r.state === "changes-requested"))
+    throw Object.assign(new Error("A reviewer requested changes."), { [CHANGES_REQUESTED]: true });
+}
+
+/**
+ * Re-read the reviews just before a merge write. The merge PUT pins the head
+ * SHA, which a new review does not change, so a change request that arrived
+ * while the other readiness reads were in flight is only seen here.
+ */
+export async function recheckMergeReviews(
+  token: string,
+  ref: GitHubPullRequestRef,
+  pull: Record<string, unknown>,
+  options: GitHubPullRequestRequestOptions,
+): Promise<void> {
+  assertPullRequestRef(ref);
+  assertReviewsAllowMerge(ref, pull, await loadReviews(pullRequestClient(token, options), ref));
+}
+
+/**
+ * Whether an open PR still has an outstanding change request, failing
+ * closed (`true`) on an unreadable or incomplete review list.
+ */
+export async function pullRequestChangesRequested(
+  token: string,
+  ref: GitHubPullRequestRef,
+  options: GitHubPullRequestRequestOptions,
+): Promise<boolean> {
+  assertPullRequestRef(ref);
+  const client = pullRequestClient(token, options);
+  const pull = await loadPullRequestRecord(client, ref);
+  try {
+    assertReviewsAllowMerge(ref, pull, await loadReviews(client, ref));
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * A merged PR's outcome, read back when a merge's own answer was lost: the
+ * merge commit, the head it merged, who merged it and when, the viewer, and
+ * the method the merge menu would choose. Null while the PR is not merged.
+ */
+export async function readMergedPullRequest(
+  token: string,
+  ref: GitHubPullRequestRef,
+  options: GitHubPullRequestRequestOptions,
+) {
+  assertPullRequestRef(ref);
+  const client = pullRequestClient(token, options);
+  const pull = await loadPullRequestRecord(client, ref);
+  const sha = optionalString(pull.merge_commit_sha);
+  if (pull.merged !== true || !sha || !isCommitSha(sha)) return null;
+  const identity = await loadViewerIdentity(client, ref);
+  return {
+    sha,
+    headSha: pullHeadSha(pull),
+    mergedAt: optionalString(pull.merged_at) ?? null,
+    mergedBy: prUser(pull.merged_by)?.login ?? null,
+    viewerLogin: identity.viewer.login,
+    method: defaultMergeMethod(allowedMergeMethods(identity.repository)),
+  };
+}
+
 /** Fail closed on missing reviews or checks, even when the viewer could display partial data. */
 export async function readReadyMerge(
   token: string,
@@ -1100,18 +1191,10 @@ export async function readReadyMerge(
   const { expectedHeadSha, expectedBaseRef, mergeable } = verifyMergeCandidate(ref, pull);
   const [identity, reviews, checks] = await Promise.all([
     loadViewerIdentity(client, ref),
-    getList(client, `${pullPath(ref)}/reviews`, "load pull request reviews", MAX_REVIEWS),
+    loadReviews(client, ref),
     loadChecks(client, ref, expectedHeadSha, true),
   ]);
-  if (
-    reviews.truncated ||
-    reviews.values.some(
-      (review) => !isRecord(review) || !prUser(review.user) || !reviewStateFromApi(review.state),
-    )
-  )
-    throw new Error("GitHub reviews incomplete.");
-  if (buildReviewers(ref, pull, reviews.values).some((r) => r.state === "changes-requested"))
-    throw new Error("A reviewer requested changes.");
+  assertReviewsAllowMerge(ref, pull, reviews);
   const status = rollUpChecks(checks);
   if (status === "failure" || status === "pending" || pull.mergeable_state === "unstable")
     throw new Error("GitHub checks are failing or pending.");
@@ -1122,5 +1205,5 @@ export async function readReadyMerge(
   const method = defaultMergeMethod(allowedMergeMethods(identity.repository));
   if (!method || !identity.canWrite)
     throw new Error("The GitHub credential has no permitted merge method.");
-  return { method, expectedHeadSha, expectedBaseRef };
+  return { method, expectedHeadSha, expectedBaseRef, viewerLogin: identity.viewer.login };
 }

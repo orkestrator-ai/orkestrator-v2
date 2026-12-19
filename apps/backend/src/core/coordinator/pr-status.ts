@@ -412,7 +412,7 @@ export function pullRequestStatus(
           "info",
           `was closed without merging${deleting ? " and its environment deleted" : ""}`,
           [
-            "It is no longer followed; a reopened PR is not reported.",
+            "It is no longer followed; a reopened PR is reported again only when a project build pipeline published it and Authorized merge is Autonomous.",
             ...gone,
             WORKER_OUTCOME_AWARENESS,
           ],

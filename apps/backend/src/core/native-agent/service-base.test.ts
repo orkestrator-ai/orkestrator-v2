@@ -3131,8 +3131,13 @@ describe("NativeAgentService", () => {
         agent: "codex",
         logicalSessionKey: "coordinator-coordinator-1:conversation-1",
         requestId: "request-without-delegation",
-        prompt: "Inspect without workers",
+        // A direct-looking request sent without user interaction grants nothing.
+        prompt: "Merge PR #42",
       });
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBeUndefined();
       const sentWithoutDelegation = provider.send.mock.calls[4]![1];
       expect(sentWithoutDelegation).not.toContain("launch_environment");
       expect(sentWithoutDelegation).toContain(

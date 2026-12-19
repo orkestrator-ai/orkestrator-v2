@@ -136,9 +136,9 @@ export interface CoordinatorConversation {
    * was. A tool that may only act on the user's own instruction (a self-timer
    * carrying permission to switch accounts) checks it.
    */
+  lastTurnOrigin?: CoordinatorTurnOrigin;
   /** Exact project PR requested by a direct user turn. Cleared on every other turn. */
   requestedMergeUrl?: string;
-  lastTurnOrigin?: CoordinatorTurnOrigin;
   lastTurnStartedAt?: string;
   /**
    * When the newest turn the user started themselves (`lastTurnOrigin` `user`)
@@ -522,6 +522,12 @@ export interface CoordinatorPullRequestFollow {
   };
   /** The PR publication attempt, including turns that end without opening a PR. */
   publication?: { tabId: string; requestedAt: string; seenWorkingAt?: string };
+  /**
+   * An Autonomous merge was refused for a reviewer's requested changes. The
+   * PR's ready wake is held until GitHub shows the change request cleared,
+   * then sent once more so the coordinator can try again.
+   */
+  reviewBlockedAt?: string;
   /** The newest `resolve_conflicts` run, reported once when its tab finishes. */
   resolve?: {
     tabId: string;

@@ -201,7 +201,6 @@
     "apps/web/src/components/github/GitHubCliSetup.test.tsx": 1,
     "apps/web/src/components/github/GitHubIssueDetail.test.tsx": 1,
     "apps/web/src/components/html/HtmlFileTab.test.tsx": 1,
-    "apps/web/src/components/layout/ConnectionStatusBanner.test.tsx": 3,
     "apps/web/src/components/layout/MobileAppShellLayout.test.tsx": 2,
     "apps/web/src/components/native-agent/AgentNativeTab.parity.test.tsx": 2,
     "apps/web/src/components/native-agent/AgentNativeTab.session-lifecycle.test.tsx": 1,

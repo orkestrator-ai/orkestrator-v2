@@ -1114,6 +1114,10 @@ export interface AgentSessionProvider {
  * Build-pipeline callers retain the deliberately smaller interface above.
  */
 export interface NativeAgentRuntimeProvider extends AgentSessionProvider {
+  /** Foreground establishment only. Return undefined if unsupported, "missing"
+   * only on confirmed absence, and throw on a failed lookup. */
+  sessionLiveness?(sessionId: string): Promise<ProviderStatus | undefined>;
+
   /** Highest-priority bounded display read; never performs optional discovery. */
   transcriptSnapshot?(
     sessionId: string,

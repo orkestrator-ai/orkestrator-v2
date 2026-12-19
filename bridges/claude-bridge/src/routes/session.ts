@@ -403,6 +403,15 @@ async function resolveSession(
   }
 }
 
+// Foreground ensure/adopt only. Materialize and touch as for a state read,
+// but never load messages or claim anything about tasks or interactions.
+// Reserve 404/405 for older bridges that lack this route.
+session.get("/:id/liveness", async (c) => {
+  const resolved = await resolveSession(c.req.param("id"), "Failed to load session");
+  if (!resolved.ok) return c.json(resolved.body, resolved.status === 404 ? 500 : resolved.status);
+  return c.json({ status: resolved.session ? resolved.session.status : "missing" });
+});
+
 // Get session details
 session.get("/:id", async (c) => {
   const id = c.req.param("id");

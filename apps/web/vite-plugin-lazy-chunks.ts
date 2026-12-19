@@ -5,10 +5,11 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  * Network-bytes ticket 2022 (finding A-6). Rolldown's default split gives
  * every distinct set of importers its own chunk, so the on-demand code came
  * out as hundreds of chunks, most under 10 KB and many a single icon, and a
- * lazy view loaded in over a hundred requests. Two groups merge them:
+ * lazy view loaded in over a hundred requests. These groups merge them:
  *
  * - `monaco-languages`: Monaco's tokenizer definitions, about eighty grammars
  *   of 1 to 10 KB each, become one chunk that the first file editor loads.
+ * - `image-viewer`: the gallery and the shared image controls ship together.
  * - `lazy-small-vendor` and `lazy-small-app`: the on-demand shared chunks the
  *   default split makes under {@link LAZY_CHUNK_FLOOR}, third-party and
  *   first-party apart, each merged into one chunk. A small chunk joins only
@@ -43,6 +44,7 @@ export const LAZY_CHUNK_GROUPS_ENV = "ORKESTRATOR_LAZY_CHUNK_GROUPS";
 
 export const LAZY_CHUNK_GROUPS = [
   "monaco-languages",
+  "image-viewer",
   "lazy-small-vendor",
   "lazy-small-app",
 ] as const;
@@ -138,6 +140,31 @@ export function lazyLibraryChunks(
   return libraries;
 }
 
+/**
+ * The gallery always loads the viewer. Sharing the viewer with file tabs put
+ * it just over the small-chunk floor, leaving the gallery in a separate 5 KB
+ * request. Keep the pair together, including their icons, without making
+ * unrelated lazy views download them through the general small-chunk group.
+ */
+export function imageViewerModules(reference: StartupReference): Set<string> {
+  const shared = reference.chunks.filter(
+    (chunk) =>
+      !chunk.isEntry &&
+      !chunk.isDynamicEntry &&
+      !chunk.moduleIds.some(
+        (id) => reference.retained.boot.has(id) || reference.retained.renderer.has(id),
+      ),
+  );
+  const gallery = shared.find((chunk) =>
+    chunk.moduleIds.some((id) => /[\\/]chat[\\/]rich[\\/]MediaGallery\.tsx$/.test(id)),
+  );
+  const viewer = shared.find((chunk) =>
+    chunk.moduleIds.some((id) => /[\\/]chat[\\/]rich[\\/]useImageViewer\.tsx$/.test(id)),
+  );
+  if (!gallery || !viewer || !gallery.imports.includes(viewer.fileName)) return new Set();
+  return new Set([...gallery.moduleIds, ...viewer.moduleIds]);
+}
+
 export function lazyChunksPlugin(options: {
   enabled?: boolean;
   reference: () => StartupReference | undefined;
@@ -145,6 +172,7 @@ export function lazyChunksPlugin(options: {
   const enabled = options.enabled ?? lazyChunkGroupsEnabled();
   let small: ReadonlySet<string> = new Set();
   let libraries: ReadonlyMap<string, string> = new Map();
+  let viewer = new Set<string>();
   let planned = false;
   return {
     name: "orkestrator-lazy-chunks",
@@ -152,6 +180,7 @@ export function lazyChunksPlugin(options: {
     buildStart() {
       small = new Set();
       libraries = new Map();
+      viewer = new Set();
       planned = false;
     },
     outputOptions(output) {
@@ -164,6 +193,7 @@ export function lazyChunksPlugin(options: {
         if (reference && !planned) {
           small = mergeableSmallModules(reference);
           libraries = lazyLibraryChunks(reference);
+          viewer = imageViewerModules(reference);
           planned = true;
         }
         return reference;
@@ -179,6 +209,12 @@ export function lazyChunksPlugin(options: {
               priority: 3,
               includeDependenciesRecursively: false,
               test: (id: string) => !!plan() && MONACO_LANGUAGES.test(id),
+            },
+            {
+              name: "image-viewer",
+              priority: 3,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!plan() && viewer.has(id),
             },
             {
               name: "lazy-small-vendor",

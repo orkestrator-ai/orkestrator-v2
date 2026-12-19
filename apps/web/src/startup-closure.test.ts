@@ -42,6 +42,9 @@ const ON_DEMAND_MODULES = [
   "components/layout/NonTargetBranchConfirmation.tsx",
   "components/layout/OpenFileSearchDialog.tsx",
   "components/launch/AgentLaunchDialog.tsx",
+  // Add project and its GitHub picker share the shell features' lazy chunk.
+  "components/projects/AddProjectDialog.tsx",
+  "components/projects/GitHubRepositoryPicker.tsx",
   "components/native-agent/AgentNativeTab.tsx",
   "components/projects/ProjectWorkspace.tsx",
   "components/pull-requests/PullRequestView.tsx",
@@ -131,11 +134,14 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
  * prompt dispatch needs only for `hostTimeZone`, on first send left 903
  * modules and 7,758,209 bytes under the unchanged budget.
- * Main at f4f3297a4 measured 900 modules and 7,783,340 bytes: open timing
- * (#2906) added about 21 KB that the shell's scope and transport code calls
- * synchronously. The terminal imported its one prompt builder through the
+ * Main at f4f3297a4 measured 900 modules and 7,783,340 bytes: the
+ * environment-open timing (`open-timing.ts`, about 16 KB with its protocol
+ * module, #2906) is called by the transport clients from the first selection,
+ * so it cannot load on demand. Loading the Add project dialog and its GitHub
+ * picker (about 42 KB) with the on-demand shell features left 896 modules and
+ * 7,737,519 bytes. The terminal imported its one prompt builder through the
  * `prompts` facade, which also pulled in the 17 KB PR prompt; importing it by
- * path left 897 modules and 7,764,979 bytes under the unchanged budget.
+ * path as well left 893 modules and 7,719,158 bytes under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
 

@@ -8,7 +8,7 @@
  * produced them.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { TerminalProvider } from "@/contexts";
 import type { NativeMessagePart } from "@/lib/chat/native-message-types";
@@ -106,18 +106,20 @@ describe("tool card duration", () => {
     expect(container.textContent).not.toContain("40ms");
   });
 
-  test("shows a stopwatch before a settled edit's runtime", () => {
-    renderParts([
-      {
-        type: "tool-invocation",
-        content: "src/a.ts",
-        toolName: "Edit",
-        toolState: "success",
-        toolUseId: "call-edit",
-        toolDiff: { filePath: "/workspace/src/a.ts", diff: "-old\n+new" },
-        toolDurationMs: 1_240,
-      },
-    ]);
+  test("shows a stopwatch before a settled edit's runtime", async () => {
+    await act(async () => {
+      renderParts([
+        {
+          type: "tool-invocation",
+          content: "src/a.ts",
+          toolName: "Edit",
+          toolState: "success",
+          toolUseId: "call-edit",
+          toolDiff: { filePath: "/workspace/src/a.ts", diff: "-old\n+new" },
+          toolDurationMs: 1_240,
+        },
+      ]);
+    });
     expect(screen.getByText("a.ts")).toBeTruthy();
     const label = screen.getByText("1.2s");
     expect(label.getAttribute("title")).toBe("Ran for 1.2s");

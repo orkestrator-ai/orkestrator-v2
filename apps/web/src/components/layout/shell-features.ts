@@ -1,8 +1,9 @@
 /**
  * The shell features that load on demand behind their triggers (plan item
  * 3003, LA-7): the files panel, the bug-report sheet, and the host folder,
- * project copy and GitHub sign-in dialogs. Each `Lazy*` wrapper imports this
- * one module, so the five are one dynamic chunk rather than five.
+ * project copy and GitHub sign-in dialogs, joined later by the Add project
+ * dialog. Each `Lazy*` wrapper imports this one module, so the six are one
+ * dynamic chunk rather than six.
  *
  * Why one: every dynamic boundary that shares modules with the renderer entry
  * makes the bundler split those shared modules (an icon, the dialog
@@ -14,10 +15,11 @@
  * preloads the shared chunk. Reduced-data connections wait for user intent.
  * Since the startup closure ships as a few grouped chunks
  * (`vite-plugin-startup-chunks.ts`), those shared modules join the startup
- * groups instead; one boundary still keeps the five features one lazy chunk.
+ * groups instead; one boundary still keeps the features one lazy chunk.
  */
 export { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
 export { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";
+export { AddProjectDialog } from "@/components/projects/AddProjectDialog";
 export { FilesPanel } from "@/components/files-panel/FilesPanel";
 export { GitHubCliSetup } from "@/components/github/GitHubCliSetup";
 export { HostPathPickerDialog } from "@/components/host-path/HostPathPickerDialog";

@@ -154,13 +154,12 @@ test("named summary due job reconciles missed events and stops with the model", 
       "the reconciled summary",
     );
     model.stop();
+    // Stopping unregisters the reconcile scheduler, which cancels its timer:
+    // nothing is left that could read again.
     expect(summarySchedulers()).toBe(before);
-    // Let any read already in flight land, then wait several reconcile
-    // intervals (20 ms) of real time: a stopped job makes no further reads.
-    await settle(20);
-    await Bun.sleep(40);
+    await settle(40);
     const reads = projectReads();
-    await Bun.sleep(120);
+    await settle(60);
     expect(projectReads()).toBe(reads);
   } finally {
     model.stop();

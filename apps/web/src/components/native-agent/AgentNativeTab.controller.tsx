@@ -152,6 +152,7 @@ import { buildInitialPromptWithAttachmentReferences } from "@/lib/initial-prompt
 import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { beginTabInitialPromptFallback, tabInitialPromptRequestId } from "@/lib/tab-initial-prompt";
 import { STARTUP_AGENT_TAB_ID } from "@/lib/startup-agent-handoff";
+import { stripAgentHandoffCarriers } from "@/lib/agent-handoff";
 import { forkTab, reviewedPrompt } from "@/lib/tab-actions";
 import { attachAddressFindingsPromptEvidence } from "@/lib/chat/address-findings-prompt-evidence";
 import { findMultiReviewAddressFindingsReport } from "@/lib/multi-review-address-findings-tab";
@@ -165,7 +166,9 @@ import { hideMachineOutputText } from "@orkestrator/protocol/structured-review-t
 import {
   presentPeerMailRows,
   createOptimisticNativeMessage,
+  ERROR_MESSAGE_PREFIX,
   isClientOnlyNativeMessage,
+  isOptimisticNativeMessage,
   TURN_STOPPED_BY_USER,
 } from "@/lib/chat/client-only-messages";
 import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
@@ -623,6 +626,7 @@ export function SharedNativeAgentController({
   const {
     sessionKey,
     runtimeProjection: projection,
+    transcriptPreview,
     runtimeError,
     resumeSessionReplacement,
     isRefreshing,
@@ -1271,6 +1275,42 @@ export function SharedNativeAgentController({
     addressFindingsReport,
     transcriptMessages,
   ]);
+  // Keep saved rows out of the action, recovery and dispatch paths above and
+  // below. Only the display list and its scroll controller see the preview.
+  // They get the same presentation as provider rows, handoff carrier included:
+  // a transferred conversation's first prompt must not show its wrapper.
+  const handoffCarrierIds = handoff.carrierIds;
+  const previewRows = useMemo(() => {
+    if (!transcriptPreview) return null;
+    const rows = presentPeerMailRows(normalizeNativeMessages(transcriptPreview), presentCarrierRow);
+    const presented = withholdStructuredOutput
+      ? hideMachineOutputText(rows, { stripTrailingPayload: true })
+      : rows;
+    return handoffCarrierIds.length > 0
+      ? stripAgentHandoffCarriers(handoffCarrierIds, presented)
+      : presented;
+  }, [handoffCarrierIds, transcriptPreview, withholdStructuredOutput]);
+  /*
+   * The preview stands in for provider rows only, which are empty while it
+   * shows. The imported handoff history stays ahead of it, and the user's own
+   * local rows (a prompt submitted once state allowed it, its failure) follow
+   * it, so a send made while the transcript is still confirming is not hidden
+   * behind the saved list. Rows synthesised from session state (rowless
+   * tasks, goal and sub-agent cards) wait for the transcript they belong in.
+   */
+  const handoffLeadingMessages = handoff.displayMessages;
+  const visibleMessages = useMemo(() => {
+    if (!previewRows) return messages;
+    const leadingIds = new Set(handoffLeadingMessages.map((message) => message.id));
+    const leading: NativeMessage[] = [];
+    const trailing: NativeMessage[] = [];
+    for (const message of messages) {
+      if (leadingIds.has(message.id)) leading.push(message);
+      else if (isOptimisticNativeMessage(message) || message.id.startsWith(ERROR_MESSAGE_PREFIX))
+        trailing.push(message);
+    }
+    return [...leading, ...previewRows, ...trailing];
+  }, [handoffLeadingMessages, messages, previewRows]);
   // "Open full conversation" (web annotations) parks a scroll target for this
   // tab; it is consumed here once the message is rendered.
   const requestActionNavigation = useCallback(
@@ -1329,7 +1369,8 @@ export function SharedNativeAgentController({
   }, [loadEarlierMessages, sessionKey]);
   const restoringDroppedPlace = useRestorePlaceAfterHistoryDrop({
     sessionKey,
-    messages,
+    messages: visibleMessages,
+    provisional: previewRows !== null,
     controller: scrollProps.controller,
     loading: loadingEarlier,
     canLoadEarlier: canLoadEarlierHistory,
@@ -1338,7 +1379,7 @@ export function SharedNativeAgentController({
   });
   useRestoreHeldPlace(
     loadEarlierPlace,
-    messages,
+    visibleMessages,
     scrollToIndex,
     loadingEarlier,
     restoringDroppedPlace,
@@ -4199,7 +4240,7 @@ export function SharedNativeAgentController({
    * A tab reopening a conversation that already exists has history on its
    * way: drawing the empty centered layout until it lands would move the
    * composer to the bottom a moment later. Such a tab starts in the bottom
-   * layout with a skeleton where the transcript goes (LZ-8a).
+   * layout with saved rows, or a skeleton until rows arrive (LZ-8a).
    *
    * Session state can identify such a conversation before the tab knows its
    * id. A conversation this tab has just started itself is not one: it has no
@@ -4217,7 +4258,7 @@ export function SharedNativeAgentController({
   const transcriptLoading =
     historyExpected &&
     (!hasCompletedRead || transcriptRefreshing || unreadResultPending) &&
-    messages.length === 0 &&
+    visibleMessages.length === 0 &&
     connectionState !== "error" &&
     !transcriptSettled;
   // The history a preview promised never arrived: say so and offer a retry
@@ -4511,7 +4552,7 @@ export function SharedNativeAgentController({
     !authenticationRequired &&
     connectionState !== "error";
   const composerCentered =
-    (messages.length === 0 || onlyOptimisticFirstPrompt) &&
+    (visibleMessages.length === 0 || (!previewRows && onlyOptimisticFirstPrompt)) &&
     !transcriptLoading &&
     // The centered layout hides the transcript, and with it the retry.
     !showHistoryRetry &&
@@ -5046,10 +5087,13 @@ export function SharedNativeAgentController({
       }}
       coordinatorActionHistory={coordinatorActionHistory}
       coordinatorInteractions={allInteractions}
-      coordinatorNavigate={coordinatorProjectId ? requestActionNavigation : undefined}
+      coordinatorNavigate={
+        coordinatorProjectId && !previewRows ? requestActionNavigation : undefined
+      }
       coordinatorMarkedActions={coordinatorActionMarking.marked}
       onMarkCoordinatorAction={coordinatorActionMarking.onMark}
-      messages={messages}
+      messages={visibleMessages}
+      previewingTranscript={Boolean(previewRows)}
       agentActivityAnnouncement={agentActivityAnnouncement}
       resolveModelLabel={resolveModelLabel}
       loadToolDetails={loadToolDetails}

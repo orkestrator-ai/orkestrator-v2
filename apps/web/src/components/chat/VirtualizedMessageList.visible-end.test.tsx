@@ -80,12 +80,19 @@ function rows(count: number, from = 0): Row[] {
 
 const followOutput = (atBottom: boolean) => (atBottom ? ("auto" as const) : false);
 
-function list(messages: Row[], onVisibleEnd: (index: number) => void) {
+function list(messages: Row[], onVisibleEnd: (index: number) => void, inertRows = false) {
   return (
     <VirtualizedMessageList
       messages={messages}
+      inertRows={inertRows}
       computeItemKey={(_index, row) => row.id}
-      renderMessage={(_index, row) => <p>{row.text}</p>}
+      renderMessage={(_index, row) => (
+        <p>
+          {row.text}
+          <button type="button">Copy {row.id}</button>
+        </p>
+      )}
+      find={{ isActive: false, getSearchText: (row) => row.text }}
       scrollProps={{
         followOutput,
         atBottomStateChange: () => {},
@@ -126,6 +133,40 @@ function intersect(container: HTMLElement, id: string, height: number) {
     ]),
   );
 }
+
+test("saved rows stay mounted while their controls unlock, leaving the scroller usable", () => {
+  const messages = rows(2);
+  const { container, rerender, getByText } = render(list(messages, () => {}, true));
+  const scroller = container.querySelector("[data-virtuoso-scroller]")!;
+  expect(scroller.closest("[inert]") === null).toBe(true);
+  const visible = { ignore: ".sr-only, script, style" };
+  const row = getByText("Message 1", visible);
+  expect(row.closest("[inert]")).toBeTruthy();
+  rerender(list(messages, () => {}));
+  expect(getByText("Message 1", visible)).toBe(row);
+  expect(row.closest("[inert]") === null).toBe(true);
+});
+
+test("an inert saved row keeps its text for screen readers and locks only its controls", () => {
+  const messages = rows(2);
+  const { container, rerender, getAllByText, getByRole } = render(list(messages, () => {}, true));
+  // The visible copy is inert, so assistive technology reads the sr-only copy,
+  // which sits in the row outside the locked subtree.
+  const copies = getAllByText("Message 1");
+  expect(copies).toHaveLength(2);
+  const readable = copies.find((copy) => copy.classList.contains("sr-only"))!;
+  expect(readable.closest("[inert]") === null).toBe(true);
+  expect(readable.closest("[data-chat-message-key]")?.getAttribute("data-chat-message-key")).toBe(
+    "m-1",
+  );
+  const button = container.querySelector<HTMLButtonElement>("button")!;
+  expect(button.closest("[inert]")).toBeTruthy();
+  // Once the rows unlock, the text is exposed once and the controls return.
+  rerender(list(messages, () => {}));
+  expect(getAllByText("Message 1")).toHaveLength(1);
+  expect(container.querySelector(".sr-only") === null).toBe(true);
+  expect(getByRole("button", { name: "Copy m-1" }).closest("[inert]") === null).toBe(true);
+});
 
 test("the viewport cutoff changes while Virtuoso's expanded range stays still", () => {
   const ends: number[] = [];

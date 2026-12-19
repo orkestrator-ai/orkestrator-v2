@@ -1159,6 +1159,42 @@ describe("NativeChatShell", () => {
     expect(screen.getAllByRole("button", { name: "Fork" })).toHaveLength(2);
   });
 
+  test("a saved preview renders its rows without actions, tool details, answers or annotation", () => {
+    const message = {
+      id: "assistant-1",
+      role: "assistant" as const,
+      content: "Saved answer",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      parts: [{ type: "text" as const, content: "Saved answer" }],
+    };
+    const messageActions = mock(() => <button type="button">Fork</button>);
+    const loadToolDetails = mock(async () => ({}) as never);
+    const respondToAsyncQuestion = mock(async () => {});
+    const props = {
+      ...shellProps(),
+      messages: [message],
+      messageActions,
+      loadToolDetails,
+      respondToAsyncQuestion,
+      onAddAnnotation: () => null,
+      onUpdateAnnotationComment: () => {},
+      annotationInteractionEnabled: true,
+    };
+    const view = renderInAppCommandScope(<NativeChatShell {...props} previewingTranscript />);
+    expect(screen.getByText("Saved answer")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Fork" }) === null).toBe(true);
+    expect(messageActions).not.toHaveBeenCalled();
+    expect(lastVirtualizedMessageListProps?.inertRows).toBe(true);
+    expect(lastVirtualizedMessageListProps?.annotation.enabled).toBe(false);
+    // The list reads each inert row's text for assistive technology from here.
+    expect(lastVirtualizedMessageListProps?.find.getSearchText(message)).toBe("Saved answer");
+
+    view.rerender(<NativeChatShell {...props} />);
+    expect(screen.getByRole("button", { name: "Fork" })).toBeTruthy();
+    expect(lastVirtualizedMessageListProps?.inertRows).toBe(false);
+    expect(lastVirtualizedMessageListProps?.annotation.enabled).toBe(true);
+  });
+
   describe("connection states", () => {
     test("keeps cached transcript and composer visible while reconnecting", () => {
       renderInAppCommandScope(

@@ -30,6 +30,7 @@ import {
   MAX_CACHED_FILE_PATCH_ROWS,
   PULL_REQUEST_DETAIL_POLL_MS,
   filePatchKey,
+  pullRequestListKey,
   pullRequestsStore,
   resourceKey,
   startPullRequestDetailPolling,
@@ -701,4 +702,177 @@ test("a confirmed target stays visible and merge is blocked if its detail refres
     mergeability: "unknown",
   });
   expect(store.getState().errors.get(resourceKey("detail", key))).toBe("Unavailable");
+});
+
+describe("after a retarget", () => {
+  test("drops the old comparison so it cannot be acted on, and retries the new one", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    const releaseFiles = makeFiles({ comparisonBase: { ...comparisonBase, ref: "release" } });
+    const firstRead = deferred<ReturnType<typeof makeFiles>>();
+    let reads = 0;
+    const oldFiles = makeFiles();
+    const patch: GitHubPullRequestFilePatch = {
+      ref: prRef,
+      path: "src/app.ts",
+      headSha: oldFiles.headSha,
+      comparisonBase,
+      outcome: "loaded",
+      patchAvailable: true,
+      hunks: [],
+    };
+    const oldPatchKey = filePatchKey(
+      key,
+      gitHubPullRequestComparisonKey(makeFiles()),
+      "src/app.ts",
+    );
+    store.setState({
+      details: new Map([[key, makeDetail()]]),
+      files: new Map([[key, makeFiles()]]),
+      filePatches: new Map([[oldPatchKey, patch]]),
+    });
+    installBackend({
+      change_github_pull_request_base: () => ({ baseRef: "release" }),
+      get_github_pull_request: () => makeDetail({ baseRef: "release" }),
+      get_github_pull_request_files: () => (++reads === 1 ? firstRead.promise : releaseFiles),
+    });
+
+    await store.getState().changeBase(prRef, "main", "release");
+    expect(store.getState().files.has(key)).toBe(false);
+    expect(store.getState().filePatches.has(oldPatchKey)).toBe(false);
+    expect(store.getState().loading.has(resourceKey("files", key))).toBe(true);
+
+    firstRead.reject(new Error("Unavailable"));
+    await act(async () => {});
+    expect(store.getState().files.has(key)).toBe(false);
+    expect(store.getState().errors.get(resourceKey("files", key))).toBe("Unavailable");
+
+    await store.getState().loadFiles(prRef);
+    expect(store.getState().files.get(key)?.comparisonBase?.ref).toBe("release");
+  });
+
+  test("state changes and retargets never overlap, in either order", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail({ isDraft: true })]]) });
+    const stateWrite = deferred<ReturnType<typeof makeDetail>>();
+    const baseWrite = deferred<{ baseRef: string }>();
+    installBackend({
+      update_github_pull_request_state: () => stateWrite.promise,
+      change_github_pull_request_base: () => baseWrite.promise,
+      get_github_pull_request: () => makeDetail({ baseRef: "release" }),
+    });
+
+    const ready = store.getState().updateState(prRef, "ready-for-review");
+    await expect(store.getState().changeBase(prRef, "main", "release")).rejects.toThrow(
+      "state change",
+    );
+    stateWrite.resolve(makeDetail({ isDraft: false }));
+    await ready;
+
+    const change = store.getState().changeBase(prRef, "main", "release");
+    await expect(store.getState().updateState(prRef, "convert-to-draft")).rejects.toThrow(
+      "target branch change",
+    );
+    baseWrite.resolve({ baseRef: "release" });
+    await change;
+    await act(async () => {});
+    expect(store.getState().details.get(key)).toMatchObject({
+      baseRef: "release",
+      isDraft: false,
+      mergeability: "clean",
+    });
+    expect(callsFor("update_github_pull_request_state")).toHaveLength(1);
+    expect(callsFor("change_github_pull_request_base")).toHaveLength(1);
+  });
+
+  test("a label edit during the detail refresh does not leave mergeability unknown", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const staleRead = deferred<ReturnType<typeof makeDetail>>();
+    const label = deferred<{ name: string; color: string }[]>();
+    let reads = 0;
+    installBackend({
+      change_github_pull_request_base: () => ({ baseRef: "release" }),
+      get_github_pull_request: () =>
+        ++reads === 1 ? staleRead.promise : makeDetail({ baseRef: "release" }),
+      change_github_pull_request_label: () => label.promise,
+    });
+
+    await store.getState().changeBase(prRef, "main", "release");
+    expect(store.getState().details.get(key)?.mergeability).toBe("unknown");
+    const toggle = store.getState().changeLabel(prRef, "bug", true, { name: "bug", color: "" });
+    staleRead.resolve(makeDetail({ baseRef: "release" }));
+    await act(async () => {});
+    // The edit discarded that read.
+    expect(store.getState().details.get(key)?.mergeability).toBe("unknown");
+    label.resolve([
+      { name: "enhancement", color: "84b6eb" },
+      { name: "bug", color: "" },
+    ]);
+    await toggle;
+    await act(async () => {});
+    expect(reads).toBe(2);
+    expect(store.getState().details.get(key)).toMatchObject({
+      baseRef: "release",
+      mergeability: "clean",
+    });
+  });
+
+  test("a list's first read that started before the write cannot publish the old target", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    store.setState({ details: new Map([[key, makeDetail()]]) });
+    const firstRead = deferred<ReturnType<typeof makeList>>();
+    let reads = 0;
+    let baseRef = "main";
+    installBackend({
+      list_github_pull_requests: () =>
+        ++reads === 1 ? firstRead.promise : makeList([makeListItem(prRef.number, { baseRef })]),
+      change_github_pull_request_base: () => {
+        baseRef = "release";
+        return { baseRef };
+      },
+      get_github_pull_request: () => makeDetail({ baseRef }),
+    });
+    const listKey = pullRequestListKey("project-1", "open");
+    const load = store.getState().loadList("project-1", "open");
+
+    await store.getState().changeBase(prRef, "main", "release");
+    firstRead.resolve(makeList([makeListItem(prRef.number, { baseRef: "main" })]));
+    await load;
+    await act(async () => {});
+    expect(reads).toBe(2);
+    expect(store.getState().lists.get(listKey)?.pullRequests[0]?.baseRef).toBe("release");
+    expect(store.getState().loading.has(resourceKey("list", listKey))).toBe(false);
+  });
+
+  test("base-qualified searches are re-read so GitHub recomputes their members", async () => {
+    const store = appCommandStore(pullRequestsStore);
+    let baseRef = "main";
+    const item = () => makeListItem(prRef.number, { baseRef });
+    installBackend({
+      list_github_pull_requests: (args) =>
+        makeList(String(args.query ?? "") === `base:${baseRef}` ? [item()] : []),
+      change_github_pull_request_base: () => {
+        baseRef = "release";
+        return { baseRef };
+      },
+      get_github_pull_request: () => makeDetail({ baseRef }),
+    });
+    await store.getState().loadList("project-1", "open", "base:main");
+    await store.getState().loadList("project-1", "open", "base:release");
+    const mainKey = pullRequestListKey("project-1", "open", "base:main");
+    const releaseKey = pullRequestListKey("project-1", "open", "base:release");
+    expect(store.getState().lists.get(mainKey)?.pullRequests).toHaveLength(1);
+    expect(store.getState().lists.get(releaseKey)?.pullRequests).toHaveLength(0);
+
+    await store.getState().changeBase(prRef, "main", "release");
+    await act(async () => {});
+    expect(store.getState().lists.get(mainKey)?.pullRequests).toHaveLength(0);
+    expect(
+      store
+        .getState()
+        .lists.get(releaseKey)
+        ?.pullRequests.map((pr) => pr.baseRef),
+    ).toEqual(["release"]);
+    expect(callsFor("list_github_pull_requests")).toHaveLength(4);
+  });
 });

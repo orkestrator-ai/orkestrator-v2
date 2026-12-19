@@ -86,10 +86,32 @@ target. The picker offers exact entry if the branch list fails or is
 truncated. GitHub enforces permissions and branch existence. A fork's
 source branch can share the target's name. Project defaults stay untouched.
 
-The viewer updates cached list rows and the confirmed target, disables
-merging until a fresh detail read, and refreshes any loaded or in-flight
-timeline and files. GitHub's update has no atomic expected-base parameter,
-so another edit can still race the read and write.
+Pressing Enter keeps a valid typed name when the list is partial or failed,
+rather than swapping it for the one listed branch that contains it.
+
+A retarget and a draft, ready or close/reopen change never overlap for one
+PR: each replies with a whole snapshot that could carry the other's old
+base, so the store refuses the second and the header disables its controls.
+Merging and retargeting exclude each other the same way.
+
+After GitHub confirms the change, the viewer:
+
+- shows the confirmed target and marks mergeability unknown, so Merge stays
+  disabled until a detail snapshot arrives. A label or reviewer edit that
+  discards that read retries it once the edits settle.
+- drops the cached diff and its file patches, then reloads the files, so the
+  Code tab never offers viewed marks or comments on the old comparison. A
+  failed reload shows the error with a retry.
+- patches cached list rows and re-reads every list of that repository that
+  holds the PR or uses a `base:` qualifier, plus any list read already in
+  flight, so a read that began before the write cannot publish the old
+  target and GitHub recomputes base-filtered membership. GitHub's search
+  index can lag briefly behind the change.
+
+`expectedBaseRef` is a check, not a guarantee. GitHub's update has no
+expected-base precondition, so an edit landing between the uncached read and
+the PATCH is overwritten (last writer wins). The read runs immediately before
+the write to keep that window short.
 
 ## The Code tab
 

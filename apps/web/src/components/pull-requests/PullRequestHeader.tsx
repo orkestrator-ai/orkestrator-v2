@@ -371,6 +371,12 @@ function PullRequestActionsMenu({
   onRefresh: () => void;
 }) {
   const updateState = usePullRequestsStore((state) => state.updateState);
+  // State changes wait for a retarget (and each other): both reply with the base.
+  const stateBusy = usePullRequestsStore(
+    (state) =>
+      state.mutations.has(`base:${gitHubPullRequestKey(pullRequest)}`) ||
+      state.mutations.has(`state:${gitHubPullRequestKey(pullRequest)}`),
+  );
   const url = detail?.htmlUrl ?? gitHubPullRequestUrl(pullRequest);
   const checkout = `gh pr checkout ${pullRequest.number} --repo ${pullRequest.owner}/${pullRequest.repo}`;
   const canChangeState = Boolean(
@@ -411,18 +417,23 @@ function PullRequestActionsMenu({
             <DropdownMenuSeparator />
             {detail.isDraft ? (
               <DropdownMenuItem
+                disabled={stateBusy}
                 onSelect={() => void run("ready-for-review", "Marked ready for review")}
               >
                 <Eye />
                 Mark ready for review
               </DropdownMenuItem>
             ) : (
-              <DropdownMenuItem onSelect={() => void run("convert-to-draft", "Converted to draft")}>
+              <DropdownMenuItem
+                disabled={stateBusy}
+                onSelect={() => void run("convert-to-draft", "Converted to draft")}
+              >
                 <GitPullRequestDraft />
                 Convert to draft
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
+              disabled={stateBusy}
               variant="destructive"
               onSelect={() => void run("close", "Pull request closed")}
             >

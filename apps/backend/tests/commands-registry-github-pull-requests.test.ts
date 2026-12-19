@@ -95,6 +95,32 @@ describe("GitHub pull request commands", () => {
     expect(fake.requests).toHaveLength(2);
   });
 
+  test("stops at 300 branch suggestions and flags the list truncated only when more remain", async () => {
+    const page = (number: number) =>
+      Array.from({ length: 100 }, (_, index) => ({ name: `b${number}-${index}` }));
+    const next = (number: number) => ({
+      headers: {
+        link: `<https://api.github.com/repos/acme/repo/branches?per_page=100&page=${number}>; rel="next"`,
+      },
+    });
+    for (const lastHasNext of [true, false]) {
+      const { fake, run } = setup();
+      fake.on("GET", "/repos/acme/repo/branches", ({ url }) => {
+        const number = Number(url.searchParams.get("page"));
+        if (number > 3) throw new Error("read past the cap");
+        return number < 3 || lastHasNext ? json(page(number), next(number + 1)) : json(page(3));
+      });
+      const result = (await run("list_github_repository_branches", {
+        owner: ref.owner,
+        repo: ref.repo,
+      })) as { branches: string[]; truncated: boolean };
+      expect(result.branches).toHaveLength(300);
+      expect(result.branches.at(-1)).toBe("b3-99");
+      expect(result.truncated).toBe(lastHasNext);
+      expect(fake.requests).toHaveLength(3);
+    }
+  });
+
   const changeBase = { ...ref, expectedBaseRef: "main", baseRef: "release/2" };
 
   test("changes only the base of an open draft, including a same-named fork branch", async () => {
@@ -132,6 +158,30 @@ describe("GitHub pull request commands", () => {
       await expect(run("change_github_pull_request_base", changeBase)).rejects.toThrow();
     }
     expect(fake.requests.map(({ method }) => method)).toEqual(["GET", "GET", "GET", "GET"]);
+  });
+
+  test("a base moved between the check and the write is overwritten (no GitHub precondition)", async () => {
+    // GitHub's PATCH has no expected-base parameter. The check runs on an
+    // uncached read immediately before the write, so only an edit landing in
+    // that window is lost; the documented outcome is last writer wins.
+    const { fake, run } = setup();
+    const path = "/repos/acme/repo/pulls/7";
+    let current = "main";
+    fake.on("GET", path, () => {
+      const read = json(apiPull({ base: { ref: current } }));
+      // Another client retargets after our read and before our PATCH.
+      current = "develop";
+      return read;
+    });
+    fake.on("PATCH", path, ({ body }) => {
+      expect(current).toBe("develop");
+      current = String(body?.base);
+      return json(apiPull({ base: { ref: current } }));
+    });
+    expect(await run("change_github_pull_request_base", changeBase)).toEqual({
+      baseRef: "release/2",
+    });
+    expect(fake.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
   });
 
   test("requires GitHub to confirm the requested base and sanitizes a refusal", async () => {

@@ -37,6 +37,8 @@ export function PullRequestTarget(props: TargetProps) {
   const key = gitHubPullRequestKey(pullRequest);
   const saving = usePullRequestsStore((state) => state.mutations.has(`base:${key}`));
   const merging = usePullRequestsStore((state) => state.mutations.has(`merge:${key}`));
+  // A state change replies with a whole snapshot, so it never overlaps a retarget.
+  const changingState = usePullRequestsStore((state) => state.mutations.has(`state:${key}`));
   if (
     detail.state !== "open" ||
     !detail.baseRef ||
@@ -60,7 +62,7 @@ export function PullRequestTarget(props: TargetProps) {
           type="button"
           aria-label={`Change target branch (currently ${detail.baseRef})`}
           title="Change target branch"
-          disabled={saving || merging}
+          disabled={saving || merging || changingState}
           className="flex min-w-0 items-center gap-1 rounded-md border border-current/20 bg-current/5 px-1.5 py-0.5 hover:bg-current/10 focus-hairline disabled:opacity-60"
         >
           <span className="truncate">{detail.baseRef}</span>
@@ -121,12 +123,14 @@ function TargetDialog({
     matches.unshift(configuredTarget);
   }
   const stale = detail.baseRef !== expected;
+  // With a partial or failed branch list, any valid exact name is allowed.
+  const exactEntry = loadError || options?.truncated === true;
   const canSave =
     !saving &&
     !stale &&
     !excluded(target) &&
     isPullRequestBranchName(target) &&
-    (loadError || options?.truncated || matches.includes(target));
+    (exactEntry || matches.includes(target));
 
   const select = (name: string) => {
     setValue(name);
@@ -182,6 +186,9 @@ function TargetDialog({
             if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
             event.preventDefault();
             if (matches.includes(target)) select(target);
+            // Keep an exact name the partial list lacks rather than swapping
+            // it for the one listed branch that contains it.
+            else if (exactEntry && canSave) confirm.current?.focus();
             else if (matches.length === 1 && matches[0]) select(matches[0]);
             else if (canSave) confirm.current?.focus();
           }}

@@ -14,6 +14,7 @@ import { PullRequestView } from "./PullRequestView";
 import { mergeBlockedReason, mergeWarning } from "./pull-request-format";
 import {
   callsFor,
+  deferred,
   installBackend,
   makeDetail,
   makeFiles,
@@ -499,12 +500,12 @@ describe("changing the pull request target", () => {
       expect(callsFor("list_github_repository_branches")).toEqual([
         { owner: "acme", repo: "widget" },
       ]);
-      expect(dialog.queryByRole("button", { name: "feature/usage" })).toBeNull();
-      expect(dialog.queryByRole("button", { name: "main" })).toBeNull();
+      expect(dialog.queryByRole("button", { name: "feature/usage" }) === null).toBe(true);
+      expect(dialog.queryByRole("button", { name: "main" }) === null).toBe(true);
       const save = dialog.getByRole("button", { name: "Change target" });
       expect(save.hasAttribute("disabled")).toBe(true);
       fireEvent.change(dialog.getByLabelText("New target branch"), { target: { value: "REL" } });
-      expect(dialog.queryByText("develop")).toBeNull();
+      expect(dialog.queryByText("develop") === null).toBe(true);
       fireEvent.click(dialog.getByRole("button", { name: /release\/2/ }));
       expect(callsFor("change_github_pull_request_base")).toHaveLength(0);
       fireEvent.click(save);
@@ -515,7 +516,7 @@ describe("changing the pull request target", () => {
       expect(screen.getByTestId("pull-request-base-ref").hasAttribute("data-target-mismatch")).toBe(
         false,
       );
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
     });
   }
 
@@ -571,9 +572,74 @@ describe("changing the pull request target", () => {
     expect(await screen.findByText("Permission denied")).toBeTruthy();
     expect(input.value).toBe("feature/usage");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
     expect(screen.getByTestId("pull-request-base-ref").textContent).toBe("main");
     expect(callsFor("change_github_pull_request_base")).toHaveLength(1);
+  });
+
+  test("keeps an exact name a truncated list lacks on Enter and submits that name", async () => {
+    installBackend({
+      get_github_pull_request: () => makeDetail(),
+      list_github_repository_branches: () => ({
+        branches: ["main", "release-old"],
+        truncated: true,
+      }),
+      change_github_pull_request_base: () => ({ baseRef: "release" }),
+    });
+    renderInAppCommandScope(<PullRequestView pullRequest={prRef} layout="sidebar" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Change target branch/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(await dialog.findByText(/Only some branches are listed/)).toBeTruthy();
+    const input = dialog.getByLabelText("New target branch") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "release" } });
+    expect(dialog.getByRole("button", { name: /release-old/ })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("release");
+    const save = dialog.getByRole("button", { name: "Change target" });
+    expect(document.activeElement).toBe(save);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(callsFor("change_github_pull_request_base")).toEqual([
+        { ...prRef, expectedBaseRef: "main", baseRef: "release" },
+      ]),
+    );
+  });
+
+  test("disables Merge while the target changes and the target while a merge runs", async () => {
+    const write = deferred<{ baseRef: string }>();
+    const merged = deferred<{ merged: boolean; sha: string }>();
+    let detail = makeDetail();
+    installBackend({
+      get_github_pull_request: () => detail,
+      list_github_repository_branches: () => ({ branches: ["main", "release"], truncated: false }),
+      change_github_pull_request_base: () => write.promise,
+      merge_github_pull_request: () => merged.promise,
+    });
+    renderInAppCommandScope(<PullRequestView pullRequest={prRef} layout="sidebar" />);
+    const mergeButton = () => screen.getByRole("button", { name: "Merge", hidden: true });
+    const targetButton = () =>
+      screen.getByRole("button", { name: /Change target branch/, hidden: true });
+    await screen.findByRole("button", { name: /Change target branch/ });
+    expect(mergeButton().hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(targetButton());
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(await dialog.findByRole("button", { name: /^release/ }));
+    fireEvent.click(dialog.getByRole("button", { name: "Change target" }));
+    await waitFor(() => expect(mergeButton().hasAttribute("disabled")).toBe(true));
+    detail = { ...detail, baseRef: "release" };
+    write.resolve({ baseRef: "release" });
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+    await waitFor(() => expect(mergeButton().hasAttribute("disabled")).toBe(false));
+    expect(targetButton().hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(mergeButton());
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: /merge/i }));
+    await waitFor(() => expect(callsFor("merge_github_pull_request")).toHaveLength(1));
+    expect(targetButton().hasAttribute("disabled")).toBe(true);
+    merged.resolve({ merged: true, sha: "merged-sha" });
+    await waitFor(() => expect(targetButton().hasAttribute("disabled")).toBe(false));
   });
 
   for (const detail of [
@@ -584,7 +650,7 @@ describe("changing the pull request target", () => {
     test(`keeps the branch read-only for a non-editable ${detail.state} PR`, async () => {
       renderView(detail);
       await screen.findByTestId("pull-request-base-ref");
-      expect(screen.queryByRole("button", { name: /Change target branch/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Change target branch/ }) === null).toBe(true);
     });
   }
 });

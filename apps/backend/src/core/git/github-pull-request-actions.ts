@@ -307,6 +307,10 @@ export async function changeGitHubPullRequestBase(
   if (!isPullRequestBranchName(baseRef) || baseRef === expectedBaseRef) {
     throw validation("Choose a different target branch in this repository.");
   }
+  // `expectedBaseRef` is checked, not enforced: GitHub's PATCH has no
+  // expected-base precondition. The uncached read runs immediately before the
+  // write, so only an edit landing between the two is overwritten (last writer
+  // wins), and GitHub's reply can confirm only the base we sent.
   const client = pullRequestClient(token, { ...options, cache: null });
   const pull = await loadPullRequestRecord(client, ref);
   if (pull.state !== "open" || pullRequestState(pull) !== "open") {

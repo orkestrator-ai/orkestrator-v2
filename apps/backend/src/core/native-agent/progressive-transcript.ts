@@ -1340,6 +1340,15 @@ export class NativeAgentProgressiveTranscript {
   ): Promise<ProjectedProgressiveTranscript | null> {
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
+    const sessionKey = nativeAgentSessionStorageKey(
+      input.environmentId,
+      input.agent,
+      input.logicalSessionKey,
+    );
+    // An invalidation during the provider read drops this session's
+    // recoveries and preview-fill answers; the answer read before it must not
+    // measure and schedule a recovery for the revision it replaced.
+    const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const previous = this.progressiveTranscriptCache.get(key);
     // The artifact ledger is read once per transcript read and passed on
     // (efficiency 2005, T-7), before the provider read: a publication that
@@ -1386,11 +1395,6 @@ export class NativeAgentProgressiveTranscript {
             freshness: "current" as const,
           } satisfies ProviderTranscriptSnapshot);
     phases?.sourceEnded();
-    const sessionKey = nativeAgentSessionStorageKey(
-      input.environmentId,
-      input.agent,
-      input.logicalSessionKey,
-    );
     if (this.context.reads.progressiveRequests.get(sessionKey)?.forgotten) return null;
     // A concurrent normal read may already have published a newer view.
     if (input.seedSession && this.progressiveTranscriptCache.get(key) !== previous) return null;
@@ -1414,6 +1418,7 @@ export class NativeAgentProgressiveTranscript {
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
       !input.firstWindow &&
+      (this.context.projectionEpochs.get(sessionKey) ?? 0) === startEpoch &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,

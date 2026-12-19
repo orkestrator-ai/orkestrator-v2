@@ -1,5 +1,8 @@
 import { FederationProvider } from "../../apps/web/src/components/federation/FederationProvider";
-import { NodeActionRequestsDialog } from "../../apps/web/src/components/federation/NodeActionRequestsDialog";
+import {
+  NodeActionRequestsDialog,
+  resetActionRequestEditorsForTests,
+} from "../../apps/web/src/components/federation/NodeActionRequestsDialog";
 import { Toaster } from "../../apps/web/src/components/ui/sonner";
 import type { NodeActionRequestView } from "../../apps/web/src/lib/portal/portal-store";
 
@@ -11,16 +14,66 @@ const requests: NodeActionRequestView[] = ["worker-a", "worker-b"].map((name) =>
 }));
 
 const DELETION_DECISIONS = "node-action-fixture-decisions";
+/** `route-blocked` or `editor-failed`; absent, the queued deletions above. */
+const SCENARIO = "node-action-fixture-scenario";
+
+const owner = { nodeId: "self", nodeName: "Build box" };
+const scenarios: Record<string, unknown[]> = {
+  // A former command node, now a leaf, still holds a request for another machine.
+  "route-blocked": [
+    {
+      requestId: "patch",
+      kind: "apply-root-changes",
+      state: "pending",
+      reason: "The worker needs the schema change you have not committed yet.",
+      approvalUnavailable:
+        "This machine is now controlled by another command node and cannot reach Desk, so it cannot carry this out. Reject it, then ask the coordinator again.",
+      targets: [
+        {
+          nodeId: "desk",
+          nodeName: "Desk",
+          environmentId: "worker",
+          environmentName: "api-worker",
+          projectId: "p",
+          nodeProjectId: "p-desk",
+          files: ["db/schema.sql"],
+        },
+      ],
+    },
+    // A kind a newer Orkestrator added: announced, never offered.
+    { requestId: "newer", kind: "launch-rocket", state: "pending", targets: [owner] },
+  ],
+  "editor-failed": [
+    {
+      requestId: "agents",
+      kind: "update-agents-md",
+      state: "pending",
+      targets: [{ ...owner, projectId: "p", projectName: "web" }],
+      agentsMd: { changes: [{ action: "add", text: "Run the focused tests first." }] },
+    },
+  ],
+};
 
 export function installNodeActionRequestsFixture() {
   const native = window.orkestrator!;
   const first = Promise.withResolvers<void>();
   const decisions: string[] = JSON.parse(sessionStorage.getItem(DELETION_DECISIONS) ?? "[]");
+  const scenario = sessionStorage.getItem(SCENARIO);
+  // The review's code fails to arrive, as a stale chunk after an update would.
+  if (scenario === "editor-failed") {
+    resetActionRequestEditorsForTests({
+      "update-agents-md": () =>
+        Promise.reject(new TypeError("Failed to fetch dynamically imported module")),
+    });
+  }
   window.orkestrator = {
     ...native,
     invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
       if (command === "list_node_action_requests") {
-        return requests.filter(({ requestId }) => !decisions.includes(requestId)) as T;
+        const rows = scenario ? (scenarios[scenario] ?? []) : requests;
+        return rows.filter(
+          (row) => !decisions.includes((row as { requestId: string }).requestId),
+        ) as T;
       }
       if (command === "resolve_node_action_request") {
         const requestId = String(args?.requestId);

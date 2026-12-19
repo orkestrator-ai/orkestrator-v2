@@ -620,6 +620,9 @@ const NAMED_NODE_READ_COMMANDS: ReadonlySet<string> = new Set([
   "open_environment",
   "graph_run_get",
   "graph_runs_list",
+  // An AGENTS.md review's preview only reads the request and the section;
+  // a lost reply must not be recorded as a write whose outcome is unknown.
+  "preview_agents_md_update",
   // graphs domain (7007)
   "graph_editor_get",
   "graph_templates_list",

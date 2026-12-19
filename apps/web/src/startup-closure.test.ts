@@ -31,7 +31,9 @@ const ON_DEMAND_MODULES = [
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
-  "../../../packages/protocol/src/worker-question-relay.ts",
+  // `worker-question-relay.ts` is not listed: the action request watcher
+  // (`lib/portal/action-request-rows.ts`) parses each pending relay at startup
+  // so a malformed one is announced and never offered to its dialog.
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -165,8 +167,14 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * design notice) on first use, merged with main at 319aa7682, left 884
  * modules and 7,607,251 bytes; the budget is that figure plus one module, the
  * bytes rounded up to the next 10,000.
+ * The approval popup branch watches every node's pending action requests from
+ * startup and checks each row before a review dialog can show it
+ * (`lib/portal/action-requests.ts`, `action-request-rows.ts` and the worker
+ * question and project-home message parsers, about 27 KB). Merged with main
+ * at 0a567fb42, the graph measures 888 modules and 7,640,701 bytes; the budget
+ * is that figure plus one module, the bytes rounded up to the next 10,000.
  */
-const STARTUP_BUDGET = { modules: 885, sourceBytes: 7_610_000 };
+const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

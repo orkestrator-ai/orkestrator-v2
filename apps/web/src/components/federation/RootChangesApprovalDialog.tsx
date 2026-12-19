@@ -61,7 +61,7 @@ export function RootChangesApprovalDialog({
   useEffect(() => {
     if (!projectId) return;
     let active = true;
-    void listProjectRootChanges(projectId)
+    void listProjectRootChanges(projectId, request.owner)
       .then((value) => {
         if (active) setListing(value);
       })
@@ -71,7 +71,7 @@ export function RootChangesApprovalDialog({
     return () => {
       active = false;
     };
-  }, [projectId]);
+  }, [projectId, request.owner]);
 
   const selected = useMemo(() => {
     if (picked) return picked;
@@ -93,6 +93,7 @@ export function RootChangesApprovalDialog({
         request.requestId,
         decision,
         decision === "approve" ? { paths: Array.from(selected) } : undefined,
+        request.owner,
       );
       if (decision === "approve") {
         if (resolved.state === "executed") toast.success(resolved.result?.message ?? "Applied.");
@@ -126,8 +127,9 @@ export function RootChangesApprovalDialog({
             Apply uncommitted changes to “{worker}”{remoteNode ? ` on ${remoteNode}` : ""}?
           </DialogTitle>
           <DialogDescription>
-            The project Coordinator asked to copy some of this checkout&apos;s uncommitted changes
-            into that worker. Pick the files; nothing happens unless you approve.
+            The project Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} asked to
+            copy some of this checkout&apos;s uncommitted changes into that worker. Pick the files;
+            nothing happens unless you approve.
             {remoteNode
               ? ` The worker is on ${remoteNode}: the changes are sent there over the node connection, up to ${MAX_NODE_PATCH_MIB} MiB.`
               : ""}

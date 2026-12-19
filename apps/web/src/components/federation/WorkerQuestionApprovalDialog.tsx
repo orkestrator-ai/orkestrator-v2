@@ -123,6 +123,7 @@ export function WorkerQuestionApprovalDialog({
         decision,
         // Unchanged, the backend sends the proposal it stored.
         decision === "approve" && edited ? { answers } : undefined,
+        request.owner,
       );
       if (decision === "approve") {
         if (resolved.state === "executed") toast.success(resolved.result?.message ?? "Answered.");
@@ -145,7 +146,8 @@ export function WorkerQuestionApprovalDialog({
   const worker = target?.environmentName ?? target?.environmentId ?? "a worker";
   const tab = relay?.tabName ?? relay?.tabId ?? "an agent tab";
   // The coordinator's own node names itself "this machine"; another node is named.
-  const local = !target || target.nodeId === selfId || target.nodeName === "this machine";
+  const local =
+    !target || target.nodeId === (request.owner ?? selfId) || target.nodeName === "this machine";
   const remote = local ? "" : ` on ${target.nodeName}`;
 
   return (
@@ -164,8 +166,9 @@ export function WorkerQuestionApprovalDialog({
             Answer the question in “{tab}” of “{worker}”{remote}?
           </DialogTitle>
           <DialogDescription>
-            The project Coordinator proposes the answer below to a question this worker is waiting
-            on. Change it if you like; nothing is sent to the worker unless you approve.
+            The project Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} proposes
+            the answer below to a question this worker is waiting on. Change it if you like; nothing
+            is sent to the worker unless you approve.
             {request.reason ? ` Its reason: “${request.reason}”` : ""}
           </DialogDescription>
         </DialogHeader>

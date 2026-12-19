@@ -83,6 +83,8 @@ export const WEB_SYNC_LOG_AREAS = defineLogAreas({
       "resync-handler.failed": "A node resync handler failed.",
       "event-handler.failed": "A handler for an event relayed from a node failed.",
       "environment.start-failed": "Starting an environment opened in a workspace window failed.",
+      "action-requests.rows-skipped":
+        "A node listed pending coordinator requests this window cannot review (an unknown kind or a malformed record); only counts are logged.",
     },
   },
   "web.node-scope": {

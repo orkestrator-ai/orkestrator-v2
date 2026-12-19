@@ -157,6 +157,12 @@ export interface NodeActionRequest {
   /** The user's choices, kept for kinds that resume after a restart. */
   approval?: NodeActionApproval;
   result?: { code: string; message: string; url?: string };
+  /**
+   * Listed pending requests only, never stored: why this node cannot carry
+   * out an approval now (it cannot reach a target). The user can still
+   * reject; an approval is refused and the request stays pending.
+   */
+  approvalUnavailable?: string;
 }
 
 /**
@@ -228,6 +234,11 @@ export class NodeActionRequests {
       executors: Partial<Record<NodeActionKind, NodeActionExecutor>>;
       /** Tell the requesting conversation what happened. */
       notify?(request: NodeActionRequest): Promise<void>;
+      /**
+       * Why this node cannot execute the request now, or null. Checked
+       * before an approval consumes the pending state, and shown in the list.
+       */
+      unavailable?(request: NodeActionRequest): Promise<string | null>;
       now?: () => number;
     },
   ) {}
@@ -455,9 +466,25 @@ export class NodeActionRequests {
   async list(options: { pendingOnly?: boolean } = {}): Promise<NodeActionRequest[]> {
     await this.ensureLoaded();
     if (this.expire()) await this.persist();
-    return this.requests
-      .filter((request) => !options.pendingOnly || request.state === "pending")
-      .map((request) => structuredClone(request));
+    return Promise.all(
+      this.requests
+        .filter((request) => !options.pendingOnly || request.state === "pending")
+        .map(async (request) => {
+          const copy = structuredClone(request);
+          if (request.state !== "pending") return copy;
+          const reason = await this.unavailable(request);
+          return reason ? { ...copy, approvalUnavailable: reason } : copy;
+        }),
+    );
+  }
+
+  private async unavailable(request: NodeActionRequest): Promise<string | null> {
+    try {
+      return (await this.options.unavailable?.(structuredClone(request))) ?? null;
+    } catch {
+      // An unanswerable check never blocks; execution reports its own failure.
+      return null;
+    }
   }
 
   async get(requestId: string): Promise<NodeActionRequest | null> {
@@ -481,6 +508,17 @@ export class NodeActionRequests {
     if (!request) throw new Error("That request does not exist.");
     if (request.state !== "pending") {
       throw new Error(`That request is already ${request.state}.`);
+    }
+    if (decision === "approve") {
+      // Before the pending state is consumed: a request this node cannot
+      // carry out stays pending, so it can still be rejected or retried.
+      const unavailable = await this.unavailable(request);
+      if (unavailable) throw Object.assign(new Error(unavailable), { code: "route-unavailable" });
+      // Another decision may have landed while the check ran.
+      this.expire();
+      if (request.state !== "pending") {
+        throw new Error(`That request is already ${request.state}.`);
+      }
     }
     request.resolvedAt = new Date(this.now()).toISOString();
     if (decision === "reject") {

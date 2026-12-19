@@ -1,3 +1,4 @@
+import type { BackendId } from "@orkestrator/protocol/federation";
 import { create } from "zustand";
 
 /**
@@ -14,6 +15,18 @@ export interface ProjectCopyDialogRequest {
   paths?: string[];
   /** The coordinator request this copy approves. */
   actionRequestId?: string;
+  owner?: BackendId;
+  /**
+   * The owner's authoritative list no longer holds the request (another
+   * window decided it, or the machine left the fleet). Never set while this
+   * window's own decision is in flight or the owner is merely disconnected.
+   */
+  settled?: boolean;
+  /**
+   * Starts this window's decision on the request: the queue stops offering it
+   * until the returned `finish` reconciles the owner's list.
+   */
+  beginDecision?: () => () => void;
   reason?: string;
 }
 

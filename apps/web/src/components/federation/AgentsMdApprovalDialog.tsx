@@ -98,7 +98,7 @@ export function AgentsMdApprovalDialog({
 
   useEffect(() => {
     let active = true;
-    void previewAgentsMdUpdate(request.requestId)
+    void previewAgentsMdUpdate(request.requestId, request.owner)
       .then((value) => {
         if (active) setPreview(value);
       })
@@ -108,7 +108,7 @@ export function AgentsMdApprovalDialog({
     return () => {
       active = false;
     };
-  }, [request.requestId, previewAttempt]);
+  }, [request.requestId, request.owner, previewAttempt]);
 
   // The user's final entries, validated by the same rules the backend applies.
   const proposal = useMemo((): { changes: AgentsMdChange[] } | { error: string } => {
@@ -168,6 +168,7 @@ export function AgentsMdApprovalDialog({
         request.requestId,
         decision,
         decision === "approve" && "changes" in proposal ? { changes: proposal.changes } : undefined,
+        request.owner,
       );
       if (decision === "approve") {
         if (resolved.state === "executed")
@@ -192,6 +193,9 @@ export function AgentsMdApprovalDialog({
 
   const target = request.targets[0];
   const where = target?.projectName ?? "this project";
+  const separateTarget =
+    target?.nodeName &&
+    (!request.ownerName || (target.nodeId !== request.owner && target.nodeName !== "this machine"));
 
   return (
     // Like the other coordinator requests, it stays until approved or declined.
@@ -207,11 +211,10 @@ export function AgentsMdApprovalDialog({
         <DialogHeader className="shrink-0">
           <DialogTitle>Save decisions to AGENTS.md?</DialogTitle>
           <DialogDescription>
-            The project Coordinator proposes updating the ## Orkestrator section of AGENTS.md in{" "}
-            {where}
-            {target?.nodeName ? ` on ${target.nodeName}` : ""}. Edit or drop entries below.
-            Approving opens a pull request with only this change; nothing happens unless you
-            approve, and nothing is merged.
+            The Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} proposes changes to
+            the ## Orkestrator section of AGENTS.md in {where}
+            {separateTarget ? ` on ${target.nodeName}` : ""}. You can edit or drop entries. Approval
+            opens a pull request for this change only. Nothing is merged.
             {request.reason ? ` Its reason: “${request.reason}”` : ""}
           </DialogDescription>
         </DialogHeader>

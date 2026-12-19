@@ -657,7 +657,30 @@ export class NodeCoordination {
           }),
       },
       notify: (request) => this.notifyRequester(request),
+      unavailable: (request) => this.approvalUnavailable(request),
     });
+  }
+
+  /**
+   * A request stored while this node commanded others can name a machine it
+   * no longer reaches: a leaf opens no outbound link (`invokeOnNode` routes
+   * nothing), and a command node reaches only machines in its own registry.
+   * Such an approval would fail after consuming the request, so it is
+   * refused up front and the request stays pending for a rejection.
+   */
+  private async approvalUnavailable(request: NodeActionRequest): Promise<string | null> {
+    const self = await this.options.nodes.selfIdentity();
+    const leaf = this.options.nodes.isLeaf();
+    const unreachable = request.targets.filter(
+      (target) =>
+        target.nodeId !== self &&
+        (leaf || !isBackendId(target.nodeId) || !this.options.nodes.link(target.nodeId)),
+    );
+    if (!unreachable.length) return null;
+    const names = Array.from(new Set(unreachable.map((target) => target.nodeName))).join(", ");
+    return leaf
+      ? `This machine is now controlled by another command node and cannot reach ${names}, so it cannot carry this out. Reject it, then ask the coordinator again.`
+      : `${names} is not a machine this command node controls, so it cannot carry this out. Reject it, then ask the coordinator again.`;
   }
 
   /*

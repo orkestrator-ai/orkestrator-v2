@@ -424,6 +424,8 @@ test("recoverMissingMultiReviewAddressFindingsSession adopts and seeds the repla
       logicalSessionKey: "multi-review:multi-1:interactive:launch-1",
       prompt: `${addressFindingsReportPrompt(recoverable.consolidatedReport!)}\n\n${wrapSystemInstructions(MULTI_REVIEW_INTERACTIVE_RESPONSE_INSTRUCTION)}`,
       mode: "build",
+      // The seed is automated; the user's later messages in the tab are not.
+      preventPlanMode: true,
     }),
   );
   expect(dispatchIntent.mock.calls[0]?.[0].prompt).toContain(

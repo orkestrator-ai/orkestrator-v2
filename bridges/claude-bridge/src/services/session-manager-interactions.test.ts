@@ -876,39 +876,93 @@ describe("plan approval flow", () => {
     expect(getPendingPlanApprovals(failedSession.id)).toEqual([]);
   });
 
-  test("a pipeline Build stays in Build while an explicit Plan turn can still ask for approval", async () => {
-    for (const plan of [false, true]) {
-      const session = createSession(`pipeline-plan-${plan}`);
+  test("only the current request's restriction keeps a Build turn out of Plan mode", async () => {
+    // `restored`: no execution policy, as a replacement bridge rebuilds a
+    // session from disk. `adopted`: a pipeline conversation reopened as an
+    // interactive tab, whose ordinary Build message omits the restriction.
+    const cases = [
+      { name: "restored", policy: undefined, prevent: true, plan: false, denied: true },
+      { name: "adopted", policy: "pipeline", prevent: false, plan: false, denied: false },
+      { name: "pipeline", policy: "pipeline", prevent: true, plan: false, denied: true },
+      { name: "explicit-plan", policy: "pipeline", prevent: true, plan: true, denied: false },
+      { name: "dont-ask", policy: undefined, prevent: true, plan: false, denied: true },
+    ] as const;
+    for (const { name, policy, prevent, plan, denied } of cases) {
+      const session = createSession(`plan-guard-${name}`);
       track(session.id);
-      session.executionPolicy = {
-        id: "pipeline",
-        sandbox: "none",
-        approvals: "auto-approve",
-        projectResources: false,
-        networkAccess: "full",
-      };
+      if (policy) {
+        session.executionPolicy = {
+          id: policy,
+          sandbox: "none",
+          approvals: "auto-approve",
+          projectResources: false,
+          networkAccess: "full",
+        };
+      }
       const prompt = sendPrompt(session.id, "work", {
         readOnly: false,
-        permissionMode: plan ? "plan" : "bypassPermissions",
+        permissionMode: plan ? "plan" : name === "dont-ask" ? "dontAsk" : "bypassPermissions",
+        ...(name === "dont-ask" ? { approvalMode: "dontAsk" as const } : {}),
+        ...(prevent ? { preventPlanMode: true } : {}),
       });
       const call = await nextQueryCall();
-      if (plan) {
+      if (denied) {
+        for (const tool of ["EnterPlanMode", "ExitPlanMode"]) {
+          expect(await call.options.canUseTool!(tool, {})).toMatchObject({ behavior: "deny" });
+        }
+        expect(session.planMode).not.toBe(true);
+        expect(getPendingPlanApprovals(session.id)).toHaveLength(0);
+      } else if (plan) {
         const exit = call.options.canUseTool!("ExitPlanMode", { plan: "proposal" });
         await waitFor(() => getPendingPlanApprovals(session.id).length === 1);
         respondToPlanApproval(getPendingPlanApprovals(session.id)[0]!.id, true);
         expect(await exit).toMatchObject({ behavior: "allow" });
       } else {
         expect(await call.options.canUseTool!("EnterPlanMode", {})).toMatchObject({
-          behavior: "deny",
+          behavior: "allow",
         });
-        expect(await call.options.canUseTool!("ExitPlanMode", {})).toMatchObject({
-          behavior: "deny",
-        });
-        expect(getPendingPlanApprovals(session.id)).toHaveLength(0);
+        expect(session.planMode).toBe(true);
       }
       call.finish();
       await prompt;
     }
+  });
+
+  test("an automated Build sent to a tab left in Plan mode takes it out of Plan", async () => {
+    // `dontAsk` alone says nothing about the toggle; the restriction does.
+    for (const approvalMode of ["bypassPermissions", "dontAsk"] as const) {
+      const session = createSession(`plan-guard-plan-session-${approvalMode}`);
+      track(session.id);
+      session.planMode = true;
+      const prompt = sendPrompt(session.id, "Resolve", {
+        readOnly: false,
+        permissionMode: approvalMode,
+        ...(approvalMode === "dontAsk" ? { approvalMode } : {}),
+        preventPlanMode: true,
+      });
+      const call = await nextQueryCall();
+      expect(session.planMode).toBe(false);
+      for (const tool of ["EnterPlanMode", "ExitPlanMode"]) {
+        expect(await call.options.canUseTool!(tool, {})).toMatchObject({ behavior: "deny" });
+      }
+      expect(getPendingPlanApprovals(session.id)).toHaveLength(0);
+      call.finish();
+      await prompt;
+    }
+  });
+
+  test("an ordinary dontAsk prompt leaves the tab's Plan toggle alone", async () => {
+    const session = createSession("plan-guard-dont-ask-ordinary");
+    track(session.id);
+    session.planMode = true;
+    const prompt = sendPrompt(session.id, "work", {
+      permissionMode: "dontAsk",
+      approvalMode: "dontAsk",
+    });
+    const call = await nextQueryCall();
+    expect(session.planMode).toBe(true);
+    call.finish();
+    await prompt;
   });
 
   test("EnterPlanMode emits its event and unrelated tools pass their input through", async () => {

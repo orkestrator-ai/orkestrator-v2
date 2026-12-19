@@ -25,6 +25,9 @@ export function attachmentsSteerByPath(text: string, attachments: unknown): bool
  * An annotation request is a frozen brief with its own lifecycle, and a
  * question answer has its own delivery path, so neither steers. Attachments
  * steer only when they are referenced by path ({@link attachmentsSteerByPath}).
+ * An automated Build request (`preventPlanMode`, a queued Resolve) keeps its
+ * own guarded turn: the backend lets it steer only into a turn that already
+ * carries the guard, which the queue cannot see, so it is never offered here.
  */
 export function queuedPromptSteerable(message: { id: string; text?: unknown }): boolean {
   const queued = message as Record<string, unknown> & { id: string };
@@ -35,6 +38,7 @@ export function queuedPromptSteerable(message: { id: string; text?: unknown }): 
       queued.attachments,
     ) &&
     queued.command === undefined &&
+    queued.preventPlanMode !== true &&
     !nativeAsyncQuestionItemId(message.id) &&
     !(typeof queued.requestId === "string" && nativeAsyncQuestionItemId(queued.requestId))
   );

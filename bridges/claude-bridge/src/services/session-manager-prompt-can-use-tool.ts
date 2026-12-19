@@ -194,13 +194,11 @@ export function planToolRefusal(turn: TurnState, toolName: string): string | und
   if (toolName !== "EnterPlanMode" && toolName !== "ExitPlanMode") return;
   const { session, options } = turn;
   if (session.planMode || options?.permissionMode === "plan" || options?.readOnly) return;
-  // Pipeline, graph and automated review workers run under the pipeline policy.
-  // Resolve and interactive Fix share a tab with the user, so only the automated
-  // request carries the restriction there.
-  if (
-    options?.preventPlanMode ||
-    (session.executionPolicy?.id === "pipeline" && options?.readOnly === false)
-  ) {
+  // Only the current request decides. A session-wide signal (the execution
+  // policy) is lost when a replacement bridge restores the session from disk,
+  // and it outlives the automated request when a tab adopts the conversation,
+  // so every automated Build send carries the restriction itself.
+  if (options?.preventPlanMode) {
     return "Stay in Build mode for this automated task. Continue the work directly or report the specific blocker.";
   }
 }

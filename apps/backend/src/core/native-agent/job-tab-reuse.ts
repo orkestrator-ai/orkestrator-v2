@@ -13,6 +13,7 @@ import {
   type NativeTabInfo,
 } from "../public-api/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { resolvePromptBeforeBuildInstruction } from "@orkestrator/protocol/pr-prompt";
 
 const log = createLogger("native-agent");
 
@@ -84,7 +85,15 @@ function followed(receipt: { requestId: string; dispatchRequestId?: string }) {
 
 /** The prompts a request may carry: the full one and, when offered, the continuation. */
 function candidatePrompts(input: ResendInput): string[] {
-  return input.continuation ? [input.prompt, input.continuation.prompt] : [input.prompt];
+  const prompts = input.continuation ? [input.prompt, input.continuation.prompt] : [input.prompt];
+  if (input.completionAction !== "refresh-pr-after-agent-completion") return prompts;
+  // A Resolve receipt written before the Build instruction was added holds
+  // the older text's fingerprint. Only that exact rendering of the same
+  // target, mode and selection matches; any other input still conflicts.
+  return prompts.flatMap((prompt) => {
+    const earlier = resolvePromptBeforeBuildInstruction(prompt);
+    return earlier === undefined ? [prompt] : [prompt, earlier];
+  });
 }
 
 /** Whether `session` is the conversation the continuation prompt was written for. */
@@ -266,11 +275,15 @@ export async function resendToOpenJobTab(
         receipt.status === "unknown" &&
         !persisted?.dispatchedRequestIds?.includes(receipt.dispatchRequestId ?? receipt.requestId),
     );
+  // The continuation is settled above, so these are this prompt and, for a
+  // Resolve, its rendering before the Build instruction.
+  const prompts = candidatePrompts(input);
+  const unselected = prompts.map((prompt) => jobPromptFingerprint(prompt, input.mode));
   const activeReceipt =
     coalesce &&
     queue?.jobReceipts?.find(
       (receipt) =>
-        receipt.fingerprint === jobPromptFingerprint(input.prompt, input.mode) &&
+        unselected.includes(receipt.fingerprint) &&
         nativeAgentJobReceiptIsActive(receipt, persisted, queue),
     );
   if (readiness === "unavailable" && !ambiguous && !activeReceipt) return null;
@@ -290,12 +303,15 @@ export async function resendToOpenJobTab(
   };
   if (!(await authorized())) return { status: "skipped" };
   if (ambiguous) {
+    const selected = prompts.map((prompt) => jobPromptFingerprint(prompt, input.mode, selection));
     const matching =
-      coalesce && queue?.jobReceipts?.find((receipt) => receipt.fingerprint === fingerprint);
+      coalesce && queue?.jobReceipts?.find((receipt) => selected.includes(receipt.fingerprint));
     const pendingMatches =
       coalesce &&
-      (persisted?.pendingDispatch?.prompt === input.prompt ||
-        persisted?.pendingSteer?.text === input.prompt);
+      prompts.some(
+        (prompt) =>
+          persisted?.pendingDispatch?.prompt === prompt || persisted?.pendingSteer?.text === prompt,
+      );
     const dispatchRequestId = matching
       ? (matching.dispatchRequestId ?? matching.requestId)
       : pendingMatches

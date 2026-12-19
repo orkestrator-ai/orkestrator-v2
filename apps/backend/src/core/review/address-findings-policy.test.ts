@@ -151,6 +151,12 @@ test("an unattended Address dispatch uses its prepared request's policy after th
       expect(provider.sends.get(sent.activeRequest!.requestId)?.prompt).toContain(
         "**Pre-existing failures**",
       );
+      // A writable automated step carries its own guard against Plan mode.
+      expect(provider.sends.get(sent.activeRequest!.requestId)?.options).toMatchObject({
+        mode: "build",
+        readOnly: false,
+        preventPlanMode: true,
+      });
       expect((await storage.loadConfig()).global.addressFindingsRepairsPreExisting).toBe(false);
     },
     { serviceOptions: { verifyAddressFindingsPackage: verifyAndChangeSetting } },

@@ -156,6 +156,23 @@ export const RESOLVE_BUILD_INSTRUCTION =
   "Stay in Build mode throughout conflict resolution and validation. Do not call EnterPlanMode or ExitPlanMode, switch to planning, or request plan approval. Work through failures directly. If you cannot proceed safely, report the specific blocker and what you need.";
 
 /**
+ * The same Resolve prompt as an older backend rendered it, before
+ * {@link RESOLVE_BUILD_INSTRUCTION} was added: its own paragraph in
+ * {@link createResolveConflictsPrompt}, a trailing sentence in the auto-merge
+ * retry follow-up. A job receipt that backend wrote fingerprints that text, so
+ * a same-ID retry across the upgrade must still recognise it. Undefined when
+ * the prompt carries no instruction.
+ */
+export function resolvePromptBeforeBuildInstruction(prompt: string): string | undefined {
+  for (const separator of ["\n\n", " "]) {
+    const marker = `${separator}${RESOLVE_BUILD_INSTRUCTION}`;
+    const index = prompt.indexOf(marker);
+    if (index >= 0) return prompt.slice(0, index) + prompt.slice(index + marker.length);
+  }
+  return undefined;
+}
+
+/**
  * Generates the prompt for resolving merge conflicts with the target branch.
  * Used by the Resolve Conflicts button and the `pr.resolve` public action.
  * This prompt instructs the agent to fetch, merge, resolve conflicts, and push.

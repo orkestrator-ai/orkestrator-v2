@@ -304,6 +304,121 @@ describe("durable queue-to-steer handoff", () => {
   });
 });
 
+describe("steering around an automated Build request", () => {
+  const resolve = {
+    id: "resolve",
+    requestId: "resolve-request",
+    text: "Resolve",
+    mode: "build",
+    preventPlanMode: true,
+  };
+  /** Records an accepted active turn, the way a real dispatch outcome does. */
+  const activeTurn = (storage: StorageService, preventPlanMode: boolean) =>
+    storage.dispatchNativeAgentPromptOnce(key, "active-turn", async () => ({
+      dispatched: true as const,
+      mode: "build" as const,
+      ...(preventPlanMode ? { preventPlanMode: true } : {}),
+    }));
+
+  test("a guarded Resolve is never consumed by an unguarded turn and drains as its own turn", async () => {
+    await fixture(async ({ service, storage, perform }) => {
+      await activeTurn(storage, false);
+      expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toEqual({
+        requestId: "active-turn",
+        mode: "build",
+      });
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, resolve);
+      await expect(
+        service.steerQueuedPrompt({ ...identity, messageId: resolve.id }),
+      ).rejects.toThrow("runs as its own Build turn");
+      expect(perform).not.toHaveBeenCalled();
+      // Still queued in its slot, flag intact, for the normal drain.
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([item, tail, resolve]);
+      expect((await storage.getPromptQueue(queueKey))?.inFlight).toBeUndefined();
+      expect((await storage.getNativeAgentSession(key))?.dispatchedRequestIds ?? []).not.toContain(
+        resolve.requestId,
+      );
+    });
+  });
+
+  test("ordinary text steered into a guarded turn keeps the guard for a resend", async () => {
+    await fixture(async ({ service, storage, perform }) => {
+      await activeTurn(storage, true);
+      expect(await service.steerQueuedPrompt({ ...identity, messageId: tail.id })).toEqual({
+        outcome: "applied",
+      });
+      expect(perform).toHaveBeenCalledTimes(1);
+      expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toMatchObject({
+        requestId: tail.id,
+        modelRequestId: "active-turn",
+        preventPlanMode: true,
+      });
+    });
+  });
+
+  test("a guarded Resolve may steer into a turn that already carries the guard", async () => {
+    await fixture(async ({ service, storage, perform }) => {
+      await activeTurn(storage, true);
+      await storage.enqueuePromptQueueMessage(queueKey, identity.environmentId, resolve);
+      expect(await service.steerQueuedPrompt({ ...identity, messageId: resolve.id })).toEqual({
+        outcome: "applied",
+      });
+      expect(perform).toHaveBeenCalledTimes(1);
+      expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toMatchObject({
+        requestId: resolve.requestId,
+        preventPlanMode: true,
+      });
+    });
+  });
+
+  test("the next unrelated turn clears the guard", async () => {
+    await fixture(async ({ storage }) => {
+      await activeTurn(storage, true);
+      await storage.dispatchNativeAgentPromptOnce(key, "next-turn", async () => ({
+        dispatched: true as const,
+        mode: "build" as const,
+      }));
+      expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toEqual({
+        requestId: "next-turn",
+        mode: "build",
+      });
+    });
+  });
+
+  test("a confirmed parked dispatch records its guard", async () => {
+    await fixture(async ({ storage }) => {
+      const pending = {
+        requestId: "parked",
+        prompt: "Resolve",
+        mode: "build" as const,
+        preventPlanMode: true,
+        createdAt: new Date(0).toISOString(),
+      };
+      await expect(
+        storage.dispatchNativeAgentPromptOnce(
+          key,
+          "parked",
+          async () => {
+            throw new Error("Response lost after admission");
+          },
+          pending,
+        ),
+      ).rejects.toThrow("Response lost");
+      expect(
+        (await reopened(storage).then((next) => next.getNativeAgentSession(key)))?.pendingDispatch,
+      ).toMatchObject({
+        preventPlanMode: true,
+      });
+      expect(await storage.confirmNativeAgentDispatch(key, "parked")).toBe(true);
+      expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toEqual({
+        requestId: "parked",
+        mode: "build",
+        preventPlanMode: true,
+      });
+    });
+  });
+});
+
 describe("steering a queued prompt whose attachments are named by path", () => {
   const shotPath = "/workspace/.orkestrator/attachments/a/shot.png";
   const withShot = {

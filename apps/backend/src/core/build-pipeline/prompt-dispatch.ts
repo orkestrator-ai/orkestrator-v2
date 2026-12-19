@@ -175,6 +175,9 @@ export class BuildPipelinePromptDispatch {
           images: attempt.useTaskImages ? pipeline.taskSnapshot.images : [],
           schema: attempt.resultTransport === "tool-v1" ? undefined : schema,
           mode,
+          // Per request, so a continuation on a replacement bridge (which
+          // restores no execution policy) keeps the stage out of Plan mode.
+          preventPlanMode: true,
           ...(readOnlyReview && step ? readOnlyReviewSendOptions(step.agent, reviewPolicy) : {}),
           model: step?.model,
           effort: step?.effort,

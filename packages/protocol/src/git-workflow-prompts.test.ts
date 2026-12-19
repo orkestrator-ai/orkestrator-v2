@@ -11,6 +11,8 @@ import {
   createResolveConflictsPrompt,
   PR_CHECK_CLAIMS_RULE,
   PR_ORKESTRATOR_FILES_LISTING,
+  RESOLVE_BUILD_INSTRUCTION,
+  resolvePromptBeforeBuildInstruction,
 } from "./pr-prompt";
 import { REVIEW_INSTRUCTION_MAX_LENGTH } from "./review-prompt";
 import {
@@ -652,5 +654,27 @@ describe("createResolveConflictsPrompt", () => {
     expect(result).toContain("<<<<<<<");
     expect(result).toContain("=======");
     expect(result).toContain(">>>>>>>");
+  });
+});
+
+describe("resolvePromptBeforeBuildInstruction", () => {
+  test("recovers the Resolve prompt an older backend fingerprinted", () => {
+    const earlier = resolvePromptBeforeBuildInstruction(createResolveConflictsPrompt("main"));
+    expect(earlier).toStartWith(
+      "Resolve any merge conflicts with the target remote branch (main). Subsequently, commit and push all changes.\n\nExecute these steps in order:",
+    );
+    expect(earlier).not.toContain(RESOLVE_BUILD_INSTRUCTION);
+  });
+
+  test("drops the trailing sentence from an auto-merge retry follow-up", () => {
+    expect(
+      resolvePromptBeforeBuildInstruction(
+        `Auto-merge retry 1. If blocked, ask for help before continuing. ${RESOLVE_BUILD_INSTRUCTION}`,
+      ),
+    ).toBe("Auto-merge retry 1. If blocked, ask for help before continuing.");
+  });
+
+  test("answers undefined for a prompt without the instruction", () => {
+    expect(resolvePromptBeforeBuildInstruction("Resolve the merge conflicts.")).toBeUndefined();
   });
 });

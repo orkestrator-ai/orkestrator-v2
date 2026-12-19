@@ -122,6 +122,7 @@ export class FanoutProvider implements BuildPipelineProvider {
     fastMode?: boolean;
     mode?: ProviderSendOptions["mode"];
     readOnly?: boolean;
+    preventPlanMode?: boolean;
     agentMcp?: ProviderSendOptions["agentMcp"];
     artifactGrant?: string;
     workerMail?: ProviderSendOptions["workerMail"];
@@ -232,6 +233,7 @@ export class FanoutProvider implements BuildPipelineProvider {
       fastMode: options.fastMode,
       ...(options.mode ? { mode: options.mode } : {}),
       ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
+      ...(options.preventPlanMode ? { preventPlanMode: true } : {}),
       ...(options.agentMcp ? { agentMcp: options.agentMcp } : {}),
       ...(options.artifactGrant ? { artifactGrant: options.artifactGrant } : {}),
       ...(options.workerMail ? { workerMail: options.workerMail } : {}),

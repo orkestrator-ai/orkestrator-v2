@@ -583,7 +583,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
             requestId,
             schema: toolTransport ? undefined : host.resultSchema(branch),
             mode: host.mode ?? "build",
-            ...(host.mode === "plan" ? { readOnly: true } : {}),
+            ...(host.mode === "plan" ? { readOnly: true } : { preventPlanMode: true }),
             ...(reviewShellPolicy ? { reviewShellPolicy } : {}),
             model: agentBranchModel(branch),
             effort: branch.reasoningEffort,

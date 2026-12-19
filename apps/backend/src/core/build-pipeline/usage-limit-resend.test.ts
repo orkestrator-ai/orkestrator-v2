@@ -56,6 +56,12 @@ test("a stage the weekly limit stopped continues on the new account exactly once
     expect(resend.sessionId).toBe(session.sdkSessionId);
     expect(resend.requestId).not.toBe(firstRequestId);
     expect(resend.prompt).toContain("weekly usage limit ran out");
+    // The continuation carries its own guard: a replacement bridge restores
+    // the session from disk without the pipeline's execution policy.
+    expect(resend).toMatchObject({ mode: "build", preventPlanMode: true });
+    expect(provider.sent.find((entry) => entry.requestId === firstRequestId)).toMatchObject({
+      preventPlanMode: true,
+    });
     expect(calls.map((call) => call.resends)).toEqual([0, 0]);
     expect(calls[0]?.error).toBe(LIMIT);
 

@@ -1750,6 +1750,24 @@ describe("session routes", () => {
       expect(mockSendPrompt.mock.calls[0]?.[2]).toMatchObject({ preventPlanMode: true });
     });
 
+    test("rejects a non-boolean automated Build restriction", async () => {
+      const res = await jsonRequest("POST", "/session/s-1/prompt", {
+        prompt: "Resolve conflicts",
+        preventPlanMode: "yes",
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "preventPlanMode must be a boolean" });
+      expect(mockSendPrompt).not.toHaveBeenCalled();
+    });
+
+    test("does not forward an absent or false restriction", async () => {
+      await jsonRequest("POST", "/session/s-1/prompt", {
+        prompt: "Explore",
+        preventPlanMode: false,
+      });
+      expect(mockSendPrompt.mock.calls[0]?.[2]).not.toHaveProperty("preventPlanMode");
+    });
+
     test("forwards a read-only build turn independently of permission mode", async () => {
       await jsonRequest("POST", "/session/s-1/prompt", {
         prompt: "Consolidate the reports",

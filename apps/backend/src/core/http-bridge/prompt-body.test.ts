@@ -24,6 +24,16 @@ test("only Claude receives the automated Build restriction, and never on a Plan 
   expect(bridgePromptBody("codex", connection, "hi", options, [])).not.toHaveProperty(
     "preventPlanMode",
   );
+  // A pipeline recovery attempt can omit the mode; Claude runs that as Build.
+  expect(
+    bridgePromptBody(
+      "claude",
+      connection,
+      "continue",
+      { requestId: "r2", preventPlanMode: true },
+      [],
+    ),
+  ).toMatchObject({ preventPlanMode: true, permissionMode: "bypassPermissions" });
 });
 
 describe("capabilityPlugins in the prompt body", () => {

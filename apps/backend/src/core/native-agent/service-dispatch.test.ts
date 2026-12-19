@@ -389,6 +389,77 @@ describe("NativeAgentService", () => {
     );
   });
 
+  test("an automated Build guard survives an ambiguous send and reload, then ends with its turn", async () => {
+    let lost = true;
+    const stub = createProviderStub("claude", {
+      send: async () => {
+        if (lost) throw new AmbiguousPromptDispatchError("Response was lost");
+      },
+    });
+    await withService(
+      { prefix: "orkestrator-native-guard-retry-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "claude" as const,
+          logicalSessionKey: "env-env-1:tab-resolve",
+        };
+        const key = nativeAgentSessionStorageKey(
+          identity.environmentId,
+          identity.agent,
+          identity.logicalSessionKey,
+        );
+        await expect(
+          service.dispatchIntent({
+            ...identity,
+            prompt: "Resolve",
+            requestId: "resolve-1",
+            mode: "build",
+            preventPlanMode: true,
+          }),
+        ).resolves.toMatchObject({ outcome: "unknown", requestId: "resolve-1" });
+        expect(stub.send.mock.calls.at(-1)?.[2]).toMatchObject({ preventPlanMode: true });
+        // Parked durably with the guard, as a restarted backend reads it.
+        const reopened = new StorageService(storage.getDataDir());
+        await reopened.init();
+        expect((await reopened.getNativeAgentSession(key))?.pendingDispatch).toMatchObject({
+          requestId: "resolve-1",
+          mode: "build",
+          preventPlanMode: true,
+        });
+
+        lost = false;
+        await expect(
+          service.retryRecoverableDispatch({ ...identity, requestId: "resolve-1" }),
+        ).resolves.toEqual({ outcome: "accepted", requestId: "resolve-1" });
+        expect(stub.send.mock.calls.at(-1)?.[2]).toMatchObject({
+          requestId: "resolve-1",
+          preventPlanMode: true,
+        });
+        expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toEqual({
+          requestId: "resolve-1",
+          mode: "build",
+          preventPlanMode: true,
+        });
+
+        // The user's next message in the same tab is an ordinary turn.
+        await expect(
+          service.dispatchIntent({
+            ...identity,
+            prompt: "Explore alternatives",
+            requestId: "user-1",
+            mode: "build",
+          }),
+        ).resolves.toMatchObject({ outcome: "accepted" });
+        expect(stub.send.mock.calls.at(-1)?.[2]).not.toHaveProperty("preventPlanMode");
+        expect((await storage.getNativeAgentSession(key))?.lastDispatchedTurn).toEqual({
+          requestId: "user-1",
+          mode: "build",
+        });
+      },
+    );
+  });
+
   test.each(["dispatched", "pending"] as const)(
     "settles an ambiguous dispatch the provider reports as %s",
     async (acceptance) => {

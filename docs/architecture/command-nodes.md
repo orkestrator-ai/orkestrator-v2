@@ -1077,6 +1077,13 @@ when an affected leaf cannot supply enough evidence. The model is in
 
 ## Projects on leaf nodes
 
+- **Moving a checkout on its machine.** Repository settings groups copies
+  by their Git remote. The folder picker and move both run against the chosen
+  machine's project ID. The owning backend checks for running work, moves the
+  checkout and repairs linked worktrees before publishing the new path.
+  Settings can reconnect to the move after closing. For older nodes it reads
+  the path with `get_project` and disables the move. The command node refreshes
+  copy locations by node and project ID without putting paths in summaries.
 - **Copying a project to another machine.** Any project's menu offers
   "Copy to Machine…" for every machine the command node controls, in either
   direction (command node to leaf, leaf to command node, leaf to leaf). The

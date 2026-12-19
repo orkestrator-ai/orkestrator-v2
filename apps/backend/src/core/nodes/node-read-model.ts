@@ -274,6 +274,9 @@ export class NodeReadModel {
   private readonly listeners = new Set<
     (event: string, payload: unknown, nodeId: BackendId) => void
   >();
+  private readonly locationListeners = new Set<
+    (nodeId: BackendId, locations: ReadonlyMap<string, string>) => void
+  >();
   private readonly projectListeners = new Set<(nodeId: BackendId) => void>();
   private readonly self: {
     id: BackendId | null;
@@ -387,6 +390,14 @@ export class NodeReadModel {
   onProjectsChanged(listener: (nodeId: BackendId) => void): () => void {
     this.projectListeners.add(listener);
     return () => this.projectListeners.delete(listener);
+  }
+
+  /** Private to this backend. Full host paths never enter the portal summaries. */
+  onCheckoutLocations(
+    listener: (nodeId: BackendId, locations: ReadonlyMap<string, string>) => void,
+  ): () => void {
+    this.locationListeners.add(listener);
+    return () => this.locationListeners.delete(listener);
   }
 
   /** Other consumers (coordinator mail, outbox collection) of the same streams. */
@@ -948,6 +959,13 @@ export class NodeReadModel {
       state.truncated = truncated;
       state.lastError = failed ? "Some environments could not be loaded." : null;
       state.freshness = failed ? "degraded" : "current";
+      for (const listener of this.locationListeners) {
+        try {
+          listener(state.nodeId, read.locations);
+        } catch {
+          // A copy notification cannot make a successful node read fail.
+        }
+      }
       if (projectListKey(projects) !== projectsBefore) {
         for (const listener of this.projectListeners) {
           try {
@@ -1186,7 +1204,8 @@ async function readProjects(
   nodeId: BackendId,
   invoke: SummaryInvoke,
   heldIconsByHash?: ReadonlyMap<string, string>,
-): Promise<{ projects: NodeProjectSummary[]; truncated: boolean }> {
+): Promise<{ projects: NodeProjectSummary[]; truncated: boolean; locations: Map<string, string> }> {
+  const locations = new Map<string, string>();
   // A node older than `includeDefaultBranch` ignores it and sends none; the
   // search then falls back to "main", as it does for an unconfigured project.
   // Bound icons before transport on current nodes; bound again below for older nodes.
@@ -1206,10 +1225,16 @@ async function readProjects(
         entry && typeof entry === "object"
           ? toNodeProjectSummary(nodeId, entry as Record<string, unknown>, index)
           : null;
+      if (project && typeof entry.localPath === "string" && entry.localPath.length <= 4096)
+        locations.set(project.ref.projectId, entry.localPath);
       return project ? [withIconBytes(project, heldIconsByHash)] : [];
     })
     .sort((a, b) => a.order - b.order);
-  return { projects: boundSummaryIcons(projects), truncated: list.length > MAX_SUMMARY_PROJECTS };
+  return {
+    locations,
+    projects: boundSummaryIcons(projects),
+    truncated: list.length > MAX_SUMMARY_PROJECTS,
+  };
 }
 
 /**

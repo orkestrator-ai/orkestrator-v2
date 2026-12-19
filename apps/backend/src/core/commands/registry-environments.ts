@@ -384,6 +384,7 @@ export function registerEnvironmentCommands(
     const { storage } = context;
     const project = await storage.getProject(asString(projectId, "projectId"));
     if (!project) throw new Error(`Project not found: ${projectId}`);
+    context.runtime.environments.assertProjectStationary(project.id);
     const externalRequestId = asOptionalString(controlRequestId)?.trim();
     const requestFingerprint = asOptionalString(controlRequestFingerprint);
     if (requestFingerprint !== undefined && !/^[0-9a-f]{64}$/.test(requestFingerprint)) {

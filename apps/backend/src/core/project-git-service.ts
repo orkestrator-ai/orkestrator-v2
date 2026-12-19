@@ -231,6 +231,25 @@ export class ProjectGitService {
     return this.hasActiveCoordinatorTurns(projectId);
   }
 
+  /** Reserve the same checkout gate as a branch switch, including coordinator turns. */
+  async withProjectMove<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
+    if (
+      this.activeMutations.has(projectId) ||
+      this.fetches.has(projectId) ||
+      this.pendingTurns.has(projectId)
+    )
+      throw new Error("A Git operation or agent turn is running in the project checkout.");
+    this.activeMutations.add(projectId);
+    try {
+      if (await this.hasActiveCoordinatorTurns(projectId))
+        throw new Error("A coordinator or project-home agent turn is running.");
+      const root = await this.root(projectId);
+      return await this.serialize(root, operation);
+    } finally {
+      this.activeMutations.delete(projectId);
+    }
+  }
+
   beginCoordinatorTurn(projectId: string): () => void {
     if (this.activeMutations.has(projectId)) {
       throw new Error("The project checkout is changing; wait for the Git operation to finish");

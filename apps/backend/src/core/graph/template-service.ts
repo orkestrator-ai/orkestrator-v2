@@ -166,8 +166,12 @@ export class GraphTemplateService {
     });
     this.stopListening =
       this.storage.addResourceChangeListener?.((change) => {
-        if (change.resource === "project" && change.deleted) {
+        if (change.resource === "project") {
+          const watching = this.projectTemplates.watchedProjects().includes(change.id);
           this.projectTemplates.forget(change.id);
+          if (watching && !change.deleted) {
+            void this.projectTemplates.scan(change.id).catch(() => undefined);
+          }
         }
       }) ?? (() => undefined);
   }

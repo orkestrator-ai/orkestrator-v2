@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:648476840a2770a8ba36d334b60164e546545da68285c1f1dccccc0e91182a39",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "expectedPath": {
+          "type": "string"
+        },
+        "folderName": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestKey": {
+          "type": "string"
+        }
+      },
+      "required": ["expectedPath", "folderName", "parent", "projectId", "requestKey"],
+      "type": "object"
+    }
+  }
+}

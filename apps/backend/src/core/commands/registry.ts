@@ -95,6 +95,7 @@ import { registerNativeAgentCommands } from "./registry-native.js";
 import { registerPullRequestCommands } from "./registry-pr.js";
 import { registerProjectCommands } from "./registry-projects.js";
 import { registerProjectCopyCommands } from "./registry-project-copy.js";
+import { registerProjectMoveCommands } from "./registry-project-move.js";
 import { registerPromptCommands } from "./registry-prompts.js";
 import { registerReviewWorkflowCommands } from "./registry-reviews.js";
 import { registerServerCommands } from "./registry-servers.js";
@@ -364,6 +365,7 @@ export function createCommandRegistry(options: CommandRegistryOptions = {}): Com
   registerTranscriptMediaCommands(register, (name) => commands.get(name));
   registerProjectCommands(register, dependencies);
   registerProjectCopyCommands(register, dependencies);
+  registerProjectMoveCommands(register, dependencies);
   registerControlCommands(register, dependencies);
   registerCoordinatorCommands(register, dependencies);
   registerControllerWorkflowCommands(register, dependencies);

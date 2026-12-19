@@ -308,7 +308,9 @@ metadata before sending it. An oversized answer means no seed or a retry
 with the normal window. Provider reads use the cursor at the smaller
 boundary. A saved tail has no durable cursor, so paging resumes with the
 provider snapshot. The first read never publishes a live base or writes a
-restart checkpoint.
+restart checkpoint. The cold reader has no older rows to update, so
+out-of-window revisions travel with the full read. Including them in the
+first response can exhaust its budget even when the newest rows fit.
 
 After painting the first rows, the tab requests a forced snapshot without
 a token. A superseding refresh cancels that wait. The normal merge handles

@@ -1832,7 +1832,10 @@ export class NativeAgentProgressiveTranscript {
 /** A single row can exceed the soft target. Never split its detail locators
  * or move a direct cursor past a row to make the answer fit. */
 function firstTranscriptSnapshot(view: NativeAgentTranscriptView): NativeAgentTranscriptUpdate {
+  // A cold reader has no earlier rows to patch. The forced full snapshot
+  // delivers revisions and is the first base eligible for incremental reads.
   const value = { ...view, firstWindow: true as const };
+  delete value.revisedMessages;
   const token = "first:" + createHash("sha256").update(JSON.stringify(value)).digest("base64url");
   const update = { viewVersion: 1, status: "snapshot", token, value } as const;
   if (

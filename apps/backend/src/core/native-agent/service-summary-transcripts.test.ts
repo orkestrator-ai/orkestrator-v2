@@ -195,7 +195,12 @@ describe("summary transcripts", () => {
         toolOutput: output,
         toolState: "success",
       });
-      const { stub } = summaryProvider({ messages, revision: 1, epoch: 1 });
+      const { stub } = summaryProvider({
+        messages,
+        revision: 1,
+        epoch: 1,
+        revised: messages.slice(0, 60).map((row) => row.id),
+      });
       await withService(
         { prefix: "ork-first-window-", provider: async () => stub.provider },
         async ({ service, storage }) => {
@@ -204,6 +209,7 @@ describe("summary transcripts", () => {
           const first = await service.getTranscriptUpdate({ ...input, firstWindow: true });
           if (first.status !== "snapshot") throw new Error(first.status);
           expect(first.value.firstWindow).toBe(true);
+          expect(first.value.revisedMessages).toBeUndefined();
           expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(65536);
           const rows = first.value.messages as TestMessage[];
           if (size === 1000) expect(rows).toHaveLength(20);
@@ -233,6 +239,7 @@ describe("summary transcripts", () => {
           expect(full.value.messages).toHaveLength(100);
           expect(full.value.messages.slice(-rows.length)).toEqual(rows);
           expect(full.value.firstWindow).toBeUndefined();
+          expect(full.value.revisedMessages?.length).toBeGreaterThan(0);
           expect(full.token).not.toBe(first.token);
         },
       );

@@ -441,10 +441,13 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
       },
     );
   };
-  // A rebound scope (relay upgraded to direct, say) names its new path, so
-  // later opens on a held scope report the route its invokes now take. It
-  // arrives as a command-node event; the caller's one `orkestrator:event`
-  // listener passes those here rather than this registering a second one.
+  /**
+   * A rebound scope (relay upgraded to direct, say) names its new path, so
+   * later opens on a held scope report the route its invokes now take. The
+   * event arrives on the command node's channel; the window's one listener
+   * there (`createOrkestratorElectronApi`) hands it here rather than this
+   * adding a second listener to that channel.
+   */
   const commandEvent = (name: unknown, payload: unknown) => {
     if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
     const { nodeId, path } = payload as { nodeId?: unknown; path?: unknown };
@@ -536,7 +539,6 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
   };
   return {
     node,
-    /** Hand every command-node event here; only a scope change is read. */
     commandEvent,
     nodes: {
       /** Close the node's scope in this window now. */
@@ -561,8 +563,8 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
   let pushStreamState: unknown;
 
   ipcRenderer.on("orkestrator:event", (_event, name: string, payload: unknown) => {
-    nodeApis.commandEvent(name, payload);
     if (name === PUSH_STREAM_STATE_EVENT) pushStreamState = payload;
+    nodeApis.commandEvent(name, payload);
     const callbacks = listeners.get(name);
     if (!callbacks) return;
     for (const callback of callbacks) callback(payload);

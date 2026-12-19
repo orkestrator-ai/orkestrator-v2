@@ -924,9 +924,10 @@ describe("node(nodeId)", () => {
     emit("bk_b", undefined, {});
     expect(onB).toHaveBeenCalledTimes(1);
     // Command-node events are not node events. The command node's event bus
-    // has one `orkestrator:event` listener; the node APIs add one more, which
-    // reads only `node-scope-changed` to learn a rebound scope's route.
-    expect(count("orkestrator:event")).toBe(2);
+    // has one `orkestrator:event` listener, which also hands each event to the
+    // node APIs; they read only `node-scope-changed` to learn a rebound
+    // scope's route.
+    expect(count("orkestrator:event")).toBe(1);
     emitOn("orkestrator:event", "project-updated", { from: "command" });
     expect(onA2).toHaveBeenCalledTimes(2);
     expect(onB).toHaveBeenCalledTimes(1);

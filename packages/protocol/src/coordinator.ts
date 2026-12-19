@@ -1,6 +1,9 @@
 export { coordinatorActionMark, type CoordinatorActionMark } from "./coordinator-actions.js";
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 
+/** Reserved coordinator owner outside the UUID namespace of registered projects. */
+export const ORKESTRATOR_WORKSPACE_ID = "orkestrator:home";
+
 export const COORDINATOR_WORKSPACE_VERSION = 1 as const;
 export const COORDINATOR_EXECUTION_POLICY = "coordinator-read-only" as const;
 /** For a blocked task, both in the prompt and at the point of refusal. */

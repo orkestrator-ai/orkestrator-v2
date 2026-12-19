@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import type { CoordinatorOpeningPrompt } from "./startup-prompt-preview";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -1015,6 +1016,7 @@ export function UnassignedNativeAgentComposer({
       ) : null}
       <NativeComposeDock
         centered={!promptSent}
+        title={projectId === ORKESTRATOR_WORKSPACE_ID ? "Orkestrator" : undefined}
         actions={
           onResume ? (
             <Button

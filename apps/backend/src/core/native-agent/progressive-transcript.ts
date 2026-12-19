@@ -1345,9 +1345,10 @@ export class NativeAgentProgressiveTranscript {
     );
     /*
      * The session's epoch as this read starts. An invalidation while the
-     * provider read is in flight drops every recovery entry and gives the
-     * covering read a trailing re-read, so a snapshot from before it must not
-     * schedule recovery: that would re-measure and re-read the old history.
+     * provider read is in flight drops every recovery entry and preview-fill
+     * answer and gives the covering read a trailing re-read, so a snapshot
+     * from before it must not schedule recovery: that would re-measure and
+     * re-read the old history.
      */
     const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));

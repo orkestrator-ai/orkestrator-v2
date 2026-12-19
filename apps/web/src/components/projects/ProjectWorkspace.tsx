@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 import { KanbanBoard, ProjectNotesView } from "@/components/kanban";
@@ -20,6 +21,9 @@ export function ProjectWorkspace({
   const checkout = useProjectCheckout(projectId);
   const listError = useProjectListError();
   const hasCheckout = checkout === "ready";
+  if (projectId === ORKESTRATOR_WORKSPACE_ID) {
+    return <CoordinatorPanel key={projectId} projectId={projectId} />;
+  }
   if (tab === "home") {
     // The project home's own tabs replace this panel once it is active.
     return (

@@ -19,6 +19,7 @@ import {
 import { envWithManagedBinaries } from "./agent-support.js";
 import { localEnvironmentIsolationEnv, withEnvironmentIsolation } from "../environments/index.js";
 import type { CommandContext } from "./context.js";
+import { coordinatorLocation } from "../coordinator/index.js";
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import {
@@ -58,9 +59,11 @@ function service(context: CommandContext) {
  *   worktree with the user's login shell and managed binaries, or the
  *   container as the `node` user in `/workspace`.
  * - A coordinator conversation: the project's own checkout on this node, as
- *   the user. The coordinator's agent stays read-only; this is the person
- *   acting, the same as typing in a terminal there
- *   (docs/architecture/coordinator.md, "User `!` commands").
+ *   the user. The Orkestrator home conversation has no project and runs in
+ *   the command node's home directory instead (`coordinatorLocation`). The
+ *   coordinator's agent stays read-only; this is the person acting, the same
+ *   as typing in a terminal there (docs/architecture/coordinator.md,
+ *   "User `!` commands").
  */
 export async function resolveUserCommandLaunch(
   context: CommandContext,
@@ -80,7 +83,9 @@ export async function resolveUserCommandLaunch(
       const workspace =
         await context.storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
       const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
-      const project = workspace ? await context.storage.getProject(workspace.projectId) : null;
+      const project = workspace
+        ? await coordinatorLocation(context.storage, workspace.projectId)
+        : null;
       if (
         !workspace?.conversations.some((item) => item.id === conversationId && !item.closedAt) ||
         project?.localPath !== launch.cwd
@@ -163,7 +168,9 @@ async function resolveLaunch(
     if (!workspace || !conversation) {
       throw new UserCommandError("unavailable", "This coordinator conversation is closed.");
     }
-    const project = await context.storage.getProject(workspace.projectId);
+    // The Orkestrator home conversation has no project: its `!` commands run
+    // in the command node's home directory, the same place its agent runs.
+    const project = await coordinatorLocation(context.storage, workspace.projectId);
     if (!project?.localPath) {
       throw new UserCommandError("unavailable", "This project has no checkout on this machine.");
     }

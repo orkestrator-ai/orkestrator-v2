@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import {
   checkCoordinatorUpstreamMergeCommand,
   dismissNoticesCommand,
@@ -49,6 +50,10 @@ import type { CommandRegistrar } from "./registry-types.js";
  * domain version (`CONFIG_CLIENT_STATE_CAPABILITIES`).
  */
 
+async function coordinatorOwnerId(value: unknown, context: CommandContext): Promise<string> {
+  return value === ORKESTRATOR_WORKSPACE_ID ? value : existingProjectId(value, context);
+}
+
 async function existingProjectId(value: unknown, context: CommandContext): Promise<string> {
   const projectId = asNonBlankString(value, "projectId");
   if (projectId.length > 200) throw new Error("projectId is too long");
@@ -76,7 +81,7 @@ async function existingConversationId(
 export function registerClientStateCommands(register: CommandRegistrar): void {
   register(getCoordinatorPaneLayoutCommand, async ({ projectId }, context) =>
     context.storage.clientState.getCoordinatorPaneLayout(
-      await existingProjectId(projectId, context),
+      await coordinatorOwnerId(projectId, context),
     ),
   );
   register(
@@ -90,7 +95,7 @@ export function registerClientStateCommands(register: CommandRegistrar): void {
         throw new Error("expectedRevision must be a non-negative integer");
       }
       return context.storage.clientState.saveCoordinatorPaneLayout(
-        await existingProjectId(projectId, context),
+        await coordinatorOwnerId(projectId, context),
         layout as never,
         expectedRevision,
       );
@@ -106,7 +111,7 @@ export function registerClientStateCommands(register: CommandRegistrar): void {
     },
   );
   register(getCoordinatorActionMarksCommand, async ({ projectId, conversationId }, context) => {
-    const project = await existingProjectId(projectId, context);
+    const project = await coordinatorOwnerId(projectId, context);
     return context.storage.clientState.getCoordinatorActionMarks(
       project,
       await existingConversationId(project, conversationId, context),
@@ -116,7 +121,7 @@ export function registerClientStateCommands(register: CommandRegistrar): void {
     setCoordinatorActionMarkCommand,
     async ({ projectId, conversationId, cardId, done }, context) => {
       if (typeof done !== "boolean") throw new Error("done must be a boolean");
-      const project = await existingProjectId(projectId, context);
+      const project = await coordinatorOwnerId(projectId, context);
       return context.storage.clientState.setCoordinatorActionMark(
         project,
         await existingConversationId(project, conversationId, context),

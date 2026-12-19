@@ -4,6 +4,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { invoke } from "@/lib/native/backend";
 import { MarkdownLink } from "@/components/chat/MessageMarkdown";
 import { PullRequestOpenerProvider } from "@/lib/pull-request-opener";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import {
   COORDINATOR_PR_WATCH_REPORT_TTL_MS,
   CoordinatorPullRequestWatchProvider,
@@ -60,6 +61,20 @@ describe("coordinator pull request watch", () => {
       { projectId: "project-a", owner: "acme", repo: "app", number: 12, source: "rendered" },
       { projectId: "project-a", owner: "acme", repo: "app", number: 12, source: "opened" },
     ]);
+  });
+
+  test("the Orkestrator home conversation never reports pull requests, rendered or opened", () => {
+    const open = mock(() => true);
+    renderInAppCommandScope(
+      <PullRequestOpenerProvider open={open}>
+        <CoordinatorPullRequestWatchProvider projectId={ORKESTRATOR_WORKSPACE_ID}>
+          <MarkdownLink href={PR_URL}>#12</MarkdownLink>
+        </CoordinatorPullRequestWatchProvider>
+      </PullRequestOpenerProvider>,
+    );
+    fireEvent.click(screen.getByText("#12"));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(watchCalls()).toEqual([]);
   });
 
   test("links outside a coordinator are not reported", () => {

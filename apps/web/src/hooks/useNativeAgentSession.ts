@@ -1,3 +1,4 @@
+import { inheritAnswerSize, visit, updateCounter } from "@/lib/open-timing";
 import { NativeReadBackoff } from "./native-read-backoff";
 import type { EstablishedNativeAgentSession } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
@@ -1057,6 +1058,9 @@ export function useNativeAgentSession<TMessage = unknown>({
    */
   const supersedeRefreshesRef = useRef(new Set<() => void>());
   const reconcileAfterInFlightRef = useRef(false);
+  // A push frame whose read was deferred behind one in flight: the trailing
+  // read it asked for is the one that discovers the change.
+  const deferredPushAtRef = useRef<number | null>(null);
   /**
    * How many `connect()` calls are still establishing this tab's provider
    * session — that is, still inside `adopt`/`ensure`.
@@ -1091,11 +1095,23 @@ export function useNativeAgentSession<TMessage = unknown>({
   useLayoutEffect(() => {
     backgroundRefreshEnabledRef.current = enabled && isActive;
   }, [enabled, isActive]);
+  const changes = useRef<ReturnType<typeof updateCounter> | null>(null);
+  useEffect(() => {
+    if (!enabled || !isActive) return;
+    const counter = updateCounter(scope.nodeId, environmentId, tabId);
+    changes.current = counter;
+    return () => {
+      changes.current = null;
+      counter.flush();
+    };
+  }, [scope, environmentId, tabId, enabled, isActive]);
   const refreshRef =
     useRef<
       (options?: {
         manual?: boolean;
         reconcileAfterInFlight?: boolean;
+        discovery?: "push" | "backstop";
+        pushReceivedAt?: number;
         round?: NativeSessionReadRound;
       }) => Promise<NativeAgentSessionProjection<TMessage> | null>
     >(null);
@@ -2217,6 +2233,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       /** Read session state from the provider, never from a read already in flight. */
       freshState?: boolean;
       reconcileAfterInFlight?: boolean;
+      discovery?: "push" | "backstop";
+      /** When the push frame behind this read arrived; kept if the read is deferred. */
+      pushReceivedAt?: number;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
       seed?: () => Promise<AgentSeed<TMessage> | null>;
@@ -2270,6 +2289,11 @@ export function useNativeAgentSession<TMessage = unknown>({
         if (options.reconcileAfterInFlight) {
           reconcileAfterInFlightRef.current = true;
         }
+        if (options.pushReceivedAt !== undefined)
+          deferredPushAtRef.current = Math.min(
+            deferredPushAtRef.current ?? options.pushReceivedAt,
+            options.pushReceivedAt,
+          );
         return projectionRef.current;
       }
       for (const supersede of Array.from(supersedeRefreshesRef.current)) supersede();
@@ -2591,12 +2615,15 @@ export function useNativeAgentSession<TMessage = unknown>({
         const firstTranscript = seed
           ? Promise.resolve(seed.transcript)
           : liveUpdate
-            ? liveUpdate.then(({ transcript }) => {
+            ? liveUpdate.then((response) => {
+                const { transcript } = response;
                 const part = leanBase
                   ? expandNativeAgentLeanTranscriptPart(transcript, leanBase)
                   : (transcript as
                       NativeAgentTranscriptUpdate<TMessage> | NativeAgentPendingUpdate);
-                return part === null || part.status === "pending" ? requestTranscript(false) : part;
+                if (part === null || part.status === "pending") return requestTranscript(false);
+                inheritAnswerSize(part, response);
+                return part;
               })
             : earlyTranscript
               ? earlyTranscript.then((early) => {
@@ -2615,6 +2642,8 @@ export function useNativeAgentSession<TMessage = unknown>({
         const transcriptRead = firstTranscript
           .then(async (update) => {
             if (!update || !stillCurrent()) return;
+            visit(scope.nodeId, environmentId)?.answer(tabId, update, !!seed);
+            const previousToken = progressiveTranscriptTokenRef.current;
             let result = applyTranscriptUpdate(
               update,
               progressiveTranscriptTokenRef.current !== undefined && update.status !== "snapshot",
@@ -2638,6 +2667,8 @@ export function useNativeAgentSession<TMessage = unknown>({
               }
               const snapshot = await requestTranscript(true);
               if (!stillCurrent()) return;
+              // The fallback snapshot may be what first brings rows.
+              visit(scope.nodeId, environmentId)?.answer(tabId, snapshot, false);
               result = applyTranscriptUpdate(snapshot, false);
               if (result === "retry-snapshot") {
                 setTranscriptRefreshing(false);
@@ -2651,6 +2682,17 @@ export function useNativeAgentSession<TMessage = unknown>({
                   transcriptError: undefined,
                 });
               }
+            }
+            if (
+              result === "applied" &&
+              options?.discovery &&
+              previousToken &&
+              progressiveTranscriptTokenRef.current &&
+              previousToken !== progressiveTranscriptTokenRef.current &&
+              backgroundRefreshEnabledRef.current
+            ) {
+              changes.current?.change(options.discovery);
+              pushClientFor(scope).noteTranscriptChange(options.discovery);
             }
           })
           .catch((error) => {
@@ -3169,6 +3211,19 @@ export function useNativeAgentSession<TMessage = unknown>({
         executionProfileId: initialExecutionProfileId,
         parameterValues: defaultParameterValues,
       });
+      const opening = visit(scope.nodeId, environmentId);
+      if (opening)
+        void ensured.then(
+          () => {
+            const pane = opening.panes.get(tabId);
+            if (pane) {
+              pane.establishedMs = opening.elapsed();
+              pane.establishment = "ensure";
+              opening.settle();
+            }
+          },
+          () => undefined,
+        );
       if (!trace) return ensured;
       return ensured.then((result) => {
         tracedEstablishmentAt = performance.now();
@@ -3199,6 +3254,13 @@ export function useNativeAgentSession<TMessage = unknown>({
                 replacement: adopted.providerSessionId,
               };
             }
+          }
+          const opening = visit(scope.nodeId, environmentId);
+          const pane = opening?.panes.get(tabId);
+          if (adopted && opening && pane) {
+            pane.establishedMs = opening.elapsed();
+            pane.establishment = "adopt";
+            opening.settle();
           }
           if (trace && adopted) {
             tracedEstablishmentAt = performance.now();
@@ -3580,6 +3642,7 @@ export function useNativeAgentSession<TMessage = unknown>({
   useEffect(
     () => () => {
       pushFrameReceivedAt.current = null;
+      deferredPushAtRef.current = null;
     },
     [scope, pushKey, isActive],
   );
@@ -3605,14 +3668,39 @@ export function useNativeAgentSession<TMessage = unknown>({
           const before = recovery ? projectionRef.current : null;
           // While overload backoff holds reads, the frame stays pending: the
           // retry that applies it is the one that records its latency.
-          const receivedAt = readBackoff.current?.waiting ? null : pushFrameReceivedAt.current;
+          let receivedAt = readBackoff.current?.waiting ? null : pushFrameReceivedAt.current;
           if (receivedAt !== null) pushFrameReceivedAt.current = null;
+          // A frame deferred behind an earlier read is consumed by the read
+          // that actually starts (deferring again puts it back).
+          if (!readBackoff.current?.waiting && deferredPushAtRef.current !== null) {
+            receivedAt = Math.min(
+              receivedAt ?? deferredPushAtRef.current,
+              deferredPushAtRef.current,
+            );
+            deferredPushAtRef.current = null;
+          }
+          const pushed = receivedAt !== null;
           const result =
             (await refreshRef.current?.(
               context.reason === "interval"
-                ? { manual: false, round }
-                : { manual: false, reconcileAfterInFlight: true, round },
+                ? {
+                    manual: false,
+                    round,
+                    // Only a recovery poll under a healthy subscription can
+                    // find a change push missed; ordinary polling while push
+                    // is unhealthy is neither.
+                    discovery: pushed ? "push" : recovery ? "backstop" : undefined,
+                    ...(pushed ? { pushReceivedAt: receivedAt! } : {}),
+                  }
+                : {
+                    manual: false,
+                    reconcileAfterInFlight: true,
+                    round,
+                    discovery: pushed ? "push" : undefined,
+                    ...(pushed ? { pushReceivedAt: receivedAt! } : {}),
+                  },
             )) ?? null;
+          const deferred = pushed && deferredPushAtRef.current !== null;
           if (readBackoff.current?.waiting) {
             // The read was refused as overloaded; nothing was applied. Keep
             // the earliest frame time so the sample includes the wait.
@@ -3622,7 +3710,7 @@ export function useNativeAgentSession<TMessage = unknown>({
                 receivedAt,
               );
             }
-          } else if (result && receivedAt !== null) {
+          } else if (result && receivedAt !== null && !deferred) {
             pushClientFor(scope).noteObservationApplied(performance.now() - receivedAt);
           }
           if (recovery && before && result && result !== before) {
@@ -4535,10 +4623,15 @@ export function useNativeAgentSession<TMessage = unknown>({
           },
         },
       });
-      return commitSyncMaterialization(plan);
+      const projection = commitSyncMaterialization(plan);
+      const opening = visit(scope.nodeId, identity.environmentId);
+      const pane = opening?.panes.get(tabId);
+      if (options?.automatic && opening && pane) pane.historyMs ??= opening.elapsed();
+      return projection;
     },
     [
       scope,
+      tabId,
       canLoadEarlierAutomatically,
       commitSyncMaterialization,
       historyRequestBudget,

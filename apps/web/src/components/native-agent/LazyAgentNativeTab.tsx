@@ -1,4 +1,6 @@
-import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { expectTab } from "@/lib/open-timing";
+import { useOptionalNodeScope } from "@/lib/node-scope/providers";
 import type { AgentNativeTab } from "@/components/native-agent";
 import { importNativeAgentTab } from "./launch-view-imports";
 
@@ -39,6 +41,15 @@ export function LazyAgentNativeTab({
 }: ComponentProps<AgentNativeTabComponent> & { loadingFallback: ReactNode }) {
   const [Loaded, setLoaded] = useState(() => loadedAgentNativeTab);
   const [failure, setFailure] = useState<{ error: unknown }>();
+  const nodeId = useOptionalNodeScope()?.nodeId;
+  const environmentId = props.data?.environmentId;
+  const visible = props.isActive && !props.hiddenByLayout;
+  // A cold load must not let the environment open settle before this tab
+  // mounts and registers its pane. Released once loaded, failed or unmounted.
+  useLayoutEffect(() => {
+    if (Loaded || failure || !visible || !nodeId) return;
+    return expectTab(nodeId, environmentId, props.tabId);
+  }, [Loaded, failure, visible, nodeId, environmentId, props.tabId]);
   useEffect(() => {
     if (Loaded) return;
     let mounted = true;

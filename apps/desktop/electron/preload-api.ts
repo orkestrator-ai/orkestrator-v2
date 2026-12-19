@@ -367,6 +367,8 @@ export type InvokeOptions = { nodeId?: string; envelope?: Record<string, unknown
 export const NODE_EVENT_CHANNEL = "orkestrator:node-event";
 /** Must match `NODE_SCOPE_RELEASED_EVENT` in `node-ipc.ts`. */
 const NODE_SCOPE_RELEASED_EVENT = "node-scope-released";
+/** Must match `NODE_SCOPE_CHANGED_EVENT` in `node-scopes.ts`. */
+const NODE_SCOPE_CHANGED_EVENT = "node-scope-changed";
 const NATIVE_EVENT_STREAM_CONNECTED_EVENT = "native-event-stream-connected";
 
 export type NodeStreamConnectionState = "idle" | "connecting" | "connected" | "disconnected";
@@ -381,8 +383,10 @@ export type NodeApi = {
   ): Promise<T>;
   /** Opens the node's scope in this window if it is not open yet. */
   listen<T = unknown>(event: string, callback: EventCallback<T>): () => void;
+  /** Transport selected by the last completed open. */
+  openRoute(): unknown;
   /** Settles once the node's scope (and so its event stream) is open. */
-  eventStreamReady(event: string): Promise<void>;
+  eventStreamReady(event: string, openId?: string): Promise<void>;
   eventStreamConnection: {
     state(): NodeStreamConnectionState;
     subscribe(listener: (state: NodeStreamConnectionState) => void): () => void;
@@ -406,6 +410,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
     listeners: Map<string, Set<EventCallback<unknown>>>;
     state: NodeStreamConnectionState;
     stateListeners: Set<(state: NodeStreamConnectionState) => void>;
+    route?: unknown;
     opening: Promise<void> | null;
   };
   const entries = new Map<string, NodeEntry>();
@@ -435,18 +440,30 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
         for (const callback of Array.from(callbacks)) callback(payload);
       },
     );
+    // A rebound scope (relay upgraded to direct, say) names its new path, so
+    // later opens on a held scope report the route its invokes now take.
+    ipcRenderer.on("orkestrator:event", (_event, name: unknown, payload: unknown) => {
+      if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
+      const { nodeId, path } = payload as { nodeId?: unknown; path?: unknown };
+      const entry = typeof nodeId === "string" ? entries.get(nodeId) : undefined;
+      if (entry && (path === "relay" || path === "direct")) entry.route = path;
+    });
   };
-  const open = (entry: NodeEntry): Promise<void> => {
+  const open = (entry: NodeEntry, openId?: string): Promise<void> => {
     if (!entry.opening) {
       if (entry.state !== "connected") setState(entry, "connecting");
-      const opening = ipcRenderer.invoke<unknown>("orkestrator:nodes:open", entry.api.nodeId).then(
-        () => undefined,
-        (error: unknown) => {
-          if (entry.opening === opening) entry.opening = null;
-          setState(entry, "disconnected");
-          throw error;
-        },
-      );
+      const opening = ipcRenderer
+        .invoke<unknown>("orkestrator:nodes:open", entry.api.nodeId, ...(openId ? [openId] : []))
+        .then(
+          (snapshot) => {
+            entry.route = (snapshot as { path?: unknown } | null)?.path;
+          },
+          (error: unknown) => {
+            if (entry.opening === opening) entry.opening = null;
+            setState(entry, "disconnected");
+            throw error;
+          },
+        );
       entry.opening = opening;
     }
     return entry.opening;
@@ -464,6 +481,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
       opening: null,
       api: {
         nodeId,
+        openRoute: () => entry.route,
         invoke<T = unknown>(
           command: string,
           args?: Record<string, unknown>,
@@ -494,8 +512,8 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
             }
           };
         },
-        eventStreamReady: (event: string) =>
-          open(entry).then(() =>
+        eventStreamReady: (event: string, openId?: string) =>
+          open(entry, openId).then(() =>
             event && entry.listeners.has(event)
               ? ipcRenderer.invoke<void>("orkestrator:nodes:listen-ready", nodeId, event)
               : undefined,
@@ -783,6 +801,9 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       },
       setZoomFactor(factor: number): Promise<boolean> {
         return ipcRenderer.invoke("orkestrator:window:set-zoom-factor", factor);
+      },
+      recordOpenTiming(report: unknown): Promise<void> {
+        return ipcRenderer.invoke("orkestrator:window:open-timing", report);
       },
       /** This renderer's debug logging preference, so Help can offer DevTools. */
       setRendererDebugLogging(enabled: boolean): Promise<boolean> {

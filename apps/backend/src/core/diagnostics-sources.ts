@@ -1,3 +1,4 @@
+import { timingTotals } from "@orkestrator/protocol/node/open-timing";
 import { resolveLogDetail } from "@orkestrator/protocol/log-policy";
 import os from "node:os";
 import path from "node:path";
@@ -104,6 +105,7 @@ export async function diagnosticsSources(
         read: () =>
           context.nativeAgents
             ? {
+                openTimings: timingTotals(),
                 samples: context.nativeAgents.progressiveReadSamples(),
                 pressure: context.nativeAgents.progressiveReadPressure(),
               }

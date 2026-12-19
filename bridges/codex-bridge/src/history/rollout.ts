@@ -1184,6 +1184,8 @@ export interface PersistedSessionHydration {
    * evidence of an empty session.
    */
   transcriptStatus: TranscriptReadStatus;
+  /** Size of the rollout snapshot that was replayed, for timing logs. */
+  rolloutBytes?: number;
   /**
    * True only when a rollout exists but could not be read. A thread with no
    * rollout on disk yet is a different, genuinely empty case.
@@ -1232,6 +1234,7 @@ export async function hydrateMessagesFromPersistedSession(
         title: meta.title,
         titleSource: meta.titleSource,
         transcriptStatus: snapshot.status,
+        rolloutBytes: snapshot.sourceBytes,
       };
     }
   }

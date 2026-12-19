@@ -1,3 +1,4 @@
+import { activeRead, recordTiming } from "@orkestrator/protocol/node/open-timing";
 import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
 import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
 import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
@@ -112,6 +113,9 @@ function artifactConnectionToken(value: unknown): string | undefined {
 
 export { CODEX_RESTARTED_MID_TURN_MESSAGE } from "./sessions/thread-registry.js";
 export { patchCommandChangePart } from "./app-server-runtime-rows.js";
+
+/** Rollout size of the replay an attach just ran, read once by its timing line. */
+const attachedRolloutBytes = new WeakMap<object, number>();
 
 export class CodexRuntimeLifecycle {
   /** Continues turns the model refused for capacity. */
@@ -639,7 +643,9 @@ export class CodexRuntimeLifecycle {
         existing && existing.engineGeneration !== generation
           ? promptThreadConfig(config)
           : existing?.promptThreadConfig;
+      const resumeStart = performance.now();
       const thread = await this.ctx.options.engine.resumeThread(threadId, { config });
+      const resumed = performance.now();
       if (
         this.ctx.registry.getSession(sessionId) !== session ||
         this.ctx.closingSessionIds.has(sessionId)
@@ -664,7 +670,18 @@ export class CodexRuntimeLifecycle {
       context.name = thread.name ?? context.name;
       // It had a rollout to resume from, so it is materialized by definition.
       context.materialized = true;
+      const replayStart = performance.now();
       await this.hydrateAttachedTranscript(context, session, thread);
+      const end = performance.now();
+      const rolloutBytes = attachedRolloutBytes.get(context);
+      attachedRolloutBytes.delete(context);
+      recordTiming("codex.attached", end - resumeStart, {
+        openId: activeRead.getStore()?.openId,
+        resumeMs: resumed - resumeStart,
+        replayMs: end - replayStart,
+        rolloutBytes,
+        rows: context.messages.length,
+      });
       await this.synchronizeAttachedModelOverrides(context, modelsBeforeAttach);
       this.ctx.reattachedThreads += 1;
       return this.ctx.registry.getSession(sessionId) === session &&
@@ -746,6 +763,8 @@ export class CodexRuntimeLifecycle {
       // incomplete preview (and the next attach retries) instead of an
       // authoritative empty history that would overwrite a display tail.
       if (hydrated.readFailed) return;
+      if (hydrated.rolloutBytes !== undefined)
+        attachedRolloutBytes.set(context, hydrated.rolloutBytes);
       context.messages = hydrated.messages;
       // Rows noted against the retained tail name nothing in the new history.
       for (const sessionId of context.bridgeSessionIds) {

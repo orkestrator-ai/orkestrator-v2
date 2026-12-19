@@ -1467,3 +1467,29 @@ test("trace IPC routes the authorized tab, bounds text, and rejects untrusted se
     ).rejects.toThrow("untrusted renderer");
   expect(h.routedPreview).toHaveBeenCalledTimes(4);
 });
+
+test("only projected open timings reach the desktop logger", async () => {
+  const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+  const { invoke } = createHarness();
+  const logs = captureLogs();
+  try {
+    const openId = crypto.randomUUID();
+    await invoke("orkestrator:window:open-timing", {
+      openId,
+      route: "direct",
+      tabs: [{ platform: "codex", source: "seed", prompt: "private-body" }],
+      durationMs: 812,
+      origin: "private-host",
+    });
+    await invoke("orkestrator:window:open-timing", { openId: "private-credential", tabs: [] });
+    expect(logs.records().filter((r) => r.event === "open.complete")).toHaveLength(1);
+    expect(logs.records().at(-1)?.fields).toMatchObject({
+      openId,
+      durationMs: 812,
+      route: "direct",
+    });
+    expect(logs.lines.join("")).not.toContain("private-");
+  } finally {
+    logs.restore();
+  }
+});

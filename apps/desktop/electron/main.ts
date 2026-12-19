@@ -1453,7 +1453,8 @@ function registerIpc(): void {
     setGatewayToken: (token, event, nodeId) =>
       manager().setToken(token, machineAdminScope(event, nodeId)),
     nodes: {
-      open: (event, nodeId) => nodeIpc.openForRenderer(nodeWindowContext(event), nodeId),
+      open: (event, nodeId, openId) =>
+        nodeIpc.openForRenderer(nodeWindowContext(event), nodeId, openId),
       release: (event, nodeId) => nodeIpc.release(nodeWindowContext(event), nodeId),
       gateway: (event, nodeId) => nodeIpc.gateway(nodeWindowContext(event), nodeId),
       listen: (event, nodeId, name) => desktopWindows.addNodeListen(event, nodeId, name),

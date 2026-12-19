@@ -1,3 +1,4 @@
+import { visitId } from "@/lib/open-timing";
 /**
  * The command scope's `NodeClient`, as a view over today's `window.orkestrator`
  * (the Electron preload, or the browser gateway API installed at boot). On
@@ -196,14 +197,17 @@ export function createWindowOrkestratorClient(
     if (!api) return Promise.reject(new Error("Orkestrator native backend is not available"));
     watchHost();
     const wireArgs = args as Record<string, unknown> | undefined;
-    // An untyped call stays two arguments, as before; the envelope never
-    // carries the arguments (plan item 1003).
-    const sent = options?.envelope
-      ? api.invoke<T>(command, wireArgs, {
-          envelope: options.envelope as unknown as Record<string, unknown>,
-          ...(options.batchable === true ? { batchable: true } : {}),
-        })
-      : api.invoke<T>(command, wireArgs);
+    // The optional timing id accompanies typed and legacy reads outside their arguments.
+    const openId = visitId(currentNodeId, command, args);
+    const sent =
+      options?.envelope || openId
+        ? api.invoke<T>(command, wireArgs, {
+            envelope: openId
+              ? { ...options?.envelope, openId }
+              : (options?.envelope as unknown as Record<string, unknown>),
+            ...(options?.batchable === true ? { batchable: true } : {}),
+          })
+        : api.invoke<T>(command, wireArgs);
     // A registered code arrives as a `[code …] ` message prefix; every screen
     // shows `error.message`, so the prefix becomes the error's own `code`.
     return sent.catch((error: unknown) => {

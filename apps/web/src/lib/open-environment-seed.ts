@@ -1,3 +1,4 @@
+import { measuredAnswerBytes } from "@/lib/open-timing";
 import {
   NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES,
   isNativeAgentSessionStateUpdate,
@@ -246,8 +247,7 @@ export function pendingAgentSeed<TMessage>(
         session.status !== "snapshot" ||
         !isNativeAgentTranscriptUpdate(transcript) ||
         transcript.status !== "snapshot" ||
-        new TextEncoder().encode(JSON.stringify(transcript)).byteLength >
-          NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES
+        measuredAnswerBytes(transcript) > NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES
       )
         return null;
       for (const candidate of [session.value.identity, transcript.value.identity]) {

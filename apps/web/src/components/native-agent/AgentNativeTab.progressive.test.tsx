@@ -2108,3 +2108,70 @@ describe("AgentNativeTab progressive controller", () => {
     }
   });
 });
+
+test("records establishment, row paint and composer readiness on the selected node only", async () => {
+  const { selectVisit, visit, closeVisit } = await import("@/lib/open-timing");
+  const { appCommandScope } = await import("@/lib/node-scope-slots");
+  const nodeId = appCommandScope().nodeId;
+  const owner = {};
+  selectVisit(owner, { nodeId, environmentId: "env-1" }, true);
+  try {
+    transcriptUpdates = [async () => transcriptSnapshot("timed", [message("m1", "Visible row")])];
+    stateUpdates = [async () => stateSnapshot("timed-state")];
+    renderTab();
+    await waitFor(() => expect(screen.getByText("Visible row")).toBeTruthy());
+    const pane = visit(nodeId, "env-1")?.panes.get("tab-progressive");
+    await waitFor(() => expect(pane?.paintedMs).toBeNumber());
+    expect(pane?.establishedMs).toBeNumber();
+    expect(pane?.unlockedMs).toBeNumber();
+    expect(pane).toMatchObject({
+      platform: "codex",
+      rows: 1,
+      status: "snapshot",
+      source: "provider",
+    });
+  } finally {
+    closeVisit(owner);
+  }
+});
+
+test("a cold agent tab holds the open until it mounts, then the one record carries its stages", async () => {
+  const { selectVisit, visit, closeVisit } = await import("@/lib/open-timing");
+  const { LazyAgentNativeTab } = await import("./LazyAgentNativeTab");
+  const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+  const { appCommandScope } = await import("@/lib/node-scope-slots");
+  const nodeId = appCommandScope().nodeId;
+  const owner = {};
+  const logs = captureLogs();
+  selectVisit(owner, { nodeId, environmentId: "env-1" }, true);
+  try {
+    const v = visit(nodeId, "env-1")!;
+    v.report.mountedMs = 0;
+    transcriptUpdates = [async () => transcriptSnapshot("cold", [message("m1", "Cold row")])];
+    stateUpdates = [async () => stateSnapshot("cold-state")];
+    renderInAppCommandScope(
+      <LazyAgentNativeTab
+        loadingFallback={<div>Loading tab</div>}
+        tabId="tab-progressive"
+        data={tabData()}
+        isActive
+      />,
+    );
+    // While the code loads, the open has no pane yet but cannot settle.
+    expect(v.report.tabs).toHaveLength(0);
+    expect(v.waitingFor).toBe(1);
+    await waitFor(() => expect(screen.getByText("Cold row")).toBeTruthy());
+    expect(v.waitingFor).toBe(0);
+    // Past the quiet second, exactly one record, with the tab's stages.
+    await waitFor(() => expect(v.done).toBe(true), { timeout: 3_000 });
+    const records = logs.records().filter((r) => r.event === "open.complete");
+    expect(records).toHaveLength(1);
+    const pane = JSON.parse(String(records[0]?.fields?.pane0)) as Record<string, unknown>;
+    expect(pane.establishedMs).toBeNumber();
+    expect(pane.paintedMs).toBeNumber();
+    expect(pane.unlockedMs).toBeNumber();
+  } finally {
+    closeVisit(owner);
+    logs.restore();
+  }
+});

@@ -43,6 +43,7 @@ export function watchLocalServerOutput(
   streams: ReadonlyArray<Readable | null | undefined>,
   onSeen: () => void,
   readyLine?: string,
+  onReady?: () => void,
 ): {
   readonly seen: () => boolean;
   readonly ready: () => boolean;
@@ -74,6 +75,7 @@ export function watchLocalServerOutput(
       for (const [index, completed] of lines.entries()) {
         if ((index > 0 || !truncatedLine) && completed.trimEnd() === readyLine) {
           ready = true;
+          onReady?.();
           return;
         }
       }

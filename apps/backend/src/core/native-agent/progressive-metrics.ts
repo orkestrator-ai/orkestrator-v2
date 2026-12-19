@@ -1,3 +1,4 @@
+import { activeRead } from "@orkestrator/protocol/node/open-timing";
 /**
  * In-process progressive-read timings. Labels stay bounded and never include
  * prompts, paths, credentials, or session identifiers.
@@ -26,6 +27,14 @@ export class ProgressiveReadMetrics {
   private readonly samplesByDomain = new Map<ProgressiveReadDomain, ProgressiveReadMetric[]>();
 
   record(metric: ProgressiveReadMetric): void {
+    const timing = activeRead.getStore();
+    if (timing && (metric.domain === "transcript" || !timing.source)) {
+      timing.joined = metric.joined;
+      timing.source = metric.cacheTier;
+      timing.schedulerWaitMs = metric.schedulerWaitMs;
+      timing.sourceMs = metric.sourceMs;
+      timing.normalizeMs = metric.normalizeMs;
+    }
     let samples = this.samplesByDomain.get(metric.domain);
     if (!samples) {
       samples = [];

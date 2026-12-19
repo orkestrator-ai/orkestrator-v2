@@ -1,3 +1,4 @@
+import { scopeReady, rememberRoute, retainedRoute } from "@/lib/open-timing";
 /**
  * The node scopes of workspaces shown in the window's own tree (plan item
  * 4001, `InTreeWorkspace`).
@@ -141,6 +142,8 @@ export function desktopInTreeScopeHost(): InTreeScopeHost {
       try {
         // Opening the stream opens main's node scope (one hold) or refuses.
         await client.eventStreamReady();
+        rememberRoute(client, () => desktopHostApi(window)?.node?.(nodeId).openRoute?.());
+        scopeReady(nodeId, retainedRoute(client));
       } catch (error) {
         scope.dispose();
         throw error;
@@ -244,6 +247,7 @@ export function holdInTreeScope(
       ).then(
         (scope) => {
           created.opened = scope;
+          scopeReady(nodeId);
           // The window's in-tree scopes were closed while it opened.
           if (map.get(nodeId) !== created || created.refs === 0) {
             if (map.get(nodeId) === created) map.delete(nodeId);

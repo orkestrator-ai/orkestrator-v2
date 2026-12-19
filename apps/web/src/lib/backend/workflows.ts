@@ -1,3 +1,4 @@
+import { measuredAnswerBytes } from "@/lib/open-timing";
 import type {
   NativeAgentToolOutputRead,
   ToolOutputReadMode,
@@ -327,10 +328,7 @@ export function createWorkflowsApi(client: BackendClient) {
     patchVersion?: 2;
   }): Promise<NativeAgentTranscriptUpdate<TMessage>> {
     const response = await native().get_native_agent_transcript_update(input);
-    if (
-      new TextEncoder().encode(JSON.stringify(response)).byteLength >
-      NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES
-    ) {
+    if (measuredAnswerBytes(response) > NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES) {
       throw new Error("Native agent transcript update response exceeded 20 MiB");
     }
     if (!isNativeAgentTranscriptUpdate(response)) {
@@ -372,10 +370,7 @@ export function createWorkflowsApi(client: BackendClient) {
     leanVersion?: typeof NATIVE_AGENT_LEAN_UPDATE_VERSION;
   }): Promise<NativeAgentLeanLiveUpdate<TMessage>> {
     const response = await native().get_native_agent_live_update(input);
-    if (
-      new TextEncoder().encode(JSON.stringify(response)).byteLength >
-      NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES
-    ) {
+    if (measuredAnswerBytes(response) > NATIVE_AGENT_SYNC_MAX_SNAPSHOT_BYTES) {
       throw new Error("Native agent live update response exceeded 20 MiB");
     }
     const { isNativeAgentLeanLiveUpdate } =

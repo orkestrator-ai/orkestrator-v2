@@ -3,7 +3,7 @@
  * 2004, NV-3): the workflow list boot hydration already read is not read
  * again, and a layout read ahead on pointer intent answers hydration.
  */
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { ReactNode } from "react";
 import { cleanup, waitFor } from "@testing-library/react";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
@@ -15,6 +15,7 @@ import { TerminalProvider } from "@/contexts";
 import { EnvironmentHydrationBatcher, hydrateBootMultiReviewWorkflows } from "@/lib/boot-hydration";
 import { resetMultiReviewPersistenceForTests } from "@/lib/multi-review-persistence";
 import { appCommandScope } from "@/lib/node-scope-slots";
+import { closeVisit, selectVisit, visit } from "@/lib/open-timing";
 import { setOpenEnvironmentSeedClockForTests } from "@/lib/open-environment-seed";
 import { clearPrefetchedPaneLayouts, prefetchPaneLayout } from "@/lib/pane-layout-prefetch";
 import { environmentStore } from "@/stores/environmentStore";
@@ -205,5 +206,33 @@ describe("first open of an environment", () => {
     openEnvironment();
     await expectRestoredTabs();
     expect(getPaneLayoutMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("open timing of the layout read", () => {
+  const owner = {};
+  afterEach(() => closeVisit(owner));
+
+  test("a rejected layout read is recorded as failed, with no dependency stage", async () => {
+    selectVisit(owner, { nodeId: appCommandScope().nodeId, environmentId: ENVIRONMENT_ID }, true);
+    getPaneLayoutMock.mockImplementation(async () => {
+      throw new Error("backend unavailable");
+    });
+    openEnvironment();
+    const v = visit(appCommandScope().nodeId, ENVIRONMENT_ID)!;
+    await waitFor(() => expect(v.report.mountedMs).toBeNumber());
+    expect(v.report.layout).toBe("failed");
+    expect(v.report.layoutMs).toBeNumber();
+    expect(v.report.dependenciesMs).toBeUndefined();
+  });
+
+  test("an answered layout read records the read and its dependencies", async () => {
+    selectVisit(owner, { nodeId: appCommandScope().nodeId, environmentId: ENVIRONMENT_ID }, true);
+    openEnvironment();
+    await expectRestoredTabs();
+    const v = visit(appCommandScope().nodeId, ENVIRONMENT_ID)!;
+    await waitFor(() => expect(v.report.mountedMs).toBeNumber());
+    expect(v.report).toMatchObject({ layout: "read", route: "command" });
+    expect(v.report.dependenciesMs).toBeNumber();
   });
 });

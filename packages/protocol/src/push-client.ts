@@ -85,6 +85,8 @@ export interface PushClientDiagnostics {
   setCalls: number;
   setFailures: number;
   frameProcessingMs: number;
+  transcriptPush: number;
+  transcriptBackstop: number;
   observationSamples: number;
   observationMs: number;
   maxObservationMs: number;
@@ -171,6 +173,8 @@ export class PushSubscriptionClient {
     setCalls: 0,
     setFailures: 0,
     frameProcessingMs: 0,
+    transcriptPush: 0,
+    transcriptBackstop: 0,
     observationSamples: 0,
     observationMs: 0,
     maxObservationMs: 0,
@@ -349,6 +353,10 @@ export class PushSubscriptionClient {
     this.recoveryFoundChange.set(topic, (this.recoveryFoundChange.get(topic) ?? 0) + 1);
   }
 
+  noteTranscriptChange(source: "push" | "backstop"): void {
+    if (source === "push") this.counters.transcriptPush++;
+    else this.counters.transcriptBackstop++;
+  }
   /** A frame-triggered local read ran through projection application. */
   noteObservationApplied(elapsedMs: number): void {
     if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return;

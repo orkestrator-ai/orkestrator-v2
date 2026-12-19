@@ -1,3 +1,4 @@
+import { activeRead, recordTiming } from "@orkestrator/protocol/node/open-timing";
 import { boundedWaitOrThrow } from "@orkestrator/protocol/node/bounded-wait";
 import { MAX_IMAGE_ATTACHMENT_BYTES, parseBase64ImageData } from "./image-attachment-data.js";
 export {
@@ -215,6 +216,7 @@ export async function reconcilePersistedSessions(): Promise<void> {
  */
 export const persistedMaterializations = new Map<string, Promise<SessionState | undefined>>();
 
+const rolloutSizes = new WeakMap<SessionState, number>();
 export async function materializePersistedSessionState(
   sessionId: string,
   sdkId: string,
@@ -266,6 +268,7 @@ export async function materializePersistedSessionState(
         ? { dispatchJournalComplete: true }
         : {}),
   };
+  if (typeof info.fileSize === "number") rolloutSizes.set(state, info.fileSize);
   touchSession(state);
   sessions.set(sessionId, state);
   // Registered first: the alias repair is durability housekeeping and must not
@@ -320,6 +323,7 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
   | undefined
 > {
   if (!session.sdkSessionId) return undefined;
+  const hydrationStart = performance.now();
   const sdk = await claudeSdk();
   const [persisted, commandChanges, preferences] = await Promise.all([
     // No `limit`/`offset`: the SDK parses the whole JSONL and rebuilds the
@@ -369,6 +373,17 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
     task.outputTail ??= fields.outputTail;
     task.error ??= fields.error;
   }
+  // The listing's size describes the rollout as it was when the session was
+  // materialized: true for this first hydration only. A later rehydration
+  // (after an idle eviction, perhaps after more turns) omits the size rather
+  // than report a stale one; reading the file's size again would add a disk read.
+  const rolloutBytes = rolloutSizes.get(session);
+  rolloutSizes.delete(session);
+  recordTiming("claude.hydrated", performance.now() - hydrationStart, {
+    openId: activeRead.getStore()?.openId,
+    rolloutBytes,
+    rows: normalized.messages.length,
+  });
   const first = persisted[0];
   return first
     ? { ...normalized, firstRecord: { type: first.type, uuid: first.uuid } }
@@ -483,6 +498,7 @@ export function getLastIdleTranscriptSweep(): IdleTranscriptSweepStats | undefin
  * the unref'd sweep timer below.
  */
 export function evictIdleHydratedTranscripts(now: number = Date.now()): string[] {
+  const sweepStart = performance.now();
   const evicted: string[] = [];
   // Account for earlier sweeps too. A weak cache lets close and replacement
   // release their rows without keeping a separate registry of session ids.
@@ -601,6 +617,11 @@ export function evictIdleHydratedTranscripts(now: number = Date.now()): string[]
     evicted.push(session.id);
   }
 
+  if (evicted.length)
+    recordTiming("claude.evicted", performance.now() - sweepStart, {
+      scanned,
+      evicted: evicted.length,
+    });
   lastIdleTranscriptSweep = { scanned, evicted: evicted.length, skipped };
   if (isDebugLoggingEnabled() || evicted.length > 0) {
     debugLog("[session-manager] Idle hydrated transcript sweep", {

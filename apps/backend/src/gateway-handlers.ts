@@ -297,6 +297,7 @@ export class GatewayHandlers {
       signal,
       (name, message) => this.commandIsRegistered(name, message),
       drainTerminal,
+      body.openId,
     );
     if (!outcome) return;
     serializedJsonResponse(response, outcome.status, outcome.body);

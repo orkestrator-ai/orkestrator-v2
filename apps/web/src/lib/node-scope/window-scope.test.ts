@@ -109,6 +109,31 @@ describe("WindowScope registry", () => {
   });
 });
 
+describe("selection and environment open timing", () => {
+  test("a project-home annotation on the same environment keeps one open", async () => {
+    const { visit } = await import("@/lib/open-timing");
+    const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+    const logs = captureLogs();
+    try {
+      const windowScope = openWindow();
+      windowScope.select({ nodeId: NODE_A, projectId: "p1", environmentId: "e1" });
+      const open = visit(NODE_A, "e1")!;
+      windowScope.select({
+        nodeId: NODE_A,
+        projectId: "p1",
+        environmentId: "e1",
+        projectHome: true,
+      });
+      expect(visit(NODE_A, "e1")).toBe(open);
+      windowScope.select({ nodeId: NODE_B, projectId: "p2", environmentId: "e2" });
+      const complete = logs.records().filter((r) => r.event === "open.complete");
+      expect(complete.map((r) => r.fields?.openId)).toEqual([open.report.openId]);
+    } finally {
+      logs.restore();
+    }
+  });
+});
+
 describe("the app window scope", () => {
   test("is created once, with a live command scope under the provisional id", () => {
     const windowScope = getWindowScope();

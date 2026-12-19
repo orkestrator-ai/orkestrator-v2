@@ -1,3 +1,11 @@
+import {
+  relayOverflowed,
+  relayPiped,
+  relayTiming,
+  relayUpstreamFailed,
+  startRelayTiming,
+} from "./relay-timing.js";
+import { timingId } from "@orkestrator/protocol/open-timing";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { Duplex } from "node:stream";
@@ -377,7 +385,7 @@ export function relayedInvokeCommands(body: Buffer): string[] | undefined {
 /** Every command of a relayed invoke body, single or batched, with its arguments. */
 export function relayedInvokeEntries(
   body: Buffer,
-): { command: string; args: Record<string, unknown> }[] | undefined {
+): { command: string; args: Record<string, unknown>; openId?: string }[] | undefined {
   const argsOf = (value: unknown): Record<string, unknown> =>
     value && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -391,11 +399,18 @@ export function relayedInvokeEntries(
         ? batch.entries.map((entry) => ({
             command: entry.command as string,
             args: argsOf(entry.args),
+            ...(timingId(entry.openId) ? { openId: timingId(entry.openId) } : {}),
           }))
         : undefined;
     }
     return typeof parsed.command === "string"
-      ? [{ command: parsed.command, args: argsOf(parsed.args) }]
+      ? [
+          {
+            command: parsed.command,
+            args: argsOf(parsed.args),
+            ...(timingId(parsed.openId) ? { openId: timingId(parsed.openId) } : {}),
+          },
+        ]
       : undefined;
   } catch {
     return undefined;
@@ -672,6 +687,7 @@ export async function relayHttp(
           }
         }
       }
+      startRelayTiming(response, entries, abort.signal);
       // A leaf that cannot decode the coded body gets the decoded one.
       if (decoded.kind === "coded" && !target.codedInvokeBodies) {
         body = decoded.body;
@@ -699,6 +715,7 @@ export async function relayHttp(
       signal: abort.signal,
     });
   } catch {
+    relayUpstreamFailed(response);
     if (!response.headersSent && !response.destroyed) {
       json(response, 502, { error: "The node did not answer through the command node." });
     }
@@ -708,6 +725,8 @@ export async function relayHttp(
     await upstream.body?.cancel().catch(() => undefined);
     return true;
   }
+  const timing = relayTiming(response);
+  if (timing) timing.headersAt = performance.now();
   const headers: Record<string, string> = {};
   upstream.headers.forEach((value, name) => {
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
@@ -732,6 +751,7 @@ export async function relayHttp(
     );
     if (handled) return true;
   }
+  relayPiped(response);
   response.writeHead(upstream.status, headers);
   if (!upstream.body) {
     response.end();
@@ -778,7 +798,9 @@ async function relayEncoded(
     return false;
   }
   const body = upstream.body!;
+  const timing = relayTiming(response);
   if (mediaType(contentType) === "text/event-stream") {
+    if (timing) timing.mode = "stream";
     // The native gateway chooses its own stream coding and sets no-transform
     // for intermediaries. A loopback application's directive still applies.
     const sink =
@@ -804,6 +826,7 @@ async function relayEncoded(
   // has already decoded whatever coding the leaf used.
   if (declared === null) {
     if (!encoder.negotiateBody(contentType, headers)) return false;
+    if (timing) timing.mode = "stream";
     const sink = encoder.openBodyStream(response, status, headers);
     const reader = body.getReader();
     try {
@@ -833,12 +856,15 @@ async function relayEncoded(
   try {
     const held = await holdBody(reader, reservation, coded, abort, releaseHeld.resize);
     if (held.kind === "complete") {
+      if (timing) timing.mode = "buffered";
       if (!response.destroyed) {
         await encoder.sendBody(response, status, headers, held.body, contentType);
       }
       return true;
     }
     if (held.kind === "failed") {
+      // The leaf did not finish its body: that wait is the upstream's.
+      if (timing) timing.upstreamFailed = true;
       // Nothing was written: the client gets an identity error, never a
       // coded header over a body the leaf did not finish.
       if (!response.headersSent && !response.destroyed) {
@@ -852,6 +878,10 @@ async function relayEncoded(
     // more upstream data. Write callbacks also cover bytes queued below the
     // socket's backpressure threshold.
     if (abort.signal.aborted || response.destroyed) return true;
+    relayOverflowed(
+      response,
+      held.chunks.reduce((total, chunk) => total + (chunk?.byteLength ?? 0), 0),
+    );
     response.writeHead(status, headers);
     const sink = identityEventSink(response);
     for (let index = 0; index < held.chunks.length; index += 1) {

@@ -48,6 +48,9 @@ const ON_DEMAND_MODULES = [
   "components/layout/NonTargetBranchConfirmation.tsx",
   "components/layout/OpenFileSearchDialog.tsx",
   "components/launch/AgentLaunchDialog.tsx",
+  // Add project and its GitHub picker share the shell features' lazy chunk.
+  "components/projects/AddProjectDialog.tsx",
+  "components/projects/GitHubRepositoryPicker.tsx",
   "components/native-agent/AgentNativeTab.tsx",
   "components/projects/ProjectWorkspace.tsx",
   "components/pull-requests/PullRequestView.tsx",
@@ -132,15 +135,22 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * tab actions put the native-sessions `tab-actions.ts` contract on the eager
  * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
  * prompt dispatch needs only for `hostTimeZone`, on first send left 903
- * modules and 7,758,209 bytes under the unchanged budget.
- * Main at f4f3297a4 measured 901 modules and 7,786,364 bytes with the
- * Orkestrator navbar branch, over the bytes. Loading the three node action
- * review dialogs (AGENTS.md, root changes, worker question) and their protocol
+ * modules and 7,758,209 bytes under the unchanged budget. Main at f4f3297a4
+ * measured 900 modules and 7,783,340 bytes: the environment-open timing
+ * (`open-timing.ts`, about 16 KB with its protocol module) is called by the
+ * transport clients from the first selection, so it cannot load on demand.
+ * Loading the Add project dialog and its GitHub picker (about 42 KB) with
+ * the on-demand shell features left 896 modules and 7,737,519 bytes under
+ * the unchanged budget.
+ * With the Orkestrator navbar branch, main at f4f3297a4 measured 901 modules
+ * and 7,786,364 bytes, over the bytes. Loading the three node action review
+ * dialogs (AGENTS.md, root changes, worker question) and their protocol
  * modules when a request of that kind is pending left 895 modules and
- * 7,709,184 bytes; the budget is that figure plus one module, the bytes
- * rounded up to the next 10,000.
+ * 7,709,184 bytes. Merged with main's on-demand Add project dialog, the
+ * graph measures 888 modules and 7,645,002 bytes; the budget is that figure
+ * plus one module, the bytes rounded up to the next 10,000.
  */
-const STARTUP_BUDGET = { modules: 896, sourceBytes: 7_710_000 };
+const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

@@ -980,10 +980,12 @@ export const nodeMailClient = domainClient(nodeMail, {
   agent consume the state and transcript from `open_environment` once
   establishment confirms their provider session and generation. Regular sends use each peer's negotiated version.
 - **Terminals, files and Claude tmux**
-  (plan item 7002):
-  `terminals` (26 commands, the composer's `!` user commands included),
-  `files` (31, including `upload_prompt_file`) and `claude-tmux` (28), all at version 1 (min 1), called by
-  the renderer through `apps/web/src/lib/node-scope/domains/` over the
+  (plan item 7002).
+  `terminals` is at version 2 (min 1) with 27 commands, including the
+  composer's `!` user commands. `files` is at version 1 (min 1) with 31
+  commands, including `upload_prompt_file`, and `claude-tmux` is at version 1
+  (min 1) with 29 commands. The renderer calls all three domains through
+  `apps/web/src/lib/node-scope/domains/` over the
   `lib/backend` factory's client. Their clients' API is the command list
   keyed by name (`commandApi`, `contract/domains/command-api.ts`):
   `terminals(client).terminal_write({ sessionId, data })`. The current
@@ -1325,6 +1327,13 @@ export const nodeMailClient = domainClient(nodeMail, {
   `mise run contract:check` runs the manifest drift check (`--check`, no
   writes) and the ratchet, and every failure names this section. CI runs
   `contract:check` and `contract:ci` in `ci.yml`'s Lint job.
+- **Stated inventories.** A domain's figures written as "`` `<domain>` is at
+  version N (min M) with K commands ``" in this guide are checked against the
+  manifest's `domains` entry and its count of `commands` (events excluded) by
+  `scripts/contract-doc-inventory.ts`, run in the default suite
+  (`tests/unit/contract-doc-inventory.test.ts`). The paragraphs it lists in
+  `REQUIRED_INVENTORY_CLAIMS` must state each of their domains that way. Update
+  the figures in the same change as the manifest.
 - **Release snapshots** (plan item
   1007,
   `scripts/contract-snapshots.ts`): `release:version` writes

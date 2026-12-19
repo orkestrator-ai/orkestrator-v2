@@ -166,7 +166,7 @@
     "apps/backend/src/host-standalone-updater.test.ts": 1,
     "apps/backend/src/preview-publication.test.ts": 2,
     "apps/backend/src/preview-tunnel-mux-server.test.ts": 3,
-    "apps/backend/src/remote-bandwidth-baseline.test.ts": 3,
+    "apps/backend/src/remote-bandwidth-baseline.test.ts": 2,
     "apps/backend/tests/container-admission.test.ts": 2,
     "apps/backend/tests/container-live-network.test.ts": 1,
     "apps/backend/tests/container-log-service.test.ts": 4,

@@ -2751,7 +2751,14 @@ exit 0
               context,
             ),
           ).toEqual({ id: `${environment.id}:setup`, running: false, bootstrapped: false });
-          expect(session.error).toContain("clone failed");
+          // Preparation streams stderr to the terminal. The session retains
+          // only the safe lifecycle summary for a failed command.
+          const output = await commands.get("get_terminal_output_buffer")?.(
+            { sessionId: `${environment.id}:setup` },
+            context,
+          );
+          expect(output).toContain("clone failed");
+          expect(session.error).toBe("Environment start failed. Check the backend logs and retry.");
           expect(
             emitted.some(
               (entry) =>

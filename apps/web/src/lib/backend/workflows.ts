@@ -735,7 +735,9 @@ export function createWorkflowsApi(client: BackendClient) {
       native().dispatch_native_agent_intent({
         ...input,
         clientTimeZone,
-        ...(coordinatorIdFromRuntimeId(input.environmentId)
+        // The backend refuses a malformed input; this capture must not throw first.
+        ...(typeof input.environmentId === "string" &&
+        coordinatorIdFromRuntimeId(input.environmentId)
           ? { machineFilter: useMachineViewStore.getState().machineFilter }
           : {}),
         userInteraction: true,
@@ -815,7 +817,10 @@ export function createWorkflowsApi(client: BackendClient) {
         queueKey,
         environmentId,
         message:
-          coordinatorIdFromRuntimeId(environmentId) && message && typeof message === "object"
+          typeof environmentId === "string" &&
+          coordinatorIdFromRuntimeId(environmentId) &&
+          message &&
+          typeof message === "object"
             ? { ...message, machineFilter: useMachineViewStore.getState().machineFilter }
             : message,
       }),

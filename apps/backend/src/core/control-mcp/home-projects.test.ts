@@ -4,7 +4,7 @@ import {
   HOME_PROJECT_TOOL_NAMES,
 } from "@orkestrator/protocol/coordinator";
 import { emptyPortalLayout } from "@orkestrator/protocol/portal-layout";
-import { toNodeProjectSummary } from "@orkestrator/protocol/node-summaries";
+import { toNodeProjectSummary, type SummaryFreshness } from "@orkestrator/protocol/node-summaries";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 
@@ -28,6 +28,7 @@ describe("Orkestrator's project directory", () => {
       nodeId,
       view: { displayName: nodeId },
       loadedAt: 1 as number | null,
+      freshness: "current" as SummaryFreshness,
       available: true,
       projects: [project(nodeId, "copy"), project(nodeId, "other", false)],
     }));
@@ -130,6 +131,48 @@ describe("Orkestrator's project directory", () => {
     expect(await call("resolve_project_coordinator", { key: "App" })).toMatchObject({
       status: "unavailable",
     });
+  });
+
+  test("a remote summary that is not from its latest read never resolves a copy", async () => {
+    const { resolve, filter, nodes } = setup();
+    filter.push("bk_first", "bk_second");
+    expect(await resolve()).toMatchObject({ coordinator: { nodeId: "bk_first" } });
+    // A failed refresh keeps the old list while still connected; the next
+    // current copy in order is chosen instead, never the possibly removed one.
+    for (const freshness of ["stale", "catching-up", "initializing"] as const) {
+      nodes[0]!.freshness = freshness;
+      expect(await resolve()).toMatchObject({ coordinator: { nodeId: "bk_second" } });
+    }
+    nodes[0]!.freshness = "degraded";
+    expect(await resolve()).toMatchObject({ coordinator: { nodeId: "bk_first" } });
+    nodes[0]!.freshness = "stale";
+    nodes[1]!.freshness = "stale";
+    expect(await resolve()).toMatchObject({ status: "unavailable" });
+    expect(harness.invocations.some((i) => i.command === "invoke_on_node")).toBe(false);
+  });
+
+  test("pages past 50 visible groups and ends with nextOffset null", async () => {
+    const { self, call } = setup();
+    for (let index = 0; index < 51; index += 1) {
+      self.projects.push(
+        toNodeProjectSummary(
+          "bk_self" as BackendId,
+          { id: `solo-${index}`, name: `Solo ${index}` },
+          index + 2,
+        )!,
+      );
+    }
+    const first = await call("list_visible_projects");
+    expect(first?.projects).toHaveLength(50);
+    expect(first?.nextOffset).toBe(50);
+    const second = await call("list_visible_projects", { offset: 50 });
+    // 55 groups: the 51 added, the shared repository and three unrelated "App"s.
+    expect(second?.projects).toHaveLength(5);
+    expect(second?.nextOffset).toBeNull();
+    const keys = [first, second].flatMap((page) =>
+      (page!.projects as Array<{ key: string }>).map((project) => project.key),
+    );
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   test("rechecks filters, saved order, connectivity, loading and removal without a single routed request", async () => {

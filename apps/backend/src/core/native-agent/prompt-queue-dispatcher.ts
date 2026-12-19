@@ -880,6 +880,20 @@ export class NativeAgentPromptQueueDispatcher {
       this.clearQueueBackoff(queueKey);
       return;
     }
+    // A malformed machine filter can never become valid by waiting, so it is
+    // parked with its reason rather than retried with backoff.
+    let machineFilter: string[] | undefined;
+    try {
+      machineFilter =
+        message.machineFilter !== undefined
+          ? readCoordinatorMachineFilter(message.machineFilter)
+          : undefined;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Invalid machine filter";
+      await this.storage.failPromptQueueDispatch(queueKey, reservation.requestId, reason);
+      this.clearQueueBackoff(queueKey);
+      return;
+    }
     // A backend-authored prompt that relies on the session's own mode (a
     // read-only web annotation discussion in a session-scoped Plan mode) is
     // sent only while the session is still in that mode. Sending it anyway
@@ -933,9 +947,7 @@ export class NativeAgentPromptQueueDispatcher {
         requestId: reservation.requestId,
         // The zone of the renderer that queued it; validated where it is recorded.
         clientTimeZone: queueString(message, "clientTimeZone"),
-        ...(message.machineFilter !== undefined
-          ? { machineFilter: readCoordinatorMachineFilter(message.machineFilter) }
-          : {}),
+        ...(machineFilter ? { machineFilter } : {}),
         // Revalidated now, at dequeue: a selection whose binding changed while
         // queued fails with its reason instead of running something else.
         ...(parseNativeAgentCommandIntent(message.command)

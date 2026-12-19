@@ -47,7 +47,15 @@ export async function visibleProjects(invoke: ControlMcpInvoker, filter: readonl
         connectionId: node.nodeId,
         name: node.view.displayName,
         projects: node.projects,
-        loaded: node.available && node.loadedAt !== null,
+        // Only a summary from the node's latest read. One kept after a failed
+        // refresh ("stale") or awaiting its reconnect read ("catching-up")
+        // can still list a project the node, and a window's live scope of
+        // it, already removed. Such a copy answers unavailable (no contact)
+        // rather than being resolved; "degraded" missed only environments.
+        loaded:
+          node.available &&
+          node.loadedAt !== null &&
+          (node.freshness === "current" || node.freshness === "degraded"),
       })),
     ],
     layout,

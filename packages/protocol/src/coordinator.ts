@@ -679,6 +679,23 @@ export function readCoordinatorMachineFilter(value: unknown): string[] {
   return value;
 }
 
+/**
+ * Whether a queued message's machine filter selects the same machines as
+ * `current`. Order is irrelevant; a malformed filter never matches. An absent
+ * filter is "all machines", as when a user turn is admitted without one.
+ */
+export function sameCoordinatorMachineFilter(value: unknown, current: readonly string[]): boolean {
+  let filter: string[];
+  try {
+    filter = readCoordinatorMachineFilter(value);
+  } catch {
+    return false;
+  }
+  const wanted = new Set(current);
+  const given = new Set(filter);
+  return given.size === wanted.size && [...given].every((id) => wanted.has(id));
+}
+
 export const HOME_PROJECT_TOOL_NAMES = Object.freeze([
   "list_visible_projects",
   "resolve_project_coordinator",

@@ -73,6 +73,15 @@ portal layout. The sidebar and these tools share the grouping and selection
 functions in `packages/protocol/src/repository-list.ts`. The sending window's
 machine filter travels with the prompt, including queued messages, and takes
 effect when its user turn starts. An older client sends no filter (all machines).
+A queued follow-up sent under a different selection is never steered into the
+running turn, which would leave that turn on the old selection: it stays queued
+and runs as its own turn. A malformed filter is refused at enqueue, and one
+already stored is parked with its reason at dequeue rather than retried.
+A remote machine contributes projects only while its summary comes from its
+latest read (`current`, or `degraded` when only environments failed). A
+summary kept after a failed refresh or awaiting its reconnect read can still
+list a project the machine has removed, so its copies answer `unavailable`
+and resolution falls back to the next current copy.
 
 A repository key identifies the group, or a node-qualified project key
 identifies a project without a repository. Resolve the key again before

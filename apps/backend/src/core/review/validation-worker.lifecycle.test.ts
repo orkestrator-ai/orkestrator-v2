@@ -308,19 +308,32 @@ async function watchdogFixture(commands: Parameters<typeof fixture>[0], loginDel
   );
   if (!loginDelaySeconds) return { root, run, env: watchdogEnv };
   // Reproduce a slow login shell without spending the command's silence
-  // budget. Only delay the worker's shell, never Git or nested commands.
+  // budget. Only delay the worker's shell, never Git or nested commands: the
+  // marker is unset as the delay starts, so nothing the shell runs inherits
+  // it. The marker, not `$0`, identifies that shell: macOS /bin/bash 3.2 (what
+  // a login shell's path_helper PATH resolves `bash` to) has not yet bound
+  // `$0` to the worker's name when it reads BASH_ENV, so a `$0` check silently
+  // skipped the delay there. The sentinel proves the delay really ran.
   await mkdir(path.join(root, ".orkestrator"), { recursive: true });
   const startup = path.join(root, ".orkestrator", "startup");
+  const loginStarted = path.join(root, ".orkestrator", "login-started");
   await writeFile(
     startup,
-    `if [[ $0 == review-validation ]]; then sleep ${loginDelaySeconds}; fi\n`,
+    [
+      "if [[ -n ${ORKESTRATOR_TEST_SLOW_LOGIN-} ]]; then",
+      "  unset ORKESTRATOR_TEST_SLOW_LOGIN",
+      `  : > ${JSON.stringify(loginStarted)}`,
+      `  sleep ${loginDelaySeconds}`,
+      "fi",
+      "",
+    ].join("\n"),
   );
-  const env = { ...watchdogEnv, BASH_ENV: startup };
-  return { root, run, env };
+  const env = { ...watchdogEnv, BASH_ENV: startup, ORKESTRATOR_TEST_SLOW_LOGIN: "1" };
+  return { root, run, env, loginStarted };
 }
 
 test("a ready foreground service is stopped by the no-output watchdog before its absolute timeout", async () => {
-  const { root, run, env } = await watchdogFixture([
+  const { root, run, env, loginStarted } = await watchdogFixture([
     command("stuck", "printf ready; sleep 60", { timeoutMs: 60000 }),
     command("silent", "sleep 60", { timeoutMs: 60000 }),
   ]);
@@ -337,11 +350,12 @@ test("a ready foreground service is stopped by the no-output watchdog before its
     result.results[0]!.lastOutputAt,
   );
   expect(result.results[1]!.lastOutputAt).toBeUndefined();
+  expect(existsSync(loginStarted!)).toBe(true);
 });
 
 test("stdout and stderr progress reset the ordinary command watchdog", async () => {
   // Each command outlasts the silence window using just one stream.
-  const { root, run, env } = await watchdogFixture([
+  const { root, run, env, loginStarted } = await watchdogFixture([
     command("stdout", "for i in 1 2 3 4 5 6; do printf progress; sleep 0.3; done"),
     command("stderr", "for i in 1 2 3 4 5 6; do printf progress >&2; sleep 0.3; done"),
   ]);
@@ -353,6 +367,7 @@ test("stdout and stderr progress reset the ordinary command watchdog", async () 
   }
   expect(result.results[0]!.stdoutBytes).toBe(48);
   expect(result.results[1]!.stderrBytes).toBe(48);
+  expect(existsSync(loginStarted!)).toBe(true);
 });
 
 test("the watchdog drains pending progress after a busy worker misses a silence window", async () => {
@@ -383,7 +398,7 @@ test("the watchdog drains pending progress after a busy worker misses a silence 
 test("a login shell that never reaches the command is stopped by the absolute timeout, not the watchdog", async () => {
   // The silence clock arms only once the shell reaches eval, so a hung login
   // script outlasts the 1s silence window and is caught by the deadline.
-  const { root, run, env } = await watchdogFixture(
+  const { root, run, env, loginStarted } = await watchdogFixture(
     [command("hung-login", "touch .orkestrator/hung-login-ran", { timeoutMs: 3000 })],
     30,
   );
@@ -395,6 +410,8 @@ test("a login shell that never reaches the command is stopped by the absolute ti
   expect(result.results[0]!.durationMs).toBeGreaterThanOrEqual(3000);
   expect(result.results[0]!.durationMs).toBeLessThan(15000);
   expect(existsSync(path.join(root, ".orkestrator", "hung-login-ran"))).toBe(false);
+  // The login delay ran, so the deadline (not a skipped startup file) decided.
+  expect(existsSync(loginStarted!)).toBe(true);
 });
 
 test("a watched command whose timing file cannot be created is incomplete and never runs", async () => {

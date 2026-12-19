@@ -195,6 +195,18 @@ first-visit rows are named "agent tab focused" and "file tab focused"; their
 returns count with the other returns, and the heap is read with up to five
 environments visited. Without the flag the run is unchanged.
 
+Before timing, the control page sends 51 turns to D's first Claude tab.
+Each turn has a unique marker and 46 deterministic base64 strings, which
+the loopback model echoes. This keeps the payload reproducible and prevents
+compression from collapsing 100 identical rows. Setup checks that a normal
+snapshot actually returns 100 messages. Each fresh page times the first
+rendered message containing the fixture marker in D's panel (`firstRowMs`)
+alongside the five existing milestones. This separate sample leaves the
+composer and last-paint series comparable. The report table pairs it with
+the encoded size of the whole `open_environment` response. Check the
+waterfall for additional transcript reads and the projection trace for
+which response supplied the rows.
+
 For every switch it records:
 
 - the time from the click to the frame that showed each part of the incoming
@@ -278,7 +290,7 @@ Use `mise run test:agent:environment-switch` for a single-run validation of
 paint order, restored focus, five heap readings and the inactive path with a
 credential-free loopback model. The task enables `--focused-tabs` and checks
 that the renderer focuses D's first agent tab and E's file tab on their
-first visits and verifies the state response that supplied the connected
+first visits, checks that D paints a populated row and verifies the state response that supplied the connected
 composer before its measured paint.
 The review scheduler lists this command for changes to the switch surfaces
 and the timing harness.

@@ -6,6 +6,7 @@ import {
   fileTabSubjects,
   fillTailConsistent,
   formatFocusedFirstVisits,
+  formatFocusedTranscripts,
   formatWaterfalls,
   presentSwitchKeys,
   recordRequests,
@@ -369,6 +370,26 @@ describe("focused-tab fixtures (to-do 8373 task 1)", () => {
     sameXterm: null,
     waterfall: describeWaterfall(entries, to, partsMs),
     terminalContentConsistent: true,
+  });
+
+  test("reports the first row independently of the composer and counts each focused response", () => {
+    const visit = measurement(
+      "d",
+      [10, 20, 850, 900, 850],
+      buildWaterfall([
+        { ...request("open_environment", 0, 700, "switch-d-a1"), encodedBytes: 64000 },
+        request("get_native_agent_transcript_update", 100, 500, "switch-a-a1"),
+        {
+          ...request("get_native_agent_transcript_update", 810, 1900, "switch-d-a1"),
+          encodedBytes: 480000,
+        },
+      ]),
+    );
+    expect(formatFocusedTranscripts([{ ...visit, firstRowMs: 800 }, measurement("e", [])])).toEqual(
+      [
+        "Focused transcript run 1 | first row 800 ms | open_environment 64000 encoded bytes at 700 ms | get_native_agent_transcript_update 480000 encoded bytes at 1900 ms",
+      ],
+    );
   });
 
   test("labels chains by the final request and preserves outgoing-tab predecessors", () => {

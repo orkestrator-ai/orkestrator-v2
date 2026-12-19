@@ -2,6 +2,7 @@
 // evaluate before that module's body, and Testing Library binds `screen` when
 // it evaluates. Registering the document in the preceding preload keeps setup
 // synchronous, which Bun requires for reliable mock.module registration.
+import { jest } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 export const NATIVE_WEB_PLATFORM_KEY = Symbol.for("orkestrator.tests.native-web-platform");
@@ -64,3 +65,25 @@ Object.defineProperty(globalThis.Node.prototype, INSPECT_CUSTOM, {
     return describeNodeForInspection(this);
   },
 });
+
+// Animation frames stay on Happy DOM's own scheduler under fake timers.
+//
+// Up to Bun 1.4, `jest.useFakeTimers()` left `requestAnimationFrame` alone,
+// so Happy DOM delivered frames on real immediates, outside the fake clock.
+// The frame helpers (`apps/web/src/test/fake-clock-frames.ts`) and every
+// suite that pauses, counts or interleaves frames with fake timers are built
+// on that. Bun 1.5 also fakes `requestAnimationFrame` and
+// `cancelAnimationFrame` by default (16 ms frames on the fake clock), so a
+// frame awaited while the fake clock stands still never arrives: the
+// transcript-scroll suites hung for their whole timeout and every later case
+// in the file failed. Keep the frames out of the faked set unless a test
+// names its own `toFake`/`doNotFake`. `useRealTimers()` restores the globals
+// Bun saved, which are Happy DOM's either way.
+const DOM_FRAME_FUNCTIONS = ["requestAnimationFrame", "cancelAnimationFrame"];
+const useFakeTimers = jest.useFakeTimers.bind(jest);
+jest.useFakeTimers = ((config?: Record<string, unknown>) =>
+  useFakeTimers(
+    (config && ("doNotFake" in config || "toFake" in config)
+      ? config
+      : { ...config, doNotFake: DOM_FRAME_FUNCTIONS }) as Parameters<typeof useFakeTimers>[0],
+  )) as typeof jest.useFakeTimers;

@@ -222,6 +222,23 @@ describe("Control MCP GitHub tools", () => {
     }
   });
 
+  test("merge binds the PR number to the authenticated coordinator", async () => {
+    overrides.set("merge_coordinator_pr", () => ({
+      url: "https://github.com/acme/project/pull/3",
+      method: "squash",
+      sha: "a".repeat(40),
+    }));
+    const result = await call("github_write", { kind: "merge", number: 3 });
+    expect(result?.isError).not.toBe(true);
+    expect(argsOf("merge_coordinator_pr")).toEqual({
+      scope: {
+        projectId: "project-1",
+        coordinatorId: "coordinator-1",
+        conversationId: "conversation-1",
+      },
+      number: 3,
+    });
+  });
   test("a write missing its target is refused before any command runs", async () => {
     for (const args of [
       { kind: "comment", body: "x" },

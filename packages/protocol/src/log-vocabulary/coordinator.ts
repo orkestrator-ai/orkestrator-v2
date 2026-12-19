@@ -5,6 +5,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
     description: "Coordinators: delegations, status wakes and their store.",
     events: {
       ...THROTTLE_LOG_EVENTS,
+      "pr.merged":
+        "GitHub confirmed a coordinator merge for the project, with PR number, method and commit.",
       "delegation.open-failed": "A delegation could not be opened; `source` says for what.",
       "delegation.reconcile-failed":
         "One delegation could not be settled; the rest of the pass still ran and the next one retries.",

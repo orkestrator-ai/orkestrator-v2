@@ -254,6 +254,7 @@ describe("buildCoordinatorContext", () => {
       delegation: {
         kind: "main",
         baseBranch: "b".repeat(60),
+        authorizedMerge: "on-request",
         schedulingEnabled: true,
         waitingOn: { names: ["w".repeat(100), "x".repeat(100), "y".repeat(100)], total: 99 },
       },

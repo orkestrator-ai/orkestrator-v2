@@ -453,7 +453,7 @@ export function pullRequestStatus(
         wake: true,
         status: make("ready", "pr-ready", "success", "is ready to merge", [
           state,
-          "The user merges it; the coordinator never merges.",
+          "Follow Authorized merge. When Off or On request, tell the user it is ready and wait.",
         ]),
       };
     default:

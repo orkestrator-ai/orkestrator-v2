@@ -8,8 +8,7 @@
  *
  * `github_write` has no repository argument and its commands resolve the
  * repository from the project's stored URL, so it cannot reach another one.
- * Merging, repository settings and deletions are not offered: the user
- * merges, and settings are the user's (AGENTS.md, "Orkestrator").
+ * Merges require project authorization. Repository settings and deletions are excluded.
  */
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
@@ -20,7 +19,7 @@ import type { ControlMcpToolContext } from "./tools-shared.js";
 export const GITHUB_TOOL_NAMES = ["github_read", "github_write"] as const;
 
 const READ_KINDS = ["issues", "issue", "pulls", "pull", "runs", "run", "api"] as const;
-const WRITE_KINDS = ["comment", "update", "reviewers", "rerun"] as const;
+const WRITE_KINDS = ["comment", "update", "reviewers", "rerun", "merge"] as const;
 
 const READ_COMMANDS: Record<(typeof READ_KINDS)[number], string> = {
   issues: "list_github_repository_issues",
@@ -33,6 +32,7 @@ const READ_COMMANDS: Record<(typeof READ_KINDS)[number], string> = {
 };
 
 const WRITE_COMMANDS: Record<(typeof WRITE_KINDS)[number], string> = {
+  merge: "merge_coordinator_pr",
   comment: "add_github_project_comment",
   update: "update_github_project_issue",
   reviewers: "request_github_project_reviewers",
@@ -126,7 +126,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Change the project's GitHub repository",
       description:
-        "Change the project's own GitHub repository as the Settings GitHub user. kind: comment (number, body), update (number; title, body, state open|closed with optional stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). A partial result lists completed and failed steps. A retry repeats the change.",
+        "Change the project's own GitHub repository as the Settings GitHub user. kind: merge (number, only under Authorized merge; report URL, method and commit or refusal), comment (number, body), update (number; title, body, state open|closed with optional stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). A partial result lists completed and failed steps. A retry repeats the change.",
       inputSchema: toolInput(
         Schema.Struct({
           kind: Schema.Literals(WRITE_KINDS),
@@ -149,7 +149,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
       ),
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: false,
         openWorldHint: true,
       },
@@ -162,7 +162,12 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
         args = { projectId, runId: input.actionsRun, failedJobsOnly: input.failedJobsOnly };
       } else {
         requireField(kind, input.number, "number");
-        if (kind === "comment") {
+        if (kind === "merge") {
+          if (coordinatorScope.turnOrigin)
+            throw new Error("Scheduled actions cannot merge pull requests.");
+          const { coordinatorId, conversationId } = coordinatorScope;
+          args = { scope: { projectId, coordinatorId, conversationId }, number: input.number };
+        } else if (kind === "comment") {
           requireField(kind, input.body?.trim(), "body");
           args = { projectId, number: input.number, body: input.body };
         } else if (kind === "reviewers") {

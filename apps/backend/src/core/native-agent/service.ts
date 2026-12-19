@@ -1565,10 +1565,10 @@ export class NativeAgentService {
       const status = workspace.repositoryStatus;
       // Workers start where a normal environment would: the latest commit of
       // the configured base branch, not wherever this checkout happens to be.
-      const baseBranch = await this.storage
+      const repositoryConfig = await this.storage
         .getRepositoryConfig(workspace.projectId)
-        .then((config) => config.defaultBranch?.trim() || "main")
-        .catch(() => "main");
+        .catch(() => null);
+      const baseBranch = repositoryConfig?.defaultBranch?.trim() || "main";
       const side = coordinator.conversation.role === "side";
       const checkoutUpdate = await this.coordinatorCheckoutUpdate(
         workspace,
@@ -1585,6 +1585,7 @@ export class NativeAgentService {
           ? {
               kind: "main",
               baseBranch,
+              authorizedMerge: repositoryConfig?.authorizedMerge,
               schedulingEnabled: await schedulingEnabled(this.storage),
               waitingOn: await readCoordinatorWaitingOn(this.storage, coordinatorId),
             }

@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+  defaultMergeMethod,
   isGitHubPullRequestRef,
   type GitHubPullRequestCheck,
   type GitHubPullRequestCheckConclusion,
@@ -718,6 +719,7 @@ async function loadChecks(
   client: GitHubPullRequestClient,
   ref: GitHubPullRequestRef,
   sha: string,
+  strict = false,
 ): Promise<GitHubPullRequestCheck[]> {
   if (!isCommitSha(sha)) return [];
   const commitPath = `${repoPath(ref)}/commits/${encodePathSegment(sha)}`;
@@ -726,10 +728,14 @@ async function loadChecks(
     let next: string | null = `${commitPath}/check-runs?per_page=100`;
     for (let page = 0; next && page < MAX_CHECK_RUN_PAGES; page++) {
       const { data, link } = await getJson(client, next, "load check runs");
-      if (!isRecord(data) || !Array.isArray(data.check_runs)) break;
+      if (!isRecord(data) || !Array.isArray(data.check_runs)) {
+        if (strict) throw new Error("GitHub check runs unavailable.");
+        break;
+      }
       runs.push(...data.check_runs);
       next = nextLink(link);
     }
+    if (strict && next) throw new Error("GitHub check runs incomplete.");
     return runs;
   };
   const loadStatuses = async (): Promise<unknown[]> => {
@@ -738,10 +744,18 @@ async function loadChecks(
       `${commitPath}/status?per_page=100`,
       "load commit statuses",
     );
+    if (
+      strict &&
+      (!isRecord(data) ||
+        !Array.isArray(data.statuses) ||
+        (typeof data.total_count === "number" && data.total_count > data.statuses.length))
+    )
+      throw new Error("GitHub commit statuses incomplete.");
     return isRecord(data) && Array.isArray(data.statuses) ? data.statuses : [];
   };
   // A token without checks/statuses read access still shows the rest of the PR.
   const tolerate = (error: unknown): unknown[] => {
+    if (strict) throw error;
     if (
       error instanceof GitHubApiError &&
       (error.code === "permission" || error.code === "not-found")
@@ -1052,4 +1066,61 @@ export function buildPullRequestDetail(
         author !== null && author.login.toLowerCase() === identity.viewer.login.toLowerCase(),
     },
   };
+}
+
+export function verifyMergeCandidate(ref: GitHubPullRequestRef, pull: Record<string, unknown>) {
+  if (pull.state !== "open" || pull.merged) throw new Error("The pull request is not open.");
+  if (pull.draft !== false)
+    throw new Error("The pull request is a draft or its draft status is unknown.");
+  const base = isRecord(pull.base) ? pull.base : {};
+  const repo = isRecord(base.repo) ? base.repo : {};
+  if (
+    stringValue(repo.full_name).toLowerCase() !== `${ref.owner}/${ref.repo}`.toLowerCase() ||
+    isCrossRepositoryPull(pull)
+  )
+    throw new Error("Only pull requests within this project's repository can be merged.");
+  if (pull.mergeable_state === "dirty") throw new Error("The pull request has merge conflicts.");
+  const expectedHeadSha = pullHeadSha(pull);
+  const expectedBaseRef = stringValue(base.ref);
+  if (!isCommitSha(expectedHeadSha) || !expectedBaseRef)
+    throw new Error("GitHub did not confirm the PR head and base.");
+  const mergeable = pull.mergeable === true && mergeabilityFromApi(pull, "open", false) === "clean";
+  return { expectedBaseRef, expectedHeadSha, mergeable };
+}
+
+/** Fail closed on missing reviews or checks, even when the viewer could display partial data. */
+export async function readReadyMerge(
+  token: string,
+  ref: GitHubPullRequestRef,
+  options: GitHubPullRequestRequestOptions,
+) {
+  assertPullRequestRef(ref);
+  const client = pullRequestClient(token, options);
+  const pull = await loadPullRequestRecord(client, ref);
+  const { expectedHeadSha, expectedBaseRef, mergeable } = verifyMergeCandidate(ref, pull);
+  const [identity, reviews, checks] = await Promise.all([
+    loadViewerIdentity(client, ref),
+    getList(client, `${pullPath(ref)}/reviews`, "load pull request reviews", MAX_REVIEWS),
+    loadChecks(client, ref, expectedHeadSha, true),
+  ]);
+  if (
+    reviews.truncated ||
+    reviews.values.some(
+      (review) => !isRecord(review) || !prUser(review.user) || !reviewStateFromApi(review.state),
+    )
+  )
+    throw new Error("GitHub reviews incomplete.");
+  if (buildReviewers(ref, pull, reviews.values).some((r) => r.state === "changes-requested"))
+    throw new Error("A reviewer requested changes.");
+  const status = rollUpChecks(checks);
+  if (status === "failure" || status === "pending" || pull.mergeable_state === "unstable")
+    throw new Error("GitHub checks are failing or pending.");
+  if (!mergeable)
+    throw new Error(
+      "GitHub has not confirmed mergeability. Check branch protection, required checks and approvals.",
+    );
+  const method = defaultMergeMethod(allowedMergeMethods(identity.repository));
+  if (!method || !identity.canWrite)
+    throw new Error("The GitHub credential has no permitted merge method.");
+  return { method, expectedHeadSha, expectedBaseRef };
 }

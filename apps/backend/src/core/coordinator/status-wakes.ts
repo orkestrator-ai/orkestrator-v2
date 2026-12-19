@@ -21,7 +21,8 @@
  * wrote) is skipped, never observed as another kind.
  *
  * Ownership is the durable workflow association recorded when the coordinator
- * launched or prompted the resource, never anything the user started. Each
+ * launched or prompted the resource. Autonomous merge also follows the
+ * published PR of a project build started from the Build button. Each
  * resource's state is reduced to one settled status with a stable key; a key
  * is sent once (the association records it), as an ordinary workflow notice
  * through the mail store, so delivery, batching, read/ack and restart
@@ -53,6 +54,7 @@ import {
 } from "@orkestrator/protocol/agent-mail";
 import {
   COORDINATOR_HANDOFF_RULE,
+  coordinatorMainConversation,
   type CoordinatorWorkflowAssociation,
   type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
@@ -272,7 +274,10 @@ export function multiReviewStatus(
               : state === "unknown"
                 ? `${finished}; its pull request state is unknown`
                 : `${finished}; its pull request is ${state}`,
-          details: [`Pull request: ${boundedLine(prUrl)}`, "The coordinator does not merge it."],
+          details: [
+            `Pull request: ${boundedLine(prUrl)}`,
+            "Follow Authorized merge when it is ready.",
+          ],
           tools,
           mode: "settled",
         };
@@ -947,10 +952,72 @@ export class CoordinatorStatusWakes {
     });
   }
 
+  // A Build button pipeline has no coordinator workflow. Recover its PR
+  // from the completed pipeline, never from an environment URL alone.
+  private async followProjectBuilds(
+    workspaces: CoordinatorWorkspace[],
+    workflows: CoordinatorWorkflowAssociation[],
+  ) {
+    if (!workspaces.length) return;
+    const { repositories } = await this.storage.loadConfig();
+    const enabled = new Map(
+      workspaces
+        .filter(
+          (w) =>
+            w.lifecycleState === "ready" &&
+            repositories[w.projectId]?.authorizedMerge === "autonomous",
+        )
+        .map((w) => [w.projectId, w]),
+    );
+    if (!enabled.size) return;
+    const followed = new Set(
+      workflows
+        .filter((a) => a.kind === "pull-request" && !a.nodeId && a.pullRequest?.prUrl)
+        .map((a) => a.pullRequest!.prUrl),
+    );
+    for (const env of await this.storage.loadEnvironments()) {
+      const workspace = enabled.get(env.projectId);
+      if (
+        !workspace ||
+        !env.buildPipelineId ||
+        !env.prUrl ||
+        env.prState !== "open" ||
+        followed.has(env.prUrl)
+      )
+        continue;
+      const main = coordinatorMainConversation(workspace);
+      if (!main) continue;
+      const pipeline = await this.storage.getBuildPipeline(env.buildPipelineId);
+      const snapshot = pipeline?.snapshot;
+      if (
+        pipeline?.projectId !== env.projectId ||
+        pipeline.environmentId !== env.id ||
+        !record(snapshot) ||
+        snapshot.phase !== "complete" ||
+        snapshot.shippedPullRequestUrl !== env.prUrl
+      )
+        continue;
+      const follow = await this.storage.coordinators.followCoordinatorPullRequest({
+        projectId: env.projectId,
+        coordinatorId: workspace.id,
+        conversationId: main.id,
+        environmentId: env.id,
+        prUrl: env.prUrl,
+        requestId: `project-build-pr:${pipeline.id}`,
+        source: "build-pipeline",
+      });
+      workflows.push(follow);
+      followed.add(env.prUrl);
+    }
+  }
+
   private async reconcilePass(): Promise<void> {
     const since = this.followNotes;
     const state = await this.storage.coordinators.getCoordinatorReconciliationState();
     const mode = await this.mode();
+    await this.followProjectBuilds(state.workspaces, state.workflows).catch((error: unknown) => {
+      log.warn("wake.observe-pull-request-failed", { error: formatLogError(error) });
+    });
     // Follows noted while the store was being read may be missing from it.
     const noted = [...this.recentFollows].filter(([, seq]) => seq > since).map(([key]) => key);
     this.followed = new Set([
@@ -1094,7 +1161,7 @@ export class CoordinatorStatusWakes {
     const revision = typeof persisted.revision === "number" ? persisted.revision : 0;
     if (association.statusNotice?.key === status.key) {
       // Already sent; only the bookkeeping that follows a send may be missing.
-      await this.followReviewPullRequest(
+      await this.followWorkflowPullRequest(
         association,
         status,
         persisted.snapshot,
@@ -1152,7 +1219,7 @@ export class CoordinatorStatusWakes {
     );
     if (!delivered) return;
     await this.recordNotice(association.id, status.key);
-    await this.followReviewPullRequest(
+    await this.followWorkflowPullRequest(
       association,
       status,
       persisted.snapshot,
@@ -1164,7 +1231,7 @@ export class CoordinatorStatusWakes {
   }
 
   /**
-   * Hand a review's automatic pull request over to a `pull-request`
+   * Hand a completed pipeline or review’s automatic pull request over to a `pull-request`
    * association once the review has reported it, so the coordinator also
    * hears its later changes (conflicts, checks, ready, merged, closed). The
    * review's `pr-opened` is recorded as already told, so it is not repeated;
@@ -1172,14 +1239,38 @@ export class CoordinatorStatusWakes {
    * to be reported by the follow. `pr-merged` and `pr-closed` leave nothing
    * to follow.
    */
-  private async followReviewPullRequest(
+  private async followWorkflowPullRequest(
     association: CoordinatorWorkflowAssociation,
     status: CoordinatorStatus,
     snapshot: unknown,
     prEnvironment: { prUrl?: unknown },
     workflows: CoordinatorWorkflowAssociation[],
   ): Promise<void> {
-    if (association.kind !== "multi-review" || !record(snapshot)) return;
+    if (!record(snapshot)) return;
+    if (association.kind === "build-pipeline" && status.state === "completed") {
+      const environmentId = text(snapshot.environmentId);
+      const prUrl = text(snapshot.shippedPullRequestUrl);
+      const requestId = `pipeline-pr:${association.id}`;
+      if (
+        !environmentId ||
+        !prUrl ||
+        hasFollowRequest(workflows, association.coordinatorId, requestId)
+      )
+        return;
+      await this.storage.coordinators.followCoordinatorPullRequest({
+        projectId: association.projectId,
+        coordinatorId: association.coordinatorId,
+        conversationId: association.conversationId,
+        nodeId: association.nodeId,
+        environmentId,
+        prUrl,
+        requestId,
+        source: "build-pipeline",
+      });
+      this.notePullRequestFollowed(environmentId, association.nodeId);
+      return;
+    }
+    if (association.kind !== "multi-review") return;
     const launched = record(snapshot.autoPrLaunch) && snapshot.autoPrLaunch.state === "launched";
     if (
       !launched ||

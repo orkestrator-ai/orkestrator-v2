@@ -1,3 +1,4 @@
+import { requestedProjectMerge } from "../coordinator/index.js";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import { beginCapabilityTurn } from "../capabilities/index.js";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
@@ -1243,6 +1244,8 @@ export class NativeAgentPromptDispatch {
     const goalCarrier =
       recovery || goalText === undefined ? undefined : queuedGoalCarrier(goalText, goalRequestId);
     input = await this.host.trustedSessionInput(input, !mailInject && !recovery);
+    const userPrompt =
+      input.owner?.kind === "coordinator" ? stripCoordinatorContext(input.prompt) : "";
     const coordinatorContextRevision =
       input.owner?.kind === "coordinator"
         ? Number(input.prompt.match(/Repository context revision: (\d+)/)?.[1] ?? Number.NaN)
@@ -1803,6 +1806,10 @@ export class NativeAgentPromptDispatch {
             }
             if (input.owner?.kind === "coordinator") {
               const owner = input.owner;
+              const requestedMergeUrl =
+                userTurn && input.userInteraction && !input.signInResendOf
+                  ? await requestedProjectMerge(this.host.storage, owner.projectId, userPrompt)
+                  : undefined;
               const conversationId = coordinatorConversationIdFromRuntimeId(input.environmentId);
               const startedAt = new Date(this.host.now()).toISOString();
               // The user's own device's zone, for self-timers' absolute times.
@@ -1829,6 +1836,7 @@ export class NativeAgentPromptDispatch {
                       conversation.id === conversationId
                         ? {
                             ...conversation,
+                            requestedMergeUrl,
                             lastTurnOrigin: userTurn ? ("user" as const) : ("mail" as const),
                             lastTurnStartedAt: startedAt,
                             // Mail turns keep the user's last prompt time

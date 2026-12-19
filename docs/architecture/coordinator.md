@@ -2373,7 +2373,7 @@ own shell stays off the network.
   A retry repeats the change.
 
 **Writes cannot reach another repository.** `github_write` has no repository
-argument. Its commands (`add_github_project_comment`,
+argument. Its other write commands (`add_github_project_comment`,
 `update_github_project_issue`, `request_github_project_reviewers`,
 `rerun_github_project_workflow_run`, in
 `contract/domains/pull-requests/commands-github-repository.ts`) take only a
@@ -2384,7 +2384,26 @@ every one of them (`GITHUB_ANY_REPOSITORY_WRITE_COMMANDS`). Reads of other
 repositories are allowed on purpose, so what a coordinator reads in another
 repository can still reach the project's own through a comment.
 
-**Not offered:** merging (the user merges), repository settings, branch
+**Authorized merge** is a project setting on the coordinator's machine.
+Only the main coordinator can use `github_write` with `kind: "merge"` and
+a PR number. The internal `merge_coordinator_pr` command resolves the project
+from the authenticated scope and checks the current setting again before the GitHub write.
+
+- **Off** is the default. The user merges.
+- **On request** accepts a direct instruction for one PR in the current
+  user turn, such as “Merge PR #42” or “Please merge https://github.com/acme/repo/pull/42”.
+  An ambiguous message, a scheduled call or a readiness wake gives no permission.
+- **Autonomous** requires the exact URL recorded for a coordinator publication,
+  a review's auto-PR or a completed project pipeline. Watching or resolving
+  someone else's PR gives no permission.
+
+The tool checks GitHub again for the open, non-draft PR, reviews, checks,
+mergeability and write access. It uses the viewer's default allowed method,
+pins the head and rechecks the base, with no branch deletion or override.
+The conversation gets the URL, method and commit. The project keeps the
+coordinator action receipt and emits the `coordinator` log event `pr.merged`.
+
+**Not offered:** repository settings, branch
 protection and rulesets, deleting anything, releases, and dispatching
 workflows. Those stay with the user or a worker.
 
@@ -2766,7 +2785,7 @@ resolve conflicts:
   closes (see [Status wakes](#status-wakes)). On a conflict it calls
   `resolve_conflicts`, which opens the worker's Resolve tab (the Resolve
   Conflicts button) and wakes it once that tab finishes, with the refreshed
-  state. It never merges; the user does.
+  state. Merging follows [Authorized merge](#github), off by default.
 
 The main coordinator's context carries this, the PR wakes and
 `resolve_conflicts` included, as `COORDINATOR_PR_RULE`
@@ -3498,7 +3517,9 @@ reduced by `pullRequestStatus` in `coordinator/pr-status.ts`. It is written by
 `resolve_conflicts` (pinned to the PR it resolves), and by the review
 observer once a coordinator-launched review with auto-PR has reported
 `pr-opened` (seeded as already told, so it is not repeated) or `pr-unknown`,
-or completed with its PR session started. From then on the review records
+or completed with its PR session started. Completed coordinator pipelines also
+hand their published PR to the monitor. In Autonomous mode the reconciliation
+sweep also finds open PRs published by local Build button pipelines. From then on the review records
 its own PR states silently and the follow reports them. One live follow per
 coordinator, worker and node: `create_pr`, a later `resolve_conflicts` and a
 review's handoff share it. A request that joins a live follow is kept as a

@@ -48,6 +48,7 @@ const optional = new Set([
   "defaultPortMappings",
   "entryPort",
   "coordinatorOtherEnvironments",
+  "authorizedMerge",
   "icon",
   "localPath",
 ]);
@@ -106,6 +107,8 @@ function validateValueOf(kind: Save["kind"], { field, after: v, before }: Change
     if (v === null && optional.has(field)) return null;
     if (field === "gitUrl" && typeof v === "string" && isGitRemoteUrl(v)) return v;
     if ((field === "icon" || field === "localPath") && typeof v === "string" && !v.includes("\0"))
+      return v;
+    if (field === "authorizedMerge" && (v === "off" || v === "on-request" || v === "autonomous"))
       return v;
     if (field === "coordinatorOtherEnvironments" && typeof v === "boolean") return v;
     if (

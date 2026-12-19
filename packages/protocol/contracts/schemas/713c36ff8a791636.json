@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:713c36ff8a79163602fc1009f2c3563aa7224a427d8d7eb8f9d9365234ff62f2",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "scope": {}
+      },
+      "required": ["number"],
+      "type": "object"
+    }
+  }
+}

@@ -278,7 +278,7 @@ describe("pull request status wakes", () => {
       );
       await settle(current);
       expect(states(current, coordinator).at(-1)).toBe("pr-ready");
-      expect(current.received(coordinator)[3]).toContain("never merges");
+      expect(current.received(coordinator)[3]).toContain("Authorized merge");
       await current.finishTurn(coordinator);
 
       // The tab finished and the monitor temporarily lost confirmation.

@@ -100,6 +100,8 @@ export {
   createGitHubConditionalCache,
   getGitHubPullRequest,
   getGitHubPullRequestStatus,
+  readReadyMerge,
+  verifyMergeCandidate,
   listGitHubPullRequests,
   type GitHubPullRequestStatus,
   type ResizableGitHubConditionalCache,

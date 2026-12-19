@@ -136,6 +136,8 @@ export interface CoordinatorConversation {
    * was. A tool that may only act on the user's own instruction (a self-timer
    * carrying permission to switch accounts) checks it.
    */
+  /** Exact project PR requested by a direct user turn. Cleared on every other turn. */
+  requestedMergeUrl?: string;
   lastTurnOrigin?: CoordinatorTurnOrigin;
   lastTurnStartedAt?: string;
   /**
@@ -494,7 +496,7 @@ export interface CoordinatorStatusNoticeRecord {
  * only its merge or close reaches it (`CoordinatorWorkerOutcome`).
  */
 export interface CoordinatorPullRequestFollow {
-  source: "create-pr" | "resolve-conflicts" | "multi-review";
+  source: "create-pr" | "resolve-conflicts" | "multi-review" | "build-pipeline";
   /** The pull request followed, once seen; another URL on the worker is a different PR. */
   prUrl?: string;
   /** `multi-review`: the review association whose `pr-opened` notice this follows. */
@@ -864,7 +866,7 @@ export const COORDINATOR_PARALLEL_WORK_RULE =
  * is the next step for a conflicting one.
  */
 export const COORDINATOR_PR_RULE =
-  "Pull requests: workers never raise them. When you launch a worker or send it a prompt, ask it to commit its work and report back, and tell it not to open a pull request. For a prompt environment, a Multi Review with auto-address findings and auto-PR raises the PR itself; otherwise raise it with create_pr, which opens the worker's PR tab, only after you are told the review and Address Findings have finished. You are woken when a pull request you raised opens, conflicts with its base branch, fails its checks, becomes ready to merge, or is merged or closed; when it conflicts, call resolve_conflicts, which opens the worker's Resolve tab and wakes you once it finishes. Never merge a pull request: the user does. A pipeline environment (one a build pipeline runs, from start_build_pipeline or a Build button) has its own PR step, so never raise one for it.";
+  "Pull requests: workers never raise them. Ask each worker to commit and report, and tell it not to open a pull request. For a prompt environment, a Multi Review with auto-address findings and auto-PR raises the PR itself; otherwise use create_pr only after the review and Address Findings have finished. A pipeline environment (one a build pipeline runs, from start_build_pipeline or a Build button) has its own PR step. You are woken when a pull request you raised opens, conflicts, fails checks, becomes ready, merges or closes. On conflict call resolve_conflicts. Follow Authorized merge.";
 
 /**
  * Who runs full validation, told to every main coordinator verbatim.
@@ -948,7 +950,7 @@ export const COORDINATOR_MESSAGING_OFF_NOTE =
  * poll `get_environment` for `prUrl`.
  */
 export const COORDINATOR_PR_STATUS_WAKE =
-  "This conversation will be woken with a status update when this pull request opens (with its URL), starts conflicting with its base branch, fails its checks, becomes ready to merge, or is merged or closed, and once when a Resolve tab finishes, with the refreshed state. Updates that land together arrive in one wake. Read its state with get_environment; never merge it. Do not poll.";
+  "This conversation will be woken with a status update when this pull request opens (with its URL), starts conflicting with its base branch, fails its checks, becomes ready to merge, or is merged or closed, and once when a Resolve tab finishes, with the refreshed state. Updates that land together arrive in one wake. Read its state with get_environment and follow Authorized merge. Do not poll.";
 
 /**
  * What a workflow-starting tool tells a coordinator about being woken.

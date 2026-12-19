@@ -232,6 +232,22 @@ describe("PullRequestView", () => {
     expect(callsFor("merge_github_pull_request")[0]).toMatchObject({ deleteBranch: false });
   });
 
+  test("merge options truncate visually but keep the full labels and branch explanation", async () => {
+    renderView(makeDetail());
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Merge options" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const menu = within(screen.getByRole("menu"));
+    for (const label of ["Create a merge commit", "Delete branch after merge"]) {
+      expect(menu.getByText(label).classList.contains("truncate")).toBe(true);
+    }
+    const reason = menu.getByText("Only branches created for an environment can be deleted.");
+    expect(reason.classList.contains("truncate")).toBe(true);
+    expect(reason.title).toBe(reason.textContent);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  });
+
   for (const headRef of ["release-202611091405", "hotfix-deadbeefcafe"]) {
     test(`keeps handwritten matching branch ${headRef} without ownership`, async () => {
       renderView(makeDetail({ headRef }));

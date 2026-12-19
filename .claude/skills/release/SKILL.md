@@ -63,7 +63,10 @@ If you can't tell which applies, treat it as a direct run.
 **Coordinators briefing a release worker:** let the worker open the bump PR.
 Relay the PR URL and merge request to the user. Don't ask for the branch back.
 Create PR opens only one PR per environment, and a reused release environment
-already has one, even if it was merged.
+already has one, even if it was merged. When the user says they merged it (or a
+PR watch reports it merged), send that to the same release worker with
+`send_message`: it ended its turn after sending the URL and resumes only on
+your reply.
 
 ### Tailscale SSH approval links: always post them in the conversation
 
@@ -146,26 +149,49 @@ check `main` first: a merged bump needs no new PR.
 
 **Open the bump PR yourself with `gh pr create`**, whether running directly or
 as a worker. The release worker owns the whole release, so this step overrides
-the coordinator's general rule that workers don't open PRs. Never push to
-`main` or merge the PR yourself.
+the coordinator's general rule that workers don't open PRs. That rule includes
+the delegation block's line "Do not open a pull request, even if the prompt below
+asks you to": the user approved this one exception, for the version-bump PR only.
+Open no other PR. If the coordinator's brief for this release itself says not to
+open the bump PR, stop before pushing and ask the coordinator which applies; don't
+hand the branch back or work around it. Never push to `main` or merge the PR
+yourself.
+
+Work from `origin/main`, never a local `main`: a worker's checkout is a linked
+worktree, and `git switch main` fails there while the project checkout has `main`
+checked out. Run these one at a time and **stop at the first non-zero exit**:
 
 ```bash
-git switch main && git pull
-git switch -c release/v<version>
+git status --porcelain                  # must print nothing: no edits, no untracked files
+git fetch origin
+git switch --no-track -c release/v<version> origin/main
 mise run release:version -- <version>   # writes all manifests, regenerates lockfiles, runs drift test
-git add -A && git commit -m "chore(release): bump version to <version>"
+git add -u && git add packages/protocol/contracts/
+git status --porcelain && git diff --cached --stat
+git commit -m "chore(release): bump version to <version>"
 git push -u origin release/v<version>
 gh pr create --base main --title "chore(release): bump version to <version>" --body "..."
-git switch main                          # keep the release checkout on main
 ```
 
+- A dirty checkout: stop and find out whose changes they are; never commit,
+  stash or discard them to get the bump through.
+- `release:version` failed: it may have written the manifests already. Do not
+  stage, commit, push or open a PR. Fix the cause and rerun the same version (it
+  accepts a retry once every manifest matches).
+- The staged files must be only the version manifests, the `bun.lock` files and
+  `packages/protocol/contracts/`. Anything else: unstage it and find out why.
+
 Do not wait on CI for this PR: no `gh pr checks --watch` or any other open-ended
-wait. **Ask the user** to merge the PR. Send the PR URL and that request directly
-to the user or, as a worker, to the coordinator to relay.
+wait. Only once the PR exists, **ask the user** to merge it. Send the PR URL and
+that request directly to the user or, as a worker, to the coordinator to relay.
+
+When they say it is merged, check it and move the checkout onto the merge commit,
+detached (again, no local `main`):
 
 ```bash
-gh pr view <n> --json state,mergeCommit
-git pull && grep '"version"' package.json
+gh pr view <n> --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"'   # MERGED <sha>
+git fetch origin && git merge-base --is-ancestor <sha> origin/main
+git switch --detach <sha> && grep '"version"' package.json
 ```
 
 `release:desktop` refuses to tag a HEAD that is not on `origin/main`, and refuses a
@@ -175,7 +201,7 @@ in this checkout while a release is in flight.
 ## 2. Build + upload macOS (this Mac)
 
 ```bash
-git switch main && git pull     # HEAD must be the merged bump; tree must be clean
+git status --porcelain && git log -1 --format=%h   # clean, detached at the merged bump (step 1)
 mise run release:desktop > mac-release.log 2>&1; echo "EXIT=$?" >> mac-release.log
 ```
 

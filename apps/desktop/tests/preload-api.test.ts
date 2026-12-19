@@ -924,6 +924,33 @@ describe("node(nodeId)", () => {
     expect(count("orkestrator:event")).toBe(1);
   });
 
+  test("a rebound scope's command-node notice updates the node's route", async () => {
+    const listeners = new Map<string, Array<(event: unknown, ...args: unknown[]) => void>>();
+    const ipc = {
+      invoke: mock(async (channel: string) =>
+        channel === "orkestrator:nodes:open" ? { path: "relay" } : undefined,
+      ),
+      on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => {
+        listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
+      },
+    } as unknown as IpcRendererLike;
+    const api = createOrkestratorElectronApi(ipc);
+    const a = api.node("bk_a");
+    a.listen("project-updated", () => undefined);
+    await a.eventStreamReady("");
+    expect(a.openRoute()).toBe("relay");
+    const command = (name: string, payload: unknown) => {
+      for (const listener of listeners.get("orkestrator:event") ?? []) listener({}, name, payload);
+    };
+    command("node-scope-changed", { nodeId: "bk_b", path: "direct" });
+    command("node-scope-changed", { nodeId: "bk_a", path: "elsewhere" });
+    expect(a.openRoute()).toBe("relay");
+    command("node-scope-changed", { nodeId: "bk_a", path: "direct" });
+    expect(a.openRoute()).toBe("direct");
+    // The notice rides the window's one command-node listener.
+    expect(listeners.get("orkestrator:event")).toHaveLength(1);
+  });
+
   test("the stream state follows main's frames, and a release lets the node reopen", async () => {
     const { ipc, emit, opens } = nodeIpc();
     const api = createOrkestratorElectronApi(ipc);

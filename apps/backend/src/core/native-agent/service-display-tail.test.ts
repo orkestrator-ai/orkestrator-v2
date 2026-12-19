@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { NativeAgentService } from "./service.js";
 import {
   createProviderStub,
+  waitForCondition,
   withService,
   refusingInvoke,
 } from "./service-projection-test-support.js";
@@ -98,6 +99,70 @@ describe("native agent display-tail checkpoints", () => {
         });
       } finally {
         await again.shutdown();
+      }
+    });
+  });
+
+  test("widening a saved first window keeps the saved rows while a restarted provider is cold", async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => ({
+      id: String(i),
+      role: "assistant" as const,
+      content: `row ${i}`,
+      parts: [],
+      createdAt: "2026-09-09T00:00:00.000Z",
+    }));
+    const hydrated = [...rows.slice(1), { ...rows[0]!, id: "100", content: "hydrated" }];
+    let cold = false;
+    let release: (() => void) | undefined;
+    const messages = mock(
+      () =>
+        new Promise<typeof hydrated>((resolve) => {
+          release = () => resolve(hydrated);
+        }),
+    );
+    // A restarted bridge knows the thread but has not loaded its rollout yet:
+    // its no-touch preview is empty, cached and explicitly incomplete.
+    const transcriptSnapshot = mock(async () =>
+      cold
+        ? {
+            messages: [],
+            complete: false,
+            sourceToken: "source-cold",
+            freshness: "cached" as const,
+          }
+        : { messages: rows, complete: true, revision: 1, freshness: "current" as const },
+    );
+    const stub = createProviderStub("cursor", { transcriptSnapshot, messages });
+    const provider = async () => stub.provider;
+    await withService({ prefix: "ork-first-widen-", provider }, async ({ service, storage }) => {
+      await service.ensureSession(identity);
+      const input = { ...identity, viewVersion: 1 as const, liveWindow };
+      await service.getTranscriptUpdate(input);
+      await collaborators(service).projections.flushDisplayTailPersist(sessionKey);
+      const saved = await storage.getNativeAgentDisplayTail(sessionKey);
+      expect(saved?.messages).toHaveLength(100);
+      await service.shutdown();
+      cold = true;
+      const restarted = new NativeAgentService(storage, refusingInvoke, { provider });
+      try {
+        const preview = await restarted.getTranscriptUpdate({ ...input, firstWindow: true });
+        if (preview.status !== "snapshot") throw new Error(preview.status);
+        expect(preview.value.messages.at(-1)).toMatchObject({ id: "99" });
+        // The renderer's widening read: forced, after the preview painted.
+        for (let poll = 0; poll < 2; poll++) {
+          const full = await restarted.getTranscriptUpdate({ ...input, forceSnapshot: true });
+          if (full.status !== "snapshot") throw new Error(full.status);
+          expect(full.value.messages.map((m) => m.id)).toEqual(rows.map((m) => m.id));
+        }
+        await waitForCondition(() => release !== undefined);
+        release!();
+        await waitForCondition(async () => {
+          const next = await restarted.getTranscriptUpdate({ ...input, forceSnapshot: true });
+          return next.status === "snapshot" && next.value.messages.at(-1)?.id === "100";
+        });
+        await collaborators(restarted).projections.flushDisplayTailPersist(sessionKey);
+      } finally {
+        await restarted.shutdown();
       }
     });
   });

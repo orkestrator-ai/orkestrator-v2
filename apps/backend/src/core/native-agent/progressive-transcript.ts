@@ -1567,11 +1567,15 @@ export class NativeAgentProgressiveTranscript {
   ): Promise<NativeAgentTranscriptUpdate> {
     // Keep the projected provider boundary (including its direct cursor), leaving
     // space for identity, cursor and window metadata under the hard wire budget.
+    let normalBase: { input: NativeAgentTranscriptUpdateInput; key: string } | undefined;
     if (input.firstWindow) {
       const normalKey = this.context.reads.progressiveKey(
         input,
         `transcript:${input.liveWindow.messages}:${input.liveWindow.targetBytes}`,
       );
+      const normalInput = { ...input };
+      delete normalInput.firstWindow;
+      normalBase = { input: normalInput, key: normalKey };
       input = {
         // A saved tail can lag a resident view. Ask the resident provider
         // for the cursor before the new boundary instead of slicing the old one.
@@ -1686,6 +1690,16 @@ export class NativeAgentProgressiveTranscript {
           ...(persisted.title ? { title: persisted.title } : {}),
         };
         if (input.firstWindow) {
+          /*
+           * The forced full read that widens this preview skips the persisted
+           * tail. Install the whole tail as the normal window's base, as a
+           * normal first read would, so a restarted provider's empty, cached,
+           * incomplete preview cannot erase the rows painted here. A cached
+           * tail is never checkpointed, and a view published meanwhile wins.
+           */
+          if (normalBase && !this.progressiveTranscriptCache.has(normalBase.key)) {
+            this.commitProgressiveTranscript(normalBase.key, normalBase.input, { value });
+          }
           const bounded = this.context.parts.boundedProjectedMessages(
             value.messages,
             input.liveWindow.messages,

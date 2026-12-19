@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1169,
-    "defined": 1169,
+    "commands": 1171,
+    "defined": 1171,
     "untyped": 0,
     "events": 49
   },
@@ -4866,6 +4866,15 @@
       "argsDigest": "sha256:a73d95bae8254dd5cd7f28963c13c672a25901c6b45aaf4d4592ad09f6cecbe1",
       "resultDigest": "sha256:fbd1378be5a815acb22a047fc5ab84e67fbed311948ead12281d0517aede958f"
     },
+    "get_project_move": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a73d95bae8254dd5cd7f28963c13c672a25901c6b45aaf4d4592ad09f6cecbe1",
+      "resultDigest": "sha256:e29a1b77a1a3280eeecfedb1a3d5e8a6a197a0adb4931923d25e6943ea0b6aa2"
+    },
     "get_project_notes": {
       "domain": "kanban",
       "since": 1,
@@ -9308,6 +9317,15 @@
       "critical": ["requestKey"],
       "argsDigest": "sha256:c6bb2caffc477ab278eaeb6994a8234469a018fc9dee7d89ae3ceec3e3f3732b",
       "resultDigest": "sha256:7973ab7951e948f42365bb758c5497b2e289018d2a45725d50461a7a8ae4a8d5"
+    },
+    "start_project_move": {
+      "domain": "projects",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": ["expectedPath", "folderName", "parent", "requestKey"],
+      "argsDigest": "sha256:648476840a2770a8ba36d334b60164e546545da68285c1f1dccccc0e91182a39",
+      "resultDigest": "sha256:e29a1b77a1a3280eeecfedb1a3d5e8a6a197a0adb4931923d25e6943ea0b6aa2"
     },
     "start_project_removal": {
       "domain": "projects",

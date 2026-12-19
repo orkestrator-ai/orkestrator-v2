@@ -586,8 +586,12 @@ export function registerProjectCommands(
     );
   });
   register(getProjectCommand, ({ projectId }, { storage }) => storage.getProject(projectId));
-  register(updateProjectCommand, async ({ projectId, updates }, { storage }) => {
+  register(updateProjectCommand, async ({ projectId, updates }, { storage, runtime }) => {
     const parsedUpdates = parseUpdateObject(updates);
+    // A folder move publishes the path, home and coordinator records together.
+    // A competing path edit would make its transaction look committed.
+    if (parsedUpdates.localPath !== undefined || parsedUpdates.gitUrl !== undefined)
+      runtime?.environments?.assertProjectStationary(projectId);
     if (
       parsedUpdates.gitUrl !== undefined &&
       !isGitRemoteUrl(asString(parsedUpdates.gitUrl, "updates.gitUrl"))

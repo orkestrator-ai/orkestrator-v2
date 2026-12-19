@@ -3256,6 +3256,11 @@ export class NativeAgentService {
     const sessions = (await this.storage.listNativeAgentSessions()).filter(
       (session) => session.environmentId === environmentId,
     );
+    // A paused or otherwise held coordinator has no runnable bridge to resolve,
+    // and resolving one would refuse. Its saved sessions are judged by a
+    // provider still cached from when it ran and by recorded activity only.
+    const dormantCoordinator =
+      (await resolveCoordinatorRuntime(this.storage, environmentId)).status === "unavailable";
     for (const session of sessions) {
       if (session.pendingDispatch)
         throw new Error("An agent submission is unresolved; settle it before moving");
@@ -3267,7 +3272,13 @@ export class NativeAgentService {
         logicalSessionKey: session.logicalSessionKey,
       };
       let provider: NativeAgentRuntimeProvider | undefined;
-      if (this.options.provider) {
+      if (dormantCoordinator) {
+        provider = this.providerRegistry.cached(providerCacheKey(environmentId, session.agent));
+        if (provider && this.providerRegistry.hasDispatchInFlight(provider))
+          throw new Error(
+            "An agent is running in this environment; wait for it to finish before moving",
+          );
+      } else if (this.options.provider) {
         provider = await this.observeProvider(input);
       } else {
         // The move stops bridges between its two reads. Cached providers can

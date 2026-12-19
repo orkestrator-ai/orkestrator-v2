@@ -464,6 +464,15 @@ export class StorageService {
     return this.repos.projects.getProject(projectId);
   }
 
+  commitProjectMove(
+    projectId: string,
+    expectedPath: string,
+    to: string,
+    owners: ReadonlySet<string>,
+  ): Promise<{ notifyError?: unknown }> {
+    return this.repos.projects.commitProjectMove(projectId, expectedPath, to, owners);
+  }
+
   updateProject(
     projectId: string,
     updates: Partial<Pick<Project, "name" | "gitUrl" | "localPath" | "folder" | "icon">>,

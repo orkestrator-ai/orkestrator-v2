@@ -1,3 +1,5 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { OrkestratorButton } from "@/components/layout/OrkestratorButton";
 import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { preloadFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { isEnvironmentOwnedBranch } from "@orkestrator/protocol/environment-branch";
@@ -241,9 +243,11 @@ function ToolbarContextMenuTrigger({
 }
 
 function ToolbarTooltipTrigger({
+  align,
   children,
   tooltip,
 }: {
+  align?: "center" | "end";
   children: ReactElement;
   tooltip: ReactNode;
 }) {
@@ -263,6 +267,7 @@ function ToolbarTooltipTrigger({
       {children}
       {tooltipsEnabled && (
         <HoverTooltipContent
+          align={align}
           anchorRef={tooltipAnchorRef}
           open={tooltipState.open}
           onMouseEnter={tooltipState.show}
@@ -471,8 +476,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
     mergePrIdentity,
   } = useActionBarController({ presentation });
   // Below the phone breakpoint the left panel is a drawer that ignores the
-  // sidebar toggle, and its burger button opens it; another node's workspace
-  // still draws this bar there, so the toggle would do nothing.
+  // sidebar toggle, even while the desktop bar is giving way to the grid.
   const isPhone = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   const showSidebarToggle = !isGrid && !isPhone;
   const coordinatorActivity = useCoordinatorActivity(selectedProjectId);
@@ -619,6 +623,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
    */
   const createPrControl = (
     <ToolbarTooltipTrigger
+      align="end"
       tooltip={
         !isRunning ? (
           "Container must be running"
@@ -677,6 +682,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
   const deleteEnvironmentControl =
     selectedEnvironment && !selectedEnvironment.projectHome && !isPRFinished ? (
       <ToolbarTooltipTrigger
+        align="end"
         tooltip={isMerging ? "Merge in progress..." : "Delete this environment"}
       >
         {/*
@@ -863,8 +869,6 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                 The left projects/environments panel toggle leads the toolbar.
                 It is desktop-only: below the breakpoint that panel is a
                 drawer, and `MobileAppShellLayout` already owns its trigger.
-                Both the phone's grid toolbar and the bar another node's
-                workspace draws on a phone leave it out.
               */}
               {showSidebarToggle && (
                 <ToolbarTooltipTrigger
@@ -880,6 +884,12 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                   >
                     <PanelLeft className="h-4 w-4" />
                   </Button>
+                </ToolbarTooltipTrigger>
+              )}
+
+              {showSidebarToggle && (
+                <ToolbarTooltipTrigger tooltip="Orkestrator">
+                  <OrkestratorButton compact />
                 </ToolbarTooltipTrigger>
               )}
 
@@ -1646,7 +1656,9 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                   {projectTabs}
                   {projectMachineSwitcher}
                 </>
-              ) : !selectedEnvironment && !isProjectView ? (
+              ) : !selectedEnvironment &&
+                !isProjectView &&
+                selectedProjectId !== ORKESTRATOR_WORKSPACE_ID ? (
                 <span className="whitespace-nowrap text-sm text-muted-foreground">
                   Select an environment to get started
                 </span>
@@ -1657,6 +1669,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
 
               {(isGrid || canToggleFilesPanel) && (
                 <ToolbarTooltipTrigger
+                  align="end"
                   tooltip={
                     <>
                       <p>{filesPanelOpen ? "Hide" : "Show"} file panel</p>

@@ -1338,6 +1338,19 @@ export class NativeAgentProgressiveTranscript {
     phases?: ProgressiveReadPhaseTimer,
     bypassSourceToken = false,
   ): Promise<ProjectedProgressiveTranscript | null> {
+    const sessionKey = nativeAgentSessionStorageKey(
+      input.environmentId,
+      input.agent,
+      input.logicalSessionKey,
+    );
+    /*
+     * The session's epoch as this read starts. An invalidation while the
+     * provider read is in flight drops every recovery entry and preview-fill
+     * answer and gives the covering read a trailing re-read, so a snapshot
+     * from before it must not schedule recovery: that would re-measure and
+     * re-read the old history.
+     */
+    const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
     const previous = this.progressiveTranscriptCache.get(key);
@@ -1386,11 +1399,6 @@ export class NativeAgentProgressiveTranscript {
             freshness: "current" as const,
           } satisfies ProviderTranscriptSnapshot);
     phases?.sourceEnded();
-    const sessionKey = nativeAgentSessionStorageKey(
-      input.environmentId,
-      input.agent,
-      input.logicalSessionKey,
-    );
     if (this.context.reads.progressiveRequests.get(sessionKey)?.forgotten) return null;
     // A concurrent normal read may already have published a newer view.
     if (input.seedSession && this.progressiveTranscriptCache.get(key) !== previous) return null;
@@ -1411,9 +1419,17 @@ export class NativeAgentProgressiveTranscript {
     if (snapshot.sourceToken && !input.firstWindow)
       this.progressiveSourceTokens.set(key, snapshot.sourceToken);
     else this.progressiveSourceTokens.delete(key);
+    /*
+     * A read whose session was invalidated (or its epoch otherwise moved)
+     * while the source answered holds a snapshot of the old history: the
+     * invalidation already dropped that history's recovery, and the next read
+     * schedules one for the current source. Recovering, or even measuring the
+     * preview, for the stale snapshot is wasted work.
+     */
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
       !input.firstWindow &&
+      (this.context.projectionEpochs.get(sessionKey) ?? 0) === startEpoch &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,

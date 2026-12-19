@@ -98,11 +98,11 @@ export class CoordinatorsRepository {
     private readonly repos: StorageRepositories,
   ) {}
 
-  private enqueueCoordinatorMutation<T>(operation: () => Promise<T>): Promise<T> {
+  enqueueCoordinatorMutation<T>(operation: () => Promise<T>): Promise<T> {
     return this.context.serialize(this.files.coordinatorsFile(), "coordinator storage", operation);
   }
 
-  private async loadCoordinatorStore(): Promise<{
+  async loadCoordinatorStore(): Promise<{
     version: 1;
     revision: number;
     workspaces: Record<string, CoordinatorWorkspace>;

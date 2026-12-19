@@ -17,7 +17,6 @@ import {
   PULL_REQUEST_PANEL_WIDTH_PX,
 } from "@/stores/filesPanelStore";
 import type { EnvironmentPaneState } from "@/stores/paneLayoutStore";
-import { ActionBar } from "./ActionBar";
 import { pinnedScroll } from "@/lib/pinned-scroll";
 
 /** The active tab of an environment's active pane, as the store holds it. */
@@ -121,18 +120,22 @@ export function useCentralPanelThemeVars(): CSSProperties {
 /**
  * Another node's workspace in a command node's window, below the window's
  * title bar and beside its sidebar: its toolbar, `main`, and its files
- * panel. `InTreeWorkspace` draws it inside the node's scope; the window's
+ * panel. `InTreeWorkspace` draws it inside the node's scope and supplies the
+ * toolbar's slot, so one toolbar survives the phone breakpoint; the window's
  * title bar shows the node's meters and agent button (`ShownNodeTitleBar`).
  */
 export function NodeWorkspaceLayout({
   main,
+  toolbar,
   filesPanelOpen,
   phone,
 }: {
   main: ReactNode;
+  /** Where the node's toolbar goes above `main`; none on phones. */
+  toolbar: ReactNode;
   /** The window's one files panel state for every machine. */
   filesPanelOpen: boolean;
-  /** The phone layout, where the files panel is the window's own sheet and not drawn here. */
+  /** The phone layout, where the window hosts both tools and files. */
   phone: boolean;
 }) {
   const centralPanelThemeVars = useCentralPanelThemeVars();
@@ -140,7 +143,7 @@ export function NodeWorkspaceLayout({
   return (
     <NodeWorkspaceFrame
       main={main}
-      toolbar={<ActionBar />}
+      toolbar={toolbar}
       theme={centralPanelThemeVars}
       filesPanel={filesPanelOpen && !phone ? <LazyFilesPanel /> : null}
       filesPanelRef={filesPanelRef}

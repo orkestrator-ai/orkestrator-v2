@@ -1319,3 +1319,20 @@ export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
 mise run test:logged -- --name webui-r2-repeat --show-output -- taskset -c 6-9 bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --repeat-each=3 --output=output/playwright/webui-r2-repeat --reporter=dot e2e/{ComposerNarrowTools,NativeTranscriptAnnotations,NativeHeldSend,TranscriptArrival}.spec.ts
 mise run test:logged -- --name webui-r2-arrival --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output=output/playwright/webui-r2-arrival --reporter=dot e2e/TranscriptArrival.spec.ts
 ```
+
+### Recurrence 2026-12-19 (composer focus-hold review, address findings)
+
+Recorded review validation of branch `prevent-draft-input-4c8d25157aad-r1`
+(base `f4f3297a4`) ran the browser suite with the default worker count.
+`e2e/NativeTranscriptAnnotations.spec.ts:42`, “Escape in an annotation
+comment returns to the draft and the next Enter sends”, failed once and
+passed on the runner retry, which labelled it flaky. The branch changes
+when the composer reports focus to the backend (`useMailDraftFocus`). It
+does not change annotation or draft-clearing behaviour. The complete
+owner then passed alone with one worker and no retries
+(`annotations-owner`, 21.1 s). `mise run flaky:recurrence -- 0382 --base
+f4f3297a4` returned open.
+
+```bash
+NODE_ENV= ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name annotations-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/NativeTranscriptAnnotations.spec.ts --workers=1 --retries=0 --output=output/rerun/annotations-owner --reporter=line
+```

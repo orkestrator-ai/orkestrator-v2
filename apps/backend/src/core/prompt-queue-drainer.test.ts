@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StorageService } from "./storage/service.js";
 import { PromptQueueDrainer } from "./prompt-queue-drainer.js";
+import { claudeTmuxDraftKey, TmuxSubmitHeldByDraftError } from "./tmux/draft-hold.js";
 
 const ENVIRONMENT_ID = "env-1";
 const TAB_ID = "tab-1";
@@ -167,8 +168,8 @@ describe("PromptQueueDrainer", () => {
       expect(
         await context.drainer.dispatchMailInject({ ...target, text: "mail", presence }),
       ).toEqual({ outcome: "accepted" });
-      // Presence 3, after the probe 3, inside the queue boundary 1 draft.
-      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 3, fresh: 1 });
+      // Mail uses live focus, so neither gate needs the saved draft.
+      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 0, fresh: 1 });
 
       for (const spy of Object.values(reads)) spy.mockClear();
       context.calls.length = 0;
@@ -176,9 +177,44 @@ describe("PromptQueueDrainer", () => {
       expect(await context.drainer.dispatchMailInject({ ...target, text: "mail" })).toEqual({
         outcome: "accepted",
       });
-      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 3, fresh: 1 });
+      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 0, fresh: 1 });
     } finally {
       for (const spy of Object.values(reads)) spy.mockRestore();
+      await context.dispose();
+    }
+  });
+
+  test("tmux mail rechecks focus after its probe and releases without changing the draft", async () => {
+    const context = await harness();
+    const target = { environmentId: ENVIRONMENT_ID, tabId: TAB_ID };
+    const mail = { ...target, text: "mail" };
+    try {
+      const draft = await context.storage.saveComposeDraft(
+        DRAFT_KEY,
+        "environment",
+        ENVIRONMENT_ID,
+        {
+          text: "my draft",
+          mentions: [],
+          attachments: [],
+        },
+      );
+      const presence = await context.drainer.mailInjectPresence(target);
+      expect(presence).toBe("idle");
+      context.onStatus = async () => {
+        context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      };
+      expect(await context.drainer.dispatchMailInject({ ...mail, presence })).toEqual({
+        outcome: "held",
+        reason: "draft",
+      });
+      expect(await context.drainer.mailInjectPresence(target)).toBe("draft");
+      expect(context.submits()).toHaveLength(0);
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      expect(await context.drainer.dispatchMailInject(mail)).toEqual({ outcome: "accepted" });
+      expect(context.submits()).toHaveLength(1);
+      expect(await context.storage.getComposeDraft(DRAFT_KEY)).toEqual(draft);
+    } finally {
       await context.dispose();
     }
   });
@@ -436,46 +472,119 @@ describe("PromptQueueDrainer", () => {
     }
   });
 
-  test("never types over a draft the user is still writing", async () => {
+  test.each([
+    { text: "half-written thought", annotations: [] },
+    { text: "", annotations: [{ id: "reference-1", text: "selected text", comment: "" }] },
+  ])("only a focused draft holds a queued tmux prompt (%p)", async (content) => {
     const context = await harness();
     try {
       await enqueue(context.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
-      await context.storage.saveComposeDraft(DRAFT_KEY, "environment", ENVIRONMENT_ID, {
-        text: "half-written thought",
-        mentions: [],
-        attachments: [],
-      });
-
+      const saved = await context.storage.saveComposeDraft(
+        DRAFT_KEY,
+        "environment",
+        ENVIRONMENT_ID,
+        {
+          ...content,
+          mentions: [],
+          attachments: [],
+        },
+      );
+      context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
       await context.drainer.drainAll();
-
-      expect(context.submits()).toHaveLength(0);
+      expect(context.calls).toEqual([]);
       expect((await context.queue())?.messages).toHaveLength(1);
+
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      expect(context.submits()[0]?.args.text).toBe("Queued");
+      expect(await context.storage.getComposeDraft(DRAFT_KEY)).toEqual(saved);
     } finally {
       await context.dispose();
     }
   });
 
-  test("never types over an annotation-only draft", async () => {
+  test("focus before the first save holds after the probe and at the tmux submission boundary", async () => {
     const context = await harness();
     try {
       await enqueue(context.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
-      await context.storage.saveComposeDraft(DRAFT_KEY, "environment", ENVIRONMENT_ID, {
-        text: "",
-        mentions: [],
-        attachments: [],
-        annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
-      });
-
+      context.onStatus = async () => context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
       await context.drainer.drainAll();
-
       expect(context.submits()).toHaveLength(0);
       expect((await context.queue())?.messages).toHaveLength(1);
+
+      context.onStatus = undefined;
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      const mark = context.storage.markPromptQueueDispatchSubmitting.bind(context.storage);
+      context.storage.markPromptQueueDispatchSubmitting = async (...args) => {
+        context.storage.mailDraftFocus.report("editor", 3, DRAFT_KEY);
+        return mark(...args);
+      };
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(0);
+      // Unfenced and untyped, so it waits at the head under its own identity.
+      const held = await context.queue();
+      expect(held?.inFlight).toBeUndefined();
+      expect(held?.messages).toMatchObject([{ id: "m-1" }]);
+
+      context.storage.markPromptQueueDispatchSubmitting = mark;
+      context.storage.mailDraftFocus.report("editor", 4, null);
+      await context.drainer.drainAll();
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      expect((await context.queue())?.inFlight).toBeUndefined();
     } finally {
       await context.dispose();
     }
   });
 
-  test("fails closed for malformed or unreadable durable drafts", async () => {
+  test("focus that returns while tmux waits for its locks types nothing and keeps the prompt", async () => {
+    // The handler and the drainer key focus the same way the editor reports it.
+    expect(claudeTmuxDraftKey(ENVIRONMENT_ID, TAB_ID)).toBe(DRAFT_KEY);
+    const context = await harness();
+    try {
+      await enqueue(context.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
+      // The tmux handler refuses under its environment and input locks
+      // (`claude_tmux_submit_queued`); the drainer has already fenced it.
+      context.onSubmit = async () => {
+        context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+        throw new TmuxSubmitHeldByDraftError();
+      };
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      const held = await context.queue();
+      expect(held?.inFlight).toBeUndefined();
+      expect(held?.dispatchError).toBeUndefined();
+      expect(held?.messages).toMatchObject([{ id: "m-1", text: "Queued" }]);
+
+      context.onSubmit = undefined;
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(2);
+      const delivered = await context.queue();
+      expect(delivered?.messages).toEqual([]);
+      expect(delivered?.inFlight).toBeUndefined();
+      expect(delivered?.dispatchError).toBeUndefined();
+
+      // Mail refused the same way is a draft hold, not an ambiguous send.
+      context.onSubmit = async () => {
+        throw new TmuxSubmitHeldByDraftError();
+      };
+      expect(
+        await context.drainer.dispatchMailInject({
+          environmentId: ENVIRONMENT_ID,
+          tabId: TAB_ID,
+          text: "mail",
+        }),
+      ).toEqual({ outcome: "held", reason: "draft" });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test("unfocused malformed or unreadable durable drafts cannot block delivery", async () => {
     const malformed = await harness();
     try {
       await enqueue(malformed.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
@@ -485,7 +594,7 @@ describe("PromptQueueDrainer", () => {
         attachments: [],
       });
       await malformed.drainer.drainAll();
-      expect(malformed.submits()).toHaveLength(0);
+      expect(malformed.submits()).toHaveLength(1);
     } finally {
       await malformed.dispose();
     }
@@ -497,8 +606,8 @@ describe("PromptQueueDrainer", () => {
         throw new Error("draft store unavailable");
       };
       await unreadable.drainer.drainAll();
-      expect(unreadable.submits()).toHaveLength(0);
-      expect((await unreadable.queue())?.messages).toHaveLength(1);
+      expect(unreadable.submits()).toHaveLength(1);
+      expect((await unreadable.queue())?.messages).toEqual([]);
     } finally {
       await unreadable.dispose();
     }
@@ -723,6 +832,35 @@ describe("PromptQueueDrainer", () => {
         environmentId: ENVIRONMENT_ID,
         prompt: "Add CSV export",
       });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test("a first prompt withdrawn for a focused draft does not name the environment", async () => {
+    const context = await harness({ environmentName: "20260804-093809" });
+    try {
+      await enqueue(context.storage, [{ id: "m-1", text: "Never sent", attachments: [] }]);
+      context.onSubmit = async () => {
+        context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+        throw new TmuxSubmitHeldByDraftError();
+      };
+      await context.drainer.drainAll();
+      expect(
+        context.calls.some((call) => call.command === "prepare_environment_first_prompt"),
+      ).toBe(false);
+
+      // Cancelled, then a different first prompt goes out and names it.
+      await context.storage.removePromptQueueMessage(QUEUE_KEY, ENVIRONMENT_ID, "m-1");
+      context.onSubmit = undefined;
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      await enqueue(context.storage, [{ id: "m-2", text: "Add CSV export", attachments: [] }]);
+      await context.drainer.drainAll();
+      expect(
+        context.calls
+          .filter((call) => call.command === "prepare_environment_first_prompt")
+          .map((call) => call.args),
+      ).toEqual([{ environmentId: ENVIRONMENT_ID, prompt: "Add CSV export" }]);
     } finally {
       await context.dispose();
     }

@@ -1,8 +1,14 @@
 import type { LaunchMultiReviewActionInput } from "@orkestrator/protocol/multi-review";
 import { createHash } from "node:crypto";
-import { coordinatorConversationRunnable } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_REQUEST_ID_REUSED_ERROR,
+  coordinatorConversationRunnable,
+} from "@orkestrator/protocol/coordinator";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { CoordinatorSurfaceAction } from "@orkestrator/protocol/coordinator-surfaces";
 import type { CommandContext } from "../commands/index.js";
+
+const log = createLogger("coordinator");
 
 export function actionHash(value: unknown): string {
   const canonicalize = (item: unknown): unknown => {
@@ -112,6 +118,13 @@ export async function withCoordinatorReceipt(
   caller: CoordinatorCaller,
   input: { requestId: string; action: CoordinatorSurfaceAction; payload: unknown },
   run: (previous: { createdAt: string }) => Promise<Record<string, unknown>>,
+  /**
+   * `keepUnsaved`: when the result cannot be saved, answer it anyway and let
+   * an identical retry in this backend replay it. For an action that cannot be
+   * repeated once it ran (a merge); the others rely on a failed completion
+   * surfacing so a retry after a restart re-runs them.
+   */
+  options: { keepUnsaved?: boolean } = {},
 ): Promise<Record<string, unknown>> {
   const requestId = input.requestId.trim();
   if (!requestId || requestId.length > 256)
@@ -123,12 +136,45 @@ export async function withCoordinatorReceipt(
   const prior = flights.receiptAttempt(key);
   if (prior) {
     await prior.catch(() => undefined);
-    return withCoordinatorReceipt(context, caller, input, run);
+    return withCoordinatorReceipt(context, caller, input, run, options);
   }
+  const unsaved = flights.unsavedReceipt(key);
+  if (unsaved)
+    return flights.trackReceiptAttempt(
+      key,
+      replayUnsaved(context, caller, { ...input, requestId }, key, unsaved),
+    );
   return flights.trackReceiptAttempt(
     key,
-    admitAndRun(context, caller, { ...input, requestId }, run),
+    admitAndRun(context, caller, { ...input, requestId }, run, options.keepUnsaved === true),
   );
+}
+
+function receiptPayloadHash(input: { action: CoordinatorSurfaceAction; payload: unknown }): string {
+  return actionHash({ action: input.action, payload: input.payload });
+}
+
+/** Replays a result whose receipt was not saved, and tries to save it again. */
+async function replayUnsaved(
+  context: CommandContext,
+  caller: CoordinatorCaller,
+  input: { requestId: string; action: CoordinatorSurfaceAction; payload: unknown },
+  key: string,
+  unsaved: { payloadHash: string; result: Record<string, unknown> },
+): Promise<Record<string, unknown>> {
+  if (unsaved.payloadHash !== receiptPayloadHash(input))
+    throw new Error(COORDINATOR_REQUEST_ID_REUSED_ERROR);
+  try {
+    await context.storage.coordinators.completeCoordinatorActionReceipt(
+      caller.coordinatorId,
+      input.requestId,
+      unsaved.result,
+    );
+    context.runtime.coordinatorRequests.forgetUnsavedReceipt(key);
+  } catch (error) {
+    log.warn("receipt.complete-failed", { action: input.action, error: formatLogError(error) });
+  }
+  return { ...unsaved.result, replayed: true };
 }
 
 async function admitAndRun(
@@ -136,13 +182,14 @@ async function admitAndRun(
   caller: CoordinatorCaller,
   input: { requestId: string; action: CoordinatorSurfaceAction; payload: unknown },
   run: (previous: { createdAt: string }) => Promise<Record<string, unknown>>,
+  keepUnsaved: boolean,
 ): Promise<Record<string, unknown>> {
   const { requestId } = input;
   const { receipt, claimed } = await context.storage.coordinators.admitCoordinatorActionReceipt({
     ...caller,
     requestId,
     action: input.action,
-    payloadHash: actionHash({ action: input.action, payload: input.payload }),
+    payloadHash: receiptPayloadHash(input),
   });
   if (!claimed) {
     if (receipt.state === "completed") return { ...receipt.result, replayed: true };
@@ -159,11 +206,24 @@ async function admitAndRun(
       .catch(() => undefined);
     throw error;
   }
-  await context.storage.coordinators.completeCoordinatorActionReceipt(
-    caller.coordinatorId,
-    requestId,
-    result,
-  );
+  try {
+    await context.storage.coordinators.completeCoordinatorActionReceipt(
+      caller.coordinatorId,
+      requestId,
+      result,
+    );
+  } catch (error) {
+    if (!keepUnsaved) throw error;
+    // The action already ran: report its result rather than an error, and
+    // let an identical retry here replay it (the receipt stays pending, so
+    // only this backend can answer it until it restarts).
+    log.warn("receipt.complete-failed", { action: input.action, error: formatLogError(error) });
+    context.runtime.coordinatorRequests.rememberUnsavedReceipt(
+      `${caller.coordinatorId}\0${requestId}`,
+      receiptPayloadHash(input),
+      result,
+    );
+  }
   return result;
 }
 

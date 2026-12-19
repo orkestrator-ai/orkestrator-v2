@@ -45,6 +45,8 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
       "sign-in.resend-failed": "Sending refused prompts after sign-in failed.",
       "sign-in.prompt-resend-failed":
         "One refused prompt could not be sent again after sign-in. Error class only.",
+      "sign-in.deferred-resend-failed":
+        "A resend held back by a focused draft failed after release; retried when nothing was taken. Error class only.",
       "shutdown.checkpoints-skipped":
         "Shutdown skipped display-tail checkpoints; provider history stays authoritative. Count only.",
       "turn-recovery.failed": "Recovering an incomplete turn failed.",

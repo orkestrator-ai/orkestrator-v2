@@ -220,6 +220,10 @@ describe("NodeProjectCopies", () => {
       "config/local.json",
     ]);
     expect(events.some((entry) => entry.event === PROJECT_COPY_CHANGED_EVENT)).toBe(true);
+    copies.refreshLocations(a.id, new Map([[copy!.id, "/another-machine"]]));
+    expect(copies.get(started.copyId)?.target.location).toBe(dir);
+    copies.refreshLocations(b.id, new Map([[copy!.id, "/moved"]]));
+    expect(copies.get(started.copyId)?.target.location).toBe("/moved");
     // The source is untouched.
     expect(await fs.readFile(path.join(source.localPath, ".env"), "utf8")).toBe("SECRET=1\n");
   });

@@ -561,8 +561,9 @@ text, checkbox selection and focus private to its node scope.
   binding before enqueue and dispatch. A single SQLite transaction appends
   the message and records the acknowledged revisions. Replaying the last
   request reads that receipt even after dispatch. An interrupted preparation
-  can be retried because the receipt and append commit together. An unsent
-  chat draft still holds the prompt queue.
+  can be retried because the receipt and append commit together. A chat draft
+  holds the prompt queue only while its input has focus in the active tab
+  and environment.
   A destination tab must be bound to exactly the sending conversation; a tab
   with no session binding is refused. A running receipt that this process is
   not preparing (its rejection write failed, or its owner died) is fenced to

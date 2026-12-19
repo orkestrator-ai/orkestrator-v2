@@ -23,15 +23,15 @@ afterEach(async () => {
 });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Resolves once `read()` stays unchanged for `quietMs`; throws after `timeoutMs`. */
+/** Wait for a stable byte count while both writers are backpressured. */
 async function waitForQuietCounter(
-  read: () => number,
+  read: () => number | null,
   { quietMs, timeoutMs }: { quietMs: number; timeoutMs: number },
 ) {
   const deadline = performance.now() + timeoutMs;
   let last = read();
   let quietSince = performance.now();
-  while (performance.now() - quietSince < quietMs) {
+  while (last === null || performance.now() - quietSince < quietMs) {
     if (performance.now() > deadline) {
       throw new Error(`counter still changing after ${timeoutMs} ms (last ${read()})`);
     }
@@ -41,6 +41,15 @@ async function waitForQuietCounter(
       last = current;
       quietSince = performance.now();
     }
+  }
+}
+
+/** Poll until `ready` holds; the caller asserts the state it waited for. */
+async function waitUntil(ready: () => boolean, what: string, timeoutMs = 4_000) {
+  const deadline = performance.now() + timeoutMs;
+  while (!ready()) {
+    if (performance.now() > deadline) throw new Error(`${what} after ${timeoutMs} ms`);
+    await sleep(10);
   }
 }
 
@@ -450,19 +459,82 @@ describe("raw socket and link", () => {
     const client = connect(throttle.port, "127.0.0.1");
     client.pause();
     cleanups.push(() => client.destroy());
-    // Backpressure engages once the throttle's queue and both sockets' kernel
-    // buffers are full. How long filling them takes depends on host load, so
-    // wait for the producer to go quiet (bounded) instead of a fixed 500 ms;
-    // a producer that is never backpressured never goes quiet and fails here.
-    await waitForQuietCounter(() => produced, { quietMs: 100, timeoutMs: 4_000 });
+    // The producer can pause for a whole TCP window while the throttle is
+    // still forwarding data. Only start measuring once both writes need drain.
+    await waitForQuietCounter(
+      () => (source?.writableNeedDrain && throttle.downstreamBlocked() ? produced : null),
+      { quietMs: 100, timeoutMs: 4_000 },
+    );
     const before = produced;
     await sleep(200);
     expect(produced).toBe(before);
     // 64 KiB queue + one incoming socket chunk, in each direction.
     expect(throttle.peakBufferedBytes()).toBeLessThanOrEqual(256 * 1024);
     expect(throttle.bufferedBytes()).toBeGreaterThan(0);
+    // A resumed client first drains the intervening socket buffers. The
+    // producer must write again on its very first drain, within this test's
+    // deadline. Its write listener was registered before this observer.
+    const drained = new Promise<void>((resolve) => source!.once("drain", resolve));
     client.resume();
-    await sleep(150);
+    await drained;
     expect(produced).toBeGreaterThan(before);
+  });
+
+  /**
+   * A producer that writes until the throttle's write to a paused client needs
+   * drain, then stops, so whatever the link holds is finite.
+   */
+  async function blockedLink() {
+    let stopped = false;
+    let source: Socket | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const server = createServer((peer) => {
+      source = peer;
+      // The throttle may tear the upstream down while this side still writes.
+      peer.on("error", () => {});
+      const write = () => {
+        if (peer.destroyed || stopped) return;
+        for (let i = 0; i < 32; i++) {
+          if (!peer.write(Buffer.alloc(16 * 1024))) {
+            peer.once("drain", write);
+            return;
+          }
+        }
+        timer = setTimeout(write, 0);
+      };
+      write();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => {
+      if (timer) clearTimeout(timer);
+      source?.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const throttle = await startThrottle((server.address() as { port: number }).port, 0, 1);
+    cleanups.push(() => throttle.close());
+    const client = connect(throttle.port, "127.0.0.1");
+    client.pause();
+    cleanups.push(() => client.destroy());
+    await waitUntil(() => throttle.downstreamBlocked(), "downstream never blocked");
+    stopped = true;
+    return { throttle, client };
+  }
+
+  test("the blocked downstream signal clears once the client drains", async () => {
+    const { throttle, client } = await blockedLink();
+    expect(throttle.downstreamBlocked()).toBe(true);
+    client.on("data", () => {});
+    client.resume();
+    await waitUntil(() => !throttle.downstreamBlocked(), "downstream still blocked after drain");
+    expect(client.destroyed).toBe(false);
+    expect(throttle.downstreamBlocked()).toBe(false);
+  });
+
+  test("the blocked downstream signal clears when the blocked client disconnects", async () => {
+    const { throttle, client } = await blockedLink();
+    expect(throttle.downstreamBlocked()).toBe(true);
+    client.destroy();
+    await waitUntil(() => !throttle.downstreamBlocked(), "downstream still blocked after close");
+    expect(throttle.downstreamBlocked()).toBe(false);
   });
 });

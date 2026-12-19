@@ -856,9 +856,32 @@ describe("node(nodeId)", () => {
       emitCommand: (...args: unknown[]) => {
         for (const listener of listeners.get("orkestrator:event") ?? []) listener({}, ...args);
       },
+      emitOn: (channel: string, ...args: unknown[]) => {
+        for (const listener of listeners.get(channel) ?? []) listener({}, ...args);
+      },
       opens: () => invoke.mock.calls.filter(([channel]) => channel === "orkestrator:nodes:open"),
     };
   }
+
+  test("a rebound scope's new path reaches its node through the window's one command listener", async () => {
+    const { ipc, invoke, count, emitCommand } = nodeIpc();
+    invoke.mockImplementation(async (channel: string) =>
+      channel === "orkestrator:nodes:open" ? ({ path: "relay" } as never) : (undefined as never),
+    );
+    const api = createOrkestratorElectronApi(ipc);
+    const a = api.node("bk_a");
+    await a.eventStreamReady("project-updated");
+    expect(a.openRoute()).toBe("relay");
+    emitCommand("node-scope-changed", { nodeId: "bk_a", path: "direct" });
+    expect(a.openRoute()).toBe("direct");
+    // Malformed or foreign frames change nothing.
+    emitCommand("node-scope-changed", { nodeId: "bk_a", path: "carrier-pigeon" });
+    emitCommand("node-scope-changed", { nodeId: "bk_b", path: "relay" });
+    emitCommand("node-scope-changed", null);
+    emitCommand("project-updated", { nodeId: "bk_a", path: "relay" });
+    expect(a.openRoute()).toBe("direct");
+    expect(count("orkestrator:event")).toBe(1);
+  });
 
   test("invoke names the node; the top-level invoke without options stays two-argument", async () => {
     const { ipc, invoke } = nodeIpc();
@@ -891,7 +914,7 @@ describe("node(nodeId)", () => {
   });
 
   test("demultiplexes by node over one IPC listener, and unlisten stops delivery", () => {
-    const { ipc, emit, emitCommand, count, opens } = nodeIpc();
+    const { ipc, emit, emitOn, count, opens } = nodeIpc();
     const api = createOrkestratorElectronApi(ipc);
     const a = api.node("bk_a");
     const b = api.node("bk_b");
@@ -923,12 +946,14 @@ describe("node(nodeId)", () => {
     emit(42, "project-updated", {});
     emit("bk_b", undefined, {});
     expect(onB).toHaveBeenCalledTimes(1);
-    // Command-node events are not node events, even one naming a node.
-    emitCommand("project-updated", { nodeId: "bk_b" });
+    // Command-node events are not node events. The command node's event bus
+    // has one `orkestrator:event` listener, which also hands each event to the
+    // node APIs; they read only `node-scope-changed` to learn a rebound
+    // scope's route.
+    expect(count("orkestrator:event")).toBe(1);
+    emitOn("orkestrator:event", "project-updated", { from: "command" });
+    expect(onA2).toHaveBeenCalledTimes(2);
     expect(onB).toHaveBeenCalledTimes(1);
-    // Nodes share one listener on that channel, for their scopes' route changes only.
-    expect(count("orkestrator:event")).toBe(2);
-    expect(count(NODE_EVENT_CHANNEL)).toBe(1);
   });
 
   test("the stream state follows main's frames, and a release lets the node reopen", async () => {

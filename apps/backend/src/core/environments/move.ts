@@ -29,6 +29,8 @@ import { cleanupEnvironmentTmux } from "../tmux/index.js";
 import { getWorktreeBaseDir, validateWorktreeLocation } from "../worktrees/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
+export { defaultSessionRelocationHomes, relocateAgentSessionState };
+
 const log = createLogger("environment");
 
 const GIT_TIMEOUT_MS = 120_000;
@@ -501,7 +503,7 @@ async function restoreRenamedWorktree(
  * which a copy to another folder breaks. Embedded `.git` directories travel
  * with the copy and are left out.
  */
-async function listLinkedSubmodules(worktree: string): Promise<WorktreeMoveSubmodule[]> {
+export async function listLinkedSubmodules(worktree: string): Promise<WorktreeMoveSubmodule[]> {
   if (!(await pathExists(path.join(worktree, ".gitmodules")))) return [];
   const { stdout } = await runCommand(
     "git",
@@ -530,7 +532,7 @@ async function listLinkedSubmodules(worktree: string): Promise<WorktreeMoveSubmo
 }
 
 /** Points each submodule's `.git` file and git dir at its checkout inside `worktree`. */
-async function relinkSubmodules(
+export async function relinkSubmodules(
   worktree: string,
   submodules: readonly WorktreeMoveSubmodule[] | undefined,
 ): Promise<void> {

@@ -1,3 +1,4 @@
+import { requestedProjectMerge, turnMayRequestMerge } from "../coordinator/index.js";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import { beginCapabilityTurn } from "../capabilities/index.js";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
@@ -51,8 +52,10 @@ import {
   ProviderUnavailableError,
 } from "./service-shared.js";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   stripCoordinatorContext,
   coordinatorConversationIdFromRuntimeId,
+  coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
 import {
   insertUserCommandContext,
@@ -202,6 +205,25 @@ export interface NativeAgentPromptDispatchHost {
   notifyPromptQueueChanged(queueKey: string): void;
 }
 
+/** Thrown inside the dispatch window when `stillEligible` withdraws a send. */
+class DispatchNoLongerEligible extends Error {}
+
+/** A coordinator conversation's turn authority as admission wrote it, and what it replaced. */
+interface CoordinatorTurnWrite {
+  projectId: string;
+  coordinatorId: string;
+  conversationId: string;
+  origin: "user" | "mail";
+  startedAt: string;
+  previous: {
+    lastTurnOrigin?: "user" | "mail";
+    lastTurnStartedAt?: string;
+    lastUserTurnStartedAt?: string;
+    requestedMergeUrl?: string;
+    homeMachineFilter?: readonly string[];
+  };
+}
+
 /**
  * Prompt dispatch for native sessions: the intent path and its bounded
  * recovery retry, the at-most-once prompt path (`dispatchAdmittedPrompt`), the
@@ -223,6 +245,7 @@ export interface NativeAgentPromptDispatchHost {
  *
  * It owns no state.
  */
+
 export class NativeAgentPromptDispatch {
   /** Tail of each in-progress same-request dispatch chain; see `serializeSameRequest`. */
   private readonly sameRequestDispatches = new Map<string, Promise<void>>();
@@ -941,10 +964,12 @@ export class NativeAgentPromptDispatch {
     const active = await resolved.provider.activeSteerRun(resolved.session.providerSessionId);
     if (active.state === "idle") return { outcome: "idle" };
     if (active.state !== "running") throw new Error("The active turn is not ready to steer");
+    const machineFilter = await this.homeMainMachineFilter(resolved.session.environmentId);
     const pending = await this.host.storage.reservePromptQueueSteer(
       resolved.key,
       input.messageId,
       active.runId,
+      machineFilter ? { machineFilter } : {},
     );
     if (!pending) return null;
     const outcome = await this.dispatchPersistedSteer(
@@ -955,6 +980,26 @@ export class NativeAgentPromptDispatch {
     );
     this.host.projections.invalidateProjection(resolved.key);
     return outcome;
+  }
+
+  /**
+   * The machine filter the home main conversation's running turn uses, or
+   * undefined for any other conversation. Only an admitted user turn changes
+   * it, so a queued message sent under another selection must not be steered
+   * into this turn.
+   */
+  private async homeMainMachineFilter(
+    environmentId: string,
+  ): Promise<readonly string[] | undefined> {
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
+    if (!coordinatorId || !conversationId) return undefined;
+    const workspace =
+      await this.host.storage.coordinators.getCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID);
+    if (workspace?.id !== coordinatorId) return undefined;
+    const conversation = workspace.conversations.find((entry) => entry.id === conversationId);
+    if (conversation?.role !== "main") return undefined;
+    return Array.isArray(conversation.homeMachineFilter) ? conversation.homeMachineFilter : [];
   }
 
   /**
@@ -1037,6 +1082,7 @@ export class NativeAgentPromptDispatch {
     action: Extract<NativeAgentSessionAction, { kind: "steer" }>,
     requestId: string = randomUUID(),
     origin?: "user",
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     const text = action.text.trim();
     if (!text) throw new Error("Steering text must not be blank");
@@ -1098,6 +1144,7 @@ export class NativeAgentPromptDispatch {
       resolved.session.providerSessionId,
       resolved.key,
       pending,
+      stillEligible,
     );
     this.host.projections.invalidateProjection(resolved.key);
     return outcome;
@@ -1112,12 +1159,22 @@ export class NativeAgentPromptDispatch {
     },
     text: string,
     requestId: string,
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     if (!nativeAsyncQuestionItemId(requestId)) {
       throw new Error("Queued response is not an asynchronous-question answer");
     }
     // The queue owns this answer: a miss leaves it queued, never a second copy.
-    return this.steerProjectionOnce(input, resolved, { kind: "steer", text }, requestId);
+    // `stillEligible` is the queue's live draft check, asked again under the
+    // session lease just before the provider call (`dispatchNativeAgentSteerOnce`).
+    return this.steerProjectionOnce(
+      input,
+      resolved,
+      { kind: "steer", text },
+      requestId,
+      undefined,
+      stillEligible,
+    );
   }
 
   async dispatchPersistedSteer(
@@ -1125,6 +1182,7 @@ export class NativeAgentPromptDispatch {
     providerSessionId: string,
     key: string,
     pending: PersistedNativeAgentPendingSteer,
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     if (!provider.performSessionAction) {
       throw new Error(`${provider.agent} does not support steer`);
@@ -1142,14 +1200,18 @@ export class NativeAgentPromptDispatch {
           logicalSessionKey: session.logicalSessionKey,
         },
         () =>
-          this.host.storage.dispatchNativeAgentSteerOnce(key, pending, () =>
-            provider.performSessionAction!(providerSessionId, {
-              kind: "steer",
-              text: pending.text,
-              requestId: pending.requestId,
-              expectedRunId: pending.expectedRunId,
-              ...(pending.origin ? { origin: pending.origin } : {}),
-            }),
+          this.host.storage.dispatchNativeAgentSteerOnce(
+            key,
+            pending,
+            () =>
+              provider.performSessionAction!(providerSessionId, {
+                kind: "steer",
+                text: pending.text,
+                requestId: pending.requestId,
+                expectedRunId: pending.expectedRunId,
+                ...(pending.origin ? { origin: pending.origin } : {}),
+              }),
+            stillEligible,
           ),
         // A state read that starts before this steer must still see it when
         // it hands off its identity write (`progressive-session-state.ts`).
@@ -1243,6 +1305,8 @@ export class NativeAgentPromptDispatch {
     const goalCarrier =
       recovery || goalText === undefined ? undefined : queuedGoalCarrier(goalText, goalRequestId);
     input = await this.host.trustedSessionInput(input, !mailInject && !recovery);
+    const userPrompt =
+      input.owner?.kind === "coordinator" ? stripCoordinatorContext(input.prompt) : "";
     const coordinatorContextRevision =
       input.owner?.kind === "coordinator"
         ? Number(input.prompt.match(/Repository context revision: (\d+)/)?.[1] ?? Number.NaN)
@@ -1257,9 +1321,10 @@ export class NativeAgentPromptDispatch {
         : isProjectHomeEnvironment(home)
           ? home!.projectId
           : undefined;
-    const releaseCoordinatorTurn = checkoutProjectId
-      ? await this.host.options.beginCoordinatorTurn?.(checkoutProjectId)
-      : undefined;
+    const releaseCoordinatorTurn =
+      checkoutProjectId && checkoutProjectId !== ORKESTRATOR_WORKSPACE_ID
+        ? await this.host.options.beginCoordinatorTurn?.(checkoutProjectId)
+        : undefined;
     try {
       if (isProjectHomeEnvironment(home))
         await reconcileProjectHomeEnvironment(home!, this.host.storage);
@@ -1363,6 +1428,12 @@ export class NativeAgentPromptDispatch {
         input = { ...input, prompt: renderSuborkRequestCarrier(planned.request) };
       }
       if (commandPlan.kind === "goal") {
+        // A queued /goal yields to a draft the person returned to while the
+        // command resolved: asked last, just before the goal changes.
+        if (prepare) {
+          const preparation = await prepare(session, provider);
+          if (!preparation.dispatch || preparation.stillEligible?.() === false) return session;
+        }
         try {
           await this.host.goals.command(session, commandPlan.arguments, {
             busy: this.host.sessionTurnIsBusy(input),
@@ -1404,7 +1475,24 @@ export class NativeAgentPromptDispatch {
           session.key,
           input.requestId,
           async (durable) => {
-            await this.performCommandSessionAction(input, durable, provider, commandPlan);
+            // A queued /compact yields to a draft the person returned to; the
+            // last check sits after the status read, before the provider acts.
+            const preparation: PromptDispatchPreparation = prepare
+              ? await prepare(durable, provider)
+              : { dispatch: true };
+            if (!preparation.dispatch) return { dispatched: false as const };
+            try {
+              await this.performCommandSessionAction(
+                input,
+                durable,
+                provider,
+                commandPlan,
+                preparation.stillEligible,
+              );
+            } catch (error) {
+              if (error instanceof DispatchNoLongerEligible) return { dispatched: false as const };
+              throw error;
+            }
           },
         );
         return result.session;
@@ -1503,7 +1591,10 @@ export class NativeAgentPromptDispatch {
         .catch((error: unknown) => {
           log.warn("dispatch.attach-failed", { agent: input.agent, error: formatLogError(error) });
         });
-      await this.prepareEnvironmentFirstPrompt(input, session, provider);
+      // Decided before the send (the transcript must still be empty), committed
+      // only once the prompt is dispatched: a send withdrawn for a focused
+      // draft can be cancelled, and must not leave its text as the name.
+      const firstPromptName = await this.environmentFirstPromptName(input, session, provider);
       const commandContextBlock = userCommands?.block || leadingUserCommandContext(input.prompt);
       if (commandContextBlock) {
         input = { ...input, prompt: insertUserCommandContext(input.prompt, commandContextBlock) };
@@ -1533,6 +1624,11 @@ export class NativeAgentPromptDispatch {
       try {
         let preparation: PromptDispatchPreparation = { dispatch: true };
         let userInteractionAt: string | undefined;
+        // Set when `stillEligible` withdrew the send before the provider call.
+        let withdrawn = false;
+        // What admission wrote to a coordinator conversation, and what it
+        // replaced, so a proven pre-send withdrawal can put it back.
+        let coordinatorTurnWrite: CoordinatorTurnWrite | undefined;
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
@@ -1614,6 +1710,11 @@ export class NativeAgentPromptDispatch {
                 opening?.mode,
                 hasAttachments,
               );
+              // Nothing below awaits before the send, so this answer holds
+              // for the prompt the provider receives.
+              if (preparation.dispatch && preparation.stillEligible?.() === false) {
+                throw new DispatchNoLongerEligible();
+              }
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
                 // Set only by the coordinator trust boundary (network-bytes 3007).
@@ -1729,6 +1830,11 @@ export class NativeAgentPromptDispatch {
                     .catch(() => undefined);
                 }
               }
+              // Cleanup above settled the turn as rejected; nothing was sent.
+              if (error instanceof DispatchNoLongerEligible) {
+                withdrawn = true;
+                return { dispatched: false as const };
+              }
               if (
                 mailInject &&
                 error instanceof ProviderUnavailableError &&
@@ -1803,6 +1909,15 @@ export class NativeAgentPromptDispatch {
             }
             if (input.owner?.kind === "coordinator") {
               const owner = input.owner;
+              const requestedMergeUrl = turnMayRequestMerge({
+                userInteraction: input.userInteraction === true,
+                mailInject,
+                recovery,
+                pendingDispatch: Boolean(durable.pendingDispatch),
+                signInResend: Boolean(input.signInResendOf),
+              })
+                ? await requestedProjectMerge(this.host.storage, owner.projectId, userPrompt)
+                : undefined;
               const conversationId = coordinatorConversationIdFromRuntimeId(input.environmentId);
               const startedAt = new Date(this.host.now()).toISOString();
               // The user's own device's zone, for self-timers' absolute times.
@@ -1810,27 +1925,50 @@ export class NativeAgentPromptDispatch {
                 userTurn && isValidTimeZone(input.clientTimeZone)
                   ? input.clientTimeZone
                   : undefined;
+              const origin = userTurn ? ("user" as const) : ("mail" as const);
+              // Only an admitted user turn changes the directory.
+              // A queued request must not redirect the turn still running.
+              const writesHomeMachineFilter = (conversation: { role?: string }) =>
+                userTurn &&
+                owner.projectId === ORKESTRATOR_WORKSPACE_ID &&
+                conversation.role === "main";
               await this.host.storage.coordinators.mutateCoordinatorWorkspace(
                 owner.projectId,
                 (workspace) => {
-                  if (
-                    !workspace ||
-                    workspace.id !== owner.coordinatorId ||
-                    !workspace.conversations.some(
-                      (conversation) =>
-                        conversation.id === conversationId && !conversation.closedAt,
-                    )
-                  ) {
+                  const current = workspace?.conversations.find(
+                    (conversation) => conversation.id === conversationId && !conversation.closedAt,
+                  );
+                  if (!workspace || workspace.id !== owner.coordinatorId || !current) {
                     throw new PromptRejectedError("The coordinator conversation is unavailable");
                   }
+                  coordinatorTurnWrite = {
+                    projectId: owner.projectId,
+                    coordinatorId: owner.coordinatorId,
+                    conversationId: current.id,
+                    origin,
+                    startedAt,
+                    previous: {
+                      lastTurnOrigin: current.lastTurnOrigin,
+                      lastTurnStartedAt: current.lastTurnStartedAt,
+                      lastUserTurnStartedAt: current.lastUserTurnStartedAt,
+                      requestedMergeUrl: current.requestedMergeUrl,
+                      ...(writesHomeMachineFilter(current)
+                        ? { homeMachineFilter: current.homeMachineFilter }
+                        : {}),
+                    },
+                  };
                   return {
                     ...workspace,
                     conversations: workspace.conversations.map((conversation) =>
                       conversation.id === conversationId
                         ? {
                             ...conversation,
-                            lastTurnOrigin: userTurn ? ("user" as const) : ("mail" as const),
+                            requestedMergeUrl,
+                            lastTurnOrigin: origin,
                             lastTurnStartedAt: startedAt,
+                            ...(writesHomeMachineFilter(conversation)
+                              ? { homeMachineFilter: input.machineFilter ?? [] }
+                              : {}),
                             // Mail turns keep the user's last prompt time
                             // (the sidebar's "Most recent" project order).
                             lastUserTurnStartedAt: userTurn
@@ -1851,6 +1989,15 @@ export class NativeAgentPromptDispatch {
             return this.host.applySessionHeldDispatchModel(input, durable, provider);
           },
         );
+        // Nothing reached the provider: undo the turn authority admission
+        // recorded, unless a later attempt has since written its own.
+        // Rejections and ambiguous sends keep it (see admission above).
+        if (!result.dispatched && withdrawn && coordinatorTurnWrite) {
+          await this.restoreWithdrawnCoordinatorTurn(coordinatorTurnWrite);
+        }
+        if (result.dispatched && firstPromptName !== undefined) {
+          await this.nameEnvironmentFromFirstPrompt(input.environmentId, firstPromptName);
+        }
         if (result.dispatched && userInteractionAt) {
           await this.host.storage.recordEnvironmentInteraction(
             input.environmentId,
@@ -1968,11 +2115,12 @@ export class NativeAgentPromptDispatch {
    * local request journal alone does not prove that this is the conversation's
    * first prompt. Naming failure remains cosmetic and never blocks dispatch.
    */
-  private async prepareEnvironmentFirstPrompt(
+  /** The text to name the environment from, when this is its first prompt. */
+  private async environmentFirstPromptName(
     input: DispatchNativeAgentPromptInput,
     session: PersistedNativeAgentSession,
     provider: NativeAgentRuntimeProvider,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     if ((session.dispatchedRequestIds?.length ?? 0) > 0 || !nonBlank(input.prompt)) return;
     try {
       const environment = await this.host.storage.getEnvironment(input.environmentId);
@@ -1981,18 +2129,31 @@ export class NativeAgentPromptDispatch {
       // that can bound the read.
       const messages = await provider.messages(session.providerSessionId, { limit: 1 });
       if (messages.length > 0) return;
-      await this.host.invoke("prepare_environment_first_prompt", {
-        environmentId: input.environmentId,
-        // A goal's first turn is a carrier. Name the environment from what the
-        // person asked for, not from its framing.
-        prompt:
-          parseGoalCarrier(input.prompt)?.objective ??
-          parseSuborkRequestCarrier(input.prompt)?.request ??
-          input.prompt,
-      });
+      // A goal's first turn is a carrier. Name the environment from what the
+      // person asked for, not from its framing.
+      return (
+        parseGoalCarrier(input.prompt)?.objective ??
+        parseSuborkRequestCarrier(input.prompt)?.request ??
+        input.prompt
+      );
     } catch (error) {
       log.warn("naming.prepare-failed", {
         environmentId: input.environmentId,
+        error: formatLogError(error, { message: false }),
+      });
+      return undefined;
+    }
+  }
+
+  private async nameEnvironmentFromFirstPrompt(
+    environmentId: string,
+    prompt: string,
+  ): Promise<void> {
+    try {
+      await this.host.invoke("prepare_environment_first_prompt", { environmentId, prompt });
+    } catch (error) {
+      log.warn("naming.prepare-failed", {
+        environmentId,
         error: formatLogError(error, { message: false }),
       });
     }
@@ -2137,11 +2298,29 @@ export class NativeAgentPromptDispatch {
   }
 
   /** Run a command that resolved to an Orkestrator session action. */
+  private async restoreWithdrawnCoordinatorTurn(write: CoordinatorTurnWrite): Promise<void> {
+    await this.host.storage.coordinators.mutateCoordinatorWorkspace(write.projectId, (workspace) =>
+      workspace && workspace.id === write.coordinatorId
+        ? {
+            ...workspace,
+            conversations: workspace.conversations.map((conversation) =>
+              conversation.id === write.conversationId &&
+              conversation.lastTurnOrigin === write.origin &&
+              conversation.lastTurnStartedAt === write.startedAt
+                ? { ...conversation, ...write.previous }
+                : conversation,
+            ),
+          }
+        : workspace,
+    );
+  }
+
   private async performCommandSessionAction(
     input: DispatchNativeAgentPromptInput,
     session: PersistedNativeAgentSession,
     provider: NativeAgentRuntimeProvider,
     plan: Extract<CommandDispatchPlan, { kind: "session-action" }>,
+    stillEligible?: () => boolean,
   ): Promise<void> {
     const label = AGENT_PLATFORM_LABELS[input.agent] ?? input.agent;
     if (!nativeCapabilities(input.agent).actions?.compact || !provider.performSessionAction) {
@@ -2161,6 +2340,7 @@ export class NativeAgentPromptDispatch {
         `/compact runs when ${label} is idle. Try again after this turn.`,
       );
     }
+    if (stillEligible?.() === false) throw new DispatchNoLongerEligible();
     const outcome = await provider.performSessionAction(session.providerSessionId, {
       kind: plan.action,
       ...(plan.instructions ? { instructions: plan.instructions } : {}),

@@ -26,6 +26,14 @@ const ON_DEMAND_MODULES = [
   "components/bug-report/BugReportSheet.tsx",
   "components/debug-build/DebugBuildDialog.tsx",
   "components/federation/ProjectCopyDialog.tsx",
+  // Node action review dialogs show only while such a request is pending.
+  "components/federation/AgentsMdApprovalDialog.tsx",
+  "components/federation/RootChangesApprovalDialog.tsx",
+  "components/federation/WorkerQuestionApprovalDialog.tsx",
+  "../../../packages/protocol/src/agents-md-orkestrator.ts",
+  // `worker-question-relay.ts` is not listed: the action request watcher
+  // (`lib/portal/action-request-rows.ts`) parses each pending relay at startup
+  // so a malformed one is announced and never offered to its dialog.
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -42,6 +50,9 @@ const ON_DEMAND_MODULES = [
   "components/layout/NonTargetBranchConfirmation.tsx",
   "components/layout/OpenFileSearchDialog.tsx",
   "components/launch/AgentLaunchDialog.tsx",
+  // Add project and its GitHub picker share the shell features' lazy chunk.
+  "components/projects/AddProjectDialog.tsx",
+  "components/projects/GitHubRepositoryPicker.tsx",
   "components/native-agent/AgentNativeTab.tsx",
   "components/projects/ProjectWorkspace.tsx",
   "components/pull-requests/PullRequestView.tsx",
@@ -62,6 +73,10 @@ const ON_DEMAND_MODULES = [
   // Scheduled-job time rules; a prompt dispatch loads them for the zone (`hostTimeZone`).
   "../../../packages/protocol/src/schedule-time.ts",
   "lib/chat/native-message-adapters.ts",
+  // The workflow prompt facade and the PR prompt builder; the terminal imports
+  // only the Orkestrator-script prompt, by path.
+  "prompts/index.ts",
+  "../../../packages/protocol/src/pr-prompt.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",
@@ -77,6 +92,10 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
+  // The design client and its domain load when a design surface is first used;
+  // the file tree and the delete dialog's notice reach them dynamically.
+  "lib/design-client.ts",
+  "../../../packages/protocol/src/contract/domains/design/index.ts",
   // The aggregate events barrel names every domain's events: shell code
   // imports the one domain's `events` it listens to (plan item 3003). The
   // annotation and MCP vocabularies are only reached through features.
@@ -126,9 +145,36 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * tab actions put the native-sessions `tab-actions.ts` contract on the eager
  * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
  * prompt dispatch needs only for `hostTimeZone`, on first send left 903
- * modules and 7,758,209 bytes under the unchanged budget.
+ * modules and 7,758,209 bytes under the unchanged budget. Main at f4f3297a4
+ * measured 900 modules and 7,783,340 bytes: the environment-open timing
+ * (`open-timing.ts`, about 16 KB with its protocol module) is called by the
+ * transport clients from the first selection, so it cannot load on demand.
+ * Loading the Add project dialog and its GitHub picker (about 42 KB) with
+ * the on-demand shell features left 896 modules and 7,737,519 bytes under
+ * the unchanged budget.
+ * With the Orkestrator navbar branch, main at f4f3297a4 measured 901 modules
+ * and 7,786,364 bytes, over the bytes. Loading the three node action review
+ * dialogs (AGENTS.md, root changes, worker question) and their protocol
+ * modules when a request of that kind is pending left 895 modules and
+ * 7,709,184 bytes. Merged with main's on-demand Add project dialog, the
+ * graph measures 888 modules and 7,645,002 bytes; the budget is that figure
+ * plus one module, the bytes rounded up to the next 10,000. That figure
+ * includes the terminal importing its one prompt builder by path: through
+ * the `prompts` facade, which also pulls in the 17 KB PR prompt, the graph
+ * measures 891 modules and 7,663,363 bytes.
+ * Loading the design client and its contract domain (about 52 KB, reached
+ * eagerly from the file tree's design-file open and the delete dialog's
+ * design notice) on first use, merged with main at 319aa7682, left 884
+ * modules and 7,607,251 bytes; the budget is that figure plus one module, the
+ * bytes rounded up to the next 10,000.
+ * The approval popup branch watches every node's pending action requests from
+ * startup and checks each row before a review dialog can show it
+ * (`lib/portal/action-requests.ts`, `action-request-rows.ts` and the worker
+ * question and project-home message parsers, about 27 KB). Merged with main
+ * at 0a567fb42, the graph measures 888 modules and 7,640,701 bytes; the budget
+ * is that figure plus one module, the bytes rounded up to the next 10,000.
  */
-const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
+const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

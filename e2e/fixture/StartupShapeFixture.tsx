@@ -1,7 +1,16 @@
+import { DOMAIN_CLIENTS } from "@orkestrator/protocol/contract/client-adapters";
 import { useEffect, useState } from "react";
 import { createDefaultAppConfig } from "@orkestrator/protocol/app-config-defaults";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
+import {
+  toNodeEnvironmentSummary,
+  toNodeProjectSummary,
+} from "@orkestrator/protocol/node-summaries";
+import { FederationProvider } from "../../apps/web/src/components/federation/FederationProvider";
+import { AppShell } from "../../apps/web/src/components/layout/AppShell";
+import { TerminalProvider } from "../../apps/web/src/contexts";
+import { DockerAvailabilityProvider } from "../../apps/web/src/contexts/DockerAvailabilityContext";
 import { InTreeWorkspace } from "../../apps/web/src/components/federation/InTreeWorkspace";
 import { TooltipProvider } from "../../apps/web/src/components/ui/tooltip";
 import {
@@ -86,6 +95,77 @@ const layout = {
   revision: 1,
 };
 
+// Same project and environment ids on both nodes, with distinct PRs.
+const shell = new URLSearchParams(location.search).has("shell");
+// `?holdMerge` keeps the leaf's merge pending until the spec settles it.
+const holdMerge = new URLSearchParams(location.search).has("holdMerge");
+type LeafMergeSettlement = { error: string } | { result: Record<string, unknown> };
+declare global {
+  interface Window {
+    settleLeafMerge?: (settlement: LeafMergeSettlement) => void;
+  }
+}
+function leafMergeResponse(): unknown {
+  if (!holdMerge) return { outcome: "merged", cleanupOutcome: "not-requested" };
+  return new Promise((resolve, reject) => {
+    window.settleLeafMerge = (settlement) => {
+      delete window.settleLeafMerge;
+      if ("error" in settlement) reject(new Error(settlement.error));
+      else resolve(settlement.result);
+    };
+  });
+}
+function pullRequest(name: string, number: number): Environment {
+  return {
+    ...liveEnvironment,
+    name,
+    branch: name,
+    prState: "open",
+    prUrl: "https://github.com/acme/demo/pull/" + number,
+    prBaseBranch: "main",
+    hasMergeConflicts: false,
+  };
+}
+// `?leafNoPr` leaves the leaf's environment without a pull request, so its
+// toolbar offers Create PR and the target branch chooser.
+const leaf = new URLSearchParams(location.search).has("leafNoPr")
+  ? { ...liveEnvironment, name: "leaf-feature", branch: "leaf-feature" }
+  : pullRequest("leaf-feature", 42);
+const local = pullRequest("command-feature", 17);
+
+function installShellBackend(selfId: BackendId) {
+  const summary = {
+    nodeId,
+    available: true,
+    freshness: "current",
+    loadedAt: Date.now(),
+    view: {
+      nodeId,
+      displayName: "Leaf",
+      enabled: true,
+      colorToken: "teal",
+      connection: { state: "connected" },
+    },
+    projects: [toNodeProjectSummary(nodeId, project, 0)],
+    environments: [toNodeEnvironmentSummary(nodeId, leaf, 0)],
+  };
+  const answers: Record<string, unknown> = {
+    get_node_summaries: { selfId, nodes: [summary] },
+    get_node_status: { nodeId: selfId, mode: "command" },
+    get_backend_profile: { displayName: "Command", colorToken: "blue", revision: 1 },
+    get_projects: [project],
+    get_environments: [local],
+    get_environment_snapshots: [local],
+    get_config: createDefaultAppConfig(),
+    check_docker_available: false,
+  };
+  window.orkestrator = {
+    ...window.orkestrator!,
+    listen: () => () => {},
+    invoke: async <T,>(command: string) => (answers[command] ?? new Promise(() => {})) as T,
+  };
+}
+
 /** Drives the real in-tree workspace gate with a held authoritative environment read. */
 export function StartupShapeFixture() {
   const windowScope = useWindowScope();
@@ -93,6 +173,10 @@ export function StartupShapeFixture() {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     let active = true;
+    if (shell) {
+      installShellBackend(windowScope.commandScope().nodeId);
+      read.resolve([leaf]);
+    }
     const chrome = useFilesPanelChromeStore.getState();
     useFilesPanelChromeStore.setState({
       isOpen: new URLSearchParams(location.search).has("files"),
@@ -107,7 +191,31 @@ export function StartupShapeFixture() {
             role: "leaf",
             client: new FakeNodeClient({
               nodeId,
+              domains: shell
+                ? Object.fromEntries(
+                    DOMAIN_CLIENTS.map(({ domain }) => [
+                      domain.name,
+                      { min: domain.min, max: domain.version },
+                    ]),
+                  )
+                : null,
               invoke: {
+                merge_environment_pr: (args: Record<string, unknown>) => {
+                  document.body.dataset.leafMerge = JSON.stringify(args);
+                  return leafMergeResponse();
+                },
+                get_git_workflow: {
+                  canStart: true,
+                  busy: false,
+                  installationId: "fixture-installation",
+                  namespace: "fixture",
+                  operation: null,
+                },
+                // Records what the leaf was asked to start, then refuses it.
+                start_git_workflow: (args: Record<string, unknown>) => {
+                  document.body.dataset.leafGitWorkflow = JSON.stringify(args);
+                  throw new Error("The fixture does not start workflows.");
+                },
                 get_projects: [project],
                 get_environments: () => read.promise,
                 get_environment_snapshots: () => read.promise,
@@ -169,6 +277,22 @@ export function StartupShapeFixture() {
     };
   }, [read, windowScope]);
 
+  if (shell)
+    return (
+      ready && (
+        <div className="h-dvh bg-background text-foreground">
+          <TooltipProvider>
+            <FederationProvider>
+              <TerminalProvider>
+                <DockerAvailabilityProvider available={false}>
+                  <AppShell />
+                </DockerAvailabilityProvider>
+              </TerminalProvider>
+            </FederationProvider>
+          </TooltipProvider>
+        </div>
+      )
+    );
   return (
     <TooltipProvider>
       <button type="button" onClick={() => read.resolve([liveEnvironment])}>

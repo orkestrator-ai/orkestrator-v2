@@ -767,7 +767,7 @@ const REFUSALS = {
     mcp: (tool: string) => `This coordinator cannot use ${tool}. ${COORDINATOR_WORKER_OFFER}`,
     unsandboxed: `Coordinator commands may not run outside the sandbox. ${COORDINATOR_WORKER_OFFER}`,
     dataDirectory:
-      "Coordinators cannot read Orkestrator's data directory, which holds credentials with wider authority than this conversation. This conversation's own tool results, memory and attachments stay readable.",
+      "Coordinators cannot read Orkestrator's data directory, which holds credentials with wider authority than this conversation. A search or listing rooted at a directory that contains it (such as the home directory) is refused too: give Grep or Glob a path to a specific subdirectory instead. This conversation's own tool results, memory and attachments stay readable.",
   },
   "read-only": {
     composition:

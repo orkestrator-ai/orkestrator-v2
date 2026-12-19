@@ -680,6 +680,17 @@ export const editCoordinatorWorkerTabCommand = defineCommand({
   critical: [],
 });
 
+export const mergeCoordinatorPrCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "merge_coordinator_pr",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ scope: optionalUnknown, number: Schema.Int }),
+  result: Schema.Struct({ url: Schema.String, method: Schema.String, sha: Schema.String }),
+  critical: [],
+});
+
 /** The Create PR button for a worker. */
 export const createCoordinatorPrCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1211,6 +1222,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   launchCoordinatorTerminalCommand,
   openCoordinatorBrowserCommand,
   editCoordinatorWorkerTabCommand,
+  mergeCoordinatorPrCommand,
   createCoordinatorPrCommand,
   resolveCoordinatorConflictsCommand,
   launchCoordinatorFeaturePlanCommand,

@@ -34,9 +34,9 @@ import { checkoutEnv, withTerminationSignals } from "./recurring-live-ab";
  * 2. Deliveries: it sends `--deliveries` messages one at a time. Each must be
  *    typed into the tab (`injectedAt`) and reach the fake model exactly once,
  *    and the tab must go idle again. The counters are read on either side.
- * 3. Draft hold: it saves a compose draft on the tab, sends one more message,
- *    checks that it is not typed and never reaches the model, deletes the
- *    draft and checks that the message is then delivered.
+ * 3. Draft hold: it saves a draft, reports focus and sends one more message.
+ *    It checks that the message waits until focus leaves, then reaches the
+ *    model while the draft is still saved.
  *
  * Afterwards it stops the tab's tmux session and restores the two Claude
  * files it changed. Stopping and resetting the profile is the caller's.
@@ -633,10 +633,19 @@ export async function runMailBenchmark(
 
     log("draft hold");
     await saveDraft();
+    const editorId = randomUUID();
+    let sequence = 0;
+    const reportFocus = (key: string | null) =>
+      gateway.invoke("report_mail_draft_focus", { editorId, sequence: ++sequence, draftKey: key });
+    await reportFocus(draftKey);
     const heldMarker = `bg15-${run}-held`;
     const heldSentAt = Date.now();
     const heldId = await send(heldMarker);
-    await sleep(15_000);
+    // Cover a full 15 seconds, longer than one focus report lasts.
+    for (const delay of [4_000, 4_000, 4_000, 3_000]) {
+      await reportFocus(draftKey);
+      await sleep(delay);
+    }
     const held = await mailStatus(heldId);
     const heldResult: Record<string, unknown> = {
       typedWhileDraft: Boolean(held.injectedAt),
@@ -644,9 +653,10 @@ export async function runMailBenchmark(
       placement: held.placement ?? null,
       placementReason: held.placementReason ?? null,
     };
-    await gateway.invoke("delete_compose_draft", { draftKey });
+    await reportFocus(null);
     const released = await deliver(heldMarker, heldId, heldSentAt);
-    heldResult.afterDraftDeleted = released;
+    heldResult.afterFocusReleased = released;
+    await gateway.invoke("delete_compose_draft", { draftKey });
     result.draftHold = heldResult;
     result.modelCallsTotal = fake.calls().length;
     signal?.throwIfAborted();

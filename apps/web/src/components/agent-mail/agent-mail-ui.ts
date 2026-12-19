@@ -93,7 +93,7 @@ export function deliverNowNotice(
     case "draft":
       return {
         title: "Delivery is still waiting",
-        description: "You have unsent text in the composer.",
+        description: "Click outside the message box to allow delivery and keep your draft.",
       };
     default:
       return {

@@ -118,6 +118,7 @@ export type CoordinatorContextDelegation =
       kind: "main";
       /** The base branch whose latest commit workers start from. */
       baseBranch: string;
+      authorizedMerge?: "off" | "on-request" | "autonomous";
       schedulingEnabled: boolean;
       waitingOn?: CoordinatorWaitingOn | null;
     }
@@ -172,7 +173,7 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
     `${COORDINATOR_PARALLEL_WORK_RULE}\n` +
     `Actions: launch_multi_review runs the Multi Review button action; open_multi_review and open_multi_review_address_findings show saved work. ${COORDINATOR_REQUEST_ID_RULE} Inspect outcome, ui and recovery before reporting completion.\n` +
-    `Workers: check a worker's work with get_worker_changes (commits, changed and uncommitted files, diff; local or container), not only its report. To try an alternative from where a worker got to, fork_worker starts a new worker from its last commit.\n` +
+    `Workers: verify reports with get_worker_changes (commits, files, diff). fork_worker starts from a worker's last commit.\n` +
     // Workers start where a normal environment would: the latest commit of the
     // configured base branch, not wherever this checkout happens to be.
     `Launch base: every launch_environment call must include baseBranch and baseCommit. By default start workers from the latest commit of the base branch ${bounded(delegation.baseBranch, MAX_PATH_LENGTH)}: call get_launch_options and pass coordinatorBase.baseBranch and coordinatorBase.baseCommit unchanged. ` +
@@ -180,6 +181,12 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
     `${COORDINATOR_WORKER_PROMPT_FORMAT_RULE}\n` +
     `${COORDINATOR_LAUNCH_DEFAULTS_RULE}\n` +
     `${COORDINATOR_PR_RULE}\n` +
+    (delegation.authorizedMerge === "on-request" || delegation.authorizedMerge === "autonomous"
+      ? (delegation.authorizedMerge === "on-request"
+          ? "Authorized merge is On request. Only merge the specific PR explicitly requested this turn (Merge PR #42). On readiness notify and wait. "
+          : "Authorized merge is Autonomous. Merge ready PRs you or a pipeline raised here without asking. Follow through to completion. ") +
+        "Use only github_write kind merge. Report PR, method and commit or refusal.\n"
+      : "Authorized merge is Off. Never merge a pull request. Explain the project disallows it.\n") +
     `${COORDINATOR_VALIDATION_RULE}\n` +
     `${COORDINATOR_AGENTS_MD_RULE}\n` +
     (delegation.schedulingEnabled ? `${COORDINATOR_TIMERS_AND_ACCOUNTS_RULE}\n` : "") +

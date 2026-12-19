@@ -1,3 +1,5 @@
+import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { useMachineViewStore } from "@/stores/machineViewStore";
 import { hostTimeZone } from "@orkestrator/protocol/schedule-time";
 import { afterEach, describe, expect, test, type Mock } from "bun:test";
 import { invoke } from "@/lib/native/backend";
@@ -72,6 +74,35 @@ describe("native command wrappers", () => {
       clientTimeZone: hostTimeZone(),
       userInteraction: true,
     });
+  });
+
+  test("coordinator sends and queued messages capture the sending window's current filter", async () => {
+    const environmentId = coordinatorRuntimeId("home", "main");
+    const previous = useMachineViewStore.getState().machineFilter;
+    try {
+      useMachineViewStore.getState().setMachineFilter(["bk_first"]);
+      await dispatchNativeAgentIntent({
+        environmentId,
+        agent: "codex",
+        logicalSessionKey: "k",
+        prompt: "List projects",
+        requestId: "req-home",
+      });
+      expect(invokeMock).toHaveBeenLastCalledWith(
+        "dispatch_native_agent_intent",
+        expect.objectContaining({ machineFilter: ["bk_first"] }),
+      );
+      useMachineViewStore.getState().setMachineFilter(["bk_second"]);
+      await enqueuePromptQueueMessage("q", environmentId, { id: "next", text: "List again" });
+      expect(invokeMock).toHaveBeenLastCalledWith(
+        "enqueue_prompt_queue_message",
+        expect.objectContaining({
+          message: { id: "next", text: "List again", machineFilter: ["bk_second"] },
+        }),
+      );
+    } finally {
+      useMachineViewStore.getState().setMachineFilter(previous);
+    }
   });
 
   test("queued messages keep their command intent", async () => {

@@ -361,7 +361,7 @@ export function registerCoordinatorWorkflowTools(
     {
       title: "Start a structured build pipeline",
       description:
-        "Start the durable build/review/verify/PR workflow (build pipeline) in a new pipeline environment. This is the default for any work whose whole spec is known (a ticket, or settled with the user). Omit agentType, steps, reviewers and reviewPreparation to run the Build button's saved defaults for every step (agents, models, reviewers). Override one only when the user has asked for a specific agent, model, effort or reviewer set, or has given instructions for a step; any field you leave out keeps its saved default. Delivery follows the ticket's delivery policy when Verify passes (none means open-pr): set it on the ticket; push-no-pr pushes and stops, with no automatic review.",
+        "Start the durable build/review/verify/PR workflow (build pipeline) in a new pipeline environment. This is the default for any work whose whole spec is known (a ticket, or settled with the user). Omit agentType, steps, reviewers and reviewPreparation to run the Build button's saved defaults for every step (agents, models, reviewers). Override one only when the user has asked for a specific agent, model, effort or reviewer set, or has given instructions for a step; any field you leave out keeps its saved default. Delivery follows the ticket's delivery policy when Verify passes (none means open-pr): set it on the ticket; push-no-pr pushes and stops, with no automatic review. Only the coordinator can merge a ready pipeline PR under Authorized merge.",
       inputSchema: toolInput(
         Schema.Struct({
           requestId: str({ trim: true, min: 1, max: 256 }),

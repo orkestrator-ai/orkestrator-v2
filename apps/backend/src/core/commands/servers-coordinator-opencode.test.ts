@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { ORKESTRATOR_WORKSPACE_ID, coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import { BackendRuntime } from "../backend-runtime.js";
 import type { CommandContext } from "./context.js";
 import { stopLocalServerUnlocked } from "./local-server-lifecycle.js";
@@ -86,9 +86,11 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     options: {
       mode?: "off" | "search";
       servers?: { name: string; url: string }[];
+      /** The Orkestrator home conversation instead of a project's coordinator. */
+      home?: boolean;
     } = {},
   ) {
-    const { mode = "off", servers } = options;
+    const { mode = "off", servers, home = false } = options;
     // Research off unless a test asks: a research server is contacted to list
     // its tools, and these tests never leave the machine.
     const config = await storage.loadConfig();
@@ -97,15 +99,17 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
       coordinatorWebResearch: mode,
       ...(servers ? { coordinatorResearchMcpServers: servers } : {}),
     });
-    const project = await storage.addProject(createProject("remote", path.join(root, "checkout")));
+    const projectId = home
+      ? ORKESTRATOR_WORKSPACE_ID
+      : (await storage.addProject(createProject("remote", path.join(root, "checkout")))).id;
     const coordinator = new CoordinatorService(storage, () => ({
       enabled: true,
       running: true,
       error: null,
     }));
-    const snapshot = await coordinator.ensure(project.id);
+    const snapshot = await coordinator.ensure(projectId);
     const conversation = snapshot.workspace.conversations[0]!;
-    await coordinator.assignConversationAgent(project.id, conversation.id, "opencode");
+    await coordinator.assignConversationAgent(projectId, conversation.id, "opencode");
     const settings = { enabled: true, running: true, url: SCOPED_URL, token: "", error: null };
     const tabConnection = mock(() => ({ url: TAB_URL, token: "tab-token" }));
     const context = {
@@ -165,6 +169,33 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     const reused = await startLocalServerUnlocked(runtimeId, context, "opencode");
     expect(reused.wasRunning).toBe(true);
     expect(reused.pid).toBe(started.pid);
+  });
+
+  test("the Orkestrator home conversation attaches only the directory credential per session", async () => {
+    // The real home directory, as the Codex home launch test uses: the stand-in
+    // server only reports where it started and writes nothing there.
+    const { context, runtimeId, tabConnection } = await coordinatorContext({ home: true });
+    const started = await startLocalServerUnlocked(runtimeId, context, "opencode");
+    expect(await launched(started.port, started.authToken!)).toMatchObject({
+      policy: "coordinator-read-only",
+      protectedDataDir: storage.getDataDir(),
+      mcpUrl: null,
+      mcpToken: null,
+      cwd: await fs.realpath(os.homedir()),
+    });
+    const connection = peekOpenCode2HostServer(context, runtimeId)!;
+    expect(connection.coordinator?.policy.id).toBe("coordinator-read-only");
+    expect(connection.coordinator?.controlConnection()).toEqual({
+      url: SCOPED_URL,
+      token: "scoped-token",
+    });
+    const issue = (
+      context.controlMcp as unknown as { issueCoordinatorCredential: ReturnType<typeof mock> }
+    ).issueCoordinatorCredential;
+    expect(issue).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: ["home-projects"] }),
+    );
+    expect(tabConnection).not.toHaveBeenCalled();
   });
 
   test("stopping it revokes the credential and forgets the record", async () => {

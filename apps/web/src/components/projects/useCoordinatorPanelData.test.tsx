@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { appCommandStore } from "@/test/app-command-store";
@@ -177,6 +178,24 @@ afterEach(() => {
 beforeEach(forgetRememberedCoordinators);
 
 describe("useCoordinatorPanelData", () => {
+  test("Orkestrator rehydrates across project switches without probing home as a Git checkout", async () => {
+    const id = ORKESTRATOR_WORKSPACE_ID;
+    fake.bodies.set(id, coordinator(id, "Orkestrator"));
+    const { rerender } = render(<Harness projectId={id} />);
+    await settle();
+    expect(latest.snapshot?.workspace.projectId).toBe(id);
+    rerender(<Harness projectId="p1" />);
+    await settle();
+    expect(latest.snapshot?.workspace.projectId).toBe("p1");
+    rerender(<Harness projectId={id} />);
+    await settle();
+    await settle(GIT_STATUS_PROBE_INTERVAL_MS);
+    expect(latest.snapshot?.workspace.projectId).toBe(id);
+    expect(fake.count("get_project_git_status", "p1")).toBeGreaterThan(0);
+    expect(fake.count("get_project_git_status", id)).toBe(0);
+    expect(fake.count("fetch_project_git", id)).toBe(0);
+  });
+
   describe("freshness", () => {
     /** Fails the named background read, then lets each read and retry run. */
     async function failReads(command: string, rounds: number) {

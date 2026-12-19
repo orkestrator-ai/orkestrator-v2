@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { designApiFor, designBackendKeyFor, getCapabilities } from "@/lib/design-client";
-import { useDesignScope } from "./design-scope";
+import { useNodeScope } from "@/lib/node-scope/providers";
 
 interface Summary {
   total: number;
@@ -21,8 +20,10 @@ export function DesignEnvironmentDeletionNotice({
   environmentId: string;
   open: boolean;
 }) {
-  // The environment's node: its designs (plan item 4007).
-  const designScope = useDesignScope();
+  // The environment's node: its designs (plan item 4007), as `useDesignScope`
+  // reads it. That module loads the design client, which this notice, shown
+  // from the startup path's delete dialog, loads only once it opens.
+  const designScope = useNodeScope();
   const [summary, setSummary] = useState<Summary | null>(null);
   // Closing forgets the summary, so reopening never shows a stale count.
   const [prevOpen, setPrevOpen] = useState(open);
@@ -35,6 +36,9 @@ export function DesignEnvironmentDeletionNotice({
     let active = true;
     void (async () => {
       try {
+        const { designApiFor, designBackendKeyFor, getCapabilities } =
+          await import("@/lib/design-client");
+        if (!active) return;
         if (!(await getCapabilities(designBackendKeyFor(designScope), designScope)).library) return;
         const page = await designApiFor(designScope).library(environmentId, {
           filter: "all",

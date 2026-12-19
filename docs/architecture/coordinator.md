@@ -115,9 +115,9 @@ The user's explicit `!` commands still run as the user in the command node's
 home directory (`userCommandLocation`), independently of the agent's tools.
 
 When Control MCP is running, only the main home conversation's credential
-also carries the project directory (`home-projects`). It adds two read-only
-tools, `list_visible_projects` and `resolve_project_coordinator`, served by
-the same home server. Each read rebuilds the directory from
+also carries the project directory (`home-projects`). It adds three read-only
+tools, `list_visible_projects`, `resolve_project_coordinator` and
+`get_project_status`, served by the same home server. Each read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
 portal layout. The sidebar and these tools share the grouping and selection
 functions in `packages/protocol/src/repository-list.ts`. The sending window's
@@ -136,13 +136,32 @@ and resolution falls back to the next current copy.
 A repository key identifies the group, or a node-qualified project key
 identifies a project without a repository. Resolve the key again before
 contact. The result names the node, project and main role, so it never pins
-a conversation that might later become a side agent. Neither tool starts a
+a conversation that might later become a side agent. None of these tools starts a
 coordinator or sends mail. A missing group returns `unavailable`.
 
-Home conversations have no project coordinator directives or project tools.
-A side conversation gets no project directory and is told it is a side agent
-beside Orkestrator (`orkestratorHomeRules`). Pull request links it shows are
-not watched. The renderer skips the report and the backend answers
+For a status question, `get_project_status` reads up to four exact keys and
+three visible copies per key per page, grouped by project and machine.
+Each remote inventory is checked again once per call before reading that
+machine's project records. The tool reads environment snapshots with PR
+monitor health, pipeline list rows and tickets. Each section reports totals
+and up to six active or recent items. A pipeline counts as active in any
+phase short of paused, complete or failed, so a stalled build or one still
+setting up is never pushed out by newer finished ones; `working` and
+`stalled` say whether its agents are in flight. An unavailable section is
+null. A failed machine or project is identified alongside the other results.
+Coordinator activity is optional enrichment: when only it fails, the plain
+project inventory still confirms each copy and `coordinatorActivity` is null
+(unknown, not idle). When the directory itself cannot be read, every key is
+`unavailable` and the result carries an `error` saying so. `copyCount` gives
+each key's visible copies, and an offset past them returns no copies without
+marking the project unavailable. PR confirmation comes from the owning
+monitor and ticket checks are the last recorded results. No workspace needs
+to be open.
+
+Home conversations have no project coordinator directives or project action
+tools. A side conversation gets no project directory and is told it is a side
+agent beside Orkestrator (`orkestratorHomeRules`). Pull request links it shows
+are not watched. The renderer skips the report and the backend answers
 `no-repository` in band.
 
 One workspace is persisted per project and one for Orkestrator: conversations, selected tab, immutable

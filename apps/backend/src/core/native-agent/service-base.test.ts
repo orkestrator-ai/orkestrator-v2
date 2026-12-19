@@ -2908,6 +2908,7 @@ describe("NativeAgentService", () => {
       expect(mainPrompt).toContain("list_home_machines");
       expect(mainPrompt).toContain("read_home_file");
       expect(mainPrompt).toContain("resolve_project_coordinator");
+      expect(mainPrompt).toContain("get_project_status");
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(id))?.conversations[0]
           ?.homeMachineFilter,
@@ -2931,6 +2932,7 @@ describe("NativeAgentService", () => {
       expect(sidePrompt).toContain(`You are ${side.title}, a side agent beside Orkestrator`);
       expect(sidePrompt).not.toContain("You are Orkestrator, the top-level coordinator");
       expect(sidePrompt).not.toContain("resolve_project_coordinator");
+      expect(sidePrompt).not.toContain("get_project_status");
       expect(sidePrompt).not.toContain(nodeLine);
 
       const homeFilters = async () =>

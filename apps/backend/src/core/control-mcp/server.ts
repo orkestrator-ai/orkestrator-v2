@@ -1,3 +1,4 @@
+import { HOME_STATUS_READS } from "./home-status.js";
 import { CREDENTIAL_HUMAN_ONLY_COMMANDS } from "@orkestrator/protocol/contract/domains/config";
 import { GITHUB_ANY_REPOSITORY_WRITE_COMMANDS } from "@orkestrator/protocol/contract/domains/pull-requests";
 import { StorageService } from "../storage/service.js";
@@ -58,7 +59,9 @@ const MAX_COORDINATOR_CREDENTIALS = 512;
 /**
  * The only backend commands an Orkestrator home credential reaches, per
  * capability: the home-folder tools (`home-tools.ts`) and the visible project
- * directory (`home-projects.ts`). Nothing project-scoped or mutating.
+ * directory with its status reads (`home-projects.ts`, `home-status.ts`).
+ * Nothing mutating. The status reads take other projects' ids, which the
+ * status tool supplies only from the freshly filtered directory.
  */
 const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   home: ["list_nodes", "get_node_status", "read_orkestrator_home"],
@@ -68,8 +71,23 @@ const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
     "get_node_summaries",
     "get_projects",
     "get_backend_profile",
+    ...HOME_STATUS_READS,
   ],
 };
+/** What the status tool asks a connected node for, through `invoke_on_node`. */
+const HOME_ROUTED_READS: ReadonlySet<string> = new Set(["get_projects", ...HOME_STATUS_READS]);
+
+function homeCommandGranted(
+  capabilities: readonly string[],
+  command: string,
+  args: Record<string, unknown>,
+): boolean {
+  if (command === "invoke_on_node")
+    return capabilities.includes("home-projects") && HOME_ROUTED_READS.has(String(args.command));
+  return Object.entries(HOME_CAPABILITY_COMMANDS).some(
+    ([capability, commands]) => capabilities.includes(capability) && commands.includes(command),
+  );
+}
 
 export type ControlMcpInfo = {
   url: string;
@@ -583,13 +601,13 @@ export class ControlMcpServer {
       options?: InvokeOptions,
     ) => {
       if (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) {
-        if (
-          !Object.entries(HOME_CAPABILITY_COMMANDS).some(
-            ([capability, commands]) =>
-              coordinatorScope.capabilities.includes(capability) && commands.includes(command),
-          )
-        )
-          throw new Error("Coordinator capability denied");
+        if (!homeCommandGranted(coordinatorScope.capabilities, command, args))
+          // Home has no project of its own, so any project it names is another's.
+          throw new Error(
+            typeof args.projectId === "string"
+              ? "Coordinator credential cannot access another project"
+              : "Coordinator capability denied",
+          );
         return this.invoke<T>(command, args, options);
       }
       const projectId = typeof args.projectId === "string" ? args.projectId : undefined;

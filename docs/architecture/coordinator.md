@@ -1319,10 +1319,9 @@ through the one channel the CLI still honours, the inline plugin set
   in `ORKESTRATOR_COORDINATOR_CLAUDE_USER_SKILLS_DIR` because the bridge's own
   `CLAUDE_CONFIG_DIR` is the private one. `project-skills` mirrors the
   coordinator's own checkout's `.claude/skills`, the project's main checkout,
-  whether or not git tracks it. A skill there that git does not track (an
-  ignored or uncommitted one) reaches the coordinator but not a worker in a
-  worktree, which has only tracked files. This repository tracks its skills,
-  the release skill included. Their skills are listed as
+  whether or not git tracks it. This repository ignores `.claude/`, so a skill
+  there that is not force-tracked reaches the coordinator but not a worker in
+  a worktree, which has only tracked files. Their skills are listed as
   `user-skills:<name>` and `project-skills:<name>`. Worker launches never
   inherit the variable, and a read-only review turn in a worker bridge loads
   neither plugin.

@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1167,
-    "defined": 1167,
+    "commands": 1169,
+    "defined": 1169,
     "untyped": 0,
     "events": 49
   },
@@ -890,6 +890,15 @@
       "critical": [],
       "argsDigest": "sha256:5f7317f3efd10fa0394946643f410c5f83a7a2f8707554c9eae9fce06ef755e1",
       "resultDigest": "sha256:c54a434fa63a8e20b8bb6ffcfa0a446bf4c7900c8534fa72f58ea77b14c42d5c"
+    },
+    "change_github_pull_request_base": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": false,
+      "critical": ["expectedBaseRef"],
+      "argsDigest": "sha256:84b97a59f457bfb898686feb30000b4fe323a9f073f05c33623cf2b4895d8bf9",
+      "resultDigest": "sha256:a2af36ac720f9cc5512cd6389223abe36d3a8f86b0384c8d0ccf12a6fbd46e3e"
     },
     "change_github_pull_request_label": {
       "domain": "pull-requests",
@@ -6107,6 +6116,15 @@
       "critical": [],
       "argsDigest": "sha256:16acd5e6bb91732aaf9584745ca2f396298767a21a41fd5f0c5a65a2e93eb654",
       "resultDigest": "sha256:e227fc8d4a849c30d0e82eae18fb64a0cd430d4d1313cc6528664ee5e94336c5"
+    },
+    "list_github_repository_branches": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:16acd5e6bb91732aaf9584745ca2f396298767a21a41fd5f0c5a65a2e93eb654",
+      "resultDigest": "sha256:d701a9c8063b120b053961a70cf8086ea4ca46510c9fa75fc6ab356d0527f2e9"
     },
     "list_github_repository_issues": {
       "domain": "pull-requests",

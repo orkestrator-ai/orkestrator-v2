@@ -4,17 +4,13 @@ import { watch } from "node:fs";
 /**
  * Directory watches on macOS, held in a helper process.
  *
- * Bun keeps every directory watch of a process in one FSEvents stream. Each
- * `fs.watch` or `close()` makes its FSEvents thread rebuild that stream, holding
- * a lock across the calls into `fseventsd`, and the next `fs.watch` or `close()`
- * on the JavaScript thread waits for the lock. With `fseventsd` busy, as it is on
- * a Mac where agents rewrite thousands of files, one call blocks for seconds, and
- * the rebuild covers every other environment's watches too. Inside the backend
- * that stops every timer, request and child-exit callback, so a delete that
- * closes a few watches stalls everything else and is itself held up by the stall
+ * Bun shares FSEvents streams across the process. Older releases held a lock
+ * during rebuilds that could block the backend for seconds on a busy Mac
  * (docs/architecture/environment-deletion.md, "Watches and the event loop").
+ * Bun 1.5.0 releases the state lock before rebuilding, but still drops events
+ * for unrelated watches during the rebuild.
  *
- * Here those calls block a process that does nothing else. The backend only
+ * The helper isolates watch registration from the backend. The backend only
  * exchanges messages with it, so a start or close returns at once and events
  * arrive as batches. Linux keeps `fs.watch` in the backend: inotify has no shared
  * stream to rebuild, and the Linux watcher relies on synchronous errors.
@@ -23,8 +19,8 @@ import { watch } from "node:fs";
  * reports an error, and its owner falls back to polling and retries as it does
  * for any failed watch. The next start spawns a new helper.
  *
- * Bun rebuilds that one stream from "now" on every `fs.watch` and `close()`
- * (`kFSEventStreamEventIdSinceNow` in its `fs_events.rs`), so whatever happens
+ * Bun rebuilds the streams from "now" on every `fs.watch` and `close()`
+ * (`k_fs_event_stream_event_id_since_now` in its `fs_events.rs`), so whatever happens
  * under any other watch while the stream is rebuilt, about 30 ms, is lost rather
  * than delayed. The helper therefore flags every other live watch after each
  * start or close it performs, and the backend hands the flag to the watch's
@@ -48,7 +44,7 @@ export interface WatchHandle {
   established?: Promise<void>;
   /**
    * Present when events can be lost without an `error`: on macOS another watch
-   * starting or closing rebuilds the shared FSEvents stream, and changes made
+   * starting or closing rebuilds the shared FSEvents streams, and changes made
    * during the rebuild reach no watch. Called at most once per helper flush
    * ({@link WATCH_HOST_FLUSH_MS}); which paths were affected is unknown.
    */
@@ -266,7 +262,7 @@ export class WatchHost {
   /** Returns at once; a path that cannot be watched reports through `error`. */
   watch(target: string, listener: WatchListener, options: { recursive: boolean }): WatchHandle {
     // Linked worktrees share the repository's common directory and refs. Only
-    // the first subscriber and last close need to rebuild the FSEvents stream.
+    // the first subscriber and last close need to rebuild the FSEvents streams.
     const key = JSON.stringify([target, options.recursive]);
     const existing = this.directories.get(key);
     const directory: DirectoryWatch = existing ?? {

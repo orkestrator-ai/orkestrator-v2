@@ -14,6 +14,7 @@ import type { AnyCommandDef } from "@orkestrator/protocol/contract/command";
 import {
   addGitHubPullRequestCommentCommand,
   addGitHubPullRequestReviewCommentCommand,
+  changeGitHubPullRequestBaseCommand,
   changeGitHubPullRequestLabelCommand,
   getGitHubPullRequestCommand,
   getGitHubPullRequestFilePatchCommand,
@@ -21,6 +22,7 @@ import {
   getGitHubPullRequestTimelineCommand,
   listGitHubPullRequestsCommand,
   listGitHubRepositoryAssignableUsersCommand,
+  listGitHubRepositoryBranchesCommand,
   listGitHubRepositoryLabelsCommand,
   mergeGitHubPullRequestCommand,
   replyGitHubPullRequestReviewThreadCommand,
@@ -51,6 +53,7 @@ import type {
 import {
   addGitHubPullRequestComment,
   addGitHubPullRequestReviewComment,
+  changeGitHubPullRequestBase,
   changeGitHubPullRequestLabel,
   getGitHubPullRequest,
   getGitHubPullRequestFilePatch,
@@ -59,6 +62,7 @@ import {
   type GitHubPullRequestStateAction,
   listGitHubPullRequests,
   listGitHubRepositoryAssignableUsers,
+  listGitHubRepositoryBranches,
   listGitHubRepositoryLabels,
   mergeGitHubPullRequest,
   replyGitHubPullRequestReviewThread,
@@ -297,6 +301,20 @@ export function registerGitHubPullRequestCommands(
       mergeGitHubPullRequest(token, ref, input, { environments }),
     );
     if (result.merged) void refreshMonitoredPullRequest(ref, context);
+    return result;
+  });
+
+  register(listGitHubRepositoryBranchesCommand, async (args, context) => {
+    const repository = repositoryArgs(args);
+    return withGitHubToken(context, (token) => listGitHubRepositoryBranches(token, repository));
+  });
+
+  register(changeGitHubPullRequestBaseCommand, async (args, context) => {
+    const ref = refArgs(args);
+    const result = await withGitHubToken(context, (token) =>
+      changeGitHubPullRequestBase(token, ref, args.expectedBaseRef, args.baseRef),
+    );
+    void refreshMonitoredPullRequest(ref, context);
     return result;
   });
 

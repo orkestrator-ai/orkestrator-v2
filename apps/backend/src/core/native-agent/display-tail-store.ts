@@ -26,8 +26,8 @@ import {
  * The rows are read and written through the database's uncached row access
  * (`StorageDatabase.rows`) rather than its whole-store row cache: that cache
  * would hold every tail (up to 64 MiB) in memory and reload all of them
- * whenever another process commits, while a cold read here touches exactly
- * one row. Every committing write moves the store's revision, so
+ * whenever another process commits, while a cold read here fetches exactly
+ * one payload. Every committing write moves the store's revision, so
  * `storeRevision` and the database's own readers stay correct for this store.
  *
  * - put: one IMMEDIATE transaction evicts the oldest rows while the store
@@ -72,6 +72,9 @@ export interface NativeAgentDisplayTailStoreOptions {
 }
 
 export interface NativeAgentDisplayTailStoreStats {
+  /** Current persisted row count and serialized UTF-8 bytes, including pre-restart rows. */
+  tailsHeld: number;
+  bytesHeld: number;
   /** Rows parsed and validated. */
   decodes: number;
   /** Reads answered by the decoded cache after revalidation. */
@@ -84,8 +87,12 @@ export interface NativeAgentDisplayTailStoreStats {
   bytesWritten: number;
   /** Rows removed by the session or byte bound. */
   evictions: number;
+  sessionEvictions: number;
+  byteEvictions: number;
   /** Rows removed by deletes. */
   deletedRows: number;
+  /** Occupancy samples that failed; the last totals were kept. */
+  occupancySampleFailures: number;
 }
 
 interface DecodedEntry {
@@ -95,14 +102,13 @@ interface DecodedEntry {
   bytes: number;
 }
 
-type RowLookup =
-  /** The store does not exist. */
-  | { kind: "absent" }
-  /** The store exists without this key. */
-  | { kind: "missing" }
-  /** The decoded entry passed in is still current at `revision`. */
-  | { kind: "current"; revision: number }
-  | { kind: "row"; revision: number; value: string };
+interface CommittedWrite {
+  revision: number;
+  evicted: string[];
+  sessionEvictions: number;
+  tailsHeld: number;
+  bytesHeld: number;
+}
 
 export class NativeAgentDisplayTailStore {
   private readonly decoded = new Map<string, DecodedEntry>();
@@ -111,14 +117,20 @@ export class NativeAgentDisplayTailStore {
   private readonly deletionListeners = new Set<(event: NativeAgentDisplayTailDeletion) => void>();
   private readonly maxSessions: number;
   private readonly maxTotalBytes: number;
+  private occupancyRevision: number | null = null;
   private readonly counters: NativeAgentDisplayTailStoreStats = {
+    tailsHeld: 0,
+    bytesHeld: 0,
     decodes: 0,
     decodedCacheHits: 0,
     rowReads: 0,
     rowWrites: 0,
     bytesWritten: 0,
     evictions: 0,
+    sessionEvictions: 0,
+    byteEvictions: 0,
     deletedRows: 0,
+    occupancySampleFailures: 0,
   };
 
   constructor(private readonly options: NativeAgentDisplayTailStoreOptions) {
@@ -127,6 +139,33 @@ export class NativeAgentDisplayTailStore {
       1,
       options.limits?.maxTotalBytes ?? NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES,
     );
+  }
+
+  /** The service subscribes to deletions before storage opens. Sample only after init. */
+  loadOccupancy(): void {
+    this.refreshOccupancy(() => this.options.database());
+  }
+
+  /**
+   * Diagnostics read memory only. Sample sizes at startup, after deletes and
+   * when a read observes another writer. Local puts already computed both
+   * totals. The sample is optional: a failure keeps the last totals and leaves
+   * `occupancyRevision` where it was, so the next operation retries, and it
+   * never fails the startup, read or committed delete that asked for it.
+   */
+  private refreshOccupancy(database: () => StorageDatabase, revision?: number | null): void {
+    try {
+      const current = database();
+      const observed = revision === undefined ? current.storeRevision(STORE) : revision;
+      if (observed === this.occupancyRevision) return;
+      const rows =
+        observed === null ? [] : current.rows(STORE).list({ collection: "", values: false });
+      this.counters.tailsHeld = rows.length;
+      this.counters.bytesHeld = rows.reduce((bytes, row) => bytes + row.bytes, 0);
+      this.occupancyRevision = observed;
+    } catch {
+      this.counters.occupancySampleFailures += 1;
+    }
   }
 
   stats(): NativeAgentDisplayTailStoreStats {
@@ -198,13 +237,16 @@ export class NativeAgentDisplayTailStore {
     void this.cleanupLegacy();
     const database = this.options.database();
     const cached = this.decoded.get(key);
-    const lookup = lookupRow(database, key, cached);
-    if (lookup.kind === "absent") {
+    // Read the revision first. A concurrent commit can only make us tag a
+    // newer row with an older revision, forcing revalidation on the next read.
+    const revision = database.storeRevision(STORE);
+    this.refreshOccupancy(() => database, revision);
+    if (revision === null) {
       // No store at all: nothing decoded earlier can still be current.
       this.forgetAllDecoded();
       return null;
     }
-    if (lookup.kind === "current" && cached) {
+    if (cached?.revision === revision) {
       this.counters.decodedCacheHits += 1;
       // Refresh recency. Cached tails are deep-frozen, so every caller can
       // share one without copying it.
@@ -213,20 +255,21 @@ export class NativeAgentDisplayTailStore {
       return cached.tail;
     }
     this.forgetDecoded(key);
-    if (lookup.kind !== "row") return null;
+    const value = database.rows(STORE).get(key);
+    if (value === undefined) return null;
     this.counters.rowReads += 1;
-    const bytes = Buffer.byteLength(lookup.value, "utf8");
+    const bytes = Buffer.byteLength(value, "utf8");
     if (bytes > NATIVE_DISPLAY_TAIL_MAX_BYTES) return null;
     this.counters.decodes += 1;
     let tail: unknown;
     try {
-      tail = JSON.parse(lookup.value);
+      tail = JSON.parse(value);
     } catch {
       return null;
     }
     if (!isNativeAgentDisplayTail(tail)) return null;
     deepFreeze(tail);
-    this.rememberDecoded(key, { revision: lookup.revision, tail, bytes });
+    this.rememberDecoded(key, { revision, tail, bytes });
     return tail;
   }
 
@@ -242,16 +285,16 @@ export class NativeAgentDisplayTailStore {
     const prepared = preparedDisplayTailPayload(tail);
     const payload = prepared?.payload ?? JSON.stringify(tail);
     const bytes = prepared?.bytes ?? Buffer.byteLength(payload, "utf8");
-    if (bytes > NATIVE_DISPLAY_TAIL_MAX_BYTES) return false;
+    if (bytes > NATIVE_DISPLAY_TAIL_MAX_BYTES || bytes > this.maxTotalBytes) return false;
     // Synchronous from here to the commit: a deletion in this process cannot
     // interleave between the fence check and the write.
     if (!this.isFenceCurrent(key, tail.environmentId, fence)) return false;
-    let committed: { revision: number; evicted: string[] };
+    let committed: CommittedWrite;
     try {
       const database = this.options.database();
       const result = database.transaction(() => {
         if (!this.isFenceCurrent(key, tail.environmentId, fence)) return null;
-        return writeRowInTransaction(database, key, payload, {
+        return writeRowInTransaction(database, key, payload, bytes, {
           maxSessions: this.maxSessions,
           maxTotalBytes: this.maxTotalBytes,
         });
@@ -264,6 +307,11 @@ export class NativeAgentDisplayTailStore {
     this.counters.rowWrites += 1;
     this.counters.bytesWritten += bytes;
     this.counters.evictions += committed.evicted.length;
+    this.counters.sessionEvictions += committed.sessionEvictions;
+    this.counters.byteEvictions += committed.evicted.length - committed.sessionEvictions;
+    this.counters.tailsHeld = committed.tailsHeld;
+    this.counters.bytesHeld = committed.bytesHeld;
+    this.occupancyRevision = committed.revision;
     for (const evicted of committed.evicted) this.forgetDecoded(evicted);
     this.rememberDecoded(key, {
       revision: committed.revision,
@@ -301,9 +349,11 @@ export class NativeAgentDisplayTailStore {
   }
 
   private afterDelete(database: StorageDatabase, removed: number): void {
-    if (removed === 0) return;
-    this.counters.deletedRows += removed;
-    database.scrubDeletedContent();
+    if (removed > 0) {
+      this.counters.deletedRows += removed;
+      database.scrubDeletedContent();
+    }
+    this.refreshOccupancy(() => database);
   }
 
   /**
@@ -319,31 +369,13 @@ export class NativeAgentDisplayTailStore {
   }
 }
 
-/**
- * Reads the store revision and, unless `cached` is still current (the store
- * did not move since it was read or written), the row. The revision is read
- * first: the row then reflects that revision or a later one, so tagging it
- * with the revision read can only make a later lookup re-read, never trust a
- * stale row.
- */
-function lookupRow(
-  database: StorageDatabase,
-  key: string,
-  cached: DecodedEntry | undefined,
-): RowLookup {
-  const revision = database.storeRevision(STORE);
-  if (revision === null) return { kind: "absent" };
-  if (cached && cached.revision === revision) return { kind: "current", revision };
-  const value = database.rows(STORE).get(key);
-  return value === undefined ? { kind: "missing" } : { kind: "row", revision, value };
-}
-
 function writeRowInTransaction(
   database: StorageDatabase,
   key: string,
   payload: string,
+  bytes: number,
   limits: { maxSessions: number; maxTotalBytes: number },
-): { revision: number; evicted: string[] } {
+): CommittedWrite {
   let rows = database.rows(STORE);
   let existing = rows.list({ collection: "", values: false });
   if (existing.length === 0 && database.storeRevision(STORE) !== null) {
@@ -358,7 +390,7 @@ function writeRowInTransaction(
   // written row takes the next one. Evict before the write so the last step
   // of the transaction is the upsert.
   let count = 1;
-  let total = Buffer.byteLength(payload, "utf8");
+  let total = bytes;
   let next = 0;
   for (const row of existing) {
     next = Math.max(next, row.position + 1);
@@ -366,6 +398,9 @@ function writeRowInTransaction(
     count += 1;
     total += row.bytes;
   }
+  // Attribute each row once. Count pressure takes precedence when both
+  // limits apply, then any additional victims are due to bytes alone.
+  const sessionEvictions = Math.max(0, count - limits.maxSessions);
   const evicted: string[] = [];
   for (const row of existing) {
     if (count <= limits.maxSessions && total <= limits.maxTotalBytes) break;
@@ -378,7 +413,13 @@ function writeRowInTransaction(
   // The owner column comes from the layout's extractor (the tail's
   // environment), so it always matches the value `get` validates.
   rows.put(key, payload, { position: next });
-  return { revision: database.storeRevision(STORE)!, evicted };
+  return {
+    revision: database.storeRevision(STORE)!,
+    evicted,
+    sessionEvictions,
+    tailsHeld: count,
+    bytesHeld: total,
+  };
 }
 
 async function removeLegacyDisplayTailFiles(root: string): Promise<void> {

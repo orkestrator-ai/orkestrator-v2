@@ -1,6 +1,5 @@
 import {
   NATIVE_DISPLAY_TAIL_MAX_CHECKPOINT_AGE_MS,
-  NATIVE_DISPLAY_TAIL_MAX_SESSIONS,
   NATIVE_DISPLAY_TAIL_WRITE_DEBOUNCE_MS,
   type NativeAgentDisplayTail,
 } from "./display-tails.js";
@@ -67,6 +66,8 @@ export interface DisplayTailShutdownReport {
 }
 
 export const NATIVE_DISPLAY_TAIL_MAX_CONCURRENT_WRITES = 2;
+/** Pending builders retain live views independently of the persisted row cap. */
+export const NATIVE_DISPLAY_TAIL_MAX_PENDING_KEYS = 128;
 export const NATIVE_DISPLAY_TAIL_SHUTDOWN_DEADLINE_MS = 1_500;
 
 interface Entry {
@@ -119,7 +120,10 @@ export class NativeAgentDisplayTailScheduler {
       1,
       options.maxConcurrentWrites ?? NATIVE_DISPLAY_TAIL_MAX_CONCURRENT_WRITES,
     );
-    this.maxPendingKeys = Math.max(1, options.maxPendingKeys ?? NATIVE_DISPLAY_TAIL_MAX_SESSIONS);
+    this.maxPendingKeys = Math.max(
+      1,
+      options.maxPendingKeys ?? NATIVE_DISPLAY_TAIL_MAX_PENDING_KEYS,
+    );
     this.clock = options.clock ?? monotonicNow;
     this.setTimer =
       options.setTimer ??

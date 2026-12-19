@@ -214,6 +214,13 @@ export type EnsuredNativeAgentSession = PersistedNativeAgentSession & {
 const COORDINATOR_CONTEXT_APPLIED = Symbol("orkestrator.coordinatorContextApplied");
 const BUG_REPORT_CONTEXT_APPLIED = Symbol("orkestrator.bugReportContextApplied");
 
+async function establishmentStatus(provider: NativeAgentRuntimeProvider, sessionId: string) {
+  return (
+    (await provider.sessionLiveness?.(sessionId)) ??
+    (await readProviderStatus(provider, sessionId)).status
+  );
+}
+
 export class NativeAgentService {
   /** Orders publication admission against dispatch and Stop for this session only. */
   withSessionWorkFence<T>(
@@ -1784,7 +1791,7 @@ export class NativeAgentService {
        * failed every later ensure/dispatch on the *previous* turn's failure, so
        * the tab could never send the message that would have cleared it.
        */
-      const { status } = await readProviderStatus(provider, existing.providerSessionId);
+      const status = await establishmentStatus(provider, existing.providerSessionId);
       await this.assertEnvironmentLive(input.environmentId);
       if (status !== "missing") {
         // Restate session-held authority even after a backend restart. Providers
@@ -2035,7 +2042,7 @@ export class NativeAgentService {
         });
         // Same liveness-only rule as ensureSession: a failed last turn is not a
         // missing session, and adopting one must still succeed.
-        const { status } = await readProviderStatus(provider, input.providerSessionId);
+        const status = await establishmentStatus(provider, input.providerSessionId);
         await this.assertEnvironmentLive(input.environmentId);
         if (status === "missing") {
           throw new NativeAgentProviderSessionMissingError();

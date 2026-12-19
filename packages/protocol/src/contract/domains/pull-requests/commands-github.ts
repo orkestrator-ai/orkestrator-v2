@@ -284,6 +284,32 @@ export const mergeGitHubPullRequestCommand = defineCommand({
   critical: ["expectedHeadSha", "expectedBaseRef", "expectedTargetBranch", "projectId"],
 });
 
+export const listGitHubRepositoryBranchesCommand = defineCommand({
+  domain: pullRequestsDomain,
+  name: "list_github_repository_branches",
+  since: 4,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct(repositoryRef),
+  result: Schema.Struct({ branches: Schema.Array(Schema.String), truncated: Schema.Boolean }),
+  critical: [],
+});
+
+export const changeGitHubPullRequestBaseCommand = defineCommand({
+  domain: pullRequestsDomain,
+  name: "change_github_pull_request_base",
+  since: 4,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    ...pullRequestRef,
+    expectedBaseRef: Schema.NonEmptyString,
+    baseRef: Schema.NonEmptyString,
+  }),
+  result: Schema.Struct({ baseRef: Schema.NonEmptyString }),
+  critical: ["expectedBaseRef"],
+});
+
 export const updateGitHubPullRequestStateCommand = defineCommand({
   domain: pullRequestsDomain,
   name: "update_github_pull_request_state",
@@ -452,6 +478,8 @@ export const GITHUB_PULL_REQUEST_COMMANDS = [
   getGitHubPullRequestFilesCommand,
   getGitHubPullRequestFilePatchCommand,
   mergeGitHubPullRequestCommand,
+  changeGitHubPullRequestBaseCommand,
+  listGitHubRepositoryBranchesCommand,
   updateGitHubPullRequestStateCommand,
   addGitHubPullRequestCommentCommand,
   updateGitHubPullRequestCommentCommand,

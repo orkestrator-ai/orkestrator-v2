@@ -479,7 +479,7 @@ describe("activation failure", () => {
       version: 1,
       dataDir,
       bun: "/usr/local/bin/bun",
-      bunVersion: "1.4.3",
+      bunVersion: "1.4.5",
       args: ["--port", "1"],
       installGeneration: "install-1",
       installedAt: "2026-10-16T00:00:00Z",
@@ -495,9 +495,9 @@ describe("activation failure", () => {
     await expect(
       activateRelease(layout, "2.22.0", {
         ...original,
-        bun: path.join(layout.root, "bun/1.4.5/bun"),
-        bunVersion: "1.4.5",
-        rollbackTarget: { version: "2.21.1", bun: original.bun, bunVersion: "1.4.3", args: [] },
+        bun: path.join(layout.root, "bun/1.5.0/bun"),
+        bunVersion: "1.5.0",
+        rollbackTarget: { version: "2.21.1", bun: original.bun, bunVersion: "1.4.5", args: [] },
       }),
     ).rejects.toThrow();
     expect(await Bun.file(layout.serviceFile).text()).toBe(before);
@@ -518,7 +518,7 @@ describe("activation failure", () => {
         version: 1,
         dataDir,
         bun: "/usr/local/bin/bun",
-        bunVersion: "1.4.5",
+        bunVersion: "1.5.0",
         args: [],
         installedAt: "2026-10-16T00:00:00Z",
       }),

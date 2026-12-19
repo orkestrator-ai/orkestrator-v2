@@ -196,3 +196,23 @@ cause was visible in this sample. BackgroundTaskOutcome, StructuredReviewLayout
 and PipelineFlow ran at three workers without retries (127 passed, one skipped).
 The 17-spec Chromium run used five workers and zero retries (223 passed, 32
 skipped, one failure in 10326).
+
+## Recurrence (2026-12-19): PR target change review preparation
+
+- **Base:** `e451e8e1ec27002aface14cf3c803503f65e5521`;
+  `mise run flaky:recurrence -- 6460 --base e451e8e1ec27002aface14cf3c803503f65e5521`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's `mise run test:browser` at `7d68a9b16`
+  (review package `review-validation-b47140df-c118-41df-ba85-1051046fb6d8`,
+  `validation-07`), macOS host network. Totals: 2,232 passed, 1 flaky,
+  2 failed (an unrelated MultiReviewFlow layout case), 169 skipped (26.3 min).
+- **Failure:** `[desktop-chromium] closing a OpenCode tab keeps the conversation; resume restores it and the next prompt continues it`
+  (`e2e/CloseRetention.spec.ts:327`) failed after 40.0 s at
+  `CloseRetention.spec.ts:377`: after the reload, one `Close …` button was
+  still present when 0 were expected (30 s timeout).
+- **Reruns:** Playwright's retry passed (17.0 s). The case alone, repeated
+  three times with retries off, passed:
+  `ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name close-retention-opencode -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --grep "closing a OpenCode tab keeps the conversation" --repeat-each 3 --retries 0`
+  (exit 0, 17.9 s).
+- **Status:** stays `open`; the branch changed only pull request viewer
+  code, and no CloseRetention code or test changed.

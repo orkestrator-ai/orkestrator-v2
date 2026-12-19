@@ -178,7 +178,12 @@ export interface NodeClientRegistryOptions {
     "baseUrl" | "resolvePageUrl" | "credential" | "onCredentialRejected" | "lifecycle"
   >;
   /** Test seam for the direct-origin probe. */
-  readonly probe?: (origin: string, token: string, nodeId: string) => Promise<boolean>;
+  readonly probe?: (
+    origin: string,
+    token: string,
+    nodeId: string,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   readonly renewal?: Omit<KeepWorkspaceAliveOptions, "invoke">;
   readonly openPolicy?: Partial<GrantOpenPolicy>;
   readonly credentialReopenMinIntervalMs?: number;

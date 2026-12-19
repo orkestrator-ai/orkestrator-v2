@@ -42,6 +42,32 @@ test("HTTP 200 HTML and another installation are rejected in favor of relay", as
   expect(workspace.baseUrl).toBe(`${window.location.origin}/__orkestrator/nodes/bk_leaf`);
 });
 
+test("a verified direct route wins without waiting for an earlier stalled origin", async () => {
+  invokeMock.mockResolvedValue({
+    workspaceId: "w",
+    nodeId: "bk_leaf",
+    nodeName: "Leaf",
+    grant: { token: "short-lived", expiresAt: Date.now() + 60_000 },
+    directOrigins: ["https://slow.test", "https://leaf.test"],
+    relayBase: "/__orkestrator/nodes/bk_leaf",
+  });
+  const cancelled = mock(() => {});
+  const workspace = await openLeafWorkspace("bk_leaf" as never, {
+    commandNodeName: "Desk",
+    probe: async (origin, _token, _nodeId, signal) => {
+      if (origin === "https://leaf.test") return true;
+      return new Promise<boolean>((resolve) =>
+        signal.addEventListener("abort", () => {
+          cancelled();
+          resolve(false);
+        }),
+      );
+    },
+  });
+  expect(workspace.baseUrl).toBe("https://leaf.test");
+  expect(cancelled).toHaveBeenCalledTimes(1);
+});
+
 test("relay requests use the command-node session without exposing a leaf credential", async () => {
   happyDOM.setURL("https://command.test/");
   const fetchMock = mock(async () => new Response(JSON.stringify({ result: [] })));

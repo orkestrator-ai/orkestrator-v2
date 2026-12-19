@@ -477,6 +477,12 @@ export const SignInResendSchema = openRecord({
   includeLocalSettings: optionalBoolean,
   promptSuggestions: optionalBoolean,
   recordedAt: Schema.String,
+  /**
+   * When a sign-in covering this refusal completed while a focused draft held
+   * the resend back. Recorded so the resend survives a backend restart and
+   * goes out once the draft no longer holds it, without another sign-in.
+   */
+  signedInAt: optionalString,
 });
 export type PersistedNativeAgentSignInResend = Mutable<typeof SignInResendSchema.Type>;
 

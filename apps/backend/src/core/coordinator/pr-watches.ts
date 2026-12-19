@@ -46,6 +46,7 @@ import {
   parseGitHubPullRequestLink,
   type GitHubPullRequestRef,
 } from "@orkestrator/protocol/github-pull-requests";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { CoordinatorNoticeRouter } from "./notice-router.js";
@@ -318,6 +319,9 @@ export class CoordinatorPullRequestWatches {
     ref: GitHubPullRequestRef,
     source: WatchPullRequestSource,
   ): Promise<WatchPullRequestOutcome> {
+    // The Orkestrator home conversation has no project or repository. Answer
+    // in band: a throw here is retried by the renderer as a transient failure.
+    if (projectId === ORKESTRATOR_WORKSPACE_ID) return { watched: false, reason: "no-repository" };
     const project = await this.storage.getProject(projectId);
     if (!project) throw new Error(`Project not found: ${projectId}`);
     const repository = parseGitHubRepositoryRemote(project.gitUrl ?? "");

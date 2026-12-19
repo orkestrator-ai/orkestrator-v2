@@ -1805,6 +1805,7 @@ export async function startEnvironmentOnce(
   const { storage } = context;
   let environment = await storage.getEnvironment(environmentId);
   if (!environment) throw new Error(`Environment not found: ${environmentId}`);
+  context.runtime.environments.assertProjectStationary(environment.projectId);
   // Admission checks make the common case fail early. This second check is
   // required because the start may have waited behind another lifecycle
   // operation while a durable deletion tombstone was persisted.

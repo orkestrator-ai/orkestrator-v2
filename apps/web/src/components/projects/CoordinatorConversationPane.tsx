@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { useCallback, useMemo } from "react";
 import { Loader2, Plus, RotateCcw, Settings2, X } from "lucide-react";
 import {
@@ -134,6 +135,7 @@ export function CoordinatorConversationPane({
   onCloseConversation,
 }: CoordinatorConversationPaneProps) {
   const enabledPlatforms = useConfigStore((state) => state.config.global.enabledAgentPlatforms);
+  const home = projectId === ORKESTRATOR_WORKSPACE_ID;
   const workspaceId = snapshot.workspace.id;
   const conversationId = conversation?.id;
   // Until its own start settles, a pane keeps drawing the first prompt it sent,
@@ -314,13 +316,17 @@ export function CoordinatorConversationPane({
               // done, and its hint says what it is for. The main has no line
               // under its composer: the placeholder covers @ and ! instead.
               composerPlaceholder={
-                side ? COORDINATOR_SIDE_COMPOSER_PLACEHOLDER : COORDINATOR_COMPOSER_PLACEHOLDER
+                home
+                  ? "Message Orkestrator"
+                  : side
+                    ? COORDINATOR_SIDE_COMPOSER_PLACEHOLDER
+                    : COORDINATOR_COMPOSER_PLACEHOLDER
               }
               {...(side ? { composerHint: COORDINATOR_SIDE_AGENT_EXPLANATION } : {})}
               {...(heldReason ? { sendingHeldReason: heldReason } : {})}
               // Only the main coordinator delegates, so only it is offered work
               // that has to run in a pipeline or environment.
-              {...(conversation.role === "main" ? MAIN_UNASSIGNED : {})}
+              {...(!home && conversation.role === "main" ? MAIN_UNASSIGNED : {})}
               emptyPlatformsMessage="No agent platform meets this Coordinator's read-only requirement on this machine. Enable a qualified platform, or lower the Coordinator safety level in Settings."
               emptyPlatformsAction={EMPTY_PLATFORMS_ACTION}
               onAssignPlatform={platform ? undefined : onAssignPlatform}

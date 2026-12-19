@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import {
   afterAll,
   afterEach,
@@ -2552,6 +2553,35 @@ describe("ActionBar toolbar interactions", () => {
     expect(toggleSidebarMock).toHaveBeenCalledTimes(1);
   });
 
+  test.each(["an environment", "nothing"])(
+    "the second toolbar button opens Orkestrator on the command node from %s selected",
+    (start) => {
+      const ui = appCommandStore(realStoresSnapshot.uiStore);
+      const before = ui.getState();
+      try {
+        if (start === "nothing") ui.getState().selectProject(null);
+        else ui.getState().selectProjectAndEnvironment("other", "worker");
+        renderInAppCommandScope(<ActionBar />);
+        const buttons = screen.getAllByRole("button");
+        const toggle = screen.getByRole("button", { name: "Hide left panel" });
+        const open = screen.getByRole("button", { name: "Orkestrator" });
+        expect(buttons[buttons.indexOf(toggle) + 1]).toBe(open);
+        expect(open.querySelector("img")?.getAttribute("src")).toContain("orkestrator");
+        fireEvent.click(open);
+        expect(ui.getState()).toMatchObject({
+          selectedProjectId: ORKESTRATOR_WORKSPACE_ID,
+          selectedEnvironmentId: null,
+          projectBoardTab: "coordinator",
+        });
+        expect(ui.getState().recentProjectIds).not.toContain(ORKESTRATOR_WORKSPACE_ID);
+        // The workspace hint for an empty selection gives way to the chat.
+        expect(screen.queryByText("Select an environment to get started") === null).toBe(true);
+      } finally {
+        ui.setState(before);
+      }
+    },
+  );
+
   test("reflects the left panel state on the toolbar toggle", () => {
     currentSidebarOpen = false;
     renderInAppCommandScope(<ActionBar />);
@@ -2567,8 +2597,7 @@ describe("ActionBar toolbar interactions", () => {
   });
 
   test("hides the left panel toggle and its divider in the bar at a phone width", () => {
-    // Another node's workspace draws the bar on a phone, where the left panel
-    // is a drawer the burger button owns and the toggle would do nothing.
+    // During a resize the bar may still be mounted when the drawer takes over.
     const realMatchMedia = window.matchMedia;
     window.matchMedia = ((query: string) => ({
       matches: query === MOBILE_SHELL_MEDIA_QUERY,

@@ -656,6 +656,6 @@ describe("AgentMailBanner", () => {
   test("explains a compose draft hold", () => {
     install("pending-inject", { presence: "draft", policy: "idle" });
     renderInAppCommandScope(<AgentMailBanner environmentId="env-1" tabId="tab-1" />);
-    expect(screen.getByText("Delivery waiting: you have unsent text in the composer")).toBeTruthy();
+    expect(screen.getByText("Delivery waits while this draft has focus")).toBeTruthy();
   });
 });

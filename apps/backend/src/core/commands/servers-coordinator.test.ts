@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { ORKESTRATOR_WORKSPACE_ID, coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import type { CommandContext } from "./context.js";
 import * as commandFiles from "./files.js";
 import { stopLocalServerUnlocked } from "./local-server-lifecycle.js";
@@ -451,6 +451,83 @@ announceBridgeReady();
       expect((await startLocalServerUnlocked(runtimeId, context, "claude")).pid).toBe(side.pid);
     },
   );
+
+  test("a Claude Orkestrator home conversation starts in home under the data-directory boundary, with no project tools", async () => {
+    const bridge = path.join(root, "bridges", "claude-bridge", "dist");
+    await fs.mkdir(bridge, { recursive: true });
+    await fs.writeFile(
+      path.join(bridge, "index.js"),
+      `await Bun.write(process.env.CLAUDE_CONFIG_DIR + "/captured.json", JSON.stringify({ cwd: process.env.CWD, policy: process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY, protectedDataDir: process.env.ORKESTRATOR_COORDINATOR_PROTECTED_DATA_DIR ?? null, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, mcpToken: process.env.ORKESTRATOR_AGENT_MCP_TOKEN ?? null }));
+${FAKE_BRIDGE_STARTUP}
+const server = Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch(request) {
+  const status = new URL(request.url).pathname === "/global/auth-check"
+    ? bridgeAuthStatus(request.headers.get("authorization")) : 200;
+  return Response.json({ ok: status === 200 }, { status });
+} });
+const stop = () => { server.stop(true); process.exit(0); };
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+announceBridgeReady();
+`,
+    );
+    const coordinator = new CoordinatorService(storage, () => ({
+      enabled: true,
+      running: true,
+      error: null,
+    }));
+    const snapshot = await coordinator.ensure(ORKESTRATOR_WORKSPACE_ID);
+    const conversation = snapshot.workspace.conversations[0]!;
+    await coordinator.assignConversationAgent(ORKESTRATOR_WORKSPACE_ID, conversation.id, "claude");
+    const issue = mock(() => ({ url: "http://127.0.0.1/home", token: "home-only" }));
+    const context = {
+      storage,
+      coordinators: coordinator,
+      appRoot: root,
+      resourceRoot: root,
+      emit: () => undefined,
+      environmentLifecycleTasks: {} as CommandContext["environmentLifecycleTasks"],
+      runtime: trackedRuntime(),
+      controlMcp: {
+        getSettings: () => ({ running: true }),
+        revokeCoordinatorCredentials: () => undefined,
+        issueCoordinatorCredential: issue,
+      },
+    } as unknown as CommandContext;
+    const runtimeId = coordinatorRuntimeId(snapshot.workspace.id, conversation.id);
+    cleanupContext = context;
+    cleanupRuntimeId = runtimeId;
+    cleanupKind = "claude";
+    const hostCredentialRead = spyOn(
+      commandFiles,
+      "readRuntimeHostClaudeCredentials",
+    ).mockImplementation(() =>
+      fs.readFile(path.join(process.env.CLAUDE_CONFIG_DIR!, ".credentials.json"), "utf8"),
+    );
+    restoreHostCredentialRead = () => hostCredentialRead.mockRestore();
+    await startLocalServerUnlocked(runtimeId, context, "claude");
+    const isolatedHome = path.join(
+      storage.getDataDir(),
+      "coordinator-runtime",
+      snapshot.workspace.id,
+      "conversations",
+      conversation.id,
+      "claude-home",
+    );
+    // The Claude bridge's read gate refuses searches rooted above this
+    // directory (read-only-path-boundary.test.ts covers a home checkout).
+    expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "captured.json"), "utf8"))).toEqual(
+      {
+        cwd: os.homedir(),
+        policy: "coordinator-read-only",
+        protectedDataDir: storage.getDataDir(),
+        mcpUrl: "http://127.0.0.1/home",
+        mcpToken: "home-only",
+      },
+    );
+    expect(issue).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: ["home-projects"] }),
+    );
+  });
 
   test("a Cursor coordinator launch carries the coordinator process policy", async () => {
     const bridge = path.join(root, "bridges", "cursor-bridge", "dist");
@@ -1020,24 +1097,126 @@ announceBridgeReady();
     expect(revoke).toHaveBeenCalledWith(snapshot.workspace.id, conversation.id);
   });
 
-  test("rejects a mismatched platform and starts the conversation agent without optional control MCP", async () => {
-    const project = await storage.addProject(createProject("remote", checkout));
+  test.each(["project", "home"])(
+    "rejects a mismatched platform and starts the conversation agent without project tools (%s)",
+    async (owner) => {
+      const projectId =
+        owner === "home"
+          ? ORKESTRATOR_WORKSPACE_ID
+          : (await storage.addProject(createProject("remote", checkout))).id;
+      const coordinator = new CoordinatorService(storage, () => ({
+        enabled: true,
+        running: true,
+        error: null,
+      }));
+      const snapshot = await coordinator.ensure(projectId);
+      await coordinator.assignConversationAgent(
+        projectId,
+        snapshot.workspace.conversations[0]!.id,
+        "codex",
+      );
+      const runtimeId = coordinatorRuntimeId(
+        snapshot.workspace.id,
+        snapshot.workspace.conversations[0]!.id,
+      );
+      const context = {
+        ...(owner === "home"
+          ? {
+              controlMcp: {
+                getSettings: () => ({ running: true }),
+                revokeCoordinatorCredentials: () => {},
+                issueCoordinatorCredential: (scope) => {
+                  expect(scope.capabilities).toEqual(["home-projects"]);
+                  return { url: "http://127.0.0.1/home", token: "home-only" };
+                },
+              },
+            }
+          : {}),
+        storage,
+        coordinators: coordinator,
+        appRoot: root,
+        resourceRoot: root,
+        emit: () => undefined,
+        environmentLifecycleTasks: {} as CommandContext["environmentLifecycleTasks"],
+        runtime: trackedRuntime(),
+      } as CommandContext;
+      // The conversation belongs to Codex, so starting a Claude bridge against
+      // its runtime id must be refused: it would inherit that conversation's
+      // scoped credential and private runtime directory.
+      await expect(startLocalServerUnlocked(runtimeId, context, "claude")).rejects.toThrow(
+        "belongs to a different agent platform",
+      );
+      const bridge = path.join(root, "bridges", "codex-bridge", "dist");
+      await fs.mkdir(bridge, { recursive: true });
+      await fs.writeFile(
+        path.join(bridge, "index.js"),
+        `await Bun.write(process.env.CODEX_HOME + "/no-mcp.json", JSON.stringify({ cwd: process.env.CWD, url: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, token: process.env.ORKESTRATOR_AGENT_MCP_TOKEN ?? null }));
+${FAKE_BRIDGE_STARTUP}
+const server = Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch(request) {
+  const status = new URL(request.url).pathname === "/global/auth-check"
+    ? bridgeAuthStatus(request.headers.get("authorization")) : 200;
+  return Response.json({ ok: status === 200 }, { status });
+} });
+const stop = () => { server.stop(true); process.exit(0); };
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+announceBridgeReady();
+`,
+      );
+      cleanupContext = context;
+      cleanupRuntimeId = runtimeId;
+      // A legacy workspace error is an admission fence, not a state that a
+      // successful bridge can silently overwrite. Headless callers must ensure.
+      await storage.coordinators.mutateCoordinatorWorkspace(projectId, (current) =>
+        current
+          ? { ...current, lifecycleState: "error", lastStartupError: "legacy failure" }
+          : current,
+      );
+      await expect(startLocalServerUnlocked(runtimeId, context, "codex")).rejects.toThrow(
+        "Coordinator workspace is not ready",
+      );
+      expect(context.runtime.localServers.process(`codex:${runtimeId}`)).toBeUndefined();
+      expect((await storage.coordinators.getCoordinatorWorkspace(projectId))?.lifecycleState).toBe(
+        "error",
+      );
+      await coordinator.ensure(projectId);
+      await startLocalServerUnlocked(runtimeId, context, "codex");
+      const isolatedHome = path.join(
+        storage.getDataDir(),
+        "coordinator-runtime",
+        snapshot.workspace.id,
+        "conversations",
+        snapshot.workspace.conversations[0]!.id,
+        "codex-home",
+      );
+      expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "no-mcp.json"), "utf8"))).toEqual(
+        {
+          cwd: await fs.realpath(owner === "home" ? os.homedir() : checkout),
+          url: owner === "home" ? "http://127.0.0.1/home" : null,
+          token: owner === "home" ? "home-only" : null,
+        },
+      );
+    },
+  );
+
+  test("a home side conversation starts with no directory credential", async () => {
     const coordinator = new CoordinatorService(storage, () => ({
       enabled: true,
       running: true,
       error: null,
     }));
-    const snapshot = await coordinator.ensure(project.id);
-    await coordinator.assignConversationAgent(
-      project.id,
-      snapshot.workspace.conversations[0]!.id,
-      "codex",
-    );
-    const runtimeId = coordinatorRuntimeId(
-      snapshot.workspace.id,
-      snapshot.workspace.conversations[0]!.id,
-    );
+    await coordinator.ensure(ORKESTRATOR_WORKSPACE_ID);
+    const created = await coordinator.createConversation(ORKESTRATOR_WORKSPACE_ID);
+    const side = created.workspace.conversations.find((item) => item.role === "side")!;
+    await coordinator.assignConversationAgent(ORKESTRATOR_WORKSPACE_ID, side.id, "codex");
+    const runtimeId = coordinatorRuntimeId(created.workspace.id, side.id);
+    const issue = mock(() => ({ url: "http://127.0.0.1/home", token: "home-only" }));
     const context = {
+      controlMcp: {
+        getSettings: () => ({ running: true }),
+        revokeCoordinatorCredentials: () => {},
+        issueCoordinatorCredential: issue,
+      },
       storage,
       coordinators: coordinator,
       appRoot: root,
@@ -1045,13 +1224,7 @@ announceBridgeReady();
       emit: () => undefined,
       environmentLifecycleTasks: {} as CommandContext["environmentLifecycleTasks"],
       runtime: trackedRuntime(),
-    } as CommandContext;
-    // The conversation belongs to Codex, so starting a Claude bridge against
-    // its runtime id must be refused: it would inherit that conversation's
-    // scoped credential and private runtime directory.
-    await expect(startLocalServerUnlocked(runtimeId, context, "claude")).rejects.toThrow(
-      "belongs to a different agent platform",
-    );
+    } as unknown as CommandContext;
     const bridge = path.join(root, "bridges", "codex-bridge", "dist");
     await fs.mkdir(bridge, { recursive: true });
     await fs.writeFile(
@@ -1071,34 +1244,20 @@ announceBridgeReady();
     );
     cleanupContext = context;
     cleanupRuntimeId = runtimeId;
-    // A legacy workspace error is an admission fence, not a state that a
-    // successful bridge can silently overwrite. Headless callers must ensure.
-    await storage.coordinators.mutateCoordinatorWorkspace(project.id, (current) =>
-      current
-        ? { ...current, lifecycleState: "error", lastStartupError: "legacy failure" }
-        : current,
-    );
-    await expect(startLocalServerUnlocked(runtimeId, context, "codex")).rejects.toThrow(
-      "Coordinator workspace is not ready",
-    );
-    expect(context.runtime.localServers.process(`codex:${runtimeId}`)).toBeUndefined();
-    expect((await storage.coordinators.getCoordinatorWorkspace(project.id))?.lifecycleState).toBe(
-      "error",
-    );
-    await coordinator.ensure(project.id);
     await startLocalServerUnlocked(runtimeId, context, "codex");
     const isolatedHome = path.join(
       storage.getDataDir(),
       "coordinator-runtime",
-      snapshot.workspace.id,
+      created.workspace.id,
       "conversations",
-      snapshot.workspace.conversations[0]!.id,
+      side.id,
       "codex-home",
     );
     expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "no-mcp.json"), "utf8"))).toEqual({
       url: null,
       token: null,
     });
+    expect(issue).not.toHaveBeenCalled();
   });
 
   test("restarts a healthy local bridge when its authoritative worktree changes", async () => {

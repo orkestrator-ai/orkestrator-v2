@@ -50,6 +50,7 @@ import {
   tmuxSessionName,
 } from "./shared.js";
 import { TmuxBackend } from "./backend.js";
+import { claudeTmuxDraftKey, TmuxSubmitHeldByDraftError } from "./draft-hold.js";
 import {
   TranscriptTail,
   encodeCwd,
@@ -525,6 +526,12 @@ export function registerTmuxBackendCommands(
       // Serialize the final liveness check and terminal side effect with tmux
       // teardown. Deletion writes its tombstone before taking this same lock, so
       // a queued dispatch can never type into a pane after deletion has begun.
+      // Only agent mail and queued prompts come here, and both yield to a
+      // focused draft: the person may have returned while this waited on the
+      // environment lock or the pane's input lock, so focus is asked again
+      // under both, before anything is typed.
+      const draftKey = claudeTmuxDraftKey(envId, tab);
+      const stillEligible = () => !context.storage.mailDraftFocus.holds(draftKey);
       await context.runtime.tmux.sessions.installLock(envId).runExclusive(async () => {
         context.runtime.environments.fence.assertNotMoving(envId);
         const environment = await context.storage.getEnvironment(envId);
@@ -532,8 +539,11 @@ export function registerTmuxBackendCommands(
           throw new Error(`environment ${envId} is being deleted`);
         }
         const session = requireSession(context, envId, tab);
+        if (!stillEligible()) throw new TmuxSubmitHeldByDraftError();
+        await session.submit(prompt, stillEligible);
+        // Claimed once typed, so a submission refused for focus leaves the
+        // next real first prompt free to name the environment.
         if (prompt.trim()) session.claimFirstPromptForNaming();
-        await session.submit(prompt);
         await context.runtime.tmux.persistEnvironmentActivity(context, envId);
       });
     },

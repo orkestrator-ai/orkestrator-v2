@@ -479,17 +479,20 @@ describe("WebAnnotationDispatchAdapter capabilities", () => {
 });
 
 describe("WebAnnotationDispatchAdapter.observe", () => {
-  test("queued behind an unsent compose draft reports the draft hold", async () => {
+  test("reports a draft hold only while the destination composer is focused", async () => {
     await adapter.publish({ request: request(), text: text() });
     await storage.saveComposeDraft(DRAFT_KEY, "environment", ENV, {
       text: "unsent",
       mentions: [],
       attachments: [],
     });
+    storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
     expect(await adapter.observe(request())).toMatchObject({
       state: "queued",
       blockedReason: "compose-draft",
     });
+    storage.mailDraftFocus.report("editor", 2, null);
+    expect((await adapter.observe(request())).blockedReason).toBeNull();
   });
 
   test("queued behind the user's own prompt or a busy agent reports agent-busy", async () => {
@@ -1005,6 +1008,7 @@ describe("WebAnnotationDispatchAdapter destinations and responses", () => {
     });
     await storage.enqueuePromptQueueMessage(QUEUE_KEY, ENV, { id: "user-1", text: "mine" });
     activity = "working";
+    storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
     const options = await adapter.listDestinations(ENV, "tab-2");
     expect(options.map((option) => option.destination.tabId)).toEqual(["tab-1", "tab-2"]);
     expect(options[0]).toMatchObject({

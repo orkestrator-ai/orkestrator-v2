@@ -789,14 +789,14 @@ describe("BuildChatTab agent messaging", () => {
     fireEvent.change(box, { target: { value: "do not lose me" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
-    await waitFor(() => expect(sendMessageMock).toHaveBeenCalled());
-    expect(mockToastError).toHaveBeenCalledWith("Failed to send the message", {
-      description: "queue is full",
+    await waitFor(() => {
+      expect(sendMessageMock).toHaveBeenCalled();
+      expect(mockToastError).toHaveBeenCalledWith("Failed to send the message", {
+        description: "queue is full",
+      });
+      // The toast can arrive before React commits the restored draft.
+      expect(box.value).toBe("do not lose me");
     });
-    // Losing the user's typing on a transient failure is worse than the failure.
-    // The draft comes back in a React commit after the rejection, which can land
-    // after the toast is recorded (flake 10396), so wait for it.
-    await waitFor(() => expect(box.value).toBe("do not lose me"));
   });
 
   test("formats a non-Error message rejection in the failure toast", async () => {
@@ -811,8 +811,8 @@ describe("BuildChatTab agent messaging", () => {
       expect(mockToastError).toHaveBeenCalledWith("Failed to send the message", {
         description: "queue disconnected",
       });
+      expect(box.value).toBe("keep this draft");
     });
-    await waitFor(() => expect(box.value).toBe("keep this draft"));
   });
 
   test("refuses to send an empty or whitespace-only message", () => {

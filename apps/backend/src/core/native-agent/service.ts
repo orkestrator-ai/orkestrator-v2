@@ -90,6 +90,7 @@ import {
   coordinatorRuntimeUnavailableMessage,
   heldCoordinatorConversation,
   loadCoordinatorResearch,
+  orkestratorHomeRules,
   pendingCheckoutUpdate,
   readCoordinatorWaitingOn,
   renderCheckoutUpdate,
@@ -101,6 +102,9 @@ import {
   type CoordinatorContextDelegation,
 } from "@orkestrator/protocol/coordinator-context";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
+  COORDINATOR_CONTEXT_OPEN_TAG,
+  COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_EXECUTION_POLICY,
   agentSessionOwnerKey,
   type CoordinatorConversation,
@@ -478,6 +482,7 @@ export class NativeAgentService {
    * caller shares one follow-up sweep instead.
    */
   reconcileAgentActivity(options: { startedAfter?: number } = {}): Promise<void> {
+    if (!this.stopped) this.signInResends.resumeAfterDraftRelease();
     return this.launches.reconcileAgentActivity(options);
   }
 
@@ -779,9 +784,16 @@ export class NativeAgentService {
       assertEnvironmentLive: (environmentId) => this.assertEnvironmentLive(environmentId),
       ensureSession: (input) => this.ensureSession(input),
       provider: (input) => this.provider(input),
-      dispatchPrompt: (input) => this.promptDispatch.dispatchPrompt(input),
-      dispatchQueuedAsyncQuestionAnswer: (input, resolved, text, requestId) =>
-        this.promptDispatch.dispatchQueuedAsyncQuestionAnswer(input, resolved, text, requestId),
+      dispatchPrompt: (input, prepare) =>
+        this.promptDispatch.dispatchPromptInternal(input, prepare),
+      dispatchQueuedAsyncQuestionAnswer: (input, resolved, text, requestId, stillEligible) =>
+        this.promptDispatch.dispatchQueuedAsyncQuestionAnswer(
+          input,
+          resolved,
+          text,
+          requestId,
+          stillEligible,
+        ),
       recordObservedTurnOutcome: (session, status, detail, provider, failureKind, usage) =>
         this.recordObservedTurnOutcome(session, status, detail, provider, failureKind, usage),
       usageLimitResendPending: (key) => this.usageLimitResend.isPending(key),
@@ -954,7 +966,12 @@ export class NativeAgentService {
       now: () => this.now(),
       provider: (input) => this.provider(input),
       observeProvider: (input) => this.observeProvider(input),
-      dispatch: (input) => this.dispatchPromptInternal(input, undefined, true),
+      dispatch: (input, stillEligible) =>
+        this.dispatchPromptInternal(
+          input,
+          async () => (stillEligible() ? { dispatch: true, stillEligible } : { dispatch: false }),
+          true,
+        ),
       trackScan: (task) => this.trackScan(task),
     });
     this.mailInjection = new NativeAgentMailInjection({
@@ -1425,6 +1442,7 @@ export class NativeAgentService {
     if (
       message &&
       coordinator.status === "ready" &&
+      coordinator.workspace.projectId !== ORKESTRATOR_WORKSPACE_ID &&
       coordinator.conversation.role !== "side" &&
       coordinator.conversation.agent === input.agent &&
       !(COORDINATOR_CONTEXT_APPLIED in input) &&
@@ -1442,7 +1460,11 @@ export class NativeAgentService {
           .catch(() => undefined);
       coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
     }
-    if (coordinator.status === "ready" && this.options.waitForMergeSync) {
+    if (
+      coordinator.status === "ready" &&
+      coordinator.workspace.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+      this.options.waitForMergeSync
+    ) {
       await this.options.waitForMergeSync(coordinator.workspace.projectId);
       coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
     }
@@ -1562,13 +1584,33 @@ export class NativeAgentService {
       typeof input.prompt === "string" &&
       !(COORDINATOR_CONTEXT_APPLIED in input)
     ) {
+      if (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) {
+        const rules = orkestratorHomeRules(coordinator.conversation);
+        // No node line: its directives name project tools (launch_environment,
+        // create_ticket, send_message, ...) that need the project Control MCP
+        // credential the home conversation is never given.
+        const context = [
+          COORDINATOR_CONTEXT_OPEN_TAG,
+          rules,
+          coordinatorResearchLine(research),
+          COORDINATOR_CONTEXT_CLOSE_TAG,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return {
+          ...trusted,
+          [COORDINATOR_CONTEXT_APPLIED]: true,
+          prompt: `${context}\n\n${input.prompt}`,
+          coordinatorInstructions: rules,
+        } as T;
+      }
       const status = workspace.repositoryStatus;
       // Workers start where a normal environment would: the latest commit of
       // the configured base branch, not wherever this checkout happens to be.
-      const baseBranch = await this.storage
+      const repositoryConfig = await this.storage
         .getRepositoryConfig(workspace.projectId)
-        .then((config) => config.defaultBranch?.trim() || "main")
-        .catch(() => "main");
+        .catch(() => null);
+      const baseBranch = repositoryConfig?.defaultBranch?.trim() || "main";
       const side = coordinator.conversation.role === "side";
       const checkoutUpdate = await this.coordinatorCheckoutUpdate(
         workspace,
@@ -1585,6 +1627,7 @@ export class NativeAgentService {
           ? {
               kind: "main",
               baseBranch,
+              authorizedMerge: repositoryConfig?.authorizedMerge,
               schedulingEnabled: await schedulingEnabled(this.storage),
               waitingOn: await readCoordinatorWaitingOn(this.storage, coordinatorId),
             }
@@ -3227,6 +3270,11 @@ export class NativeAgentService {
     const sessions = (await this.storage.listNativeAgentSessions()).filter(
       (session) => session.environmentId === environmentId,
     );
+    // A paused or otherwise held coordinator has no runnable bridge to resolve,
+    // and resolving one would refuse. Its saved sessions are judged by a
+    // provider still cached from when it ran and by recorded activity only.
+    const dormantCoordinator =
+      (await resolveCoordinatorRuntime(this.storage, environmentId)).status === "unavailable";
     for (const session of sessions) {
       if (session.pendingDispatch)
         throw new Error("An agent submission is unresolved; settle it before moving");
@@ -3238,7 +3286,13 @@ export class NativeAgentService {
         logicalSessionKey: session.logicalSessionKey,
       };
       let provider: NativeAgentRuntimeProvider | undefined;
-      if (this.options.provider) {
+      if (dormantCoordinator) {
+        provider = this.providerRegistry.cached(providerCacheKey(environmentId, session.agent));
+        if (provider && this.providerRegistry.hasDispatchInFlight(provider))
+          throw new Error(
+            "An agent is running in this environment; wait for it to finish before moving",
+          );
+      } else if (this.options.provider) {
         provider = await this.observeProvider(input);
       } else {
         // The move stops bridges between its two reads. Cached providers can

@@ -410,6 +410,8 @@ export function registerEnvironmentCommands(
         return toClientEnvironment(existing);
       }
     }
+    // After request validation and replay, before any allocation or write.
+    context.runtime.environments.assertProjectStationary(project.id);
     // Launch intent is validated before any branch allocation or write.
     if (promptLaunch) {
       if (legacyLaunch !== undefined) throw new Error("Specify only one launch intent");

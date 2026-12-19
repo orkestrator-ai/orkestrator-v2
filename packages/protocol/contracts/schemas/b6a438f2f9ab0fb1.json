@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:b6a438f2f9ab0fb1c897e0d11511950e7a293a03df24cc42b6626c63d6cfbfd9",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "approvalMode": {},
+        "attachments": {},
+        "clientTimeZone": {},
+        "command": {},
+        "environmentId": {
+          "type": "string"
+        },
+        "executionAgent": {},
+        "executionProfileId": {},
+        "failureSessionId": {
+          "type": "string"
+        },
+        "fastMode": {},
+        "images": {},
+        "includeLocalSettings": {},
+        "interactionPolicy": {},
+        "logicalSessionKey": {
+          "type": "string"
+        },
+        "machineFilter": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {},
+        "model": {},
+        "modelSource": {},
+        "origin": {},
+        "parameterValues": {},
+        "phase": {},
+        "prompt": {},
+        "promptSuggestions": {},
+        "reasoningEffort": {},
+        "requestId": {},
+        "schema": {},
+        "sessionMode": {},
+        "subAgent": {},
+        "title": {},
+        "userInteraction": {
+          "type": "boolean"
+        }
+      },
+      "required": ["agent", "environmentId", "logicalSessionKey"],
+      "type": "object"
+    }
+  }
+}

@@ -169,9 +169,7 @@ describe("request composer", () => {
       renderInAppCommandScope(<AnnotationHarness />);
       return openComposer("Discuss…");
     })();
-    expect(
-      within(composer).getByText("An unsent draft in this chat will hold the queue"),
-    ).toBeTruthy();
+    expect(within(composer).getByText("Delivery waits while the draft has focus")).toBeTruthy();
     fireEvent.change(within(composer).getByRole("textbox", { name: "Overall instruction" }), {
       target: { value: "Is 8px enough?" },
     });

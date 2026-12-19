@@ -241,8 +241,7 @@ export function AgentMailBanner({
   else if (delegationHeld) text = "Worker report waiting · delivers when the worker turn ends";
   else if (awaitingAgent.length > 0)
     text = `${awaitingAgent.length} message${awaitingAgent.length === 1 ? "" : "s"} in inbox · ${agentAvailable ? "waiting for an agent" : "enable a qualified agent in Settings"}`;
-  else if (descriptor?.presence === "draft")
-    text = "Delivery waiting: you have unsent text in the composer";
+  else if (descriptor?.presence === "draft") text = "Delivery waits while this draft has focus";
   else if (pending)
     text = `${pendingCount} message${pendingCount === 1 ? "" : "s"} waiting · delivers when this agent is idle`;
   else if (releasable.length > 0) {

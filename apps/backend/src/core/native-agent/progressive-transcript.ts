@@ -1338,14 +1338,21 @@ export class NativeAgentProgressiveTranscript {
     phases?: ProgressiveReadPhaseTimer,
     bypassSourceToken = false,
   ): Promise<ProjectedProgressiveTranscript | null> {
-    const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
-    if (!resolved) return null;
     const sessionKey = nativeAgentSessionStorageKey(
       input.environmentId,
       input.agent,
       input.logicalSessionKey,
     );
-    const startedEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
+    /*
+     * The session's epoch as this read starts. An invalidation while the
+     * provider read is in flight drops every recovery entry and preview-fill
+     * answer and gives the covering read a trailing re-read, so a snapshot
+     * from before it must not schedule recovery: that would re-measure and
+     * re-read the old history.
+     */
+    const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
+    const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
+    if (!resolved) return null;
     const previous = this.progressiveTranscriptCache.get(key);
     // The artifact ledger is read once per transcript read and passed on
     // (efficiency 2005, T-7), before the provider read: a publication that
@@ -1393,14 +1400,6 @@ export class NativeAgentProgressiveTranscript {
           } satisfies ProviderTranscriptSnapshot);
     phases?.sourceEnded();
     if (this.context.reads.progressiveRequests.get(sessionKey)?.forgotten) return null;
-    /*
-     * The session was invalidated while the provider answered: the snapshot
-     * predates it, and the invalidation dropped this view's recovery and its
-     * preview-fill answer. Recovering or measuring that old revision again
-     * would be wasted, so leave both to the trailing read the invalidation
-     * marked this read for, which sees the current revision.
-     */
-    const superseded = (this.context.projectionEpochs.get(sessionKey) ?? 0) !== startedEpoch;
     // A concurrent normal read may already have published a newer view.
     if (input.seedSession && this.progressiveTranscriptCache.get(key) !== previous) return null;
     if ("unchanged" in providerResult) {
@@ -1420,10 +1419,17 @@ export class NativeAgentProgressiveTranscript {
     if (snapshot.sourceToken && !input.firstWindow)
       this.progressiveSourceTokens.set(key, snapshot.sourceToken);
     else this.progressiveSourceTokens.delete(key);
+    /*
+     * A read whose session was invalidated (or its epoch otherwise moved)
+     * while the source answered holds a snapshot of the old history: the
+     * invalidation already dropped that history's recovery, and the next read
+     * schedules one for the current source. Recovering, or even measuring the
+     * preview, for the stale snapshot is wasted work.
+     */
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
       !input.firstWindow &&
-      !superseded &&
+      (this.context.projectionEpochs.get(sessionKey) ?? 0) === startEpoch &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,

@@ -93,7 +93,9 @@ for (const stored of [undefined, true]) {
         [project.id]: {
           defaultBranch: "main",
           prBaseBranch: "main",
-          ...(stored ? { coordinatorOtherEnvironments: true } : {}),
+          ...(stored
+            ? { authorizedMerge: "autonomous" as const, coordinatorOtherEnvironments: true }
+            : {}),
         },
       },
     };
@@ -120,6 +122,11 @@ for (const stored of [undefined, true]) {
         name: COORDINATOR_OTHER_ENVIRONMENTS_SETTING_LABEL,
       });
       expect(control.getAttribute("aria-checked")).toBe(String(stored === true));
+      expect(
+        (screen.getByRole("radio", { name: stored ? "Autonomous" : "Off" }) as HTMLInputElement)
+          .checked,
+      ).toBe(true);
+      fireEvent.click(screen.getByRole("radio", { name: stored ? "Off" : "On request" }));
       fireEvent.click(control);
       expect(control.getAttribute("aria-checked")).toBe(String(stored !== true));
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -131,6 +138,11 @@ for (const stored of [undefined, true]) {
             field: "coordinatorOtherEnvironments",
             before: stored ?? null,
             after: stored ? null : true,
+          },
+          {
+            field: "authorizedMerge",
+            before: stored ? "autonomous" : null,
+            after: stored ? null : "on-request",
           },
         ],
       });

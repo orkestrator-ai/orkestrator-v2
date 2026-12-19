@@ -39,6 +39,7 @@ export const COORDINATOR_SURFACE_ACTIONS = Object.freeze([
   "launch-terminal",
   "open-browser",
   "create-pr",
+  "merge-pr",
   "resolve-conflicts",
   "custom-address",
   "launch-feature-plan",

@@ -111,6 +111,7 @@ import {
   COORDINATOR_COMMAND_SANDBOX_ENV,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
   COORDINATOR_EXECUTION_POLICY,
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -1099,7 +1100,7 @@ async function startLocalServerAttempt(
   }
   // A worktree's own Compose project and port block, so the agent's commands
   // cannot reach another environment's services. A coordinator works in the
-  // project checkout and a bug report in a scratch directory: neither is an
+  // project checkout or home and a bug report in a scratch directory: neither is an
   // environment with a reservation.
   const isolation =
     !coordinatorId && !bugReportId
@@ -1330,7 +1331,13 @@ async function startLocalServerAttempt(
   // leave valid, unused authority behind.
   assertLocalServerStartAllowed(context, environmentId);
 
-  if (coordinatorId && selectedConversation && context.controlMcp?.getSettings().running) {
+  // The main home conversation gets only the visible project directory.
+  if (
+    coordinatorId &&
+    selectedConversation &&
+    (environment.projectId !== ORKESTRATOR_WORKSPACE_ID || selectedConversation.role === "main") &&
+    context.controlMcp?.getSettings().running
+  ) {
     context.controlMcp.revokeCoordinatorCredentials(coordinatorId, selectedConversation.id);
     agentToolConnection = context.controlMcp.issueCoordinatorCredential({
       role: "coordinator",
@@ -1338,9 +1345,10 @@ async function startLocalServerAttempt(
       coordinatorId,
       conversationId: selectedConversation.id,
       mailboxIncarnationId: selectedConversation.mailboxIncarnationId,
-      capabilities: coordinatorRoleCapabilities(
-        selectedConversation.role === "side" ? "side" : "main",
-      ),
+      capabilities:
+        environment.projectId === ORKESTRATOR_WORKSPACE_ID
+          ? ["home-projects"]
+          : coordinatorRoleCapabilities(selectedConversation.role === "side" ? "side" : "main"),
     });
     env[ORKESTRATOR_AGENT_MCP_URL_ENV] = agentToolConnection.url;
     env[ORKESTRATOR_AGENT_MCP_TOKEN_ENV] = agentToolConnection.token;

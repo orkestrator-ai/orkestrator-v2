@@ -2247,7 +2247,7 @@ describe("NativeAgentService", () => {
         annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
       },
     ],
-  ])("holds queued work for persisted compose draft %s", async (_label, value) => {
+  ])("holds queued work only while the composer with %s is focused", async (_label, value) => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-native-draft-"));
     const storage = await createStorage(dataDir);
     await addEnvironment(storage);
@@ -2257,7 +2257,8 @@ describe("NativeAgentService", () => {
     await storage.savePromptQueue(queueKey, "env-1", [
       { id: "row-1", text: "Wait for draft", planModeEnabled: false },
     ]);
-    await storage.saveComposeDraft(draftKey, "environment", "env-1", value);
+    const saved = await storage.saveComposeDraft(draftKey, "environment", "env-1", value);
+    storage.mailDraftFocus.report("editor", 1, draftKey);
     const send = mock(async () => undefined);
     const provider = {
       agent: "claude",
@@ -2280,9 +2281,12 @@ describe("NativeAgentService", () => {
     try {
       await drain();
       expect(send).not.toHaveBeenCalled();
-      await storage.deleteComposeDraft(draftKey);
+      // Switching to another tab leaves the old draft in storage.
+      storage.mailDraftFocus.report("editor", 2, `${draftKey}-other`);
       await drain();
       expect(send).toHaveBeenCalledTimes(1);
+      expect(await storage.getComposeDraft(draftKey)).toEqual(saved);
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([]);
     } finally {
       await service.shutdown();
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -3634,7 +3638,7 @@ describe("NativeAgentService", () => {
   });
 
   describe("backend-owned environment naming from the first prompt", () => {
-    test("prepares a direct first prompt before provider dispatch", async () => {
+    test("names the environment from a direct first prompt once it is dispatched", async () => {
       const order: string[] = [];
       const { provider, send } = createProviderStub("codex");
       send.mockImplementation(async () => {
@@ -3661,7 +3665,56 @@ describe("NativeAgentService", () => {
         },
       );
 
-      expect(order).toEqual(["prepare_environment_first_prompt", "send"]);
+      // The name is committed only once nothing can withdraw the send.
+      expect(order).toEqual(["send", "prepare_environment_first_prompt"]);
+    });
+
+    test("a first prompt withdrawn for a focused draft leaves naming to the prompt sent", async () => {
+      const { provider, send } = createProviderStub("codex");
+      const invoked: Array<{ command: string; args?: Record<string, unknown> }> = [];
+      const logicalSessionKey = "env-env-1:tab-1";
+      const queueKey = `codex\u0000${logicalSessionKey}`;
+      const draftKey = `codex:env-1:${encodeURIComponent(logicalSessionKey)}`;
+      await withService(
+        {
+          prefix: "orkestrator-native-withdrawn-rename-",
+          environment: { name: "20260729-174746" },
+          provider: async () => provider,
+          invoke: (async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+            invoked.push({ command, args });
+            return undefined as T;
+          }) as Invoke,
+        },
+        async ({ storage, service }) => {
+          await storage.savePromptQueue(queueKey, "env-1", [{ id: "row-1", text: "Never sent" }]);
+          // The person returns to the draft while the turn is prepared.
+          provider.prepareDispatch = async () => {
+            storage.mailDraftFocus.report("editor", 1, draftKey);
+          };
+          await queueInternals(service).drainPromptQueues();
+          expect(send).not.toHaveBeenCalled();
+          expect(invoked).toEqual([]);
+
+          // They cancel it and send something else.
+          await storage.removePromptQueueMessage(queueKey, "env-1", "row-1");
+          provider.prepareDispatch = undefined;
+          storage.mailDraftFocus.report("editor", 2, null);
+          await service.dispatchPrompt({
+            environmentId: "env-1",
+            agent: "codex",
+            logicalSessionKey,
+            prompt: "Add a login page",
+            requestId: "sent-first",
+          });
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(invoked).toEqual([
+            {
+              command: "prepare_environment_first_prompt",
+              args: { environmentId: "env-1", prompt: "Add a login page" },
+            },
+          ]);
+        },
+      );
     });
 
     test("does not rename an adopted session whose provider transcript is non-empty", async () => {

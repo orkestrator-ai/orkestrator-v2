@@ -200,6 +200,61 @@ describe("readToolRefused", () => {
   });
 });
 
+// The Orkestrator home conversation runs with the home directory as its
+// checkout, and the data directory sits under it by default. Its CLI tools run
+// outside the sandbox, so a search rooted at home would reach the data
+// directory and is refused; one scoped to a subdirectory is not.
+describe("a coordinator whose checkout is the home directory", () => {
+  let userHome: string;
+  let homeData: string;
+  let homeBoundary: ReadBoundary;
+  beforeAll(() => {
+    userHome = join(root, "user-home");
+    homeData = join(userHome, ".config", "orkestrator-v2");
+    seed(join(homeData, "control-mcp.json"));
+    seed(join(userHome, "Projects", "app", "README.md"));
+    seed(join(userHome, "notes.md"));
+    homeBoundary = coordinatorReadBoundary([userHome], {
+      [COORDINATOR_PROTECTED_DATA_DIR_ENV]: homeData,
+    })!;
+  });
+  const refused = (tool: string, input: Record<string, unknown>) =>
+    readToolRefused(homeBoundary, tool, input, userHome);
+
+  test("searches rooted at home are refused, and scoped ones and file reads are not", () => {
+    expect(refused("Grep", { pattern: "x" })).toBe(true);
+    expect(refused("Glob", { pattern: "**/*.md" })).toBe(true);
+    expect(refused("Grep", { pattern: "x", path: userHome })).toBe(true);
+    expect(refused("Grep", { pattern: "x", path: join(userHome, "Projects") })).toBe(false);
+    expect(refused("Glob", { pattern: "**/*.md", path: join(userHome, "Projects") })).toBe(false);
+    expect(refused("Read", { file_path: join(userHome, "notes.md") })).toBe(false);
+    expect(refused("Read", { file_path: join(homeData, "control-mcp.json") })).toBe(true);
+  });
+
+  test("the refusal tells the agent to scope the search to a subdirectory", async () => {
+    const hook = createCoordinatorReadOnlyHook(coordinatorProcessPolicy({}), [], {
+      commandSandbox: "required",
+      readBoundary: homeBoundary,
+    });
+    const answer = (await hook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Grep",
+        tool_input: { pattern: "x" },
+        cwd: userHome,
+      } as unknown as HookInput,
+      undefined,
+      { signal: new AbortController().signal },
+    )) as {
+      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    expect(answer.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(answer.hookSpecificOutput?.permissionDecisionReason).toContain(
+      "give Grep or Glob a path to a specific subdirectory",
+    );
+  });
+});
+
 describe("shellCommandRefused", () => {
   const refused = (command: string, traversal = false) =>
     shellCommandRefused(boundary, command, checkout, { traversal });

@@ -125,6 +125,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "open_coordinator_browser",
   "edit_coordinator_worker_tab",
   "create_coordinator_pr",
+  "merge_coordinator_pr",
   "resolve_coordinator_conflicts",
   "launch_coordinator_feature_plan",
   "get_coordinator_feature_plan",

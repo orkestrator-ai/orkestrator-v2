@@ -159,6 +159,38 @@ describe("NodeSnapshotPreview's layout replica (3003)", () => {
     expect(replica.querySelectorAll("button, [role=tab], [tabindex]")).toHaveLength(0);
   });
 
+  test.each([
+    { phone: false, rows: 2 },
+    { phone: true, rows: 0 },
+  ])(
+    "a project Home's toolbar placeholders match the live workspace (phone: $phone)",
+    ({ phone, rows }) => {
+      const saved = snapshot({ shape: SPLIT_SHAPE });
+      const home: NodeSnapshot = {
+        ...saved,
+        environments: saved.environments.map((environment) => ({
+          ...environment,
+          projectHome: true,
+        })),
+        selection: { ...saved.selection, projectHomeVisible: true },
+      };
+      const { container } = render(
+        <NodeSnapshotPreview
+          snapshot={home}
+          machine="This machine"
+          phase="refreshing"
+          now={NOW}
+          remoteChrome={{ showFiles: false, phone }}
+        />,
+      );
+      // The desktop reserves the toolbar and the project navigation row; a
+      // phone's live workspace draws neither, so its preview reserves nothing
+      // and the panes do not move when the workspace takes over.
+      const placeholder = container.querySelector("main")!.previousElementSibling;
+      expect(placeholder?.children.length ?? 0).toBe(rows);
+    },
+  );
+
   test("a snapshot from the previous build (no shape) falls back to the project list", () => {
     render(
       <NodeSnapshotPreview

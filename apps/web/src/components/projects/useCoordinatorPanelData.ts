@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CoordinatorSnapshot, ProjectGitStatus } from "@orkestrator/protocol/coordinator";
 import {
@@ -264,11 +265,12 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
     },
   });
 
+  const gitEnabled = ready && projectId !== ORKESTRATOR_WORKSPACE_ID;
   const gitRead = useCoordinatedRead<ProjectGitStatus>({
     key: { resource: "project-git-status", target: projectId },
-    enabled: ready,
+    enabled: gitEnabled,
     readOnSubscribe: false,
-    demand: { active: ready, intervalMs: GIT_STATUS_PROBE_INTERVAL_MS, priority: "auxiliary" },
+    demand: { active: gitEnabled, intervalMs: GIT_STATUS_PROBE_INTERVAL_MS, priority: "auxiliary" },
     read: () => {
       lastProbeRef.current = Date.now();
       return nodeBackend.getProjectGitStatus(projectId);
@@ -320,6 +322,7 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
         visit.confirmed = true;
         applySnapshot(coordinator);
         setReadyProject(pid);
+        if (pid === ORKESTRATOR_WORKSPACE_ID) return;
         lastProbeRef.current = Date.now();
         const status = await nodeBackend.getProjectGitStatus(pid);
         if (visitRef.current !== visit) return;
@@ -376,7 +379,7 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
       const now = Date.now();
       if (now - lastProbeRef.current < COORDINATOR_FOCUS_PROBE_MIN_INTERVAL_MS) return;
       lastProbeRef.current = now;
-      invalidateGit();
+      if (gitEnabled) invalidateGit();
       invalidateView();
     };
     window.addEventListener("focus", probe);
@@ -385,7 +388,7 @@ export function useCoordinatorPanelData(projectId: string): CoordinatorPanelData
       window.removeEventListener("focus", probe);
       document.removeEventListener("visibilitychange", probe);
     };
-  }, [invalidateGit, invalidateView, ready]);
+  }, [gitEnabled, invalidateGit, invalidateView, ready]);
 
   const clearError = useCallback(() => setError(null), []);
   const freshness = readFailuresFreshnessNotice(

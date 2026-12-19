@@ -11,7 +11,7 @@ import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { toast } from "sonner";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
-import { ProjectLauncher } from "@/components/projects";
+import { ProjectLauncher } from "@/components/projects/ProjectLauncher";
 import { ProjectBoardPlaceholder } from "./ProjectBoardPlaceholder";
 import { TerminalContainer } from "@/components/terminal";
 import { useEnvironmentActions } from "@/hooks/useEnvironments";

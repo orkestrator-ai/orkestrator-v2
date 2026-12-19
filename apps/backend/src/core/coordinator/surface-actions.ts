@@ -1,6 +1,7 @@
 import {
   applyControllerRootPatchCommand,
   applyProjectRootChangesCommand,
+  mergeCoordinatorPrCommand,
   createCoordinatorPrCommand,
   editCoordinatorWorkerTabCommand,
   getCoordinatorFeaturePlanCommand,
@@ -34,6 +35,7 @@ import {
   withCoordinatorReceipt,
   type CoordinatorCaller,
 } from "./action-scope.js";
+import { mergeCoordinatorPr } from "./authorized-merge.js";
 import { launchWorkerPr, launchWorkerResolve } from "./pr.js";
 import type { Environment } from "../models.js";
 import { resolveProjectGitRoot } from "../project-git-root.js";
@@ -311,6 +313,11 @@ export function registerCoordinatorSurfaceActions(
     } finally {
       release();
     }
+  });
+
+  register(mergeCoordinatorPrCommand, async (args, context) => {
+    const caller = await coordinatorCaller(args.scope, context);
+    return mergeCoordinatorPr(context, caller, args.number);
   });
 
   /**

@@ -94,7 +94,9 @@ temp/
 .context/
 
 # Claude Code configuration is shared through the repository (settings and
-# their safety hooks, skills), except the local release skill.
+# their safety hooks, skills). The release skill's SKILL.md is tracked so
+# release workers in new worktrees can read it; anything else in its directory
+# (backups, local notes) stays local.
 .claude/skills/release/
 
 # Agent configuration directories (workspace-specific, not shared).

@@ -43,7 +43,7 @@ import {
   assertOnlyKeys,
   requireGitHubProject,
   requireGitHubToken,
-} from "./helpers.js";
+} from "./validation.js";
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
 import type {
   CommandRegistrar,
@@ -158,7 +158,7 @@ function inlineComments(value: unknown): GitHubPullRequestInlineCommentInput[] |
 }
 
 /** Run with the Settings credential; GitHub errors never echo the token. */
-async function withGitHubToken<T>(
+export async function withGitHubToken<T>(
   context: CommandContext,
   run: (token: string) => Promise<T>,
 ): Promise<T> {

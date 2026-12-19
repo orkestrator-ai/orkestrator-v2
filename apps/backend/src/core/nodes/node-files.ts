@@ -71,6 +71,17 @@ export function parseNodeFileScope(value: unknown): NodeFileScope {
   throw new Error("Expected a file scope: an environmentId, a projectId or a seedEnvironmentId.");
 }
 
+function scopeInProject(
+  scope: NodeFileScope,
+  projectId: string,
+  environmentIds: ReadonlySet<string>,
+): boolean {
+  return (
+    ("projectId" in scope && scope.projectId === projectId) ||
+    ("environmentId" in scope && environmentIds.has(scope.environmentId))
+  );
+}
+
 type FileStat = {
   exists: boolean;
   size?: number;
@@ -101,6 +112,12 @@ export class NodeFiles {
   >();
 
   private openingUploads = 0;
+
+  /** Scopes of uploads still resolving their target, before they are tracked. */
+  private readonly openingScopes = new Set<NodeFileScope>();
+
+  /** Projects whose checkout folder is moving, with their environment IDs. */
+  private readonly movingProjects = new Map<string, ReadonlySet<string>>();
 
   private readonly committingMailBatches = new Map<string, string>();
 
@@ -365,12 +382,34 @@ export class NodeFiles {
     }
     if (this.uploads.size + this.openingUploads >= 64)
       throw new Error("Too many open file uploads.");
+    if (Array.from(this.movingProjects).some(([id, envs]) => scopeInProject(input.scope, id, envs)))
+      throw new Error("The project folder is being moved. Try again when it finishes.");
     this.openingUploads += 1;
+    this.openingScopes.add(input.scope);
     try {
       return await this.openUpload(input);
     } finally {
+      this.openingScopes.delete(input.scope);
       this.openingUploads -= 1;
     }
+  }
+
+  /**
+   * Hold a project's checkout and its environments' workspaces against file
+   * transfers while the folder moves. An upload keeps its temporary file and
+   * absolute target from begin to commit, abort or expiry, so a move refuses
+   * while one is open and new ones are refused until the returned release.
+   */
+  reserveProjectMove(projectId: string, environmentIds: ReadonlySet<string>): () => void {
+    const scopes = [...this.openingScopes, ...Array.from(this.uploads.values(), (u) => u.scope)];
+    if (scopes.some((scope) => scopeInProject(scope, projectId, environmentIds)))
+      throw new Error("A file transfer into this project is in progress.");
+    if (this.movingProjects.has(projectId)) throw new Error("Another move is already running.");
+    this.movingProjects.set(projectId, environmentIds);
+    return () => {
+      if (this.movingProjects.get(projectId) === environmentIds)
+        this.movingProjects.delete(projectId);
+    };
   }
 
   private async openUpload(

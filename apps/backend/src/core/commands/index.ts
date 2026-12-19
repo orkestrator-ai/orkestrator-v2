@@ -112,3 +112,4 @@ export {
   UNTRACKED_SCAN_MAX_FILES,
 } from "./validation.js";
 export { FleetUpdateCoordinator } from "./fleet-update.js";
+export { withGitHubToken, refreshMonitoredPullRequest } from "./registry-github-pull-requests.js";

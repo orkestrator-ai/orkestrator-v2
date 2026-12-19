@@ -273,6 +273,7 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
    * (`CoordinatorWorkspace.userTimeZone`); nothing else reads it.
    */
   clientTimeZone?: string;
+  machineFilter?: readonly string[];
 }
 
 export type MailInjectDispatchOutcome =
@@ -1137,6 +1138,14 @@ export type PromptDispatchPreparation =
       model?: string;
       effort?: string;
       executionAgent?: string;
+      /**
+       * Synchronous last word, asked after every await in the dispatch window
+       * and immediately before the provider sees the prompt. `false` sends
+       * nothing and releases the durable pending record like a refused
+       * preparation. Returning to a draft during turn preparation pauses
+       * both agent mail and queued prompts.
+       */
+      stillEligible?: () => boolean;
     };
 
 /**

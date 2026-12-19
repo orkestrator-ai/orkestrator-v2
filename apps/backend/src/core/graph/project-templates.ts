@@ -133,6 +133,12 @@ function scanSignature(scan: GraphProjectTemplateScan): string {
 export class GraphProjectTemplates {
   private readonly cache = new Map<string, CachedScan>();
   private readonly watches = new Map<string, ProjectWatch>();
+  /**
+   * Projects that had a watch, kept across a checkout that is briefly
+   * unreadable (a folder move between its rename and publication), so the
+   * watch is rebound at the new root instead of silently lost.
+   */
+  private readonly interest = new Set<string>();
   private readonly startWatch: StartGraphProjectWatch | null;
   private readonly settleMs: number;
   private readonly maxWatchedProjects: number;
@@ -155,7 +161,7 @@ export class GraphProjectTemplates {
     try {
       root = await fs.realpath(checkout);
     } catch {
-      this.forget(projectId);
+      this.drop(projectId);
       return {
         source: emptySource(projectId, "unavailable", [
           {
@@ -174,6 +180,23 @@ export class GraphProjectTemplates {
 
   /** Stop watching a project and drop its cached scan (project removed or relocated). */
   forget(projectId: string): void {
+    this.interest.delete(projectId);
+    this.drop(projectId);
+  }
+
+  /** Whether the project is watched, or was until its checkout became unreadable. */
+  wantsWatch(projectId: string): boolean {
+    return this.watches.has(projectId) || this.interest.has(projectId);
+  }
+
+  /** Re-resolve a watched project's checkout and watch it there again. */
+  async rebind(projectId: string): Promise<void> {
+    if (!this.wantsWatch(projectId) || this.closed) return;
+    this.drop(projectId);
+    await this.scan(projectId);
+  }
+
+  private drop(projectId: string): void {
     this.cache.delete(projectId);
     this.forgetWatch(projectId);
   }
@@ -181,7 +204,8 @@ export class GraphProjectTemplates {
   /** Stops every watch. */
   close(): void {
     this.closed = true;
-    for (const projectId of this.watches.keys()) this.forget(projectId);
+    for (const projectId of Array.from(this.watches.keys())) this.forget(projectId);
+    this.interest.clear();
     this.cache.clear();
   }
 
@@ -357,7 +381,7 @@ export class GraphProjectTemplates {
         handle = this.startWatch!(
           target,
           () => this.onEvent(projectId),
-          () => this.forget(projectId),
+          () => this.drop(projectId),
         );
       } catch {
         // No watch (descriptor limits, unsupported filesystem): scans still
@@ -366,6 +390,7 @@ export class GraphProjectTemplates {
       }
       const watch: ProjectWatch = { target, handle, signature: scanSignature(scan) };
       this.watches.set(projectId, watch);
+      this.interest.add(projectId);
       // The first scan precedes registration in the helper. Reconcile even
       // without an event, but never let an old watch affect its replacement.
       void handle.established?.then(
@@ -373,7 +398,7 @@ export class GraphProjectTemplates {
           if (!this.closed && this.watches.get(projectId) === watch) this.onEvent(projectId);
         },
         () => {
-          if (this.watches.get(projectId) === watch) this.forget(projectId);
+          if (this.watches.get(projectId) === watch) this.drop(projectId);
         },
       );
       while (this.watches.size > this.maxWatchedProjects) {

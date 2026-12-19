@@ -695,7 +695,7 @@ revision is persisted independently of the open chat tab.
 Authenticated same-project coordinator messages and worker replies are eligible
 for idle delivery even when the ordinary external/peer default is inbox-only.
 This exception is role-checked server-side, remains subject to pause/mute,
-activity, approval, draft, incarnation, queue, and hop limits, and never treats
+activity, approval, focused draft, incarnation, queue, and hop limits, and never treats
 an injection receipt as proof that a task completed. Backend workflow
 notifications use a distinct authenticated system origin and a stable outbox
 message ID so restart reconciliation cannot lose or duplicate them. Besides

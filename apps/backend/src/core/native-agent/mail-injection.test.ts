@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { MailDraftFocus } from "../mail-draft-focus.js";
 import { NativeAgentMailInjection, type NativeAgentMailInjectionHost } from "./mail-injection.js";
 import {
   nativeAgentSessionStorageKey,
@@ -36,7 +37,6 @@ function harness(
     session?: Partial<PersistedNativeAgentSession> | null;
     environment?: Partial<Environment> | null;
     queue?: unknown;
-    draft?: unknown;
     activity?: string;
     observationFresh?: boolean;
     provider?: Record<string, unknown>;
@@ -71,7 +71,7 @@ function harness(
           } as Environment),
     getNativeAgentSession: async () => session,
     getPromptQueue: async () => input.queue ?? null,
-    getComposeDraft: async () => (input.draft === undefined ? null : { value: input.draft }),
+    mailDraftFocus: new MailDraftFocus(),
     clearPendingNativeAgentDispatch: async (_key: string, requestId: string) => {
       events.push(`clear:${requestId}`);
       return true;
@@ -114,7 +114,12 @@ function harness(
     resolveProjectionSession: async () =>
       session ? { key: sessionKey, session, provider, transient: false } : null,
   };
-  return { mail: new NativeAgentMailInjection(host), events, dispatched };
+  return {
+    mail: new NativeAgentMailInjection(host),
+    events,
+    dispatched,
+    focus: storage.mailDraftFocus,
+  };
 }
 
 describe("NativeAgentMailInjection", () => {
@@ -149,7 +154,25 @@ describe("NativeAgentMailInjection", () => {
     );
   });
 
-  test("holds mail behind a queue, a draft or a parked dispatch", async () => {
+  test("a draft focused during the provider probe holds even before the first save", async () => {
+    const draftKey = "claude:env-1:env-env-1%3Atab-1";
+    const { mail: injection, focus } = harness({
+      observationFresh: false,
+      provider: {
+        status: async () => {
+          focus.report("window", 1, draftKey);
+          return "idle";
+        },
+      },
+    });
+    expect(await injection.mailInjectPresence(identity)).toBe("unknown");
+    expect(await injection.dispatchMailInject(mail)).toEqual({ outcome: "held", reason: "draft" });
+    expect(await injection.mailInjectPresence(identity)).toBe("draft");
+    focus.report("window", 2, null);
+    expect(await injection.dispatchMailInject(mail)).toMatchObject({ outcome: "accepted" });
+  });
+
+  test("holds mail behind a queue or a parked dispatch", async () => {
     const queued = harness({ queue: { messages: [{ id: "typed" }] } });
     expect(await queued.mail.dispatchMailInject(mail)).toEqual({
       outcome: "held",

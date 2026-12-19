@@ -858,7 +858,8 @@ export class AgentMailService {
           (recipient && !coordinatorConversationRunnable(workspace, recipient)) ||
           // Likewise a platform that is off or below the safety level: the
           // dispatch would be refused, and only after fetching the checkout.
-          (recipient?.agent && !(await coordinatorPlatformAllowed(this.storage, recipient.agent)))
+          (recipient?.agent &&
+            !(await coordinatorPlatformAllowed(this.storage, recipient.agent, workspace.projectId)))
         ) {
           await this.recordPresence(mailbox.mailboxId, "environment_unready");
           this.noteSkip(message, mailbox, "environment_unready");

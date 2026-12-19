@@ -105,7 +105,7 @@ Ordinary mail cannot select this source through its subject, body or address.
 | Placement | Meaning |
 | --- | --- |
 | `stored` | Durable; recipient must pull, or a later promotion/retry may schedule inject. Turning a mailbox's delivery on (off → idle, or unmuting inbound) promotes its unhandled stored mail |
-| `pending-inject` | Waiting for the drain; busy, queue, draft and parked-dispatch holds retain a reason and retry backoff |
+| `pending-inject` | Waiting for the drain; busy, queue, focused draft and parked-dispatch holds retain a reason and retry backoff |
 | `injected` | Carrier was accepted as a prompt |
 | `inject-held` | Held by an open worker delegation or hop budget, or claimed with reason `submitting` while dispatch is in flight |
 | `inject_failed` | Only after automatic recovery gave up: an ambiguous dispatch the journal never settled, or a tmux dispatch with no journal. UI can retry |
@@ -511,7 +511,52 @@ names the sender and subject of the final carrier when a complete newest row is 
 a cut row reports that its latest sender and batch size cannot be determined
 ([control-mcp-voice.md](control-mcp-voice.md#the-tools)).
 
-**Presence.** Native inject uses `mailInjectPresence` (queue, compose draft,
+**Drafts.** Automatic delivery to native and Claude tmux tabs waits while
+a nonempty composer has keyboard focus in a tab laid out on screen in the
+active environment. In a desktop split that includes a pane reached by
+keyboard, which does not own global shortcuts; a pane the mobile switcher
+covers does not hold. Text, mentions, attachments and annotations count.
+Moving focus elsewhere, switching tabs or environments, or leaving the window
+releases the hold. The next delivery pass can send queued user prompts
+and agent mail without changing the draft. Queued prompts take priority
+over mail. A native composer showing, unchanged, a request it already
+submitted is a copy of that submission and does not hold the queue once that
+request is queued or delivered; an edit makes it a new draft that holds.
+
+The editor reports only its draft key, editor ID and sequence to its node
+through `report_mail_draft_focus`, plus the submitted request ID while it
+shows an unchanged copy. Each editor renews every four seconds, reports at
+once when that ID changes, and releases with a null key. The backend forgets
+a hold after twelve seconds without renewal or on restart, but remembers each
+editor's latest sequence for ten minutes, so a late report cannot reverse a
+newer release even after the hold has expired. Sequences are compared before
+any capacity eviction, and a release never evicts another editor's hold. A node whose negotiated `native-sessions` version predates
+the command is never asked; one that refuses it is not asked again until its
+next connection generation (a new hello or a reconnect), so a node upgraded in
+place starts holding again without a remount. Both presence and dispatch check
+live focus, including edits awaiting a save. Native dispatch asks once more
+inside the dispatch window, immediately before the provider send, because the
+pending-record write and change tracking's capture run after admission. A
+queued Codex answer steered into a running turn is asked under the session
+lease just before the steer. A queued `/goal` is asked just before the goal
+changes, and a queued `/compact` after its idle read, just before the provider
+acts. Tmux asks under its environment and input locks, and again after the
+paste buffer has loaded, just before the paste; a submission refused there
+types nothing (the loaded buffer is deleted), mail reads it as a draft hold,
+and a queued prompt returns to the head of its queue.
+
+A withdrawn native send returns its queue item to the head only when this
+attempt reserved it. A reservation an earlier attempt left (one whose
+acknowledgement was lost, say) may already have reached the provider, so it
+stays in flight under the same request ID until it is retried and reconciled.
+A withdrawn coordinator send puts back the turn origin, timestamps, requested
+merge and home machine selection its admission recorded, unless a later attempt
+has replaced them, so a send that never reached the provider leaves no merge
+authority behind. Nothing withdrawn names the environment: the first-prompt
+naming intent, and the tmux first-prompt claim, are committed only once the
+prompt is sent or typed.
+
+**Presence.** Native inject uses `mailInjectPresence` (queue, focused draft,
 pending dispatch, environment readiness, then turn activity). Drain admits
 `idle` and `unknown` (never-prompted tab). The dispatch fence rechecks the
 same turn view under the session lock, with a fresh post-dispatch

@@ -266,6 +266,20 @@ describe("Codex app-server configuration", () => {
     ).toBe(relative["permissions.coordinator-conversation-1.filesystem"]);
   });
 
+  test("the home coordinator grants only its fixed private directory, never a resumed workspace", () => {
+    const env = {
+      ...COORDINATOR_ENV,
+      ORKESTRATOR_HOME_COORDINATOR: "1",
+      CWD: "/private/workspace",
+    };
+    const profile =
+      codexAppServerConfigOverrides(env)["permissions.coordinator-conversation-1.filesystem"];
+    expect(profile).toContain('"/private/workspace" = "read"');
+    expect(profile).not.toContain(":workspace_roots");
+    expect(codexCoordinatorSkillReadRoots(env)).toEqual([]);
+    expect(codexCoordinatorSkillExtraRoots(env)).toEqual([]);
+  });
+
   test("leaves the code-mode host enabled so coordinator tool calls can dispatch", () => {
     const overrides = codexAppServerConfigOverrides(COORDINATOR_ENV);
 

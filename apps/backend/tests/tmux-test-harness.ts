@@ -239,6 +239,18 @@ case "$command" in
     ;;
   load-buffer)
     cat > "$FAKE_TMUX_ALIVE/buffer-$buffer_name"
+    # A test can hold the load open by creating load-buffer.barrier: the fake
+    # marks load-buffer.started and waits for load-buffer.release.
+    if [ -f "$FAKE_TMUX_ALIVE/load-buffer.barrier" ]; then
+      : > "$FAKE_TMUX_ALIVE/load-buffer.started"
+      while [ ! -f "$FAKE_TMUX_ALIVE/load-buffer.release" ]; do
+        sleep 0.01
+      done
+    fi
+    exit 0
+    ;;
+  delete-buffer)
+    rm -f "$FAKE_TMUX_ALIVE/buffer-$buffer_name"
     exit 0
     ;;
   paste-buffer)

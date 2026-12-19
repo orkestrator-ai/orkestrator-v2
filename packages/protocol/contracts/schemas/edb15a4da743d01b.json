@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:edb15a4da743d01b0478f3f3a666e55ab89efe71b63bdf6852053a76a5b8ec78",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "draftKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "editorId": {
+          "type": "string"
+        },
+        "sequence": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "submittedRequestId": {
+          "type": "string"
+        }
+      },
+      "required": ["draftKey", "editorId", "sequence"],
+      "type": "object"
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
 import type { NativeAgentSlashCommand } from "@orkestrator/protocol/native-agent";
+import { sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import {
   AmbiguousPromptDispatchError,
   type NativeAgentRuntimeProvider,
@@ -340,6 +341,80 @@ describe("NativeAgentService command intent", () => {
         service.dispatchIntent({ ...base, agent: "codex", prompt: "/compact", requestId: "c-1" }),
       ).resolves.toMatchObject({ outcome: "accepted" });
       expect(stub.performSessionAction).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("a queued /compact yields to a draft focused after the status read", async () => {
+    let focusOnStatus: (() => void) | undefined;
+    const stub = providerStub("codex", {
+      catalogue: async () => ({ enhanced: true, status: "ready", commands: [] }),
+      performSessionAction: async () => ({ outcome: "applied" }),
+      status: async () => {
+        focusOnStatus?.();
+        return "idle";
+      },
+    });
+    await withService(stub.provider, async ({ service, storage }) => {
+      const session = { ...base, agent: "codex" as const };
+      await service.ensureSession(session);
+      const queueKey = `codex\0${base.logicalSessionKey}`;
+      const draftKey = `codex:env-1:${encodeURIComponent(base.logicalSessionKey)}`;
+      await storage.savePromptQueue(queueKey, "env-1", [
+        { id: "compact-1", requestId: "compact-1", text: "/compact" },
+      ]);
+      // Every earlier read passes; the compact's own idle check, after the
+      // command was prepared, is where the person returns to the draft.
+      let focusedDuringCompactRead = false;
+      focusOnStatus = () => {
+        if (!new Error().stack?.includes("performCommandSessionAction")) return;
+        focusedDuringCompactRead = true;
+        storage.mailDraftFocus.report("editor", 1, draftKey);
+      };
+      await service.drainPromptQueueForSession(session);
+      expect(focusedDuringCompactRead).toBe(true);
+      expect(stub.performSessionAction).not.toHaveBeenCalled();
+      const held = await storage.getPromptQueue(queueKey);
+      expect(held?.inFlight).toBeUndefined();
+      expect(held?.messages).toMatchObject([{ id: "compact-1" }]);
+
+      focusOnStatus = undefined;
+      storage.mailDraftFocus.report("editor", 2, null);
+      await service.drainPromptQueueForSession(session);
+      expect(stub.performSessionAction).toHaveBeenCalledTimes(1);
+      expect((await storage.getPromptQueue(queueKey))?.messages ?? []).toEqual([]);
+    });
+  });
+
+  test("a queued /goal yields to a draft focused while the command resolves", async () => {
+    const stub = providerStub("claude");
+    await withService(stub.provider, async ({ service, storage }) => {
+      await service.ensureSession(base);
+      const queueKey = `claude\0${base.logicalSessionKey}`;
+      const draftKey = `claude:env-1:${encodeURIComponent(base.logicalSessionKey)}`;
+      await storage.savePromptQueue(queueKey, "env-1", [
+        { id: "goal-1", requestId: "goal-1", text: "/goal Make it pass" },
+      ]);
+      // Resolving the command reads the catalogue, after the drain's checks.
+      const catalogue = stub.commandCatalogue.getMockImplementation()!;
+      stub.commandCatalogue.mockImplementation(async (...args) => {
+        storage.mailDraftFocus.report("editor", 1, draftKey);
+        return catalogue(...args);
+      });
+      await service.drainPromptQueueForSession(base);
+      expect(stub.commandCatalogue).toHaveBeenCalled();
+      const key = nativeAgentSessionStorageKey("env-1", "claude", base.logicalSessionKey);
+      expect(sessionGoal((await storage.getNativeAgentSession(key))!)).toBeUndefined();
+      const held = await storage.getPromptQueue(queueKey);
+      expect(held?.inFlight).toBeUndefined();
+      expect(held?.messages).toMatchObject([{ id: "goal-1" }]);
+
+      stub.commandCatalogue.mockImplementation(catalogue);
+      storage.mailDraftFocus.report("editor", 2, null);
+      await service.drainPromptQueueForSession(base);
+      const stored = (await storage.getNativeAgentSession(key))!;
+      expect(sessionGoal(stored)?.objective).toBe("Make it pass");
+      expect((await storage.getPromptQueue(queueKey))?.messages ?? []).toEqual([]);
+      await service.goals.perform(stored, { kind: "clear" }, { busy: false });
     });
   });
 

@@ -68,7 +68,7 @@ import {
   openCode2HostPaths,
 } from "./server.js";
 import type { OpenCode2PermissionRule } from "./types.js";
-import { mirrorOpenCodeUserConfig } from "./user-config.js";
+import { mirrorOpenCodeHomeProviderConfig, mirrorOpenCodeUserConfig } from "./user-config.js";
 
 const log = createLogger("native-agent.opencode2");
 
@@ -146,14 +146,39 @@ export function openCode2CoordinatorConfigDir(dataDir: string): string {
 }
 
 /**
+ * Orkestrator's home conversation's own configuration directory, kept apart
+ * from the project coordinators' mirror of the user's configuration.
+ */
+export function openCode2HomeCoordinatorConfigDir(dataDir: string): string {
+  return path.join(openCode2HostPaths(dataDir).root, "home-coordinator-config");
+}
+
+/**
+ * Empty directories a home conversation's server takes as its home and XDG
+ * config directory, so OpenCode's own discovery (`~/.claude`, `~/.agents`,
+ * `~/.config/opencode`) finds nothing in the login home.
+ */
+export function openCode2HomeCoordinatorIsolation(dataDir: string): {
+  home: string;
+  xdgConfig: string;
+} {
+  const root = path.join(openCode2HostPaths(dataDir).root, "home-coordinator-isolation");
+  return { home: path.join(root, "home"), xdgConfig: path.join(root, "config") };
+}
+
+/**
  * Write the coordinator configuration directory (credential plugin and
- * coordinator guard); returns it. Ordinary 2.x servers never read it.
+ * coordinator guard); returns it. Ordinary 2.x servers never read it. A home
+ * conversation gets its own directory holding only provider settings.
  */
 export async function writeOpenCode2CoordinatorConfig(
   dataDir: string,
   env: NodeJS.ProcessEnv,
+  options: { home?: boolean } = {},
 ): Promise<string> {
-  const configDir = openCode2CoordinatorConfigDir(dataDir);
+  const configDir = options.home
+    ? openCode2HomeCoordinatorConfigDir(dataDir)
+    : openCode2CoordinatorConfigDir(dataDir);
   const plugins: Array<[string, string]> = [
     [OPENCODE2_CREDENTIAL_PLUGIN_ID, buildOpenCode2CredentialPluginSource()],
     [OPENCODE2_COORDINATOR_GUARD_PLUGIN_ID, buildOpenCode2CoordinatorGuardPluginSource()],
@@ -174,11 +199,18 @@ export async function writeOpenCode2CoordinatorConfig(
   // The user's providers, models and AGENTS.md, as a 1.x coordinator reads
   // them. Their MCP tools and commands stay behind the guard plugin.
   try {
-    await mirrorOpenCodeUserConfig({
-      configDir,
-      customConfigFile: openCode2HostPaths(dataDir).customConfig,
-      env,
-    });
+    if (options.home) {
+      const isolation = openCode2HomeCoordinatorIsolation(dataDir);
+      for (const dir of [isolation.home, isolation.xdgConfig])
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+      await mirrorOpenCodeHomeProviderConfig({ configDir, env });
+    } else {
+      await mirrorOpenCodeUserConfig({
+        configDir,
+        customConfigFile: openCode2HostPaths(dataDir).customConfig,
+        env,
+      });
+    }
   } catch (error) {
     log.warn("user-config.mirror-failed", { error: formatLogError(error, { message: false }) });
   }
@@ -190,8 +222,23 @@ export function openCode2CoordinatorLaunchEnv(input: {
   dataDir: string;
   attachmentRoot?: string;
   research: OpenCode2CoordinatorAuthority["research"];
+  home?: boolean;
 }): Record<string, string> {
+  const isolation = input.home ? openCode2HomeCoordinatorIsolation(input.dataDir) : null;
   return {
+    ...(isolation
+      ? {
+          // OpenCode's home-folder discovery (`~/.claude`, `~/.agents`) and
+          // XDG config read empty private directories; the Claude Code
+          // compatibility prompt and skills are off (names checked against
+          // the pinned 2.5.1 binary).
+          OPENCODE_TEST_HOME: isolation.home,
+          XDG_CONFIG_HOME: isolation.xdgConfig,
+          OPENCODE_DISABLE_CLAUDE_CODE: "1",
+          OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: "1",
+          OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1",
+        }
+      : {}),
     [OPENCODE2_EXECUTION_POLICY_ENV]: COORDINATOR_EXECUTION_POLICY,
     [COORDINATOR_PROTECTED_DATA_DIR_ENV]: input.dataDir,
     ...(input.attachmentRoot ? { [OPENCODE2_ATTACHMENT_ROOT_ENV]: input.attachmentRoot } : {}),

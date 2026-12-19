@@ -55,6 +55,8 @@ import {
   useNativeComposeBarPaste,
   type PastedImageAttachment,
 } from "@/hooks/useNativeComposeBarPaste";
+import { useMailDraftFocus } from "@/hooks/useMailDraftFocus";
+import { composeDraftKey } from "@/lib/compose-draft-persistence";
 import { useNativeComposeDraftPersistence } from "@/hooks/useNativeComposeDraftPersistence";
 import { usePromptQueueDispatchRecovery } from "@/hooks/usePromptQueueDispatchRecovery";
 import type { ClaudeTmuxClient, TmuxPendingHook } from "@/lib/claude-tmux-client";
@@ -853,6 +855,7 @@ export interface TmuxComposeBarProps {
   submitting: boolean;
   settingsSwitching?: boolean;
   autoFocus?: boolean;
+  active?: boolean;
   onSubmit: (text: string, attachments: TmuxAttachment[]) => Promise<boolean> | boolean | void;
   onQueue?: (text: string, attachments: TmuxAttachment[]) => Promise<void> | void;
   onQueueError?: (message: string) => void;
@@ -888,6 +891,7 @@ export function TmuxComposeBar({
   submitting,
   settingsSwitching = false,
   autoFocus,
+  active,
   onSubmit,
   onQueue,
   onQueueError,
@@ -940,6 +944,12 @@ export function TmuxComposeBar({
   );
   const queuedMessages = useClaudeTmuxStore(
     useCallback((state) => state.messageQueue.get(sessionKey) ?? EMPTY_TMUX_QUEUE, [sessionKey]),
+  );
+  useMailDraftFocus(
+    textareaRef,
+    active && (value.trim() || fileMentions.length || attachments.length)
+      ? composeDraftKey("claude-tmux", environmentId, sessionKey)
+      : undefined,
   );
   const queueRecovery = usePromptQueueDispatchRecovery("claude-tmux", sessionKey);
   const setValue = useClaudeTmuxStore((state) => state.setDraftText);

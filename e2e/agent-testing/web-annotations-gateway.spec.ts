@@ -51,6 +51,8 @@ import {
   FIXTURE_VIEWPORT,
   ROUTE_VARIANTS,
   TEST_IDS,
+  focusAnnotationDraft,
+  stopAnnotationDraftRenewals,
   startFixtureServer,
   type FixtureServer,
 } from "./web-annotations-support";
@@ -64,6 +66,8 @@ const LIVE_AGENT = (process.env.ORKESTRATOR_AGENT_TEST_ANNOTATION_AGENT ??
   "codex") as WebAnnotationDestination["agent"];
 
 type Status = { status: string; browserUrl?: string; testProject?: string; dataDir?: string };
+test.afterEach(stopAnnotationDraftRenewals);
+
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Preparation = {
   preparationId: string;
@@ -188,13 +192,12 @@ async function setUp(
   });
   const environmentId = environment.id;
   let fixture: FixtureServer | null = null;
-  const draftKeys: string[] = [];
+  let releaseDraft: (() => Promise<void>) | undefined;
   const cleanup = async () => {
-    for (const key of draftKeys)
-      await invoke("delete_compose_draft", { draftKey: key }).catch(() => undefined);
     await fixture?.stop().catch(() => undefined);
     await invoke("stop_environment", { environmentId }).catch(() => undefined);
     await invoke("delete_environment", { environmentId }).catch(() => undefined);
+    await releaseDraft?.();
   };
   try {
     if (options.approvals) {
@@ -240,16 +243,10 @@ async function setUp(
     if (!option)
       throw new Error(`${agent} is not an enabled annotation destination in this profile`);
     if (options.holdQueue) {
-      // An unsent chat draft holds the destination queue, so nothing reaches
+      // A focused chat draft holds the destination queue, so nothing reaches
       // a provider: sends are durable and observable but never executed.
       const draftKey = `${agent}:${environmentId}:${encodeURIComponent(option.destination.logicalSessionKey)}`;
-      await invoke("save_compose_draft", {
-        draftKey,
-        ownerType: "environment",
-        ownerId: environmentId,
-        value: { text: "Held by the annotation suite", mentions: [], attachments: [] },
-      });
-      draftKeys.push(draftKey);
+      releaseDraft = await focusAnnotationDraft(invoke, draftKey);
       const { options: held } = await invoke<{
         options: Array<{ destination: WebAnnotationDestination; holds: string[] }>;
       }>(C.destinations, { environmentId });
@@ -422,7 +419,7 @@ test("overlapping batches from two clients reserve all-or-none and survive reloa
     // The losing batch reserved nothing, not even its non-overlapping note.
     expect(await activeRequest(first.invoke, first, loserOnly)).toBeNull();
 
-    // Held behind the unsent chat draft. The hold reason is written by the
+    // Held behind the focused chat draft. The hold reason is written by the
     // backend reconciler, not by the send, so poll for it; then it must
     // survive a reload unchanged.
     await expect
@@ -774,11 +771,9 @@ async function setUpContainer(
   const original = await invoke<{ revision?: number } | null>("get_pane_layout", {
     environmentId,
   });
-  const draftKeys: string[] = [];
+  let releaseDraft: (() => Promise<void>) | undefined;
   let fixture: FixtureServer | null = null;
   const cleanup = async () => {
-    for (const key of draftKeys)
-      await invoke("delete_compose_draft", { draftKey: key }).catch(() => undefined);
     await fixture?.stop().catch(() => undefined);
     const current = await invoke<{ revision?: number } | null>("get_pane_layout", {
       environmentId,
@@ -791,6 +786,7 @@ async function setUpContainer(
         layout,
       }).catch(() => undefined);
     }
+    await releaseDraft?.();
   };
   try {
     const [port] = await reserveLoopbackPorts(1);
@@ -827,13 +823,7 @@ async function setUpContainer(
     if (!option) throw new Error(`${agent} is not an annotation destination in the container`);
     if (options.holdQueue) {
       const draftKey = `${agent}:${environmentId}:${encodeURIComponent(option.destination.logicalSessionKey)}`;
-      await invoke("save_compose_draft", {
-        draftKey,
-        ownerType: "environment",
-        ownerId: environmentId,
-        value: { text: "Held by the annotation suite", mentions: [], attachments: [] },
-      });
-      draftKeys.push(draftKey);
+      releaseDraft = await focusAnnotationDraft(invoke, draftKey);
     }
     return {
       page,

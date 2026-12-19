@@ -1438,7 +1438,7 @@ export interface WebAnnotationDestinationOption {
    */
   planModeScope?: "turn" | "session";
   resultTools: boolean;
-  /** An unsent native composer draft or parked dispatch will hold the queue. */
+  /** A focused composer draft, parked dispatch or earlier prompt can delay delivery. */
   holds: Array<"compose-draft" | "parked-dispatch" | "queued-prompts">;
   isDefault: boolean;
   /**
@@ -1643,7 +1643,7 @@ export const WEB_ANNOTATION_REQUEST_STATE_LABELS: Readonly<
 export const WEB_ANNOTATION_BLOCKED_REASON_LABELS: Readonly<
   Record<WebAnnotationBlockedReason, string>
 > = Object.freeze({
-  "compose-draft": "Queued — existing draft needs attention",
+  "compose-draft": "Queued — draft has focus",
   "environment-stopped": "Queued — environment is not running",
   "destination-unavailable": "Queued — agent session unavailable",
   "queue-parked": "Queued — an earlier prompt needs attention",

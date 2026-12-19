@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
 import {
   coordinatorProviderAllowed,
@@ -31,6 +32,14 @@ describe("coordinator provider qualification", () => {
       }),
     );
     expect(admitted).toEqual(["claude", "codex", "cursor", "opencode", "pi"]);
+  });
+
+  test("an advisory provider cannot bypass the home switch even at the weakest level", () => {
+    const options = { tierSetting: "advisory", host: sandboxed, enabledPlatforms: everyPlatform };
+    expect(coordinatorProviderAllowed("grok", { ...options, projectId: "project" })).toBe(true);
+    const home = { ...options, projectId: ORKESTRATOR_WORKSPACE_ID };
+    expect(coordinatorProviderAllowed("grok", home)).toBe(false);
+    expect(coordinatorProviderAllowed("codex", home)).toBe(true);
   });
 
   test("the strictest setting admits only enforced platforms", () => {

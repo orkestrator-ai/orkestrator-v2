@@ -322,7 +322,7 @@ async function delegate(
     projects,
     profile,
     readCoordinatorMachineFilter(main.homeMachineFilter),
-  ).find((p) => p.key === key);
+  ).find((p) => p.project.key === key)?.project;
   if (!project)
     return unavailable("Project is no longer visible or available. No coordinator contacted.");
 

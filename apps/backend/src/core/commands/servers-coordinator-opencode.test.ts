@@ -45,6 +45,7 @@ describe("Coordinator OpenCode server", () => {
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 const expected = "Basic " + btoa("opencode:" + process.env.OPENCODE_PASSWORD);
 const launched = {
+  home: process.env.ORKESTRATOR_HOME_COORDINATOR ?? null,
   policy: process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY ?? null,
   protectedDataDir: process.env.ORKESTRATOR_COORDINATOR_PROTECTED_DATA_DIR ?? null,
   research: process.env.ORKESTRATOR_COORDINATOR_WEB_RESEARCH ?? null,
@@ -171,9 +172,7 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     expect(reused.pid).toBe(started.pid);
   });
 
-  test("the Orkestrator home conversation attaches only the home credential per session", async () => {
-    // The real home directory, as the Codex home launch test uses: the stand-in
-    // server only reports where it started and writes nothing there.
+  test("the Orkestrator home conversation attaches only home credentials per session", async () => {
     const { context, runtimeId, tabConnection } = await coordinatorContext({ home: true });
     const started = await startLocalServerUnlocked(runtimeId, context, "opencode");
     expect(await launched(started.port, started.authToken!)).toMatchObject({
@@ -181,7 +180,8 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
       protectedDataDir: storage.getDataDir(),
       mcpUrl: null,
       mcpToken: null,
-      cwd: await fs.realpath(os.homedir()),
+      home: "1",
+      cwd: path.join(storage.getDataDir(), "coordinator-runtime", "home-workspace"),
     });
     const connection = peekOpenCode2HostServer(context, runtimeId)!;
     expect(connection.coordinator?.policy.id).toBe("coordinator-read-only");
@@ -193,7 +193,7 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
       context.controlMcp as unknown as { issueCoordinatorCredential: ReturnType<typeof mock> }
     ).issueCoordinatorCredential;
     expect(issue).toHaveBeenCalledWith(
-      expect.objectContaining({ capabilities: ["home-projects", "home-delegation"] }),
+      expect.objectContaining({ capabilities: ["home", "home-projects", "home-delegation"] }),
     );
     expect(tabConnection).not.toHaveBeenCalled();
   });

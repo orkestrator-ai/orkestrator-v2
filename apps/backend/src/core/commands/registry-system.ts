@@ -1,3 +1,4 @@
+import { readOrkestratorHome } from "./orkestrator-home.js";
 import {
   getAppVersionCommand,
   getArtifactMetricsCommand,
@@ -5,6 +6,7 @@ import {
   getDatabaseStatsCommand,
   getEnvironmentProcessUsageCommand,
   getMachineLoadCommand,
+  readOrkestratorHomeCommand,
   getProgressiveReadMetricsCommand,
   getPushMetricsCommand,
   getRecurringWorkDiagnosticsCommand,
@@ -79,6 +81,7 @@ export function registerSystemCommands(
   register(recordDomainAdapterUsageCommand, (args) =>
     recordRendererDomainAdapterUsage(args.entries),
   );
+  register(readOrkestratorHomeCommand, readOrkestratorHome);
   register(getAppVersionCommand, () => APP_VERSION);
   register(getSystemUsageCommand, (_args, context) => readUsage(context.storage.getDataDir()));
   // Answered from the sampler's history, with no I/O, so it costs a coordinator

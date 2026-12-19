@@ -10,6 +10,7 @@
 // interactive pane terminal, `transcript-reader.ts` and
 // `transcript-tool-diffs.ts` the JSONL transcript reads, `shared.ts` and
 // `socket-owner.ts` the session naming, exec and process-census helpers,
+// `draft-hold.ts` the focused-draft hold on queued submissions,
 // `runtime.ts` the domain's slice of the backend runtime (`runtime.tmux`),
 // and `commands.ts` the `claude_tmux_*` command handlers and the environment
 // teardown. Before the move, the root `tmux.ts` re-exported seven of these
@@ -25,6 +26,7 @@
 // other internals import the modules directly, which the patterns allow. No
 // `tests/unit` file imports the domain.
 export { registerTmuxBackendCommands, cleanupEnvironmentTmux } from "./commands.js";
+export { claudeTmuxDraftKey, isTmuxSubmitHeldByDraft } from "./draft-hold.js";
 export { TMUX_HOOK_SIGNAL_CONFIG_PATH, type TmuxHookSignalInstaller } from "./hook-signal.js";
 export { gitExcludeSetupScript } from "./hooks.js";
 export {

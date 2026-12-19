@@ -15,13 +15,14 @@ import {
 
 const coordinatorPolicy: NativeAgentExecutionPolicy = coordinatorProcessPolicy();
 
-async function decide(toolName: string, toolInput: Record<string, unknown> = {}) {
+async function decide(toolName: string, toolInput: Record<string, unknown> = {}, cwd?: string) {
   const hook = createCoordinatorReadOnlyHook(coordinatorPolicy, undefined, {
     commandSandbox: "required",
   });
   const output = await hook(
     {
       hook_event_name: "PreToolUse",
+      cwd,
       tool_name: toolName,
       tool_input: toolInput,
     } as never,
@@ -133,6 +134,29 @@ describe("Claude coordinator read-only policy", () => {
       // might let it wait.
       expect(decision?.permissionDecisionReason).toContain("do not wait");
       expect(decision?.permissionDecisionReason).toContain("end your turn");
+    }
+  });
+
+  test("home conversations cannot bypass the switch with shell or native reads", async () => {
+    const old = process.env.ORKESTRATOR_HOME_COORDINATOR;
+    const data = process.env.ORKESTRATOR_COORDINATOR_PROTECTED_DATA_DIR;
+    try {
+      process.env.ORKESTRATOR_HOME_COORDINATOR = "1";
+      process.env.ORKESTRATOR_COORDINATOR_PROTECTED_DATA_DIR = "/private/data";
+      for (const name of ["Bash", "Grep", "Glob", "Agent", "Read"]) {
+        expect(
+          (await decide(name, { command: "ls", file_path: "~/sample" }, "/private/workspace"))
+            ?.permissionDecision,
+        ).toBe("deny");
+      }
+      expect(
+        await decide("mcp__orkestrator__read_home_file", {}, "/private/workspace"),
+      ).toBeUndefined();
+    } finally {
+      if (old === undefined) delete process.env.ORKESTRATOR_HOME_COORDINATOR;
+      else process.env.ORKESTRATOR_HOME_COORDINATOR = old;
+      if (data === undefined) delete process.env.ORKESTRATOR_COORDINATOR_PROTECTED_DATA_DIR;
+      else process.env.ORKESTRATOR_COORDINATOR_PROTECTED_DATA_DIR = data;
     }
   });
 

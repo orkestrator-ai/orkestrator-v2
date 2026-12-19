@@ -32,7 +32,7 @@ import {
 import { isSafeRelativePath } from "@orkestrator/protocol/web-annotations-validation";
 import { checkWebAnnotationWorkspacePaths } from "./source-checks.js";
 import { materializedEvidencePath } from "./materialization.js";
-import { composeDraftHoldsQueue } from "../compose-draft-occupancy.js";
+import { nativeDraftHoldsQueue } from "../compose-draft-occupancy.js";
 import type { Environment, PersistedNativeAgentSession, PersistedPromptQueue } from "../models.js";
 import type { NativeAgentService } from "../native-agent/service.js";
 import {
@@ -63,7 +63,7 @@ export type WebAnnotationDispatchStorage = Pick<
   | "listNativeAgentSessions"
   | "getNativeAgentSession"
   | "getPromptQueue"
-  | "getComposeDraft"
+  | "mailDraftFocus"
   | "getPaneLayout"
   | "enqueuePromptQueueMessageIfAbsent"
   | "removePromptQueueMessage"
@@ -420,10 +420,7 @@ export class WebAnnotationDispatchAdapter implements WebAnnotationDispatchPort {
         logicalSessionKey: `${prefix}${candidate.tabId}`,
       };
       const session = sessionByTab.get(`${candidate.agent}\0${candidate.tabId}`) ?? null;
-      const [queue, draft] = await Promise.all([
-        this.storage.getPromptQueue(webAnnotationQueueKey(destination)),
-        this.storage.getComposeDraft(composeDraftKey(environmentId, destination)),
-      ]);
+      const queue = await this.storage.getPromptQueue(webAnnotationQueueKey(destination));
       const presentation = this.nativeAgents?.sessionPresentationSnapshot(
         environmentId,
         destination.agent,
@@ -431,7 +428,9 @@ export class WebAnnotationDispatchAdapter implements WebAnnotationDispatchPort {
       );
       const activity = presentation?.presence ?? "unknown";
       const holds: WebAnnotationDestinationOption["holds"] = [];
-      if (composeDraftHoldsQueue(draft?.value)) holds.push("compose-draft");
+      const draftKey = composeDraftKey(environmentId, destination);
+      if (nativeDraftHoldsQueue(this.storage, draftKey, queue, session))
+        holds.push("compose-draft");
       if (session?.pendingDispatch || queue?.dispatchError) holds.push("parked-dispatch");
       if (queue && (queue.messages.length > 0 || queue.inFlight !== undefined))
         holds.push("queued-prompts");
@@ -765,11 +764,10 @@ export class WebAnnotationDispatchAdapter implements WebAnnotationDispatchPort {
     const destination = request.destination;
     const environmentId = request.environmentId;
     const queueKey = webAnnotationQueueKey(destination);
-    const [environment, queue, session, draft] = await Promise.all([
+    const [environment, queue, session] = await Promise.all([
       this.storage.getEnvironment(environmentId),
       this.storage.getPromptQueue(queueKey),
       this.storage.getNativeAgentSession(this.sessionKey(environmentId, destination)),
-      this.storage.getComposeDraft(composeDraftKey(environmentId, destination)),
     ]);
     const id = request.id;
     const keep = (extra: Partial<DispatchObservation> = {}): DispatchObservation => ({
@@ -843,15 +841,7 @@ export class WebAnnotationDispatchAdapter implements WebAnnotationDispatchPort {
       return observation("queued", {
         blockedReason: destinationMissing
           ? "destination-unavailable"
-          : this.blockedReason(
-              environment,
-              draft?.value,
-              queue,
-              session,
-              id,
-              destination,
-              environmentId,
-            ),
+          : this.blockedReason(environment, queue, session, id, destination, environmentId),
         destinationMissing,
       });
     }
@@ -1023,7 +1013,6 @@ export class WebAnnotationDispatchAdapter implements WebAnnotationDispatchPort {
 
   private blockedReason(
     environment: Environment | null,
-    draftValue: unknown,
     queue: PersistedPromptQueue | null,
     session: PersistedNativeAgentSession | null,
     id: string,
@@ -1037,7 +1026,8 @@ export class WebAnnotationDispatchAdapter implements WebAnnotationDispatchPort {
     ) {
       return "environment-stopped";
     }
-    if (composeDraftHoldsQueue(draftValue)) return "compose-draft";
+    const draftKey = composeDraftKey(environmentId, destination);
+    if (nativeDraftHoldsQueue(this.storage, draftKey, queue, session)) return "compose-draft";
     if (
       queue?.dispatchError ||
       (session?.pendingDispatch && session.pendingDispatch.requestId !== id)

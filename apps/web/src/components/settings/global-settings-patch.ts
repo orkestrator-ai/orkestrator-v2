@@ -35,6 +35,7 @@ export interface CoreFieldsSnapshot {
   containerGitHubCredential: NonNullable<GlobalConfig["containerGitHubCredential"]>;
   sshAgentSocketPath: string;
   autoMergeRequireChecks: boolean;
+  orkestratorHomeAccess: boolean;
   autoSteer: boolean;
   defaultProjectsDirectory: string;
   useHostClaudeCredentials: boolean;
@@ -136,6 +137,7 @@ const STORED_AS_IS = [
   "useHostGitHubCredentials",
   "containerGitHubCredential",
   "autoMergeRequireChecks",
+  "orkestratorHomeAccess",
   "useHostClaudeCredentials",
   "preferredEditor",
   "enabledAgentPlatforms",

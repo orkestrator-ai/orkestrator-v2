@@ -20,6 +20,8 @@ export function homeDirectory(
   local: readonly Record<string, unknown>[],
   profile: { displayName: string },
   filter: readonly string[],
+  /** Whether `local` rows carry coordinator activity (`get_projects` with it). */
+  activityKnown = false,
 ) {
   const machines = orderMachines(
     [
@@ -56,13 +58,21 @@ export function homeDirectory(
     const members = entry.kind === "folder" ? entry.projects : [entry.project];
     const target = repositoryOpenTarget(members, selfId)!;
     return {
-      key: entry.kind === "folder" ? entry.name : entry.project.id,
-      label: entry.kind === "folder" ? repositoryLabel(entry.name) : entry.project.name,
-      coordinator: {
-        nodeId: target.machine.backendId,
-        machine: target.machine.name,
-        projectId: target.project.ref.projectId,
-        role: "main" as const,
+      copies: members.map(({ machine, project }) => ({
+        machine: machine.name,
+        local: machine.backendId === selfId,
+        activityKnown: machine.backendId === selfId && activityKnown,
+        project,
+      })),
+      project: {
+        key: entry.kind === "folder" ? entry.name : entry.project.id,
+        label: entry.kind === "folder" ? repositoryLabel(entry.name) : entry.project.name,
+        coordinator: {
+          nodeId: target.machine.backendId,
+          machine: target.machine.name,
+          projectId: target.project.ref.projectId,
+          role: "main" as const,
+        },
       },
     };
   });

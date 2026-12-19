@@ -462,13 +462,15 @@ export class CoordinatorService {
    * conversation on a platform that just became unavailable must stop being
    * offered immediately.
    */
-  private async qualificationOptions(): Promise<{
+  private async qualificationOptions(projectId?: string): Promise<{
+    projectId?: string;
     tierSetting: unknown;
     enabledPlatforms: AgentPlatform[];
     host?: CoordinatorHostCapabilities;
   }> {
     const config = await this.storage.loadConfig();
     return {
+      projectId,
       tierSetting: config.global.coordinatorProviderTiers,
       enabledPlatforms: normalizeAgentPlatforms(config.global.enabledAgentPlatforms),
       ...(this.host ? { host: this.host } : {}),
@@ -476,14 +478,15 @@ export class CoordinatorService {
   }
 
   /** Whether this platform may hold a coordinator conversation right now. */
-  async providerAllowed(platform: AgentPlatform): Promise<boolean> {
-    return coordinatorProviderQualification(platform, await this.qualificationOptions()).available;
+  async providerAllowed(platform: AgentPlatform, projectId?: string): Promise<boolean> {
+    return coordinatorProviderQualification(platform, await this.qualificationOptions(projectId))
+      .available;
   }
 
-  async providerUnavailableMessage(platform: AgentPlatform): Promise<string> {
+  async providerUnavailableMessage(platform: AgentPlatform, projectId?: string): Promise<string> {
     const qualification = coordinatorProviderQualification(
       platform,
-      await this.qualificationOptions(),
+      await this.qualificationOptions(projectId),
     );
     return (
       qualification.reason ?? "This agent platform is not available for Coordinator on this host."
@@ -492,7 +495,7 @@ export class CoordinatorService {
 
   /** The platform a fresh conversation should preselect, when one qualifies. */
   async preferredAgent(projectId: string): Promise<AgentPlatform | undefined> {
-    const options = await this.qualificationOptions();
+    const options = await this.qualificationOptions(projectId);
     const configured = await this.configuredAgent(projectId);
     if (coordinatorProviderQualification(configured, options).available) return configured;
     const fallback = options.enabledPlatforms.filter(
@@ -621,7 +624,9 @@ export class CoordinatorService {
     workspace: CoordinatorWorkspace,
     projectPath: string,
   ): Promise<CoordinatorSnapshot> {
-    const availability = coordinatorProviderQualifications(await this.qualificationOptions());
+    const availability = coordinatorProviderQualifications(
+      await this.qualificationOptions(workspace.projectId),
+    );
     const mcp = this.controlMcp();
     return {
       workspace,
@@ -759,8 +764,8 @@ export class CoordinatorService {
       const target = existing.conversations.find((item) => item.id === conversationId);
       if (!target || target.closedAt) throw new Error("Coordinator conversation was not found");
       if (target.agent === agent) return this.snapshot(existing, projectPath);
-      if (!(await this.providerAllowed(agent))) {
-        throw new Error(await this.providerUnavailableMessage(agent));
+      if (!(await this.providerAllowed(agent, projectId))) {
+        throw new Error(await this.providerUnavailableMessage(agent, projectId));
       }
       if (target.agent) {
         // Storage, not the absence of a `providerSessionId`, is the authority:
@@ -917,7 +922,7 @@ export class CoordinatorService {
 
   async setPaused(projectId: string, paused: boolean): Promise<CoordinatorSnapshot> {
     const projectPath = await this.canonicalProjectPath(projectId);
-    const options = await this.qualificationOptions();
+    const options = await this.qualificationOptions(projectId);
     const allowedAgents = new Set(
       options.enabledPlatforms.filter(
         (platform) => coordinatorProviderQualification(platform, options).available,

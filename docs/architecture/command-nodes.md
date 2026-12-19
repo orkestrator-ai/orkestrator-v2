@@ -1112,24 +1112,50 @@ when an affected leaf cannot supply enough evidence. The model is in
   every copy (`nodes/node-project-copy.ts`): a background clone on the
   target, then bounded, batched file transfer that never replaces a file the
   target already has, so running a failed copy again finishes it.
+- A coordinator stores its approval requests on its own machine. Each client
+  listens for `node-action-requests-changed` on its command node and every
+  connected leaf, even when their workspaces are closed. It reads each
+  pending list after subscribing and on resync, and identifies a request by
+  both the machine and the request ID. A handover does not move the records.
+  Reconnecting the original machine restores any pending requests.
+  The admin client can route `list_node_action_requests`,
+  `preview_agents_md_update` and `resolve_node_action_request` over the node
+  link. Workspace grants cannot use these commands. The owner accepts one
+  decision and announces the resulting change to all clients. The preview
+  is classified as a read, so a lost reply is never recorded as an
+  uncertain write.
+- A disconnected machine keeps its last pending list in every client, so an
+  open review and its edits survive the outage; only a machine removed from
+  the fleet takes its requests out of the queue. Each row is checked on its
+  own (`apps/web/src/lib/portal/action-request-rows.ts`): a kind the client
+  does not know, or a record its review cannot render, is announced and never
+  offered for approval, while the other requests stay reviewable. A review's
+  code loads on demand inside a lazy boundary; when it fails to load, the
+  request stays pending with Retry, Reload and Reject.
+- A request can name a machine its owner no longer reaches, for example
+  after a handover turned the former command node into a leaf (a leaf opens
+  no outbound link). The owner checks the route before an approval consumes
+  the request (`NodeActionRequests`, `unavailable`), refuses it with
+  `route-unavailable` and lists the reason as `approvalUnavailable`; the
+  client offers only a rejection.
 - A coordinator never creates a project on a leaf without asking.
   `request_project_on_node` (with an optional location and suggested files)
   creates a request the user reviews in the same copy dialog, where the
   location and files are settled before approving; the outcome wakes the
   coordinator. `request_root_changes` uses the same request flow (kind
   `apply-root-changes`) for a worker on the coordinator's own node or, with
-  `nodeId`, on a leaf: the request and its approval stay on the command node,
-  the patch is built from the command node's checkout after approval, and
+  `nodeId`, on a leaf: the coordinator keeps the request on its own node,
+  builds the patch from its checkout after approval, and
   only that patch (at most 16 MiB) crosses the link to the leaf's
   `apply_controller_root_patch`; see
   [coordinator.md](coordinator.md#worker-surfaces). So does
   `propose_agents_md_update` (kind `update-agents-md`): the request and its
-  review stay on the command node, and with `nodeId` the section is read and
+  review belong to the coordinator's node, and with `nodeId` the section is read and
   the pull request opened on the leaf that owns that copy
   (`read_project_agents_md_section`, `open_project_agents_md_pr`, routed); see
   [coordinator.md](coordinator.md#saving-decisions-to-agentsmd). So does
   `answer_worker_question` (kind `answer-worker-question`): the request stays
-  on the command node, and with `nodeId` the question is read from the leaf's
+  on the coordinator's node, and with `nodeId` the question is read from the leaf's
   worker tab and the approved answer sent through
   `answer_controller_worker_question`, a node-link-only command; see
   [coordinator.md](coordinator.md#worker-surfaces).

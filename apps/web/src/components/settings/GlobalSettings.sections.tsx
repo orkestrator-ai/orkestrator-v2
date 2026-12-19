@@ -303,6 +303,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     sshAgentSocketPathValidationError,
     autoMergeRequireChecks,
     setAutoMergeRequireChecks,
+    orkestratorHomeAccess,
+    setOrkestratorHomeAccess,
     autoSteer,
     setAutoSteer,
     defaultProjectsDirectory,
@@ -1299,8 +1301,25 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
   const renderCoordinator = () => (
     <SettingsPageLayout
       title="Coordinator"
-      description="How this machine's project Coordinators are held to read-only and what they may look up."
+      description="Choose what Orkestrator and project coordinators can read on this machine."
     >
+      <div className={SETTINGS_CARD_CLASS}>
+        <SettingField setting="coordinator.home-access" explanationClassName="px-4 pb-3 -mt-1">
+          <SettingsRow
+            label="Orkestrator home folder access"
+            htmlFor="orkestrator-home-access"
+            description="Allow Orkestrator to list folders and read files in your home folder (~) on this machine. Access is read-only. Credential stores such as ~/.ssh and ~/.aws are never readable. Turning this off also stops new reads in open conversations."
+          >
+            <Switch
+              id="orkestrator-home-access"
+              aria-label="Orkestrator home folder access"
+              checked={orkestratorHomeAccess}
+              disabled={isSaving}
+              onCheckedChange={setOrkestratorHomeAccess}
+            />
+          </SettingsRow>
+        </SettingField>
+      </div>
       <SettingField setting="coordinator.safety-level">
         <h3 className="text-sm font-medium text-foreground">Coordinator safety level</h3>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">

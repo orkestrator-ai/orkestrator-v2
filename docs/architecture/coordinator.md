@@ -61,13 +61,67 @@ The **Orkestrator** button beside the left panel toggle and the fixed row
 above the project list both select the command node's top-level coordinator.
 Its reserved owner key `orkestrator:home` occupies the `projectId` slot in
 coordinator records only. It has no project, project home environment or Git
-checkout. The backend resolves the user's home directory for the runtime,
-uses global agent defaults and skips repository sync. The same conversation
-and session keys keep the chat available across project switches.
+checkout. It uses global agent defaults and skips repository sync. The same
+conversation and session keys keep the chat available across project switches.
 
-When Control MCP is running, only the main home conversation gets a
-credential for directory reads and delegation. Its two read-only tools are
-`list_visible_projects` and `resolve_project_coordinator`. Each read rebuilds the directory from
+The main and side conversations receive a home-only Control MCP credential
+(capability `home`; the main's also carries `home-projects` and
+`home-delegation`, below).
+`list_home_machines` identifies connected machines. `list_home_folder` and
+`read_home_file` default to the command node and accept a connected node's ID.
+The serving backend resolves `~` to its own user's home and checks its own
+**Settings → Coordinator → Orkestrator home folder access** switch before
+every page, including in an open conversation. It defaults to on. Turning
+it off stops further reads on that machine and persists across reconnects.
+It cannot withdraw content already in the conversation.
+
+The check reads only authoritative state (`orkestratorHomeAccessAllowed`):
+a denial is also recorded in `orkestrator-home-access-denied` beside
+`config.json`, written before it, so a `config.json` recovered from an older
+backup cannot restore access. An unreadable or invalid `config.json`, or any
+stored value other than `true`, denies; only a readable file without the key,
+or no file at all on a fresh install, follows the default. A whole-settings
+save that omits the key keeps the stored choice; only a patch, an unset or a
+reset changes it. A non-boolean value is refused on write and read back as
+off.
+
+Reads are bounded and read-only. The backend checks the named and resolved
+paths, refuses escapes, its own data directory and well-known credential
+stores under `~` (`HOME_CREDENTIAL_PATHS`: `.ssh`, `.aws`, `.gnupg`,
+`.config/gh`, agent logins such as `.claude/.credentials.json`, and so on, at
+their usual place and wherever that resolves), and opens canonical paths
+without following links again. Files must be regular and single-linked.
+Each page's serialised result stays within `HOME_RESULT_BUDGET_BYTES`, below
+the Pi and Cursor bridges' 50,000-character result cut: an escape-heavy text
+page or folder page ends early and its `nextOffset` continues at the first
+byte or entry not delivered. A folder is listed in a short-lived worker thread
+with a time limit, so a hung network mount refuses the request instead of
+stalling the backend, and a read error part-way through refuses the page
+rather than returning a short listing.
+Providers run in a private working directory with native reads restricted,
+so retaining a session cannot retain a grant to the login home. Advisory
+providers cannot enforce this restriction and are unavailable for Orkestrator.
+An OpenCode home server gets its own configuration directory
+(`home-coordinator-config`) holding only the user's providers and models,
+without `{file:...}` references, instructions, agents, commands, skills or
+MCP servers, and runs with an empty private home and XDG config directory and
+the Claude Code compatibility prompt and skills off, so its own discovery
+loads nothing from the login home.
+A bridge started while Control MCP was not running has no home tools. The
+launch signature records whether the listener was running, so once it binds
+the next start replaces an idle bridge to issue the credential (a busy one is
+kept until its work ends). The Orkestrator toolbar says the home folder tools
+are unavailable while Control MCP is down.
+The user's explicit `!` commands still run as the user in the command node's
+home directory (`userCommandLocation`), independently of the agent's tools.
+
+When Control MCP is running, only the main home conversation's credential
+also carries the project directory (`home-projects`) and delegation
+(`home-delegation`). They add three read-only tools, `list_visible_projects`,
+`resolve_project_coordinator` and `get_project_status`, and
+`delegate_project_work` (below), served by the same home server. A side
+conversation's credential carries neither, and Control MCP refuses one that
+does with 401. Each read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
 portal layout. The sidebar and these tools share the grouping and selection
 functions in `packages/protocol/src/repository-list.ts`. The sending window's
@@ -86,8 +140,27 @@ and resolution falls back to the next current copy.
 A repository key identifies the group, or a node-qualified project key
 identifies a project without a repository. Resolve the key again before
 contact. The result names the node, project and main role, so it never pins
-a conversation that might later become a side agent. Neither tool starts a
+a conversation that might later become a side agent. None of the read tools starts a
 coordinator or sends mail. A missing group returns `unavailable`.
+
+For a status question, `get_project_status` reads up to four exact keys and
+three visible copies per key per page, grouped by project and machine.
+Each remote inventory is checked again once per call before reading that
+machine's project records. The tool reads environment snapshots with PR
+monitor health, pipeline list rows and tickets. Each section reports totals
+and up to six active or recent items. A pipeline counts as active in any
+phase short of paused, complete or failed, so a stalled build or one still
+setting up is never pushed out by newer finished ones; `working` and
+`stalled` say whether its agents are in flight. An unavailable section is
+null. A failed machine or project is identified alongside the other results.
+Coordinator activity is optional enrichment: when only it fails, the plain
+project inventory still confirms each copy and `coordinatorActivity` is null
+(unknown, not idle). When the directory itself cannot be read, every key is
+`unavailable` and the result carries an `error` saying so. `copyCount` gives
+each key's visible copies, and an offset past them returns no copies without
+marking the project unavailable. PR confirmation comes from the owning
+monitor and ticket checks are the last recorded results. No workspace needs
+to be open.
 
 For an implementation request, Orkestrator calls `delegate_project_work`
 once per project with its key, instructions and a request ID. The command node
@@ -120,15 +193,12 @@ The result identifies the project, request and delegation, plus the mail ID
 when known. A queued message or a lost reply leaves delivery unconfirmed.
 The project coordinator organises the work and retains its ordinary permissions.
 
-Home gets no project coordinator directives or project tools. A side
-conversation gets no home credential and is told it is a side agent
-beside Orkestrator (`orkestratorHomeRules`). Pull request links it shows are not watched: the
-renderer skips the report and the backend answers `no-repository` in band.
-`!` commands run as the user in the home directory (`coordinatorLocation`).
-Orkestrator's data directory normally lies under home, so the Claude bridge's
-read gate refuses a Grep or Glob rooted at home itself (it would traverse the
-data directory outside the sandbox); the rules and the refusal both tell the
-agent to search a specific subdirectory instead.
+Home conversations have no project coordinator directives or project action
+tools; the main's only write is `delegate_project_work`. A side conversation
+gets no project directory or delegation and is told it is a side agent beside
+Orkestrator (`orkestratorHomeRules`). Pull request links it shows
+are not watched. The renderer skips the report and the backend answers
+`no-repository` in band.
 
 One workspace is persisted per project and one for Orkestrator: conversations, selected tab, immutable
 `coordinator-read-only` execution policy, repository-context revision and
@@ -1092,7 +1162,9 @@ places the user acts:
   `advisory` platform is called advisory. The badge opens a menu, so it
   works by touch and keyboard, with the tier's one-sentence meaning from the
   table below, the checkout path and context revision, and a link to
-  **Settings → Coordinator**, where the safety level is set. In the picker,
+  **Settings → Coordinator**, where the safety level is set. Orkestrator's
+  badge shows the home path and links to the home folder switch in that section.
+  In the picker,
   each platform button keeps the tier in its accessible name and tooltip,
   and a platform with a qualification reason keeps its amber dot on the
   icon. Only the note above the models shows a tier pill for the platform in view,
@@ -1128,7 +1200,7 @@ still repeat them in every turn's message, is in the table under
 **Settings → Coordinator → Coordinator safety level** chooses the weakest
 tier this installation will offer. It defaults to `provider-configured`:
 `enforced` and `provider-configured` platforms are offered, and `advisory`
-stays opt-in.
+stays opt-in for project coordinators. Orkestrator always excludes advisory platforms.
 
 What each enforced platform actually does:
 
@@ -1372,7 +1444,7 @@ conversation.
 
 ### Skills
 
-A coordinator can load and invoke the user's own skills and the project's,
+A project coordinator can load and invoke the user's own skills and the project's,
 the ones a worker sees, so that a procedure such as this repository's
 `.claude/skills/release` is followed rather than improvised. A skill is
 instructions, but it can also carry parts that run or grant, so each platform
@@ -1448,7 +1520,7 @@ billed, uses the caller's login), which runs a hostile skill both mirrored and r
 the Skill tool and as a typed slash command, and reports that no hook, inline
 shell, Write, Bash `touch` or worktree ran while the mirrored skill loaded.
 
-**Other platforms.** Every coordinator loads the user's skills from its own
+**Other platforms.** Every project coordinator loads the user's skills from its own
 platform's directories and the project's from the checkout, including the
 checkout's `.claude/skills`, so a project that keeps its procedures there (as
 this one does) is not invisible to a coordinator on another platform. What
@@ -4537,8 +4609,10 @@ node action request and returns at once (`delivery: "async"`); it writes
 nothing. A retry with the same `requestId` returns the same request with its
 current `state` and, once opened, `prUrl`.
 
-**The review.** The request opens `AgentsMdApprovalDialog` in every window of
-the command node. It reads the section from the freshly fetched base branch on
+**The review.** The request opens `AgentsMdApprovalDialog` in each client connected
+to the coordinator's machine directly or through a command node. The window
+routes the preview and decision to the machine holding the request, even when
+the target project copy is elsewhere. It reads the section from the freshly fetched base branch on
 the node owning the project copy (`preview_agents_md_update` →
 `read_project_agents_md_section`) and shows the change as a line diff,
 computed by the same merge the backend runs. The user can edit each entry's

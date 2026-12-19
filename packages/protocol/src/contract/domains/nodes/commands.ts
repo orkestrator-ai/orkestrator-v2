@@ -671,7 +671,7 @@ export const previewAgentsMdUpdateCommand = defineCommand({
   name: "preview_agents_md_update",
   since: 1,
   access: "admin",
-  read: false,
+  read: true,
   args: Schema.Struct({
     requestId: optionalUnknown,
   }),

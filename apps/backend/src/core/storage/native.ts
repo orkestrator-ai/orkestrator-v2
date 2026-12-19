@@ -1419,7 +1419,11 @@ export class NativeAgentSessionsRepository {
       if (workspace.lifecycleState === "paused") {
         throw new Error(`${label} coordinator is paused`);
       }
-      const project = await coordinatorLocation(this.repos.projects, workspace.projectId);
+      const project = await coordinatorLocation(
+        this.repos.projects,
+        workspace.projectId,
+        () => this.context.dataDir,
+      );
       if (!project?.localPath) throw new Error(`${label} coordinator checkout is unavailable`);
       return {
         id: environmentId,

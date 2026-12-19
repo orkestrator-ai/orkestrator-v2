@@ -82,6 +82,8 @@ import {
   briefInertness,
   findSyntheticSecrets,
   resetFixture,
+  focusAnnotationDraft,
+  stopAnnotationDraftRenewals,
   startFixtureServer,
   type FixtureServer,
 } from "./web-annotations-support";
@@ -121,6 +123,8 @@ const electronExecutable = path.join(packageRoot, "node_modules", ".bin", "elect
 const templateRoot = path.join(repositoryRoot, "test-fixtures", "agent-project");
 const TAB_ID = "annotation-preview-tab";
 const VITE_APP_SCRIPT = path.join(packageRoot, "tests", "source-hint-emitter-vite-app.ts");
+
+test.afterEach(stopAnnotationDraftRenewals);
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Receipt = { annotationId: string; captureId?: string | null };
@@ -2679,7 +2683,7 @@ async function keyboardAnnotationCase(afterFocusRead?: () => Promise<void>): Pro
       nativeAgentData: { environmentId: s().environmentId, platform: "codex" },
     },
   ]);
-  let draftKey: string | null = null;
+  let releaseDraft: (() => Promise<void>) | undefined;
   let annotationId: string | null = null;
   let sent = false;
   let requestId: string | null = null;
@@ -2687,20 +2691,15 @@ async function keyboardAnnotationCase(afterFocusRead?: () => Promise<void>): Pro
   // window focus (explainLostFocus) instead of a bare "inactive".
   let windowFocused: boolean | undefined;
   try {
-    // Hold the destination's queue with an unsent chat draft (as the gateway
+    // Hold the destination's queue with a focused chat draft (as the gateway
     // suite does), so the send is durable and observable but never executed.
     const { options } = await invoke<{
       options: Array<{ destination: { tabId: string; logicalSessionKey: string } }>;
     }>(C.destinations, { environmentId: s().environmentId });
     const option = options.find((candidate) => candidate.destination.tabId === agentTabId);
     expect(option, "codex tab offered as a destination").toBeTruthy();
-    draftKey = `codex:${s().environmentId}:${encodeURIComponent(option!.destination.logicalSessionKey)}`;
-    await invoke("save_compose_draft", {
-      draftKey,
-      ownerType: "environment",
-      ownerId: s().environmentId,
-      value: { text: "Held by the annotation suite", mentions: [], attachments: [] },
-    });
+    const draftKey = `codex:${s().environmentId}:${encodeURIComponent(option!.destination.logicalSessionKey)}`;
+    releaseDraft = await focusAnnotationDraft(invoke, draftKey);
     const before = new Set((await listAnnotations()).items.map((item) => item.id));
 
     // Bring the app forward so native focus is observable. Another app, or a
@@ -2836,7 +2835,7 @@ async function keyboardAnnotationCase(afterFocusRead?: () => Promise<void>): Pro
     throw await explainLostFocus(error, s().app, s().window, windowFocused);
   } finally {
     try {
-      if (draftKey) {
+      if (releaseDraft) {
         // Discover receipts again even if an assertion failed immediately after
         // Send. Never release the hold on an unreadable/ambiguous request.
         const { requests } = await invoke<{ requests: WebAnnotationRequest[] }>(C.requestList, {
@@ -2871,10 +2870,10 @@ async function keyboardAnnotationCase(afterFocusRead?: () => Promise<void>): Pro
           expect(queue?.inFlight ?? null).toBeNull();
         }
         await expectNoCodexLaunch();
-        await invoke("delete_compose_draft", { draftKey });
+        await releaseDraft();
       }
     } finally {
-      // A failed cancellation leaves its draft in place until profile disposal.
+      // On failure, teardown stops renewals and the hold expires.
       await restoreDirectPreview();
     }
   }
@@ -3097,12 +3096,7 @@ async function offerCodexDestination(agentTabId: string): Promise<WebAnnotationD
 async function heldRequest(annotationId: string) {
   const option = await offerCodexDestination("annotation-result-codex");
   const draftKey = `codex:${s().environmentId}:${encodeURIComponent(option.destination.logicalSessionKey)}`;
-  await invoke("save_compose_draft", {
-    draftKey,
-    ownerType: "environment",
-    ownerId: s().environmentId,
-    value: { text: "Held by the annotation suite", mentions: [], attachments: [] },
-  });
+  const releaseDraft = await focusAnnotationDraft(invoke, draftKey);
   const { annotation } = await getAnnotation(annotationId);
   const preparation = await invoke<{ preparationId: string; bodyHash: string }>(C.requestPrepare, {
     environmentId: s().environmentId,
@@ -3139,7 +3133,7 @@ async function heldRequest(annotationId: string) {
       expect(cancelled.outcome).toBe("cancelled");
     }
     await expectNoCodexLaunch();
-    await invoke("delete_compose_draft", { draftKey });
+    await releaseDraft();
   };
   return { request, cleanup };
 }

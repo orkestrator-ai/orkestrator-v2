@@ -40,10 +40,12 @@ import {
   type RetirementSchedule,
   type RetiredLoopedReviewSession,
 } from "./retired-features.js";
+import { MailDraftFocus } from "../mail-draft-focus.js";
 import { StorageContext } from "./context.js";
 import { StorageRepositories } from "./repositories.js";
 import type { AgentAccountsStorage } from "./agent-accounts.js";
 import type { AgentHandoffsStorage } from "./drafts.js";
+import type { PromptQueueReservation } from "./prompts.js";
 import type { NativeAgentDispatchOutcome } from "./native-deliveries.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
@@ -210,6 +212,8 @@ export class StorageService {
   readonly capabilities: CapabilitiesStorage;
   /** In-place edits of queued prompts (`@orkestrator/protocol/prompt-queue-edit`). */
   readonly promptQueueEdits: PromptQueueEditsStorage;
+  /** Live composer focus that holds agent mail and queued prompts (`../mail-draft-focus.ts`); in memory only. */
+  readonly mailDraftFocus = new MailDraftFocus();
 
   constructor(dataDir: string, options: { snapshots?: boolean } = {}) {
     this.context = new StorageContext(dataDir, { snapshots: options.snapshots });
@@ -781,6 +785,11 @@ export class StorageService {
 
   loadOwnConfig(): Promise<AppConfig> {
     return this.repos.config.loadOwnConfig();
+  }
+
+  /** Authoritative per-page check for Orkestrator home reads on this machine. */
+  orkestratorHomeAccessAllowed(): Promise<boolean> {
+    return this.repos.config.orkestratorHomeAccessAllowed();
   }
 
   saveConfig(config: AppConfig, options: { preserveCredentials?: boolean } = {}): Promise<void> {
@@ -1431,6 +1440,14 @@ export class StorageService {
     return this.repos.nativeAgentDeliveries.recordNativeAgentSignInResend(key, resend);
   }
 
+  markNativeAgentSignInResendSignedIn(key: string, requestId: string, signedInAt: string) {
+    return this.repos.nativeAgentDeliveries.markNativeAgentSignInResendSignedIn(
+      key,
+      requestId,
+      signedInAt,
+    );
+  }
+
   takeNativeAgentSignInResend(key: string, requestId: string) {
     return this.repos.nativeAgentDeliveries.takeNativeAgentSignInResend(key, requestId);
   }
@@ -1481,11 +1498,13 @@ export class StorageService {
     key: string,
     pendingSteer: PersistedNativeAgentPendingSteer,
     dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentSessionActionOutcome>,
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     return this.repos.nativeAgentDeliveries.dispatchNativeAgentSteerOnce(
       key,
       pendingSteer,
       dispatch,
+      stillEligible,
     );
   }
 
@@ -1647,7 +1666,7 @@ export class StorageService {
   reservePromptQueueHeadForDispatch(
     queueKey: string,
     expectedRevision?: number,
-  ): Promise<NonNullable<PersistedPromptQueue["inFlight"]> | null> {
+  ): Promise<PromptQueueReservation | null> {
     return this.repos.prompts.reservePromptQueueHeadForDispatch(queueKey, expectedRevision);
   }
 
@@ -1661,8 +1680,9 @@ export class StorageService {
   markPromptQueueDispatchSubmitting(
     queueKey: string,
     requestId: string,
+    stillEligible?: () => boolean,
   ): Promise<PersistedPromptQueue | null> {
-    return this.repos.prompts.markPromptQueueDispatchSubmitting(queueKey, requestId);
+    return this.repos.prompts.markPromptQueueDispatchSubmitting(queueKey, requestId, stillEligible);
   }
 
   markPromptQueueDispatchSubmitted(
@@ -1672,8 +1692,12 @@ export class StorageService {
     return this.repos.prompts.markPromptQueueDispatchSubmitted(queueKey, requestId);
   }
 
-  returnBusyPromptQueueHead(queueKey: string, requestId: string): Promise<void> {
-    return this.repos.prompts.returnBusyPromptQueueHead(queueKey, requestId);
+  returnUnsentPromptQueueHead(
+    queueKey: string,
+    requestId: string,
+    options?: { nothingTyped?: boolean },
+  ): Promise<void> {
+    return this.repos.prompts.returnUnsentPromptQueueHead(queueKey, requestId, options);
   }
 
   failPromptQueueDispatch(

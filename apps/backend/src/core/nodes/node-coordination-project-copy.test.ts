@@ -153,3 +153,93 @@ for (const fail of [false, true]) {
     }
   });
 }
+
+test("an owner that cannot reach a request's target keeps it pending for a rejection", async () => {
+  const world = await MailWorld.create();
+  worlds.push(world);
+  const main = await world.main();
+  const routed: string[] = [];
+  const make = (mode: { leaf: boolean; registered: string[] }) =>
+    new NodeCoordination({
+      storage: world.storage,
+      nodes: {
+        selfIdentity: async () => "bk_former",
+        selfProfile: async () => ({ displayName: "Former" }),
+        isLeaf: () => mode.leaf,
+        listControllers: () => [],
+        mostRecentControllerId: () => undefined,
+        link: (nodeId: string) => (mode.registered.includes(nodeId) ? { connected: true } : null),
+        getNode: async () => ({ displayName: "Build box" }),
+        subscribe: () => () => {},
+        listNodes: async () => ({ nodes: [] }),
+      } as never,
+      portal: {
+        summaries: async () => ({ selfId: "bk_former", nodes: [] }),
+        readModel: { onNodeEvent: () => () => {} },
+        invokeOnNode: async (input: { command: string }) => {
+          routed.push(input.command);
+          return { outcome: "ok", result: {} };
+        },
+      } as never,
+      invoke: async <T>(command: string) => {
+        routed.push(command);
+        return {} as T;
+      },
+      emit: () => {},
+    });
+  const ask = (instance: NodeCoordination, kind: "create-project" | "apply-root-changes") =>
+    instance.actions.create({
+      kind,
+      targets: [
+        {
+          nodeId: "bk_new_command",
+          nodeName: "Build box",
+          environmentId: "worker",
+          projectId: world.projectId,
+          nodeProjectId: "remote-project",
+        },
+      ],
+      requestedBy: {
+        projectId: world.projectId,
+        coordinatorEnvironmentId: main.environmentId,
+        coordinatorTabId: main.tabId,
+      },
+    });
+
+  // After handover the former command node is a leaf: no outbound route.
+  const leaf = make({ leaf: true, registered: ["bk_new_command"] });
+  for (const kind of ["create-project", "apply-root-changes"] as const) {
+    const request = await ask(leaf, kind);
+    const [listed] = (await leaf.actions.list({ pendingOnly: true })).filter(
+      (entry) => entry.requestId === request.requestId,
+    );
+    expect(listed?.approvalUnavailable).toContain("cannot reach Build box");
+    await expect(leaf.actions.resolve(request.requestId, "approve", {})).rejects.toMatchObject({
+      code: "route-unavailable",
+    });
+    expect(await leaf.actions.get(request.requestId)).toMatchObject({ state: "pending" });
+    expect((await leaf.actions.get(request.requestId))?.approvalUnavailable).toBeUndefined();
+    expect(await leaf.actions.resolve(request.requestId, "reject")).toMatchObject({
+      state: "rejected",
+    });
+  }
+  expect(routed).toEqual([]);
+
+  // A command node that no longer controls the target refuses the same way.
+  const orphaned = make({ leaf: false, registered: [] });
+  const orphan = await ask(orphaned, "apply-root-changes");
+  expect(
+    (await orphaned.actions.list({ pendingOnly: true })).find(
+      (entry) => entry.requestId === orphan.requestId,
+    )?.approvalUnavailable,
+  ).toContain("not a machine this command node controls");
+
+  // Control: the owner commands the target, so approval is offered.
+  const owner = make({ leaf: false, registered: ["bk_new_command"] });
+  const offered = await ask(owner, "apply-root-changes");
+  expect(
+    (await owner.actions.list({ pendingOnly: true })).find(
+      (entry) => entry.requestId === offered.requestId,
+    ),
+  ).not.toHaveProperty("approvalUnavailable");
+});

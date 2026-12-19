@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ChevronRight, Loader2 } from "lucide-react";
@@ -98,6 +99,11 @@ function ProjectCopyDialogBody({
   const requestKey = useMemo(() => crypto.randomUUID(), []);
   const lastCopy = useRef<Parameters<typeof copyProjectToNode>[0] | null>(null);
   const approving = Boolean(request.actionRequestId);
+  useEffect(() => {
+    // Another window decided it: close an idle review. Keep the submitting
+    // client's progress view, and keep a failed submission's error in view.
+    if (request.settled && !busy && !tracking && !submitError) onClose();
+  }, [request.settled, busy, tracking, submitError, onClose]);
 
   useEffect(() => {
     let active = true;
@@ -126,7 +132,7 @@ function ProjectCopyDialogBody({
     return () => {
       active = false;
     };
-  }, [request]);
+  }, [request.source, request.paths, request.targetNodeId]);
 
   const target = options?.targets.find((entry) => entry.nodeId === targetId) ?? null;
 
@@ -223,15 +229,30 @@ function ProjectCopyDialogBody({
     setSubmitError(null);
     const paths = chosen.map((entry) => entry.path);
     const chosenLocation = target.hasProject ? undefined : location.trim();
+    // Reconcile the owner's queue after every attempt, whatever its outcome.
+    const finish = request.actionRequestId ? request.beginDecision?.() : undefined;
     try {
       if (request.actionRequestId) {
-        const resolved = await resolveNodeActionRequest(request.actionRequestId, "approve", {
-          ...(chosenLocation ? { location: chosenLocation } : {}),
-          paths,
-          rememberFiles: remember,
-        });
+        const resolved = await resolveNodeActionRequest(
+          request.actionRequestId,
+          "approve",
+          {
+            ...(chosenLocation ? { location: chosenLocation } : {}),
+            paths,
+            rememberFiles: remember,
+          },
+          request.owner,
+        );
         if (resolved.state !== "executed") {
-          throw new Error(resolved.result?.message ?? `The request is ${resolved.state}.`);
+          toast.error(resolved.result?.message ?? `The request is ${resolved.state}.`);
+          onClose();
+          return;
+        }
+        if (request.owner) {
+          // The command node's local progress list cannot track another owner's copy.
+          toast.success(resolved.result?.message ?? "Project copy started.");
+          onClose();
+          return;
         }
         setTracking({ actionRequestId: request.actionRequestId });
       } else {
@@ -250,8 +271,10 @@ function ProjectCopyDialogBody({
         setTracking({ copyId: started.copyId });
       }
     } catch (error) {
+      // The selection stays: the request may still be pending to retry.
       setSubmitError(errorText(error));
     } finally {
+      finish?.();
       setBusy(false);
     }
   };
@@ -285,12 +308,15 @@ function ProjectCopyDialogBody({
   const reject = async () => {
     if (!request.actionRequestId) return onClose();
     setBusy(true);
+    setSubmitError(null);
+    const finish = request.beginDecision?.();
     try {
-      await resolveNodeActionRequest(request.actionRequestId, "reject");
+      await resolveNodeActionRequest(request.actionRequestId, "reject", undefined, request.owner);
       onClose();
     } catch (error) {
       setSubmitError(errorText(error));
     } finally {
+      finish?.();
       setBusy(false);
     }
   };

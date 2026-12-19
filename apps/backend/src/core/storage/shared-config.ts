@@ -376,9 +376,15 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   ) as unknown as AppConfig["global"];
 
   if (malformedAddressFindingsPolicy) delete nextGlobal.addressFindingsRepairsPreExisting;
+  // A malformed home access preference fails closed to off, so the machine stays
+  // protected and typed config reads keep decoding.
+  const malformedHomeAccess =
+    global.orkestratorHomeAccess !== undefined && typeof global.orkestratorHomeAccess !== "boolean";
+  if (malformedHomeAccess) nextGlobal.orkestratorHomeAccess = false;
 
   if (
     !malformedAddressFindingsPolicy &&
+    !malformedHomeAccess &&
     repositories === reviewInstructionSanitized.repositories &&
     global.codexMaxConcurrentThreads === codexMaxConcurrentThreads &&
     global.claudeBackgroundCommandLimitHours === claudeBackgroundCommandLimitHours &&

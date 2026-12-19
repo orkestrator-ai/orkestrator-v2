@@ -20,8 +20,8 @@
  * recurring-work, progressive-read and artifact metrics, the scheduling
  * reconciliation). Everything a workspace window reads or runs (usage and
  * load, host status, bug reports, schedules, disk usage, resource manifests)
- * is `workspace`. The leaf side of a command node's self-improvement run,
- * reached over the node link only, is `internal`. `read` equals
+ * is `workspace`. The leaf side of a command node's self-improvement run
+ * and Orkestrator's home reads are `internal`. `read` equals
  * `isNodeReadCommand(name)`.
  *
  * Browser-safe.
@@ -116,6 +116,39 @@ export const getMachineLoadCommand = defineCommand({
   read: true,
   args: NoArgs,
   result: MachineLoadReportSchema,
+  critical: [],
+});
+
+/** Only the home coordinator and the owning machine's attached controller. */
+export const readOrkestratorHomeCommand = defineCommand({
+  domain: systemDomain,
+  name: "read_orkestrator_home",
+  since: 2,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({
+    operation: Schema.Literals(["list", "read"]),
+    path: Schema.String,
+    offset: Schema.optionalKey(Schema.Finite),
+    nodeId: Schema.optionalKey(Schema.String),
+    controllerId: Schema.optionalKey(Schema.String),
+  }),
+  result: Schema.Union([
+    Schema.Struct({
+      entries: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          kind: Schema.Literals(["file", "directory", "other"]),
+        }),
+      ),
+      nextOffset: Schema.NullOr(Schema.Finite),
+    }),
+    Schema.Struct({
+      content: Schema.String,
+      encoding: Schema.Literals(["utf8", "base64"]),
+      nextOffset: Schema.NullOr(Schema.Finite),
+    }),
+  ]),
   critical: [],
 });
 
@@ -790,6 +823,7 @@ export const SYSTEM_COMMANDS = [
   getAppVersionCommand,
   getSystemUsageCommand,
   getMachineLoadCommand,
+  readOrkestratorHomeCommand,
   getEnvironmentProcessUsageCommand,
   getRecurringWorkDiagnosticsCommand,
   getCompatibilityPathUsageCommand,

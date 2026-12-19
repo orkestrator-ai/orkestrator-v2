@@ -38,6 +38,8 @@ import {
   COORDINATOR_WEB_RESEARCH_ENV,
 } from "@orkestrator/protocol/coordinator-web-research";
 import {
+  HOME_CONTROL_TOOL_NAMES,
+  ORKESTRATOR_HOME_PROCESS_ENV,
   COORDINATOR_CONTROL_TOOL_NAMES,
   COORDINATOR_WORKER_OFFER,
   COORDINATOR_EXECUTION_POLICY,
@@ -76,7 +78,7 @@ export const OPENCODE2_COORDINATOR_SEARCH_TOOLS = Object.freeze(["websearch", "c
 
 /** The coordinator's Orkestrator control tools, as 2.x names them (`<server>_<tool>`). */
 export function openCode2CoordinatorControlToolIds(): string[] {
-  return COORDINATOR_CONTROL_TOOL_NAMES.map(
+  return [...COORDINATOR_CONTROL_TOOL_NAMES, ...HOME_CONTROL_TOOL_NAMES].map(
     (name) => `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_${name}`,
   );
 }
@@ -152,7 +154,9 @@ export default {
   async setup(ctx) {
     const env = process.env;
     if (env[POLICY_ENV] !== POLICY) return;
+    const home = env[${JSON.stringify(ORKESTRATOR_HOME_PROCESS_ENV)}] === "1";
     const allowed = new Set([...BUILTIN, ...CONTROL]);
+    if (home) for (const name of ["skill", "grep", "glob", "list", "subagent"]) allowed.delete(name);
     const mode = env[RESEARCH_MODE_ENV];
     if (mode === "search" || mode === "search-and-mcp") for (const tool of SEARCH) allowed.add(tool);
     const research = researchNamespaces(env).map((name) => name + "_");
@@ -162,10 +166,11 @@ export default {
     const base = typeof ctx?.location?.directory === "string" && isAbsolute(ctx.location.directory)
       ? ctx.location.directory
       : process.cwd();
-    const dataDir = env[DATA_DIR_ENV]?.trim();
+    const dataDir = home ? "/" : env[DATA_DIR_ENV]?.trim();
     // No data directory named: refuse every path tool rather than read unchecked.
     const deny = dataDir && isAbsolute(dataDir) ? forms(dataDir) : null;
-    const carved = [base, env[ATTACHMENT_ROOT_ENV]?.trim()]
+    // A restored session may still name the old login home as its base.
+    const carved = [home ? undefined : base, env[ATTACHMENT_ROOT_ENV]?.trim()]
       .filter((path) => typeof path === "string" && isAbsolute(path))
       .flatMap(forms);
     // A checkout (or attachment root) inside the data directory stays readable, and nothing above it.

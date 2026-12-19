@@ -227,9 +227,9 @@ describe("a prompt queue mutation touches one row", () => {
       [SIBLING]: sibling(),
     });
     await storage.reservePromptQueueHeadForDispatch(KEY);
-    await storage.returnBusyPromptQueueHead(KEY, "stale");
+    await storage.returnUnsentPromptQueueHead(KEY, "stale");
     expect((await storage.getPromptQueue(KEY))?.inFlight?.requestId).toBe("m1");
-    await expectOnlyTargetRow(storage, () => storage.returnBusyPromptQueueHead(KEY, "m1"));
+    await expectOnlyTargetRow(storage, () => storage.returnUnsentPromptQueueHead(KEY, "m1"));
     expect(await storage.getPromptQueue(KEY)).toMatchObject({ messages, revision: 3 });
     expect(await storage.getPromptQueue(SIBLING)).toEqual(sibling());
   });

@@ -26,6 +26,21 @@ The likely fix is to wait for the restored value
 not been reproduced yet; reproduce it first by delaying the commit after the
 rejection.
 
+## Recurrence in a local run (2026-12-19)
+
+On base `f4f3297a4`, `mise run flaky:recurrence -- 10396 --base f4f3297a4 --registry-ref origin/main` confirmed the case was open. In
+`mise run test:logged -- --name default --show-output -- mise run test` on macOS
+with Bun 1.5.0 and two parallel web workers, the same test at
+`apps/web/src/components/build-pipeline/BuildChatTab.messaging.test.tsx:797`
+received `""` instead of `"do not lose me"` after 96.30 ms. The toast
+assertion had passed. The workspace group had 49,375 passes, five failures
+and 233 skips in 3,445 files. The runner's automatic isolated rerun passed
+all 70 tests in 2.56 s. A second isolated run with
+`mise run test:logged -- --name draft-alone --show-output -- mise run test:files -- apps/web/src/components/build-pipeline/BuildChatTab.messaging.test.tsx`
+(one worker) reproduced the same failure after 22.14 ms, with 69 passes
+and one failure. The timing is consistent with the draft restoration race
+above even without other test files in the worker pool.
+
 ## Recurrence (2026-12-19)
 
 - **Base and observed head** were `f4f3297a4f5963dfa747157c4d7492dfdfa01462` on main.

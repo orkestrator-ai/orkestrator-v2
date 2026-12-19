@@ -31,7 +31,9 @@ const ON_DEMAND_MODULES = [
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
-  "../../../packages/protocol/src/worker-question-relay.ts",
+  // `worker-question-relay.ts` is not listed: the action request watcher
+  // (`lib/portal/action-request-rows.ts`) parses each pending relay at startup
+  // so a malformed one is announced and never offered to its dialog.
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -90,6 +92,10 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
+  // The design client and its domain load when a design surface is first used;
+  // the file tree and the delete dialog's notice reach them dynamically.
+  "lib/design-client.ts",
+  "../../../packages/protocol/src/contract/domains/design/index.ts",
   // The aggregate events barrel names every domain's events: shell code
   // imports the one domain's `events` it listens to (plan item 3003). The
   // annotation and MCP vocabularies are only reached through features.
@@ -156,13 +162,22 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * includes the terminal importing its one prompt builder by path: through
  * the `prompts` facade, which also pulls in the 17 KB PR prompt, the graph
  * measures 891 modules and 7,663,363 bytes.
- * A branch on main at 319aa7682 measured 889 modules and 7,658,197 bytes,
- * over the bytes (main alone was over too).
+ * Loading the design client and its contract domain (about 52 KB, reached
+ * eagerly from the file tree's design-file open and the delete dialog's
+ * design notice) on first use, merged with main at 319aa7682, left 884
+ * modules and 7,607,251 bytes; the budget is that figure plus one module, the
+ * bytes rounded up to the next 10,000.
+ * The approval popup branch watches every node's pending action requests from
+ * startup and checks each row before a review dialog can show it
+ * (`lib/portal/action-requests.ts`, `action-request-rows.ts` and the worker
+ * question and project-home message parsers, about 27 KB). Merged with main
+ * at 0a567fb42, the graph measures 888 modules and 7,640,701 bytes; the budget
+ * is that figure plus one module, the bytes rounded up to the next 10,000.
  * The coordinator account-switch grant read its platform list from the whole
  * 49 KB `agent-accounts.ts`; moving that list into
  * `agent-account-platforms.ts` took the accounts module off the startup path
- * (measured with the home-delegation branch it was repaired on):
- * 888 modules and 7,609,902 bytes, under the unchanged budget.
+ * (measured with the home-delegation branch it was repaired on, on main at
+ * 319aa7682: 888 modules and 7,609,902 bytes).
  */
 const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 

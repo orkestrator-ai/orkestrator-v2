@@ -649,6 +649,10 @@ export async function dismissNodeOutcome(outcomeId: string): Promise<void> {
 }
 
 export interface NodeActionRequestView {
+  /** Assigned by the window from the subscription, never taken from the wire.
+   * Absent for the command node. The target can be a different machine. */
+  owner?: BackendId;
+  ownerName?: string;
   requestId: string;
   kind:
     | "delete-environment"
@@ -690,19 +694,34 @@ export interface NodeActionRequestView {
   /** Why the user is asked although Settings lets coordinators act without asking. */
   askedBecause?: string;
   state: string;
+  /**
+   * Why the owner cannot carry out an approval now (it no longer reaches a
+   * target). The request can only be rejected until that changes.
+   */
+  approvalUnavailable?: string;
   /** `url`: the pull request an `update-agents-md` approval opened. */
   result?: { code: string; message: string; url?: string };
 }
 
-/** The `node-mail` domain on the window's command node (version 0: today's calls). */
-function nodeMailOnCommandScope() {
-  return domainApi(backendClientOver(commandScopeInvoke), nodeMailClient);
+/** Bind all steps of a review to the coordinator that stored it. */
+function actionInvoke(owner?: BackendId): typeof commandScopeInvoke {
+  return owner
+    ? (command, args) => portalStore.invokeOnNode(owner, command, args)
+    : commandScopeInvoke;
 }
 
-/** Requests from coordinators that wait for this user's decision. */
-export async function listNodeActionRequests(): Promise<NodeActionRequestView[]> {
-  const value: unknown = await nodeMailOnCommandScope().actionRequests({ pendingOnly: true });
-  return Array.isArray(value) ? (value as NodeActionRequestView[]) : [];
+function actionApi(owner?: BackendId) {
+  return domainApi(backendClientOver(actionInvoke(owner)), nodeMailClient);
+}
+
+/**
+ * A node's pending requests as sent: open records, unchecked. The window's
+ * watcher checks each row on its own (`action-request-rows.ts`).
+ */
+export async function listNodeActionRequests(owner?: BackendId): Promise<unknown[]> {
+  const value: unknown = await actionApi(owner).actionRequests({ pendingOnly: true });
+  if (!Array.isArray(value)) throw new Error("Invalid pending approvals list.");
+  return value;
 }
 
 export async function resolveNodeActionRequest(
@@ -719,9 +738,10 @@ export async function resolveNodeActionRequest(
     changes?: AgentsMdChange[];
     answers?: AgentInteractionQuestionAnswer[];
   },
+  owner?: BackendId,
 ): Promise<NodeActionRequestView> {
   // The request is an open record (every key kept); `NodeActionRequestView` is its shape.
-  return nodeMailOnCommandScope().resolveActionRequest({
+  return actionApi(owner).resolveActionRequest({
     requestId,
     decision,
     ...(approval ? { approval } : {}),
@@ -739,18 +759,26 @@ export interface AgentsMdPreview {
   nodeName?: string;
 }
 
-export async function previewAgentsMdUpdate(requestId: string): Promise<AgentsMdPreview> {
+export async function previewAgentsMdUpdate(
+  requestId: string,
+  owner?: BackendId,
+): Promise<AgentsMdPreview> {
   // The section's own shape is the web's (`AgentsMdSection`); the definition keeps it open.
-  return portalNodesApi().preview_agents_md_update({ requestId }) as Promise<AgentsMdPreview>;
+  return nodesApiOver(actionInvoke(owner)).preview_agents_md_update({
+    requestId,
+  }) as Promise<AgentsMdPreview>;
 }
 
 /**
  * The project checkout's uncommitted changes, for the user to pick which go
  * to a worker when approving an `apply-root-changes` request. Read-only.
  */
-export async function listProjectRootChanges(projectId: string): Promise<RootChangesListing> {
+export async function listProjectRootChanges(
+  projectId: string,
+  owner?: BackendId,
+): Promise<RootChangesListing> {
   // The listing's own shape is the web's; the definition keeps its records open.
-  return coordinatorApi(backendClientOver(commandScopeInvoke)).list_project_root_changes({
+  return coordinatorApi(backendClientOver(actionInvoke(owner))).list_project_root_changes({
     projectId,
   }) as Promise<RootChangesListing>;
 }

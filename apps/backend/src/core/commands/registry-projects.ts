@@ -761,6 +761,7 @@ export function registerProjectCommands(
           bugReportId
             ? isBugReportAgent(platform)
             : coordinatorProviderAllowed(platform, {
+                projectId,
                 tierSetting: config.global.coordinatorProviderTiers,
                 enabledPlatforms,
               }),

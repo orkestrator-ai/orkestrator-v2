@@ -37,6 +37,7 @@ import type {
   NativeAgentReadiness,
   NativeAgentResumeEntry,
 } from "@orkestrator/protocol/native-agent";
+import { ORKESTRATOR_HOME_PROCESS_ENV } from "@orkestrator/protocol/coordinator";
 import {
   agentDirectory,
   CATALOG_TIMEOUT_MS,
@@ -1107,7 +1108,11 @@ export function piResourceLoaderPolicy(
     state.readOnly === true,
     state.policy?.approvals,
   );
-  // A coordinator loads the user's skills (`~/.pi/agent/skills`,
+  if (process.env[ORKESTRATOR_HOME_PROCESS_ENV] === "1") {
+    // Home files, including skill bodies, require a fresh machine permission check.
+    return { discovery: projectResourceDiscoveryOptions(false, true), projectTrusted: false };
+  }
+  // A project coordinator loads the user's skills (`~/.pi/agent/skills`,
   // `~/.agents/skills`) and the checkout's, the way the other platforms'
   // coordinators do, while the project stays untrusted and extensions stay
   // off. A Pi skill is markdown the model reads with `read`; the read-only

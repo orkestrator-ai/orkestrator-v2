@@ -14,6 +14,7 @@ import {
   type NativeAgentExecutionPolicy,
 } from "@orkestrator/protocol/native-agent";
 import {
+  ORKESTRATOR_HOME_PROCESS_ENV,
   COORDINATOR_WORKER_OFFER,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
   type CoordinatorCommandSandbox,
@@ -550,6 +551,10 @@ export function isCoordinatorReadOnlyPolicy(
  */
 export function claudeDeniedTools(policy: NativeAgentExecutionPolicy | undefined): string[] {
   const tools = new Set<string>();
+  if (process.env[ORKESTRATOR_HOME_PROCESS_ENV] === "1") {
+    // No command or native search can consult the target machine's switch.
+    for (const name of ["Bash", "Grep", "Glob", "Task", "Agent", "Skill"]) tools.add(name);
+  }
   for (const capability of nativeAgentDeniedCapabilities(policy)) {
     const server = nativeAgentMcpServer(capability);
     if (server) {

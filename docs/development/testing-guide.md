@@ -1588,8 +1588,8 @@ mail injection on for it, primes the queue and draft stores with one queued
 prompt and one saved-then-cleared draft, reads the `mail-injection` counters
 over a quiet window, then sends messages one at a time and checks each is
 typed once and reaches the model once. Last it checks that mail is held while
-a draft is saved and delivered once the draft is gone. It stops the tab and
-restores the two Claude files on the way out. Start a fresh profile for each
+a draft has focus and delivered on blur while the draft stays saved. It stops
+the tab and restores the two Claude files on the way out. Start a fresh profile for each
 pass: what earlier passes left in the stores changes the counts. Missing or
 invalid counters, counter resets and an idle window with no observed drain pass
 fail the run and produce an error artifact. SIGINT/SIGTERM unwind the run,

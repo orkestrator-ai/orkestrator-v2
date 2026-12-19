@@ -39,7 +39,9 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
   const MAX_LINE = 8_192;
   const MAX_LOG_LINES = 40;
   const TEST_FILE = /(?:[._](?:test|spec))\.[cm]?[jt]sx?$/;
-  const DURATION = String.raw`(\d+(?:\.\d+)?)\s*(ms|s|m)`;
+  // The detached collector evaluates this function from its source. Bun 1.5
+  // can lower tagged templates to module helpers that do not travel with it.
+  const DURATION = "(\\d+(?:\\.\\d+)?)\\s*(ms|s|m)";
   const decoders = [new TextDecoder(), new TextDecoder()];
   const partial = ["", ""];
   type Case = ReviewValidationTestCase & { full?: string };
@@ -199,9 +201,9 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       state.vitestFile = state.jestFile = null;
       return;
     }
-    const bun = new RegExp(
-      String.raw`^\((pass|fail|skip|todo)\) (.+?)(?: \[` + DURATION + String.raw`\])?$`,
-    ).exec(body);
+    const bun = new RegExp("^\\((pass|fail|skip|todo)\\) (.+?)(?: \\[" + DURATION + "\\])?$").exec(
+      body,
+    );
     if (bun) {
       const status = bun[1] === "pass" ? "passed" : bun[1] === "fail" ? "failed" : "skipped";
       add("bun", state.bunFile, parts(bun[2]!, / > /), status, {
@@ -214,9 +216,9 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
 
     // Playwright's list reporter.
     const playwright = new RegExp(
-      String.raw`^\s*(✓|✘|×|-|°|±)\s+\d+\s+(?:\[([^\]]+)\]\s+›\s+)?(\S+?):\d+:\d+\s+›\s+(.+?)(?:\s+\(` +
+      "^\\s*(✓|✘|×|-|°|±)\\s+\\d+\\s+(?:\\[([^\\]]+)\\]\\s+›\\s+)?(\\S+?):\\d+:\\d+\\s+›\\s+(.+?)(?:\\s+\\(" +
         DURATION +
-        String.raw`\))?$`,
+        "\\))?$",
     ).exec(body);
     if (playwright) {
       const symbol = playwright[1]!;
@@ -263,7 +265,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       return;
     }
     const vitestTest = new RegExp(
-      String.raw`^\s*(?:(✓|√|×|✗|↓)|FAIL)\s+(?:\|[^|]+\|\s+)?(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+>\s+(.+?)(?:\s+` +
+      "^\\s*(?:(✓|√|×|✗|↓)|FAIL)\\s+(?:\\|[^|]+\\|\\s+)?(\\S+\\.(?:test|spec)\\.[cm]?[jt]sx?)\\s+>\\s+(.+?)(?:\\s+" +
         DURATION +
         ")?$",
     ).exec(body);
@@ -281,9 +283,9 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       return;
     }
     if (state.vitestFile) {
-      const nested = new RegExp(
-        String.raw`^\s{2,}(✓|√|×|✗|↓)\s+(.+?)(?:\s+` + DURATION + ")?$",
-      ).exec(body);
+      const nested = new RegExp("^\\s{2,}(✓|√|×|✗|↓)\\s+(.+?)(?:\\s+" + DURATION + ")?$").exec(
+        body,
+      );
       if (nested) {
         const symbol = nested[1]!;
         const status =
@@ -334,7 +336,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       }
       if (!state.jestDetails) {
         const test = new RegExp(
-          String.raw`^(\s+)(✓|√|✕|×|○|✎)\s+(.+?)(?:\s+\(` + DURATION + String.raw`\))?$`,
+          "^(\\s+)(✓|√|✕|×|○|✎)\\s+(.+?)(?:\\s+\\(" + DURATION + "\\))?$",
         ).exec(body);
         if (test) {
           const level = Math.max(0, Math.floor((test[1]!.length - 2) / 2));
@@ -442,9 +444,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
 
     // Bun's TTY form, and what a failing Bun test printed before its line.
     if (state.bunFile) {
-      const tty = new RegExp(
-        String.raw`^(✓|✗|»|✎) (.+?)(?: \[` + DURATION + String.raw`\])?$`,
-      ).exec(body);
+      const tty = new RegExp("^(✓|✗|»|✎) (.+?)(?: \\[" + DURATION + "\\])?$").exec(body);
       if (tty) {
         const status = tty[1] === "✓" ? "passed" : tty[1] === "✗" ? "failed" : "skipped";
         add("bun", state.bunFile, parts(tty[2]!, / > /), status, {

@@ -1,3 +1,4 @@
+import { readCoordinatorMachineFilter } from "@orkestrator/protocol/coordinator";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
 import { isValidTimeZone } from "@orkestrator/protocol/schedule-time";
@@ -453,6 +454,9 @@ export function asDispatchNativeAgentPromptInput(args: JsonRecord): DispatchNati
       typeof args.includeLocalSettings === "boolean" ? args.includeLocalSettings : undefined,
     promptSuggestions:
       typeof args.promptSuggestions === "boolean" ? args.promptSuggestions : undefined,
+    ...(args.machineFilter !== undefined
+      ? { machineFilter: readCoordinatorMachineFilter(args.machineFilter) }
+      : {}),
     // Advisory: a zone this runtime cannot name is dropped, never a refusal.
     ...(isValidTimeZone(args.clientTimeZone) ? { clientTimeZone: args.clientTimeZone } : {}),
   };

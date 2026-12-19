@@ -149,6 +149,8 @@ export interface CoordinatorConversation {
    * existed; an older backend ignores it.
    */
   lastUserTurnStartedAt?: string;
+  /** Machine selection of the user turn admitted to the main home chat. */
+  homeMachineFilter?: readonly string[];
   bridgePort?: number;
   bridgePid?: number;
   /**
@@ -665,6 +667,40 @@ export function pullRequestStateFromNotice(
   return undefined;
 }
 
+/** A filter narrows the backend directory. Never accept client-supplied project records. */
+export function readCoordinatorMachineFilter(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length > 2048 ||
+    !value.every((id) => typeof id === "string" && id.length > 0 && id.length <= 256)
+  )
+    throw new Error("Invalid machine filter");
+  return value;
+}
+
+/**
+ * Whether a queued message's machine filter selects the same machines as
+ * `current`. Order is irrelevant; a malformed filter never matches. An absent
+ * filter is "all machines", as when a user turn is admitted without one.
+ */
+export function sameCoordinatorMachineFilter(value: unknown, current: readonly string[]): boolean {
+  let filter: string[];
+  try {
+    filter = readCoordinatorMachineFilter(value);
+  } catch {
+    return false;
+  }
+  const wanted = new Set(current);
+  const given = new Set(filter);
+  return given.size === wanted.size && [...given].every((id) => wanted.has(id));
+}
+
+export const HOME_PROJECT_TOOL_NAMES = Object.freeze([
+  "list_visible_projects",
+  "resolve_project_coordinator",
+] as const);
+
 /**
  * Every Control MCP tool a coordinator credential is offered.
  *
@@ -675,6 +711,7 @@ export function pullRequestStateFromNotice(
  * silently refused on one platform.
  */
 export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
+  ...HOME_PROJECT_TOOL_NAMES,
   "mark_topic",
   "mark_question",
   "ack_message",

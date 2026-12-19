@@ -54,6 +54,7 @@ import {
   ORKESTRATOR_WORKSPACE_ID,
   stripCoordinatorContext,
   coordinatorConversationIdFromRuntimeId,
+  coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
 import {
   insertUserCommandContext,
@@ -942,10 +943,12 @@ export class NativeAgentPromptDispatch {
     const active = await resolved.provider.activeSteerRun(resolved.session.providerSessionId);
     if (active.state === "idle") return { outcome: "idle" };
     if (active.state !== "running") throw new Error("The active turn is not ready to steer");
+    const machineFilter = await this.homeMainMachineFilter(resolved.session.environmentId);
     const pending = await this.host.storage.reservePromptQueueSteer(
       resolved.key,
       input.messageId,
       active.runId,
+      machineFilter ? { machineFilter } : {},
     );
     if (!pending) return null;
     const outcome = await this.dispatchPersistedSteer(
@@ -956,6 +959,26 @@ export class NativeAgentPromptDispatch {
     );
     this.host.projections.invalidateProjection(resolved.key);
     return outcome;
+  }
+
+  /**
+   * The machine filter the home main conversation's running turn uses, or
+   * undefined for any other conversation. Only an admitted user turn changes
+   * it, so a queued message sent under another selection must not be steered
+   * into this turn.
+   */
+  private async homeMainMachineFilter(
+    environmentId: string,
+  ): Promise<readonly string[] | undefined> {
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
+    if (!coordinatorId || !conversationId) return undefined;
+    const workspace =
+      await this.host.storage.coordinators.getCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID);
+    if (workspace?.id !== coordinatorId) return undefined;
+    const conversation = workspace.conversations.find((entry) => entry.id === conversationId);
+    if (conversation?.role !== "main") return undefined;
+    return Array.isArray(conversation.homeMachineFilter) ? conversation.homeMachineFilter : [];
   }
 
   /**
@@ -1833,6 +1856,13 @@ export class NativeAgentPromptDispatch {
                             ...conversation,
                             lastTurnOrigin: userTurn ? ("user" as const) : ("mail" as const),
                             lastTurnStartedAt: startedAt,
+                            // Only an admitted user turn changes the directory.
+                            // A queued request must not redirect the turn still running.
+                            ...(userTurn &&
+                            owner.projectId === ORKESTRATOR_WORKSPACE_ID &&
+                            conversation.role === "main"
+                              ? { homeMachineFilter: input.machineFilter ?? [] }
+                              : {}),
                             // Mail turns keep the user's last prompt time
                             // (the sidebar's "Most recent" project order).
                             lastUserTurnStartedAt: userTurn

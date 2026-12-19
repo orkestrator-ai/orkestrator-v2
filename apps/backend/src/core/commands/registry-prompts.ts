@@ -21,6 +21,7 @@ import {
   saveFileDraftCommand,
 } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { webAnnotationQueueOrigin } from "@orkestrator/protocol/web-annotations";
+import { readCoordinatorMachineFilter } from "@orkestrator/protocol/coordinator";
 import {
   MAX_ENVIRONMENT_HYDRATION_IDS,
   type EnvironmentHydrationBatch,
@@ -79,6 +80,10 @@ export function registerPromptCommands(
       // through their own idempotent path). A client cannot declare one.
       if (isFrozenPromptQueueMessage(message)) {
         throw new Error("Prompt queue message origin is assigned by the backend");
+      }
+      // Refused now rather than parked at dequeue: the sender can still fix it.
+      if (message && typeof message === "object" && "machineFilter" in message) {
+        readCoordinatorMachineFilter((message as { machineFilter?: unknown }).machineFilter);
       }
       const key = asString(queueKey, "queueKey");
       const queue = await storage.enqueuePromptQueueMessage(

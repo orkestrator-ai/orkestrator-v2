@@ -1331,11 +1331,11 @@ async function startLocalServerAttempt(
   // leave valid, unused authority behind.
   assertLocalServerStartAllowed(context, environmentId);
 
-  // Orkestrator has no project whose tools it can be granted.
+  // The main home conversation gets only the visible project directory.
   if (
     coordinatorId &&
     selectedConversation &&
-    environment.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+    (environment.projectId !== ORKESTRATOR_WORKSPACE_ID || selectedConversation.role === "main") &&
     context.controlMcp?.getSettings().running
   ) {
     context.controlMcp.revokeCoordinatorCredentials(coordinatorId, selectedConversation.id);
@@ -1345,9 +1345,10 @@ async function startLocalServerAttempt(
       coordinatorId,
       conversationId: selectedConversation.id,
       mailboxIncarnationId: selectedConversation.mailboxIncarnationId,
-      capabilities: coordinatorRoleCapabilities(
-        selectedConversation.role === "side" ? "side" : "main",
-      ),
+      capabilities:
+        environment.projectId === ORKESTRATOR_WORKSPACE_ID
+          ? ["home-projects"]
+          : coordinatorRoleCapabilities(selectedConversation.role === "side" ? "side" : "main"),
     });
     env[ORKESTRATOR_AGENT_MCP_URL_ENV] = agentToolConnection.url;
     env[ORKESTRATOR_AGENT_MCP_TOKEN_ENV] = agentToolConnection.token;

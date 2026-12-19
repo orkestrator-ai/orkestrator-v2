@@ -478,9 +478,7 @@ announceBridgeReady();
     const snapshot = await coordinator.ensure(ORKESTRATOR_WORKSPACE_ID);
     const conversation = snapshot.workspace.conversations[0]!;
     await coordinator.assignConversationAgent(ORKESTRATOR_WORKSPACE_ID, conversation.id, "claude");
-    const issue = mock(() => {
-      throw new Error("Home cannot use project tools");
-    });
+    const issue = mock(() => ({ url: "http://127.0.0.1/home", token: "home-only" }));
     const context = {
       storage,
       coordinators: coordinator,
@@ -522,11 +520,13 @@ announceBridgeReady();
         cwd: os.homedir(),
         policy: "coordinator-read-only",
         protectedDataDir: storage.getDataDir(),
-        mcpUrl: null,
-        mcpToken: null,
+        mcpUrl: "http://127.0.0.1/home",
+        mcpToken: "home-only",
       },
     );
-    expect(issue).not.toHaveBeenCalled();
+    expect(issue).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: ["home-projects"] }),
+    );
   });
 
   test("a Cursor coordinator launch carries the coordinator process policy", async () => {
@@ -1125,8 +1125,9 @@ announceBridgeReady();
               controlMcp: {
                 getSettings: () => ({ running: true }),
                 revokeCoordinatorCredentials: () => {},
-                issueCoordinatorCredential: () => {
-                  throw new Error("Home cannot use project tools");
+                issueCoordinatorCredential: (scope) => {
+                  expect(scope.capabilities).toEqual(["home-projects"]);
+                  return { url: "http://127.0.0.1/home", token: "home-only" };
                 },
               },
             }
@@ -1191,12 +1192,73 @@ announceBridgeReady();
       expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "no-mcp.json"), "utf8"))).toEqual(
         {
           cwd: await fs.realpath(owner === "home" ? os.homedir() : checkout),
-          url: null,
-          token: null,
+          url: owner === "home" ? "http://127.0.0.1/home" : null,
+          token: owner === "home" ? "home-only" : null,
         },
       );
     },
   );
+
+  test("a home side conversation starts with no directory credential", async () => {
+    const coordinator = new CoordinatorService(storage, () => ({
+      enabled: true,
+      running: true,
+      error: null,
+    }));
+    await coordinator.ensure(ORKESTRATOR_WORKSPACE_ID);
+    const created = await coordinator.createConversation(ORKESTRATOR_WORKSPACE_ID);
+    const side = created.workspace.conversations.find((item) => item.role === "side")!;
+    await coordinator.assignConversationAgent(ORKESTRATOR_WORKSPACE_ID, side.id, "codex");
+    const runtimeId = coordinatorRuntimeId(created.workspace.id, side.id);
+    const issue = mock(() => ({ url: "http://127.0.0.1/home", token: "home-only" }));
+    const context = {
+      controlMcp: {
+        getSettings: () => ({ running: true }),
+        revokeCoordinatorCredentials: () => {},
+        issueCoordinatorCredential: issue,
+      },
+      storage,
+      coordinators: coordinator,
+      appRoot: root,
+      resourceRoot: root,
+      emit: () => undefined,
+      environmentLifecycleTasks: {} as CommandContext["environmentLifecycleTasks"],
+      runtime: trackedRuntime(),
+    } as unknown as CommandContext;
+    const bridge = path.join(root, "bridges", "codex-bridge", "dist");
+    await fs.mkdir(bridge, { recursive: true });
+    await fs.writeFile(
+      path.join(bridge, "index.js"),
+      `await Bun.write(process.env.CODEX_HOME + "/no-mcp.json", JSON.stringify({ url: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, token: process.env.ORKESTRATOR_AGENT_MCP_TOKEN ?? null }));
+${FAKE_BRIDGE_STARTUP}
+const server = Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch(request) {
+  const status = new URL(request.url).pathname === "/global/auth-check"
+    ? bridgeAuthStatus(request.headers.get("authorization")) : 200;
+  return Response.json({ ok: status === 200 }, { status });
+} });
+const stop = () => { server.stop(true); process.exit(0); };
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
+announceBridgeReady();
+`,
+    );
+    cleanupContext = context;
+    cleanupRuntimeId = runtimeId;
+    await startLocalServerUnlocked(runtimeId, context, "codex");
+    const isolatedHome = path.join(
+      storage.getDataDir(),
+      "coordinator-runtime",
+      created.workspace.id,
+      "conversations",
+      side.id,
+      "codex-home",
+    );
+    expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "no-mcp.json"), "utf8"))).toEqual({
+      url: null,
+      token: null,
+    });
+    expect(issue).not.toHaveBeenCalled();
+  });
 
   test("restarts a healthy local bridge when its authoritative worktree changes", async () => {
     const bridge = path.join(root, "bridges", "codex-bridge", "dist");

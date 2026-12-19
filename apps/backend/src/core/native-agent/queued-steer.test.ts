@@ -6,6 +6,8 @@ import { createProviderStub, withService } from "./service-projection-test-suppo
 import { StorageService, isPersistedNativeAgentSession } from "../storage/service.js";
 import { restoreSteeredQueueItem } from "../storage/native-deliveries.js";
 import { storageInternals } from "../storage/test-support.js";
+import { CoordinatorService } from "../coordinator/service.js";
+import { ORKESTRATOR_WORKSPACE_ID, coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 
 const identity = {
   environmentId: "env-1",
@@ -543,5 +545,78 @@ describe("restoreSteeredQueueItem", () => {
 
   test("never duplicates an item a stale save put back", () => {
     expect(restoreSteeredQueueItem(inFlight("a"), [a, c, b])).toEqual([a, c, b]);
+  });
+});
+
+describe("steering the home conversation under a machine selection", () => {
+  test("a follow-up sent under another selection stays queued; the same selection steers", async () => {
+    const stub = createProviderStub("cursor", { status: async () => "running" });
+    const perform = mock(async () => ({ outcome: "applied" }) as NativeAgentSessionActionOutcome);
+    Object.assign(stub.provider, {
+      activeSteerRun: async () => ({ state: "running", runId: "run-1" }),
+      steerStatus: async () => "unknown",
+      performSessionAction: perform,
+    });
+    await withService(
+      { prefix: "queued-steer-home-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const config = await storage.loadConfig();
+        await storage.updateGlobalConfig({
+          ...config.global,
+          enabledAgentPlatforms: [...(config.global.enabledAgentPlatforms ?? []), "cursor"],
+        });
+        const coordinators = new CoordinatorService(storage, () => ({
+          enabled: true,
+          running: true,
+          error: null,
+        }));
+        const { workspace } = await coordinators.ensure(ORKESTRATOR_WORKSPACE_ID);
+        const main = workspace.conversations[0]!;
+        await coordinators.assignConversationAgent(ORKESTRATOR_WORKSPACE_ID, main.id, "cursor");
+        // The running turn was admitted with machine A selected.
+        await storage.coordinators.mutateCoordinatorWorkspace(
+          ORKESTRATOR_WORKSPACE_ID,
+          (current) =>
+            current
+              ? {
+                  ...current,
+                  conversations: current.conversations.map((conversation) =>
+                    conversation.id === main.id
+                      ? { ...conversation, homeMachineFilter: ["bk_a"] }
+                      : conversation,
+                  ),
+                }
+              : current,
+        );
+        const home = {
+          environmentId: coordinatorRuntimeId(workspace.id, main.id),
+          agent: "cursor" as const,
+          logicalSessionKey: main.logicalSessionKey,
+        };
+        await service.ensureSession(home);
+        const homeQueue = `${home.agent}\0${home.logicalSessionKey}`;
+        const switched = { id: "switched", text: "Find bk_a's app", machineFilter: ["bk_b"] };
+        const same = { id: "same", text: "And its tests", machineFilter: ["bk_a"] };
+        await storage.enqueuePromptQueueMessage(homeQueue, home.environmentId, switched);
+        await storage.enqueuePromptQueueMessage(homeQueue, home.environmentId, same);
+
+        await expect(service.steerQueuedPrompt({ ...home, messageId: "switched" })).rejects.toThrow(
+          "different machine selection",
+        );
+        expect(perform).not.toHaveBeenCalled();
+        expect((await storage.getPromptQueue(homeQueue))?.messages).toEqual([switched, same]);
+        // Queuing never changed the running turn's selection.
+        expect(
+          (await storage.coordinators.getCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID))
+            ?.conversations[0]?.homeMachineFilter,
+        ).toEqual(["bk_a"]);
+
+        expect(await service.steerQueuedPrompt({ ...home, messageId: "same" })).toMatchObject({
+          outcome: "applied",
+        });
+        expect(perform).toHaveBeenCalledTimes(1);
+        expect((await storage.getPromptQueue(homeQueue))?.messages).toEqual([switched]);
+      },
+    );
   });
 });

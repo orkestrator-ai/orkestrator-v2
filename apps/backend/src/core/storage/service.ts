@@ -1446,8 +1446,14 @@ export class StorageService {
     key: string,
     messageId: string,
     expectedRunId: string,
+    options: { machineFilter?: readonly string[] } = {},
   ): Promise<PersistedNativeAgentPendingSteer | null> {
-    return this.repos.nativeAgentDeliveries.reservePromptQueueSteer(key, messageId, expectedRunId);
+    return this.repos.nativeAgentDeliveries.reservePromptQueueSteer(
+      key,
+      messageId,
+      expectedRunId,
+      options,
+    );
   }
 
   reconcileNativeAgentSteer(

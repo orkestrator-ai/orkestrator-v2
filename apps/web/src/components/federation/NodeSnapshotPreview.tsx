@@ -62,14 +62,17 @@ export function NodeSnapshotPreview({
         preview
         main={layout}
         toolbar={
-          <div inert aria-hidden="true">
-            {!remoteChrome.phone && <div className={WORKSPACE_TOOLBAR_CLASS} />}
-            {showProjectNav && (
-              <div
-                className={cn(WORKSPACE_BAR_HEIGHT_CLASS, "border-b border-border/80 bg-chrome")}
-              />
-            )}
-          </div>
+          // The live workspace draws no toolbar or project row on a phone.
+          remoteChrome.phone ? null : (
+            <div inert aria-hidden="true">
+              <div className={WORKSPACE_TOOLBAR_CLASS} />
+              {showProjectNav && (
+                <div
+                  className={cn(WORKSPACE_BAR_HEIGHT_CLASS, "border-b border-border/80 bg-chrome")}
+                />
+              )}
+            </div>
+          )
         }
         filesPanel={
           remoteChrome.showFiles ? (

@@ -414,3 +414,100 @@ test("command and leaf environments share the mobile shell", async ({ page }, te
     page.getByTestId("in-tree-workspace").locator('[data-presentation="bar"]'),
   ).toBeVisible();
 });
+
+type LeafMergeSettlement = { error: string } | { result: Record<string, unknown> };
+const settlements: Array<{
+  name: string;
+  settlement: LeafMergeSettlement;
+  dialog: string;
+  message: string;
+}> = [
+  {
+    name: "failure",
+    settlement: { error: "GitHub refused the merge" },
+    dialog: "Merge pull request",
+    message: "Failed to merge PR: GitHub refused the merge",
+  },
+  {
+    name: "cleanup failure",
+    settlement: {
+      result: { outcome: "merged", cleanupOutcome: "failed", cleanupError: "worktree is busy" },
+    },
+    dialog: "Clean up environment",
+    message: "Failed to delete environment: worktree is busy",
+  },
+];
+
+for (const { name, settlement, dialog, message } of settlements) {
+  test(`a leaf merge reports its ${name} after the window crosses the breakpoint`, async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile-chromium", "mobile layout only");
+    const phone = page.viewportSize()!;
+    await page.goto("/startup-shape?shell&holdMerge");
+    const drawer = page.getByRole("dialog", { name: "Projects and environments" });
+    const popover = page.getByRole("dialog", { name: "Tools" });
+    const merge = page.getByRole("alertdialog", { name: "Merge pull request" });
+    await drawer.getByText("leaf-feature", { exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await page.getByRole("button", { name: "Open tools" }).click();
+    await popover.getByText("Merge PR", { exact: true }).click();
+    await merge.getByRole("button", { name: "Merge PR", exact: true }).click();
+    await expect(merge).toBeHidden();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => typeof (window as { settleLeafMerge?: unknown }).settleLeafMerge === "function",
+        ),
+      )
+      .toBe(true);
+
+    // The phone's grid becomes the desktop bar while the merge is pending.
+    await page.setViewportSize({ width: 1280, height: 820 });
+    const bar = page.getByTestId("in-tree-workspace").locator('[data-presentation="bar"]');
+    await expect(bar).toBeVisible();
+    await page.evaluate(
+      (value) =>
+        (
+          window as unknown as { settleLeafMerge: (value: LeafMergeSettlement) => void }
+        ).settleLeafMerge(value),
+      settlement,
+    );
+    const report = page.getByRole("alertdialog", { name: dialog });
+    await expect(report).toContainText(message);
+
+    // And back: the same toolbar keeps the report on the phone.
+    await page.setViewportSize(phone);
+    await expect(report).toContainText(message);
+    await expect(page.locator("[data-mobile-toolbar]")).toHaveAttribute(
+      "data-presentation",
+      "grid",
+    );
+  });
+}
+
+test("the leaf grid's PR target chooser sends the chosen branch to the leaf", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile-chromium", "mobile layout only");
+  await page.goto("/startup-shape?shell&leafNoPr");
+  const drawer = page.getByRole("dialog", { name: "Projects and environments" });
+  const popover = page.getByRole("dialog", { name: "Tools" });
+  await drawer.getByText("leaf-feature", { exact: true }).click();
+  await expect(drawer).toBeHidden();
+  await page.getByRole("button", { name: "Open tools" }).click();
+  await popover.getByRole("button", { name: "Create PR" }).click({ button: "right" });
+  const branch = page.getByLabel("Target branch", { exact: true });
+  await expect(branch).toBeVisible();
+  // The chooser takes over from the tools, which collapse behind it.
+  await expect(popover).toBeHidden();
+  await branch.fill("release");
+  await page.getByRole("button", { name: "Create pull request", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => JSON.parse(document.body.dataset.leafGitWorkflow ?? "null")))
+    .toMatchObject({
+      environmentId: "fixture-environment",
+      workflow: "pr.create",
+      targetBranch: "release",
+    });
+});

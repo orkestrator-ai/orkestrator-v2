@@ -1,6 +1,6 @@
 import { ActionBar } from "@/components/layout/ActionBar";
-import type { MobileToolsHost } from "@/components/layout/MobileAppShellLayout";
-import { useCallback, useEffect, useState } from "react";
+import { MobileToolsContent, type MobileToolsHost } from "@/components/layout/MobileAppShellLayout";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { NodeWorkspaceLayout } from "@/components/layout/NodeWorkspaceLayout";
@@ -40,6 +40,11 @@ import { pinnedScroll } from "@/lib/pinned-scroll";
  * the workspace's services and boot restores run for this scope; and the
  * layout draws the workspace. On phones the window hosts this node's
  * toolbar and files panel in its tools popover and files sheet.
+ *
+ * The toolbar renders once, into a host element this workspace keeps, and
+ * only that element moves between the desktop slot and the window's tools
+ * popover. Crossing the 768px breakpoint therefore keeps the same toolbar,
+ * so a merge it started still reports its failure or cleanup retry.
  */
 function InTreeNodeWorkspace({
   shown,
@@ -59,6 +64,24 @@ function InTreeNodeWorkspace({
   useNodeBootHydration(scope);
   const projectHomeActivation = useProjectHomeActivation();
   const { available: dockerAvailable, checkFailed } = useNodeDockerStatus(scope);
+  const [toolbarHost] = useState(() => {
+    const host = document.createElement("div");
+    host.className = "contents";
+    return host;
+  });
+  const [desktopToolbarSlot, setDesktopToolbarSlot] = useState<HTMLDivElement | null>(null);
+  const toolsHost = shown && phone ? (mobileToolsHost ?? null) : null;
+  useLayoutEffect(() => {
+    // A hidden node's toolbar on a phone waits, detached, until it is shown.
+    if (phone) return toolsHost?.attach(toolbarHost);
+    if (!desktopToolbarSlot) return;
+    desktopToolbarSlot.appendChild(toolbarHost);
+    return () => {
+      if (toolbarHost.parentNode === desktopToolbarSlot) {
+        desktopToolbarSlot.removeChild(toolbarHost);
+      }
+    };
+  }, [phone, toolsHost, desktopToolbarSlot, toolbarHost]);
   return (
     <TerminalProvider>
       <DockerAvailabilityProvider
@@ -69,7 +92,12 @@ function InTreeNodeWorkspace({
         <NodeWorkspaceHost />
         {/* Keep the toolbar under this node's terminal and Docker providers,
             including its dialogs while the window's tools are collapsed. */}
-        {shown && phone && mobileToolsHost?.render(<ActionBar presentation="grid" />)}
+        {createPortal(
+          <MobileToolsContent closeTools={toolsHost?.closeTools ?? null}>
+            <ActionBar presentation={phone ? "grid" : "bar"} />
+          </MobileToolsContent>,
+          toolbarHost,
+        )}
         {shown && phone && filesPanelOpen && mobileFilesHost
           ? createPortal(<LazyFilesPanel />, mobileFilesHost)
           : null}
@@ -84,6 +112,7 @@ function InTreeNodeWorkspace({
               dockerAvailable={dockerAvailable}
             />
           }
+          toolbar={phone ? null : <div ref={setDesktopToolbarSlot} className="contents" />}
           filesPanelOpen={filesPanelOpen}
           phone={phone}
         />

@@ -97,6 +97,24 @@ const layout = {
 
 // Same project and environment ids on both nodes, with distinct PRs.
 const shell = new URLSearchParams(location.search).has("shell");
+// `?holdMerge` keeps the leaf's merge pending until the spec settles it.
+const holdMerge = new URLSearchParams(location.search).has("holdMerge");
+type LeafMergeSettlement = { error: string } | { result: Record<string, unknown> };
+declare global {
+  interface Window {
+    settleLeafMerge?: (settlement: LeafMergeSettlement) => void;
+  }
+}
+function leafMergeResponse(): unknown {
+  if (!holdMerge) return { outcome: "merged", cleanupOutcome: "not-requested" };
+  return new Promise((resolve, reject) => {
+    window.settleLeafMerge = (settlement) => {
+      delete window.settleLeafMerge;
+      if ("error" in settlement) reject(new Error(settlement.error));
+      else resolve(settlement.result);
+    };
+  });
+}
 function pullRequest(name: string, number: number): Environment {
   return {
     ...liveEnvironment,
@@ -108,7 +126,11 @@ function pullRequest(name: string, number: number): Environment {
     hasMergeConflicts: false,
   };
 }
-const leaf = pullRequest("leaf-feature", 42);
+// `?leafNoPr` leaves the leaf's environment without a pull request, so its
+// toolbar offers Create PR and the target branch chooser.
+const leaf = new URLSearchParams(location.search).has("leafNoPr")
+  ? { ...liveEnvironment, name: "leaf-feature", branch: "leaf-feature" }
+  : pullRequest("leaf-feature", 42);
 const local = pullRequest("command-feature", 17);
 
 function installShellBackend(selfId: BackendId) {
@@ -180,7 +202,19 @@ export function StartupShapeFixture() {
               invoke: {
                 merge_environment_pr: (args: Record<string, unknown>) => {
                   document.body.dataset.leafMerge = JSON.stringify(args);
-                  return { outcome: "merged", cleanupOutcome: "not-requested" };
+                  return leafMergeResponse();
+                },
+                get_git_workflow: {
+                  canStart: true,
+                  busy: false,
+                  installationId: "fixture-installation",
+                  namespace: "fixture",
+                  operation: null,
+                },
+                // Records what the leaf was asked to start, then refuses it.
+                start_git_workflow: (args: Record<string, unknown>) => {
+                  document.body.dataset.leafGitWorkflow = JSON.stringify(args);
+                  throw new Error("The fixture does not start workflows.");
                 },
                 get_projects: [project],
                 get_environments: () => read.promise,

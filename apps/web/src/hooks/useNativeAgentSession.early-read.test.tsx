@@ -192,6 +192,77 @@ afterEach(() => {
 });
 
 describe("a saved session's first open with nothing cached", () => {
+  test.each(["adopt", "ensure", "generation"])(
+    "widens a %s first window without carrying its token or blanking rows",
+    async (mode) => {
+      const first = transcriptSnapshot();
+      const full = transcriptSnapshot();
+      if (first.status !== "snapshot" || full.status !== "snapshot")
+        throw new Error("expected snapshots");
+      first.value.firstWindow = true;
+      first.value.historyComplete = false;
+      first.token = "small";
+      full.value.messages.unshift({ id: "m0", text: "earlier" });
+      if (mode === "generation")
+        full.value.identity = { ...identity, sourceGeneration: "replaced" };
+      const gate = Promise.withResolvers<void>();
+      getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => first);
+      getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => {
+        await gate.promise;
+        return full;
+      });
+      const { result } = renderSavedSessionTab(undefined, mode !== "ensure");
+      if (mode !== "ensure") {
+        await waitFor(() => expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(1));
+        await act(async () => settleAdopt!.resolve());
+      }
+      await waitFor(() => expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(2));
+      const [initial, next] = getNativeAgentTranscriptUpdateMock.mock.calls.map(
+        (call) => (call as unknown as [Record<string, unknown>])[0],
+      );
+      expect(initial?.firstWindow).toEqual({ messages: 20, targetBytes: 65536 });
+      expect(next).toMatchObject({
+        forceSnapshot: true,
+        liveWindow: { messages: 100, targetBytes: 524288 },
+      });
+      expect(next).not.toHaveProperty("knownToken");
+      expect(next).not.toHaveProperty("firstWindow");
+      expect(result.current.projection?.messages).toEqual(first.value.messages);
+      expect(result.current.transcriptRefreshing).toBe(false);
+      await act(async () => gate.resolve());
+      await waitFor(() =>
+        expect(result.current.projection?.messages).toEqual(
+          mode === "generation" ? first.value.messages : full.value.messages,
+        ),
+      );
+    },
+  );
+
+  test("an empty incomplete first view never settles the loading transcript", async () => {
+    const preview = transcriptSnapshot();
+    if (preview.status !== "snapshot") throw new Error("expected a snapshot");
+    preview.value = {
+      ...preview.value,
+      firstWindow: true,
+      freshness: "cached",
+      messages: [],
+      historyComplete: false,
+    };
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => preview);
+    getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return transcriptSnapshot();
+    });
+    const { result } = renderSavedSessionTab(undefined, false);
+    await act(async () => started.promise);
+    expect(result.current.transcriptRefreshing).toBe(true);
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(result.current.projection?.messages).toHaveLength(1));
+  });
+
   test("issues the transcript read before the adopt resolves", async () => {
     const { result } = renderSavedSessionTab();
     await waitFor(() => expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(1));
@@ -273,6 +344,7 @@ describe("a saved session's first open with nothing cached", () => {
 
 for (const scenario of [
   "match",
+  "small",
   "ensure",
   "revision",
   "generation",
@@ -289,6 +361,8 @@ for (const scenario of [
     if (scenario === "generation" && state.status === "snapshot")
       state.value.identity = { ...identity, sourceGeneration: "retired" };
     const seededTranscript = transcriptSnapshot();
+    if (scenario === "small" && seededTranscript.status === "snapshot")
+      seededTranscript.value.firstWindow = true;
     // Views read before an adopt that rewrites the controls must never show.
     if (scenario === "controls" && seededTranscript.status === "snapshot")
       seededTranscript.value.messages = [{ id: "m0", text: "before adoption" }];
@@ -365,7 +439,11 @@ for (const scenario of [
     await waitFor(() =>
       expect(result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]),
     );
-    expect(getNativeAgentSessionStateUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
+    if (scenario === "small")
+      await waitFor(() => expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(1));
+    expect(getNativeAgentSessionStateUpdateMock).toHaveBeenCalledTimes(
+      seeded || scenario === "small" ? 0 : 1,
+    );
     expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(seeded ? 0 : 1);
     if (scenario === "controls") {
       expect(adoptNativeAgentSessionMock).toHaveBeenCalledWith(

@@ -225,8 +225,11 @@ function syncCache() {
   return appCommandStore(nativeAgentProjectionStore).getState().syncCaches.get(SESSION_KEY);
 }
 
-async function renderConnectedSession(first: NativeAgentTranscriptUpdate<TestMessage>) {
-  transcriptUpdates = [() => first];
+async function renderConnectedSession(
+  first: NativeAgentTranscriptUpdate<TestMessage>,
+  ...following: typeof transcriptUpdates
+) {
+  transcriptUpdates = [() => first, ...following];
   const rendered = renderHookInAppCommandScope(() =>
     useNativeAgentSession<TestMessage>({
       platform: "codex",
@@ -273,6 +276,37 @@ afterEach(() => {
 });
 
 describe("useNativeAgentSession history paging", () => {
+  test("a page loaded while the first window widens keeps its older rows and cursor once", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { result } = await renderConnectedSession(
+      tail("first", liveTail, { firstWindow: true }),
+      async () => {
+        await gate.promise;
+        return tail("full", [message("m2"), ...liveTail]);
+      },
+    );
+    await waitFor(() => expect(transcriptCalls).toHaveLength(2));
+    messagePages = [
+      () =>
+        page([message("m1"), message("m2")], { nextCursor: "cursor-before-m1", complete: false }),
+      () => page([message("m0")]),
+    ];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    await act(async () => gate.resolve());
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    expect(messagePageCalls.map(({ before }) => before)).toEqual([
+      "cursor-before-m3",
+      "cursor-before-m1",
+    ]);
+    expect(ids(result.current.projection)).toEqual(["m0", "m1", "m2", "m3", "m4"]);
+  });
+
   test("bounds the page request by the room the client actually has", async () => {
     const { result } = await renderConnectedSession(tail("transcript-1", liveTail));
     messagePages = [() => page([message("m2")])];

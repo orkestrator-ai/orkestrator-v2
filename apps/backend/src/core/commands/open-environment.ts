@@ -17,7 +17,7 @@ import { isNativeAgentTabData } from "@orkestrator/protocol/native-agent";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import type { openEnvironmentCommand } from "@orkestrator/protocol/contract/domains/native-sessions";
-import type { CommandContext } from "./context.js";
+import type { CommandContext, CommandInvocation } from "./context.js";
 import type { RegistryDependencies } from "./registry-types.js";
 import { stableTerminalKey } from "./terminal.js";
 import type { PersistedPaneLayout } from "../models.js";
@@ -124,6 +124,7 @@ export async function openEnvironment(
   args: OpenEnvironmentArgs,
   context: CommandContext,
   conditionalManifestSnapshot: RegistryDependencies["conditionalManifestSnapshot"],
+  invocation?: CommandInvocation,
 ): Promise<OpenEnvironmentResult> {
   const { environmentId } = args;
   const { storage } = context;
@@ -157,6 +158,11 @@ export async function openEnvironment(
         environmentId,
         agent: focused.agent,
         logicalSessionKey: `env-${environmentId}:${focused.id}`,
+        ...(invocation?.domain === "native-sessions" &&
+        (invocation.version ?? 0) >= 9 &&
+        args.firstWindow
+          ? { firstWindow: true as const }
+          : {}),
       })
       .catch(() => null);
     if (views)

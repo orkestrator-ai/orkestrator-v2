@@ -34,6 +34,7 @@ import {
 import { AGENT_PLATFORMS } from "../../../agent-platforms.js";
 import type { TurnFailureKind } from "../../../agent-usage-limits.js";
 import type { AgentSessionOwner } from "../../../coordinator.js";
+import { NATIVE_AGENT_FIRST_WINDOW } from "../../../native-agent.js";
 import type {
   NativeAsyncQuestionSelections,
   NativeAgentCommandIntent,
@@ -847,6 +848,11 @@ export const ViewIdentitySchema = openRecord({
   logicalSessionKey: Schema.optional(Schema.String),
   providerSessionId: Schema.optional(Schema.String),
   sourceGeneration: Schema.optional(Generation),
+});
+
+export const FirstWindowSchema = Schema.Struct({
+  messages: Schema.Literal(NATIVE_AGENT_FIRST_WINDOW.messages),
+  targetBytes: Schema.Literal(NATIVE_AGENT_FIRST_WINDOW.targetBytes),
 });
 
 /**

@@ -17,6 +17,7 @@ import {
   DomainResolutionSchema,
   PaneLayoutSchema,
   TerminalSessionSchema,
+  FirstWindowSchema,
   ViewUpdateSchema,
 } from "./schemas.js";
 
@@ -376,6 +377,7 @@ export const openEnvironmentCommand = defineCommand({
     environmentId: Schema.String,
     ...conditional,
     omitLayout: Schema.optionalKey(Schema.Boolean),
+    firstWindow: Schema.optionalKey(FirstWindowSchema),
   }),
   result: OpenEnvironmentResultSchema,
   critical: [],

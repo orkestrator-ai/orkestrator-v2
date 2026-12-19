@@ -179,6 +179,66 @@ const identity = {
 };
 
 describe("summary transcripts", () => {
+  test.each([1000, 3700])(
+    "first window preserves paging, details and the full base (%i byte rows)",
+    async (size) => {
+      const messages = Array.from({ length: 120 }, (_, i) => ({
+        ...message(String(i)),
+        content: "x".repeat(size),
+      }));
+      const output = "body".repeat(5000);
+      messages.at(-1)!.parts.push({
+        type: "tool-invocation",
+        content: "Read",
+        sourcePartId: "119:0",
+        toolUseId: "call",
+        toolOutput: output,
+        toolState: "success",
+      });
+      const { stub } = summaryProvider({ messages, revision: 1, epoch: 1 });
+      await withService(
+        { prefix: "ork-first-window-", provider: async () => stub.provider },
+        async ({ service, storage }) => {
+          await service.ensureSession(identity);
+          const input = { ...identity, viewVersion: 1 as const, liveWindow };
+          const first = await service.getTranscriptUpdate({ ...input, firstWindow: true });
+          if (first.status !== "snapshot") throw new Error(first.status);
+          expect(first.value.firstWindow).toBe(true);
+          expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(65536);
+          const rows = first.value.messages as TestMessage[];
+          if (size === 1000) expect(rows).toHaveLength(20);
+          else expect(rows.length).toBeLessThan(20);
+          expect(rows.at(-1)?.id).toBe("119");
+          expect(first.value.historyComplete).toBe(false);
+          const page = await service.getMessagePage({
+            ...identity,
+            syncVersion: 1,
+            before: first.value.historyCursor!,
+            limit: 40,
+          });
+          expect(Number((page.messages.at(-1) as TestMessage).id) + 1).toBe(Number(rows[0]!.id));
+          const detailRef = rows.at(-1)!.parts[0]!.detailRef as string;
+          expect(
+            (await service.getProjectionToolDetails({ ...identity, detailRef })).toolOutput,
+          ).toBe(output);
+          const key = nativeAgentSessionStorageKey(
+            identity.environmentId,
+            identity.agent,
+            identity.logicalSessionKey,
+          );
+          await collaborators(service).projections.flushDisplayTailPersist(key);
+          expect(await storage.getNativeAgentDisplayTail(key)).toBeNull();
+          const full = await service.getTranscriptUpdate({ ...input, forceSnapshot: true });
+          if (full.status !== "snapshot") throw new Error(full.status);
+          expect(full.value.messages).toHaveLength(100);
+          expect(full.value.messages.slice(-rows.length)).toEqual(rows);
+          expect(full.value.firstWindow).toBeUndefined();
+          expect(full.token).not.toBe(first.token);
+        },
+      );
+    },
+  );
+
   test("a large tool body stays behind a remote reference until expanded", async () => {
     const output = "o".repeat(300 * 1024);
     const history = {

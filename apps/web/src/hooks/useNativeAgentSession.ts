@@ -36,6 +36,7 @@ import type {
   NativeAgentTranscriptUpdate,
   NativeAgentTranscriptView,
 } from "@orkestrator/protocol/native-agent";
+import { afterNextPaint } from "@/lib/idle-preload";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
 import {
   expandNativeAgentLeanStatePart,
@@ -46,6 +47,7 @@ import {
 } from "@orkestrator/protocol/native-agent-lean-update";
 import {
   applyNativeAgentTranscriptDelta,
+  NATIVE_AGENT_FIRST_WINDOW,
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
   mergeNativeAgentDiscoveryAnswer,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
@@ -1451,7 +1453,7 @@ export function useNativeAgentSession<TMessage = unknown>({
   const applyProgressiveTranscript = useCallback(
     (
       incoming: NativeAgentTranscriptView<TMessage>,
-      token: string,
+      token: string | undefined,
       messagesAtRequest: TMessage[] | undefined,
       delta?: {
         deletedMessageIds: readonly string[];
@@ -2209,6 +2211,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       reconcileAfterInFlight?: boolean;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
+      coldOpen?: boolean;
+      establishedIdentity?: NativeAgentViewIdentity;
       seed?: () => Promise<AgentSeed<TMessage> | null>;
       /**
        * The connection's early transcript read, if it started one. Asked only
@@ -2363,6 +2367,11 @@ export function useNativeAgentSession<TMessage = unknown>({
          * falls back to the forced snapshot below.
          */
         let confirmedWithToken = false;
+        const coldRead =
+          options?.coldOpen &&
+          !earlyTranscript &&
+          !readUnread &&
+          !progressiveTranscriptTokenRef.current;
         const requestTranscript = (forceSnapshot: boolean) => {
           if (trace) transcriptStartedAt = performance.now();
           messagesAtRequest = projectionRef.current?.messages;
@@ -2377,6 +2386,7 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...identity,
             viewVersion: 1 as const,
             liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+            ...(coldRead && !forceSnapshot ? { firstWindow: NATIVE_AGENT_FIRST_WINDOW } : {}),
             ...(nativeTranscriptPatchesSupported(scope)
               ? { patchVersion: NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION }
               : {}),
@@ -2452,7 +2462,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           if (update.status === "snapshot") {
             const applied = applyProgressiveTranscript(
               update.value as NativeAgentTranscriptView<TMessage>,
-              update.token,
+              update.value.firstWindow ? undefined : update.token,
               messagesAtRequest,
             );
             if (transcriptStartedAt !== undefined) {
@@ -2601,6 +2611,47 @@ export function useNativeAgentSession<TMessage = unknown>({
         const transcriptRead = firstTranscript
           .then(async (update) => {
             if (!update || !stillCurrent()) return;
+            // An empty, incomplete preview cannot paint a row. Keep the
+            // existing loading state until the full provider read answers.
+            if (
+              (coldRead && update.status === "unavailable") ||
+              (update.status === "snapshot" &&
+                update.value.firstWindow &&
+                (isPendingTranscriptPreview(update.value) ||
+                  (options?.establishedIdentity &&
+                    !sameProgressiveIdentity(options.establishedIdentity, update.value.identity))))
+            ) {
+              update = await requestTranscript(true);
+              if (!stillCurrent()) return;
+            }
+            if (update.status === "snapshot" && update.value.firstWindow) {
+              const preview = update.value;
+              applyTranscriptUpdate(update, false);
+              // Give the newest rows a frame. A superseded refresh owns no
+              // follow-up and must not wait on a hidden window's frame clock.
+              await new Promise<void>((resolve) => {
+                const finish = () => {
+                  clearTimeout(deadline);
+                  cancel();
+                  resolve();
+                };
+                const cancel = afterNextPaint(finish);
+                // A hidden document may suspend animation frames indefinitely.
+                const deadline = setTimeout(finish, 250);
+                void superseded.promise.then(finish);
+              });
+              if (!stillCurrent()) return;
+              update = await requestTranscript(true);
+              if (!stillCurrent()) return;
+              if (
+                update.status === "snapshot" &&
+                (!sameProgressiveIdentity(preview.identity, update.value.identity) ||
+                  !sameProgressiveIdentity(progressiveIdentityRef.current, preview.identity))
+              ) {
+                coordinatedInvalidateRef.current();
+                return;
+              }
+            }
             let result = applyTranscriptUpdate(
               update,
               progressiveTranscriptTokenRef.current !== undefined && update.status !== "snapshot",
@@ -3033,8 +3084,8 @@ export function useNativeAgentSession<TMessage = unknown>({
     // reply stays private to this attempt and cannot authorize composer actions.
     // With an open answer pending it starts only once that answer carries no
     // views for this tab, or once it is late enough to miss the seed wait, so
-    // a seeded open makes no separate read and an unseeded one still overlaps
-    // the adopt.
+    // a seeded open avoids a competing first read. A bounded seed still
+    // gets its full snapshot after paint.
     let earlyTranscript: Promise<NativeAgentTranscriptUpdate<TMessage> | null> | undefined;
     let earlyTranscriptClosed = false;
     let earlyTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3048,6 +3099,7 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...identity,
             viewVersion: 1,
             liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+            firstWindow: NATIVE_AGENT_FIRST_WINDOW,
             forceSnapshot: true,
           }),
         )
@@ -3216,6 +3268,8 @@ export function useNativeAgentSession<TMessage = unknown>({
         }
       }
       return await refresh({
+        coldOpen: cached === null,
+        establishedIdentity: expected,
         seed: consumeSeed,
         earlyTranscript: adoptedOriginalSession
           ? () => {

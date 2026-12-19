@@ -64,6 +64,9 @@ const ON_DEMAND_MODULES = [
   "lib/chat/native-message-adapters.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
+  // The AGENTS.md approval dialog and its section model load when such a request arrives.
+  "components/federation/AgentsMdApprovalDialog.tsx",
+  "../../../packages/protocol/src/agents-md-orkestrator.ts",
   "lib/terminal-xterm.ts",
   // Shell code imports stores and hooks by path: each barrel holds feature
   // stores (the graph designer, pull requests) and hooks the shell never uses.
@@ -126,7 +129,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * tab actions put the native-sessions `tab-actions.ts` contract on the eager
  * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
  * prompt dispatch needs only for `hostTimeZone`, on first send left 903
- * modules and 7,758,209 bytes under the unchanged budget.
+ * modules and 7,758,209 bytes under the unchanged budget. Main at f4f3297a4
+ * measured 900 modules and 7,784,146 bytes: environment-open timing
+ * (`lib/open-timing.ts` and its protocol half) is called synchronously by the
+ * scope clients, so it stays. Loading the AGENTS.md approval dialog and its
+ * 27 KB section model when such a request arrives left 898 modules and
+ * 7,740,117 bytes under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
 

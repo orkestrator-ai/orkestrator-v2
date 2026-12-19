@@ -21,10 +21,18 @@ import { commandScopeListenAuthoritative } from "@/lib/portal/command-scope";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 import { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
-import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
 import { WorkerQuestionApprovalDialog } from "./WorkerQuestionApprovalDialog";
 
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
+
+// The AGENTS.md section model behind this dialog (about 27 KB) is needed only
+// once such a request arrives, so it loads then, off the startup graph
+// (startup-closure.test.ts).
+const AgentsMdApprovalDialog = lazy(() =>
+  import("./AgentsMdApprovalDialog").then((module) => ({
+    default: module.AgentsMdApprovalDialog,
+  })),
+);
 
 const ProjectHomeMessageApprovalDialog = lazy(() =>
   import("./ProjectHomeMessageApprovalDialog").then((module) => ({
@@ -172,7 +180,11 @@ export function NodeActionRequestsDialog() {
     );
   // The user reviews the section diff and may edit the entries in their own dialog.
   if (request.kind === "update-agents-md")
-    return <AgentsMdApprovalDialog key={request.requestId} request={request} onSettled={refresh} />;
+    return (
+      <Suspense key={request.requestId} fallback={null}>
+        <AgentsMdApprovalDialog request={request} onSettled={refresh} />
+      </Suspense>
+    );
   // The user reviews, may edit, and confirms the coordinator's proposed answer.
   if (request.kind === "answer-worker-question")
     return (

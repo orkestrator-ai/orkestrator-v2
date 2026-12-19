@@ -10,6 +10,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/server";
 import {
+  HOME_CONTROL_TOOL_NAMES,
   ORKESTRATOR_WORKSPACE_ID,
   COORDINATOR_ASYNC_CONTRACT,
   COORDINATOR_MESSAGING_OFF_NOTE,
@@ -29,6 +30,7 @@ import type { CoordinatorPollGuard } from "./poll-guard.js";
 import type { ControlMcpCaller } from "./caller.js";
 import { registerCoordinatorWorkflowTools } from "./coordinator-tools.js";
 import { isRecord, type JsonRecord } from "./tool-support.js";
+import { createHomeMcp } from "./home-tools.js";
 import { registerDirectTools } from "./direct-tools.js";
 import { registerGatewayTools } from "./gateway.js";
 import { operatorCoordinatorLayout, operatorNode, operatorToolListed } from "./operator-tools.js";
@@ -140,9 +142,11 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
 ]);
+/** Capabilities only an Orkestrator home credential carries, and it carries no other. */
+export const HOME_CAPABILITIES: ReadonlySet<string> = new Set(["home", "home-projects"]);
 export const COORDINATOR_CAPABILITIES = new Set([
   ...COORDINATOR_TOOL_CAPABILITY.values(),
-  "home-projects",
+  ...HOME_CAPABILITIES,
 ]);
 
 /**
@@ -192,8 +196,13 @@ export function coordinatorToolGranted(
   scope: Pick<CoordinatorControlScope, "capabilities" | "projectId">,
   tool: string,
 ): boolean {
-  if (scope.projectId === ORKESTRATOR_WORKSPACE_ID)
-    return scope.capabilities.includes("home-projects") && HOME_TOOLS.has(tool);
+  if (scope.projectId === ORKESTRATOR_WORKSPACE_ID) {
+    return (
+      (scope.capabilities.includes("home") &&
+        HOME_CONTROL_TOOL_NAMES.some((name) => name === tool)) ||
+      (scope.capabilities.includes("home-projects") && HOME_TOOLS.has(tool))
+    );
+  }
   const required = COORDINATOR_TOOL_CAPABILITY.get(tool);
   return Boolean(required && scope.capabilities.includes(required));
 }
@@ -293,10 +302,13 @@ export async function createControlMcp(
   operatorCaller?: (messagingEnabled: boolean) => ControlMcpCaller,
 ): Promise<McpServer> {
   if (coordinatorScope?.projectId === ORKESTRATOR_WORKSPACE_ID) {
+    // Every home conversation reads home folders; only the main also gets the
+    // project directory. Both are served from one server.
     return homeProjectTools(
       invoke,
       coordinatorScope.capabilities.includes("home-projects"),
       coordinatorScope.homeMachineFilter,
+      coordinatorScope.capabilities.includes("home") ? createHomeMcp(invoke) : undefined,
     );
   }
   const config = await invoke<unknown>("get_config");

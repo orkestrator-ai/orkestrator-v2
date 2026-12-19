@@ -115,8 +115,9 @@ export function homeProjectTools(
   invoke: ControlMcpInvoker,
   granted: boolean,
   filter: readonly string[] = [],
+  /** The home-folder server to add these tools to, when the scope also has it. */
+  server: McpServer = new McpServer({ name: "orkestrator-home", version: "1.0.0" }),
 ) {
-  const server = new McpServer({ name: "orkestrator-home", version: "1.0.0" });
   if (!granted) return server;
   const annotations = {
     readOnlyHint: true,

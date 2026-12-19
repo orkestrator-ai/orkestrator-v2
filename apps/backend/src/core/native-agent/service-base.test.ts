@@ -2813,7 +2813,7 @@ describe("NativeAgentService", () => {
     }
   });
 
-  test("Orkestrator runs from home without a project and keeps its session across visits", async () => {
+  test("Orkestrator uses a private provider workspace without a project and keeps its session across visits", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-home-chat-"));
     const storage = await createStorage(dataDir);
     const provider = createProviderStub("codex");
@@ -2837,7 +2837,9 @@ describe("NativeAgentService", () => {
       const environmentId = coordinatorRuntimeId(workspace.id, main.id);
       const runtime = await resolveCoordinatorRuntime(storage, environmentId);
       if (runtime.status !== "ready") throw new Error("Expected a ready coordinator");
-      expect(coordinatorRuntimeEnvironment(environmentId, runtime).worktreePath).toBe(homedir());
+      expect(coordinatorRuntimeEnvironment(environmentId, runtime).worktreePath).toBe(
+        path.join(dataDir, "coordinator-runtime", "home-workspace"),
+      );
       const session = await service.dispatchPrompt({
         environmentId,
         agent: "codex",
@@ -2903,6 +2905,8 @@ describe("NativeAgentService", () => {
       });
       const mainPrompt = String(provider.send.mock.calls[0]![1]);
       expect(mainPrompt).toContain("You are Orkestrator, the top-level coordinator");
+      expect(mainPrompt).toContain("list_home_machines");
+      expect(mainPrompt).toContain("read_home_file");
       expect(mainPrompt).toContain("resolve_project_coordinator");
       expect(mainPrompt).toContain("get_project_status");
       expect(

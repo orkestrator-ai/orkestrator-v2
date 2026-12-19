@@ -45,6 +45,7 @@ export const RESETTABLE_GLOBAL_SETTING_KEYS = [
   "defaultProjectsDirectory",
   "sshAgentSocketPath",
   "autoMergeRequireChecks",
+  "orkestratorHomeAccess",
   "claudeBackgroundCommandLimitHours",
   "sessionTitleGeneration",
   "terminalLinkDefaultTarget",

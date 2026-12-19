@@ -100,6 +100,21 @@ describe("Pi coordinator skills", () => {
     expect(globals.__orkCoordinatorSkillsLoaded).toBeUndefined();
   });
 
+  test("the home coordinator cannot load skills outside the home tools", async () => {
+    const { cwd, agentDir } = await fixture();
+    process.env[BRIDGE_EXECUTION_POLICY_ENV] = "coordinator-read-only";
+    const previous = process.env.ORKESTRATOR_HOME_COORDINATOR;
+    try {
+      process.env.ORKESTRATOR_HOME_COORDINATOR = "1";
+      const state = newSessionState(undefined, coordinatorProcessPolicy());
+      state.readOnly = true;
+      expect(await skillsFor(state, cwd, agentDir)).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.ORKESTRATOR_HOME_COORDINATOR;
+      else process.env.ORKESTRATOR_HOME_COORDINATOR = previous;
+    }
+  });
+
   test("the same policy outside a coordinator process loads none", async () => {
     const { cwd, agentDir } = await fixture();
     delete process.env[BRIDGE_EXECUTION_POLICY_ENV];

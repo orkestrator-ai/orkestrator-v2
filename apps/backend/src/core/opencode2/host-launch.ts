@@ -37,6 +37,7 @@ import {
   COORDINATOR_CODEX_USER_SKILLS_DIR_ENV,
   COORDINATOR_COMMAND_SANDBOX_ENV,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
+  ORKESTRATOR_HOME_PROCESS_ENV,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -210,9 +211,16 @@ async function coordinatorLaunch(
     conversationId,
   );
   await mkdir(attachmentRoot, { recursive: true, mode: 0o700 });
+  // Orkestrator's home conversation: no user instructions, skills or file
+  // references reach its server's configuration (see `mirrorOpenCodeHomeProviderConfig`).
+  const home = env[ORKESTRATOR_HOME_PROCESS_ENV] === "1";
+  if (home) {
+    delete env.OPENCODE_CONFIG;
+    delete env.OPENCODE_CONFIG_CONTENT;
+  }
   return {
-    configDir: await writeOpenCode2CoordinatorConfig(dataDir, env),
-    env: openCode2CoordinatorLaunchEnv({ dataDir, attachmentRoot, research }),
+    configDir: await writeOpenCode2CoordinatorConfig(dataDir, env, { home }),
+    env: openCode2CoordinatorLaunchEnv({ dataDir, attachmentRoot, research, home }),
     authority: {
       policy: openCode2CoordinatorPolicy(research.mode),
       research,

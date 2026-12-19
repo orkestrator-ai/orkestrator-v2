@@ -51,6 +51,12 @@ const refused = (tool: string, input: unknown) =>
   piReadToolRefused(boundary, tool, input, checkout);
 
 describe("Pi's coordinator read boundary", () => {
+  test("home conversations use only the home tools to read host files", () => {
+    const restricted = piCoordinatorReadBoundary(checkout, { ORKESTRATOR_HOME_COORDINATOR: "1" })!;
+    for (const tool of ["ls", "grep", "read", "find"]) {
+      expect(piReadToolRefused(restricted, tool, { path: "~/sample" }, checkout)).toBe(true);
+    }
+  });
   test("is absent outside a coordinator process", () => {
     expect(piCoordinatorReadBoundary(checkout, {})).toBeNull();
     expect(piCoordinatorReadBoundary(checkout, { [COORDINATOR_PROTECTED_DATA_DIR_ENV]: "x" })).toBe(

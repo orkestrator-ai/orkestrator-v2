@@ -1,6 +1,7 @@
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { NATIVE_AGENT_MAIL_CAPABILITIES } from "@orkestrator/protocol/agent-mail";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   COORDINATOR_PROVIDER_TIER_DEFAULT_VERSION,
   DEFAULT_COORDINATOR_PROVIDER_TIER,
   normalizeCoordinatorProviderTierDefaultVersion,
@@ -161,14 +162,26 @@ function qualify(platform: AgentPlatform, host: CoordinatorHostCapabilities): Qu
 export function coordinatorProviderQualification(
   platform: AgentPlatform,
   options: {
+    projectId?: string;
     tierSetting?: unknown;
     enabledPlatforms?: readonly AgentPlatform[];
     host?: CoordinatorHostCapabilities;
   } = {},
 ): CoordinatorProviderQualification {
+  // An advisory provider can read arbitrary paths without asking the
+  // bridge. It cannot honour revocation, even in a private working directory.
   const host = options.host ?? defaultCoordinatorHostCapabilities();
   const setting = coordinatorProviderTierSetting(options.tierSetting);
   const { tier, reason, delegation } = qualify(platform, host);
+  if (options.projectId === ORKESTRATOR_WORKSPACE_ID && tier === "advisory") {
+    return {
+      tier,
+      available: false,
+      delegation: false,
+      reason:
+        "Orkestrator requires a platform that can restrict native file reads to respect each machine’s home access setting.",
+    };
+  }
   if (options.enabledPlatforms && !options.enabledPlatforms.includes(platform)) {
     return {
       tier,

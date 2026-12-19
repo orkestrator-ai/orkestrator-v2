@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:c046d7aebc6864c896bda6f169e102f8b4c907abbd47aad4410faa83c5d30f84",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "operation": {
+          "enum": ["list", "read"],
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": ["operation", "path"],
+      "type": "object"
+    }
+  }
+}

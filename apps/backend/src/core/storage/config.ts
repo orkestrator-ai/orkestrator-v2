@@ -79,6 +79,9 @@ import { agentAccountLoginKey } from "../agent-accounts/index.js";
 import type { StorageFiles } from "./files.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
+/** Beside config.json: present while this machine denies Orkestrator home reads. */
+const HOME_ACCESS_DENIAL_FILE = "orkestrator-home-access-denied";
+
 const log = createLogger("storage");
 type AgentInteractionOrigin = shared.AgentInteractionOrigin;
 type AgentInteractionPolicy = shared.AgentInteractionPolicy;
@@ -425,6 +428,14 @@ export class ConfigRepository {
       unknown
     >;
     const next = config.global as unknown as Record<string, unknown>;
+    // A write that omits the key (a migration of a recovered copy, say) keeps
+    // a recorded denial; only an explicit unset or reset removes it.
+    if (
+      next.orkestratorHomeAccess === undefined &&
+      !intent.unset?.includes("orkestratorHomeAccess") &&
+      (await this.homeAccessDenialRecorded())
+    )
+      next.orkestratorHomeAccess = false;
     const keys = globalSettingSources(next, null).storedKeys;
     const tracked = previous?.settingOverrides ?? legacySettingOverrides(previous);
     const explicit = new Set(tracked.explicit);
@@ -465,6 +476,11 @@ export class ConfigRepository {
           sequence: Math.max(Date.now(), (previous?.githubIntent?.sequence ?? 0) + 1),
         }
       : previous?.githubIntent;
+    // A denial is also kept outside config.json, written before it, so that
+    // recovering config.json from an older backup cannot restore access.
+    const homeDenied =
+      next.orkestratorHomeAccess !== undefined && next.orkestratorHomeAccess !== true;
+    if (homeDenied) await this.writeHomeAccessDenial();
     await this.context.saveSensitiveJson(this.files.configFile(), {
       ...config,
       githubIntent,
@@ -474,7 +490,79 @@ export class ConfigRepository {
         fields: [...fields].filter(retainedField).sort(),
       },
     } satisfies PersistedConfig);
+    if (!homeDenied) await fs.rm(this.homeAccessDenialFile(), { force: true });
     if (changed) this.onGitHubIntent?.();
+  }
+
+  private homeAccessDenialFile(): string {
+    return path.join(path.dirname(this.files.configFile()), HOME_ACCESS_DENIAL_FILE);
+  }
+
+  private async writeHomeAccessDenial(): Promise<void> {
+    const file = this.homeAccessDenialFile();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const handle = await fs.open(file, "w", 0o600);
+    try {
+      await handle.writeFile("denied\n");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /** Whether a denial marker exists; an unreadable marker counts as a denial. */
+  private async homeAccessDenialRecorded(): Promise<boolean> {
+    try {
+      await fs.lstat(this.homeAccessDenialFile());
+      return true;
+    } catch (error) {
+      return !isMissingFileError(error);
+    }
+  }
+
+  /**
+   * Whether Orkestrator may read this machine's home folder, decided only from
+   * authoritative state. A recorded denial, an unreadable or invalid
+   * config.json, or any stored value other than `true` denies. Only a
+   * readable config.json without the key (or no config.json at all, a fresh
+   * install) follows the default of on. Backups and cached values are never
+   * consulted, so recovery from a stale copy cannot restore access.
+   */
+  async orkestratorHomeAccessAllowed(): Promise<boolean> {
+    if (await this.homeAccessDenialRecorded()) return false;
+    let raw: string;
+    try {
+      raw = await fs.readFile(this.files.configFile(), "utf8");
+    } catch (error) {
+      if (!isMissingFileError(error)) return false;
+      // No config.json at all: a fresh install, unless backups show one existed.
+      for (const backup of this.context.jsonBackupPaths(this.files.configFile())) {
+        if (
+          await fs.lstat(backup).then(
+            () => true,
+            (e: unknown) => !isMissingFileError(e),
+          )
+        )
+          return false;
+      }
+      return true;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (!isRecord(parsed) || !isRecord(parsed.global)) return false;
+    const value = parsed.global.orkestratorHomeAccess;
+    return value === undefined || value === true;
+  }
+
+  /** A recorded denial outranks a config.json recovered from an older backup. */
+  private async withRecordedHomeDenial(config: AppConfig): Promise<AppConfig> {
+    if (config.global?.orkestratorHomeAccess === false) return config;
+    if (!(await this.homeAccessDenialRecorded())) return config;
+    return { ...config, global: { ...config.global, orkestratorHomeAccess: false } };
   }
 
   /** This node's own persisted config, without anything inherited from a command node. */
@@ -485,7 +573,7 @@ export class ConfigRepository {
       githubIntent: _intent,
       ...config
     } = stored ?? (defaultConfig() as PersistedConfig);
-    const normalized = normalizePersistedConfig(config);
+    const normalized = await this.withRecordedHomeDenial(normalizePersistedConfig(config));
     if (stored) return normalized;
     const sidecar = await this.context.loadJson<unknown>(
       this.files.agentPlatformsFile(),
@@ -592,6 +680,14 @@ export class ConfigRepository {
       // Older clients must not erase the user's container credential choice.
       if (ownGlobal.containerGitHubCredential === undefined)
         ownGlobal.containerGitHubCredential = own.global.containerGitHubCredential;
+      // Nor this machine's home access opt-out.
+      if (ownGlobal.orkestratorHomeAccess === undefined)
+        ownGlobal.orkestratorHomeAccess = own.global.orkestratorHomeAccess;
+      if (
+        ownGlobal.orkestratorHomeAccess !== undefined &&
+        typeof ownGlobal.orkestratorHomeAccess !== "boolean"
+      )
+        throw new Error("Orkestrator home folder access must be on or off");
       settleLogDetailExpiry(ownGlobal, own.global, Date.now());
       const next = current
         ? {
@@ -1102,6 +1198,10 @@ export class ConfigRepository {
     if (requestedLogDetail !== undefined && !logDetail) {
       throw new Error("Log detail must name a valid level for each area");
     }
+    const homeAccess = reviewValidated.orkestratorHomeAccess as unknown;
+    if (homeAccess !== undefined && typeof homeAccess !== "boolean") {
+      throw new Error("Orkestrator home folder access must be on or off");
+    }
     const keepRaised = reviewValidated.logDetailKeepRaised as unknown;
     if (keepRaised !== undefined && typeof keepRaised !== "boolean") {
       throw new Error("Keeping raised log detail must be on or off");
@@ -1183,6 +1283,14 @@ export class ConfigRepository {
     // Likewise a save that predates the split of the logging setting.
     if (validated.logDetail === undefined && config.global.logDetail !== undefined)
       validated.logDetail = config.global.logDetail;
+    // A whole-object save that predates this machine's home access switch must
+    // never erase an opt-out. Only an explicit unset or reset removes it.
+    if (
+      validated.orkestratorHomeAccess === undefined &&
+      config.global.orkestratorHomeAccess !== undefined &&
+      !options.intent?.unset?.includes("orkestratorHomeAccess")
+    )
+      validated.orkestratorHomeAccess = config.global.orkestratorHomeAccess;
     settleLogDetailExpiry(validated, config.global, Date.now());
     if (
       validated.containerResourceLimits === undefined &&

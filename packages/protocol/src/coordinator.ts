@@ -675,6 +675,17 @@ export function pullRequestStateFromNotice(
   return undefined;
 }
 
+/**
+ * The home-folder tools every Orkestrator home conversation is offered, under
+ * the `home` capability. They never carry project capabilities.
+ */
+export const HOME_CONTROL_TOOL_NAMES = [
+  "list_home_machines",
+  "list_home_folder",
+  "read_home_file",
+] as const;
+export const ORKESTRATOR_HOME_PROCESS_ENV = "ORKESTRATOR_HOME_COORDINATOR";
+
 /** A filter narrows the backend directory. Never accept client-supplied project records. */
 export function readCoordinatorMachineFilter(value: unknown): string[] {
   if (value === undefined) return [];
@@ -711,7 +722,7 @@ export const HOME_PROJECT_TOOL_NAMES = Object.freeze([
 ] as const);
 
 /**
- * Every Control MCP tool a coordinator credential is offered.
+ * Every Control MCP tool a project coordinator credential is offered.
  *
  * Bridges that gate a read-only coordinator's tools by name (Pi) exempt exactly
  * these. They are Orkestrator's own actions, served by the backend under the

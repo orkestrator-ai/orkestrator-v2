@@ -88,6 +88,16 @@ function listed(node: TreeNode): string[] {
 }
 
 describe("cursorCoordinatorReadBoundary", () => {
+  test("home conversations cannot read host files via native tools or MCP file arguments", async () => {
+    const boundary = cursorCoordinatorReadBoundary(cwd, { ORKESTRATOR_HOME_COORDINATOR: "1" })!;
+    const readers = cursorReadBoundaryExecutors(boundary, cwd);
+    expect(await readers.overrideLsExecutor.execute({}, { path: "~", ignore: [] })).toMatchObject({
+      result: { case: "rejected" },
+    });
+    expect(await readers.overrideReadExecutor.execute({}, { path: "~/sample" })).toMatchObject({
+      result: { case: "rejected" },
+    });
+  });
   test("is absent outside a coordinator", () => {
     expect(cursorCoordinatorReadBoundary(cwd, {})).toBeNull();
     expect(

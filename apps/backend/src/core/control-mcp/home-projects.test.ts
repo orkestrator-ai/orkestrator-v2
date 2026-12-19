@@ -51,6 +51,7 @@ describe("Orkestrator's project directory", () => {
     overrides.set("get_project_coordinator", () => ({
       workspace: {
         id: "home",
+        projectId: ORKESTRATOR_WORKSPACE_ID,
         lifecycleState: "ready",
         conversations: [
           { id: "main", role: "main", mailboxIncarnationId: "box", homeMachineFilter: filter },
@@ -115,6 +116,7 @@ describe("Orkestrator's project directory", () => {
     harness.overrides.set("get_project_coordinator", () => ({
       workspace: {
         id: "home",
+        projectId: ORKESTRATOR_WORKSPACE_ID,
         lifecycleState: "ready",
         conversations: [{ id: "main", role: "side", mailboxIncarnationId: "box" }],
       },
@@ -650,6 +652,14 @@ describe("Orkestrator's project directory", () => {
         "Coordinator credential cannot access another project",
       );
     }
+    // A connected node is asked only for the status tool's own reads.
+    await expect(
+      home.invoke("invoke_on_node", {
+        nodeId: "bk_first",
+        command: "create_kanban_task",
+        args: { projectId: "foreign" },
+      }),
+    ).rejects.toThrow("Coordinator capability denied");
     // Without the directory capability the status reads are refused too.
     const bare = await guarded.coordinatorInvoker({ ...scope, capabilities: [] });
     expect(bare.ok).toBe(true);
@@ -717,7 +727,11 @@ describe("Orkestrator's project directory", () => {
         { key: "copy", status: "unavailable" },
       ],
     });
-    const ordinary = harness.coordinatorCredential(["discovery", "environments", "home-projects"]);
+    // A project credential cannot even be issued with the home capability.
+    expect(() =>
+      harness.coordinatorCredential(["discovery", "environments", "home-projects"]),
+    ).toThrow("Coordinator capabilities are invalid");
+    const ordinary = harness.coordinatorCredential(["discovery", "environments"]);
     expect(
       (
         await rpc(ordinary.url, ordinary.token, "tools/call", {

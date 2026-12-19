@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
+  ORKESTRATOR_HOME_PROCESS_ENV,
   COORDINATOR_CLAUDE_USER_SKILLS_DIR_ENV,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
 } from "@orkestrator/protocol/coordinator";
@@ -109,6 +110,12 @@ export function coordinatorReadBoundary(
   workspaces: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
 ): ReadBoundary | null {
+  if (env[ORKESTRATOR_HOME_PROCESS_ENV] === "1") {
+    return protectedDataDirBoundary("/", [
+      env.CLAUDE_CONFIG_DIR,
+      env.ORKESTRATOR_BRIDGE_ATTACHMENT_ROOT,
+    ]);
+  }
   const dataDir = env[COORDINATOR_PROTECTED_DATA_DIR_ENV]?.trim();
   return protectedDataDirBoundary(dataDir, [
     env.CLAUDE_CONFIG_DIR,

@@ -152,7 +152,7 @@ export function CoordinatorIsolationBadge({
       >
         <p>
           {home
-            ? "Orkestrator starts in your home directory on the command node."
+            ? "Orkestrator can list folders and read files on machines where you allow home folder access. Each machine has its own switch."
             : "The Coordinator reads this checkout but never changes it. Builds, fixes and other changes run in build pipelines or prompt environments."}
         </p>
         {tier && platform ? (
@@ -163,7 +163,7 @@ export function CoordinatorIsolationBadge({
         ) : null}
         <DropdownMenuItem className="text-xs" onSelect={() => requestGlobalSettings("coordinator")}>
           <Settings2 className="size-3.5" aria-hidden="true" />
-          Coordinator safety level in Settings
+          {home ? "Home folder access in Settings" : "Coordinator safety level in Settings"}
         </DropdownMenuItem>
         <p className="break-all text-muted-foreground">
           {home ? "Home" : "Checkout"}: <code>{projectPath}</code>

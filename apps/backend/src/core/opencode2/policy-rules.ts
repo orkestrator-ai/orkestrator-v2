@@ -32,7 +32,10 @@ import {
   parseWorkflowResultTurn,
   workflowResultToolName,
 } from "@orkestrator/protocol/workflow-results";
-import { COORDINATOR_CONTROL_TOOL_NAMES } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_CONTROL_TOOL_NAMES,
+  HOME_CONTROL_TOOL_NAMES,
+} from "@orkestrator/protocol/coordinator";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";
@@ -90,7 +93,9 @@ const OPENCODE_READ_ONLY_PERMISSIONS = Object.freeze([
  * gains nothing.
  */
 const OPENCODE_COORDINATOR_TOOL_PERMISSIONS = Object.freeze(
-  COORDINATOR_CONTROL_TOOL_NAMES.map((name) => `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_${name}`),
+  [...COORDINATOR_CONTROL_TOOL_NAMES, ...HOME_CONTROL_TOOL_NAMES].map(
+    (name) => `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_${name}`,
+  ),
 );
 
 /**

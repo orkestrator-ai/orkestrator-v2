@@ -787,6 +787,11 @@ export class StorageService {
     return this.repos.config.loadOwnConfig();
   }
 
+  /** Authoritative per-page check for Orkestrator home reads on this machine. */
+  orkestratorHomeAccessAllowed(): Promise<boolean> {
+    return this.repos.config.orkestratorHomeAccessAllowed();
+  }
+
   saveConfig(config: AppConfig, options: { preserveCredentials?: boolean } = {}): Promise<void> {
     return this.repos.config.saveConfig(config, options);
   }

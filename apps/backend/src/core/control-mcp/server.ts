@@ -30,6 +30,7 @@ import { createNodeTargets } from "./nodes.js";
 import { controlMcpAuthority } from "../public-api/index.js";
 import {
   COORDINATOR_CAPABILITIES,
+  HOME_CAPABILITIES,
   coordinatorToolGranted,
   coordinatorRoleCapabilities,
   createControlMcp,
@@ -54,6 +55,39 @@ const CONTROL_MCP_PATH = "/mcp";
 const CONTROL_MCP_DESCRIPTOR = "control-mcp.json";
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_COORDINATOR_CREDENTIALS = 512;
+
+/**
+ * The only backend commands an Orkestrator home credential reaches, per
+ * capability: the home-folder tools (`home-tools.ts`) and the visible project
+ * directory with its status reads (`home-projects.ts`, `home-status.ts`).
+ * Nothing mutating. The status reads take other projects' ids, which the
+ * status tool supplies only from the freshly filtered directory.
+ */
+const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  home: ["list_nodes", "get_node_status", "read_orkestrator_home"],
+  "home-projects": [
+    "get_node_status",
+    "get_portal_layout",
+    "get_node_summaries",
+    "get_projects",
+    "get_backend_profile",
+    ...HOME_STATUS_READS,
+  ],
+};
+/** What the status tool asks a connected node for, through `invoke_on_node`. */
+const HOME_ROUTED_READS: ReadonlySet<string> = new Set(["get_projects", ...HOME_STATUS_READS]);
+
+function homeCommandGranted(
+  capabilities: readonly string[],
+  command: string,
+  args: Record<string, unknown>,
+): boolean {
+  if (command === "invoke_on_node")
+    return capabilities.includes("home-projects") && HOME_ROUTED_READS.has(String(args.command));
+  return Object.entries(HOME_CAPABILITY_COMMANDS).some(
+    ([capability, commands]) => capabilities.includes(capability) && commands.includes(command),
+  );
+}
 
 export type ControlMcpInfo = {
   url: string;
@@ -297,6 +331,10 @@ export class ControlMcpServer {
     }
     if (
       scope.capabilities.length === 0 ||
+      scope.capabilities.some(
+        (capability) =>
+          HOME_CAPABILITIES.has(capability) !== (scope.projectId === ORKESTRATOR_WORKSPACE_ID),
+      ) ||
       scope.capabilities.some((capability) => !COORDINATOR_CAPABILITIES.has(capability))
     ) {
       throw new Error("Coordinator capabilities are invalid");
@@ -534,11 +572,14 @@ export class ControlMcpServer {
     if (
       !workspace ||
       workspace.id !== coordinatorScope.coordinatorId ||
+      (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) !==
+        (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) ||
       !isRecord(conversation) ||
       conversation.closedAt !== undefined ||
       // A converted conversation retains its mailbox and session, but an
       // in-flight bridge start may still carry its old main capabilities.
-      (conversation.role === "side" &&
+      (coordinatorScope.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+        conversation.role === "side" &&
         coordinatorScope.capabilities.some(
           (capability) => !coordinatorRoleCapabilities("side").includes(capability),
         )) ||
@@ -559,14 +600,18 @@ export class ControlMcpServer {
       args: Record<string, unknown> = {},
       options?: InvokeOptions,
     ) => {
+      if (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) {
+        if (!homeCommandGranted(coordinatorScope.capabilities, command, args))
+          // Home has no project of its own, so any project it names is another's.
+          throw new Error(
+            typeof args.projectId === "string"
+              ? "Coordinator credential cannot access another project"
+              : "Coordinator capability denied",
+          );
+        return this.invoke<T>(command, args, options);
+      }
       const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
-      // Home has no project of its own. Its status tool supplies project ids
-      // only from the freshly filtered directory, never from tool arguments.
-      const homeRead =
-        coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID &&
-        coordinatorScope.capabilities.includes("home-projects") &&
-        HOME_STATUS_READS.has(command);
-      if (projectId && projectId !== coordinatorScope.projectId && !homeRead) {
+      if (projectId && projectId !== coordinatorScope.projectId) {
         throw new Error("Coordinator credential cannot access another project");
       }
       if (typeof args.environmentId === "string") {
@@ -599,6 +644,7 @@ export class ControlMcpServer {
         }
       }
       const denied = new Set([
+        "read_orkestrator_home",
         "update_config",
         // The project's settings are the user's, the origin check's above all.
         "update_repository_config",
@@ -655,7 +701,9 @@ export class ControlMcpServer {
       return this.invoke<T>(command, args, options);
     };
     if (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) {
-      if (conversation.role !== "main")
+      // A side conversation reads home folders only; the project directory is
+      // the main's, including for a credential issued before a conversion.
+      if (conversation.role !== "main" && coordinatorScope.capabilities.includes("home-projects"))
         return {
           ok: false,
           status: 401,

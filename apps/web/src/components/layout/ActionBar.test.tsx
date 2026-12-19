@@ -2528,28 +2528,34 @@ describe("ActionBar toolbar interactions", () => {
     expect(toggleSidebarMock).toHaveBeenCalledTimes(1);
   });
 
-  test("the second toolbar button opens Orkestrator on the command node", () => {
-    const ui = appCommandStore(realStoresSnapshot.uiStore);
-    const before = ui.getState();
-    try {
-      ui.getState().selectProjectAndEnvironment("other", "worker");
-      renderInAppCommandScope(<ActionBar />);
-      const buttons = screen.getAllByRole("button");
-      const toggle = screen.getByRole("button", { name: "Hide left panel" });
-      const open = screen.getByRole("button", { name: "Orkestrator" });
-      expect(buttons[buttons.indexOf(toggle) + 1]).toBe(open);
-      expect(open.querySelector("img")?.getAttribute("src")).toContain("orkestrator");
-      fireEvent.click(open);
-      expect(ui.getState()).toMatchObject({
-        selectedProjectId: ORKESTRATOR_WORKSPACE_ID,
-        selectedEnvironmentId: null,
-        projectBoardTab: "coordinator",
-      });
-      expect(ui.getState().recentProjectIds).not.toContain(ORKESTRATOR_WORKSPACE_ID);
-    } finally {
-      ui.setState(before);
-    }
-  });
+  test.each(["an environment", "nothing"])(
+    "the second toolbar button opens Orkestrator on the command node from %s selected",
+    (start) => {
+      const ui = appCommandStore(realStoresSnapshot.uiStore);
+      const before = ui.getState();
+      try {
+        if (start === "nothing") ui.getState().selectProject(null);
+        else ui.getState().selectProjectAndEnvironment("other", "worker");
+        renderInAppCommandScope(<ActionBar />);
+        const buttons = screen.getAllByRole("button");
+        const toggle = screen.getByRole("button", { name: "Hide left panel" });
+        const open = screen.getByRole("button", { name: "Orkestrator" });
+        expect(buttons[buttons.indexOf(toggle) + 1]).toBe(open);
+        expect(open.querySelector("img")?.getAttribute("src")).toContain("orkestrator");
+        fireEvent.click(open);
+        expect(ui.getState()).toMatchObject({
+          selectedProjectId: ORKESTRATOR_WORKSPACE_ID,
+          selectedEnvironmentId: null,
+          projectBoardTab: "coordinator",
+        });
+        expect(ui.getState().recentProjectIds).not.toContain(ORKESTRATOR_WORKSPACE_ID);
+        // The workspace hint for an empty selection gives way to the chat.
+        expect(screen.queryByText("Select an environment to get started") === null).toBe(true);
+      } finally {
+        ui.setState(before);
+      }
+    },
+  );
 
   test("reflects the left panel state on the toolbar toggle", () => {
     currentSidebarOpen = false;

@@ -56,7 +56,7 @@ for (const filesPanel of ["open", "closed"] as const) {
   });
 }
 
-test("the live remote toolbar hides the left panel toggle and divider at phone width", async ({
+test("the live remote toolbar leaves the workspace at phone width and returns on desktop", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 768, height: 844 });
@@ -75,7 +75,8 @@ test("the live remote toolbar hides the left panel toggle and divider at phone w
   await page.setViewportSize({ width: 767, height: 844 });
   await expect(toggle).toHaveCount(0);
   await expect(divider).toBeHidden();
-  await expect(newAgent).toBeVisible();
+  await expect(newAgent).toHaveCount(0);
+  await expect(workspace.locator("[data-mobile-toolbar]")).toHaveCount(0);
 
   await page.setViewportSize({ width: 768, height: 844 });
   await expect(toggle).toBeVisible();

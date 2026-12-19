@@ -806,6 +806,18 @@ describe("MobileAppShellLayout", () => {
     expect(screen.queryByRole("dialog", { name: "Projects and environments" }) === null).toBe(true);
   });
 
+  test("closes tools and the drawer across nodes even when the project and environment ids match", () => {
+    const { rerender, props } = renderLayout({ selectedNodeId: "bk_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Open tools" }));
+    rerender(<MobileAppShellLayout {...props} selectedNodeId="bk_b" />);
+    expect(screen.getByRole("button", { name: "Open tools" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open projects and environments" }));
+    rerender(<MobileAppShellLayout {...props} />);
+    expect(screen.queryByRole("dialog", { name: "Projects and environments" }) === null).toBe(true);
+  });
+
   test("closes the drawer when project or environment selection changes", () => {
     const { rerender, props } = renderLayout({}, { keepInitialDrawerOpen: true });
     rerender(<MobileAppShellLayout {...props} selectedEnvironmentId="environment-2" />);

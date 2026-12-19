@@ -1,3 +1,5 @@
+import { ActionBar } from "@/components/layout/ActionBar";
+import type { MobileToolsHost } from "@/components/layout/MobileAppShellLayout";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
@@ -36,16 +38,18 @@ import { pinnedScroll } from "@/lib/pinned-scroll";
  * The node's workspace inside its scope. `NodeWorkspaceHost` applies the
  * window's requests and keeps the node's projects and environments loaded;
  * the workspace's services and boot restores run for this scope; and the
- * layout draws the node's toolbar, content and files panel under the
- * window's title bar.
+ * layout draws the workspace. On phones the window hosts this node's
+ * toolbar and files panel in its tools popover and files sheet.
  */
 function InTreeNodeWorkspace({
   shown,
+  mobileToolsHost,
   mobileFilesHost,
   filesPanelOpen,
   phone,
 }: {
   shown: boolean;
+  mobileToolsHost?: MobileToolsHost | null;
   mobileFilesHost?: HTMLElement | null;
   filesPanelOpen: boolean;
   phone: boolean;
@@ -63,6 +67,9 @@ function InTreeNodeWorkspace({
         checkFailed={checkFailed}
       >
         <NodeWorkspaceHost />
+        {/* Keep the toolbar under this node's terminal and Docker providers,
+            including its dialogs while the window's tools are collapsed. */}
+        {shown && phone && mobileToolsHost?.render(<ActionBar presentation="grid" />)}
         {shown && phone && filesPanelOpen && mobileFilesHost
           ? createPortal(<LazyFilesPanel />, mobileFilesHost)
           : null}
@@ -116,10 +123,12 @@ interface OpenedWorkspace {
 export function InTreeWorkspace({
   nodeId,
   shown,
+  mobileToolsHost,
   mobileFilesHost,
 }: {
   nodeId: string;
   shown: boolean;
+  mobileToolsHost?: MobileToolsHost | null;
   mobileFilesHost?: HTMLElement | null;
 }) {
   const node = usePortalNode(nodeId);
@@ -212,7 +221,7 @@ export function InTreeWorkspace({
       snapshot={snapshot}
       machine={machine}
       phase={workspace ? "refreshing" : "connecting"}
-      remoteChrome={{ showFiles: filesPanelOpen && !phone }}
+      remoteChrome={{ showFiles: filesPanelOpen && !phone, phone }}
     />
   );
   return (
@@ -248,6 +257,7 @@ export function InTreeWorkspace({
           <NodeErrorBoundary nodeId={nodeId} machine={machine} onRetry={reopenDocument}>
             <InTreeNodeWorkspace
               shown={shown}
+              mobileToolsHost={mobileToolsHost}
               mobileFilesHost={mobileFilesHost}
               filesPanelOpen={filesPanelOpen}
               phone={phone}

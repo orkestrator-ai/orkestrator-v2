@@ -132,7 +132,7 @@ export function NodeWorkspaceLayout({
   main: ReactNode;
   /** The window's one files panel state for every machine. */
   filesPanelOpen: boolean;
-  /** The phone layout, where the files panel is the window's own sheet and not drawn here. */
+  /** The phone layout, where the window hosts both tools and files. */
   phone: boolean;
 }) {
   const centralPanelThemeVars = useCentralPanelThemeVars();
@@ -140,7 +140,7 @@ export function NodeWorkspaceLayout({
   return (
     <NodeWorkspaceFrame
       main={main}
-      toolbar={<ActionBar />}
+      toolbar={phone ? null : <ActionBar />}
       theme={centralPanelThemeVars}
       filesPanel={filesPanelOpen && !phone ? <LazyFilesPanel /> : null}
       filesPanelRef={filesPanelRef}

@@ -46,7 +46,7 @@ export function NodeSnapshotPreview({
   machine: string;
   phase: "connecting" | "refreshing";
   now?: Date;
-  remoteChrome?: { showFiles: boolean };
+  remoteChrome?: { showFiles: boolean; phone: boolean };
 }) {
   const replica = snapshotLayoutReplica(snapshot);
   if (replica) {
@@ -63,7 +63,7 @@ export function NodeSnapshotPreview({
         main={layout}
         toolbar={
           <div inert aria-hidden="true">
-            <div className={WORKSPACE_TOOLBAR_CLASS} />
+            {!remoteChrome.phone && <div className={WORKSPACE_TOOLBAR_CLASS} />}
             {showProjectNav && (
               <div
                 className={cn(WORKSPACE_BAR_HEIGHT_CLASS, "border-b border-border/80 bg-chrome")}

@@ -2572,8 +2572,7 @@ describe("ActionBar toolbar interactions", () => {
   });
 
   test("hides the left panel toggle and its divider in the bar at a phone width", () => {
-    // Another node's workspace draws the bar on a phone, where the left panel
-    // is a drawer the burger button owns and the toggle would do nothing.
+    // During a resize the bar may still be mounted when the drawer takes over.
     const realMatchMedia = window.matchMedia;
     window.matchMedia = ((query: string) => ({
       matches: query === MOBILE_SHELL_MEDIA_QUERY,

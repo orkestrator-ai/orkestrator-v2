@@ -338,3 +338,79 @@ test("tapping the backdrop closes the projects drawer and returns focus to its t
   await expect(drawer).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open projects and environments" })).toBeFocused();
 });
+
+test("command and leaf environments share the mobile shell", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile-chromium", "mobile layout only");
+  await page.goto("/startup-shape?shell");
+  const drawer = page.getByRole("dialog", { name: "Projects and environments" });
+  const menu = page.getByRole("button", { name: "Open projects and environments" });
+  const tools = page.getByRole("button", { name: "Open tools" });
+  const popover = page.getByRole("dialog", { name: "Tools" });
+  const toolbar = page.locator("[data-mobile-toolbar]");
+  const dialog = page.getByRole("alertdialog", { name: "Merge pull request" });
+  const panes = page.getByRole("tablist", { name: "Split panes" });
+  for (const name of ["command-feature", "leaf-feature"]) {
+    await expect(drawer.getByText("command-feature", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("leaf-feature", { exact: true })).toBeVisible();
+    await drawer.getByText(name, { exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await expect(menu).toBeVisible();
+    await expect(page.getByRole("button", { name: new RegExp(name + "$") })).toBeVisible();
+    await expect(toolbar).toHaveCount(1);
+    await expect(toolbar).toHaveAttribute("data-presentation", "grid");
+    await expect(toolbar).toBeHidden();
+    await expect(
+      page.getByTestId("mobile-title-actions").getByRole("button", { name: "Open tools" }),
+    ).toBeVisible();
+    await expect(page.getByTestId("mobile-agent-info-slot")).toBeVisible();
+    await tools.click();
+    await expect(popover.locator("[data-mobile-toolbar]")).toHaveCount(1);
+    await expect(popover.getByTestId("left-panel-toggle-divider")).toBeHidden();
+    await expect(popover.getByRole("button", { name: "New terminal tab" })).toBeVisible();
+    await expect(popover.getByRole("button", { name: "Show file panel" })).toBeVisible();
+    await popover.getByText("Merge PR", { exact: true }).click();
+    await expect(popover).toBeHidden();
+    await expect(dialog).toContainText(name);
+    if (name === "command-feature") {
+      await page.keyboard.press("Escape");
+      await menu.click();
+    } else {
+      await dialog.getByRole("button", { name: "Merge PR", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect
+        .poll(async () =>
+          page.evaluate(() => JSON.parse(document.body.dataset.leafMerge ?? "null")),
+        )
+        .toMatchObject({
+          environmentId: "fixture-environment",
+          expectedPrUrl: "https://github.com/acme/demo/pull/42",
+          expectedBaseRef: "main",
+        });
+    }
+  }
+  await panes.getByRole("tab", { name: /1\. Shell/ }).click();
+  await expect(panes.getByRole("tab", { name: /1\. Shell/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.getByRole("tablist", { name: "Environment tabs" })).toContainText("Shell");
+  await tools.click();
+  await popover.getByRole("button", { name: "Show file panel" }).click();
+  await expect(page.getByRole("complementary", { name: "Workspace files" })).toBeVisible();
+  await tools.click();
+  await popover.getByRole("button", { name: "Hide file panel" }).click();
+  await expect(page.getByRole("complementary", { name: "Workspace files" })).toBeHidden();
+  await menu.click();
+  await drawer.getByText("command-feature", { exact: true }).click();
+  await tools.click();
+  await popover.getByText("Merge PR", { exact: true }).click();
+  await expect(dialog).toContainText("command-feature");
+  await page.keyboard.press("Escape");
+  await menu.click();
+  await drawer.getByText("leaf-feature", { exact: true }).click();
+  await expect(panes).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await expect(
+    page.getByTestId("in-tree-workspace").locator('[data-presentation="bar"]'),
+  ).toBeVisible();
+});

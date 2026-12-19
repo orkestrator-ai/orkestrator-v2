@@ -8,6 +8,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { OrkestratorButton } from "./OrkestratorButton";
 import { Menu, Wrench, X } from "lucide-react";
@@ -44,7 +45,13 @@ export const MOBILE_TOOLS_TRIGGER_SELECTOR = `button[aria-label="${MOBILE_TOOLS_
 /** The breakpoint at which `AppShell` swaps in this layout. */
 export { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 
+export interface MobileToolsHost {
+  render: (actions: ReactNode) => ReactNode;
+}
+
 interface MobileAppShellLayoutProps {
+  selectedNodeId?: string;
+  onToolsHostChange?: (host: MobileToolsHost | null) => void;
   selectedProjectId: string | null;
   selectedEnvironmentId: string | null;
   title: string;
@@ -73,6 +80,8 @@ function usesNativeWindowDragRegion(): boolean {
 }
 
 export function MobileAppShellLayout({
+  selectedNodeId,
+  onToolsHostChange,
   selectedProjectId,
   selectedEnvironmentId,
   title,
@@ -95,7 +104,7 @@ export function MobileAppShellLayout({
   const nameSignalDescriptionId = useId();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [titleTooltipOpen, setTitleTooltipOpen] = useState(false);
-  const previousSelectionRef = useRef({ selectedEnvironmentId, selectedProjectId });
+  const previousSelectionRef = useRef({ selectedNodeId, selectedEnvironmentId, selectedProjectId });
   const titlePointerTypeRef = useRef<string | null>(null);
   const titleTooltipWasOpenOnPointerDownRef = useRef(false);
   const tooltipPointerTypeRef = useRef<string | null>(null);
@@ -121,10 +130,36 @@ export function MobileAppShellLayout({
     setToolsOpen(false);
   }, []);
 
+  // While the leaf is opening or showing a read-only snapshot, there are
+  // no actions yet. Never offer the command node's tools in their place.
+  const [remoteActions, setRemoteActions] = useState<HTMLDivElement | null>(null);
+  const toolsUnavailable = Boolean(onToolsHostChange) && !remoteActions;
+  if (toolsUnavailable && toolsOpen) setToolsOpen(false);
+  const attachTools = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (!onToolsHostChange) return;
+      onToolsHostChange(
+        element
+          ? {
+              render: (actions) =>
+                createPortal(
+                  <MobileToolsContent closeTools={closeTools} contentRef={setRemoteActions}>
+                    {actions}
+                  </MobileToolsContent>,
+                  element,
+                ),
+            }
+          : null,
+      );
+    },
+    [onToolsHostChange, closeTools],
+  );
+
   useEffect(() => {
     const previousSelection = previousSelectionRef.current;
-    previousSelectionRef.current = { selectedEnvironmentId, selectedProjectId };
+    previousSelectionRef.current = { selectedNodeId, selectedEnvironmentId, selectedProjectId };
     if (
+      previousSelection.selectedNodeId === selectedNodeId &&
       previousSelection.selectedEnvironmentId === selectedEnvironmentId &&
       previousSelection.selectedProjectId === selectedProjectId
     ) {
@@ -138,7 +173,7 @@ export function MobileAppShellLayout({
     setTitleTooltipOpen(false);
     titlePointerTypeRef.current = null;
     titleTooltipWasOpenOnPointerDownRef.current = false;
-  }, [selectedEnvironmentId, selectedProjectId]);
+  }, [selectedNodeId, selectedEnvironmentId, selectedProjectId]);
 
   // Choosing the environment already shown changes no selection; the drawer
   // still gives way to it (a reload restores the selection, plan item 3006).
@@ -407,6 +442,7 @@ export function MobileAppShellLayout({
         >
           <Button
             ref={toolsTriggerRef}
+            disabled={toolsUnavailable}
             variant={toolsOpen ? "secondary" : "ghost"}
             size="icon"
             className="h-9 w-9"
@@ -451,19 +487,11 @@ export function MobileAppShellLayout({
           )}
           style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
           onMouseDown={(event) => event.stopPropagation()}
-          onClickCapture={(event) => {
-            const action = (event.target as Element).closest(
-              "button, [data-slot='context-menu-item']",
-            );
-            // A chooser owns dismissal until the user commits or cancels it.
-            if (action && !action.hasAttribute("data-keep-mobile-tools-open")) {
-              closeTools();
-            }
-          }}
+          ref={attachTools}
         >
-          <CloseMobileToolsContext.Provider value={closeTools}>
-            {actionBar}
-          </CloseMobileToolsContext.Provider>
+          {actionBar && (
+            <MobileToolsContent closeTools={closeTools}>{actionBar}</MobileToolsContent>
+          )}
         </div>
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden" {...pinnedScroll}>
@@ -544,5 +572,37 @@ export function MobileAppShellLayout({
         )}
       </div>
     </DialogPrimitive.Root>
+  );
+}
+
+// Portal events and context follow the React tree. Keep both dismissal paths
+// with the actions so a leaf's chooser behaves like the command node's.
+function MobileToolsContent({
+  contentRef,
+  closeTools,
+  children,
+}: {
+  contentRef?: (element: HTMLDivElement | null) => void;
+  closeTools: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <CloseMobileToolsContext.Provider value={closeTools}>
+      <div
+        ref={contentRef}
+        className="contents"
+        onClickCapture={(event) => {
+          const action = (event.target as Element).closest(
+            "button, [data-slot='context-menu-item']",
+          );
+          // A chooser owns dismissal until the user commits or cancels it.
+          if (action && !action.hasAttribute("data-keep-mobile-tools-open")) {
+            closeTools();
+          }
+        }}
+      >
+        {children}
+      </div>
+    </CloseMobileToolsContext.Provider>
   );
 }

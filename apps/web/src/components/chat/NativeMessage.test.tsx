@@ -11,7 +11,11 @@ import {
 } from "bun:test";
 import { useEffect, useState } from "react";
 import { act, cleanup, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import {
+  cleanupNodeScopes,
+  renderInAppCommandScope,
+  renderInNodeScope,
+} from "@/test/render-in-node-scope";
 import {
   COORDINATOR_DELEGATION_FRAME_OPEN,
   COORDINATOR_DELEGATION_OMISSION_TEXT,
@@ -1522,7 +1526,8 @@ describe("NativeMessage task list rendering", () => {
         const message = makeMessage([{ type: "text", content: "Overnight" }], {
           createdAt: before.toISOString(),
         });
-        renderInAppCommandScope(<NativeMessage message={message} />);
+        // Keep capability retry timestamps from the real clock out of this simulated day.
+        renderInNodeScope(<NativeMessage message={message} />);
         const time = before.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
         expect(screen.getByText(time)).toBeTruthy();
         expect(midnightCallback).toBeDefined();
@@ -1537,7 +1542,7 @@ describe("NativeMessage task list rendering", () => {
         const staleLabel = screen.queryByText(time);
         expect(staleLabel).toBeNull();
       } finally {
-        cleanup();
+        cleanupNodeScopes();
         timerSpy.mockRestore();
         setSystemTime();
       }
@@ -2331,7 +2336,7 @@ describe("NativeMessage task list rendering", () => {
     expect(screen.queryByText("bun run build finished") === null).toBe(true);
   });
 
-  test("keeps an edit diff expanded when its virtualized row remounts", () => {
+  test("keeps an edit diff expanded when its virtualized row remounts", async () => {
     const message = makeMessage(
       [
         {
@@ -2361,11 +2366,14 @@ describe("NativeMessage task list rendering", () => {
     expect(screen.getByText("/repo/src/index.ts")).toBeTruthy();
     first.unmount();
 
-    renderInAppCommandScope(
-      <TerminalProvider>
-        <NativeMessage message={message} agentExpansionScope="environment-1" />
-      </TerminalProvider>,
-    );
+    // Let the remounted row settle its asynchronous legacy diff measurement.
+    await act(async () => {
+      renderInAppCommandScope(
+        <TerminalProvider>
+          <NativeMessage message={message} agentExpansionScope="environment-1" />
+        </TerminalProvider>,
+      );
+    });
 
     expect(screen.getByRole("button", { name: triggerName }).getAttribute("aria-expanded")).toBe(
       "true",

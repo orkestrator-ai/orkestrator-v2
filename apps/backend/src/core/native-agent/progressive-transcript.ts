@@ -1343,8 +1343,13 @@ export class NativeAgentProgressiveTranscript {
       input.agent,
       input.logicalSessionKey,
     );
-    // The epoch this read's source belongs to, taken before its first await.
-    const epoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
+    /*
+     * The session's epoch as this read starts. An invalidation while the
+     * provider read is in flight drops every recovery entry and gives the
+     * covering read a trailing re-read, so a snapshot from before it must not
+     * schedule recovery: that would re-measure and re-read the old history.
+     */
+    const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
     const previous = this.progressiveTranscriptCache.get(key);
@@ -1413,17 +1418,10 @@ export class NativeAgentProgressiveTranscript {
     if (snapshot.sourceToken && !input.firstWindow)
       this.progressiveSourceTokens.set(key, snapshot.sourceToken);
     else this.progressiveSourceTokens.delete(key);
-    /*
-     * An invalidation that landed while this read awaited its source dropped
-     * every recovery kept for the old history and moved the epoch. This read's
-     * snapshot belongs to that history, so it must not re-install a recovery
-     * (and its timer, against the old provider session) or measure its preview
-     * again; the next read, of the current history, schedules its own.
-     */
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
       !input.firstWindow &&
-      (this.context.projectionEpochs.get(sessionKey) ?? 0) === epoch &&
+      (this.context.projectionEpochs.get(sessionKey) ?? 0) === startEpoch &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,

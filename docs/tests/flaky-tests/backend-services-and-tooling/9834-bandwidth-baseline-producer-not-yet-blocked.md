@@ -57,3 +57,45 @@ raising the sleep. No test, assertion, timeout or skip was changed.
   passed under the same condition.
 - **Stress:** `mise run test:logged -- --name bandwidth-new-contention2 -- bun scripts/test-under-contention.ts --burners 6 -- bun test --cwd apps/backend ./src/remote-bandwidth-baseline.test.ts -t "backpressures the producer" --rerun-each=20`
   passed 20 of 20; the whole file with `--rerun-each=5` passed alone.
+
+## Recurrence (2026-12-19)
+
+- **Base and observed head** were `f4f3297a4f5963dfa747157c4d7492dfdfa01462` on main.
+  `mise run flaky:recurrence -- 9834 --base f4f3297a4 --registry-ref origin/main`
+  confirmed that the base contains the earlier fix, `dc90609bf` (#2232).
+- **Command** was CI run 50523819308, `ORKESTRATOR_TEST_GROUPS=backend ORKESTRATOR_TEST_SKIP_GUARDS=1 mise run test:full`,
+  Linux, Bun 1.5.0, two workers in the affected group. There were 4,614 passes,
+  3 failures and 226 skips across 294 files.
+- **Failure** in the same test at line 460 after 345.09 ms. The producer
+  advanced from 5,373,952 to 7,405,568 bytes during the 200 ms check.
+  CI's single-worker rerun of `apps/backend/src/remote-bandwidth-baseline.test.ts`
+  also failed (4.7 s). The unchanged file passed 26 of 26 in the macOS
+  focused run. Repeating the case on Linux reproduced both outcomes.
+
+## Resolution (2026-12-19)
+
+- **Root cause.** The 100 ms quiet period introduced in #2232 could start
+  during a temporary pause in production while the throttle was still
+  forwarding bytes. After resume, a fixed 150 ms sleep could also expire
+  before the socket buffers drained.
+- **Fix.** The benchmark throttle exposes whether a downstream write is
+  waiting for drain. The test counts quiet time only while both writers
+  are backpressured. It still requires 200 ms without production, positive
+  buffering and the same 256 KiB peak bound. It now requires the producer
+  to advance on the first drain after resume within the existing test timeout.
+- **Reproduced.** Yes. With a 160 ms pause after the first write the old
+  check failed in 321.32 ms. Waiting for both writers passed three of three
+  under that delay. Without injection, the isolated case on Linux arm64
+  failed once in three attempts on `oven/bun:1.5.0-alpine` (6,275,072
+  versus 7,716,864 bytes in 413.93 ms). The old case passed eight of eight
+  on `oven/bun:1.4.5-slim`. These images also differ in libc, so this
+  comparison alone cannot attribute the race to Bun. The first fix passed
+  12 runs, then failed twice in 40 at the resume check (718.79 and
+  741.91 ms), prompting the drain assertion.
+- **Stress.** On Linux arm64, `bun test ./remote-bandwidth-baseline.test.ts --parallel=1 --rerun-each=60`
+  in `oven/bun:1.5.0-alpine` passed 60 of 60 (38.43 s). The isolated
+  fixture used the case, cleanup, counter helper and throttle from the
+  checkout with only their required imports. On macOS,
+  `mise run test:logged -- --name bandwidth-drain-stress --show-output -- bun test --cwd apps/backend ./src/remote-bandwidth-baseline.test.ts --parallel=1 -t "backpressures the producer" --rerun-each=20`
+  passed 20 of 20. `mise run test:files -- apps/backend/src/remote-bandwidth-baseline.test.ts`
+  passed all 26 tests.

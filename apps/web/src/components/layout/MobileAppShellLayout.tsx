@@ -44,7 +44,22 @@ export const MOBILE_TOOLS_TRIGGER_SELECTOR = `button[aria-label="${MOBILE_TOOLS_
 /** The breakpoint at which `AppShell` swaps in this layout. */
 export { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 
+/**
+ * The tools popover, lent to another node's workspace while it is shown.
+ * The workspace renders its toolbar once, into an element it keeps, and
+ * moves that element here and back, so crossing the breakpoint never
+ * remounts the toolbar and an operation it started keeps reporting.
+ */
+export interface MobileToolsHost {
+  /** Closes the popover, as tapping one of its actions does. */
+  readonly closeTools: () => void;
+  /** Shows `content` in the popover until the returned function runs. */
+  readonly attach: (content: HTMLElement) => () => void;
+}
+
 interface MobileAppShellLayoutProps {
+  selectedNodeId?: string;
+  onToolsHostChange?: (host: MobileToolsHost | null) => void;
   selectedProjectId: string | null;
   selectedEnvironmentId: string | null;
   title: string;
@@ -73,6 +88,8 @@ function usesNativeWindowDragRegion(): boolean {
 }
 
 export function MobileAppShellLayout({
+  selectedNodeId,
+  onToolsHostChange,
   selectedProjectId,
   selectedEnvironmentId,
   title,
@@ -95,7 +112,7 @@ export function MobileAppShellLayout({
   const nameSignalDescriptionId = useId();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [titleTooltipOpen, setTitleTooltipOpen] = useState(false);
-  const previousSelectionRef = useRef({ selectedEnvironmentId, selectedProjectId });
+  const previousSelectionRef = useRef({ selectedNodeId, selectedEnvironmentId, selectedProjectId });
   const titlePointerTypeRef = useRef<string | null>(null);
   const titleTooltipWasOpenOnPointerDownRef = useRef(false);
   const tooltipPointerTypeRef = useRef<string | null>(null);
@@ -121,10 +138,38 @@ export function MobileAppShellLayout({
     setToolsOpen(false);
   }, []);
 
+  // While the leaf is opening or showing a read-only snapshot, there are
+  // no actions yet. Never offer the command node's tools in their place.
+  const [remoteActions, setRemoteActions] = useState<HTMLElement | null>(null);
+  const toolsUnavailable = Boolean(onToolsHostChange) && !remoteActions;
+  if (toolsUnavailable && toolsOpen) setToolsOpen(false);
+  const attachTools = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (!onToolsHostChange) return;
+      onToolsHostChange(
+        element
+          ? {
+              closeTools,
+              attach: (content) => {
+                element.appendChild(content);
+                setRemoteActions(content);
+                return () => {
+                  if (content.parentNode === element) element.removeChild(content);
+                  setRemoteActions((current) => (current === content ? null : current));
+                };
+              },
+            }
+          : null,
+      );
+    },
+    [onToolsHostChange, closeTools],
+  );
+
   useEffect(() => {
     const previousSelection = previousSelectionRef.current;
-    previousSelectionRef.current = { selectedEnvironmentId, selectedProjectId };
+    previousSelectionRef.current = { selectedNodeId, selectedEnvironmentId, selectedProjectId };
     if (
+      previousSelection.selectedNodeId === selectedNodeId &&
       previousSelection.selectedEnvironmentId === selectedEnvironmentId &&
       previousSelection.selectedProjectId === selectedProjectId
     ) {
@@ -138,7 +183,7 @@ export function MobileAppShellLayout({
     setTitleTooltipOpen(false);
     titlePointerTypeRef.current = null;
     titleTooltipWasOpenOnPointerDownRef.current = false;
-  }, [selectedEnvironmentId, selectedProjectId]);
+  }, [selectedNodeId, selectedEnvironmentId, selectedProjectId]);
 
   // Choosing the environment already shown changes no selection; the drawer
   // still gives way to it (a reload restores the selection, plan item 3006).
@@ -407,6 +452,7 @@ export function MobileAppShellLayout({
         >
           <Button
             ref={toolsTriggerRef}
+            disabled={toolsUnavailable}
             variant={toolsOpen ? "secondary" : "ghost"}
             size="icon"
             className="h-9 w-9"
@@ -451,19 +497,11 @@ export function MobileAppShellLayout({
           )}
           style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
           onMouseDown={(event) => event.stopPropagation()}
-          onClickCapture={(event) => {
-            const action = (event.target as Element).closest(
-              "button, [data-slot='context-menu-item']",
-            );
-            // A chooser owns dismissal until the user commits or cancels it.
-            if (action && !action.hasAttribute("data-keep-mobile-tools-open")) {
-              closeTools();
-            }
-          }}
+          ref={attachTools}
         >
-          <CloseMobileToolsContext.Provider value={closeTools}>
-            {actionBar}
-          </CloseMobileToolsContext.Provider>
+          {actionBar && (
+            <MobileToolsContent closeTools={closeTools}>{actionBar}</MobileToolsContent>
+          )}
         </div>
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden" {...pinnedScroll}>
@@ -544,5 +582,37 @@ export function MobileAppShellLayout({
         )}
       </div>
     </DialogPrimitive.Root>
+  );
+}
+
+// Portal events and context follow the React tree, so a node's toolbar
+// rendered elsewhere and moved into the popover wraps itself in this to be
+// dismissed like the command node's. Without `closeTools` it changes nothing,
+// so the same tree serves the desktop toolbar too.
+export function MobileToolsContent({
+  closeTools,
+  children,
+}: {
+  closeTools: (() => void) | null;
+  children: ReactNode;
+}) {
+  return (
+    <CloseMobileToolsContext.Provider value={closeTools}>
+      <div
+        className="contents"
+        onClickCapture={(event) => {
+          if (!closeTools) return;
+          const action = (event.target as Element).closest(
+            "button, [data-slot='context-menu-item']",
+          );
+          // A chooser owns dismissal until the user commits or cancels it.
+          if (action && !action.hasAttribute("data-keep-mobile-tools-open")) {
+            closeTools();
+          }
+        }}
+      >
+        {children}
+      </div>
+    </CloseMobileToolsContext.Provider>
   );
 }

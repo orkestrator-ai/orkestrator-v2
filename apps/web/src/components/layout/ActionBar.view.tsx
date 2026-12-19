@@ -473,8 +473,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
     mergePrIdentity,
   } = useActionBarController({ presentation });
   // Below the phone breakpoint the left panel is a drawer that ignores the
-  // sidebar toggle, and its burger button opens it; another node's workspace
-  // still draws this bar there, so the toggle would do nothing.
+  // sidebar toggle, even while the desktop bar is giving way to the grid.
   const isPhone = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   const showSidebarToggle = !isGrid && !isPhone;
   const coordinatorActivity = useCoordinatorActivity(selectedProjectId);
@@ -865,8 +864,6 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                 The left projects/environments panel toggle leads the toolbar.
                 It is desktop-only: below the breakpoint that panel is a
                 drawer, and `MobileAppShellLayout` already owns its trigger.
-                Both the phone's grid toolbar and the bar another node's
-                workspace draws on a phone leave it out.
               */}
               {showSidebarToggle && (
                 <ToolbarTooltipTrigger

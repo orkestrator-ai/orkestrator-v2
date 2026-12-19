@@ -440,14 +440,19 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
         for (const callback of Array.from(callbacks)) callback(payload);
       },
     );
-    // A rebound scope (relay upgraded to direct, say) names its new path, so
-    // later opens on a held scope report the route its invokes now take.
-    ipcRenderer.on("orkestrator:event", (_event, name: unknown, payload: unknown) => {
-      if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
-      const { nodeId, path } = payload as { nodeId?: unknown; path?: unknown };
-      const entry = typeof nodeId === "string" ? entries.get(nodeId) : undefined;
-      if (entry && (path === "relay" || path === "direct")) entry.route = path;
-    });
+  };
+  /**
+   * A rebound scope (relay upgraded to direct, say) names its new path, so
+   * later opens on a held scope report the route its invokes now take. The
+   * event arrives on the command node's channel; the window's one listener
+   * there (`createOrkestratorElectronApi`) hands it here rather than this
+   * adding a second listener to that channel.
+   */
+  const commandEvent = (name: unknown, payload: unknown) => {
+    if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
+    const { nodeId, path } = payload as { nodeId?: unknown; path?: unknown };
+    const entry = typeof nodeId === "string" ? entries.get(nodeId) : undefined;
+    if (entry && (path === "relay" || path === "direct")) entry.route = path;
   };
   const open = (entry: NodeEntry, openId?: string): Promise<void> => {
     if (!entry.opening) {
@@ -534,6 +539,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
   };
   return {
     node,
+    commandEvent,
     nodes: {
       /** Close the node's scope in this window now. */
       release(nodeId: string): Promise<void> {
@@ -558,6 +564,7 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
 
   ipcRenderer.on("orkestrator:event", (_event, name: string, payload: unknown) => {
     if (name === PUSH_STREAM_STATE_EVENT) pushStreamState = payload;
+    nodeApis.commandEvent(name, payload);
     const callbacks = listeners.get(name);
     if (!callbacks) return;
     for (const callback of callbacks) callback(payload);

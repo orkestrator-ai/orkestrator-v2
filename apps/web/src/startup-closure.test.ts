@@ -26,6 +26,10 @@ const ON_DEMAND_MODULES = [
   "components/bug-report/BugReportSheet.tsx",
   "components/debug-build/DebugBuildDialog.tsx",
   "components/federation/ProjectCopyDialog.tsx",
+  // Node action requests reviewed in their own dialog, loaded when one arrives.
+  "components/federation/AgentsMdApprovalDialog.tsx",
+  "components/federation/RootChangesApprovalDialog.tsx",
+  "components/federation/WorkerQuestionApprovalDialog.tsx",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -127,6 +131,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
  * prompt dispatch needs only for `hostTimeZone`, on first send left 903
  * modules and 7,758,209 bytes under the unchanged budget.
+ * Main later measured 900 modules and 7,784,334 bytes. The node action
+ * requests dialog's per-kind review dialogs (root changes, AGENTS.md, worker
+ * question) render only once such a request arrives, so they load on first use
+ * like the project-home message dialog beside them: 894 modules and 7,707,136
+ * bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
 

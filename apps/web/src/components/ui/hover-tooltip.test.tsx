@@ -12,7 +12,7 @@ import { HoverTooltipContent, useHoverTooltip } from "./hover-tooltip";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 
 type TooltipSide = "bottom" | "right";
-type TooltipAlign = "center" | "start";
+type TooltipAlign = "center" | "start" | "end";
 
 function makeRect({
   left,
@@ -312,6 +312,102 @@ describe("HoverTooltipContent", () => {
 
     expect(arrow?.className).toContain("top-4");
     expect(arrow?.className).not.toContain("top-1/2");
+  });
+
+  test("positions bottom end tooltips by their right edge so they grow leftward", async () => {
+    render(<ContextMenuButtonWithHoverTooltip align="end" />);
+
+    const button = screen.getByRole("button", { name: "Run" });
+    const left = window.innerWidth - 100 - 40;
+    setAnchorRect(button, () => makeRect({ left, top: 50, width: 40, height: 20 }));
+
+    fireEvent.mouseEnter(button);
+
+    const tooltip = await waitFor(() => screen.getByText("Run command"));
+
+    // Right-aligned with the anchor's right edge, 100px in from the viewport.
+    expect(tooltip.style.right).toBe("100px");
+    expect(tooltip.style.left).toBe("");
+    expect(tooltip.style.top).toBe("74px");
+    expect(tooltip.style.transform).toBe("");
+  });
+
+  test("keeps bottom end tooltips 4px inside the viewport, through resize and scroll", async () => {
+    render(<ContextMenuButtonWithHoverTooltip align="end" />);
+
+    const button = screen.getByRole("button", { name: "Run" });
+    // The anchor overhangs the viewport's right edge by 10px.
+    let rect = makeRect({ left: window.innerWidth - 30, top: 20, width: 40, height: 20 });
+    setAnchorRect(button, () => rect);
+
+    fireEvent.mouseEnter(button);
+
+    const tooltip = await waitFor(() => screen.getByText("Run command"));
+    expect(tooltip.style.right).toBe("4px");
+    expect(tooltip.style.top).toBe("44px");
+
+    rect = makeRect({ left: window.innerWidth - 60, top: 30, width: 40, height: 20 });
+    fireEvent.resize(window);
+
+    await waitFor(() => {
+      expect(tooltip.style.right).toBe("20px");
+      expect(tooltip.style.top).toBe("54px");
+    });
+
+    rect = makeRect({ left: window.innerWidth - 41, top: 40, width: 40, height: 20 });
+    fireEvent.scroll(window);
+
+    await waitFor(() => {
+      // 1px from the edge is still clamped to the 4px inset.
+      expect(tooltip.style.right).toBe("4px");
+      expect(tooltip.style.top).toBe("64px");
+    });
+    expect(tooltip.style.left).toBe("");
+  });
+
+  test("puts the arrow near the trailing edge for end-aligned bottom tooltips", async () => {
+    render(<ContextMenuButtonWithHoverTooltip align="end" />);
+
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "Run" }));
+
+    const arrow = await waitFor(() => {
+      const element = document.body.querySelector('[data-slot="hover-tooltip-arrow"]');
+      expect(element).toBeTruthy();
+      return element;
+    });
+
+    expect(arrow?.classList.contains("right-4")).toBe(true);
+    expect(arrow?.classList.contains("top-0")).toBe(true);
+    expect(arrow?.classList.contains("translate-x-1/2")).toBe(true);
+    expect(arrow?.classList.contains("left-4")).toBe(false);
+    expect(arrow?.classList.contains("left-1/2")).toBe(false);
+    expect(arrow?.classList.contains("border-l")).toBe(true);
+    expect(arrow?.classList.contains("border-t")).toBe(true);
+  });
+
+  test("positions end-aligned right tooltips up from the anchor's bottom edge", async () => {
+    render(<ContextMenuButtonWithHoverTooltip side="right" align="end" />);
+
+    const button = screen.getByRole("button", { name: "Run" });
+    setAnchorRect(button, () => makeRect({ left: 100, top: 50, width: 40, height: 20 }));
+
+    fireEvent.mouseEnter(button);
+
+    const tooltip = await waitFor(() => screen.getByText("Run command"));
+    const arrow = document.body.querySelector('[data-slot="hover-tooltip-arrow"]');
+
+    // Beside the anchor, with the tooltip's bottom level with the anchor's bottom.
+    expect(tooltip.style.left).toBe("144px");
+    expect(tooltip.style.right).toBe("");
+    expect(tooltip.style.top).toBe("70px");
+    expect(tooltip.style.transform).toBe("translateY(-100%)");
+    expect(arrow?.classList.contains("left-0")).toBe(true);
+    expect(arrow?.classList.contains("bottom-4")).toBe(true);
+    expect(arrow?.classList.contains("translate-y-1/2")).toBe(true);
+    expect(arrow?.classList.contains("top-4")).toBe(false);
+    expect(arrow?.classList.contains("top-1/2")).toBe(false);
+    expect(arrow?.classList.contains("border-b")).toBe(true);
+    expect(arrow?.classList.contains("border-l")).toBe(true);
   });
 
   test("updates tooltip position on resize and scroll", async () => {

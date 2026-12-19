@@ -11,10 +11,11 @@ import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 
 type TooltipSide = "bottom" | "right";
-type TooltipAlign = "center" | "start";
+type TooltipAlign = "center" | "start" | "end";
 
 type TooltipPosition = {
-  left: number;
+  left?: number;
+  right?: number;
   top: number;
   transform?: string;
 };
@@ -26,11 +27,20 @@ function getTooltipPosition(
   sideOffset: number,
 ): TooltipPosition {
   if (side === "right") {
+    if (align === "end") {
+      return { left: rect.right + sideOffset, top: rect.bottom, transform: "translateY(-100%)" };
+    }
     return {
       left: rect.right + sideOffset,
       top: align === "center" ? rect.top + rect.height / 2 : rect.top,
       transform: align === "center" ? "translateY(-50%)" : undefined,
     };
+  }
+
+  // Size from the right edge so fit-content can use the space to the left.
+  // A centered tooltip near the viewport edge wraps down over the controls below.
+  if (align === "end") {
+    return { right: Math.max(4, window.innerWidth - rect.right), top: rect.bottom + sideOffset };
   }
 
   return {
@@ -153,6 +163,7 @@ export function HoverTooltipContent({
       )}
       style={{
         left: position.left,
+        right: position.right,
         top: position.top,
         transform: position.transform,
       }}
@@ -176,6 +187,8 @@ export function HoverTooltipContent({
           side === "bottom" &&
             align === "center" &&
             "left-1/2 top-0 -translate-x-1/2 -translate-y-1/2",
+          side === "right" && align === "end" && "left-0 bottom-4 -translate-x-1/2 translate-y-1/2",
+          side === "bottom" && align === "end" && "right-4 top-0 translate-x-1/2 -translate-y-1/2",
           side === "bottom" && align === "start" && "left-4 top-0 -translate-y-1/2",
         )}
       />

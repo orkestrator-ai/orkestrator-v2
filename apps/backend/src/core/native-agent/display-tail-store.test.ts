@@ -12,6 +12,7 @@ import {
 } from "./display-tail-store.js";
 import {
   NATIVE_DISPLAY_TAIL_MAX_BYTES,
+  NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES,
   createNativeAgentDisplayTail,
   displayTailChecksum,
   type NativeAgentDisplayTail,
@@ -413,6 +414,131 @@ describe("NativeAgentDisplayTailStore", () => {
     expect(await cold.get("key-2")).toEqual(tail(2));
     expect(await cold.get("key-3")).toBeNull();
     expect(store.stats()).toMatchObject({ rowWrites: 2, evictions: 0 });
+  });
+
+  test("an occupancy scan failure keeps the last totals and never fails reads, deletes or startup", async () => {
+    const dataDir = await dataDirectory();
+    const database = connect(dataDir);
+    const store = storeIn(dataDir, {}, database);
+    expect(await store.put("key-1", tail(1))).toBe(true);
+    expect(await store.put("key-2", tail(2))).toBe(true);
+    const two = Buffer.byteLength(JSON.stringify(tail(1)) + JSON.stringify(tail(2)));
+    expect(store.stats()).toMatchObject({ tailsHeld: 2, bytesHeld: two });
+    // Another backend writes, so this store's next read samples occupancy.
+    expect(await storeIn(dataDir).put("key-3", tail(3))).toBe(true);
+    const rows = database.rows.bind(database);
+    const failScans = () =>
+      spyOn(database, "rows").mockImplementation((name: string) => {
+        const real = rows(name);
+        return {
+          ...real,
+          list() {
+            throw new Error("injected metadata scan failure");
+          },
+        };
+      });
+    let spy = failScans();
+    try {
+      // The requested row is still read.
+      expect(await store.get("key-1")).toEqual(tail(1));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(store.stats()).toMatchObject({
+      tailsHeld: 2,
+      bytesHeld: two,
+      occupancySampleFailures: 1,
+    });
+    // The revision was not recorded, so the next read retries and repairs.
+    expect(await store.get("key-1")).toEqual(tail(1));
+    expect(store.stats()).toMatchObject({ tailsHeld: 3, occupancySampleFailures: 1 });
+
+    spy = failScans();
+    try {
+      // The committed delete resolves even though the follow-up sample fails.
+      await store.delete("key-3");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(store.stats()).toMatchObject({ tailsHeld: 3, occupancySampleFailures: 2 });
+    expect(await storeIn(dataDir).get("key-3")).toBeNull();
+    expect(await store.get("key-2")).toEqual(tail(2));
+    expect(store.stats()).toMatchObject({ tailsHeld: 2, bytesHeld: two });
+
+    // Startup sampling is optional too.
+    const cold = storeIn(dataDir, {}, database);
+    spy = failScans();
+    try {
+      expect(() => cold.loadOccupancy()).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(cold.stats()).toMatchObject({ tailsHeld: 0, occupancySampleFailures: 1 });
+    cold.loadOccupancy();
+    expect(cold.stats()).toMatchObject({ tailsHeld: 2, bytesHeld: two });
+  });
+
+  test("the default byte budget binds before the 256-session cap for full-size previews", async () => {
+    const dataDir = await dataDirectory();
+    const store = storeIn(dataDir);
+    // Just under the per-preview limit: 129 exceed 64 MiB, 128 fit.
+    const large = (index: number) =>
+      tail(index, {
+        messages: [{ id: `m${index}`, role: "assistant", content: "x".repeat(523_000), parts: [] }],
+      });
+    const size = Buffer.byteLength(JSON.stringify(large(0)));
+    expect(size).toBeLessThanOrEqual(NATIVE_DISPLAY_TAIL_MAX_BYTES);
+    expect(129 * size).toBeGreaterThan(NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES);
+    expect(128 * size).toBeLessThanOrEqual(NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES);
+    let held = 0;
+    for (let index = 0; index < 129; index++) {
+      const value = large(index);
+      expect(await store.put(`key-${index}`, value)).toBe(true);
+      held += Buffer.byteLength(JSON.stringify(value));
+    }
+    held -= Buffer.byteLength(JSON.stringify(large(0)));
+    expect(store.stats()).toMatchObject({
+      tailsHeld: 128,
+      bytesHeld: held,
+      evictions: 1,
+      sessionEvictions: 0,
+      byteEvictions: 1,
+    });
+    expect(await store.get("key-0")).toBeNull();
+    expect(await store.get("key-1")).not.toBeNull();
+  });
+
+  test("storage starts over a store held whole as a document and samples it", async () => {
+    const dataDir = await dataDirectory();
+    const database = connect(dataDir);
+    database.writeStore(NATIVE_AGENT_DISPLAY_TAIL_STORE, ["not", "a", "record"]);
+    database.close();
+    databases.splice(databases.indexOf(database), 1);
+    const storage = new StorageService(dataDir);
+    try {
+      await storage.init();
+      expect(storage.nativeAgentDisplayTailStats()).toMatchObject({ tailsHeld: 0, bytesHeld: 0 });
+      expect(await storage.getNativeAgentDisplayTail("key-1")).toBeNull();
+      expect(await storage.putNativeAgentDisplayTail("key-1", tail(1))).toBe(true);
+      expect(storage.nativeAgentDisplayTailStats()).toMatchObject({
+        tailsHeld: 1,
+        bytesHeld: Buffer.byteLength(JSON.stringify(tail(1))),
+      });
+    } finally {
+      storage.close();
+    }
+    // A restart over rows written by the store samples them at init.
+    const restarted = new StorageService(dataDir);
+    try {
+      await restarted.init();
+      expect(restarted.nativeAgentDisplayTailStats()).toMatchObject({
+        tailsHeld: 1,
+        bytesHeld: Buffer.byteLength(JSON.stringify(tail(1))),
+        rowReads: 0,
+      });
+    } finally {
+      restarted.close();
+    }
   });
 
   test("a store held whole as a document is replaced, continuing its revision", async () => {

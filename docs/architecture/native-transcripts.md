@@ -664,37 +664,52 @@ On a fresh connection the 128-row limit had lost all 128 older previews
 to count eviction, holding 5,531,008 bytes. At 256 rows all 128 older
 previews were readable, with 11,059,596 bytes held and no evictions.
 That covers both waves within the existing byte budget. A separate
-temporary SQLite run with 129 previews of exactly 512 KiB confirmed that
-the oldest was evicted at the byte limit, leaving 128 rows and 64 MiB.
+test in the same file writes 129 previews just under 512 KiB at the
+default limits and checks that the oldest is evicted by the byte limit,
+leaving 128 rows within 64 MiB.
 Neither fixture measures the miss rate on a real node. The
 [manual checklist](../todo/manual-test/7568-manual-test-checklist.md#transcripts-observation-and-bandwidth)
 tracks the real-node reading for ork-1087.
 
 The [recurring diagnostics](recurring-work.md) entry `native-projection`
-reports numeric gauges only. Read `caches[].gauges` for that name via
-`get_recurring_work_diagnostics` or the `recurringWork` block of
-`/__orkestrator/metrics`.
+reports numbers only, via `get_recurring_work_diagnostics` or the
+`recurringWork` block of `/__orkestrator/metrics`. Levels are in
+`caches[].gauges`, which a soak trends; run totals are in
+`caches[].counters`, which only rise and so are kept out of the trend.
 
-- `displayTailsHeld` and `displayTailBytesHeld` count stored rows and
-  serialized UTF-8 bytes. The store samples sizes at startup, updates the
-  totals on local commits and refreshes them on observing another writer's
-  revision. Reading diagnostics does no I/O.
-- `displayTailEvictions` counts rows removed by committed writes.
+- Gauges: `displayTailsHeld` and `displayTailBytesHeld` count stored rows
+  and serialized UTF-8 bytes. The store samples sizes at startup, updates
+  the totals on local commits and refreshes them on observing another
+  writer's revision. Reading diagnostics does no I/O. The sample is
+  optional: when its metadata scan fails, the last totals stay, the
+  operation that asked for it (startup, a read, a committed delete) still
+  succeeds, the next operation retries, and
+  `displayTailOccupancySampleFailures` counts the failure.
+  `displayTailFirstReadLookups` is the number of sessions with a cold view
+  request in flight.
+- Counters: `displayTailEvictions` counts rows removed by committed writes.
   `displayTailSessionEvictions` counts the rows needed to satisfy the
   session limit first, even when both limits apply. Any further removals
   count as `displayTailByteEvictions`. Explicit deletes count toward neither.
-- `displayTailFirstReadHits` and `displayTailFirstReadMisses` count cold,
-  tokenless transcript view lookups eligible for a restart preview,
-  including first-open seeds. Overlapping requests for the same session
-  count once. A valid saved answer, including an empty transcript, is a
-  hit. Warm views, conditional reads, forced or fresh provider reads,
-  push observations, tool lookups and held coordinator history are excluded.
-  A miss may also mean a new session, a skipped checkpoint or an unusable
-  row. These counts measure availability, without tracking individual sessions.
+- Counters: `displayTailFirstReadHits` and `displayTailFirstReadMisses`
+  count cold, tokenless transcript view lookups eligible for a restart
+  preview, including first-open seeds. Overlapping view requests for the
+  same session count once per projection epoch; state reads and
+  background refreshes do not extend that window, so a lookup after the
+  last overlapping view request settled, or after an invalidation, is a
+  new sample. A valid saved answer, including an empty transcript, is a
+  hit. A row saved for another logical key, or, for a seed, for a provider
+  session other than the one the seed resolved (a tab resumed onto another
+  conversation), is a miss and is never served. Warm views, conditional
+  reads, forced or fresh provider reads, push observations, tool lookups
+  and held coordinator history are excluded. A miss may also mean a new
+  session, a skipped checkpoint or an unusable row, and a client retrying
+  after a failed provider read counts each retry as another miss. These
+  counts measure availability, without tracking individual sessions.
 
-Eviction and first-read counters start at zero on backend restart. Divide
-the increase in misses by the increase in hits plus misses over the same
-run, provided at least one eligible lookup occurred.
+Counters start at zero on backend restart. Divide the increase in misses
+by the increase in hits plus misses over the same run, provided at least
+one eligible lookup occurred.
 
 `NativeAgentDisplayTailScheduler` holds at most one pending value per session
 across `NATIVE_DISPLAY_TAIL_MAX_PENDING_KEYS` (128) pending or writing sessions.

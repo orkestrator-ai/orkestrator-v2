@@ -440,12 +440,7 @@ export class NativeAgentProgressiveReads {
   /** Only live requests are registered; settled views carry their own identity. */
   readonly progressiveRequests = new Map<
     string,
-    {
-      environmentId: string;
-      readers: number;
-      forgotten: boolean;
-      countedFirstTranscriptRead?: boolean;
-    }
+    { environmentId: string; readers: number; forgotten: boolean }
   >();
   readonly progressiveReads = new Map<string, Promise<unknown>>();
   private readonly progressiveReadWaiters = new Map<string, number>();

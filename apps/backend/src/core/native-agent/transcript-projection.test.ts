@@ -570,13 +570,9 @@ const GAUGE_KEYS = [
   "directHistoryPages",
   "directHistoryReads",
   "directHistorySessions",
-  "displayTailByteEvictions",
   "displayTailBytesHeld",
   "displayTailCheckpoints",
-  "displayTailEvictions",
-  "displayTailFirstReadHits",
-  "displayTailFirstReadMisses",
-  "displayTailSessionEvictions",
+  "displayTailFirstReadLookups",
   "displayTailsHeld",
   "interactiveSnapshotShares",
   "observedSessions",
@@ -648,6 +644,15 @@ describe("the owner's session lifecycle across read models", () => {
     const stub = createProviderStub("opencode");
     await withProjection(stub.provider, async ({ projection }) => {
       expect(Object.keys(projection.cacheGauges()).sort()).toEqual(GAUGE_KEYS);
+      // Run totals only rise, so they are counters, never trended gauges.
+      expect(Object.keys(projection.cacheCounters()).sort()).toEqual([
+        "displayTailByteEvictions",
+        "displayTailEvictions",
+        "displayTailFirstReadHits",
+        "displayTailFirstReadMisses",
+        "displayTailOccupancySampleFailures",
+        "displayTailSessionEvictions",
+      ]);
     });
   });
 

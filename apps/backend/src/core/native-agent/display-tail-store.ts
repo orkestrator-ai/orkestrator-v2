@@ -91,6 +91,8 @@ export interface NativeAgentDisplayTailStoreStats {
   byteEvictions: number;
   /** Rows removed by deletes. */
   deletedRows: number;
+  /** Occupancy samples that failed; the last totals were kept. */
+  occupancySampleFailures: number;
 }
 
 interface DecodedEntry {
@@ -128,6 +130,7 @@ export class NativeAgentDisplayTailStore {
     sessionEvictions: 0,
     byteEvictions: 0,
     deletedRows: 0,
+    occupancySampleFailures: 0,
   };
 
   constructor(private readonly options: NativeAgentDisplayTailStoreOptions) {
@@ -140,21 +143,29 @@ export class NativeAgentDisplayTailStore {
 
   /** The service subscribes to deletions before storage opens. Sample only after init. */
   loadOccupancy(): void {
-    this.refreshOccupancy(this.options.database());
+    this.refreshOccupancy(() => this.options.database());
   }
 
-  // Diagnostics read memory only. Sample sizes at startup, after deletes and
-  // when a read observes another writer. Local puts already computed both totals.
-  private refreshOccupancy(
-    database: StorageDatabase,
-    revision = database.storeRevision(STORE),
-  ): void {
-    if (revision === this.occupancyRevision) return;
-    const rows =
-      revision === null ? [] : database.rows(STORE).list({ collection: "", values: false });
-    this.counters.tailsHeld = rows.length;
-    this.counters.bytesHeld = rows.reduce((bytes, row) => bytes + row.bytes, 0);
-    this.occupancyRevision = revision;
+  /**
+   * Diagnostics read memory only. Sample sizes at startup, after deletes and
+   * when a read observes another writer. Local puts already computed both
+   * totals. The sample is optional: a failure keeps the last totals and leaves
+   * `occupancyRevision` where it was, so the next operation retries, and it
+   * never fails the startup, read or committed delete that asked for it.
+   */
+  private refreshOccupancy(database: () => StorageDatabase, revision?: number | null): void {
+    try {
+      const current = database();
+      const observed = revision === undefined ? current.storeRevision(STORE) : revision;
+      if (observed === this.occupancyRevision) return;
+      const rows =
+        observed === null ? [] : current.rows(STORE).list({ collection: "", values: false });
+      this.counters.tailsHeld = rows.length;
+      this.counters.bytesHeld = rows.reduce((bytes, row) => bytes + row.bytes, 0);
+      this.occupancyRevision = observed;
+    } catch {
+      this.counters.occupancySampleFailures += 1;
+    }
   }
 
   stats(): NativeAgentDisplayTailStoreStats {
@@ -229,7 +240,7 @@ export class NativeAgentDisplayTailStore {
     // Read the revision first. A concurrent commit can only make us tag a
     // newer row with an older revision, forcing revalidation on the next read.
     const revision = database.storeRevision(STORE);
-    this.refreshOccupancy(database, revision);
+    this.refreshOccupancy(() => database, revision);
     if (revision === null) {
       // No store at all: nothing decoded earlier can still be current.
       this.forgetAllDecoded();
@@ -342,7 +353,7 @@ export class NativeAgentDisplayTailStore {
       this.counters.deletedRows += removed;
       database.scrubDeletedContent();
     }
-    this.refreshOccupancy(database);
+    this.refreshOccupancy(() => database);
   }
 
   /**

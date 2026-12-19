@@ -123,7 +123,7 @@ function fixture(
           mkdirSync(path.join(dataDir, "backend"), { recursive: true });
           writeFileSync(
             path.join(dataDir, "backend/service.json"),
-            JSON.stringify({ bun: argv[0], bunVersion: "1.4.3" }),
+            JSON.stringify({ bun: argv[0], bunVersion: "1.4.5" }),
           );
         }
         writeFileSync(
@@ -251,12 +251,12 @@ function fixture(
           writeFileSync(
             path.join(root, "service.json"),
             JSON.stringify({
-              bun: path.join(root, "bun/1.4.5/bun"),
-              bunVersion: "1.4.5",
+              bun: path.join(root, "bun/1.5.0/bun"),
+              bunVersion: "1.5.0",
               rollbackTarget: {
                 version: service.version,
                 bun: process.execPath,
-                bunVersion: "1.4.3",
+                bunVersion: "1.4.5",
               },
             }),
           );

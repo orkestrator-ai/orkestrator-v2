@@ -271,10 +271,13 @@ establishment and the scan it starts runs after the settle.
 
 ### Lost events on macOS
 
-The other watches in the helper lose about 30 ms of events on every start or close,
-because Bun 1.4.4 rebuilds its one stream from `kFSEventStreamEventIdSinceNow`
-(`schedule()` in `src/runtime/node/fs_events.rs`). So after each start or close it
-performs, the helper sets a `lost` flag on every other live watch, one boolean per
+A start or close can lose events on unrelated watches. Bun 1.5.0 still drops
+the old streams and starts replacements from the current event ID
+(`schedule` and `start_stream` in `src/runtime/node/fs_events.rs`). The
+[1.5.0 measurements](../upstream-issues/bun-fsevents-rebuild-loses-events.md)
+show the helper's flags covered every missed write in the probe.
+
+After each start or close, the helper sets a `lost` flag on every other live watch, one boolean per
 watch per 50 ms flush like `overflow`, and the backend calls that watch's
 `onEventsLost` listeners. The close the helper makes itself after a watch's
 asynchronous error rebuilds the stream too, so it flags the other watches the same

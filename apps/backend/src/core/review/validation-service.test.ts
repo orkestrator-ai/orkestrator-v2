@@ -294,7 +294,7 @@ test.each(["reserved", "failed"])(
         "cancelled",
       );
       expect(reservations).toBe(2);
-      expect(
+      await expect(
         generateReviewPackage("env", run.id, 1, "main", validation, [], [], context, {
           expectedHead: "0".repeat(40),
         }),

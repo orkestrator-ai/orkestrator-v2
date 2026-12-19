@@ -437,7 +437,7 @@ test("artifact verification rejects a same-size log replacement", async () => {
   const artifact = path.join(root, result.results[0]!.stdoutPath!);
   await chmod(artifact, 0o600);
   await writeFile(artifact, "other");
-  expect(verifyValidationArtifacts(environment, runner, result.results)).rejects.toThrow(
+  await expect(verifyValidationArtifacts(environment, runner, result.results)).rejects.toThrow(
     "SHA-256 changed",
   );
 });

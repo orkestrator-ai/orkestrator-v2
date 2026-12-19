@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { releaseBunPins } from "../../packages/cli/scripts/bun-pins";
 import {
   DAEMON_SELECTORS,
   disposableSocket,
@@ -51,10 +52,13 @@ test("options default to the current release pair and refuse unknown phases", ()
 });
 
 test("the image verifies both Bun downloads and boots systemd with a lingering user", () => {
+  const { version, sha256 } = releaseBunPins(path.resolve(import.meta.dir, "../.."));
   const file = dockerfile("x64");
   expect(file).toContain("sha256sum -c -");
-  expect(file).toContain("1.4.3:3e730528");
   expect(file).toContain("1.4.5:94559b3b");
+  expect(file).toContain(`${version}:${sha256["bun-linux-x64.zip"]}`);
+  expect(file).toContain(`ln -s /opt/bun-${version}/bun /usr/local/bin/bun;`);
+  expect(file).toContain(`ln -s /opt/bun-${version}/bun /usr/local/bin/bunx`);
   expect(file).toContain("touch /var/lib/systemd/linger/qual");
   expect(file).toContain('CMD ["/sbin/init"]');
   // The shell, not TypeScript, expands these.
@@ -64,8 +68,8 @@ test("the image verifies both Bun downloads and boots systemd with a lingering u
   const arm = dockerfile("arm64");
   expect(arm).toContain("bun-linux-aarch64.zip");
   expect(arm).not.toContain("bun-linux-x64.zip");
+  expect(arm).toContain(`${version}:${sha256["bun-linux-aarch64.zip"]}`);
   expect(arm).toContain("1.4.5:18656a3b");
-  expect(arm).toContain("1.4.3:efa9813d");
   expect(arm).toContain("sha256sum -c -");
   expect(() => dockerfile("ia32")).toThrow(SetupError);
 });

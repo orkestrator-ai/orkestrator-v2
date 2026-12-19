@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 function checkIgnored(path: string): {
-  exitCode: number;
+  exitCode: number | null;
   ignored: boolean;
   output: string;
 } {

@@ -920,6 +920,10 @@ providers for routine validation.
 
 ## Focused test commands
 
+Bun 1.5 returns a promise for `.resolves`, `.rejects` and `.toThrow()` on an
+async function. Await the assertion or return it from the test so a failure
+is observed before teardown.
+
 The standard focused form uses `test:logged`, which also places the command
 under the output bounds and watchdogs described below. Because the wrapper is a
 mise task, its nested `bun` uses the repository-pinned version. Pass an explicit
@@ -2643,9 +2647,8 @@ Always add `--parallel` when running a suite directly; a sequential run of
 `tests/` takes roughly three times as long.
 
 **`--parallel` implies `--isolate`.** Each test file gets a fresh module registry,
-which removes the cross-file `mock.module()` leakage described below — but it also
-means a test that only passed because a *sibling* file had mutated a global will
-now fail. That is a real bug being exposed, not a parallelism problem: fix the
+so a test that only passed because a *sibling* file had mutated a global will
+fail. That is a real bug being exposed, not a parallelism problem: fix the
 test to set up what it needs itself. `bridges/claude-bridge/src/routes/events.test.ts`
 is the worked example — it guarded its `globalThis.TransformStream` polyfill with
 `if (!globalThis.TransformStream)`, so it silently depended on another suite
@@ -2659,7 +2662,9 @@ bun test path/to/one.test.ts   # if this fails alone, it was never self-sufficie
 
 ### Bun `mock.module()` rules
 
-Bun's module mocking is **global at the module-cache level**. In this repo, top-level `mock.module()` calls can leak across test files even when `mock.restore()` is used later.
+Bun 1.5 isolates module mocks between test files. Within one file a
+`mock.module()` replacement still affects other tests sharing that module
+registry, even after `mock.restore()`.
 
 Use this stable pattern:
 

@@ -59,6 +59,8 @@ describe("GitHub pull request commands", () => {
       "get_github_pull_request_file_patch",
       "merge_github_pull_request",
       "update_github_pull_request_state",
+      "change_github_pull_request_base",
+      "list_github_repository_branches",
       "add_github_pull_request_comment",
       "update_github_pull_request_comment",
       "submit_github_pull_request_review",
@@ -74,6 +76,124 @@ describe("GitHub pull request commands", () => {
     ]) {
       expect(commands.has(name)).toBe(true);
     }
+  });
+
+  test("pages through the base repository's branches and returns just the names", async () => {
+    const { fake, run } = setup();
+    fake.on("GET", "/repos/acme/repo/branches", ({ url }) =>
+      url.searchParams.get("page") === "1"
+        ? json([{ name: "main", commit: { sha: HEAD_SHA } }], {
+            headers: {
+              link: '<https://api.github.com/repos/acme/repo/branches?page=2>; rel="next"',
+            },
+          })
+        : json([{ name: "release/2" }]),
+    );
+    expect(
+      await run("list_github_repository_branches", { owner: ref.owner, repo: ref.repo }),
+    ).toEqual({ branches: ["main", "release/2"], truncated: false });
+    expect(fake.requests).toHaveLength(2);
+  });
+
+  test("stops at 300 branch suggestions and flags the list truncated only when more remain", async () => {
+    const page = (number: number) =>
+      Array.from({ length: 100 }, (_, index) => ({ name: `b${number}-${index}` }));
+    const next = (number: number) => ({
+      headers: {
+        link: `<https://api.github.com/repos/acme/repo/branches?per_page=100&page=${number}>; rel="next"`,
+      },
+    });
+    for (const lastHasNext of [true, false]) {
+      const { fake, run } = setup();
+      fake.on("GET", "/repos/acme/repo/branches", ({ url }) => {
+        const number = Number(url.searchParams.get("page"));
+        if (number > 3) throw new Error("read past the cap");
+        return number < 3 || lastHasNext ? json(page(number), next(number + 1)) : json(page(3));
+      });
+      const result = (await run("list_github_repository_branches", {
+        owner: ref.owner,
+        repo: ref.repo,
+      })) as { branches: string[]; truncated: boolean };
+      expect(result.branches).toHaveLength(300);
+      expect(result.branches.at(-1)).toBe("b3-99");
+      expect(result.truncated).toBe(lastHasNext);
+      expect(fake.requests).toHaveLength(3);
+    }
+  });
+
+  const changeBase = { ...ref, expectedBaseRef: "main", baseRef: "release/2" };
+
+  test("changes only the base of an open draft, including a same-named fork branch", async () => {
+    const { fake, run } = setup();
+    const path = "/repos/acme/repo/pulls/7";
+    const pull = apiPull({
+      draft: true,
+      head: { ref: "release/2", repo: { full_name: "fork/repo" } },
+    });
+    fake.on("GET", path, pull);
+    fake.on("PATCH", path, { ...pull, base: { ...pull.base, ref: "release/2" } });
+    expect(await run("change_github_pull_request_base", changeBase)).toEqual({
+      baseRef: "release/2",
+    });
+    expect(fake.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
+    expect(fake.requests[1]?.body).toEqual({ base: "release/2" });
+    expect(fake.requests[1]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test("refuses invalid, unchanged, same-repo source, stale and closed targets before writing", async () => {
+    const { fake, run } = setup();
+    for (const baseRef of ["", "main", "other:branch", "a..b", "bad name", "a//b", "branch.lock"]) {
+      await expect(
+        run("change_github_pull_request_base", { ...changeBase, baseRef }),
+      ).rejects.toThrow();
+    }
+    expect(fake.requests).toHaveLength(0);
+    for (const overrides of [
+      { state: "closed" },
+      { merged: true },
+      { base: { ref: "changed" } },
+      { head: { ref: "release/2", repo: { full_name: "acme/repo" } } },
+    ]) {
+      fake.on("GET", "/repos/acme/repo/pulls/7", apiPull(overrides));
+      await expect(run("change_github_pull_request_base", changeBase)).rejects.toThrow();
+    }
+    expect(fake.requests.map(({ method }) => method)).toEqual(["GET", "GET", "GET", "GET"]);
+  });
+
+  test("a base moved between the check and the write is overwritten (no GitHub precondition)", async () => {
+    // GitHub's PATCH has no expected-base parameter. The check runs on an
+    // uncached read immediately before the write, so only an edit landing in
+    // that window is lost; the documented outcome is last writer wins.
+    const { fake, run } = setup();
+    const path = "/repos/acme/repo/pulls/7";
+    let current = "main";
+    fake.on("GET", path, () => {
+      const read = json(apiPull({ base: { ref: current } }));
+      // Another client retargets after our read and before our PATCH.
+      current = "develop";
+      return read;
+    });
+    fake.on("PATCH", path, ({ body }) => {
+      expect(current).toBe("develop");
+      current = String(body?.base);
+      return json(apiPull({ base: { ref: current } }));
+    });
+    expect(await run("change_github_pull_request_base", changeBase)).toEqual({
+      baseRef: "release/2",
+    });
+    expect(fake.requests.map(({ method }) => method)).toEqual(["GET", "PATCH"]);
+  });
+
+  test("requires GitHub to confirm the requested base and sanitizes a refusal", async () => {
+    const { fake, run } = setup();
+    const path = "/repos/acme/repo/pulls/7";
+    fake.on("GET", path, apiPull());
+    fake.on("PATCH", path, apiPull());
+    await expect(run("change_github_pull_request_base", changeBase)).rejects.toThrow(
+      "did not confirm",
+    );
+    fake.on("PATCH", path, () => json({ message: `Denied ${TOKEN}` }, { status: 403 }));
+    await expect(run("change_github_pull_request_base", changeBase)).rejects.not.toThrow(TOKEN);
   });
 
   test("loads a pull request with the Settings credential", async () => {

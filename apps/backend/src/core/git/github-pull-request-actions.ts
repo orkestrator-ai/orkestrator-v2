@@ -1,8 +1,9 @@
 /**
- * Pull request mutations for the in-app viewer: merge, state, conversation
+ * Pull request mutations for the in-app viewer: merge, base, state, conversation
  * comments, reviews, review threads, viewed files, reviewers and labels.
  */
 import { hasEnvironmentBranchOwnership } from "@orkestrator/protocol/environment-branch";
+import { isPullRequestBranchName } from "@orkestrator/protocol/github-pull-requests";
 import type {
   GitHubPullRequestComment,
   GitHubPullRequestDetail,
@@ -67,6 +68,7 @@ const MAX_LABELS = 100;
 const MAX_LABEL_NAME_LENGTH = 100;
 const MAX_ASSIGNABLE_USERS = 300;
 const MAX_REPOSITORY_LABELS = 1_000;
+const MAX_BRANCH_SUGGESTIONS = 300;
 const USER_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const TEAM_SLUG = /^[A-Za-z0-9_.-]{1,100}$/;
 const NODE_ID = /^[A-Za-z0-9_=-]{1,200}$/;
@@ -274,6 +276,69 @@ export async function mergeGitHubPullRequest(
       message: "Merged, but GitHub could not delete the head branch.",
     };
   }
+}
+
+export async function listGitHubRepositoryBranches(
+  token: string,
+  repository: GitHubRepositoryCoordinates,
+  options: GitHubPullRequestRequestOptions = {},
+) {
+  assertRepositoryCoordinates(repository);
+  const { values, truncated } = await getList(
+    pullRequestClient(token, options),
+    `${repoPath(repository)}/branches`,
+    "load repository branches",
+    MAX_BRANCH_SUGGESTIONS,
+  );
+  const branches = values
+    .map((item) => (isRecord(item) ? stringValue(item.name) : ""))
+    .filter(isPullRequestBranchName);
+  return { branches, truncated };
+}
+
+export async function changeGitHubPullRequestBase(
+  token: string,
+  ref: GitHubPullRequestRef,
+  expectedBaseRef: string,
+  baseRef: string,
+  options: GitHubPullRequestRequestOptions = {},
+) {
+  assertPullRequestRef(ref);
+  if (!isPullRequestBranchName(baseRef) || baseRef === expectedBaseRef) {
+    throw validation("Choose a different target branch in this repository.");
+  }
+  // `expectedBaseRef` is checked, not enforced: GitHub's PATCH has no
+  // expected-base precondition. The uncached read runs immediately before the
+  // write, so only an edit landing between the two is overwritten (last writer
+  // wins), and GitHub's reply can confirm only the base we sent.
+  const client = pullRequestClient(token, { ...options, cache: null });
+  const pull = await loadPullRequestRecord(client, ref);
+  if (pull.state !== "open" || pullRequestState(pull) !== "open") {
+    throw validation("Only open pull requests can change target branch.");
+  }
+  if (!isRecord(pull.base) || pull.base.ref !== expectedBaseRef) {
+    throw validation("The target branch changed. Review the current branch and try again.");
+  }
+  if (!isCrossRepositoryPull(pull) && isRecord(pull.head) && pull.head.ref === baseRef) {
+    throw validation("The source and target branches must be different.");
+  }
+
+  const updated = await sendJson(
+    client,
+    pullPath(ref),
+    `change the target branch of pull request #${ref.number}`,
+    "PATCH",
+    { base: baseRef },
+  );
+  if (
+    !isRecord(updated) ||
+    updated.number !== ref.number ||
+    !isRecord(updated.base) ||
+    updated.base.ref !== baseRef
+  ) {
+    throw new GitHubApiError("GitHub did not confirm the new target branch. Refresh to check it.");
+  }
+  return { baseRef };
 }
 
 const READY_FOR_REVIEW_MUTATION = `mutation MarkReady($id: ID!) {

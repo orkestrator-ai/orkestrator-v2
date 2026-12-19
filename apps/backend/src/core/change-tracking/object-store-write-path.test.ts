@@ -676,12 +676,24 @@ async function longestStall(work: () => Promise<unknown> | unknown): Promise<num
   return longest;
 }
 
-/** Half random, half repetitive: 16 MiB that takes zlib real work. */
+/**
+ * 16 MiB of text-like data, random words from a small vocabulary, which zlib
+ * has to search for matches throughout: real work on every zlib. Half-random,
+ * half-repeated blocks were not. Bun 1.5's zlib deflates them in about 19 ms,
+ * less than twice the capture's own reading and hashing, so the comparison
+ * below stopped telling an off-loop deflate from an on-loop one.
+ */
 function largeBlob(): Buffer {
+  const vocabulary = Array.from(
+    { length: 512 },
+    (_, index) => `${index.toString(36)}${"xyz".slice(0, index % 3)} `,
+  );
+  const picks = randomBytes(64 * 1024);
   const bytes = Buffer.alloc(16 * 1024 * 1024);
-  for (let offset = 0; offset < bytes.length; offset += 8192) {
-    randomBytes(4096).copy(bytes, offset);
-    bytes.fill(offset % 251, offset + 4096, Math.min(offset + 8192, bytes.length));
+  for (let offset = 0, index = 0; offset < bytes.length; index += 2) {
+    const pick =
+      ((picks[index % picks.length]! << 1) | (picks[(index + 1) % picks.length]! & 1)) & 511;
+    offset += bytes.write(vocabulary[pick]!, offset);
   }
   return bytes;
 }

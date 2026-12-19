@@ -9,6 +9,14 @@ export function submittedUserRow(marker: string): ResultCondition {
   return { selector: `${MESSAGE_ROWS}.rounded-xl`, text: marker };
 }
 
+/** The same row while the tab still shows it as a read-only saved preview. */
+export function provisionalUserRow(marker: string): ResultCondition {
+  return {
+    selector: `[data-testid="transcript-region"] [data-chat-message-key] [inert] [data-transcript-item="message"].rounded-xl`,
+    text: marker,
+  };
+}
+
 export function assistantRow(marker: string): string {
   return `${MESSAGE_ROWS}.justify-start:has-text("${marker}")`;
 }

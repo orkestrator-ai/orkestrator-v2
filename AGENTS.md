@@ -1185,7 +1185,7 @@ builds preloads separately from the ESM main process.
 
 ## Docker Base Image
 
-The image is built from `oven/bun:1.4.5-debian`, pinned by its multi-architecture
+The image is built from `oven/bun:1.5.0-debian`, pinned by its multi-architecture
 index digest on both stages, matching the Bun version managed in `mise.toml`
 for development and CI. Refresh the digest deliberately (`docker buildx
 imagetools inspect oven/bun:<tag>`) for a Bun bump or a base security update;
@@ -1913,9 +1913,8 @@ Always add `--parallel` when running a suite directly; a sequential run of
 `tests/` takes roughly three times as long.
 
 **`--parallel` implies `--isolate`.** Each test file gets a fresh module registry,
-which removes the cross-file `mock.module()` leakage described below — but it also
-means a test that only passed because a *sibling* file had mutated a global will
-now fail. That is a real bug being exposed, not a parallelism problem: fix the
+so a test that only passed because a *sibling* file had mutated a global will
+fail. That is a real bug being exposed, not a parallelism problem: fix the
 test to set up what it needs itself. `bridges/claude-bridge/src/routes/events.test.ts`
 is the worked example — it guarded its `globalThis.TransformStream` polyfill with
 `if (!globalThis.TransformStream)`, so it silently depended on another suite
@@ -1929,7 +1928,9 @@ bun test path/to/one.test.ts   # if this fails alone, it was never self-sufficie
 
 ### Bun `mock.module()` Rules
 
-Bun's module mocking is **global at the module-cache level**. In this repo, top-level `mock.module()` calls can leak across test files even when `mock.restore()` is used later.
+Bun 1.5 isolates module mocks between test files. Within one file a
+`mock.module()` replacement still affects other tests sharing that module
+registry, even after `mock.restore()`.
 
 Use this stable pattern:
 

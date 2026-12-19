@@ -1002,9 +1002,14 @@ describe("DesignCanvasTab", () => {
       const layer = (await screen.findAllByRole("button", { name: "target" })).find((button) =>
         button.closest('[role="treeitem"]')?.getAttribute("data-row-key")?.startsWith(frameB),
       )!;
-      Array.from(bridges).find(
+      // Frame B has not rendered yet: no bridge holds its content. More than
+      // one bridge can have rendered it (a remounted frame gets a new one),
+      // and the canvas asks whichever it registered last, so clear them all.
+      const renderedB = Array.from(bridges).filter(
         (candidate) => candidate.renderedContentId === backend.frames.get(frameB)!.contentId,
-      )!.renderedContentId = null;
+      );
+      expect(renderedB.length).toBeGreaterThan(0);
+      for (const bridge of renderedB) bridge.renderedContentId = null;
       fireEvent.click(layer);
       // The user moves on to frame A before B renders.
       fireEvent.click(titleA);

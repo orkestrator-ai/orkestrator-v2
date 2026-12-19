@@ -14,6 +14,7 @@ import {
   settle,
   stopTestNodeNetworks,
   TestNodeNetwork,
+  waitUntil,
   type TestNode,
 } from "./node-network-test-support.js";
 import {
@@ -210,7 +211,23 @@ test("an icon crosses from the leaf once per hash", async () => {
 test("a change in one project is announced by name and read alone; the whole node stays readable", async () => {
   const data = fixture(3, 2);
   const { command, leaf, model } = await connectLeaf(data);
-  await settle(80);
+  // Connecting announces the whole node once its batch window (50 ms) closes.
+  // Take the baseline only after it: while it is still pending, it absorbs
+  // the project change below and the scoped announcement never happens.
+  const wholeNode = () =>
+    summaryChanges(command).filter((change) => change.nodeId === LEAF && !("projectIds" in change))
+      .length;
+  await waitUntil(() => wholeNode() > 0, "the connect announcement");
+  let quiet = summaryChanges(command).length;
+  await waitUntil(async () => {
+    const seen = summaryChanges(command).length;
+    if (seen !== quiet) {
+      quiet = seen;
+      return false;
+    }
+    await Bun.sleep(100);
+    return summaryChanges(command).length === seen;
+  }, "announcements to go quiet");
   const before = summaryChanges(command).length;
   data.rows.get("p2")![1]!.agentActivityState = "working";
   leaf.emit("resource-changed", {
@@ -219,14 +236,9 @@ test("a change in one project is announced by name and read alone; the whole nod
     projectId: "p2",
     revision: 1,
   });
-  for (let attempt = 0; attempt < 40 && summaryChanges(command).length === before; attempt += 1) {
-    await settle(10);
-  }
-  // The announcement may wait out the per-node interval.
-  for (let attempt = 0; attempt < 30 && summaryChanges(command).length === before; attempt += 1) {
-    await Bun.sleep(50);
-  }
-  const change = summaryChanges(command).at(-1)!;
+  // The announcement may wait out the per-node interval (1 s).
+  await waitUntil(() => summaryChanges(command).length > before, "the project announcement");
+  const change = summaryChanges(command)[before]!;
   expect(change).toMatchObject({ nodeId: LEAF, projectIds: ["p2"] });
 
   const partial = (await model.summaries([LEAF], { projectIds: ["p2"] })).nodes[0]!;

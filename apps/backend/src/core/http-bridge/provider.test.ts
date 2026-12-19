@@ -36,6 +36,29 @@ describe("HTTP bridge provider", () => {
     abort: (provider: ReturnType<typeof httpProvider>["provider"]) => provider.abort("session-1"),
   };
 
+  test("Claude liveness never supplies the subsequent state snapshot", async () => {
+    const { provider, requests } = httpProvider((url) =>
+      Response.json(url.endsWith("/liveness") ? { status: "error" } : { status: "running" }),
+    );
+    expect(await provider.sessionLiveness!("s/1")).toBe("error");
+    expect(await provider.status("s/1")).toBe("running");
+    expect(requests.map(({ url }) => url)).toEqual([
+      "http://claude.test/session/s%2F1/liveness",
+      "http://claude.test/session/s%2F1",
+    ]);
+  });
+
+  test("only absent routes allow fallback after a Claude liveness request", async () => {
+    for (const status of [404, 405]) {
+      const { provider } = httpProvider(() => new Response(null, { status }));
+      expect(await provider.sessionLiveness!("s")).toBeUndefined();
+    }
+    for (const status of [200, 503]) {
+      const { provider } = httpProvider(() => Response.json({}, { status }));
+      await expect(provider.sessionLiveness!("s")).rejects.toThrow(ProviderUnavailableError);
+    }
+  });
+
   test("creates sessions with authenticated, agent-specific payloads", async () => {
     const { provider, requests } = httpProvider(() => Response.json({ sessionId: "session-1" }));
 

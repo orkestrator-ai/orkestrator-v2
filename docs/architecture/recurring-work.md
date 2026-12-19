@@ -67,17 +67,20 @@ content-free. It is served by the
 `get_recurring_work_diagnostics` command and the `recurringWork` block of the
 gateway's `/__orkestrator/metrics`.
 
-`caches` reports the in-memory caches nothing else counts, so a soak can tell
+`caches` reports cache statistics from memory, so a soak can tell
 a cache that tracks live environments and sessions from one that grows with
 every one ever seen. Owners register a source with `addCacheSource(name,
-source)` while they live, and the registry sums sources of one name:
+source)` while they live, and the registry sums sources of one name. A
+source's `cacheGauges()` are levels that can fall again; its optional
+`cacheCounters()` are run totals that only rise (evictions, hits), reported
+as the entry's `counters` so a soak's trend never reads them as growth:
 
 | Name | Owner | Gauges |
 | --- | --- | --- |
 | `storage-row-cache` | each open `StorageDatabase` connection (`openBackendDatabase`, the change ledger) | `connections`, `stores`, `rows`, `bytes` (serialized length) |
 | `worktree-snapshots` | `DiffStatsTracking` | diff-stats entries, file-tree lineages and retained bodies, ad hoc reads, and the tracker's per-environment maps |
 | `local-git-scan` | `DiffStatsTracking` (the module cache) | `worktrees`, `counts` |
-| `native-projection` | `NativeAgentService` | the size of every per-session map of the transcript projection, and the bytes its bounded caches charge |
+| `native-projection` | `NativeAgentService` | the size of every per-session map of the transcript projection, the bytes its bounded caches charge, and [saved preview counts and bytes](native-transcripts.md#restart-previews-display-tails); counters for preview evictions and first reads |
 | `change-tracking` | `ChangeTrackingService` | worktree owners, evidence sources, pending pulls and deleted-environment fences |
 
 Field names are compiled-in identifiers: the registry drops any field that is

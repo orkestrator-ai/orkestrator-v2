@@ -74,8 +74,10 @@ export {
 export {
   addGitHubPullRequestComment,
   addGitHubPullRequestReviewComment,
+  changeGitHubPullRequestBase,
   changeGitHubPullRequestLabel,
   listGitHubRepositoryAssignableUsers,
+  listGitHubRepositoryBranches,
   listGitHubRepositoryLabels,
   mergeGitHubPullRequest,
   replyGitHubPullRequestReviewThread,

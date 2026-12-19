@@ -35,13 +35,13 @@ function registry(tags: Record<string, string>): typeof fetch {
   return mock(async () => Response.json(tags)) as unknown as unknown as typeof fetch;
 }
 
-// ZIP containing bun-linux-x64/bun, a shell script printing 1.4.5.
+// ZIP containing bun-linux-x64/bun, a shell script printing 1.5.0.
 const zip = Buffer.from(
-  "UEsDBBQAAAAAAAAAIQAjL24uFQAAABUAAAARAAAAYnVuLWxpbnV4LXg2NC9idW4jIS9iaW4vc2gKZWNobyAxLjQuNQpQSwECFAMUAAAAAAAAACEAIy9uLhUAAAAVAAAAEQAAAAAAAAAAAAAAgAEAAAAAYnVuLWxpbnV4LXg2NC9idW5QSwUGAAAAAAEAAQA/AAAARAAAAAAA",
+  "UEsDBBQAAAAAAAAAIQADvKXrFQAAABUAAAARAAAAYnVuLWxpbnV4LXg2NC9idW4jIS9iaW4vc2gKZWNobyAxLjUuMApQSwECFAMUAAAAAAAAACEAA7yl6xUAAAAVAAAAEQAAAAAAAAAAAAAAgAEAAAAAYnVuLWxpbnV4LXg2NC9idW5QSwUGAAAAAAEAAQA/AAAARAAAAAAA",
   "base64",
 );
 const pins = {
-  version: "1.4.5",
+  version: "1.5.0",
   sha256: { "bun-linux-x64.zip": createHash("sha256").update(zip).digest("hex") },
 };
 const host: BunHost = { platform: "linux", arch: "x64", avx2: true, musl: false };
@@ -106,6 +106,7 @@ function runner(
 async function setup(
   options: {
     currentVersion?: string;
+    currentBunVersion?: string;
     portable?: boolean;
     bunPins?: unknown;
     host?: BunHost;
@@ -125,7 +126,7 @@ async function setup(
       version: 1,
       dataDir,
       bun: "/usr/local/bin/bun",
-      bunVersion: "1.4.3",
+      bunVersion: options.currentBunVersion ?? "1.4.3",
       args: [],
       installedAt: "2026-10-16T00:00:00Z",
     });
@@ -311,24 +312,26 @@ describe("createStandaloneUpdater", () => {
     expect(new Set(binaries)).toEqual(new Set(["/usr/local/bin/bun"]));
   });
 
-  test("verifies and probes the release Bun before the frozen install, smoke and toolchain", async () => {
+  test("2.42.1-beta provisions Bun 1.5.0 from 1.4.5 before the frozen install, smoke and toolchain", async () => {
     const urls: string[] = [];
     const { layout, service, shutdown, binaries, calls } = await setup({
-      engines: ">=1.4.5",
+      currentVersion: "2.42.1-beta",
+      currentBunVersion: "1.4.5",
+      engines: ">=1.5.0",
       bunPins: pins,
       fetchImpl: (async (url: string) => {
         urls.push(url);
         return new Response(zip);
       }) as typeof fetch,
     });
-    await activateRelease(layout, "2.21.1");
-    const job = service.requestUpdate({ requestedVersion: "2.22.0" });
+    await activateRelease(layout, "2.42.1-beta");
+    const job = service.requestUpdate({ requestedVersion: "2.42.2-beta" });
     await until(() => shutdown.mock.calls.length > 0 || service.job(job.id)?.state === "failed");
     expect(service.job(job.id)?.error).toBeFalsy();
     expect(urls).toEqual([
-      "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip",
+      "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip",
     ]);
-    const bun = path.join(layout.root, "bun/1.4.5/bun");
+    const bun = path.join(layout.root, "bun/1.5.0/bun");
     expect(calls[1]).toEqual(["--version"]);
     expect(calls[2]).toContain("--frozen-lockfile");
     expect(calls[3]?.[1]).toBe("--version");
@@ -342,16 +345,16 @@ describe("createStandaloneUpdater", () => {
     ]);
     expect(readServiceConfig(layout)).toMatchObject({
       bun,
-      bunVersion: "1.4.5",
+      bunVersion: "1.5.0",
       rollbackTarget: {
-        version: "2.21.1",
+        version: "2.42.1-beta",
         bun: "/usr/local/bin/bun",
-        bunVersion: "1.4.3",
+        bunVersion: "1.4.5",
         args: [],
       },
     });
-    expect(linkedVersion(layout.previous)).toBe("2.21.1");
-    expect(linkedVersion(layout.current)).toBe("2.22.0");
+    expect(linkedVersion(layout.previous)).toBe("2.42.1-beta");
+    expect(linkedVersion(layout.current)).toBe("2.42.2-beta");
     expect(existsSync(layout.restartMarker)).toBe(true);
     expect(shutdown).toHaveBeenCalledTimes(1);
   });
@@ -359,7 +362,7 @@ describe("createStandaloneUpdater", () => {
   test("cancel keeps the old config, a cached retry selects Bun again and the next release reuses it", async () => {
     const fetchImpl = mock(async () => new Response(zip));
     const options = {
-      engines: ">=1.4.5",
+      engines: ">=1.5.0",
       bunPins: pins,
       fetchImpl: fetchImpl as unknown as typeof fetch,
     };
@@ -376,7 +379,7 @@ describe("createStandaloneUpdater", () => {
     expect(calls.filter((args) => args[0] === "install")).toHaveLength(2);
     // The retry reuses the Bun the cancelled job verified and published.
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const bun = path.join(layout.root, "bun/1.4.5/bun");
+    const bun = path.join(layout.root, "bun/1.5.0/bun");
     expect(readServiceConfig(layout)?.bun).toBe(bun);
     cleanups.pop()!();
     fetchImpl.mockClear();
@@ -417,17 +420,17 @@ describe("createStandaloneUpdater", () => {
   });
 
   test("a downgrade, a re-upgrade and the next update leave a rollback to the last runtime", async () => {
-    const options = { engines: ">=1.4.5", bunPins: pins };
+    const options = { engines: ">=1.5.0", bunPins: pins };
     const first = await setup({ ...options, currentVersion: "2.22.0" });
     const { layout } = first;
-    const y = path.join(layout.root, "bun/1.4.5/bun");
+    const y = path.join(layout.root, "bun/1.5.0/bun");
     // 2.22.0 ran on x. `service install 2.21.1` moved to y (as the installer does).
     await activateRelease(layout, "2.22.0");
     await writeServiceConfig(layout, {
       version: 1,
       dataDir,
       bun: "/x/bun",
-      bunVersion: "1.4.6",
+      bunVersion: "1.5.1",
       args: ["--x-flag"],
       installedAt: "2026-10-16T00:00:00Z",
     });
@@ -435,12 +438,12 @@ describe("createStandaloneUpdater", () => {
     const rollbackTarget = nextRollbackTarget(layout, reinstalled, "2.22.0", "2.21.1");
     await activateRelease(layout, "2.21.1");
     await mkdir(path.dirname(y), { recursive: true });
-    await writeFile(y, "#!/bin/sh\necho 1.4.5\n", { mode: 0o700 });
+    await writeFile(y, "#!/bin/sh\necho 1.5.0\n", { mode: 0o700 });
     await writeServiceConfig(layout, {
       version: 1,
       dataDir,
       bun: y,
-      bunVersion: "1.4.5",
+      bunVersion: "1.5.0",
       args: [],
       rollbackTarget,
       installGeneration: "reinstall",
@@ -463,15 +466,15 @@ describe("createStandaloneUpdater", () => {
     }
     expect(readServiceConfig(layout)).toMatchObject({
       bun: y,
-      bunVersion: "1.4.5",
-      rollbackTarget: { version: "2.22.0", bun: y, bunVersion: "1.4.5", args: [] },
+      bunVersion: "1.5.0",
+      rollbackTarget: { version: "2.22.0", bun: y, bunVersion: "1.5.0", args: [] },
     });
   });
 
   test("a failed activation withdraws the restart and leaves the running release selected", async () => {
     const fetchImpl = mock(async () => new Response(zip));
     const { layout, service, shutdown } = await setup({
-      engines: ">=1.4.5",
+      engines: ">=1.5.0",
       bunPins: pins,
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
@@ -493,12 +496,12 @@ describe("createStandaloneUpdater", () => {
     service.requestUpdate({ requestedVersion: "2.22.0" });
     await until(() => shutdown.mock.calls.length > 0);
     expect(linkedVersion(layout.current)).toBe("2.22.0");
-    expect(readServiceConfig(layout)?.bun).toBe(path.join(layout.root, "bun/1.4.5/bun"));
+    expect(readServiceConfig(layout)?.bun).toBe(path.join(layout.root, "bun/1.5.0/bun"));
   });
 
   test("an unwritable restart marker fails before anything is switched", async () => {
     const { layout, service, shutdown } = await setup({
-      engines: ">=1.4.5",
+      engines: ">=1.5.0",
       bunPins: pins,
       fetchImpl: (async () => new Response(zip)) as unknown as typeof fetch,
     });
@@ -571,7 +574,7 @@ describe("createStandaloneUpdater", () => {
     const retryHeld = new Promise<void>((resolve) => (releaseRetry = resolve));
     let frozen = 0;
     const { layout, service, shutdown } = await setup({
-      engines: ">=1.4.5",
+      engines: ">=1.5.0",
       bunPins: pins,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       beforeFrozen: async () => {
@@ -611,14 +614,14 @@ describe("createStandaloneUpdater", () => {
     },
     { error: "Unsupported Bun platform", host: { ...host, arch: "s390x" } },
     { error: "no matching Bun pin", bunPins: null, reason: "missing pins" },
-    { error: "no matching Bun pin", bunPins: { ...pins, version: "1.4.6" }, reason: "pin drift" },
+    { error: "no matching Bun pin", bunPins: { ...pins, version: "1.5.1" }, reason: "pin drift" },
     { error: "SHA-256 pin", bunPins: { ...pins, sha256: {} } },
-    { error: "did not report version", probeVersion: "1.4.50" },
+    { error: "did not report version", probeVersion: "1.5.0-canary" },
     { error: "worker image", portable: true },
   ]) {
     test(`fails before switching or restarting on ${failure.reason ?? failure.error}`, async () => {
       const { layout, service, shutdown, calls } = await setup({
-        engines: ">=1.4.5",
+        engines: ">=1.5.0",
         bunPins: pins,
         ...failure,
         fetchImpl: (async () =>

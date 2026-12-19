@@ -39,6 +39,12 @@ export interface RestorePlaceAfterHistoryDropInput {
   sessionKey: string;
   /** The rendered display rows. */
   messages: readonly NativeMessage[];
+  /**
+   * The rows are a saved preview with no paging metadata of their own. They
+   * neither start a recovery nor count as the first tail, so a remounted
+   * reader's anchor stays pending until the provider's own tail arrives.
+   */
+  provisional?: boolean;
   controller: ReaderPlaceSource;
   /** A history page (any) is in flight. */
   loading: boolean;
@@ -92,6 +98,7 @@ function sourceHead(messages?: readonly NativeMessage[]): string | undefined {
 export function useRestorePlaceAfterHistoryDrop({
   sessionKey,
   messages,
+  provisional = false,
   controller,
   loading,
   canLoadEarlier,
@@ -130,7 +137,7 @@ export function useRestorePlaceAfterHistoryDrop({
   // that were on screen (it is recaptured only once scrolling goes idle).
   useLayoutEffect(() => {
     const previous = previousRef.current;
-    previousRef.current = { sessionKey, messages };
+    if (!provisional) previousRef.current = { sessionKey, messages };
     const restoration = restorationRef.current;
     if (restoration) {
       if (
@@ -157,6 +164,7 @@ export function useRestorePlaceAfterHistoryDrop({
       return;
     }
     if (
+      provisional ||
       (previous && previous.sessionKey !== sessionKey) ||
       previous?.messages === messages ||
       messages.length === 0 ||
@@ -183,7 +191,17 @@ export function useRestorePlaceAfterHistoryDrop({
       pages: 0,
       emptyPages: 0,
     });
-  }, [canLoadEarlier, controller, finish, messages, scrollToIndex, sessionKey, track, view]);
+  }, [
+    canLoadEarlier,
+    controller,
+    finish,
+    messages,
+    provisional,
+    scrollToIndex,
+    sessionKey,
+    track,
+    view,
+  ]);
 
   // One page at a time, until the part is back or there is nothing left to page.
   // The head is read from the last commit rather than depended on, so a poll

@@ -102,7 +102,7 @@ async function setup(options: {
       installGeneration: options.installGeneration,
       dataDir,
       bun: options.bun ?? process.execPath,
-      bunVersion: options.bun ? "1.4.5" : Bun.version,
+      bunVersion: options.bun ? "1.5.0" : Bun.version,
       args: options.args ?? [],
       ...(options.rollbackTarget ? { rollbackTarget: options.rollbackTarget } : {}),
     }),
@@ -267,8 +267,8 @@ describe("orkestrator-launcher", () => {
           dataDir,
           args: [],
           bun: next,
-          bunVersion: "1.4.5",
-          rollbackTarget: { version: "1.0.0", args: [], bun: old, bunVersion: "1.4.4" },
+          bunVersion: "1.5.0",
+          rollbackTarget: { version: "1.0.0", args: [], bun: old, bunVersion: "1.4.5" },
         }),
       );
       await setup({ current: "1.0.0", previous: "1.0.0", bun: old });
@@ -283,7 +283,7 @@ describe("orkestrator-launcher", () => {
         boots.flatMap((name) => [`${name} toolchain`, `${name} serve`]),
       );
       expect(readJson(path.join(root, "service.json"))).toMatchObject(
-        mode === "good" ? { bun: next, bunVersion: "1.4.5" } : { bun: old, bunVersion: "1.4.4" },
+        mode === "good" ? { bun: next, bunVersion: "1.5.0" } : { bun: old, bunVersion: "1.4.5" },
       );
     },
     30_000,
@@ -353,14 +353,14 @@ describe("orkestrator-launcher", () => {
       previous: "1.0.0",
       bun: files.next,
       args: ["--new-flag"],
-      rollbackTarget: { version: "1.0.0", args: [], bun: files.old, bunVersion: "1.4.4" },
+      rollbackTarget: { version: "1.0.0", args: [], bun: files.old, bunVersion: "1.4.5" },
     });
     const state = () => readJson(path.join(root, "launcher-state.json"));
     await until(() => state()?.lastReadyVersion === "1.0.0");
     expect(invocations()).toEqual(["old toolchain", "old serve"]);
     expect(readJson(path.join(root, "service.json"))).toMatchObject({
       bun: files.old,
-      bunVersion: "1.4.4",
+      bunVersion: "1.4.5",
       args: ["--new-flag"],
     });
   }, 30_000);
@@ -375,7 +375,7 @@ describe("orkestrator-launcher", () => {
       previous: "1.0.0",
       bun: files.next,
       args: ["--new-flag"],
-      rollbackTarget: { version: "1.0.0", args: [], bun: files.old, bunVersion: "1.4.4" },
+      rollbackTarget: { version: "1.0.0", args: [], bun: files.old, bunVersion: "1.4.5" },
       blockServiceWrite: true,
     });
     const state = () => readJson(path.join(root, "launcher-state.json"));
@@ -400,7 +400,7 @@ describe("orkestrator-launcher", () => {
       previous: "2.0.0",
       lastReady: "2.0.0",
       bun: files.y,
-      rollbackTarget: { version: "2.0.0", args: [], bun: files.y, bunVersion: "1.4.5" },
+      rollbackTarget: { version: "2.0.0", args: [], bun: files.y, bunVersion: "1.5.0" },
     });
     const state = () => readJson(path.join(root, "launcher-state.json"));
     await until(() => !!state()?.rollback && state()?.bootFailure === null);
@@ -431,8 +431,8 @@ export const runClientProcess = async (argv) => { console.log("bundle " + argv[0
     for (const record of [
       null,
       "{not json",
-      JSON.stringify({ bun: path.join(root, "deleted/bun"), bunVersion: "1.4.5" }),
-      JSON.stringify({ bun: "relative/bun", bunVersion: "1.4.5" }),
+      JSON.stringify({ bun: path.join(root, "deleted/bun"), bunVersion: "1.5.0" }),
+      JSON.stringify({ bun: "relative/bun", bunVersion: "1.5.0" }),
       JSON.stringify({ bun: 42 }),
       "null",
     ]) {

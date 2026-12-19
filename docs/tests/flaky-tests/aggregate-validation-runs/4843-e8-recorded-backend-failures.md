@@ -247,3 +247,24 @@ An independent `mise run test:logged -- --name listener-2416 --show-output -- bu
 also passed all 26 tests with 83 assertions in 891 ms.
 `mise run flaky:recurrence -- 4843 --base d25af9262 --registry-ref origin/main`
 confirmed the case is open.
+
+## 2026-12-19 · Bun 1.5.0 upgrade review on macOS arm64
+
+On `upgrade-bun-version-6d1df970162d-r1` at `45cd4cd79` (base `e451e8e1e`),
+running Bun 1.5.0,
+`mise run test:logged -- --name final-default-tests -- mise run test` failed
+in one of nine groups. The contention-sensitive workspace group had four
+worker slots and reported 970 passed, one failed and three skipped across
+37 files in 36.2 s. The backend task within it reported 783 passed, one
+failed and three skipped. All other groups passed, including the main
+workspace group (49,243 passed).
+
+`LoopbackListenerOwnership on this host > attributes a real :: listener and refuses another environment`
+in `apps/backend/src/core/previews/listener-ownership.test.ts:509` received
+`unattributed` where it expected `this-environment` after 121.23 ms. This is
+the same assertion and the same result as the 2026-12-16 observation, now on
+Bun 1.5.0. The log again did not capture the listener enumeration duration or
+its exit status.
+
+The runner's one-worker retry of the owning file passed in 1.1 s.
+`mise run flaky:recurrence -- 4843 --base e451e8e1e` reported the case open.

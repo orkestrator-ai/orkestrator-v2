@@ -85,6 +85,24 @@ function setFilePatch(
   return next;
 }
 
+/** Drops every cached patch of one pull request. */
+function withoutPullRequestPatches(
+  map: Map<string, GitHubPullRequestFilePatch>,
+  pullRequestKey: string,
+): Map<string, GitHubPullRequestFilePatch> {
+  const prefix = `${pullRequestKey}\u0000`;
+  let next: Map<string, GitHubPullRequestFilePatch> | null = null;
+  for (const key of map.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    next ??= new Map(map);
+    next.delete(key);
+  }
+  return next ?? map;
+}
+
+/** A search qualifier on the base branch, whose membership a retarget changes. */
+const BASE_QUALIFIER = /(^|\s)-?base:/i;
+
 /** Drops a pull request's patches from earlier comparisons. */
 function withoutStalePatches(
   map: Map<string, GitHubPullRequestFilePatch>,
@@ -218,6 +236,11 @@ export interface PullRequestsState {
       projectId?: string;
     },
   ) => Promise<GitHubPullRequestMergeResult>;
+  changeBase: (
+    ref: GitHubPullRequestRef,
+    expectedBaseRef: string,
+    baseRef: string,
+  ) => Promise<void>;
   updateState: (ref: GitHubPullRequestRef, action: GitHubPullRequestStateAction) => Promise<void>;
   addComment: (ref: GitHubPullRequestRef, body: string) => Promise<GitHubPullRequestComment>;
   editComment: (
@@ -472,13 +495,32 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
     const requestSequence: RequestSequence = new Map();
     const fingerprints: Fingerprints = new WeakMap();
     const fileListReads = new Map<string, Promise<void>>();
+    /** Arguments of each list read, so a retarget can re-issue it. */
+    const listArgs = new Map<
+      string,
+      { projectId: string; filter: GitHubPullRequestListFilter; query: string }
+    >();
+    /**
+     * Pull requests whose target changed and which have not had a detail
+     * snapshot since: mergeability stays `unknown` until one lands, so a read
+     * an edit supersedes is retried once the edits settle.
+     */
+    const baseRefreshPending = new Set<string>();
     /** The scope's node's GitHub commands (the named exports on the app's command scope). */
     const api = () => backendApiForScope(scope, createGithubPullRequestsApi, backend);
     const reloadDetail = (ref: GitHubPullRequestRef) => get().loadDetail(ref);
-    const reloadTimelineIfLoaded = (ref: GitHubPullRequestRef) =>
-      get().timelines.has(gitHubPullRequestKey(ref)) ? get().loadTimeline(ref) : Promise.resolve();
-    const reloadFilesIfLoaded = (ref: GitHubPullRequestRef) =>
-      get().files.has(gitHubPullRequestKey(ref)) ? get().loadFiles(ref) : Promise.resolve();
+    const reloadTimelineIfLoaded = (ref: GitHubPullRequestRef) => {
+      const key = gitHubPullRequestKey(ref);
+      return get().timelines.has(key) || get().loading.has(resourceKey("timeline", key))
+        ? get().loadTimeline(ref)
+        : Promise.resolve();
+    };
+    const reloadFilesIfLoaded = (ref: GitHubPullRequestRef) => {
+      const key = gitHubPullRequestKey(ref);
+      return get().files.has(key) || get().loading.has(resourceKey("files", key))
+        ? get().loadFiles(ref)
+        : Promise.resolve();
+    };
 
     // Keep the authoritative toggle fields while edits are in flight. A poll
     // replaces that base and renders every pending edit over the new snapshot.
@@ -495,11 +537,13 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
       return detail;
     };
     const applySnapshot = (key: string, detail: GitHubPullRequestDetail) => {
+      baseRefreshPending.delete(key);
       const active = editing.get(key);
       if (active) active.base = detail;
       return overlay(key, detail);
     };
     const toggle = (
+      ref: GitHubPullRequestRef,
       key: string,
       mutationKeys: string[],
       edit: DetailEdit,
@@ -546,7 +590,12 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
             loading: without(state.loading, loadKey),
             mutations: new Set([...state.mutations].filter((item) => !otherKeys.includes(item))),
           }));
-          if (active.pending.size === 0) editing.delete(key);
+          if (active.pending.size === 0) {
+            editing.delete(key);
+            // The edit discarded any detail read in flight. After a retarget
+            // that read was the one meant to report fresh mergeability.
+            if (baseRefreshPending.has(key)) void reloadDetail(ref);
+          }
         }
       });
     };
@@ -667,6 +716,13 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
 
       loadList: (projectId, filter, query = "", options) => {
         const key = pullRequestListKey(projectId, filter, query);
+        listArgs.delete(key);
+        listArgs.set(key, { projectId, filter, query });
+        while (listArgs.size > MAX_CACHED_PULL_REQUEST_LISTS * 2) {
+          const oldest = listArgs.keys().next().value;
+          if (oldest === undefined) break;
+          listArgs.delete(oldest);
+        }
         return runConditionalLoad(
           set,
           get,
@@ -694,15 +750,111 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
 
       merge: (ref, options) =>
         runMutation(set, get, `merge:${gitHubPullRequestKey(ref)}`, async () => {
+          if (get().mutations.has(`base:${gitHubPullRequestKey(ref)}`)) {
+            throw new Error("Wait for the target branch change to finish.");
+          }
           const result = await api().mergeGitHubPullRequest(ref, options);
           void Promise.all([reloadDetail(ref), reloadTimelineIfLoaded(ref)]);
           return result;
         }),
 
+      changeBase: (ref, expectedBaseRef, baseRef) => {
+        const key = gitHubPullRequestKey(ref);
+        return runMutation(set, get, `base:${key}`, async () => {
+          if (get().mutations.has(`merge:${key}`)) {
+            throw new Error("A merge is already in progress.");
+          }
+          // A state change's reply is a whole snapshot that may predate this
+          // write, so the two never overlap (either order).
+          if (get().mutations.has(`state:${key}`)) {
+            throw new Error("Wait for the pull request state change to finish.");
+          }
+          let updated: { baseRef: string };
+          try {
+            updated = await api().changeGitHubPullRequestBase(ref, expectedBaseRef, baseRef);
+          } catch (error) {
+            // Another viewer may have changed the destination before our write.
+            void reloadDetail(ref);
+            throw error;
+          }
+          const filesLoadKey = resourceKey("files", key);
+          const hadFiles = get().files.has(key) || get().loading.has(filesLoadKey);
+          const rereadLists: string[] = [];
+          // The PATCH confirmed the branch. Keep it even if a follow-up read
+          // fails, but never offer a merge using the old comparison's checks.
+          baseRefreshPending.add(key);
+          set((state) => {
+            const lists = new Map(state.lists);
+            let loading = state.loading;
+            const listKeys = new Set(state.lists.keys());
+            for (const loadKey of state.loading) {
+              if (loadKey.startsWith("list:")) listKeys.add(loadKey.slice("list:".length));
+            }
+            for (const listKey of listKeys) {
+              const loadKey = resourceKey("list", listKey);
+              const list = state.lists.get(listKey);
+              // A first read has no cached repository yet; it may hold this PR.
+              if (
+                list &&
+                gitHubPullRequestKey({ ...list.repository, number: ref.number }) !== key
+              ) {
+                continue;
+              }
+              const contains = list?.pullRequests.some((item) => item.number === ref.number);
+              const qualified = BASE_QUALIFIER.test(listArgs.get(listKey)?.query ?? "");
+              if (!contains && !qualified && !state.loading.has(loadKey)) continue;
+              // Discard reads that started before the write.
+              nextRequest(requestSequence, loadKey);
+              loading = without(loading, loadKey);
+              if (listArgs.has(listKey)) rereadLists.push(listKey);
+              if (!list || !contains) continue;
+              lists.set(listKey, {
+                ...list,
+                pullRequests: list.pullRequests.map((item) =>
+                  item.number === ref.number ? { ...item, baseRef: updated.baseRef } : item,
+                ),
+              });
+            }
+            // The cached diff compares against the old target: drop it so the
+            // Code tab cannot act on it while the new comparison loads.
+            const files = mapWithout(state.files, key);
+            return {
+              ...patchDetail(state, key, (detail) => ({
+                ...detail,
+                baseRef: updated.baseRef,
+                mergeability: "unknown",
+              })),
+              lists,
+              loading,
+              files,
+              filePatches: withoutPullRequestPatches(state.filePatches, key),
+            };
+          });
+          // Re-read affected lists so GitHub recomputes membership (base
+          // qualifiers) and a first read cannot publish the old target.
+          for (const listKey of rereadLists) {
+            const args = listArgs.get(listKey);
+            if (!args) continue;
+            void get().loadList(args.projectId, args.filter, args.query, {
+              background: get().lists.has(listKey),
+            });
+          }
+          void Promise.all([
+            reloadDetail(ref),
+            reloadTimelineIfLoaded(ref),
+            hadFiles ? get().loadFiles(ref) : Promise.resolve(),
+          ]);
+        });
+      },
+
       updateState: (ref, action) =>
         runMutation(set, get, `state:${gitHubPullRequestKey(ref)}`, async () => {
-          const detail = await api().updateGitHubPullRequestState(ref, action);
           const key = gitHubPullRequestKey(ref);
+          if (get().mutations.has(`base:${key}`)) {
+            throw new Error("Wait for the target branch change to finish.");
+          }
+          const detail = await api().updateGitHubPullRequestState(ref, action);
+          baseRefreshPending.delete(key);
           // Invalidate overlapping reads so a stale poll cannot overwrite this.
           nextRequest(requestSequence, resourceKey("detail", key));
           set((state) => ({
@@ -868,6 +1020,7 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
         );
         if (logins.size === 0) return;
         await toggle(
+          ref,
           key,
           Array.from(logins, (login) => `reviewers:${key}:${login}`),
           (detail) => ({
@@ -894,6 +1047,7 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
         const key = gitHubPullRequestKey(ref);
         const isTouched = (entry: GitHubPullRequestLabel) => entry.name === name;
         await toggle(
+          ref,
           key,
           [`labels:${key}:${name}`],
           (detail) => ({

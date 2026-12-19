@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut an Orkestrator desktop release - bump the version through a PR, build and upload macOS on this Mac and Linux on beelink, beelink2 or omarchy-hp in parallel to the draft GitHub release, write release notes, then publish to GitHub and npm. Use when asked to cut a release, bump/roll the version, build release packages, or publish a release, whether run directly by a user or as a worker under an Orkestrator coordinator.
+description: Cut an Orkestrator desktop release - bump the version through a PR, build and upload macOS on this Mac and Linux on the release builder (omarchy-hp) in parallel to the draft GitHub release, write release notes, then publish to GitHub and npm. Use when asked to cut a release, bump/roll the version, build release packages, or publish a release, whether run directly by a user or as a worker under an Orkestrator coordinator.
 ---
 
 # Orkestrator release
@@ -23,7 +23,8 @@ to end:
 
 1. Run the preflight, open the version-bump PR, then ask to merge it. No CI wait.
 2. Once merged, start the macOS build in the background. When it has pushed the tag
-   and created the draft, start the Linux build on beelink, beelink2 or omarchy-hp. Both run in parallel.
+   and created the draft, start the Linux build on the release builder, `omarchy-hp`,
+   with `mise run release:linux -- build`. Both run in parallel.
 3. While they build, write the release notes onto the draft.
 4. When both have uploaded, verify the draft, then publish (GitHub + npm).
 
@@ -35,6 +36,11 @@ older text in AGENTS.md or `docs/development/releasing.md` says.
 
 Run long work (builds, publish) as background tasks with a log and `EXIT=`, so it
 keeps going while you wait for the user and re-invokes you when it exits.
+
+Keep every log and the release notes in `~/.cache/orkestrator-release-notes/`,
+outside the checkout. Create it in the preflight (`mkdir -p`) and stop if that
+fails: a redirect into a missing directory fails before the command starts, and
+no `EXIT=` line is ever written for a poll to find.
 
 ## Reaching the user
 
@@ -49,19 +55,25 @@ matches how you were started:
 put the request or URL in your reply and end the turn. They answer in the session.
 They can run commands themselves with a `!` prefix, e.g. `! bunx npm login`.
 
-**Running as a worker under an Orkestrator coordinator** (the release task came to
-you as agent mail from the coordinator, and you have its `send_message` tool): the
-user is in the coordinator's session, not yours. `send_message` the request or URL
+**Running as a worker under an Orkestrator coordinator**: the release task came
+from a coordinator, either as this environment's initial prompt, which starts with
+an `<orkestrator-coordinator-delegation>` block naming the coordinator and telling
+you to report through Orkestrator mail, or as agent mail from the coordinator. You
+have its `send_message` tool. The user is in the coordinator's session, not yours. `send_message` the request or URL
 to `toEnvironmentId: "coordinator"`, then end the turn straight away - mail a worker
 sends mid-turn is held until its turn ends. You resume on the coordinator's reply or
 when a background task exits. Ask the coordinator to relay commands the user must
 run in their own terminal (e.g. `bunx npm login`) rather than with `!`.
 
-If you can't tell which applies, treat it as a direct run.
+Only when there is neither a delegation block nor coordinator mail, treat it as a
+direct run.
 
-**Coordinators briefing a release worker:** let the worker open the bump PR.
-Relay the URL to the user. Don't ask for the branch back. Create PR opens only
-one PR per environment, and a reused release environment already has one.
+**Coordinators briefing a release worker:** don't ask for the branch back.
+Create PR opens only one PR per environment, and a reused release environment
+already has one. The worker sends you either the PR's URL or, when its launch
+tells it not to open pull requests (every delegated launch does today), a GitHub
+link that opens the PR form for its pushed branch. Relay it to the user with the
+request to open the PR (for a link) and merge it.
 
 ### Tailscale SSH approval links: always post them in the conversation
 
@@ -76,6 +88,7 @@ or any ad-hoc `ssh omarchy-hp` - do this:
    is still connected and waiting.
 
    ```bash
+   mkdir -p ~/.cache/orkestrator-release-notes || exit 1   # stop if this fails
    F=~/.cache/orkestrator-release-notes/linux-<mode>.log
    mise run release:linux -- check > "$F" 2>&1; echo "EXIT=$?" >> "$F"   # background
    ```
@@ -108,10 +121,21 @@ Surface everything that needs the user up front, so it is sorted while the PR
 merges rather than blocking the end:
 
 ```bash
+git status --porcelain                            # must print nothing: the bump starts from a clean checkout
+mkdir -p ~/.cache/orkestrator-release-notes       # logs and notes live here; stop if it fails
 gh auth status | head -3                          # dispatching the npm workflow needs write access
 tailscale status | head -1                        # "Tailscale is stopped" after a network change
-timeout 25 ssh -A -o BatchMode=yes -o ConnectTimeout=15 omarchy-hp 'echo reachable'
 ```
+
+Then check the Linux builder with `mise run release:linux -- check` as a
+**background task**, exactly as in "Tailscale SSH approval links" above (log,
+bounded poll for the link, post it, end the turn). Never run it, or a bare `ssh`,
+in the foreground or under a short `timeout`: the approval link dies with the
+connection, so the user must get it while that attempt is still waiting.
+
+- `git status --porcelain` lists anything: stop and ask the user. Never commit,
+  stash or discard someone else's changes; run the release from a clean checkout
+  (for example a fresh `git worktree add --detach <dir> origin/main`).
 
 - npm needs no login on this path: the "Publish npm package" GitHub workflow
   publishes with trusted publishing (section 6). Run `bunx npm whoami` (logins
@@ -126,45 +150,90 @@ timeout 25 ssh -A -o BatchMode=yes -o ConnectTimeout=15 omarchy-hp 'echo reachab
   `npm-publish`. If not, send the user to the "Publishing the npm package from
   GitHub" setup in `docs/development/releasing.md`; do not change those
   settings yourself.
-- `tailscale status` says stopped, or `beelink`, `beelink2` or `omarchy-hp` doesn't resolve: **ask the user**
-  to turn Tailscale on.
+- `tailscale status` says stopped, or `omarchy-hp` doesn't resolve: **ask the user**
+  to turn Tailscale on. `omarchy-hp` is the only release builder; don't try other
+  tailnet machines.
 - ssh prints `# Tailscale SSH requires an additional check` and a
   `https://login.tailscale.com/a/...` URL: post that exact URL in the conversation
   and end the turn, following "Tailscale SSH approval links" above. Each new
   connection can ask again; an approval for an earlier attempt doesn't cover the
-  next, so re-test after they approve. Always wrap ssh in `timeout` (or run it as
-  a background task): without it an unapproved check blocks the call until the
-  tool timeout.
+  next, so re-test after they approve. Always run the check as a background task:
+  in the foreground an unapproved check blocks the call until the tool timeout.
 
 ## 1. Set the version (Mac)
 
 Pick the version with the user (e.g. minor alpha from `2.23.0` -> `2.24.0-alpha`).
 It must be newer than the current one. If the user says they already bumped it,
-check `main` first: a merged bump needs no new PR.
+check `origin/main` first (`git fetch origin && git show origin/main:package.json | grep '"version"'`):
+a merged bump needs no new PR.
 
-**Open the bump PR yourself with `gh pr create`**, whether running directly or
-as a worker. The release worker owns the whole release, so this step overrides
-the coordinator's general rule that workers don't open PRs. Never push to
-`main` or merge the PR yourself.
+Start from the clean checkout the preflight checked. Branch from `origin/main`
+rather than switching to `main`: a worker's linked worktree cannot check out
+`main` while the project's own checkout has it.
 
 ```bash
-git switch main && git pull
-git switch -c release/v<version>
+git fetch origin
+git switch --no-track -c release/v<version> origin/main
 mise run release:version -- <version>   # writes all manifests, regenerates lockfiles, runs drift test
-git add -A && git commit -m "chore(release): bump version to <version>"
-git push -u origin release/v<version>
-gh pr create --base main --title "chore(release): bump version to <version>" --body "..."
-git switch main                          # keep the release checkout on main
 ```
+
+**Stop if `release:version` exits non-zero.** It writes the manifests before it
+regenerates the lockfiles, runs the drift test and writes the contract snapshot,
+so a failure leaves a half-made bump: do not stage, commit, push or open a PR.
+Fix the cause and rerun it with the same version (it accepts a retry once every
+manifest already names that version) until it exits 0.
+
+Then commit only what it changed:
+
+```bash
+git status --short     # only package.json files, bun.lock files and packages/protocol/contracts/
+git add -u && git add packages/protocol/contracts/
+git diff --cached --stat
+git commit -m "chore(release): bump version to <version>"
+git push -u origin release/v<version>
+```
+
+If `git status --short` lists anything else, stop and look before committing:
+the tree was not clean, or the script changed something unexpected.
+
+**Who opens the bump PR:**
+
+- **Run directly:** open it yourself.
+
+  ```bash
+  gh pr create --base main --head release/v<version> \
+    --title "chore(release): bump version to <version>" --body "..."
+  ```
+
+- **As a worker:** your launch instructions (the `<orkestrator-coordinator-delegation>`
+  block) come first. If they tell you not to open a pull request, which every
+  delegated launch does today, do not run `gh pr create`. Send the coordinator
+  this link, which opens the PR form on GitHub for the pushed branch, and ask it
+  to have the user open and merge the PR:
+  `https://github.com/orkestrator-ai/orkestrator-v2/compare/main...release/v<version>?expand=1`.
+  If nothing in your instructions forbids it, open the PR yourself as a direct
+  run would and send the coordinator its URL.
+
+Either way, never hand the branch back for the coordinator's Create PR (it opens
+one PR per environment, and a reused release environment already has one), never
+push to `main`, and never merge the PR yourself.
 
 Do not wait on CI for this PR: no `gh pr checks --watch` or any other open-ended
-wait. **Ask the user** to merge the PR. Send the PR URL and that request directly
-to the user or, as a worker, to the coordinator to relay.
+wait. **Ask the user** to merge the PR. Send the PR URL (or the link above) and
+that request directly to the user or, as a worker, to the coordinator to relay.
+
+Once they say it is merged, put the checkout on the merge commit, detached:
 
 ```bash
-gh pr view <n> --json state,mergeCommit
-git pull && grep '"version"' package.json
+gh pr list --head release/v<version> --state all --json number,state,mergeCommit \
+  --jq '.[] | "#\(.number) \(.state) \(.mergeCommit.oid // "-")"'   # MERGED <sha>
+git fetch origin
+git merge-base --is-ancestor <sha> origin/main && git switch --detach <sha>
+grep '"version"' package.json
 ```
+
+Continue only when the PR is `MERGED`, its merge commit is on `origin/main` and
+`package.json` names `<version>`.
 
 `release:desktop` refuses to tag a HEAD that is not on `origin/main`, and refuses a
 dirty tree. Do other work (e.g. a fix branch) in a separate `git worktree`, never
@@ -173,8 +242,9 @@ in this checkout while a release is in flight.
 ## 2. Build + upload macOS (this Mac)
 
 ```bash
-git switch main && git pull     # HEAD must be the merged bump; tree must be clean
-mise run release:desktop > mac-release.log 2>&1; echo "EXIT=$?" >> mac-release.log
+git status --porcelain; git log -1 --format='%H %s'   # clean, detached at the merged bump
+M=~/.cache/orkestrator-release-notes/mac-release-<version>.log
+mise run release:desktop > "$M" 2>&1; echo "EXIT=$?" >> "$M"   # background
 ```
 
 - Start it as a background task. The first platform run creates and pushes the tag
@@ -194,55 +264,56 @@ mise run release:desktop > mac-release.log 2>&1; echo "EXIT=$?" >> mac-release.l
   long time; switching networks mid-upload is OK - electron-builder reopened its
   connections and finished. See "Recovery" if it fails after notarizing.
 
-## 3. Build + upload Linux (omarchy-hp, from the Mac)
+## 3. Build + upload Linux (release builder, from the Mac)
 
 Same worker, in parallel with the Mac build. Start it only after the Mac run has
 pushed the tag and created the draft: `claimDraftRelease` fails if two drafts
 exist, so don't start both at the same instant.
 
 ```bash
-git ls-remote --tags origin v<version>     # tag pushed
-grep -q 'bun install' mac-release.log      # past the draft claim
+git ls-remote --tags origin v<version>                                    # tag pushed
+grep -q 'bun install' ~/.cache/orkestrator-release-notes/mac-release-<version>.log   # past the draft claim
 ```
 
-Repo path there is `~/project/apps/orkestrator-v2` (singular `project`). Its git
-needs the forwarded agent to reach GitHub, so always use `ssh -A`.
-`scripts/download-bun.sh` needs `shasum`, which on Arch lives in
-`/usr/bin/core_perl` and is not on PATH.
+The builder is `omarchy-hp`, the default of `release:linux`
+(`ORKESTRATOR_RELEASE_LINUX_HOST` or `--host` overrides it; other tailnet machines
+are not release builders). Run it from this checkout, still detached at the
+release commit: `build` checks out **this Mac's `HEAD`** on the builder, detached,
+so both platforms build the tagged commit even if `main` has moved on. Don't pull
+`main` on the builder yourself. The builder reaches GitHub over HTTPS through its
+own signed-in `gh`, so no SSH agent forwarding is needed: never use `ssh -A`.
 
 ```bash
-timeout 120 ssh -A -o BatchMode=yes omarchy-hp 'cd ~/project/apps/orkestrator-v2 \
-  && git status --short && git switch main && git pull --ff-only && grep "\"version\"" package.json'
+L=~/.cache/orkestrator-release-notes/linux-build-<version>.log
+mise run release:linux -- build > "$L" 2>&1; echo "EXIT=$?" >> "$L"   # background
 ```
 
-A pull there sometimes fails with `cannot lock ref 'refs/remotes/origin/main'`
-(a background fetch racing it); just pull again.
-
-Run the build in tmux, so it survives the Mac's ssh dropping or the Mac changing
-networks. The forwarded agent is only needed for the tag check at the start
-(the uploads use `gh`'s token), so keep the ssh call open until the log is past
-that, then let it exit:
-
-```bash
-timeout 80 ssh -A -o BatchMode=yes omarchy-hp 'tmux kill-session -t ork-release 2>/dev/null; \
-  cd ~/project/apps/orkestrator-v2 && tmux new-session -d -s ork-release \
-  "PATH=\"\$PATH:/usr/bin/core_perl\" mise run release:desktop > ~/linux-release-<version>.log 2>&1; echo EXIT=\$? >> ~/linux-release-<version>.log" \
-  && sleep 20 && grep -nE "Releasing|Creating the draft|fatal|error:" ~/linux-release-<version>.log'
-```
-
-It should print `Releasing v<version> ...` and must not print `Creating the draft`
-(it should find the Mac's). The first run after a Bun bump installs that Bun via
-mise before the `Releasing` line.
+- Post any Tailscale link it prints and end the turn, following "Tailscale SSH
+  approval links" above.
+- It should print `Releasing v<version> ...` and must not print `Creating the
+  draft` (it should find the Mac's). The first run after a Bun bump installs that
+  Bun via mise before the `Releasing` line.
+- `build` refuses a dirty builder checkout, an unknown commit or a failed fetch
+  and says so; fix that and start `build` again.
+- The build runs under `nohup` on the builder and holds a checkout lock until it
+  has written its result. If SSH drops after `started the Linux release build`
+  (ssh exits 255), the build carries on: follow it with
+  `mise run release:linux -- attach` as a new background task with its own log.
+  Never start a second `build` to retry a running one (it is refused while the
+  lock is held) and never kill a build on the builder.
+- If the builder's log stops at `shasum: command not found` (Arch keeps `shasum`
+  in `/usr/bin/core_perl`, off a non-interactive PATH), **ask the user** to make
+  `shasum` reachable for non-interactive shells on the builder, then start
+  `build` again.
 
 Watch both logs with bounded polls, e.g. a few minutes at a time:
 
 ```bash
-for i in $(seq 1 60); do grep -q 'EXIT=' mac-release.log && break; sleep 5; done; tail -5 mac-release.log
-timeout 30 ssh -o BatchMode=yes omarchy-hp 'grep -nE "retrying|EXIT=" ~/linux-release-<version>.log; tail -3 ~/linux-release-<version>.log'
+M=~/.cache/orkestrator-release-notes/mac-release-<version>.log
+L=~/.cache/orkestrator-release-notes/linux-build-<version>.log
+for i in $(seq 1 60); do grep -q 'EXIT=' "$M" && break; sleep 5; done; tail -5 "$M"
+grep -nE 'retrying|EXIT=' "$L"; tail -3 "$L"
 ```
-
-If ssh prints a Tailscale SSH login/auth URL, post it in the conversation and end the
-turn, following "Tailscale SSH approval links" above.
 
 ## 4. Release notes
 
@@ -268,19 +339,32 @@ gh pr view <n> --json number,title,body --jq '"#\(.number) \(.title)\n\(.body[0:
 Set the body on the draft by id, and **always pass `tag_name`**: a PATCH to a
 draft without it turns the release into `untagged-…`.
 
+Find it across every page of the listing, not just the newest few:
+
 ```bash
-ID=$(gh api "repos/orkestrator-ai/orkestrator-v2/releases?per_page=5" --jq '.[] | select(.tag_name=="v<version>") | .id')
-gh api --method PATCH repos/orkestrator-ai/orkestrator-v2/releases/$ID \
-  -f tag_name=v<version> -F body=@notes.md --jq '"\(.tag_name) draft=\(.draft)"'
+gh api --paginate "repos/orkestrator-ai/orkestrator-v2/releases?per_page=100" \
+  --jq '.[] | select(.tag_name=="v<version>") | "\(.id) draft=\(.draft)"'
+```
+
+Continue only if it printed **exactly one** line and that line says `draft=true`.
+No line means the Mac run has not created the draft yet; two or more means
+duplicate drafts (see "Two drafts for the tag" under Recovery); `draft=false`
+means the tag is already public, so stop and tell the user. Then patch that id:
+
+```bash
+gh api --method PATCH repos/orkestrator-ai/orkestrator-v2/releases/<id> \
+  -f tag_name=v<version> -F body=@$HOME/.cache/orkestrator-release-notes/notes-<version>.md \
+  --jq '"\(.tag_name) draft=\(.draft)"'
 ```
 
 ## 5. Verify the draft
 
-Both logs end `EXIT=0`. Then check there is exactly one release for the tag and it
-has every file, with the uploaded sizes matching the local Mac build:
+Both logs end `EXIT=0`. Then rerun the paginated listing from step 4 to check
+there is still exactly one release for the tag, and that it has every file, with
+the uploaded sizes matching the local Mac build:
 
 ```bash
-gh api repos/orkestrator-ai/orkestrator-v2/releases/$ID --jq '.draft, (.assets[] | "\(.name) \(.size)")'
+gh api repos/orkestrator-ai/orkestrator-v2/releases/<id> --jq '.draft, (.assets[] | "\(.name) \(.size)")'
 ls -l release/orkestrator-v2-mac-arm64.{dmg,zip}
 ```
 
@@ -324,6 +408,7 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    directory did exactly that.
 
    ```bash
+   mkdir -p ~/.cache/orkestrator-release-notes || exit 1   # stop if this fails
    F=~/.cache/orkestrator-release-notes/publish.log; mise run release:publish > "$F" 2>&1; echo "EXIT=$?" >> "$F"
    ```
 
@@ -380,6 +465,34 @@ one-off.
 
 Don't pipe input into publish (e.g. `sleep 900 | mise run release:publish`): `EXIT=`
 then waits for the input command.
+
+## 7. Stable only: pin the installer
+
+Skip this for a beta or alpha. After a **Stable** release is published and npm has
+the version, the hosted installer still installs the previous Stable until its pin
+moves. The pin goes through its own PR, never in the version bump: the site
+follows `main`, so a pin merged earlier would point at a version npm does not have.
+
+```bash
+git fetch origin
+git switch --no-track -c release/pin-installer-v<version> origin/main
+mise run release:pin-installer          # stamps package.json's version into apps/web-public/public/install.sh
+git status --short                      # only apps/web-public/public/install.sh
+git add apps/web-public/public/install.sh
+git commit -m "chore(release): pin the installer to <version>"
+git push -u origin release/pin-installer-v<version>
+```
+
+Stop if `release:pin-installer` fails (it refuses a prerelease, an older version
+and one npm does not have yet). Open the PR, or send the compare link
+(`.../compare/main...release/pin-installer-v<version>?expand=1`), exactly as in
+step 1, and **ask the user** to merge it. Once the site has deployed, confirm:
+
+```bash
+curl -fsSL https://orkestrator.dev/install.sh | grep PINNED_RELEASE   # names <version>
+```
+
+See "Cutting a release" in `docs/development/releasing.md`.
 
 ## Recovery
 

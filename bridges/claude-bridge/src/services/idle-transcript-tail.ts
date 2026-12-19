@@ -11,11 +11,33 @@ interface IdleTail {
 }
 
 // Only transcript routes see these rows. A failed pre-prompt read must never
-// append a live turn to a partial history. Resetting the epoch drops the tail.
+// append a live turn to a partial history. Resetting the epoch drops the tail,
+// except for a prompt's claim of the same unloaded history and its rollback.
+// A tail therefore exists only while no full history has been installed.
 const tails = new WeakMap<SessionState, IdleTail>();
 
 export function idleTranscriptTail(session: SessionState): IdleTail | undefined {
   return tails.get(session);
+}
+
+/**
+ * What a transcript read shows while the tail stands in for the history.
+ *
+ * Rows the session appended after eviction (an idle `/steer` pair, answered
+ * without hydrating) follow the cached suffix, so a read never hides them.
+ * Those rows are resident anyway, and their ids are the local overlay ids the
+ * full read reproduces, so they are listed once and replaced in place. A row
+ * already in the tail is not repeated. Nothing new is retained: the merged
+ * array lives only for the read.
+ */
+export function idleTranscriptPreview(
+  tail: IdleTail,
+  resident: NormalizedMessage[],
+): NormalizedMessage[] {
+  if (resident.length === 0) return tail.messages;
+  const ids = new Set(tail.messages.map((message) => message.id));
+  const newer = resident.filter((message) => !ids.has(message.id));
+  return newer.length ? [...tail.messages, ...newer] : tail.messages;
 }
 
 export function forgetIdleTranscriptTail(session: SessionState): void {

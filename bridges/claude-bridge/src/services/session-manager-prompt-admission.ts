@@ -28,6 +28,7 @@ import {
 } from "./session-manager-prompt-turn.js";
 import { assertClaudeRuntimeStaticAccepts, openClaudeRuntime } from "./session-manager-runtime.js";
 import { reconcileIdleClaudeRuntime } from "./session-manager-runtime-idle.js";
+import { forgetIdleTranscriptTail } from "./idle-transcript-tail.js";
 import { markTranscriptChanged, resetTranscriptEpoch } from "./transcript-revision.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -130,8 +131,10 @@ export function admitPrompt(
     (needsTranscriptHydration || session.messages.length > 0 || session.usage !== undefined);
   session.persistedMessagesLoaded = true;
   // The flip from preview to loaded is itself a new history for readers, even
-  // before the read below installs its messages.
-  if (needsTranscriptHydration) resetTranscriptEpoch(session);
+  // before the read below installs its messages. The idle preview stays: it is
+  // what transcript reads show until that read installs the full history or
+  // fails (`installPromptTranscript`), never something this turn appends to.
+  if (needsTranscriptHydration) resetTranscriptEpoch(session, { keepIdleTail: true });
   // Create abort controller for this query
   const abortController = new AbortController();
   session.abortController = abortController;
@@ -229,7 +232,8 @@ export async function applyPromptPlanMode(
       session.interruptedRequestId = beforeStartup.interruptedRequestId;
       session.lastActivity = beforeStartup.lastActivity;
       session.persistedMessagesLoaded = beforeStartup.persistedMessagesLoaded;
-      if (needsTranscriptHydration) resetTranscriptEpoch(session);
+      // Back to the unloaded history the claim found, preview included.
+      if (needsTranscriptHydration) resetTranscriptEpoch(session, { keepIdleTail: true });
       session.structuredOutput = beforeStartup.structuredOutput;
       session.structuredOutputRequestId = beforeStartup.structuredOutputRequestId;
       session.inProgressUsage = beforeStartup.inProgressUsage;
@@ -294,7 +298,13 @@ export function installPromptTranscript(
   session: SessionState,
   read: Awaited<ReturnType<typeof readTranscriptForPrompt>>,
 ): boolean {
-  if (read === TRANSCRIPT_READ_FAILED) return true;
+  // Whatever happens below ends the preview: from here the turn appends to
+  // `messages`, which transcript reads then serve as the loaded history.
+  if (read === TRANSCRIPT_READ_FAILED) {
+    forgetIdleTranscriptTail(session);
+    return true;
+  }
+  if (!read) forgetIdleTranscriptTail(session);
   if (read) {
     session.messages = read.messages;
     session.taskRegistry = read.taskRegistry;

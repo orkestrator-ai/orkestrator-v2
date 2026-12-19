@@ -980,10 +980,12 @@ export const nodeMailClient = domainClient(nodeMail, {
   agent consume the state and transcript from `open_environment` once
   establishment confirms their provider session and generation. Regular sends use each peer's negotiated version.
 - **Terminals, files and Claude tmux**
-  (plan item 7002):
-  `terminals` (26 commands, the composer's `!` user commands included),
-  `files` (31, including `upload_prompt_file`) and `claude-tmux` (28), all at version 1 (min 1), called by
-  the renderer through `apps/web/src/lib/node-scope/domains/` over the
+  (plan item 7002).
+  `terminals` is at version 2 (min 1) with 27 commands, including the
+  composer's `!` user commands. `files` has 31 commands, including
+  `upload_prompt_file`, and `claude-tmux` has 29 commands. Both are at
+  version 1 (min 1). The renderer calls all three domains through
+  `apps/web/src/lib/node-scope/domains/` over the
   `lib/backend` factory's client. Their clients' API is the command list
   keyed by name (`commandApi`, `contract/domains/command-api.ts`):
   `terminals(client).terminal_write({ sessionId, data })`. The current

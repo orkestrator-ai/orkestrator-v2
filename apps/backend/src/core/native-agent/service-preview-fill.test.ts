@@ -129,6 +129,14 @@ describe("progressive preview fill check", () => {
         expect(measured.count).toBe(1);
         expect(preview.messages).toHaveBeenCalledTimes(1);
 
+        // A cached answer refreshes in the background. Let that read finish
+        // first: one still in flight would read the bumped revision before the
+        // invalidation fences it, and measure that revision a second time.
+        await waitForCondition(() => {
+          const gauges = collaborators(service).projections.cacheGauges();
+          return gauges.progressiveReads === 0 && gauges.progressiveTrailing === 0;
+        });
+        expect(measured.count).toBe(1);
         preview.bump(service, identity);
         await read();
         await waitForCondition(() => preview.messages.mock.calls.length === 2);

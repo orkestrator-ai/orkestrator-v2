@@ -478,6 +478,7 @@ export class NativeAgentService {
    * caller shares one follow-up sweep instead.
    */
   reconcileAgentActivity(options: { startedAfter?: number } = {}): Promise<void> {
+    if (!this.stopped) this.signInResends.resumeAfterDraftRelease();
     return this.launches.reconcileAgentActivity(options);
   }
 
@@ -961,7 +962,12 @@ export class NativeAgentService {
       now: () => this.now(),
       provider: (input) => this.provider(input),
       observeProvider: (input) => this.observeProvider(input),
-      dispatch: (input) => this.dispatchPromptInternal(input, undefined, true),
+      dispatch: (input, stillEligible) =>
+        this.dispatchPromptInternal(
+          input,
+          async () => (stillEligible() ? { dispatch: true, stillEligible } : { dispatch: false }),
+          true,
+        ),
       trackScan: (task) => this.trackScan(task),
     });
     this.mailInjection = new NativeAgentMailInjection({

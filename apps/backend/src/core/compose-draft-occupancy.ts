@@ -2,8 +2,8 @@ import type { PersistedNativeAgentSession, PersistedPromptQueue } from "./models
 import type { StorageService } from "./storage/service.js";
 
 /**
- * Whether a persisted draft occupies the composer for transfers and sign-in recovery.
- * Automatic queue delivery uses live editor focus instead.
+ * Whether a persisted draft occupies the composer for transfers.
+ * Automatic delivery, including sign-in recovery, uses live editor focus.
  *
  * Unknown and malformed shapes fail closed. `annotations` is optional for
  * drafts written by older renderers, but when present it must be an array and

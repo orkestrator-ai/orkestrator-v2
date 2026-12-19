@@ -15,7 +15,8 @@
  *    dispatch clears it, in the same write that journals that dispatch.
  * 3. When any client finishes a Claude sign-in (`resendAll`), every held prompt
  *    whose refusal is still the session's last word is taken, exactly once
- *    under the session lease, and dispatched.
+ *    under the session lease, and dispatched. The activity sweep resumes
+ *    resends deferred by a focused draft once the editor releases it.
  *
  * What goes out depends on how the turn ended (`loginRefusalExchange`). A turn
  * Claude refused outright never ran, so the same prompt is sent again. A turn
@@ -33,7 +34,6 @@
  */
 import { isClaudeLoginRefusalText } from "@orkestrator/protocol/claude-login-notice";
 import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
-import { composeDraftHoldsQueue } from "../compose-draft-occupancy.js";
 import type { PersistedNativeAgentSession, PersistedNativeAgentSignInResend } from "../models.js";
 import {
   nativeAgentSessionStorageKey,
@@ -76,7 +76,10 @@ export interface NativeAgentSignInResendsHost {
   observeProvider: (
     input: EnsureNativeAgentSessionInput,
   ) => Promise<NativeAgentRuntimeProvider | null | undefined>;
-  dispatch: (input: DispatchNativeAgentPromptInput) => Promise<unknown>;
+  dispatch: (
+    input: DispatchNativeAgentPromptInput,
+    stillEligible: () => boolean,
+  ) => Promise<unknown>;
   trackScan: (task: Promise<void>) => unknown;
 }
 
@@ -136,6 +139,8 @@ function sessionIdentity(session: PersistedNativeAgentSession): EnsureNativeAgen
 }
 
 export class NativeAgentSignInResends {
+  /** Only refusals covered by a completed sign-in. Prompt contents stay in storage. */
+  private readonly awaitingBlur = new Map<string, { draftKey: string; requestId: string }>();
   /** Insertion ordered, so the first key is the oldest. */
   private readonly candidates = new Map<string, PersistedNativeAgentSignInResend>();
   /**
@@ -293,14 +298,39 @@ export class NativeAgentSignInResends {
 
   /** A Claude sign-in finished, from any client: send what it was refused for. */
   resendAll(): void {
+    this.trackResend(this.resendHeldPrompts());
+  }
+
+  private trackResend(task: Promise<unknown>): void {
     this.host.trackScan(
-      this.resendHeldPrompts().then(
+      task.then(
         () => undefined,
         (error: unknown) => {
           log.warn("sign-in.resend-failed", { error: formatLogError(error, { message: false }) });
         },
       ),
     );
+  }
+
+  /** No provider or storage reads while the editor keeps renewing its hold. */
+  resumeAfterDraftRelease(): void {
+    if (!this.awaitingBlur.size) return;
+    for (const [key, { draftKey, requestId }] of Array.from(this.awaitingBlur)) {
+      if (this.draftHeld(draftKey, requestId)) continue;
+      this.awaitingBlur.delete(key);
+      this.trackResend(this.resumeOne(key, requestId));
+    }
+  }
+
+  private draftHeld(draftKey: string, requestId: string): boolean {
+    return this.host.storage.mailDraftFocus.holds(draftKey, (submitted) => submitted === requestId);
+  }
+
+  private async resumeOne(key: string, requestId: string): Promise<void> {
+    const session = await this.host.storage.getNativeAgentSession(key);
+    const held = session && sessionSignInResend(session);
+    // A newer refusal needs its own sign-in.
+    if (session && held?.requestId === requestId) await this.resendOne(session, held);
   }
 
   /** Answers how many prompts were dispatched; sessions are independent. */
@@ -341,25 +371,54 @@ export class NativeAgentSignInResends {
     if (!this.heldIsCurrent(session, held) || session.pendingDispatch || session.pendingSteer) {
       return superseded();
     }
-    const identity = sessionIdentity(session);
-    const provider = await this.host.provider(identity);
+    const provider = await this.host.provider(sessionIdentity(session));
     const rows = await provider.messages(session.providerSessionId, {
       limit: REFUSAL_PROBE_MESSAGES,
     });
     const exchange = loginRefusalExchange(rows);
     if (!exchange) return superseded();
-    // Never over a message the user has started writing since.
     const draftKey = `${session.agent}:${session.environmentId}:${encodeURIComponent(session.logicalSessionKey)}`;
-    if (composeDraftHoldsQueue((await this.host.storage.getComposeDraft(draftKey))?.value)) {
-      return superseded();
+    if (this.draftHeld(draftKey, held.requestId)) {
+      this.defer(session.key, draftKey, held.requestId);
+      return false;
     }
     const taken = await this.host.storage.takeNativeAgentSignInResend(session.key, held.requestId);
     if (!taken) return false;
+    // Taking the record and preparing the turn can both outlast a return to
+    // the draft. Only restore a withdrawal made before the provider was called.
+    let withdrawn = false;
+    const stillEligible = () => {
+      withdrawn = this.draftHeld(draftKey, taken.requestId);
+      return !withdrawn;
+    };
+    if (stillEligible()) {
+      await this.host.dispatch(this.resendInput(session, taken, exchange), stillEligible);
+    }
+    if (!withdrawn) return true;
+    if (await this.host.storage.recordNativeAgentSignInResend(session.key, taken)) {
+      this.defer(session.key, draftKey, taken.requestId);
+    }
+    return false;
+  }
+
+  private defer(key: string, draftKey: string, requestId: string): void {
+    // Clear released keys before adding another. Leave this one for the
+    // next sweep even if focus left during the write that restored it.
+    this.awaitingBlur.delete(key);
+    this.resumeAfterDraftRelease();
+    this.awaitingBlur.set(key, { draftKey, requestId });
+  }
+
+  private resendInput(
+    session: PersistedNativeAgentSession,
+    taken: PersistedNativeAgentSignInResend,
+    exchange: "interrupted" | "refused",
+  ): DispatchNativeAgentPromptInput {
     // A turn that already did some of the work is continued, not repeated; its
     // attachments are in the conversation already.
     const continued = exchange === "interrupted";
-    await this.host.dispatch({
-      ...identity,
+    return {
+      ...sessionIdentity(session),
       origin: session.origin,
       interactionPolicy: session.interactionPolicy,
       prompt: continued ? SIGN_IN_CONTINUE_PROMPT : taken.prompt,
@@ -380,7 +439,6 @@ export class NativeAgentSignInResends {
       ...(taken.promptSuggestions === undefined
         ? {}
         : { promptSuggestions: taken.promptSuggestions }),
-    });
-    return true;
+    };
   }
 }

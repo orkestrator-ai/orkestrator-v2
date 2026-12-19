@@ -272,8 +272,11 @@ in memory, exactly as sent, because Claude's transcript stores an attached image
 as inline data rather than its path, and records it durably on the session
 (`signInResend`) only when the turn ends in the notice. An accepted later dispatch
 clears it in the same write. The sign-in sends it once, under a request id derived
-from the refused one, only while the notice is still the latest exchange and the
-draft is empty. An ambiguous resend parks for the user like any other dispatch. The
+from the refused one, only while the notice is still the latest exchange.
+A focused draft in that tab pauses the resend. The backend checks focus again
+just before sending and resumes on an activity sweep after focus leaves or the
+hold expires. Saved text stays intact. An ambiguous resend parks for the user
+like any other dispatch. The
 card promises the resend only when `get_native_agent_sign_in_resend` says the
 backend holds the prompt (that read joins a turn-end check for the same
 candidate, so asking as the refusal lands cannot answer a false "no"), and

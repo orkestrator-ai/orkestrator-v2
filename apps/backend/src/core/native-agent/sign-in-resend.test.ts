@@ -19,6 +19,7 @@ const NOTICE = "Not logged in · Please run /login";
 const ENVIRONMENT = "env-1";
 const LOGICAL = `env-${ENVIRONMENT}:tab-1`;
 const KEY = nativeAgentSessionStorageKey(ENVIRONMENT, "claude", LOGICAL);
+const DRAFT_KEY = `claude:${ENVIRONMENT}:${encodeURIComponent(LOGICAL)}`;
 const PROVIDER_SESSION = "claude-session";
 
 const refusedRows = [
@@ -110,7 +111,7 @@ async function withResends(
     now: () => Date.parse("2026-11-01T00:00:00.000Z"),
     provider: async () => provider,
     observeProvider: async () => provider,
-    dispatch,
+    dispatch: (input) => dispatch(input),
     trackScan: (task) => tracked.push(task),
   });
   const session = async () => (await storage.getNativeAgentSession(KEY))!;
@@ -591,18 +592,87 @@ describe("sending it again after a sign-in", () => {
     });
   });
 
-  test("never sends over a message the user has started since", async () => {
+  test("an unfocused saved draft survives a sign-in resend without blocking it", async () => {
     await withResends(async ({ resends, storage, dispatch, session, settle }) => {
       await hold(resends, session, settle);
-      await storage.saveComposeDraft(
-        `claude:${ENVIRONMENT}:${encodeURIComponent(LOGICAL)}`,
-        "environment",
-        ENVIRONMENT,
-        { text: "Something else", mentions: [], attachments: [] },
-      );
-      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
-      expect(dispatch).not.toHaveBeenCalled();
+      const draft = { text: "Something else", mentions: [], attachments: [] };
+      await storage.saveComposeDraft(DRAFT_KEY, "environment", ENVIRONMENT, draft);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY + "-other");
+      await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0]![0].prompt).toBe(INPUT.prompt);
+      expect((await storage.getComposeDraft(DRAFT_KEY))?.value).toEqual(draft);
       expect((await session()).signInResend).toBeUndefined();
+    });
+  });
+
+  test("a focused unsaved draft defers the resend until the last editor releases it", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("one", 1, DRAFT_KEY);
+      storage.mailDraftFocus.report("two", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      storage.mailDraftFocus.report("one", 2, null);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await session()).signInResend?.requestId).toBe(INPUT.requestId);
+
+      storage.mailDraftFocus.report("two", 2, null);
+      resends.resumeAfterDraftRelease();
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0]![0].requestId).toBe(signInResendRequestId(INPUT.requestId));
+      expect((await session()).signInResend).toBeUndefined();
+    });
+  });
+
+  test("the editor's unchanged copy of the refused prompt does not hold its own resend", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY, INPUT.requestId);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("an expired focus hold lets an interrupted turn continue without another sign-in", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, setRows, settle }) => {
+      setRows(interruptedRows);
+      await hold(resends, session, settle);
+      const clock = spyOn(performance, "now").mockReturnValue(100);
+      try {
+        storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+        resends.resendAll();
+        await settle();
+        expect(dispatch).not.toHaveBeenCalled();
+        clock.mockReturnValue(12_100);
+        resends.resumeAfterDraftRelease();
+        await settle();
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(dispatch.mock.calls[0]![0].prompt).toBe(SIGN_IN_CONTINUE_PROMPT);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  });
+
+  test("releasing focus cannot resend a newer refusal that still needs a sign-in", async () => {
+    await withResends(async ({ resends, storage, dispatch, session, settle }) => {
+      await hold(resends, session, settle);
+      storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+      const newer = { ...INPUT, requestId: "newer" };
+      await storage.dispatchNativeAgentPromptOnce(KEY, newer.requestId, async () => undefined);
+      resends.remember(await session(), newer, newer.prompt, { literalPrompt: true });
+      resends.noteTurnEnded(await session());
+      await settle();
+      storage.mailDraftFocus.report("editor", 2, null);
+      resends.resumeAfterDraftRelease();
+      await settle();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await session()).signInResend?.requestId).toBe(newer.requestId);
     });
   });
 

@@ -11,7 +11,12 @@ import { expect, mock, test } from "bun:test";
 import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
 import type { NativeAgentChangeTrackingHooks } from "./service-shared.js";
 import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
-import { createProviderStub, withService } from "./service-projection-test-support.js";
+import {
+  createProviderStub,
+  waitForCondition,
+  withService,
+} from "./service-projection-test-support.js";
+import { signInResendRequestId } from "./sign-in-resend.js";
 
 const identity = {
   environmentId: "env-1",
@@ -93,6 +98,59 @@ test("focus that returns while the turn is being prepared keeps mail out of the 
       expect(stub.send).toHaveBeenCalledTimes(1);
       expect(stub.send.mock.calls[0]?.[1]).toBe("peer mail");
       expect(outcomes).toEqual(["mail-during-capture:rejected", "mail-after-release:accepted"]);
+    },
+  );
+});
+
+test("focus during sign-in resend preparation defers delivery until a background sweep", async () => {
+  const stub = createProviderStub("claude", {
+    messages: async () => [
+      { role: "user", content: "First prompt" },
+      { role: "assistant", content: "Not logged in · Please run /login" },
+    ],
+  });
+  let focusDuringCapture: (() => void) | undefined;
+  const hooks: NativeAgentChangeTrackingHooks = {
+    prepareTurnStart: async () => {
+      focusDuringCapture?.();
+      return { kind: "untracked" };
+    },
+    markTurnDispatched: () => undefined,
+    noteProviderObserved: () => undefined,
+    noteFork: () => undefined,
+  };
+  await withService(
+    {
+      prefix: "native-sign-in-focus-race-",
+      provider: async () => stub.provider,
+      changeTracking: () => hooks,
+    },
+    async ({ storage, service }) => {
+      const session = await service.dispatchPrompt({
+        ...identity,
+        requestId: "first",
+        prompt: "First prompt",
+      });
+      expect(await service.signInResends.status(identity)).toEqual({ pending: true });
+      focusDuringCapture = () => storage.mailDraftFocus.report("editor", 1, draftKey);
+      expect(await service.signInResends.resendHeldPrompts()).toBe(0);
+      expect(stub.send).toHaveBeenCalledTimes(1);
+      const held = await storage.getNativeAgentSession(session.key);
+      expect(held?.pendingDispatch).toBeUndefined();
+      expect(held?.signInResend?.requestId).toBe("first");
+
+      focusDuringCapture = undefined;
+      storage.mailDraftFocus.report("editor", 2, null);
+      await service.reconcileAgentActivity();
+      const resendId = signInResendRequestId("first");
+      await waitForCondition(
+        async () =>
+          (await storage.getNativeAgentSession(session.key))?.dispatchedRequestIds?.at(-1) ===
+          resendId,
+      );
+      await service.reconcileAgentActivity();
+      expect(stub.send).toHaveBeenCalledTimes(2);
+      expect(stub.send.mock.calls[1]?.[2].requestId).toBe(resendId);
     },
   );
 });

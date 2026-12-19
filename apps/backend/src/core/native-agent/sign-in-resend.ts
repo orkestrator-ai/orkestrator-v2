@@ -180,6 +180,7 @@ export class NativeAgentSignInResends {
       ...(input.model ? { model: input.model } : {}),
       ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
       ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
       ...(input.fastMode === undefined ? {} : { fastMode: input.fastMode }),
       ...(input.subAgent ? { subAgent: input.subAgent } : {}),
       ...(input.includeLocalSettings === undefined
@@ -370,6 +371,7 @@ export class NativeAgentSignInResends {
       ...(taken.model ? { model: taken.model } : {}),
       ...(taken.reasoningEffort ? { reasoningEffort: taken.reasoningEffort } : {}),
       ...(taken.mode ? { mode: taken.mode } : {}),
+      ...(taken.preventPlanMode ? { preventPlanMode: true } : {}),
       ...(taken.fastMode === undefined ? {} : { fastMode: taken.fastMode }),
       ...(taken.subAgent ? { subAgent: taken.subAgent } : {}),
       ...(taken.includeLocalSettings === undefined

@@ -577,6 +577,8 @@ export interface ProviderWorkerMail {
 }
 
 export interface ProviderSendOptions {
+  /** Keep this automated Build request from switching to a plan approval. */
+  preventPlanMode?: boolean;
   /** Per-turn mutation boundary; independent of plan/build response semantics. */
   readOnly?: boolean;
   /**

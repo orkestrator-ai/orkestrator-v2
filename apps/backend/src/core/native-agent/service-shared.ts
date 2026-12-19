@@ -243,6 +243,8 @@ export interface DispatchNativeAgentPromptInput extends EnsureNativeAgentSession
   attachments?: PromptAttachment[];
   schema?: JsonSchema;
   mode?: ProviderExecutionMode;
+  /** An automated implementation in an otherwise interactive tab. Per request only. */
+  preventPlanMode?: boolean;
   /** Queued and reviewed prompts can require the durable session mode. */
   requireSessionMode?: "plan" | "build";
   /** Last dispatch at review time. Null requires no earlier dispatch. */

@@ -11,6 +11,8 @@ import {
   createResolveConflictsPrompt,
   PR_CHECK_CLAIMS_RULE,
   PR_ORKESTRATOR_FILES_LISTING,
+  RESOLVE_BUILD_INSTRUCTION,
+  resolvePromptBeforeBuildInstruction,
 } from "./pr-prompt";
 import { REVIEW_INSTRUCTION_MAX_LENGTH } from "./review-prompt";
 import {
@@ -547,6 +549,8 @@ describe("createResolveConflictsPrompt", () => {
     const result = createResolveConflictsPrompt("main");
     expect(result).toContain("## Step 1: Fetch Latest Changes");
     expect(result).toContain("## Step 2: Merge Target Branch");
+    expect(result).toContain("Do not call EnterPlanMode or ExitPlanMode");
+    expect(result).toContain("report the specific blocker");
     expect(result).toContain("## Step 3: Resolve Conflicts");
     expect(result).toContain("## Step 4: Complete the Merge");
     expect(result).toContain("## Step 5: Push Changes");
@@ -650,5 +654,27 @@ describe("createResolveConflictsPrompt", () => {
     expect(result).toContain("<<<<<<<");
     expect(result).toContain("=======");
     expect(result).toContain(">>>>>>>");
+  });
+});
+
+describe("resolvePromptBeforeBuildInstruction", () => {
+  test("recovers the Resolve prompt an older backend fingerprinted", () => {
+    const earlier = resolvePromptBeforeBuildInstruction(createResolveConflictsPrompt("main"));
+    expect(earlier).toStartWith(
+      "Resolve any merge conflicts with the target remote branch (main). Subsequently, commit and push all changes.\n\nExecute these steps in order:",
+    );
+    expect(earlier).not.toContain(RESOLVE_BUILD_INSTRUCTION);
+  });
+
+  test("drops the trailing sentence from an auto-merge retry follow-up", () => {
+    expect(
+      resolvePromptBeforeBuildInstruction(
+        `Auto-merge retry 1. If blocked, ask for help before continuing. ${RESOLVE_BUILD_INSTRUCTION}`,
+      ),
+    ).toBe("Auto-merge retry 1. If blocked, ask for help before continuing.");
+  });
+
+  test("answers undefined for a prompt without the instruction", () => {
+    expect(resolvePromptBeforeBuildInstruction("Resolve the merge conflicts.")).toBeUndefined();
   });
 });

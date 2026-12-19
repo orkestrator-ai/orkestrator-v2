@@ -815,6 +815,9 @@ session.post("/:id/prompt", async (c) => {
     if (readOnly !== undefined && typeof readOnly !== "boolean") {
       return c.json({ error: "readOnly must be a boolean" }, 400);
     }
+    if (body.preventPlanMode !== undefined && typeof body.preventPlanMode !== "boolean") {
+      return c.json({ error: "preventPlanMode must be a boolean" }, 400);
+    }
     // The workflow-result attempt this turn runs for: its own result tools run
     // under any policy, each only with the key it answers for.
     const workflowResult = parseWorkflowResultTurn(
@@ -1042,6 +1045,7 @@ session.post("/:id/prompt", async (c) => {
     await assertClaudeRuntimeAccepts(sessionData, launchOptions);
     const promptOptions = {
       ...launchOptions,
+      ...(body.preventPlanMode === true ? { preventPlanMode: true } : {}),
       attachments,
       effort,
       fastMode,

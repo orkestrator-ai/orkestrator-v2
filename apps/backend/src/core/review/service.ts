@@ -4998,6 +4998,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             requestId: request.requestId,
             schema: request.resultTransport === "tool-v1" ? undefined : schema,
             ...multiReviewStepTurnOptions(request.kind),
+            preventPlanMode: true,
             model: selection.model === "default" ? undefined : selection.model,
             effort: selection.reasoningEffort,
             ...(typeof selection.fastMode === "boolean" ? { fastMode: selection.fastMode } : {}),

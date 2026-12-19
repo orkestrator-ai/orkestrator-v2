@@ -141,6 +141,19 @@ describe("busy prompt queue message", () => {
     expect(busyPromptMessage({ ...base, attachments }).attachments).toEqual(attachments);
   });
 
+  test("an automated Build request queued behind a busy turn keeps its guard", () => {
+    const queued = busyPromptMessage({
+      ...base,
+      agent: "claude",
+      mode: "build",
+      preventPlanMode: true,
+    });
+    expect(queued).toMatchObject({ mode: "build", preventPlanMode: true });
+    expect(busyPromptMessage({ ...base, agent: "claude", mode: "build" })).not.toHaveProperty(
+      "preventPlanMode",
+    );
+  });
+
   test("an inherited model is not saved as an explicit pick", () => {
     const inherited = busyPromptMessage({
       ...base,

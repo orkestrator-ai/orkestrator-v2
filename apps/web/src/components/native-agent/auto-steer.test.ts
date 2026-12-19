@@ -105,6 +105,13 @@ describe("queued item steer eligibility", () => {
     expect(
       queuedPromptSteerable({ id: "a", text: "Answer", requestId: "async-question:q" } as never),
     ).toBe(false);
+    // A queued Resolve keeps its own guarded Build turn.
+    expect(
+      queuedPromptSteerable({ id: "resolve", text: "Resolve", preventPlanMode: true } as never),
+    ).toBe(false);
+    expect(queuedPromptSteerable({ id: "text", text: "Go", preventPlanMode: false } as never)).toBe(
+      true,
+    );
   });
 });
 
@@ -182,6 +189,9 @@ describe("queuedSteerNote", () => {
     ).toBe("Steering carries text only, so this is sent with its attachments when the turn ends.");
     expect(queuedSteerNote({ ...steerable, steerable: false, command: true })).toContain(
       "Commands run as their own turn",
+    );
+    expect(queuedSteerNote({ ...steerable, steerable: false, automatedBuild: true })).toBe(
+      "This automated request runs as its own Build turn, so it starts when the turn ends.",
     );
   });
 

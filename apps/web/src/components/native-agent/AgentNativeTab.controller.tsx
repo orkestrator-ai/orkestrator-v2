@@ -4993,6 +4993,7 @@ export function SharedNativeAgentController({
         queued.attachments,
       ),
       command: queued.command !== undefined,
+      automatedBuild: queued.preventPlanMode === true,
       refusal: steerRefusals.get(message.id),
       label,
     });

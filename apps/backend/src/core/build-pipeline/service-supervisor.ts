@@ -2045,6 +2045,7 @@ export class BuildPipelineSupervisor {
           effort,
           ...(typeof fastMode === "boolean" ? { fastMode } : {}),
           mode,
+          preventPlanMode: true,
           ...(readOnlyReview ? readOnlyReviewSendOptions(agent, policy) : {}),
           ...(turnAgentMcp ? { agentMcp: turnAgentMcp } : {}),
           ...(artifactTurn?.artifactGrant ? { artifactGrant: artifactTurn.artifactGrant } : {}),

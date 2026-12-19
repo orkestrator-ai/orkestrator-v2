@@ -189,6 +189,20 @@ async function askUserQuestion(
   }
 }
 
+/** A user can still select Plan explicitly, including while a turn is running. */
+export function planToolRefusal(turn: TurnState, toolName: string): string | undefined {
+  if (toolName !== "EnterPlanMode" && toolName !== "ExitPlanMode") return;
+  const { session, options } = turn;
+  if (session.planMode || options?.permissionMode === "plan" || options?.readOnly) return;
+  // Only the current request decides. A session-wide signal (the execution
+  // policy) is lost when a replacement bridge restores the session from disk,
+  // and it outlives the automated request when a tab adopts the conversation,
+  // so every automated Build send carries the restriction itself.
+  if (options?.preventPlanMode) {
+    return "Stay in Build mode for this automated task. Continue the work directly or report the specific blocker.";
+  }
+}
+
 /** EnterPlanMode: the agent switched the session into plan mode itself. */
 async function enterPlanMode(
   turn: TurnState,
@@ -434,6 +448,8 @@ export async function turnCanUseTool(
 ): ReturnType<CanUseTool> {
   const { session, sessionId } = turn;
   if (toolName === "AskUserQuestion") return askUserQuestion(turn, input, permissionContext);
+  const refusal = planToolRefusal(turn, toolName);
+  if (refusal) return { behavior: "deny", message: refusal };
   if (toolName === "EnterPlanMode") return enterPlanMode(turn, input);
   if (toolName === "ExitPlanMode") return requestPlanApproval(turn, input, permissionContext);
 

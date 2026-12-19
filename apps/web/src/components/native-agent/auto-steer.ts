@@ -25,6 +25,9 @@ export function attachmentsSteerByPath(text: string, attachments: unknown): bool
  * An annotation request is a frozen brief with its own lifecycle, and a
  * question answer has its own delivery path, so neither steers. Attachments
  * steer only when they are referenced by path ({@link attachmentsSteerByPath}).
+ * An automated Build request (`preventPlanMode`, a queued Resolve) keeps its
+ * own guarded turn: the backend lets it steer only into a turn that already
+ * carries the guard, which the queue cannot see, so it is never offered here.
  */
 export function queuedPromptSteerable(message: { id: string; text?: unknown }): boolean {
   const queued = message as Record<string, unknown> & { id: string };
@@ -35,6 +38,7 @@ export function queuedPromptSteerable(message: { id: string; text?: unknown }): 
       queued.attachments,
     ) &&
     queued.command === undefined &&
+    queued.preventPlanMode !== true &&
     !nativeAsyncQuestionItemId(message.id) &&
     !(typeof queued.requestId === "string" && nativeAsyncQuestionItemId(queued.requestId))
   );
@@ -96,6 +100,8 @@ export function queuedSteerNote(input: {
   /** Every attachment is named by workspace path in the row's text. */
   attachmentsReferencedByPath: boolean;
   command: boolean;
+  /** An automated Build request (a queued Resolve) that keeps its own turn. */
+  automatedBuild?: boolean;
   /** What happened when this row was last steered, if it was refused. */
   refusal?: string;
   label: string;
@@ -120,6 +126,9 @@ export function queuedSteerNote(input: {
     return "Steering carries text only, so this is sent with its attachments when the turn ends.";
   }
   if (input.command) return "Commands run as their own turn, so this runs when the turn ends.";
+  if (input.automatedBuild) {
+    return "This automated request runs as its own Build turn, so it starts when the turn ends.";
+  }
   return undefined;
 }
 

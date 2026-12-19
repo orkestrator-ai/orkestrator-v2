@@ -118,6 +118,8 @@ export function isPersistedNativeAgentSession(
         (value.pendingDispatch.mode === undefined ||
           value.pendingDispatch.mode === "plan" ||
           value.pendingDispatch.mode === "build") &&
+        (value.pendingDispatch.preventPlanMode === undefined ||
+          typeof value.pendingDispatch.preventPlanMode === "boolean") &&
         (value.pendingDispatch.fastMode === undefined ||
           typeof value.pendingDispatch.fastMode === "boolean") &&
         (value.pendingDispatch.subAgent === undefined ||

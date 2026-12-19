@@ -101,6 +101,7 @@ export type NativeAgentDispatchOutcome =
       deliveredAgentHandoffId?: string;
       goalCarrier?: { goalId: string };
       mode?: "plan" | "build";
+      preventPlanMode?: boolean;
     }
   | {
       dispatched: false;
@@ -360,7 +361,11 @@ export class NativeAgentDeliveries {
             }
           : {}),
         lastDispatchedTurn: outcome?.dispatched
-          ? { requestId, ...(outcome.mode ? { mode: outcome.mode } : {}) }
+          ? {
+              requestId,
+              ...(outcome.mode ? { mode: outcome.mode } : {}),
+              ...(outcome.preventPlanMode ? { preventPlanMode: true } : {}),
+            }
           : undefined,
         updatedAt: nowIso(),
       };
@@ -469,6 +474,7 @@ export class NativeAgentDeliveries {
         lastDispatchedTurn: {
           requestId,
           mode: session.pendingDispatch.mode ?? session.controls?.mode,
+          ...(session.pendingDispatch.preventPlanMode ? { preventPlanMode: true } : {}),
         },
         pendingDispatch: undefined,
         retiredDispatch: undefined,
@@ -629,6 +635,17 @@ export class NativeAgentDeliveries {
               ) {
                 throw new Error("This queued item cannot be steered");
               }
+              // An automated Build request (Resolve) is guarded against Plan
+              // per turn. Steered into a turn without that guard it would run
+              // unguarded and never get its own dispatch, so it waits for one.
+              if (
+                message.preventPlanMode === true &&
+                session.lastDispatchedTurn?.preventPlanMode !== true
+              ) {
+                throw new Error(
+                  "This automated request runs as its own Build turn once the current turn ends",
+                );
+              }
               if (
                 !isNonBlankString(message.text) ||
                 Buffer.byteLength(message.text, "utf8") > 64 * 1024 ||
@@ -750,6 +767,7 @@ export class NativeAgentDeliveries {
                 session.lastDispatchedTurn?.modelRequestId ??
                 session.lastDispatchedTurn?.requestId ??
                 session.dispatchedRequestIds?.at(-1),
+              ...(session.lastDispatchedTurn?.preventPlanMode ? { preventPlanMode: true } : {}),
               mode: session.lastDispatchedTurn
                 ? session.lastDispatchedTurn.mode
                 : session.controls?.mode,

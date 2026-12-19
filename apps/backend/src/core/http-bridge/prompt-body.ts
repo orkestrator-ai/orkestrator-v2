@@ -88,6 +88,11 @@ export function bridgePromptBody(
           agent: options.subAgent,
           includeLocalSettings: options.includeLocalSettings,
           promptSuggestions: options.promptSuggestions,
+          // Claude runs an omitted mode as Build (see permissionMode below), so
+          // only an explicit Plan or a read-only turn drops the restriction.
+          ...(options.preventPlanMode && options.mode !== "plan" && !options.readOnly
+            ? { preventPlanMode: true }
+            : {}),
           agentMcp,
           ...(options.capabilityPlugins && options.capabilityPlugins.length > 0
             ? { capabilityPlugins: options.capabilityPlugins.map((entry) => entry.directory) }

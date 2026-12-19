@@ -110,6 +110,14 @@ test("a plain Resolve press continues the open Resolve tab on its own agent; a c
   await saveSettings(harness, projectId, { actionDefaults: { resolve: { platform: "codex" } } });
   const plain = await client(harness, "pr.resolve").start("plain");
   expect(launches[1]).toMatchObject({ agent: "codex", tabReuse: "any-agent" });
+  for (const number of [1, 2]) {
+    expect(stub.provider.send).toHaveBeenNthCalledWith(
+      number,
+      expect.any(String),
+      expect.stringContaining("Stay in Build mode"),
+      expect.objectContaining({ mode: "build", preventPlanMode: true }),
+    );
+  }
   expect(plain.operation?.tabId).toBe(tabId);
   expect(stub.sends).toHaveLength(2);
   const record = await operationRecord(harness, plain.operation!.operationId);

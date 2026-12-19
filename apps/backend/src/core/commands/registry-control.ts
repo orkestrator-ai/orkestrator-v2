@@ -38,6 +38,7 @@ import type { PrResolveIdentity } from "../storage/index.js";
 import { assertValidPromptAttachments } from "../prompt-attachments.js";
 import {
   isNativeAgentJobTabReuse,
+  jobTurnOptions,
   resendToOpenJobTab,
   jobPromptFingerprint,
 } from "../native-agent/job-tab-reuse.js";
@@ -470,7 +471,7 @@ async function launchNativeAgentJobInternal(
       ...(typeof fastMode === "boolean" ? { fastMode } : {}),
       prompt,
       requestId,
-      mode: conversationMode,
+      ...jobTurnOptions(conversationMode, completionAction),
       ...(literal ? { command: { kind: "literal" as const } } : {}),
       ...(attachments?.length ? { attachments } : {}),
       ...(initialPromptPresentation ? { initialPromptPresentation } : {}),

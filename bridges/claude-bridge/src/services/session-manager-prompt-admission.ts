@@ -166,7 +166,10 @@ export function admitPrompt(
  * mode (`bypassPermissions` unless the user picked another), so a prompt
  * carrying one of them is an authoritative statement of the toggle. Recording it here is a safety net behind the explicit preferences
  * endpoint (e.g. a toggle made before this session had a durable identity).
- * Other permission modes say nothing about the toggle and are left alone.
+ * Other permission modes say nothing about the toggle and are left alone,
+ * except on an automated Build request (`preventPlanMode`): it states Build
+ * whatever approval mode it carries, `dontAsk` included, so a tab left in Plan
+ * cannot turn it into a plan approval.
  */
 export function promptPlanModeChange(
   session: SessionState,
@@ -176,6 +179,7 @@ export function promptPlanModeChange(
   const statesToggle =
     mode === "plan" ||
     mode === "bypassPermissions" ||
+    (options?.preventPlanMode === true && options.readOnly !== true) ||
     (mode !== undefined && mode !== "dontAsk" && mode === options?.approvalMode);
   return statesToggle && session.planMode !== (mode === "plan") ? mode === "plan" : undefined;
 }

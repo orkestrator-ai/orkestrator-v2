@@ -46,6 +46,7 @@ const INPUT: DispatchNativeAgentPromptInput = {
   attachments: [{ type: "image", path: "/workspace/screen.png", filename: "screen.png" }],
   model: "claude-sonnet",
   mode: "build",
+  preventPlanMode: true,
 };
 
 async function withResends(
@@ -221,6 +222,7 @@ describe("holding a refused prompt", () => {
         attachments: INPUT.attachments,
         model: "claude-sonnet",
         mode: "build",
+        preventPlanMode: true,
       });
     });
   });
@@ -471,6 +473,7 @@ describe("sending it again after a sign-in", () => {
         attachments: INPUT.attachments,
         model: "claude-sonnet",
         mode: "build",
+        preventPlanMode: true,
       });
       expect((await session()).signInResend).toBeUndefined();
 
@@ -493,6 +496,7 @@ describe("sending it again after a sign-in", () => {
         signInResendOf: "request-1",
         model: "claude-sonnet",
         mode: "build",
+        preventPlanMode: true,
       });
       // The attachments already reached the conversation with the first send.
       expect(sent.attachments).toBeUndefined();

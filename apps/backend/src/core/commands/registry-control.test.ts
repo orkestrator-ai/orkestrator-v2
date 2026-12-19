@@ -21,7 +21,12 @@ import {
   type ProviderStatus,
 } from "../native-agent/provider.js";
 import { queueInternals } from "../native-agent/service-test-collaborators.js";
-import { resendToOpenJobTab } from "../native-agent/job-tab-reuse.js";
+import { jobPromptFingerprint, resendToOpenJobTab } from "../native-agent/job-tab-reuse.js";
+import {
+  RESOLVE_BUILD_INSTRUCTION,
+  createResolveConflictsPrompt,
+  resolvePromptBeforeBuildInstruction,
+} from "@orkestrator/protocol/pr-prompt";
 import { NATIVE_JOB_RECEIPT_LIMIT, NativeJobReceiptCapacityError } from "../storage/prompts.js";
 import { errorCode } from "@orkestrator/protocol/contract/ipc-error";
 import { MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
@@ -689,6 +694,7 @@ describe("launch_control_job command", () => {
           requestId: "resolve-request-2",
           prompt: "Resolve the merge conflicts.",
           mode: "build",
+          preventPlanMode: true,
         });
         expect(fakes.ensureSession).not.toHaveBeenCalled();
         expect(await tabIds(storage)).toEqual([resolveTabId]);
@@ -717,6 +723,7 @@ describe("launch_control_job command", () => {
             requestId: "resolve-request-2",
             text: "Resolve the merge conflicts.",
             mode: "build",
+            preventPlanMode: true,
           }),
         ]);
         expect(fakes.notifyPromptQueueChanged).toHaveBeenCalledWith(queueKey);
@@ -1131,6 +1138,49 @@ describe("launch_control_job command", () => {
             selection: { fastMode: true },
           }),
         ).resolves.toBeNull();
+      });
+    });
+
+    test("a same-ID retry across the Resolve prompt change reconciles the older receipt", async () => {
+      await withResolveEnvironment(async ({ storage, launch, openJobTab, dispatchIntent }) => {
+        await openJobTab(resolveTabId);
+        const prompt = createResolveConflictsPrompt("main");
+        const earlier = resolvePromptBeforeBuildInstruction(prompt)!;
+        // The base template: the opening paragraph runs straight into the steps.
+        expect(earlier).toContain("commit and push all changes.\n\nExecute these steps in order:");
+        expect(earlier).not.toContain(RESOLVE_BUILD_INSTRUCTION);
+        // A receipt an older backend left ambiguous for this request.
+        await storage.reserveNativeAgentJobRequest(queueKey, "env-1", {
+          requestId: "resolve-request-2",
+          fingerprint: jobPromptFingerprint(earlier, "build"),
+          status: "unknown",
+        });
+        await expect(launch({ prompt })).resolves.toMatchObject({
+          tabId: resolveTabId,
+          reused: true,
+          status: "unknown",
+        });
+        // Another target under the same ID is still a different request.
+        await expect(launch({ prompt: createResolveConflictsPrompt("release") })).rejects.toThrow(
+          "Job request ID conflict",
+        );
+        expect(dispatchIntent).not.toHaveBeenCalled();
+      });
+    });
+
+    test("the earlier rendering matches only under the same mode", async () => {
+      await withResolveEnvironment(async ({ storage, launch, openJobTab, dispatchIntent }) => {
+        await openJobTab(resolveTabId);
+        const prompt = createResolveConflictsPrompt("main");
+        await storage.reserveNativeAgentJobRequest(queueKey, "env-1", {
+          requestId: "resolve-request-2",
+          fingerprint: jobPromptFingerprint(resolvePromptBeforeBuildInstruction(prompt)!, "build"),
+          status: "unknown",
+        });
+        await expect(launch({ prompt, conversationMode: "plan" })).rejects.toThrow(
+          "Job request ID conflict",
+        );
+        expect(dispatchIntent).not.toHaveBeenCalled();
       });
     });
 

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKUserMessage, Options } from "@anthropic-ai/claude-agent-sdk";
 
 import {
   abortSession,
@@ -102,9 +102,14 @@ function inputOf(call: QueryCall) {
 }
 
 /** One completed turn whose CLI stayed open. */
-async function idleAfterOneTurn(name: string, options?: Parameters<typeof sendPrompt>[2]) {
+async function idleAfterOneTurn(
+  name: string,
+  options?: Parameters<typeof sendPrompt>[2],
+  setup?: (session: ReturnType<typeof createSession>) => void,
+) {
   const session = createSession(name);
   track(session.id);
+  setup?.(session);
   const prompt = sendPrompt(session.id, "hello", options);
   const call = await nextQueryCall();
   const input = inputOf(call);
@@ -159,6 +164,69 @@ describe("a warm Claude CLI between turns", () => {
         else process.env.CWD = previous;
         await rm(workspace, { recursive: true, force: true });
       }
+    });
+  }
+
+  for (const policy of [undefined, "pipeline"] as const) {
+    test(`an automated Resolve blocks both plan tools only for its turn on a shared CLI (policy: ${policy ?? "none"})`, async () => {
+      controlIdleWindow();
+      // A pipeline conversation adopted by a Resolve tab keeps its policy on the
+      // live bridge; the user's next Build message must still reach Plan.
+      const { session, call, input } = await idleAfterOneTurn(
+        `warm resolve ${policy ?? "none"}`,
+        undefined,
+        (created) => {
+          if (policy) {
+            created.executionPolicy = {
+              id: policy,
+              sandbox: "none",
+              approvals: "auto-approve",
+              projectResources: false,
+              networkAccess: "full",
+            };
+          }
+        },
+      );
+      const hooks = (call.options.hooks as Options["hooks"])!.PreToolUse!;
+      const runHook = (name: string) => {
+        const hook = hooks.find(({ matcher }) => matcher && new RegExp(matcher).test(name))!
+          .hooks[0]!;
+        return hook(
+          { hook_event_name: "PreToolUse", tool_name: name, tool_input: {} } as never,
+          undefined,
+          { signal: new AbortController().signal },
+        );
+      };
+      const resolve = sendPrompt(session.id, "Resolve", {
+        permissionMode: "bypassPermissions",
+        preventPlanMode: true,
+      });
+      await input.next();
+      for (const name of ["EnterPlanMode", "ExitPlanMode"]) {
+        expect(await runHook(name)).toMatchObject({
+          hookSpecificOutput: { permissionDecision: "deny" },
+        });
+        expect(await call.options.canUseTool!(name, {})).toMatchObject({ behavior: "deny" });
+      }
+      expect(session.planMode).not.toBe(true);
+      expect(await call.options.canUseTool!("Read", {})).toMatchObject({ behavior: "allow" });
+      call.push({ type: "result", subtype: "success" });
+      await resolve;
+
+      // The backend's ordinary Build payload: readOnly false, no restriction.
+      const followUp = sendPrompt(session.id, "Explore alternatives", {
+        readOnly: false,
+        permissionMode: "bypassPermissions",
+      });
+      await input.next();
+      expect(await runHook("EnterPlanMode")).toEqual({});
+      expect(await call.options.canUseTool!("EnterPlanMode", {})).toMatchObject({
+        behavior: "allow",
+      });
+      expect(session.planMode).toBe(true);
+      call.push({ type: "result", subtype: "success" });
+      await followUp;
+      call.finish();
     });
   }
 

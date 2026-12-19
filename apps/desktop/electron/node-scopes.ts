@@ -89,7 +89,7 @@ export async function openWorkspaceScope(input: {
   const { scope, commandScope, nodeId, manager, scopes } = input;
   const invoke = (command: string, args: Record<string, unknown>) =>
     manager.invoke(command, args, commandScope);
-  const reopen = async (source = commandScope) => {
+  const reopen = async (source = commandScope, backgroundUpgrade = false) => {
     const call = (command: string, args: Record<string, unknown>) =>
       manager.invoke(command, args, source);
     const profile = (await call("get_backend_profile", {}).catch(() => null)) as {
@@ -98,6 +98,7 @@ export async function openWorkspaceScope(input: {
     return openNodeWorkspace({
       nodeId,
       invoke: call,
+      backgroundUpgrade,
       commandNodeName: profile?.displayName ?? "command node",
       ...(input.signal ? { signal: input.signal } : {}),
       relay: manager.getGatewayBaseUrl(source)
@@ -125,14 +126,14 @@ export async function openWorkspaceScope(input: {
     scopes.release(scope);
     scopes.track(scope, binding.workspaceId, {
       invoke,
-      reopen: () => reopen(),
+      reopen: (upgrade) => reopen(commandScope, upgrade),
       retain: async () => {
         const retryScope = `${scope}:workspace-retry:${randomUUID()}`;
         try {
           await manager.bind(retryScope, manager.getConnectionId(commandScope));
           return {
             invoke: (command, args) => manager.invoke(command, args, retryScope),
-            reopen: () => reopen(retryScope),
+            reopen: (upgrade) => reopen(retryScope, upgrade),
             release: () => manager.release(retryScope),
           };
         } catch (error) {

@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, jest, mock, test } from "bun:test";
 import { invoke } from "@/lib/native/backend";
 import { openLeafWorkspace } from "./workspaces";
 import { COMMAND_STORAGE_NODE, desktopConnectionStorageKey } from "@/lib/desktop-storage-key";
@@ -40,6 +40,85 @@ test("HTTP 200 HTML and another installation are rejected in favor of relay", as
   expect(workspace.path).toBe("relay");
   expect(workspace.token).toBeUndefined();
   expect(workspace.baseUrl).toBe(`${window.location.origin}/__orkestrator/nodes/bk_leaf`);
+});
+
+test("a verified direct route wins without waiting for an earlier stalled origin", async () => {
+  invokeMock.mockResolvedValue({
+    workspaceId: "w",
+    nodeId: "bk_leaf",
+    nodeName: "Leaf",
+    grant: { token: "short-lived", expiresAt: Date.now() + 60_000 },
+    directOrigins: ["https://slow.test", "https://leaf.test"],
+    relayBase: "/__orkestrator/nodes/bk_leaf",
+  });
+  const cancelled = mock(() => {});
+  const workspace = await openLeafWorkspace("bk_leaf" as never, {
+    commandNodeName: "Desk",
+    probe: async (origin, _token, _nodeId, signal) => {
+      if (origin === "https://leaf.test") return true;
+      return new Promise<boolean>((resolve) =>
+        signal.addEventListener("abort", () => {
+          cancelled();
+          resolve(false);
+        }),
+      );
+    },
+  });
+  expect(workspace.baseUrl).toBe("https://leaf.test");
+  expect(cancelled).toHaveBeenCalledTimes(1);
+});
+
+test("when every origin stalls, one shared 3 s deadline aborts them all and relays", async () => {
+  invokeMock.mockResolvedValue({
+    workspaceId: "w",
+    nodeId: "bk_leaf",
+    nodeName: "Leaf",
+    grant: { token: "short-lived", expiresAt: Date.now() + 60_000 },
+    directOrigins: ["https://one.test", "https://two.test", "https://three.test"],
+    relayBase: "/__orkestrator/nodes/bk_leaf",
+    commandRouteKind: "ssh",
+  });
+  jest.useFakeTimers();
+  try {
+    const started: string[] = [];
+    const aborted: string[] = [];
+    let settled = false;
+    const opening = openLeafWorkspace("bk_leaf" as never, {
+      commandNodeName: "Desk",
+      probe: (origin, _token, _nodeId, signal) => {
+        started.push(origin);
+        return new Promise<boolean>((resolve) =>
+          signal.addEventListener("abort", () => {
+            aborted.push(origin);
+            resolve(false);
+          }),
+        );
+      },
+    }).finally(() => {
+      settled = true;
+    });
+    const flush = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    await flush();
+    // Every origin is probed at once, not one after another.
+    expect(started).toEqual(["https://one.test", "https://two.test", "https://three.test"]);
+    jest.advanceTimersByTime(2_999);
+    await flush();
+    expect(settled).toBe(false);
+    expect(aborted).toEqual([]);
+    jest.advanceTimersByTime(1);
+    await flush();
+    expect(settled).toBe(true);
+    expect(aborted).toEqual(["https://one.test", "https://two.test", "https://three.test"]);
+    const workspace = await opening;
+    expect(workspace.path).toBe("relay");
+    expect(workspace.token).toBeUndefined();
+    expect(workspace.baseUrl).toBe(`${window.location.origin}/__orkestrator/nodes/bk_leaf`);
+    expect(workspace).toMatchObject({ routeKind: "ssh", via: "Desk" });
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("relay requests use the command-node session without exposing a leaf credential", async () => {

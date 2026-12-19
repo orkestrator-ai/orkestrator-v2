@@ -59,23 +59,24 @@ const DIRECT_PROBE_TIMEOUT_MS = 3_000;
 /** Renew well before the 15-minute grant lapses. */
 export const WORKSPACE_RENEW_INTERVAL_MS = 10 * 60_000;
 
-async function reachable(origin: string, token: string, nodeId: string): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DIRECT_PROBE_TIMEOUT_MS);
+async function reachable(
+  origin: string,
+  token: string,
+  nodeId: string,
+  signal: AbortSignal,
+): Promise<boolean> {
   try {
     const response = await fetch(new URL(BACKEND_HELLO_PATH, origin), {
       headers: { authorization: `Bearer ${token}` },
       credentials: "omit",
       redirect: "manual",
-      signal: controller.signal,
+      signal,
     });
     if (!response.ok) return false;
     const hello = parseBackendHello(await response.json());
     return hello?.installationId === nodeId && hello?.endpointRole === "client";
   } catch {
     return false;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -98,8 +99,19 @@ export async function openLeafWorkspace(
   })) as OpenedNodeWorkspace;
   const probe = options.probe ?? reachable;
   const relayBaseUrl = `${window.location.origin}${opened.relayBase}`;
-  for (const origin of opened.directOrigins) {
-    if (await probe(origin, opened.grant.token, opened.nodeId)) {
+  // Browser and iOS have no periodic direct upgrade. Give all origins
+  // their existing timeout together, cancelling the rest on the first match.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DIRECT_PROBE_TIMEOUT_MS);
+  try {
+    const origin = await Promise.any(
+      opened.directOrigins.map(async (candidate) => {
+        if (await probe(candidate, opened.grant.token, opened.nodeId, controller.signal))
+          return candidate;
+        throw new Error("Route unavailable");
+      }),
+    ).catch(() => null);
+    if (origin) {
       return {
         workspaceId: opened.workspaceId,
         nodeId,
@@ -112,6 +124,9 @@ export async function openLeafWorkspace(
         routeKind: "https",
       };
     }
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
   }
   return {
     workspaceId: opened.workspaceId,

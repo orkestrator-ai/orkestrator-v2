@@ -147,6 +147,7 @@ function renderSession() {
   );
 }
 
+// A mounted session refreshes automatically, so queue its replies before marking it unread.
 function markUnread(activityAt: string) {
   appCommandStore(environmentStore).setState({
     environments: [
@@ -160,13 +161,12 @@ function markUnread(activityAt: string) {
   });
 }
 
-/** Opens the tab on a held view (token `t1`), then marks the session unread. */
-async function openHeldView(activityAt: string) {
+/** Opens the tab on a held view (token `t1`). */
+async function openHeldView() {
   transcriptUpdates.push(() => snapshot("t1", [{ id: "m1", text: "one" }]));
   const session = renderSession();
   await waitFor(() => expect(session.result.current.projection?.messages.length).toBe(1));
   transcriptCalls = [];
-  markUnread(activityAt);
   return session;
 }
 
@@ -187,7 +187,7 @@ afterEach(() => {
 
 test("a current token confirms with a fresh `unchanged` and the badge clears", async () => {
   const activityAt = "2026-12-12T09:00:00.000Z";
-  const { result } = await openHeldView(activityAt);
+  const { result } = await openHeldView();
   transcriptUpdates.push((input) => ({
     viewVersion: 1,
     status: "unchanged",
@@ -195,9 +195,7 @@ test("a current token confirms with a fresh `unchanged` and the badge clears", a
     identity,
     freshness: "current",
   }));
-  await act(async () => {
-    await result.current.refresh({ manual: false });
-  });
+  await act(async () => markUnread(activityAt));
   expect(transcriptCalls).toEqual([
     { knownToken: "t1", forceSnapshot: undefined, freshSource: true },
   ]);
@@ -206,7 +204,7 @@ test("a current token confirms with a fresh `unchanged` and the badge clears", a
 
 test("a non-cached delta acknowledges and is applied", async () => {
   const activityAt = "2026-12-12T09:05:00.000Z";
-  const { result } = await openHeldView(activityAt);
+  const { result } = await openHeldView();
   transcriptUpdates.push(() => ({
     viewVersion: 1,
     status: "delta",
@@ -222,9 +220,7 @@ test("a non-cached delta acknowledges and is applied", async () => {
       historyComplete: true,
     },
   }));
-  await act(async () => {
-    await result.current.refresh({ manual: false });
-  });
+  await act(async () => markUnread(activityAt));
   expect(transcriptCalls).toHaveLength(1);
   expect(result.current.projection?.messages.map((message) => message.id)).toEqual(["m1", "m2"]);
   expect(result.current.unreadRead).toEqual({ activityAt, sessionId: identity.providerSessionId });
@@ -232,7 +228,7 @@ test("a non-cached delta acknowledges and is applied", async () => {
 
 test("an older backend's unmarked `unchanged` falls back to the forced snapshot", async () => {
   const activityAt = "2026-12-12T09:10:00.000Z";
-  const { result } = await openHeldView(activityAt);
+  const { result } = await openHeldView();
   transcriptUpdates.push((input) => ({
     viewVersion: 1,
     status: "unchanged",
@@ -240,9 +236,7 @@ test("an older backend's unmarked `unchanged` falls back to the forced snapshot"
     identity,
   }));
   transcriptUpdates.push(() => snapshot("t1", [{ id: "m1", text: "one" }]));
-  await act(async () => {
-    await result.current.refresh({ manual: false });
-  });
+  await act(async () => markUnread(activityAt));
   expect(transcriptCalls).toEqual([
     { knownToken: "t1", forceSnapshot: undefined, freshSource: true },
     { knownToken: undefined, forceSnapshot: true, freshSource: true },
@@ -252,12 +246,10 @@ test("an older backend's unmarked `unchanged` falls back to the forced snapshot"
 
 test("an older backend's cached snapshot falls back to a fresh forced snapshot", async () => {
   const activityAt = "2026-12-12T09:12:00.000Z";
-  const { result } = await openHeldView(activityAt);
+  const { result } = await openHeldView();
   transcriptUpdates.push(() => snapshot("t2", [{ id: "m1", text: "one" }], "cached"));
   transcriptUpdates.push(() => snapshot("t2", [{ id: "m1", text: "one" }]));
-  await act(async () => {
-    await result.current.refresh({ manual: false });
-  });
+  await act(async () => markUnread(activityAt));
   expect(transcriptCalls).toEqual([
     { knownToken: "t1", forceSnapshot: undefined, freshSource: true },
     { knownToken: undefined, forceSnapshot: true, freshSource: true },
@@ -267,7 +259,7 @@ test("an older backend's cached snapshot falls back to a fresh forced snapshot",
 
 test("a cached answer never clears the badge", async () => {
   const activityAt = "2026-12-12T09:15:00.000Z";
-  const { result } = await openHeldView(activityAt);
+  const { result } = await openHeldView();
   transcriptUpdates.push(() => ({
     viewVersion: 1,
     status: "delta",
@@ -284,9 +276,7 @@ test("a cached answer never clears the badge", async () => {
     },
   }));
   transcriptUpdates.push(() => snapshot("t2", [{ id: "m1", text: "one" }], "cached"));
-  await act(async () => {
-    await result.current.refresh({ manual: false });
-  });
+  await act(async () => markUnread(activityAt));
   expect(transcriptCalls).toHaveLength(2);
   expect(transcriptCalls[1]).toEqual({
     knownToken: undefined,
@@ -312,11 +302,9 @@ test("a cached answer never clears the badge", async () => {
 
 test("a stale token's snapshot answer still acknowledges, and no token reads a snapshot", async () => {
   const activityAt = "2026-12-12T09:20:00.000Z";
-  const { result } = await openHeldView(activityAt);
+  const { result } = await openHeldView();
   transcriptUpdates.push(() => snapshot("t9", [{ id: "m9", text: "nine" }]));
-  await act(async () => {
-    await result.current.refresh({ manual: false });
-  });
+  await act(async () => markUnread(activityAt));
   expect(transcriptCalls).toEqual([
     { knownToken: "t1", forceSnapshot: undefined, freshSource: true },
   ]);

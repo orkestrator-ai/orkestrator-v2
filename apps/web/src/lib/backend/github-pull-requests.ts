@@ -161,6 +161,18 @@ export function createGithubPullRequestsApi(client: BackendClient) {
     });
   }
 
+  async function listGitHubRepositoryBranches({ owner, repo }: { owner: string; repo: string }) {
+    return api().list_github_repository_branches({ owner, repo });
+  }
+
+  async function changeGitHubPullRequestBase(
+    ref: GitHubPullRequestRef,
+    expectedBaseRef: string,
+    baseRef: string,
+  ) {
+    return api().change_github_pull_request_base({ ...refArgs(ref), expectedBaseRef, baseRef });
+  }
+
   async function updateGitHubPullRequestState(
     ref: GitHubPullRequestRef,
     action: GitHubPullRequestStateAction,
@@ -313,6 +325,8 @@ export function createGithubPullRequestsApi(client: BackendClient) {
     getGitHubPullRequestFiles,
     getGitHubPullRequestFilePatch,
     mergeGitHubPullRequest,
+    listGitHubRepositoryBranches,
+    changeGitHubPullRequestBase,
     updateGitHubPullRequestState,
     addGitHubPullRequestComment,
     updateGitHubPullRequestComment,
@@ -341,6 +355,8 @@ export const {
   getGitHubPullRequestFiles,
   getGitHubPullRequestFilePatch,
   mergeGitHubPullRequest,
+  listGitHubRepositoryBranches,
+  changeGitHubPullRequestBase,
   updateGitHubPullRequestState,
   addGitHubPullRequestComment,
   updateGitHubPullRequestComment,

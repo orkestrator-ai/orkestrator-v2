@@ -25,9 +25,9 @@ PR bodies, comments or file contents.
 
 ## Commands
 
-All commands except the list address a pull request by `{ owner, repo,
-number }`, validated with `isGitHubPullRequestRef` (owner/repo of `.` or `..`
-are refused) and `assertOnlyKeys`. Argument shapes match
+The project list takes a project ID. Branch, label and assignee lists take
+`{ owner, repo }`. Commands for one PR take `{ owner, repo, number }`, validated
+with `isGitHubPullRequestRef` (owner/repo of `.` or `..` are refused). Argument shapes match
 `apps/web/src/lib/backend/github-pull-requests.ts`.
 
 | Command | API |
@@ -38,6 +38,8 @@ are refused) and `assertOnlyKeys`. Argument shapes match
 | `get_github_pull_request_files` | REST `/pulls/{n}/files` (GitHub stops at 3000 files → `truncated`) plus one paged GraphQL query for `viewerViewedState` per path and every review thread. |
 | `get_github_pull_request_file_patch { …, path, headSha, comparisonBase, index? }` | One deferred file’s patch. Tries the REST file page named by `index`, then searches the remaining pages as needed. Uncached reads of the head SHA, base ref and base SHA bracket the search. The outcomes are `loaded`, `not-found` and `head-moved` (comparison changed). Domain version 4. |
 | `merge_github_pull_request` | REST `PUT /pulls/{n}/merge` (`sha` = `expectedHeadSha`), then `DELETE /git/refs/heads/{ref}` when asked and the head is in the same repository. |
+| `list_github_repository_branches` | REST `/branches` for the base repository. Returns up to 300 names and a truncation flag. |
+| `change_github_pull_request_base` | Checks the PR is open and still targets `expectedBaseRef` with an uncached read, then sends only `base` in a REST `PATCH /pulls/{n}`. Checks the returned PR number and base before reporting success. |
 | `update_github_pull_request_state` | `close`/`reopen`: REST `PATCH /pulls/{n}`; `ready-for-review`/`convert-to-draft`: GraphQL mutations with the PR node id. Returns the re-fetched detail. |
 | `add_/update_github_pull_request_comment` | REST issue comments; an edit checks the comment's `issue_url` belongs to this PR and that the viewer authored it or has write access. |
 | `submit_github_pull_request_review` | REST `POST /pulls/{n}/reviews` with inline comments (`start_line`/`start_side` for ranges). |
@@ -75,6 +77,41 @@ array of an HTTP 200 into a `GitHubApiError` with a REST-style code.
   is 10 000 rows. The renderer requests deferred patches only when the
   list includes the base branch and SHA. The backend checks both before and
   after reading mutable file pages, along with the head SHA.
+
+## Changing the target branch
+
+In the panel and expanded tab, the PR author or a repository writer can
+select the current target of an open PR, search branches and confirm a new
+target. The picker offers exact entry if the branch list fails or is
+truncated. GitHub enforces permissions and branch existence. A fork's
+source branch can share the target's name. Project defaults stay untouched.
+
+Pressing Enter keeps a valid typed name when the list is partial or failed,
+rather than swapping it for the one listed branch that contains it.
+
+A retarget and a draft, ready or close/reopen change never overlap for one
+PR: each replies with a whole snapshot that could carry the other's old
+base, so the store refuses the second and the header disables its controls.
+Merging and retargeting exclude each other the same way.
+
+After GitHub confirms the change, the viewer:
+
+- shows the confirmed target and marks mergeability unknown, so Merge stays
+  disabled until a detail snapshot arrives. A label or reviewer edit that
+  discards that read retries it once the edits settle.
+- drops the cached diff and its file patches, then reloads the files, so the
+  Code tab never offers viewed marks or comments on the old comparison. A
+  failed reload shows the error with a retry.
+- patches cached list rows and re-reads every list of that repository that
+  holds the PR or uses a `base:` qualifier, plus any list read already in
+  flight, so a read that began before the write cannot publish the old
+  target and GitHub recomputes base-filtered membership. GitHub's search
+  index can lag briefly behind the change.
+
+`expectedBaseRef` is a check, not a guarantee. GitHub's update has no
+expected-base precondition, so an edit landing between the uncached read and
+the PATCH is overwritten (last writer wins). The read runs immediately before
+the write to keep that window short.
 
 ## The Code tab
 
@@ -171,7 +208,7 @@ call sites.
 
 ## Environments
 
-After a merge, close or reopen from the viewer, the backend asks the PR
+After a merge, target change, close or reopen from the viewer, the backend asks the PR
 monitor (`requestPrMonitorRefresh`) to re-check every environment whose stored
 `prUrl` is the same pull request. This is detached and best effort; it never
 delays or fails the GitHub action.

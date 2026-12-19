@@ -401,3 +401,19 @@ three-worker batches. The CLI child-start selection had no failures. Need macOS
 process-group ownership at EPERM and the ACP conflict and rollback event order.
 The Linux runs cannot attribute the cleanup denial. ACP transcript and policy
 narrowing passed 72/72 at two workers.
+
+## Recurrence (2026-12-19): PR target change review fixes
+
+- **Base:** `e451e8e1ec27002aface14cf3c803503f65e5521`;
+  `mise run flaky:recurrence -- 6063 --base e451e8e1ec27002aface14cf3c803503f65e5521`
+  reported the case open and asked for this entry.
+- **Command:** `mise run test:logged -- --name review-default-tests-rerun -- mise run test`
+  at `713d68e82` on macOS, default workers, while a single Playwright spec
+  also ran on the host. Every other group passed; the workspace group ran
+  569 CLI tests across 50 files.
+- **Failure:** `process start reader > reads a real child's start time on this host`
+  (`packages/cli/tests/client-descriptor-process.test.ts`) timed out at
+  60,001.53 ms; the runner then reported `killed 1 dangling process`.
+- **Rerun:** the runner's complete-owner retry passed alone in 213 ms.
+- **Status:** stays `open`; the branch changed only pull request viewer
+  code, and no CLI code or test changed.

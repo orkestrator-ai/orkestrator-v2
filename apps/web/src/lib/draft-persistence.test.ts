@@ -377,7 +377,7 @@ describe("compose draft persistence", () => {
 
 describe("compose draft write retries", () => {
   /**
-   * A saved draft holds the backend's queue drain and agent mail for its tab.
+   * A saved draft holds the backend's queue drain for its tab.
    * A discard that failed while the window's connection was down used to
    * leave that draft behind, so a queued prompt sat unsent with nothing on
    * screen to say why.

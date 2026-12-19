@@ -93,7 +93,7 @@ carrier text tells the model the payload is untrusted.
 | Placement | Meaning |
 | --- | --- |
 | `stored` | Durable; recipient must pull, or a later promotion/retry may schedule inject. Turning a mailbox's delivery on (off → idle, or unmuting inbound) promotes its unhandled stored mail |
-| `pending-inject` | Waiting for the drain; busy, queue, draft and parked-dispatch holds retain a reason and retry backoff |
+| `pending-inject` | Waiting for the drain; busy, queue, focused draft and parked-dispatch holds retain a reason and retry backoff |
 | `injected` | Carrier was accepted as a prompt |
 | `inject-held` | Held by an open worker delegation or hop budget, or claimed with reason `submitting` while dispatch is in flight |
 | `inject_failed` | Only after automatic recovery gave up: an ambiguous dispatch the journal never settled, or a tmux dispatch with no journal. UI can retry |
@@ -492,7 +492,20 @@ names the sender and subject of the final carrier when a complete newest row is 
 a cut row reports that its latest sender and batch size cannot be determined
 ([control-mcp-voice.md](control-mcp-voice.md#the-tools)).
 
-**Presence.** Native inject uses `mailInjectPresence` (queue, compose draft,
+**Drafts.** Automatic delivery to native and Claude tmux tabs waits while
+a nonempty composer has focus in the active tab of the active environment.
+Text, mentions, attachments and annotations count. Moving focus elsewhere,
+switching tabs or environments, or leaving the window releases the hold.
+The next mail pass can deliver without changing the draft. Queued user prompts
+keep their own saved-draft checks and their priority over mail.
+
+The editor reports only its draft key, editor ID and sequence to its node
+through `report_mail_draft_focus`. Each editor renews every four seconds
+and releases with a null key. Late reports cannot reverse a newer release.
+The backend forgets a hold after twelve seconds without renewal or on restart.
+Both presence and dispatch check live focus, including edits awaiting a save.
+
+**Presence.** Native inject uses `mailInjectPresence` (queue, focused draft,
 pending dispatch, environment readiness, then turn activity). Drain admits
 `idle` and `unknown` (never-prompted tab). The dispatch fence rechecks the
 same turn view under the session lock, with a fresh post-dispatch

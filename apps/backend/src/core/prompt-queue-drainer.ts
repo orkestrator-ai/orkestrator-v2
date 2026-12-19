@@ -121,8 +121,8 @@ export class PromptQueueDrainer {
    * Types agent mail into an idle tab. The session's liveness is always probed
    * afresh (`claude_tmux_status` without a reuse age), so mail never reaches a
    * dead session on an answer the poll loop gave seconds ago, and the
-   * environment, queue and draft are read again after that probe, then the
-   * draft once more inside the queue boundary.
+   * environment, queue and editor focus are checked again after that probe,
+   * with a final focus check inside the queue boundary.
    *
    * `presence` is what {@link mailInjectPresence} answered for this tab in the
    * same pass. When it is `idle` those reads have just been made, so the
@@ -159,8 +159,7 @@ export class PromptQueueDrainer {
       queueKey,
       input.environmentId,
       async () => {
-        const finalDraft = await this.storage.getComposeDraft(draftKey);
-        if (this.composeDraftHoldsQueue(finalDraft?.value)) {
+        if (this.storage.mailDraftFocus.holds(draftKey)) {
           return { outcome: "held", reason: "draft" } as const;
         }
         try {
@@ -184,10 +183,9 @@ export class PromptQueueDrainer {
     queueKey: string,
     draftKey: string,
   ): Promise<{ outcome: "held"; reason: "queue" | "draft" | "environment-unready" } | null> {
-    const [environment, queue, draft] = await Promise.all([
+    const [environment, queue] = await Promise.all([
       this.storage.getEnvironment(environmentId),
       this.storage.getPromptQueue(queueKey),
-      this.storage.getComposeDraft(draftKey),
     ]);
     if (
       !environment ||
@@ -199,7 +197,7 @@ export class PromptQueueDrainer {
     if (queue && (queue.inFlight !== undefined || queue.messages.length > 0)) {
       return { outcome: "held", reason: "queue" };
     }
-    if (this.composeDraftHoldsQueue(draft?.value)) return { outcome: "held", reason: "draft" };
+    if (this.storage.mailDraftFocus.holds(draftKey)) return { outcome: "held", reason: "draft" };
     return null;
   }
 
@@ -218,12 +216,11 @@ export class PromptQueueDrainer {
     const stateKey = createClaudeTmuxStateKey(input.environmentId, input.tabId);
     const queueKey = `${TMUX_AGENT}\0${stateKey}`;
     const draftKey = `${TMUX_AGENT}:${input.environmentId}:${encodeURIComponent(stateKey)}`;
-    const [environment, queue, draft] = await Promise.all([
+    const [environment, queue] = await Promise.all([
       known.environment !== undefined
         ? known.environment
         : this.storage.getEnvironment(input.environmentId),
       this.storage.getPromptQueue(queueKey),
-      this.storage.getComposeDraft(draftKey),
     ]);
     if (
       !environment ||
@@ -232,7 +229,7 @@ export class PromptQueueDrainer {
     ) {
       return "environment_unready";
     }
-    if (this.composeDraftHoldsQueue(draft?.value)) return "draft";
+    if (this.storage.mailDraftFocus.holds(draftKey)) return "draft";
     if (queue && (queue.inFlight !== undefined || queue.messages.length > 0)) return "working";
     const status = await this.invoke<TmuxStatusSnapshot | null>("claude_tmux_status", {
       ...input,

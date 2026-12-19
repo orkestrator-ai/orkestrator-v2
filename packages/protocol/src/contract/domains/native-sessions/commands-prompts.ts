@@ -257,6 +257,22 @@ export const retryPromptQueueDispatchCommand = defineCommand({
   critical: [],
 });
 
+/** A nonempty, focused composer renews its mail hold. Null releases it. */
+export const reportMailDraftFocusCommand = defineCommand({
+  domain: nativeSessionsDomain,
+  name: "report_mail_draft_focus",
+  since: 9,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    editorId: Schema.String,
+    sequence: Schema.Int,
+    draftKey: Schema.NullOr(Schema.String),
+  }),
+  result: Schema.Void,
+  critical: [],
+});
+
 export const getComposeDraftCommand = defineCommand({
   domain: nativeSessionsDomain,
   name: "get_compose_draft",
@@ -392,6 +408,7 @@ export const PROMPT_COMMANDS = [
   renewPromptQueueMessageEditCommand,
   finishPromptQueueMessageEditCommand,
   retryPromptQueueDispatchCommand,
+  reportMailDraftFocusCommand,
   getComposeDraftCommand,
   saveComposeDraftCommand,
   deleteComposeDraftCommand,

@@ -32,6 +32,7 @@ import {
   type NativeComposeQueueState,
 } from "@/components/chat/NativeComposeBar";
 import { Button } from "@/components/ui/button";
+import { useMailDraftFocus } from "@/hooks/useMailDraftFocus";
 import { useEnvironmentMentionSearch } from "@/hooks/useEnvironmentMentionSearch";
 import { createFileMention, useFileMentions } from "@/hooks/useFileMentions";
 import type { useFileSearch } from "@/hooks/useFileSearch";
@@ -81,6 +82,7 @@ export interface AgentNativeComposerSendState {
 
 export interface AgentNativeComposerProps {
   testId?: string;
+  activeDraftKey?: string | undefined;
   sessionKey: string;
   tabId: string;
   platform: AgentPlatform;
@@ -145,6 +147,7 @@ export interface AgentNativeComposerProps {
 
 export function AgentNativeComposer({
   testId,
+  activeDraftKey,
   sessionKey,
   tabId,
   platform,
@@ -191,6 +194,7 @@ export function AgentNativeComposer({
   const editComposerDraft = useNativeComposeStore((state) => state.editComposerDraft);
   const joinFollowUp = useNativeComposeStore((state) => state.joinFollowUp);
   const shows = launchOwnsDraft ? NOTHING_SHOWN : nativeComposerContent(draft);
+  useMailDraftFocus(inputContainerRef, composerContentIsEmpty(shows) ? undefined : activeDraftKey);
   const hidden = draft.composerHidden === true;
   const submissionPending = draft.submissionPending === true;
   // Edits wait for the submission they would otherwise be cleared with.

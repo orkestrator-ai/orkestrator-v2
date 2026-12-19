@@ -27,7 +27,6 @@ import {
 } from "@orkestrator/protocol/coordinator";
 import { MAIL_INJECT_OBSERVATION_MAX_AGE_MS, observationSatisfies } from "./observation.js";
 import type { MailboxPresence } from "@orkestrator/protocol/agent-mail";
-import { composeDraftHoldsQueue } from "../compose-draft-occupancy.js";
 import type {
   NativeAgentTranscriptProjection,
   ResolvedProjectionSession,
@@ -90,13 +89,12 @@ export class NativeAgentMailInjection {
     );
     const queueKey = `${input.agent}\0${input.logicalSessionKey}`;
     const draftKey = `${input.agent}:${input.environmentId}:${encodeURIComponent(input.logicalSessionKey)}`;
-    let [environment, session, queue, draft] = await Promise.all([
+    let [environment, session, queue] = await Promise.all([
       known.environment !== undefined
         ? known.environment
         : this.host.storage.getEnvironment(input.environmentId),
       this.host.storage.getNativeAgentSession(sessionKey),
       this.host.storage.getPromptQueue(queueKey),
-      this.host.storage.getComposeDraft(draftKey),
     ]);
     if (session?.pendingDispatch?.mailRefused) {
       try {
@@ -116,7 +114,7 @@ export class NativeAgentMailInjection {
       }
       if (!isEnvironmentReadyForAgents(environment)) return "environment_unready";
     }
-    if (composeDraftHoldsQueue(draft?.value)) return "draft";
+    if (this.host.storage.mailDraftFocus.holds(draftKey)) return "draft";
     if (
       session?.pendingDispatch ||
       (queue && (queue.inFlight !== undefined || queue.messages.length > 0))
@@ -225,8 +223,7 @@ export class NativeAgentMailInjection {
             return { dispatch: false };
           }
           const draftKey = `${input.agent}:${input.environmentId}:${encodeURIComponent(input.logicalSessionKey)}`;
-          const draft = await this.host.storage.getComposeDraft(draftKey);
-          if (composeDraftHoldsQueue(draft?.value)) {
+          if (this.host.storage.mailDraftFocus.holds(draftKey)) {
             heldReason = "draft";
             return { dispatch: false };
           }
@@ -266,6 +263,11 @@ export class NativeAgentMailInjection {
               (await readProviderStatus(provider, session.providerSessionId)).status !== "idle")
           ) {
             heldReason = "busy";
+            return { dispatch: false };
+          }
+          // A cold status read can outlast a switch back to this composer.
+          if (this.host.storage.mailDraftFocus.holds(draftKey)) {
+            heldReason = "draft";
             return { dispatch: false };
           }
           return { dispatch: true };

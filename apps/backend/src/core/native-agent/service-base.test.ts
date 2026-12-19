@@ -2286,7 +2286,7 @@ describe("NativeAgentService", () => {
     );
   });
 
-  test("holds native mail behind a compose draft without leaving the session parked", async () => {
+  test("holds native mail only while a saved draft is focused and preserves it on delivery", async () => {
     const provider = createProviderStub("claude");
     await withService(
       {
@@ -2306,17 +2306,15 @@ describe("NativeAgentService", () => {
           providerSessionId: session.providerSessionId,
           state: "idle",
         });
-        await storage.saveComposeDraft(
-          `claude:env-1:${encodeURIComponent(logicalSessionKey)}`,
-          "environment",
-          "env-1",
-          {
-            text: "",
-            mentions: [],
-            attachments: [],
-            annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
-          },
-        );
+        const draftKey = `claude:env-1:${encodeURIComponent(logicalSessionKey)}`;
+        const draft = await storage.saveComposeDraft(draftKey, "environment", "env-1", {
+          text: "unsent",
+          mentions: [],
+          attachments: [],
+          annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
+        });
+        storage.mailDraftFocus.report("editor", 1, draftKey);
+        expect(await service.mailInjectPresence(identity)).toBe("draft");
 
         expect(
           await service.dispatchMailInject({
@@ -2327,7 +2325,8 @@ describe("NativeAgentService", () => {
         ).toEqual({ outcome: "held", reason: "draft" });
         expect((await storage.getNativeAgentSession(session.key))?.pendingDispatch).toBeUndefined();
 
-        await storage.deleteComposeDraft(`claude:env-1:${encodeURIComponent(logicalSessionKey)}`);
+        storage.mailDraftFocus.report("editor", 2, null);
+        expect(await service.mailInjectPresence(identity)).not.toBe("draft");
         await service.dispatchPrompt({
           ...identity,
           prompt: "user prompt",
@@ -2347,6 +2346,7 @@ describe("NativeAgentService", () => {
             requestId: "mail-literal",
           }),
         ).toMatchObject({ outcome: "accepted" });
+        expect(await storage.getComposeDraft(draftKey)).toEqual(draft);
         expect(provider.send.mock.calls[1]?.[2]).toMatchObject({
           allowProviderCommands: false,
         });

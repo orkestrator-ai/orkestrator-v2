@@ -10,6 +10,7 @@ import {
   enqueuePromptQueueMessageCommand,
   getAgentHandoffCommand,
   getComposeDraftCommand,
+  reportMailDraftFocusCommand,
   getFileDraftCommand,
   getPromptQueueCommand,
   listEnvironmentHydrationCommand,
@@ -192,6 +193,9 @@ export function registerPromptCommands(
   );
   register(retryPromptQueueDispatchCommand, ({ queueKey }, { storage }) =>
     storage.retryPromptQueueDispatch(asString(queueKey, "queueKey")),
+  );
+  register(reportMailDraftFocusCommand, ({ editorId, sequence, draftKey }, { storage }) =>
+    storage.mailDraftFocus.report(editorId, sequence, draftKey),
   );
   register(getComposeDraftCommand, ({ draftKey }, { storage }) =>
     storage.getComposeDraft(asString(draftKey, "draftKey")),

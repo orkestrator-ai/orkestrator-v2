@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1169,
-    "defined": 1169,
+    "commands": 1170,
+    "defined": 1170,
     "untyped": 0,
     "events": 49
   },
@@ -7663,6 +7663,15 @@
       "critical": [],
       "argsDigest": "sha256:d85c9c5181e042ce505a030d9b94b2ae5135bf5c4021da384b1e16a9682105e8",
       "resultDigest": "sha256:dc02753006b6860f3571a510136c8ceece90baea28ac0674446f104021ef96bc"
+    },
+    "report_mail_draft_focus": {
+      "domain": "native-sessions",
+      "since": 9,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:068626b9c5f1e08f4c36496c5dec6a8f60194cea8a89d3fdfd28e7ab94257941",
+      "resultDigest": "sha256:350fe8623ba846fbdcac2990b3680deb44577b3abb0bcf4ed1e661c5a4ba8889"
     },
     "request_coordinator_agents_md_update": {
       "domain": "projects",

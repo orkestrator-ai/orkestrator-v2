@@ -40,6 +40,7 @@ import {
   type RetirementSchedule,
   type RetiredLoopedReviewSession,
 } from "./retired-features.js";
+import { MailDraftFocus } from "../mail-draft-focus.js";
 import { StorageContext } from "./context.js";
 import { StorageRepositories } from "./repositories.js";
 import type { AgentAccountsStorage } from "./agent-accounts.js";
@@ -209,6 +210,7 @@ export class StorageService {
   /** Agent Capabilities: setups, packages, operations, receipts (`capabilities/`). */
   readonly capabilities: CapabilitiesStorage;
   /** In-place edits of queued prompts (`@orkestrator/protocol/prompt-queue-edit`). */
+  readonly mailDraftFocus = new MailDraftFocus();
   readonly promptQueueEdits: PromptQueueEditsStorage;
 
   constructor(dataDir: string, options: { snapshots?: boolean } = {}) {

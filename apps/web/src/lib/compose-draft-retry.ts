@@ -55,7 +55,7 @@ function namespaceOf(draftKey: string): string {
 /**
  * Retries a failed compose-draft save or discard until it lands.
  *
- * A saved draft holds the backend's queue drain and agent mail for that tab
+ * A saved draft holds the backend's queue drain for that tab
  * (`composeDraftHoldsQueue`), so a discard that fails during a dropped
  * connection used to leave a stale draft holding the queue with nothing on
  * screen to say why. Each failure here is retried with the value the caller

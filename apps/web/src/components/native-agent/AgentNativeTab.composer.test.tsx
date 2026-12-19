@@ -7,7 +7,7 @@
  * first, and a prompt that is not delivered comes back without losing what
  * was typed since. Also the established-session layout (LZ-8a).
  */
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -241,6 +241,37 @@ afterEach(() => {
   });
   appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
   appCommandStore(nativeAgentProjectionStore).getState().reset();
+});
+
+test("leaving a tab releases mail without clearing or submitting its focused draft", async () => {
+  const tabId = "composer-mail";
+  const { input, client, rerender } = await renderTab(tabId);
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const invoke = spyOn(client, "invokeRaw");
+  const reports = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "report_mail_draft_focus")
+      .map(([, args]) => args?.draftKey);
+  try {
+    input.focus();
+    await type(input, "   ");
+    expect(reports()).toEqual([]);
+    await type(input, "a draft");
+    await type(input, "a draft still being edited");
+    const key = "codex:env-1:env-env-1%3Acomposer-mail";
+    expect(reports()).toEqual([key]);
+    rerender(
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 60 }}>
+        <AgentNativeTab tabId={tabId} data={identity("codex")} isActive={false} />
+      </VirtuosoMockContext.Provider>,
+    );
+    expect(reports()).toEqual([key, null]);
+    expect(draftFor(tabId)?.text).toBe("a draft still being edited");
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+  } finally {
+    invoke.mockRestore();
+    focus.mockRestore();
+  }
 });
 
 test("Enter waits for a local upload, then dispatches the saved workspace image", async () => {

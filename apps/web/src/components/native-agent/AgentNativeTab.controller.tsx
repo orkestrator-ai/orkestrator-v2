@@ -5341,6 +5341,11 @@ export function SharedNativeAgentController({
       composer={
         <AgentNativeComposer
           testId="shared-native-compose-bar"
+          activeDraftKey={
+            isActive && !hiddenByLayout && (ownsGlobalShortcuts ?? true)
+              ? composeDraftKey(platform, data.environmentId, sessionKey)
+              : undefined
+          }
           sessionKey={sessionKey}
           tabId={tabId}
           platform={platform}

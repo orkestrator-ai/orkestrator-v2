@@ -167,8 +167,8 @@ describe("PromptQueueDrainer", () => {
       expect(
         await context.drainer.dispatchMailInject({ ...target, text: "mail", presence }),
       ).toEqual({ outcome: "accepted" });
-      // Presence 3, after the probe 3, inside the queue boundary 1 draft.
-      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 3, fresh: 1 });
+      // Mail uses live focus, so neither gate needs the saved draft.
+      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 0, fresh: 1 });
 
       for (const spy of Object.values(reads)) spy.mockClear();
       context.calls.length = 0;
@@ -176,9 +176,44 @@ describe("PromptQueueDrainer", () => {
       expect(await context.drainer.dispatchMailInject({ ...target, text: "mail" })).toEqual({
         outcome: "accepted",
       });
-      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 3, fresh: 1 });
+      expect(counts()).toEqual({ environment: 2, queue: 2, draft: 0, fresh: 1 });
     } finally {
       for (const spy of Object.values(reads)) spy.mockRestore();
+      await context.dispose();
+    }
+  });
+
+  test("tmux mail rechecks focus after its probe and releases without changing the draft", async () => {
+    const context = await harness();
+    const target = { environmentId: ENVIRONMENT_ID, tabId: TAB_ID };
+    const mail = { ...target, text: "mail" };
+    try {
+      const draft = await context.storage.saveComposeDraft(
+        DRAFT_KEY,
+        "environment",
+        ENVIRONMENT_ID,
+        {
+          text: "my draft",
+          mentions: [],
+          attachments: [],
+        },
+      );
+      const presence = await context.drainer.mailInjectPresence(target);
+      expect(presence).toBe("idle");
+      context.onStatus = async () => {
+        context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+      };
+      expect(await context.drainer.dispatchMailInject({ ...mail, presence })).toEqual({
+        outcome: "held",
+        reason: "draft",
+      });
+      expect(await context.drainer.mailInjectPresence(target)).toBe("draft");
+      expect(context.submits()).toHaveLength(0);
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      expect(await context.drainer.dispatchMailInject(mail)).toEqual({ outcome: "accepted" });
+      expect(context.submits()).toHaveLength(1);
+      expect(await context.storage.getComposeDraft(DRAFT_KEY)).toEqual(draft);
+    } finally {
       await context.dispose();
     }
   });

@@ -126,6 +126,13 @@ describe("progressive preview fill check", () => {
           "response",
         ]);
         await read();
+        // A read the cached view answers refreshes from the provider behind it.
+        // Let that revision-1 refresh settle before the bump, or it lands after
+        // the invalidation and is measured as if it were new.
+        await waitForCondition(() => {
+          const gauges = collaborators(service).projections.cacheGauges();
+          return gauges.progressiveReads === 0 && gauges.progressiveTrailing === 0;
+        });
         expect(measured.count).toBe(1);
         expect(preview.messages).toHaveBeenCalledTimes(1);
 

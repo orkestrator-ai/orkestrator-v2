@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { useAnnotationUiTestBudget } from "@/test/web-annotation-harness";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { WEB_ANNOTATION_CONFLICT } from "@orkestrator/protocol/web-annotations";
 import { resetWebAnnotationAssetsForTests } from "@/lib/web-annotations/assets";
@@ -16,6 +16,7 @@ import {
 } from "@/test/web-annotation-fakes";
 import { AnnotationHarness, flush, seedBrowserLayout } from "@/test/web-annotation-harness";
 import { appCommandStore } from "@/test/app-command-store";
+import { useNoReactActOrTimerWarnings } from "@/test/react-warning-guard";
 
 let backend: FakeWebAnnotationBackend;
 let bus: ReturnType<typeof installFakeOrkestrator>;
@@ -24,7 +25,10 @@ async function openComposer(operation: "Discuss…" | "Request changes…" = "Re
   fireEvent.click(await screen.findByRole("button", { name: operation }));
   const composer = await screen.findByRole("region", { name: "Ask an agent" });
   const option = await within(composer).findByRole("radio", { name: /Claude Code/ });
-  fireEvent.click(option);
+  // Choosing a destination saves it and refreshes the annotation and its image.
+  await act(async () => {
+    fireEvent.click(option);
+  });
   return composer;
 }
 
@@ -58,6 +62,7 @@ describe("request composer", () => {
     bus.restore();
     invokeMock.mockImplementation(() => Promise.resolve());
   });
+  useNoReactActOrTimerWarnings();
 
   test("advisory Discuss offers the sessions that can discuss read-only instead", async () => {
     const claude = backend.destinations[0]!;

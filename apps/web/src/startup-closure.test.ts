@@ -173,6 +173,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * question and project-home message parsers, about 27 KB). Merged with main
  * at 0a567fb42, the graph measures 888 modules and 7,640,701 bytes; the budget
  * is that figure plus one module, the bytes rounded up to the next 10,000.
+ * The coordinator account-switch grant read its platform list from the whole
+ * 49 KB `agent-accounts.ts`; moving that list into
+ * `agent-account-platforms.ts` took the accounts module off the startup path
+ * (measured with the home-delegation branch it was repaired on, on main at
+ * 319aa7682: 888 modules and 7,609,902 bytes).
  */
 const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 

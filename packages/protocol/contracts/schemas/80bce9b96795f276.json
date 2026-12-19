@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:80bce9b96795f27670256d541b7696dfa58e33590abdf3df40d30dd1f33f709d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {
+          "type": "string"
+        },
+        "delegationId": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "repositoryKey": {
+          "type": "string"
+        }
+      },
+      "required": ["controllerId", "delegationId", "instructions", "projectId", "repositoryKey"],
+      "type": "object"
+    }
+  }
+}

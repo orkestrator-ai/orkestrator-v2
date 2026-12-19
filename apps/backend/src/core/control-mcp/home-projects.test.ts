@@ -13,7 +13,7 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 describe("Orkestrator's project directory", () => {
   const harness = useControlMcpServerHarness();
   const key = "github.com/group/team/app";
-  function setup() {
+  function setup(capabilities = ["home-projects", "home-delegation"]) {
     const project = (node: string, id: string, repo = true) =>
       toNodeProjectSummary(
         node as BackendId,
@@ -64,7 +64,7 @@ describe("Orkestrator's project directory", () => {
       coordinatorId: "home",
       conversationId: "main",
       mailboxIncarnationId: "box",
-      capabilities: ["home-projects"],
+      capabilities,
     });
     const call = async (name: string, args: Record<string, unknown> = {}) =>
       (await rpc(url, token, "tools/call", { name, arguments: args })).body.result
@@ -80,7 +80,7 @@ describe("Orkestrator's project directory", () => {
       resolve: () => call("resolve_project_coordinator", { key }),
     };
   }
-  test("home lists only its directory and status reads, groups hints, separates unrelated names and prefers the command main", async () => {
+  test("home lists only its directory, status and delegation tools, groups hints, separates unrelated names and prefers the command main", async () => {
     const { url, token, call, layout, nodes, self, resolve } = setup();
     layout.repositoryOrder = [nodes[1]!.projects[0]!.key, self.projects[0]!.key];
     expect(
@@ -110,6 +110,34 @@ describe("Orkestrator's project directory", () => {
         })
       ).response.status,
     ).toBe(403);
+  });
+  test("delegation uses only the main credential identity and the requested task", async () => {
+    const { call } = setup();
+    const task = { key, requestId: "req-1", instructions: "Build the importer" };
+    harness.overrides.set("delegate_home_project_work", (args) => ({
+      key: args.key,
+      status: "delivered",
+    }));
+    expect(await call("delegate_project_work", task)).toEqual({ key, status: "delivered" });
+    expect(harness.invocations.at(-1)).toEqual({
+      command: "delegate_home_project_work",
+      args: {
+        coordinatorId: "home",
+        conversationId: "main",
+        mailboxIncarnationId: "box",
+        ...task,
+      },
+    });
+    for (const credential of [
+      () => setup(["home-projects"]),
+      () => harness.coordinatorCredential(["mail", "discovery"]),
+    ]) {
+      const { url, token } = credential();
+      expect(
+        (await rpc(url, token, "tools/call", { name: "delegate_project_work", arguments: task }))
+          .response.status,
+      ).toBe(403);
+    }
   });
   test("a former main cannot keep using the directory after conversion", async () => {
     const { url, token } = setup();

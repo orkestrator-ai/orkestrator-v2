@@ -65,7 +65,8 @@ checkout. It uses global agent defaults and skips repository sync. The same
 conversation and session keys keep the chat available across project switches.
 
 The main and side conversations receive a home-only Control MCP credential
-(capability `home`; the main's also carries `home-projects`, below).
+(capability `home`; the main's also carries `home-projects` and
+`home-delegation`, below).
 `list_home_machines` identifies connected machines. `list_home_folder` and
 `read_home_file` default to the command node and accept a connected node's ID.
 The serving backend resolves `~` to its own user's home and checks its own
@@ -115,9 +116,12 @@ The user's explicit `!` commands still run as the user in the command node's
 home directory (`userCommandLocation`), independently of the agent's tools.
 
 When Control MCP is running, only the main home conversation's credential
-also carries the project directory (`home-projects`). It adds three read-only
-tools, `list_visible_projects`, `resolve_project_coordinator` and
-`get_project_status`, served by the same home server. Each read rebuilds the directory from
+also carries the project directory (`home-projects`) and delegation
+(`home-delegation`). They add three read-only tools, `list_visible_projects`,
+`resolve_project_coordinator` and `get_project_status`, and
+`delegate_project_work` (below), served by the same home server. A side
+conversation's credential carries neither, and Control MCP refuses one that
+does with 401. Each read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
 portal layout. The sidebar and these tools share the grouping and selection
 functions in `packages/protocol/src/repository-list.ts`. The sending window's
@@ -136,7 +140,7 @@ and resolution falls back to the next current copy.
 A repository key identifies the group, or a node-qualified project key
 identifies a project without a repository. Resolve the key again before
 contact. The result names the node, project and main role, so it never pins
-a conversation that might later become a side agent. None of these tools starts a
+a conversation that might later become a side agent. None of the read tools starts a
 coordinator or sends mail. A missing group returns `unavailable`.
 
 For a status question, `get_project_status` reads up to four exact keys and
@@ -158,9 +162,41 @@ marking the project unavailable. PR confirmation comes from the owning
 monitor and ticket checks are the last recorded results. No workspace needs
 to be open.
 
+For an implementation request, Orkestrator calls `delegate_project_work`
+once per project with its key, instructions and a request ID. The command node
+checks the main conversation and mailbox incarnation, then replays a completed
+handoff for the same request and instructions whatever has changed since (the
+turn, the filter or the project's visibility). Otherwise it requires a user
+turn that is still running, then resolves the key again against the stored
+machine filter. A coordinator action receipt binds the request for this
+logical project to its machine, project, repository key and instruction hash
+before delivery. A matching retry replays the handoff result, including an
+uncertain one. It cannot silently send work to another copy. The exception is
+an answer that proves nothing was sent (paused, messaging disabled, no
+agent, startup refused, project unavailable, a machine that is not connected
+or lacks the command, a detached controller): its receipt is released, so the
+same request ID delivers once the cause is fixed.
+
+The owning backend creates a first workspace or opens the current main with
+the project's preferred eligible agent. On a leaf this requires an attached
+controller and the internal `deliver_home_project_work` command. An older
+leaf cannot fall back to ordinary node mail. The owner refuses a project
+whose repository no longer matches the key the command node resolved, so a
+project re-pointed under the same id never receives the old repository's work.
+A paused coordinator stays paused. A muted inbox rejects the request (nothing
+is stored), and a main whose start recorded a startup error is reported
+blocked rather than retrying, since the drain skips it until the user retries
+that conversation.
+Agent Mail starts the turn through its normal injector, including when no
+window has opened the project. Only an accepted injection counts as delivered.
+The result identifies the project, request and delegation, plus the mail ID
+when known. A queued message or a lost reply leaves delivery unconfirmed.
+The project coordinator organises the work and retains its ordinary permissions.
+
 Home conversations have no project coordinator directives or project action
-tools. A side conversation gets no project directory and is told it is a side
-agent beside Orkestrator (`orkestratorHomeRules`). Pull request links it shows
+tools; the main's only write is `delegate_project_work`. A side conversation
+gets no project directory or delegation and is told it is a side agent beside
+Orkestrator (`orkestratorHomeRules`). Pull request links it shows
 are not watched. The renderer skips the report and the backend answers
 `no-repository` in band.
 

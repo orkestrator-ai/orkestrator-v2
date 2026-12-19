@@ -1355,7 +1355,7 @@ async function startLocalServerAttempt(
 
   // Orkestrator receives only home grants, never a project's: every home
   // conversation reads home folders, and only the main also gets the visible
-  // project directory.
+  // project directory and scoped delegation.
   const controlMcp = context.controlMcp;
   const controlMcpRunning = controlMcp?.getSettings().running === true;
   if (coordinatorId && selectedConversation && controlMcp && controlMcpRunning) {
@@ -1369,7 +1369,7 @@ async function startLocalServerAttempt(
       capabilities:
         environment.projectId === ORKESTRATOR_WORKSPACE_ID
           ? selectedConversation.role === "main"
-            ? ["home", "home-projects"]
+            ? ["home", "home-projects", "home-delegation"]
             : ["home"]
           : coordinatorRoleCapabilities(selectedConversation.role === "side" ? "side" : "main"),
     });

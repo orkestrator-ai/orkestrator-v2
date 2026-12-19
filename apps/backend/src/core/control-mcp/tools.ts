@@ -143,7 +143,11 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
 ]);
 /** Capabilities only an Orkestrator home credential carries, and it carries no other. */
-export const HOME_CAPABILITIES: ReadonlySet<string> = new Set(["home", "home-projects"]);
+export const HOME_CAPABILITIES: ReadonlySet<string> = new Set([
+  "home",
+  "home-projects",
+  "home-delegation",
+]);
 export const COORDINATOR_CAPABILITIES = new Set([
   ...COORDINATOR_TOOL_CAPABILITY.values(),
   ...HOME_CAPABILITIES,
@@ -200,7 +204,9 @@ export function coordinatorToolGranted(
     return (
       (scope.capabilities.includes("home") &&
         HOME_CONTROL_TOOL_NAMES.some((name) => name === tool)) ||
-      (scope.capabilities.includes("home-projects") && HOME_TOOLS.has(tool))
+      (scope.capabilities.includes("home-projects") &&
+        HOME_TOOLS.has(tool) &&
+        (tool !== "delegate_project_work" || scope.capabilities.includes("home-delegation")))
     );
   }
   const required = COORDINATOR_TOOL_CAPABILITY.get(tool);
@@ -308,6 +314,9 @@ export async function createControlMcp(
       invoke,
       coordinatorScope.capabilities.includes("home-projects"),
       coordinatorScope.homeMachineFilter,
+      coordinatorToolGranted(coordinatorScope, "delegate_project_work")
+        ? coordinatorScope
+        : undefined,
       coordinatorScope.capabilities.includes("home") ? createHomeMcp(invoke) : undefined,
     );
   }

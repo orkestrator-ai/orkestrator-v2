@@ -60,8 +60,10 @@ const MAX_COORDINATOR_CREDENTIALS = 512;
  * The only backend commands an Orkestrator home credential reaches, per
  * capability: the home-folder tools (`home-tools.ts`) and the visible project
  * directory with its status reads (`home-projects.ts`, `home-status.ts`).
- * Nothing mutating. The status reads take other projects' ids, which the
- * status tool supplies only from the freshly filtered directory.
+ * Nothing mutating except the main's delegation, which the backend checks
+ * against the credential's own conversation and mailbox incarnation
+ * (`registry-home-delegation.ts`). The status reads take other projects' ids,
+ * which the status tool supplies only from the freshly filtered directory.
  */
 const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   home: ["list_nodes", "get_node_status", "read_orkestrator_home"],
@@ -73,6 +75,7 @@ const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
     "get_backend_profile",
     ...HOME_STATUS_READS,
   ],
+  "home-delegation": ["delegate_home_project_work"],
 };
 /** What the status tool asks a connected node for, through `invoke_on_node`. */
 const HOME_ROUTED_READS: ReadonlySet<string> = new Set(["get_projects", ...HOME_STATUS_READS]);
@@ -644,6 +647,9 @@ export class ControlMcpServer {
         }
       }
       const denied = new Set([
+        // Home delegation is Orkestrator's main's alone (HOME_CAPABILITY_COMMANDS).
+        "delegate_home_project_work",
+        "deliver_home_project_work",
         "read_orkestrator_home",
         "update_config",
         // The project's settings are the user's, the origin check's above all.
@@ -701,9 +707,14 @@ export class ControlMcpServer {
       return this.invoke<T>(command, args, options);
     };
     if (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) {
-      // A side conversation reads home folders only; the project directory is
-      // the main's, including for a credential issued before a conversion.
-      if (conversation.role !== "main" && coordinatorScope.capabilities.includes("home-projects"))
+      // A side conversation reads home folders only; the project directory
+      // and delegation are the main's, including for a credential issued
+      // before a conversion.
+      if (
+        conversation.role !== "main" &&
+        (coordinatorScope.capabilities.includes("home-projects") ||
+          coordinatorScope.capabilities.includes("home-delegation"))
+      )
         return {
           ok: false,
           status: 401,

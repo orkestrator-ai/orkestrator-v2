@@ -13,14 +13,17 @@ import {
   type AgentAccountAutoSwitchStates,
 } from "./agent-account-auto-switch.js";
 
-export const AGENT_ACCOUNT_PLATFORMS = ["claude", "codex"] as const;
-export type AgentAccountPlatform = (typeof AGENT_ACCOUNT_PLATFORMS)[number];
+import {
+  AGENT_ACCOUNT_PLATFORMS,
+  isAgentAccountPlatform,
+  type AgentAccountPlatform,
+} from "./agent-account-platforms.js";
 
-export function isAgentAccountPlatform(value: unknown): value is AgentAccountPlatform {
-  return (
-    typeof value === "string" && (AGENT_ACCOUNT_PLATFORMS as readonly string[]).includes(value)
-  );
-}
+export {
+  AGENT_ACCOUNT_PLATFORMS,
+  isAgentAccountPlatform,
+  type AgentAccountPlatform,
+} from "./agent-account-platforms.js";
 
 /** The host login. Never stored; it has no directory of its own. */
 export const DEFAULT_AGENT_ACCOUNT_ID = "default";

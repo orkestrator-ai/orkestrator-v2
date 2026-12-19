@@ -15,6 +15,7 @@ import { ACCOUNT_AUTO_SWITCH_NOTICE_RESOURCE_PREFIX } from "@orkestrator/protoco
 import type { StorageContext } from "./context.js";
 import type { StorageRepositories } from "./repositories.js";
 import {
+  AGENT_MAIL_UNVERIFIED_HANDOVER_REASON,
   AgentMailStore,
   exceedsThreadHops,
   findMessage,
@@ -416,8 +417,10 @@ export class AgentMailInjects {
    * undeliverable — including a worker's report held for a delegation. When a
    * new main starts it collects that mail: a report its delegation still owes
    * goes back to being held for that delegation (which moved with it), mail
-   * held by the loop budget or hourly limit stays held, anything else waits
-   * for delivery. Acknowledged, discarded and expired mail stays where it was.
+   * held by the loop budget or hourly limit stays held, mail whose dispatch to
+   * the old main was never confirmed is stored for an explicit release
+   * (`AGENT_MAIL_UNVERIFIED_HANDOVER_REASON`), anything else waits for
+   * delivery. Acknowledged, discarded and expired mail stays where it was.
    */
   async moveClosedCoordinatorMail(
     coordinatorId: string,
@@ -450,7 +453,9 @@ export class AgentMailInjects {
             message.placement === "pending-inject" ||
             message.placement === "inject-held" ||
             message.placement === "stored" ||
-            (message.placement === "undeliverable" && message.placementReason === "tab-closed");
+            (message.placement === "undeliverable" &&
+              (message.placementReason === "tab-closed" ||
+                message.placementReason === AGENT_MAIL_UNVERIFIED_HANDOVER_REASON));
           if (
             !waiting ||
             // Keep later mail addressed to the side agent in its own inbox.
@@ -470,7 +475,11 @@ export class AgentMailInjects {
           // drain, for the hourly limit) releases it, whichever main it is on.
           // Replacing the main is not a Resume, and releasing it here let two
           // coordinators' loop restart in the new main (#2075).
-          if (message.placement !== "stored" && !isAgentMailBudgetHeld(message)) {
+          if (message.placementReason === AGENT_MAIL_UNVERIFIED_HANDOVER_REASON) {
+            // The old main may have received it: keep it in the new main's
+            // inbox with the reason, never on the inject queue.
+            message.placement = "stored";
+          } else if (message.placement !== "stored" && !isAgentMailBudgetHeld(message)) {
             const owed =
               message.coordinatorDelegationId !== undefined &&
               owedDelegations.has(message.coordinatorDelegationId);

@@ -83,11 +83,11 @@ describe("Orkestrator home credential", () => {
       });
     },
   );
-  test("the main home credential lists home and directory tools from one server; a side cannot hold the directory", async () => {
+  test("the main home credential lists home, directory and delegation tools from one server; a side cannot hold the directory or delegation", async () => {
     open("main");
     const main = harness.server.issueCoordinatorCredential({
       ...scope,
-      capabilities: ["home", "home-projects"],
+      capabilities: ["home", "home-projects", "home-delegation"],
     });
     expect(
       (await rpc(main.url, main.token, "tools/list")).body.result!.tools!.map((t) => t.name).sort(),
@@ -102,11 +102,13 @@ describe("Orkestrator home credential", () => {
       ).response.status,
     ).toBe(403);
     open("side");
-    const side = harness.server.issueCoordinatorCredential({
-      ...scope,
-      capabilities: ["home", "home-projects"],
-    });
-    expect((await rpc(side.url, side.token, "tools/list")).response.status).toBe(401);
+    for (const capabilities of [
+      ["home", "home-projects"],
+      ["home", "home-delegation"],
+    ]) {
+      const side = harness.server.issueCoordinatorCredential({ ...scope, capabilities });
+      expect((await rpc(side.url, side.token, "tools/list")).response.status).toBe(401);
+    }
   });
   test("a single live conversation loses access on the very next call and regains it when enabled", async () => {
     const { url, token } = open("main");

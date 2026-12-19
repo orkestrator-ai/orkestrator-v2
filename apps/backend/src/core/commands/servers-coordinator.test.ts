@@ -524,7 +524,7 @@ announceBridgeReady();
       },
     );
     expect(issue).toHaveBeenCalledWith(
-      expect.objectContaining({ capabilities: ["home", "home-projects"] }),
+      expect.objectContaining({ capabilities: ["home", "home-projects", "home-delegation"] }),
     );
   });
 
@@ -614,7 +614,7 @@ announceBridgeReady();
     expect(recovered.pid).not.toBe(first.pid);
     expect(await captured()).toEqual({ mcpToken: "home-only" });
     expect(issue).toHaveBeenCalledWith(
-      expect.objectContaining({ capabilities: ["home", "home-projects"] }),
+      expect.objectContaining({ capabilities: ["home", "home-projects", "home-delegation"] }),
     );
     // Once it holds a credential it is reused again.
     expect((await startLocalServerUnlocked(runtimeId, context, "claude")).pid).toBe(recovered.pid);
@@ -1217,7 +1217,7 @@ announceBridgeReady();
                 getSettings: () => ({ running: true }),
                 revokeCoordinatorCredentials: () => {},
                 issueCoordinatorCredential: (scope) => {
-                  expect(scope.capabilities).toEqual(["home", "home-projects"]);
+                  expect(scope.capabilities).toEqual(["home", "home-projects", "home-delegation"]);
                   return { url: "http://127.0.0.1:1234/mcp", token: "home-only" };
                 },
               },

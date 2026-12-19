@@ -193,7 +193,7 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
       context.controlMcp as unknown as { issueCoordinatorCredential: ReturnType<typeof mock> }
     ).issueCoordinatorCredential;
     expect(issue).toHaveBeenCalledWith(
-      expect.objectContaining({ capabilities: ["home", "home-projects"] }),
+      expect.objectContaining({ capabilities: ["home", "home-projects", "home-delegation"] }),
     );
     expect(tabConnection).not.toHaveBeenCalled();
   });

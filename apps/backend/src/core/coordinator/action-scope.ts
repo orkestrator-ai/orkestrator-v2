@@ -150,7 +150,11 @@ export async function withCoordinatorReceipt(
   );
 }
 
-function receiptPayloadHash(input: { action: CoordinatorSurfaceAction; payload: unknown }): string {
+/** The hash a receipt stores for its action and payload, to check a replay against. */
+export function coordinatorReceiptPayloadHash(input: {
+  action: CoordinatorSurfaceAction;
+  payload: unknown;
+}): string {
   return actionHash({ action: input.action, payload: input.payload });
 }
 
@@ -162,7 +166,7 @@ async function replayUnsaved(
   key: string,
   unsaved: { payloadHash: string; result: Record<string, unknown> },
 ): Promise<Record<string, unknown>> {
-  if (unsaved.payloadHash !== receiptPayloadHash(input))
+  if (unsaved.payloadHash !== coordinatorReceiptPayloadHash(input))
     throw new Error(COORDINATOR_REQUEST_ID_REUSED_ERROR);
   try {
     await context.storage.coordinators.completeCoordinatorActionReceipt(
@@ -189,7 +193,7 @@ async function admitAndRun(
     ...caller,
     requestId,
     action: input.action,
-    payloadHash: receiptPayloadHash(input),
+    payloadHash: coordinatorReceiptPayloadHash(input),
   });
   if (!claimed) {
     if (receipt.state === "completed") return { ...receipt.result, replayed: true };
@@ -220,7 +224,7 @@ async function admitAndRun(
     log.warn("receipt.complete-failed", { action: input.action, error: formatLogError(error) });
     context.runtime.coordinatorRequests.rememberUnsavedReceipt(
       `${caller.coordinatorId}\0${requestId}`,
-      receiptPayloadHash(input),
+      coordinatorReceiptPayloadHash(input),
       result,
     );
   }

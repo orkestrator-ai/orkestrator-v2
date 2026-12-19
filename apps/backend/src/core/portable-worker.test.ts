@@ -134,6 +134,8 @@ const SECRET_NAME_EXEMPTIONS: Record<string, string> = {
   design_cancel: "token names a design operation",
   design_execute: "token names a design operation",
   design_operation_status: "token names a design operation",
+  delegate_home_project_work:
+    "internal; key is a project directory key, command node only, never routed to a worker",
   docker_cleanup_execute: "selectionToken confirms a cleanup selection",
   fingerprint_project_files: "internal; key is an idempotency key, never routed to a worker",
   launch_controller_terminal: "internal; key is an idempotency key, never routed to a worker",

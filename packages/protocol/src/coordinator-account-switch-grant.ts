@@ -12,7 +12,7 @@
  * leaf's own coordinators may do.
  */
 
-import { AGENT_ACCOUNT_PLATFORMS, type AgentAccountPlatform } from "./agent-accounts.js";
+import { AGENT_ACCOUNT_PLATFORMS, type AgentAccountPlatform } from "./agent-account-platforms.js";
 
 /** Commands: read the permission and the recorded switches, and change one provider's. */
 export const GET_COORDINATOR_ACCOUNT_SWITCH_GRANT_COMMAND = "get_coordinator_account_switch_grant";

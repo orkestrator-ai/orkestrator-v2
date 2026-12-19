@@ -219,6 +219,15 @@ function normalizeMailbox(mailbox: PersistedMailbox): PersistedMailbox {
   return mailbox;
 }
 
+/**
+ * A replaced main's mail whose dispatch to that main was in flight or awaiting
+ * journal confirmation when it closed. Nothing proves the old session did not
+ * receive it, and the new session has no journal to ask, so it waits in the
+ * new main's inbox for a person (or the coordinator) rather than being sent
+ * again. Only an explicit release delivers it.
+ */
+export const AGENT_MAIL_UNVERIFIED_HANDOVER_REASON = "unverified-before-close";
+
 /** Whether a message belongs on the inject queue (`pendingInject`). */
 export function isQueuedForInject(message: AgentMailMessage | AgentMailMessageSummary): boolean {
   return (
@@ -342,6 +351,7 @@ export function promoteStoredMessages(
   for (const message of mailbox.messages) {
     if (
       message.placement !== "stored" ||
+      message.placementReason === AGENT_MAIL_UNVERIFIED_HANDOVER_REASON ||
       (scope === "awaiting-agent" && message.placementReason !== "recipient-cannot-inject") ||
       message.toIncarnationId !== mailbox.incarnationId ||
       message.ackedAt ||

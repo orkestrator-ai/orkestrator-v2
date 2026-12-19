@@ -35,6 +35,7 @@ export {
   coordinatorCaller,
   coordinatorLaunchIdentity,
   coordinatorMultiReviewLaunchHash,
+  coordinatorReceiptPayloadHash,
   requireCoordinatorConversation,
   withCoordinatorReceipt,
 } from "./action-scope.js";
@@ -60,6 +61,7 @@ export {
 } from "./environment-scope.js";
 export { featurePlanFollowSummary } from "./feature-plan-status.js";
 export { registerCoordinatorGraphActions } from "./graph-actions.js";
+export { homeDirectory, projectMatchesDirectoryKey } from "./home-directory.js";
 export {
   buildPipelineInputWithDefaults,
   multiReviewInputWithDefaults,

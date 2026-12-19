@@ -165,6 +165,20 @@ function installBackend(initiallyReady: boolean) {
             ...(busy ? { deliveredAs: "queued" } : {}),
           };
           break;
+        case "report_mail_draft_focus": {
+          // What the composer told its node about the draft hold, oldest first.
+          const reports = JSON.parse(sessionStorage.getItem("held-focus-reports") ?? "[]") as Array<
+            Record<string, unknown>
+          >;
+          reports.push({
+            editorId: args?.editorId,
+            sequence: args?.sequence,
+            draftKey: args?.draftKey ?? null,
+          });
+          sessionStorage.setItem("held-focus-reports", JSON.stringify(reports));
+          result = { held: args?.draftKey != null };
+          break;
+        }
         case "get_compose_draft":
           result = JSON.parse(sessionStorage.getItem(String(args?.draftKey)) ?? "null");
           break;

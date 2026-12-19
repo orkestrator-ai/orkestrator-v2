@@ -34,6 +34,7 @@ import { ActivityEnvironmentList } from "./ActivityEnvironmentList";
 import { ReorderAnimatedItem } from "./ReorderAnimatedItem";
 import { SortableProjectGroup } from "./SortableProjectGroup";
 import { SidebarDragOverlay } from "./SidebarDragOverlay";
+import { OrkestratorButton } from "@/components/layout/OrkestratorButton";
 import { SidebarEmptyState, SidebarReadError } from "./SidebarEmptyState";
 import { SortableProjectFolder } from "./SortableProjectFolder";
 import { SidebarRootDropZone } from "./SidebarRootDropZone";
@@ -1509,6 +1510,7 @@ export function HierarchicalSidebar() {
       </div>
 
       {compactActive ? null : <MachineTiles machines={machineViews} />}
+      <OrkestratorButton sidebar compact={compactActive} />
 
       {/* Projects List */}
       {compactActive && projectsReadError ? (

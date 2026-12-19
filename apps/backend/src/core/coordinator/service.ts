@@ -1,9 +1,11 @@
+import { homedir } from "node:os";
 import { portableWorker } from "../portable-worker.js";
 import { isSignInLink } from "@orkestrator/protocol/human-prompts";
 import { goalIsRunning, type NativeAgentGoal } from "@orkestrator/protocol/native-agent-goal";
 import { createHash, randomUUID } from "node:crypto";
 import type { HumanPromptEntry } from "@orkestrator/protocol/human-prompts";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   COORDINATOR_EXECUTION_POLICY,
   COORDINATOR_WORKSPACE_VERSION,
   coordinatorMainConversation,
@@ -530,10 +532,16 @@ export class CoordinatorService {
   }
 
   async canonicalProjectPath(projectId: string): Promise<string> {
+    if (projectId === ORKESTRATOR_WORKSPACE_ID) return homedir();
     return resolveProjectGitRoot(this.storage, projectId);
   }
 
   private async configuredAgent(projectId: string): Promise<AgentPlatform> {
+    if (projectId === ORKESTRATOR_WORKSPACE_ID) {
+      return resolveDefaultAgent({
+        global: (await this.storage.loadConfig()).global.agentSettings,
+      });
+    }
     const project = await this.storage.getProject(projectId);
     if (!project) throw new Error(`Project not found: ${projectId}`);
     const config = await this.storage.loadConfig();

@@ -57,7 +57,16 @@ provider session on the same bridge, so a mail-woken turn runs where the tab
 never shows it. Records with the older `coordinator-<id>:<conversation>` key
 migrate when read.
 
-One workspace is persisted per project: conversations, selected tab, immutable
+The **Orkestrator** button beside the left panel toggle and the fixed row
+above the project list both select the command node's top-level coordinator.
+Its reserved owner key `orkestrator:home` occupies the `projectId` slot in
+coordinator records only. It has no project, project home environment or Git
+checkout. The backend resolves the user's home directory for the runtime,
+uses global agent defaults and skips repository sync. It receives no project
+Control MCP credential. The same conversation
+and session keys keep the chat available across project switches.
+
+One workspace is persisted per project and one for Orkestrator: conversations, selected tab, immutable
 `coordinator-read-only` execution policy, repository-context revision and
 lifecycle state. Each conversation holds its own sanitized startup error.
 Workflow associations are stored separately so their lifetime is independent of

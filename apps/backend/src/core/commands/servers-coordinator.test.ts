@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { ORKESTRATOR_WORKSPACE_ID, coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import type { CommandContext } from "./context.js";
 import * as commandFiles from "./files.js";
 import { stopLocalServerUnlocked } from "./local-server-lifecycle.js";
@@ -1020,43 +1020,59 @@ announceBridgeReady();
     expect(revoke).toHaveBeenCalledWith(snapshot.workspace.id, conversation.id);
   });
 
-  test("rejects a mismatched platform and starts the conversation agent without optional control MCP", async () => {
-    const project = await storage.addProject(createProject("remote", checkout));
-    const coordinator = new CoordinatorService(storage, () => ({
-      enabled: true,
-      running: true,
-      error: null,
-    }));
-    const snapshot = await coordinator.ensure(project.id);
-    await coordinator.assignConversationAgent(
-      project.id,
-      snapshot.workspace.conversations[0]!.id,
-      "codex",
-    );
-    const runtimeId = coordinatorRuntimeId(
-      snapshot.workspace.id,
-      snapshot.workspace.conversations[0]!.id,
-    );
-    const context = {
-      storage,
-      coordinators: coordinator,
-      appRoot: root,
-      resourceRoot: root,
-      emit: () => undefined,
-      environmentLifecycleTasks: {} as CommandContext["environmentLifecycleTasks"],
-      runtime: trackedRuntime(),
-    } as CommandContext;
-    // The conversation belongs to Codex, so starting a Claude bridge against
-    // its runtime id must be refused: it would inherit that conversation's
-    // scoped credential and private runtime directory.
-    await expect(startLocalServerUnlocked(runtimeId, context, "claude")).rejects.toThrow(
-      "belongs to a different agent platform",
-    );
-    const bridge = path.join(root, "bridges", "codex-bridge", "dist");
-    await fs.mkdir(bridge, { recursive: true });
-    await fs.writeFile(
-      path.join(bridge, "index.js"),
-      `await Bun.write(process.env.CODEX_HOME + "/no-mcp.json", JSON.stringify({ url: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, token: process.env.ORKESTRATOR_AGENT_MCP_TOKEN ?? null }));
+  test.each(["project", "home"])(
+    "rejects a mismatched platform and starts the conversation agent without project tools (%s)",
+    async (owner) => {
+      const projectId =
+        owner === "home"
+          ? ORKESTRATOR_WORKSPACE_ID
+          : (await storage.addProject(createProject("remote", checkout))).id;
+      const coordinator = new CoordinatorService(storage, () => ({
+        enabled: true,
+        running: true,
+        error: null,
+      }));
+      const snapshot = await coordinator.ensure(projectId);
+      await coordinator.assignConversationAgent(
+        projectId,
+        snapshot.workspace.conversations[0]!.id,
+        "codex",
+      );
+      const runtimeId = coordinatorRuntimeId(
+        snapshot.workspace.id,
+        snapshot.workspace.conversations[0]!.id,
+      );
+      const context = {
+        ...(owner === "home"
+          ? {
+              controlMcp: {
+                getSettings: () => ({ running: true }),
+                revokeCoordinatorCredentials: () => {},
+                issueCoordinatorCredential: () => {
+                  throw new Error("Home cannot use project tools");
+                },
+              },
+            }
+          : {}),
+        storage,
+        coordinators: coordinator,
+        appRoot: root,
+        resourceRoot: root,
+        emit: () => undefined,
+        environmentLifecycleTasks: {} as CommandContext["environmentLifecycleTasks"],
+        runtime: trackedRuntime(),
+      } as CommandContext;
+      // The conversation belongs to Codex, so starting a Claude bridge against
+      // its runtime id must be refused: it would inherit that conversation's
+      // scoped credential and private runtime directory.
+      await expect(startLocalServerUnlocked(runtimeId, context, "claude")).rejects.toThrow(
+        "belongs to a different agent platform",
+      );
+      const bridge = path.join(root, "bridges", "codex-bridge", "dist");
+      await fs.mkdir(bridge, { recursive: true });
+      await fs.writeFile(
+        path.join(bridge, "index.js"),
+        `await Bun.write(process.env.CODEX_HOME + "/no-mcp.json", JSON.stringify({ cwd: process.env.CWD, url: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, token: process.env.ORKESTRATOR_AGENT_MCP_TOKEN ?? null }));
 ${FAKE_BRIDGE_STARTUP}
 const server = Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch(request) {
   const status = new URL(request.url).pathname === "/global/auth-check"
@@ -1068,38 +1084,42 @@ process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
 announceBridgeReady();
 `,
-    );
-    cleanupContext = context;
-    cleanupRuntimeId = runtimeId;
-    // A legacy workspace error is an admission fence, not a state that a
-    // successful bridge can silently overwrite. Headless callers must ensure.
-    await storage.coordinators.mutateCoordinatorWorkspace(project.id, (current) =>
-      current
-        ? { ...current, lifecycleState: "error", lastStartupError: "legacy failure" }
-        : current,
-    );
-    await expect(startLocalServerUnlocked(runtimeId, context, "codex")).rejects.toThrow(
-      "Coordinator workspace is not ready",
-    );
-    expect(context.runtime.localServers.process(`codex:${runtimeId}`)).toBeUndefined();
-    expect((await storage.coordinators.getCoordinatorWorkspace(project.id))?.lifecycleState).toBe(
-      "error",
-    );
-    await coordinator.ensure(project.id);
-    await startLocalServerUnlocked(runtimeId, context, "codex");
-    const isolatedHome = path.join(
-      storage.getDataDir(),
-      "coordinator-runtime",
-      snapshot.workspace.id,
-      "conversations",
-      snapshot.workspace.conversations[0]!.id,
-      "codex-home",
-    );
-    expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "no-mcp.json"), "utf8"))).toEqual({
-      url: null,
-      token: null,
-    });
-  });
+      );
+      cleanupContext = context;
+      cleanupRuntimeId = runtimeId;
+      // A legacy workspace error is an admission fence, not a state that a
+      // successful bridge can silently overwrite. Headless callers must ensure.
+      await storage.coordinators.mutateCoordinatorWorkspace(projectId, (current) =>
+        current
+          ? { ...current, lifecycleState: "error", lastStartupError: "legacy failure" }
+          : current,
+      );
+      await expect(startLocalServerUnlocked(runtimeId, context, "codex")).rejects.toThrow(
+        "Coordinator workspace is not ready",
+      );
+      expect(context.runtime.localServers.process(`codex:${runtimeId}`)).toBeUndefined();
+      expect((await storage.coordinators.getCoordinatorWorkspace(projectId))?.lifecycleState).toBe(
+        "error",
+      );
+      await coordinator.ensure(projectId);
+      await startLocalServerUnlocked(runtimeId, context, "codex");
+      const isolatedHome = path.join(
+        storage.getDataDir(),
+        "coordinator-runtime",
+        snapshot.workspace.id,
+        "conversations",
+        snapshot.workspace.conversations[0]!.id,
+        "codex-home",
+      );
+      expect(JSON.parse(await fs.readFile(path.join(isolatedHome, "no-mcp.json"), "utf8"))).toEqual(
+        {
+          cwd: await fs.realpath(owner === "home" ? os.homedir() : checkout),
+          url: null,
+          token: null,
+        },
+      );
+    },
+  );
 
   test("restarts a healthy local bridge when its authoritative worktree changes", async () => {
     const bridge = path.join(root, "bridges", "codex-bridge", "dist");

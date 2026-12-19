@@ -51,6 +51,7 @@ import {
   ProviderUnavailableError,
 } from "./service-shared.js";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   stripCoordinatorContext,
   coordinatorConversationIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -1257,9 +1258,10 @@ export class NativeAgentPromptDispatch {
         : isProjectHomeEnvironment(home)
           ? home!.projectId
           : undefined;
-    const releaseCoordinatorTurn = checkoutProjectId
-      ? await this.host.options.beginCoordinatorTurn?.(checkoutProjectId)
-      : undefined;
+    const releaseCoordinatorTurn =
+      checkoutProjectId && checkoutProjectId !== ORKESTRATOR_WORKSPACE_ID
+        ? await this.host.options.beginCoordinatorTurn?.(checkoutProjectId)
+        : undefined;
     try {
       if (isProjectHomeEnvironment(home))
         await reconcileProjectHomeEnvironment(home!, this.host.storage);

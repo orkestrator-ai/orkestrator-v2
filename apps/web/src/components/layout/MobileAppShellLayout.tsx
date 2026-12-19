@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { OrkestratorButton } from "./OrkestratorButton";
 import { Menu, Wrench, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -288,11 +289,18 @@ export function MobileAppShellLayout({
             <Menu className="h-5 w-5" />
           </Button>
         </DialogPrimitive.Trigger>
+        <div
+          className="absolute left-12"
+          style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <OrkestratorButton compact />
+        </div>
         <Tooltip open={titleTooltipOpen} onOpenChange={setTitleTooltipOpen}>
           <TooltipTrigger asChild>
             <button
               type="button"
-              className="ml-12 min-w-0 flex-1 truncate px-1 text-center text-sm font-medium text-foreground"
+              className="ml-20 min-w-0 flex-1 truncate px-1 text-center text-sm font-medium text-foreground"
               data-backend-drag-region={titleUsesNativeDragRegion ? "" : undefined}
               style={
                 {

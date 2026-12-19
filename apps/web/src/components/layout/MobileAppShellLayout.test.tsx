@@ -269,7 +269,7 @@ describe("MobileAppShellLayout", () => {
 
     const titleButton = screen.getByRole("button", { name: title });
     expect(titleButton.classList.contains("truncate")).toBe(true);
-    expect(titleButton.classList.contains("ml-12")).toBe(true);
+    expect(titleButton.classList.contains("ml-20")).toBe(true);
     expect(titleButton.classList.contains("flex-1")).toBe(true);
     expect([...titleButton.classList].some((name) => name.startsWith("right-"))).toBe(false);
 

@@ -97,6 +97,7 @@ export type {
 } from "./remote.js";
 export { coordinatorRepairJob } from "./repair-job.js";
 export { CoordinatorRequestFlights } from "./request-flights.js";
+export { coordinatorLocation } from "./location.js";
 export { coordinatorResearchLine, loadCoordinatorResearch } from "./research-context.js";
 export {
   multiReviewButtonStart,

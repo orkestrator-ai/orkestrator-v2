@@ -6,7 +6,12 @@ import type { CommandContext } from "../commands/context.js";
 
 import { promises as fs } from "node:fs";
 
-import { tmpdir } from "node:os";
+import { CoordinatorService } from "../coordinator/service.js";
+import {
+  resolveCoordinatorRuntime,
+  coordinatorRuntimeEnvironment,
+} from "../coordinator/runtime.js";
+import { homedir, tmpdir } from "node:os";
 
 import path from "node:path";
 
@@ -64,6 +69,7 @@ import {
   COORDINATOR_TIMERS_AND_ACCOUNTS_RULE,
   COORDINATOR_VALIDATION_RULE,
   COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorRuntimeId,
 } from "@orkestrator/protocol/coordinator";
 import { collaborators, launchInternals, queueInternals } from "./service-test-collaborators.js";
@@ -2804,6 +2810,66 @@ describe("NativeAgentService", () => {
       );
       // A side agent launches nothing and has nothing of its own to wait on.
       expect(await send("side-1", "side-waiting")).not.toContain("Waiting on");
+    } finally {
+      await service.shutdown();
+      await removeStorage(storage, dataDir);
+    }
+  });
+
+  test("Orkestrator runs from home without a project and keeps its session across visits", async () => {
+    const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-home-chat-"));
+    const storage = await createStorage(dataDir);
+    const provider = createProviderStub("codex");
+    const admit = mock(() => () => undefined);
+    const service = new NativeAgentService(storage, refusingInvoke, {
+      provider: async () => provider.provider,
+      beginCoordinatorTurn: admit,
+    });
+    const coordinators = new CoordinatorService(storage, () => ({
+      enabled: true,
+      running: true,
+      error: null,
+    }));
+    const id = ORKESTRATOR_WORKSPACE_ID;
+    try {
+      const { workspace, projectPath } = await coordinators.ensure(id);
+      expect(projectPath).toBe(homedir());
+      expect(await storage.getProject(id)).toBeNull();
+      const main = workspace.conversations[0]!;
+      await coordinators.assignConversationAgent(id, main.id, "codex");
+      const environmentId = coordinatorRuntimeId(workspace.id, main.id);
+      const runtime = await resolveCoordinatorRuntime(storage, environmentId);
+      if (runtime.status !== "ready") throw new Error("Expected a ready coordinator");
+      expect(coordinatorRuntimeEnvironment(environmentId, runtime).worktreePath).toBe(homedir());
+      const session = await service.dispatchPrompt({
+        environmentId,
+        agent: "codex",
+        logicalSessionKey: main.logicalSessionKey,
+        requestId: "home-1",
+        prompt: "Plan work",
+      });
+      expect(session.executionPolicy).toBe("coordinator-read-only");
+      expect(provider.send.mock.calls[0]![1]).toContain("top-level coordinator");
+      expect(admit).not.toHaveBeenCalled();
+      const reopened = await coordinators.ensure(id);
+      expect(reopened.workspace.selectedConversationId).toBe(main.id);
+      expect(reopened.workspace.conversations[0]?.logicalSessionKey).toBe(main.logicalSessionKey);
+      expect((await storage.getNativeAgentSession(session.key))?.providerSessionId).toBe(
+        session.providerSessionId,
+      );
+      const next = await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(
+          reopened.workspace.id,
+          reopened.workspace.selectedConversationId!,
+        ),
+        agent: "codex",
+        logicalSessionKey: reopened.workspace.conversations[0]!.logicalSessionKey,
+        requestId: "home-2",
+        prompt: "Continue",
+      });
+      expect(next.providerSessionId).toBe(session.providerSessionId);
+      expect(provider.createSession).toHaveBeenCalledTimes(1);
+      expect(provider.send.mock.calls[1]![0]).toBe(session.providerSessionId);
     } finally {
       await service.shutdown();
       await removeStorage(storage, dataDir);

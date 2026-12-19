@@ -1,3 +1,5 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { OrkestratorButton } from "@/components/layout/OrkestratorButton";
 import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { preloadFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { isEnvironmentOwnedBranch } from "@orkestrator/protocol/environment-branch";
@@ -883,6 +885,12 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                 </ToolbarTooltipTrigger>
               )}
 
+              {showSidebarToggle && (
+                <ToolbarTooltipTrigger tooltip="Orkestrator">
+                  <OrkestratorButton compact />
+                </ToolbarTooltipTrigger>
+              )}
+
               {/* Primary native-agent and terminal tab controls */}
               {(isGrid || selectedEnvironment) && (
                 <>
@@ -1646,7 +1654,9 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                   {projectTabs}
                   {projectMachineSwitcher}
                 </>
-              ) : !selectedEnvironment && !isProjectView ? (
+              ) : !selectedEnvironment &&
+                !isProjectView &&
+                selectedProjectId !== ORKESTRATOR_WORKSPACE_ID ? (
                 <span className="whitespace-nowrap text-sm text-muted-foreground">
                   Select an environment to get started
                 </span>

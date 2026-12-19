@@ -44,7 +44,7 @@ import {
   UNATTENDED_AGENT_INTERACTION_POLICY,
 } from "@orkestrator/protocol/agent-interactions";
 import { type AgentModel, nativeAsyncQuestionItemId } from "@orkestrator/protocol/native-agent";
-import { coordinatorRuntimeEnvironment } from "../coordinator/index.js";
+import { coordinatorLocation, coordinatorRuntimeEnvironment } from "../coordinator/index.js";
 import { runtimeStillLive } from "./runtime-liveness.js";
 import { ProviderRegistry, providerCacheKey } from "./provider-registry.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
@@ -790,14 +790,17 @@ export class NativeAgentLaunchActivityReconciler {
         .filter((id) => !environmentsById.has(id) && coordinatorIdFromRuntimeId(id)),
     );
     if (coordinatorRuntimeIds.size > 0) {
-      const projects = new Map<string, Awaited<ReturnType<StorageService["getProject"]>>>();
+      const projects = new Map<string, Awaited<ReturnType<typeof coordinatorLocation>>>();
       // A shared snapshot keyed on the store revision: decoded only when the
       // store has changed since the last tick (efficiency 2001, S-10).
       const { workspaces } = await this.storage.coordinators.readCoordinatorSnapshot();
       for (const workspace of workspaces) {
         if (workspace.lifecycleState !== "ready") continue;
         if (!projects.has(workspace.projectId)) {
-          projects.set(workspace.projectId, await this.storage.getProject(workspace.projectId));
+          projects.set(
+            workspace.projectId,
+            await coordinatorLocation(this.storage, workspace.projectId),
+          );
         }
         const project = projects.get(workspace.projectId);
         if (!project?.localPath) continue;

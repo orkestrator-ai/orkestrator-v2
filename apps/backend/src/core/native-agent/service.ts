@@ -101,6 +101,9 @@ import {
   type CoordinatorContextDelegation,
 } from "@orkestrator/protocol/coordinator-context";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
+  COORDINATOR_CONTEXT_OPEN_TAG,
+  COORDINATOR_CONTEXT_CLOSE_TAG,
   COORDINATOR_EXECUTION_POLICY,
   agentSessionOwnerKey,
   type CoordinatorConversation,
@@ -1425,6 +1428,7 @@ export class NativeAgentService {
     if (
       message &&
       coordinator.status === "ready" &&
+      coordinator.workspace.projectId !== ORKESTRATOR_WORKSPACE_ID &&
       coordinator.conversation.role !== "side" &&
       coordinator.conversation.agent === input.agent &&
       !(COORDINATOR_CONTEXT_APPLIED in input) &&
@@ -1442,7 +1446,11 @@ export class NativeAgentService {
           .catch(() => undefined);
       coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
     }
-    if (coordinator.status === "ready" && this.options.waitForMergeSync) {
+    if (
+      coordinator.status === "ready" &&
+      coordinator.workspace.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+      this.options.waitForMergeSync
+    ) {
       await this.options.waitForMergeSync(coordinator.workspace.projectId);
       coordinator = await resolveCoordinatorRuntime(this.storage, input.environmentId);
     }
@@ -1562,6 +1570,25 @@ export class NativeAgentService {
       typeof input.prompt === "string" &&
       !(COORDINATOR_CONTEXT_APPLIED in input)
     ) {
+      if (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) {
+        const rules =
+          "You are Orkestrator, the top-level coordinator on the command node. Help the user plan and coordinate work across projects. Your working directory is the user's home directory. No project is selected. Stay read-only and never claim access to project information or delegation that is unavailable.";
+        const context = [
+          COORDINATOR_CONTEXT_OPEN_TAG,
+          rules,
+          coordinatorResearchLine(research),
+          await this.options.coordinatorNodeContext?.().catch(() => null),
+          COORDINATOR_CONTEXT_CLOSE_TAG,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return {
+          ...trusted,
+          [COORDINATOR_CONTEXT_APPLIED]: true,
+          prompt: `${context}\n\n${input.prompt}`,
+          coordinatorInstructions: rules,
+        } as T;
+      }
       const status = workspace.repositoryStatus;
       // Workers start where a normal environment would: the latest commit of
       // the configured base branch, not wherever this checkout happens to be.

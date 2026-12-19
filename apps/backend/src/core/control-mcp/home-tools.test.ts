@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   ORKESTRATOR_WORKSPACE_ID,
   HOME_CONTROL_TOOL_NAMES,
+  HOME_PROJECT_TOOL_NAMES,
 } from "@orkestrator/protocol/coordinator";
 import { withTemporaryStorage } from "../storage/test-support.js";
 import { createCommandRegistry } from "../commands/registry.js";
@@ -82,6 +83,31 @@ describe("Orkestrator home credential", () => {
       });
     },
   );
+  test("the main home credential lists home and directory tools from one server; a side cannot hold the directory", async () => {
+    open("main");
+    const main = harness.server.issueCoordinatorCredential({
+      ...scope,
+      capabilities: ["home", "home-projects"],
+    });
+    expect(
+      (await rpc(main.url, main.token, "tools/list")).body.result!.tools!.map((t) => t.name).sort(),
+    ).toEqual([...HOME_CONTROL_TOOL_NAMES, ...HOME_PROJECT_TOOL_NAMES].sort());
+    // The directory's backend reads are allowed, nothing project-scoped is.
+    expect(
+      (
+        await rpc(main.url, main.token, "tools/call", {
+          name: "list_projects",
+          arguments: {},
+        })
+      ).response.status,
+    ).toBe(403);
+    open("side");
+    const side = harness.server.issueCoordinatorCredential({
+      ...scope,
+      capabilities: ["home", "home-projects"],
+    });
+    expect((await rpc(side.url, side.token, "tools/list")).response.status).toBe(401);
+  });
   test("a single live conversation loses access on the very next call and regains it when enabled", async () => {
     const { url, token } = open("main");
     await withTemporaryStorage(async (storage) => {

@@ -21,6 +21,39 @@ import {
 
 export * from "../../test-fixtures/agent-project/annotation-app/fixture-data";
 
+const renewals = new Set<ReturnType<typeof setInterval>>();
+
+/** Also stop renewing if Playwright timed out before the test could clean up. */
+export function stopAnnotationDraftRenewals(): void {
+  for (const timer of renewals) clearInterval(timer);
+  renewals.clear();
+}
+
+/** Simulate the live editor in a second window, independent of preview reloads. */
+export async function focusAnnotationDraft(
+  invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>,
+  draftKey: string,
+): Promise<() => Promise<void>> {
+  const editorId = crypto.randomUUID();
+  let sequence = 0;
+  const report = (key: string | null) =>
+    invoke("report_mail_draft_focus", { editorId, sequence: ++sequence, draftKey: key });
+  await report(draftKey);
+  let failure: unknown;
+  const timer = setInterval(() => {
+    void report(draftKey).catch((error) => {
+      failure = error;
+    });
+  }, 4_000);
+  renewals.add(timer);
+  return async () => {
+    clearInterval(timer);
+    renewals.delete(timer);
+    await report(null);
+    if (failure) throw failure;
+  };
+}
+
 export interface FixtureServer {
   url: string;
   port: number;

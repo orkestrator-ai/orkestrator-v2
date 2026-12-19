@@ -436,3 +436,12 @@ export function isGitHubPullRequestRef(value: unknown): value is GitHubPullReque
     record.number > 0
   );
 }
+
+export const MERGE_METHOD_ORDER: GitHubPullRequestMergeMethod[] = ["squash", "merge", "rebase"];
+
+/** The method the primary Merge button uses: the first allowed in GitHub's menu order. */
+export function defaultMergeMethod(
+  allowed: GitHubPullRequestMergeMethod[],
+): GitHubPullRequestMergeMethod | null {
+  return MERGE_METHOD_ORDER.find((method) => allowed.includes(method)) ?? null;
+}

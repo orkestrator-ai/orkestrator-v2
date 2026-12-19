@@ -165,7 +165,7 @@ function enqueueOnChain<TResult>(
  * before. A retryable failure is then repeated in the background until it
  * lands, unless a newer write for the key overtakes it (see
  * `DraftWriteRetries`). Without this a discard that failed during an outage
- * left a stale draft behind, and a stale draft holds the backend's queue.
+ * could restore a stale draft when the tab reopened.
  */
 function enqueueRetriedWrite<TResult>(
   writes: ComposeDraftWrites,

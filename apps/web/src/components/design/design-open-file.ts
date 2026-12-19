@@ -1,7 +1,8 @@
 import { DESIGN_EXPORT_NAME, DESIGN_EXPORT_PATH_MAX } from "./design-export-path";
 import { toast } from "sonner";
 import type { CreatableTabType, CreateTabOptions } from "@/contexts/TerminalContext";
-import { failureOf, type DesignV2Api } from "@/lib/design-client";
+import type { DesignV2Api } from "@/lib/design-client";
+import { failureOf } from "@/lib/design-failure";
 
 export const isDesignFilePath = (filePath: string) =>
   filePath.length <= DESIGN_EXPORT_PATH_MAX && DESIGN_EXPORT_NAME.test(filePath);

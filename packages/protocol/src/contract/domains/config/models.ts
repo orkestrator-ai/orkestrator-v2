@@ -272,6 +272,7 @@ export const RepositoryConfigSchema = openRecord({
   agentSettings: Schema.optional(AgentSettingsTierSchema),
   /** The user lets this project's coordinator send work to environments it did not create. */
   coordinatorOtherEnvironments: optionalBoolean,
+  authorizedMerge: Schema.optional(Schema.Literals(["off", "on-request", "autonomous"])),
 });
 export type RepositoryConfig = DeepMutable<typeof RepositoryConfigSchema.Type>;
 

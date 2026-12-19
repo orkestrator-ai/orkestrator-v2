@@ -2,6 +2,8 @@ import type { AgentsMdPrResult } from "../agents-md-pr.js";
 import { KeyedSingleFlight } from "../keyed-single-flight.js";
 import { WorkerTabCloseAdmission } from "../worker-tab-close-admission.js";
 
+const MAX_UNSAVED_RECEIPTS = 256;
+
 /**
  * Coordinator requests in flight in one backend: receipt attempts per
  * coordinator and request id (`withCoordinatorReceipt`), and AGENTS.md pull
@@ -12,6 +14,15 @@ import { WorkerTabCloseAdmission } from "../worker-tab-close-admission.js";
  */
 export class CoordinatorRequestFlights {
   private readonly receipts = new Map<string, Promise<Record<string, unknown>>>();
+  /**
+   * Results of actions that ran but whose receipt could not be saved, so an
+   * identical retry in this backend replays them instead of acting again.
+   * Bounded; the oldest is dropped first.
+   */
+  private readonly unsaved = new Map<
+    string,
+    { payloadHash: string; result: Record<string, unknown> }
+  >();
   private readonly agentsMdPullRequests = new KeyedSingleFlight<AgentsMdPrResult>();
   /** Fences a worker tab close against a delegation to that tab being persisted. */
   readonly workerTabs = new WorkerTabCloseAdmission();
@@ -32,6 +43,25 @@ export class CoordinatorRequestFlights {
     } finally {
       if (this.receipts.get(key) === attempt) this.receipts.delete(key);
     }
+  }
+
+  /** An action result whose receipt is still unsaved, if any. */
+  unsavedReceipt(key: string) {
+    return this.unsaved.get(key);
+  }
+
+  rememberUnsavedReceipt(key: string, payloadHash: string, result: Record<string, unknown>): void {
+    this.unsaved.delete(key);
+    this.unsaved.set(key, { payloadHash, result });
+    while (this.unsaved.size > MAX_UNSAVED_RECEIPTS) {
+      const oldest = this.unsaved.keys().next().value;
+      if (oldest === undefined) break;
+      this.unsaved.delete(oldest);
+    }
+  }
+
+  forgetUnsavedReceipt(key: string): void {
+    this.unsaved.delete(key);
   }
 
   /** Joins the request key's AGENTS.md pull request run, or starts one. */

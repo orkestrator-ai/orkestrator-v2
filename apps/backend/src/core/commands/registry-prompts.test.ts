@@ -13,7 +13,10 @@ import { StorageService } from "../storage/service.js";
 import { BackendRuntime } from "../backend-runtime.js";
 
 async function withCommands<T>(
-  run: (invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>) => Promise<T>,
+  run: (
+    invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>,
+    storage: StorageService,
+  ) => Promise<T>,
 ): Promise<T> {
   const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-compose-draft-answer-"));
   const storage = new StorageService(dataDir);
@@ -48,13 +51,35 @@ async function withCommands<T>(
     return await handler(args, context);
   };
   try {
-    return await run(invoke);
+    return await run(invoke, storage);
   } finally {
     context.runtime.shutdown();
     await context.runtime.terminals.history.settled();
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 }
+
+test("composer focus reaches the backend without writing a draft", async () => {
+  await withCommands(async (invoke, storage) => {
+    const draftKey = "codex:e1:env-e1%3Atab";
+    const editorId = "editor";
+    await invoke("report_mail_draft_focus", { editorId, sequence: 1, draftKey });
+    expect(storage.mailDraftFocus.holds(draftKey)).toBe(true);
+    expect(await storage.getComposeDraft(draftKey)).toBeNull();
+    await invoke("report_mail_draft_focus", { editorId, sequence: 2, draftKey: null });
+    expect(storage.mailDraftFocus.holds(draftKey)).toBe(false);
+    // A shown, unchanged submitted copy names its request; the hold then
+    // yields to that request's own delivery.
+    await invoke("report_mail_draft_focus", {
+      editorId,
+      sequence: 3,
+      draftKey,
+      submittedRequestId: "sent",
+    });
+    expect(storage.mailDraftFocus.holds(draftKey)).toBe(true);
+    expect(storage.mailDraftFocus.holds(draftKey, (id) => id === "sent")).toBe(false);
+  });
+});
 
 const LARGE_VALUE = {
   text: "hello",

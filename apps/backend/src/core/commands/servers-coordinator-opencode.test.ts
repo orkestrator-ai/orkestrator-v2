@@ -172,7 +172,7 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     expect(reused.pid).toBe(started.pid);
   });
 
-  test("the Orkestrator home conversation attaches only home tools per session", async () => {
+  test("the Orkestrator home conversation attaches only home credentials per session", async () => {
     const { context, runtimeId, tabConnection } = await coordinatorContext({ home: true });
     const started = await startLocalServerUnlocked(runtimeId, context, "opencode");
     expect(await launched(started.port, started.authToken!)).toMatchObject({
@@ -192,7 +192,9 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     const issue = (
       context.controlMcp as unknown as { issueCoordinatorCredential: ReturnType<typeof mock> }
     ).issueCoordinatorCredential;
-    expect(issue).toHaveBeenCalledWith(expect.objectContaining({ capabilities: ["home"] }));
+    expect(issue).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: ["home", "home-projects"] }),
+    );
     expect(tabConnection).not.toHaveBeenCalled();
   });
 

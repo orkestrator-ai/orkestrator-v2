@@ -85,6 +85,12 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
         "A merge cleanup interrupted by a restart could not be resumed.",
       "move.sessions-not-moved": "A provider's sessions could not follow a moved environment.",
       "move.recovery-failed": "Recovering an interrupted environment move failed.",
+      "project-move.recovered":
+        "A project folder move a previous backend left unfinished was settled at startup: kept at the destination when it had committed, otherwise restored to its original path. Project id and outcome only.",
+      "project-move.recovery-failed":
+        "An interrupted project folder move could not be settled; its record stays for the next start.",
+      "project-move.recovery-orphaned":
+        "The record of an interrupted project folder move named a project that no longer exists.",
       "stop.settle-activity-failed": "Agent activity could not be settled after a runtime stopped.",
       ...THROTTLE_LOG_EVENTS,
     },

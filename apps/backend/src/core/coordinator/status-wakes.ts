@@ -21,7 +21,8 @@
  * wrote) is skipped, never observed as another kind.
  *
  * Ownership is the durable workflow association recorded when the coordinator
- * launched or prompted the resource, never anything the user started. Each
+ * launched or prompted the resource. Autonomous merge also follows the
+ * published PR of a project build started from the Build button. Each
  * resource's state is reduced to one settled status with a stable key; a key
  * is sent once (the association records it), as an ordinary workflow notice
  * through the mail store, so delivery, batching, read/ack and restart
@@ -53,6 +54,7 @@ import {
 } from "@orkestrator/protocol/agent-mail";
 import {
   COORDINATOR_HANDOFF_RULE,
+  coordinatorMainConversation,
   type CoordinatorWorkflowAssociation,
   type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
@@ -117,6 +119,10 @@ export const COORDINATOR_RESOLVE_REFRESH_WAIT_MS = 60_000;
 const MAX_LABEL_CHARS = 80;
 
 const MODE_ORDER: Record<CoordinatorStatusWakeMode, number> = { off: 0, settled: 1, stages: 2 };
+
+/** How often a review-blocked follow asks GitHub whether the change request cleared. */
+const REVIEW_RECHECK_MS = 60_000;
+const MAX_REVIEW_CHECKS = 1_000;
 
 /** One settled state of a resource, reduced to what a coordinator needs to decide. */
 export interface CoordinatorStatus {
@@ -272,7 +278,10 @@ export function multiReviewStatus(
               : state === "unknown"
                 ? `${finished}; its pull request state is unknown`
                 : `${finished}; its pull request is ${state}`,
-          details: [`Pull request: ${boundedLine(prUrl)}`, "The coordinator does not merge it."],
+          details: [
+            `Pull request: ${boundedLine(prUrl)}`,
+            "Follow Authorized merge when it is ready.",
+          ],
           tools,
           mode: "settled",
         };
@@ -598,6 +607,13 @@ export interface CoordinatorStatusWakeOptions {
    * state only. Without it a local PR is never "ready" and has no checks.
    */
   prMonitorHealth?: (environment: Environment) => CoordinatorPrHealth;
+  /**
+   * Whether a pull request still has a reviewer's outstanding change request,
+   * read from GitHub. Asked only for a follow an Autonomous merge refused for
+   * that reason (`reviewBlockedAt`), at most once per `REVIEW_RECHECK_MS`;
+   * without it the held ready wake is not sent again.
+   */
+  pullRequestChangesRequested?: (prUrl: string) => Promise<boolean>;
   /** Best-effort PR identity from the host GitHub reader, also for remote workers. */
   pullRequestMetadata?: (url: string) => Promise<AgentMailPullRequest | undefined>;
   timers?: CoordinatorStatusWakeTimers;
@@ -664,6 +680,8 @@ export class CoordinatorStatusWakes {
   private readonly coalesceMs: number;
   private readonly waitingDebounceMs: number;
   private readonly changeTimers = new Map<string, unknown>();
+  /** When each review-blocked follow last asked GitHub (`reviewCleared`). */
+  private readonly reviewChecks = new Map<string, number>();
   private readonly waitingTimers = new Map<string, unknown>();
   /** A finished Resolve tab's report, held for the PR monitor's recheck. */
   private readonly resolveTimers = new Map<string, unknown>();
@@ -947,10 +965,87 @@ export class CoordinatorStatusWakes {
     });
   }
 
+  // A Build button pipeline has no coordinator workflow. Recover its PR
+  // from the completed pipeline, never from an environment URL alone.
+  private async followProjectBuilds(
+    workspaces: CoordinatorWorkspace[],
+    workflows: CoordinatorWorkflowAssociation[],
+  ) {
+    if (!workspaces.length) return;
+    const { repositories } = await this.storage.loadConfig();
+    const enabled = new Map(
+      workspaces
+        .filter(
+          (w) =>
+            w.lifecycleState === "ready" &&
+            repositories[w.projectId]?.authorizedMerge === "autonomous",
+        )
+        .map((w) => [w.projectId, w]),
+    );
+    if (!enabled.size) return;
+    // Only a live follow of the same coordinator covers a PR: an ended one
+    // (closed, then reopened) is never observed again.
+    const liveKey = (coordinatorId: string, prUrl: string) => `${coordinatorId}\0${prUrl}`;
+    const followed = new Set(
+      workflows
+        .filter(
+          (a) =>
+            a.kind === "pull-request" && !a.nodeId && a.pullRequest?.prUrl && !a.terminalNotifiedAt,
+        )
+        .map((a) => liveKey(a.coordinatorId, a.pullRequest!.prUrl!)),
+    );
+    for (const env of await this.storage.loadEnvironments()) {
+      const workspace = enabled.get(env.projectId);
+      if (
+        !workspace ||
+        !env.buildPipelineId ||
+        !env.prUrl ||
+        env.prState !== "open" ||
+        followed.has(liveKey(workspace.id, env.prUrl))
+      )
+        continue;
+      const main = coordinatorMainConversation(workspace);
+      if (!main) continue;
+      const pipeline = await this.storage.getBuildPipeline(env.buildPipelineId);
+      const snapshot = pipeline?.snapshot;
+      if (
+        pipeline?.projectId !== env.projectId ||
+        pipeline.environmentId !== env.id ||
+        !record(snapshot) ||
+        snapshot.phase !== "complete" ||
+        snapshot.shippedPullRequestUrl !== env.prUrl
+      )
+        continue;
+      // Each reopening is a new follow: the request id of an ended one
+      // would replay that ended record.
+      const base = `project-build-pr:${pipeline.id}`;
+      const earlier = workflows.filter(
+        (a) =>
+          a.kind === "pull-request" &&
+          a.coordinatorId === workspace.id &&
+          (a.requestId === base || a.requestId?.startsWith(`${base}#`)),
+      ).length;
+      const follow = await this.storage.coordinators.followCoordinatorPullRequest({
+        projectId: env.projectId,
+        coordinatorId: workspace.id,
+        conversationId: main.id,
+        environmentId: env.id,
+        prUrl: env.prUrl,
+        requestId: earlier ? `${base}#${earlier + 1}` : base,
+        source: "build-pipeline",
+      });
+      if (!workflows.includes(follow)) workflows.push(follow);
+      followed.add(liveKey(workspace.id, env.prUrl));
+    }
+  }
+
   private async reconcilePass(): Promise<void> {
     const since = this.followNotes;
     const state = await this.storage.coordinators.getCoordinatorReconciliationState();
     const mode = await this.mode();
+    await this.followProjectBuilds(state.workspaces, state.workflows).catch((error: unknown) => {
+      log.warn("wake.observe-pull-request-failed", { error: formatLogError(error) });
+    });
     // Follows noted while the store was being read may be missing from it.
     const noted = [...this.recentFollows].filter(([, seq]) => seq > since).map(([key]) => key);
     this.followed = new Set([
@@ -1045,6 +1140,7 @@ export class CoordinatorStatusWakes {
     }
     // A kind a newer backend wrote is not a Multi Review: skip it.
     if (association.kind !== "build-pipeline" && association.kind !== "multi-review") return;
+    mode = await this.effectiveMode(association.projectId, mode);
     const kind = association.kind;
     const remote = association.nodeId ? this.remote : null;
     if (association.nodeId && !remote) return;
@@ -1094,7 +1190,7 @@ export class CoordinatorStatusWakes {
     const revision = typeof persisted.revision === "number" ? persisted.revision : 0;
     if (association.statusNotice?.key === status.key) {
       // Already sent; only the bookkeeping that follows a send may be missing.
-      await this.followReviewPullRequest(
+      await this.followWorkflowPullRequest(
         association,
         status,
         persisted.snapshot,
@@ -1152,7 +1248,7 @@ export class CoordinatorStatusWakes {
     );
     if (!delivered) return;
     await this.recordNotice(association.id, status.key);
-    await this.followReviewPullRequest(
+    await this.followWorkflowPullRequest(
       association,
       status,
       persisted.snapshot,
@@ -1164,7 +1260,7 @@ export class CoordinatorStatusWakes {
   }
 
   /**
-   * Hand a review's automatic pull request over to a `pull-request`
+   * Hand a completed pipeline or review’s automatic pull request over to a `pull-request`
    * association once the review has reported it, so the coordinator also
    * hears its later changes (conflicts, checks, ready, merged, closed). The
    * review's `pr-opened` is recorded as already told, so it is not repeated;
@@ -1172,14 +1268,38 @@ export class CoordinatorStatusWakes {
    * to be reported by the follow. `pr-merged` and `pr-closed` leave nothing
    * to follow.
    */
-  private async followReviewPullRequest(
+  private async followWorkflowPullRequest(
     association: CoordinatorWorkflowAssociation,
     status: CoordinatorStatus,
     snapshot: unknown,
     prEnvironment: { prUrl?: unknown },
     workflows: CoordinatorWorkflowAssociation[],
   ): Promise<void> {
-    if (association.kind !== "multi-review" || !record(snapshot)) return;
+    if (!record(snapshot)) return;
+    if (association.kind === "build-pipeline" && status.state === "completed") {
+      const environmentId = text(snapshot.environmentId);
+      const prUrl = text(snapshot.shippedPullRequestUrl);
+      const requestId = `pipeline-pr:${association.id}`;
+      if (
+        !environmentId ||
+        !prUrl ||
+        hasFollowRequest(workflows, association.coordinatorId, requestId)
+      )
+        return;
+      await this.storage.coordinators.followCoordinatorPullRequest({
+        projectId: association.projectId,
+        coordinatorId: association.coordinatorId,
+        conversationId: association.conversationId,
+        nodeId: association.nodeId,
+        environmentId,
+        prUrl,
+        requestId,
+        source: "build-pipeline",
+      });
+      this.notePullRequestFollowed(environmentId, association.nodeId);
+      return;
+    }
+    if (association.kind !== "multi-review") return;
     const launched = record(snapshot.autoPrLaunch) && snapshot.autoPrLaunch.state === "launched";
     if (
       !launched ||
@@ -1231,6 +1351,7 @@ export class CoordinatorStatusWakes {
     const nodeId = association.nodeId;
     const remote = nodeId ? this.remote : null;
     if (nodeId && !remote?.pullRequestReading) return;
+    mode = await this.effectiveMode(association.projectId, mode);
     let reading: CoordinatorPrReading;
     let name: string | undefined;
     let deleting = false;
@@ -1345,6 +1466,31 @@ export class CoordinatorStatusWakes {
       return;
     }
     const status = onNode(pr.status);
+    if (follow.reviewBlockedAt && settled) {
+      // An Autonomous merge was refused for requested changes: hold the
+      // ready wake until GitHub shows the change request cleared, then send
+      // it once more. Any other state is news as usual and ends the hold.
+      const ready = status.state === "pr-ready";
+      if (ready && !(await this.reviewCleared(association.id, follow.prUrl ?? reading.prUrl)))
+        return;
+      const cleared = await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
+        association.id,
+        (current) => {
+          if (!current.pullRequest?.reviewBlockedAt) return false;
+          const rest = { ...current.pullRequest };
+          delete rest.reviewBlockedAt;
+          current.pullRequest = rest;
+          // A recorded key that differs from the ready one, so it is sent again.
+          if (ready && current.statusNotice?.key === status.key)
+            current.statusNotice = {
+              key: `review-cleared:${status.key.slice(status.key.lastIndexOf(":") + 1)}`,
+              notifiedAt: new Date(this.timers.now()).toISOString(),
+            };
+          return true;
+        },
+      );
+      if (cleared) association = cleared;
+    }
     if (association.statusNotice?.key === status.key) {
       if (status.terminal || deleting) await this.endFollow(association);
       return;
@@ -1366,6 +1512,51 @@ export class CoordinatorStatusWakes {
     }
     await this.recordPullRequestNotice(association.id, status.key);
     if (status.terminal || deleting) await this.endFollow(association);
+  }
+
+  /**
+   * Autonomous merge acts on readiness, so its project's PR and pipeline
+   * notices are delivered as `settled` even with status wakes Off; otherwise
+   * the setting would silently never merge in an idle conversation.
+   */
+  private async effectiveMode(
+    projectId: string,
+    mode: CoordinatorStatusWakeMode,
+  ): Promise<CoordinatorStatusWakeMode> {
+    if (MODE_ORDER[mode] >= MODE_ORDER.settled) return mode;
+    try {
+      const { repositories } = await this.storage.loadConfig();
+      return repositories?.[projectId]?.authorizedMerge === "autonomous" ? "settled" : mode;
+    } catch {
+      return mode;
+    }
+  }
+
+  /** Whether a review-blocked PR's change request has cleared; throttled, false when unknown. */
+  private async reviewCleared(
+    associationId: string,
+    prUrl: string | null | undefined,
+  ): Promise<boolean> {
+    const check = this.options.pullRequestChangesRequested;
+    if (!check || !prUrl) return false;
+    const now = this.timers.now();
+    const last = this.reviewChecks.get(associationId);
+    if (last !== undefined && now - last < REVIEW_RECHECK_MS) return false;
+    this.reviewChecks.delete(associationId);
+    this.reviewChecks.set(associationId, now);
+    while (this.reviewChecks.size > MAX_REVIEW_CHECKS) {
+      const oldest = this.reviewChecks.keys().next().value;
+      if (oldest === undefined) break;
+      this.reviewChecks.delete(oldest);
+    }
+    try {
+      const blocked = await check(prUrl);
+      if (!blocked) this.reviewChecks.delete(associationId);
+      return !blocked;
+    } catch (error) {
+      log.warn("pr.review-watch-failed", { error: formatLogError(error) });
+      return false;
+    }
   }
 
   /** Record a followed PR's state, counting it as one more episode. */

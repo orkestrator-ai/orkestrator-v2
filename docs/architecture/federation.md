@@ -776,8 +776,8 @@ then `ScopeResyncingError`). When the snapshot holds the selected
 environment's shape, the preview is `SnapshotLayoutReplica`: an inert picture
 of that environment's tab strips and panes, with generic labels ("Claude 1")
 and placeholders inside, drawn where the live layout will be (plan item 3003).
-It reserves the pane switcher on phones and the toolbar and open desktop
-files panel in another node's workspace. The project board, and an older
+It reserves the pane switcher on phones. On desktop it also reserves the
+toolbar and open files panel in another node's workspace. The project board, and an older
 snapshot whose saved Home visibility is unknown, get the project list.
 The command scope does the same for
 the window's own node (`ScopeSnapshotGate`). A node removed from the registry

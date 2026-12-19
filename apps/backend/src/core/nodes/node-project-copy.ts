@@ -94,6 +94,23 @@ export class NodeProjectCopies {
 
   constructor(private readonly deps: NodeProjectCopiesOptions) {}
 
+  hasRecords(): boolean {
+    return this.records.length > 0;
+  }
+
+  /** Follow a refreshed checkout on its owning machine only, including completed copies. */
+  refreshLocations(nodeId: string, locations: ReadonlyMap<string, string>): void {
+    for (const record of this.records) {
+      const target = record.target;
+      if (target.nodeId !== nodeId || !target.projectId) continue;
+      const location = locations.get(target.projectId);
+      if (location && location !== target.location) {
+        target.location = location;
+        this.publish(record);
+      }
+    }
+  }
+
   list(): ProjectCopyRecord[] {
     return structuredClone(this.records);
   }

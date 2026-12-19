@@ -655,8 +655,46 @@ export const getListCacheKeyCommand = defineCommand({
   critical: [],
 });
 
+/** A move can outlast a node request. The owning backend retains the latest outcome. */
+const ProjectMoveSchema = Schema.Struct({
+  state: Schema.Literals(["idle", "running", "completed", "failed"]),
+  localPath: Schema.NullOr(Schema.String),
+  requestKey: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+});
+
+export const getProjectMoveCommand = defineCommand({
+  domain: projectsDomain,
+  name: "get_project_move",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({ projectId: Schema.String }),
+  result: ProjectMoveSchema,
+  critical: [],
+});
+
+export const startProjectMoveCommand = defineCommand({
+  domain: projectsDomain,
+  name: "start_project_move",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    requestKey: Schema.String,
+    expectedPath: Schema.String,
+    parent: Schema.String,
+    folderName: Schema.String,
+  }),
+  result: ProjectMoveSchema,
+  critical: ["expectedPath", "parent", "folderName", "requestKey"],
+});
+
 /** Every `projects` command definition. */
 export const PROJECTS_COMMANDS = [
+  getProjectMoveCommand,
+  startProjectMoveCommand,
   getProjectsCommand,
   getProjectCommand,
   addProjectCommand,

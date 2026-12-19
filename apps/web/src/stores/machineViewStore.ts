@@ -19,10 +19,10 @@ function toggled(list: readonly string[], key: string, collapsed?: boolean): str
 /**
  * This client's cross-machine presentation: the machine filter, the sidebar
  * view and environment ordering, and what is collapsed in the multi-machine
- * sidebar. It is
- * client-local by design — filters are not backend state — and every entry names a machine by its identity, never by a route or
- * forwarded port. Hiding a machine or changing the filter is presentation
- * only: it never stops an agent or touches a backend.
+ * sidebar. The preference stays local. Coordinator prompts carry a copy of
+ * the filter so Orkestrator can resolve the projects visible to the sender.
+ * Entries name machines by identity, never by route or forwarded port.
+ * Changing the filter never stops an agent.
  */
 
 export interface MachineCollapseState {

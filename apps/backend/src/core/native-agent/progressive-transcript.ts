@@ -1419,6 +1419,13 @@ export class NativeAgentProgressiveTranscript {
     if (snapshot.sourceToken && !input.firstWindow)
       this.progressiveSourceTokens.set(key, snapshot.sourceToken);
     else this.progressiveSourceTokens.delete(key);
+    /*
+     * A read whose session was invalidated (or its epoch otherwise moved)
+     * while the source answered holds a snapshot of the old history: the
+     * invalidation already dropped that history's recovery, and the next read
+     * schedules one for the current source. Recovering, or even measuring the
+     * preview, for the stale snapshot is wasted work.
+     */
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
       !input.firstWindow &&

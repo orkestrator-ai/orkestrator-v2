@@ -215,6 +215,7 @@ export async function mergeGitHubPullRequest(
     expectedBaseRef?: string;
   },
   options: GitHubPullRequestRequestOptions & {
+    beforeMerge?: (latest: Record<string, unknown>) => Promise<void>;
     environments?: readonly { id: string; branch: string | null; prUrl?: string | null }[];
   } = {},
 ): Promise<GitHubPullRequestMergeResult> {
@@ -227,7 +228,7 @@ export async function mergeGitHubPullRequest(
       : requireCommitSha(input.expectedHeadSha, "Expected head SHA");
   const client = pullRequestClient(token, options);
   const pull =
-    input.deleteBranch || input.expectedBaseRef !== undefined
+    options.beforeMerge || input.deleteBranch || input.expectedBaseRef !== undefined
       ? await loadPullRequestRecord(client, ref)
       : null;
   if (input.expectedBaseRef !== undefined) {
@@ -239,6 +240,7 @@ export async function mergeGitHubPullRequest(
     }
   }
 
+  if (options.beforeMerge && pull) await options.beforeMerge(pull);
   let data: unknown;
   try {
     data = await sendJson(

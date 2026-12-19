@@ -105,3 +105,46 @@ test("a busy send moves from the queue to the transcript while the environment i
   await expect(composer).toBeEmpty();
   await expect(page.getByRole("status", { name: "Dispatch count" })).toHaveText("1");
 });
+
+test("the composer holds mail only while focused, releasing it across an environment switch", async ({
+  page,
+}) => {
+  await page.goto("/native-held-send");
+  const reports = async () =>
+    JSON.parse(
+      (await page.evaluate(() => sessionStorage.getItem("held-focus-reports"))) ?? "[]",
+    ) as Array<{ editorId: string; sequence: number; draftKey: string | null }>;
+  const latest = async () => (await reports()).at(-1)?.draftKey;
+  const draftKey = `codex:held-environment:${encodeURIComponent("env-held-environment:held-tab")}`;
+
+  const composer = page.getByRole("textbox", { name: "Message Codex" });
+  await composer.click();
+  // An empty composer holds nothing.
+  expect(await reports()).toEqual([]);
+  await composer.fill("Still typing");
+  await expect.poll(latest).toBe(draftKey);
+
+  // Leaving for another environment unmounts the tab and releases the hold.
+  await page.getByRole("button", { name: "Switch environment" }).click();
+  await expect.poll(latest).toBeNull();
+  await page.getByRole("button", { name: "Return to conversation" }).click();
+  await expect(composer).toHaveText("Still typing");
+  // Moving focus off the composer releases it; the saved draft stays.
+  await page.getByRole("button", { name: "Read dispatch count" }).click();
+  await expect.poll(latest).toBeNull();
+  await expect(composer).toHaveText("Still typing");
+
+  // Focusing it again holds again; nothing was sent meanwhile.
+  await composer.click();
+  await expect.poll(latest).toBe(draftKey);
+  await expect(page.getByRole("status", { name: "Dispatch count" })).toHaveText("0");
+  // Each mounted editor reports in order, so a late report cannot undo a newer one.
+  const byEditor = new Map<string, number[]>();
+  for (const report of await reports()) {
+    byEditor.set(report.editorId, [...(byEditor.get(report.editorId) ?? []), report.sequence]);
+  }
+  expect(byEditor.size).toBeGreaterThan(1);
+  for (const sequences of Array.from(byEditor.values())) {
+    expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
+  }
+});

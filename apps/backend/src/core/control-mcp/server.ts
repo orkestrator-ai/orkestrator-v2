@@ -10,7 +10,11 @@ import type {
   ControlMcpCredentialPolicy,
   ControlMcpCredentialSummary,
 } from "@orkestrator/protocol/control-mcp";
-import { coordinatorRuntimeId, ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import {
+  coordinatorRuntimeId,
+  ORKESTRATOR_WORKSPACE_ID,
+  readCoordinatorMachineFilter,
+} from "@orkestrator/protocol/coordinator";
 import { AgentVoiceChats, type AgentVoiceChatHost } from "../agent-voice-chats.js";
 import { ConfirmTokens } from "./confirm.js";
 import {
@@ -25,6 +29,7 @@ import { createNodeTargets } from "./nodes.js";
 import { controlMcpAuthority } from "../public-api/index.js";
 import {
   COORDINATOR_CAPABILITIES,
+  HOME_CAPABILITIES,
   coordinatorToolGranted,
   coordinatorRoleCapabilities,
   createControlMcp,
@@ -49,6 +54,22 @@ const CONTROL_MCP_PATH = "/mcp";
 const CONTROL_MCP_DESCRIPTOR = "control-mcp.json";
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_COORDINATOR_CREDENTIALS = 512;
+
+/**
+ * The only backend commands an Orkestrator home credential reaches, per
+ * capability: the home-folder tools (`home-tools.ts`) and the visible project
+ * directory (`home-projects.ts`). Nothing project-scoped or mutating.
+ */
+const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  home: ["list_nodes", "get_node_status", "read_orkestrator_home"],
+  "home-projects": [
+    "get_node_status",
+    "get_portal_layout",
+    "get_node_summaries",
+    "get_projects",
+    "get_backend_profile",
+  ],
+};
 
 export type ControlMcpInfo = {
   url: string;
@@ -293,7 +314,8 @@ export class ControlMcpServer {
     if (
       scope.capabilities.length === 0 ||
       scope.capabilities.some(
-        (capability) => (capability === "home") !== (scope.projectId === ORKESTRATOR_WORKSPACE_ID),
+        (capability) =>
+          HOME_CAPABILITIES.has(capability) !== (scope.projectId === ORKESTRATOR_WORKSPACE_ID),
       ) ||
       scope.capabilities.some((capability) => !COORDINATOR_CAPABILITIES.has(capability))
     ) {
@@ -516,7 +538,8 @@ export class ControlMcpServer {
   private async coordinatorInvoker(
     coordinatorScope: CoordinatorControlScope,
   ): Promise<
-    { ok: true; invoke: ControlMcpInvoker } | { ok: false; status: 401 | 409; error: string }
+    | { ok: true; invoke: ControlMcpInvoker; scope: CoordinatorControlScope }
+    | { ok: false; status: 401 | 409; error: string }
   > {
     const snapshot = await this.invoke<unknown>("get_project_coordinator", {
       projectId: coordinatorScope.projectId,
@@ -561,8 +584,10 @@ export class ControlMcpServer {
     ) => {
       if (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) {
         if (
-          !coordinatorScope.capabilities.includes("home") ||
-          !["list_nodes", "get_node_status", "read_orkestrator_home"].includes(command)
+          !Object.entries(HOME_CAPABILITY_COMMANDS).some(
+            ([capability, commands]) =>
+              coordinatorScope.capabilities.includes(capability) && commands.includes(command),
+          )
         )
           throw new Error("Coordinator capability denied");
         return this.invoke<T>(command, args, options);
@@ -657,7 +682,25 @@ export class ControlMcpServer {
         throw new Error("Coordinator capability denied");
       return this.invoke<T>(command, args, options);
     };
-    return { ok: true, invoke };
+    if (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) {
+      // A side conversation reads home folders only; the project directory is
+      // the main's, including for a credential issued before a conversion.
+      if (conversation.role !== "main" && coordinatorScope.capabilities.includes("home-projects"))
+        return {
+          ok: false,
+          status: 401,
+          error: "Home directory tools require the main conversation",
+        };
+      return {
+        ok: true,
+        invoke,
+        scope: {
+          ...coordinatorScope,
+          homeMachineFilter: readCoordinatorMachineFilter(conversation.homeMachineFilter),
+        },
+      };
+    }
+    return { ok: true, invoke, scope: coordinatorScope };
   }
 
   private coordinatorServer(coordinatorScope: CoordinatorControlScope, invoke: ControlMcpInvoker) {
@@ -690,7 +733,7 @@ export class ControlMcpServer {
         isError: true,
         text: `${checked.status === 409 ? "owner-unavailable" : "capability-denied"}: ${checked.error}`,
       };
-    return callToolInProcess(this.coordinatorServer(coordinatorScope, checked.invoke), tool, args);
+    return callToolInProcess(this.coordinatorServer(checked.scope, checked.invoke), tool, args);
   }
 
   /** The tools a coordinator scope lists, as its own `tools/list` would. */
@@ -699,7 +742,7 @@ export class ControlMcpServer {
   ): Promise<InProcessToolInfo[]> {
     const checked = await this.coordinatorInvoker(coordinatorScope);
     if (!checked.ok) throw new Error(checked.error);
-    return listToolsInProcess(this.coordinatorServer(coordinatorScope, checked.invoke));
+    return listToolsInProcess(this.coordinatorServer(checked.scope, checked.invoke));
   }
 
   /** The policy of one operator credential, or null once it is revoked. */
@@ -727,7 +770,7 @@ export class ControlMcpServer {
       return;
     }
     const presentedToken = bearerToken(request);
-    const coordinatorScope = presentedToken
+    let coordinatorScope = presentedToken
       ? this.coordinatorCredentials.get(presentedToken)?.scope
       : undefined;
     const operatorCredential = coordinatorScope
@@ -768,6 +811,7 @@ export class ControlMcpServer {
         }
       }
       scopedInvoke = checked.invoke;
+      coordinatorScope = checked.scope;
     }
     const pollGuard = coordinatorScope ? this.coordinatorPolls.guard(coordinatorScope) : undefined;
     if (operatorCredential) this.credentials.markUsed(operatorCredential.id);

@@ -44,6 +44,11 @@ test("valid measurements succeed and restore files, stop only the owned tab and 
     ok: true,
     idle: { mailInjectionReadsPerPass: 2 },
     deliveries: [{ mailInjectionReadsBeyondIdle: 0 }],
+    draftHold: {
+      typedWhileDraft: false,
+      modelCallsWhileDraft: 0,
+      afterFocusReleased: { modelCalls: 1 },
+    },
   });
   const launch = h.events.find((event) => event.startsWith("launch:"))!.slice(7);
   expect(h.events).toContain(`stop:${launch}:true`);

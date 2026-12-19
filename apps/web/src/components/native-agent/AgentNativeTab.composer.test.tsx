@@ -7,7 +7,7 @@
  * first, and a prompt that is not delivered comes back without losing what
  * was typed since. Also the established-session layout (LZ-8a).
  */
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -241,6 +241,104 @@ afterEach(() => {
   });
   appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
   appCommandStore(nativeAgentProjectionStore).getState().reset();
+});
+
+test("leaving a tab releases mail without clearing or submitting its focused draft", async () => {
+  const tabId = "composer-mail";
+  const { input, client, rerender } = await renderTab(tabId);
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const invoke = spyOn(client, "invokeRaw");
+  const reports = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "report_mail_draft_focus")
+      .map(([, args]) => args?.draftKey);
+  try {
+    input.focus();
+    await type(input, "   ");
+    expect(reports()).toEqual([]);
+    await type(input, "a draft");
+    await type(input, "a draft still being edited");
+    const key = "codex:env-1:env-env-1%3Acomposer-mail";
+    expect(reports()).toEqual([key]);
+    rerender(
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 60 }}>
+        <AgentNativeTab tabId={tabId} data={identity("codex")} isActive={false} />
+      </VirtuosoMockContext.Provider>,
+    );
+    expect(reports()).toEqual([key, null]);
+    expect(draftFor(tabId)?.text).toBe("a draft still being edited");
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+  } finally {
+    invoke.mockRestore();
+    focus.mockRestore();
+  }
+});
+
+test("a visible split pane without shortcut ownership still holds mail while its draft is focused", async () => {
+  const tabId = "composer-split";
+  const tab = (props: { ownsGlobalShortcuts?: boolean; hiddenByLayout?: boolean }) => (
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 60 }}>
+      <AgentNativeTab tabId={tabId} data={identity("codex")} isActive {...props} />
+    </VirtuosoMockContext.Provider>
+  );
+  const { input, client, rerender } = await renderTab(tabId);
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const invoke = spyOn(client, "invokeRaw");
+  const reports = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "report_mail_draft_focus")
+      .map(([, args]) => args?.draftKey);
+  const key = "codex:env-1:env-env-1%3Acomposer-split";
+  try {
+    // The other pane owns shortcuts; the person tabbed into this one.
+    rerender(tab({ ownsGlobalShortcuts: false }));
+    input.focus();
+    await type(input, "typed in the other pane");
+    expect(reports()).toEqual([key]);
+    // The mobile switcher covers the pane but keeps it laid out.
+    rerender(tab({ ownsGlobalShortcuts: false, hiddenByLayout: true }));
+    expect(reports()).toEqual([key, null]);
+    rerender(tab({ ownsGlobalShortcuts: false }));
+    input.focus();
+    expect(reports()).toEqual([key, null, key]);
+    input.blur();
+    expect(reports()).toEqual([key, null, key, null]);
+    expect(draftFor(tabId)?.text).toBe("typed in the other pane");
+  } finally {
+    invoke.mockRestore();
+    focus.mockRestore();
+  }
+});
+
+test("a shown, unchanged submitted copy names its request in the hold; an edit drops it", async () => {
+  const tabId = "composer-submitted";
+  appCommandStore(nativeComposeStore).getState().updateDraft(createSessionKey("env-1", tabId), {
+    text: "sent before the reload",
+    requestId: "request-sent",
+  });
+  const { input, client } = await renderTab(tabId);
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const invoke = spyOn(client, "invokeRaw");
+  const reports = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "report_mail_draft_focus")
+      .map(([, args]) => [args?.draftKey, args?.submittedRequestId]);
+  const key = "codex:env-1:env-env-1%3Acomposer-submitted";
+  try {
+    // The tab may already have focused its input on mount; start from a blur.
+    input.blur();
+    input.focus();
+    expect(reports().at(-1)).toEqual([key, "request-sent"]);
+    const before = reports().length;
+    // Editing makes it a new message: the composer drops the request id, and
+    // the hold is reported again at once without it.
+    await type(input, "sent before the reload, then edited");
+    expect(draftFor(tabId)?.requestId).toBeUndefined();
+    expect(reports().slice(before)).toEqual([[key, undefined]]);
+  } finally {
+    invoke.mockRestore();
+    focus.mockRestore();
+  }
 });
 
 test("Enter waits for a local upload, then dispatches the saved workspace image", async () => {

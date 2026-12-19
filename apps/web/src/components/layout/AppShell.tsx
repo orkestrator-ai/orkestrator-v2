@@ -18,7 +18,11 @@ import { useSidebarPanelMotion } from "./useSidebarPanelMotion";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { getCurrentWindow } from "@/lib/native/window";
 import { cn } from "@/lib/utils";
-import { MOBILE_SHELL_MEDIA_QUERY, MobileAppShellLayout } from "./MobileAppShellLayout";
+import {
+  MOBILE_SHELL_MEDIA_QUERY,
+  MobileAppShellLayout,
+  type MobileToolsHost,
+} from "./MobileAppShellLayout";
 import { getApplicationTitle } from "@/lib/application-title";
 import {
   useEnvironmentIdNameSignal,
@@ -92,8 +96,8 @@ function useRemoteWorkspaceNames(active: RemoteWorkspaceSelection | null) {
 
 export function AppShell({ children }: AppShellProps) {
   const isMobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
-  // The other node whose workspace the central region shows. The title bar,
-  // toolbar row and sidebar around it stay the command node's.
+  // The other node whose workspace the central region shows. The title bar and
+  // sidebar stay in this window. Tools belong to the workspace on show.
   const remoteWorkspace = useRemoteWorkspaceStore((state) => state.active);
   const remoteNames = useRemoteWorkspaceNames(remoteWorkspace);
   // Another node shown in this window's tree has its own ⌘⇧P
@@ -103,6 +107,7 @@ export function AppShell({ children }: AppShellProps) {
   const inTreeShown = shownInTree !== null;
   const [centralColumn, setCentralColumn] = useState<HTMLDivElement | null>(null);
   const [mobileContent, setMobileContent] = useState<HTMLDivElement | null>(null);
+  const [mobileToolsHost, setMobileToolsHost] = useState<MobileToolsHost | null>(null);
   const [mobileRemoteFiles, setMobileRemoteFiles] = useState<HTMLDivElement | null>(null);
   // The desktop and mobile layouts are different trees, so rendering `children`
   // in each would remount every pane at the 768px breakpoint, closing dialogs
@@ -208,8 +213,11 @@ export function AppShell({ children }: AppShellProps) {
       <HostPark parkRef={contentParkRef} />
       {isMobile ? (
         <MobileAppShellLayout
-          selectedProjectId={selectedProjectId}
-          selectedEnvironmentId={selectedEnvironmentId}
+          selectedNodeId={remoteWorkspace?.nodeId}
+          selectedProjectId={remoteWorkspace ? remoteWorkspace.projectId : selectedProjectId}
+          selectedEnvironmentId={
+            remoteWorkspace ? remoteWorkspace.environmentId : selectedEnvironmentId
+          }
           title={windowTitle}
           titleEnvironmentName={remoteNames ? remoteNames.environmentName : activeEnvironmentName}
           titleNameSignal={
@@ -217,7 +225,8 @@ export function AppShell({ children }: AppShellProps) {
           }
           filesPanelOpen={filesPanelOpen && (!remoteShown || Boolean(shownInTree?.scope))}
           centralPanelStyle={centralPanelThemeVars}
-          actionBar={<ActionBar presentation="grid" />}
+          actionBar={remoteShown ? null : <ActionBar presentation="grid" />}
+          onToolsHostChange={remoteShown ? setMobileToolsHost : undefined}
           agentInfoButton={
             <div className="flex min-w-0 items-center gap-1">
               <TitleBarStartupStatus compact />
@@ -389,6 +398,7 @@ export function AppShell({ children }: AppShellProps) {
       {/* Outside both layouts, so another node's workspace keeps its state across them. */}
       <RemoteWorkspaceRegion
         anchor={isMobile ? mobileContent : centralColumn}
+        mobileToolsHost={isMobile ? mobileToolsHost : null}
         mobileFilesHost={isMobile ? mobileRemoteFiles : null}
       />
       {/* After the layouts, so a slot holds the host before content effects run. */}

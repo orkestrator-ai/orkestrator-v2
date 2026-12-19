@@ -25,6 +25,7 @@ import {
   coordinatorIdFromRuntimeId,
   type CoordinatorTurnOrigin,
 } from "@orkestrator/protocol/coordinator";
+import { homeProjectTools, HOME_TOOLS } from "./home-projects.js";
 import type { CoordinatorPollGuard } from "./poll-guard.js";
 import type { ControlMcpCaller } from "./caller.js";
 import { registerCoordinatorWorkflowTools } from "./coordinator-tools.js";
@@ -141,7 +142,12 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
 ]);
-export const COORDINATOR_CAPABILITIES = new Set(["home", ...COORDINATOR_TOOL_CAPABILITY.values()]);
+/** Capabilities only an Orkestrator home credential carries, and it carries no other. */
+export const HOME_CAPABILITIES: ReadonlySet<string> = new Set(["home", "home-projects"]);
+export const COORDINATOR_CAPABILITIES = new Set([
+  ...COORDINATOR_TOOL_CAPABILITY.values(),
+  ...HOME_CAPABILITIES,
+]);
 
 /**
  * Coordinator tools that were removed, with what does the same job now.
@@ -192,7 +198,9 @@ export function coordinatorToolGranted(
 ): boolean {
   if (scope.projectId === ORKESTRATOR_WORKSPACE_ID) {
     return (
-      scope.capabilities.includes("home") && HOME_CONTROL_TOOL_NAMES.some((name) => name === tool)
+      (scope.capabilities.includes("home") &&
+        HOME_CONTROL_TOOL_NAMES.some((name) => name === tool)) ||
+      (scope.capabilities.includes("home-projects") && HOME_TOOLS.has(tool))
     );
   }
   const required = COORDINATOR_TOOL_CAPABILITY.get(tool);
@@ -206,6 +214,8 @@ export type CoordinatorControlScope = {
   conversationId: string;
   mailboxIncarnationId: string;
   capabilities: readonly string[];
+  /** From the revalidated workspace, never a credential or tool argument. */
+  homeMachineFilter?: readonly string[];
   /**
    * The origin of the turn this call stands for, when that is not the
    * conversation's newest turn: a scheduled fire carries the origin of the
@@ -291,7 +301,16 @@ export async function createControlMcp(
   pollGuard?: CoordinatorPollGuard,
   operatorCaller?: (messagingEnabled: boolean) => ControlMcpCaller,
 ): Promise<McpServer> {
-  if (coordinatorScope?.projectId === ORKESTRATOR_WORKSPACE_ID) return createHomeMcp(invoke);
+  if (coordinatorScope?.projectId === ORKESTRATOR_WORKSPACE_ID) {
+    // Every home conversation reads home folders; only the main also gets the
+    // project directory. Both are served from one server.
+    return homeProjectTools(
+      invoke,
+      coordinatorScope.capabilities.includes("home-projects"),
+      coordinatorScope.homeMachineFilter,
+      coordinatorScope.capabilities.includes("home") ? createHomeMcp(invoke) : undefined,
+    );
+  }
   const config = await invoke<unknown>("get_config");
   const messagingEnabled =
     isRecord(config) &&

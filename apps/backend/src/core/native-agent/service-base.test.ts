@@ -41,6 +41,7 @@ import {
 } from "./provider.js";
 
 import type { Environment } from "../models.js";
+import type { DispatchNativeAgentPromptInput } from "./service-shared.js";
 
 import {
   isAgentTurnEndTransition,
@@ -2178,7 +2179,7 @@ describe("NativeAgentService", () => {
     );
   });
 
-  test("rechecks the persisted compose draft after an asynchronous status lookup", async () => {
+  test("rechecks focus on an unsaved draft after an asynchronous status lookup", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-native-draft-race-"));
     const storage = await createStorage(dataDir);
     await addEnvironment(storage);
@@ -2224,11 +2225,7 @@ describe("NativeAgentService", () => {
     try {
       const pendingDrain = drain();
       await statusEntered;
-      await storage.saveComposeDraft(draftKey, "environment", "env-1", {
-        text: "created during status",
-        mentions: [],
-        attachments: [],
-      });
+      storage.mailDraftFocus.report("editor", 1, draftKey);
       releaseStatus?.();
       await pendingDrain;
 
@@ -2237,7 +2234,7 @@ describe("NativeAgentService", () => {
         messages: [{ id: "row-1" }],
       });
 
-      await storage.deleteComposeDraft(draftKey);
+      storage.mailDraftFocus.report("editor", 2, null);
       await drain();
       expect(send).toHaveBeenCalledTimes(1);
     } finally {
@@ -2292,7 +2289,7 @@ describe("NativeAgentService", () => {
     );
   });
 
-  test("holds native mail behind a compose draft without leaving the session parked", async () => {
+  test("holds native mail only while a saved draft is focused and preserves it on delivery", async () => {
     const provider = createProviderStub("claude");
     await withService(
       {
@@ -2312,17 +2309,15 @@ describe("NativeAgentService", () => {
           providerSessionId: session.providerSessionId,
           state: "idle",
         });
-        await storage.saveComposeDraft(
-          `claude:env-1:${encodeURIComponent(logicalSessionKey)}`,
-          "environment",
-          "env-1",
-          {
-            text: "",
-            mentions: [],
-            attachments: [],
-            annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
-          },
-        );
+        const draftKey = `claude:env-1:${encodeURIComponent(logicalSessionKey)}`;
+        const draft = await storage.saveComposeDraft(draftKey, "environment", "env-1", {
+          text: "unsent",
+          mentions: [],
+          attachments: [],
+          annotations: [{ id: "reference-1", text: "selected text", comment: "" }],
+        });
+        storage.mailDraftFocus.report("editor", 1, draftKey);
+        expect(await service.mailInjectPresence(identity)).toBe("draft");
 
         expect(
           await service.dispatchMailInject({
@@ -2333,7 +2328,8 @@ describe("NativeAgentService", () => {
         ).toEqual({ outcome: "held", reason: "draft" });
         expect((await storage.getNativeAgentSession(session.key))?.pendingDispatch).toBeUndefined();
 
-        await storage.deleteComposeDraft(`claude:env-1:${encodeURIComponent(logicalSessionKey)}`);
+        storage.mailDraftFocus.report("editor", 2, null);
+        expect(await service.mailInjectPresence(identity)).not.toBe("draft");
         await service.dispatchPrompt({
           ...identity,
           prompt: "user prompt",
@@ -2353,6 +2349,7 @@ describe("NativeAgentService", () => {
             requestId: "mail-literal",
           }),
         ).toMatchObject({ outcome: "accepted" });
+        expect(await storage.getComposeDraft(draftKey)).toEqual(draft);
         expect(provider.send.mock.calls[1]?.[2]).toMatchObject({
           allowProviderCommands: false,
         });
@@ -2903,12 +2900,18 @@ describe("NativeAgentService", () => {
         agent: "codex",
         logicalSessionKey: main.logicalSessionKey,
         requestId: "home-main",
+        machineFilter: ["bk_selected"],
         prompt: "Plan work",
       });
       const mainPrompt = String(provider.send.mock.calls[0]![1]);
       expect(mainPrompt).toContain("You are Orkestrator, the top-level coordinator");
       expect(mainPrompt).toContain("list_home_machines");
       expect(mainPrompt).toContain("read_home_file");
+      expect(mainPrompt).toContain("resolve_project_coordinator");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(id))?.conversations[0]
+          ?.homeMachineFilter,
+      ).toEqual(["bk_selected"]);
       expect(mainPrompt).not.toContain(nodeLine);
       expect(mainPrompt).not.toContain("create_ticket");
       expect(mainPrompt).not.toContain("start_build_pipeline");
@@ -2927,7 +2930,59 @@ describe("NativeAgentService", () => {
       const sidePrompt = String(provider.send.mock.calls[1]![1]);
       expect(sidePrompt).toContain(`You are ${side.title}, a side agent beside Orkestrator`);
       expect(sidePrompt).not.toContain("You are Orkestrator, the top-level coordinator");
+      expect(sidePrompt).not.toContain("resolve_project_coordinator");
       expect(sidePrompt).not.toContain(nodeLine);
+
+      const homeFilters = async () =>
+        Object.fromEntries(
+          ((await storage.coordinators.getCoordinatorWorkspace(id))?.conversations ?? []).map(
+            (conversation) => [conversation.id, conversation.homeMachineFilter],
+          ),
+        );
+      // A side conversation's filter is never recorded, and main's is untouched.
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, side.id),
+        agent: "codex",
+        logicalSessionKey: side.logicalSessionKey,
+        requestId: "home-side-filtered",
+        machineFilter: ["bk_side"],
+        prompt: "Look elsewhere",
+      });
+      expect(await homeFilters()).toEqual({ [main.id]: ["bk_selected"], [side.id]: undefined });
+      // A mail turn on main is not the user's selection either.
+      await (
+        service as unknown as {
+          dispatchPromptInternal: (
+            input: DispatchNativeAgentPromptInput,
+            prepare: undefined,
+            persistAmbiguousDispatch: boolean,
+            mailInject: boolean,
+          ) => Promise<unknown>;
+        }
+      ).dispatchPromptInternal(
+        {
+          environmentId: coordinatorRuntimeId(workspace.id, main.id),
+          agent: "codex",
+          logicalSessionKey: main.logicalSessionKey,
+          requestId: "home-mail",
+          machineFilter: ["bk_mail"],
+          prompt: "Mail arrived",
+        },
+        undefined,
+        true,
+        true,
+      );
+      expect(provider.send).toHaveBeenCalledTimes(4);
+      expect((await homeFilters())[main.id]).toEqual(["bk_selected"]);
+      // A user turn from a client that sends no filter means all machines.
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, main.id),
+        agent: "codex",
+        logicalSessionKey: main.logicalSessionKey,
+        requestId: "home-main-unfiltered",
+        prompt: "Everything",
+      });
+      expect((await homeFilters())[main.id]).toEqual([]);
     } finally {
       await service.shutdown();
       await removeStorage(storage, dataDir);
@@ -2943,7 +2998,9 @@ describe("NativeAgentService", () => {
     });
     const checkout = path.join(dataDir, "checkout");
     await fs.mkdir(checkout);
-    const project = await storage.addProject(createProject("remote", checkout));
+    const project = await storage.addProject(
+      createProject("https://github.com/acme/remote.git", checkout),
+    );
     const now = new Date(0).toISOString();
     await storage.coordinators.mutateCoordinatorWorkspace(project.id, () => ({
       version: COORDINATOR_WORKSPACE_VERSION,
@@ -3158,14 +3215,21 @@ describe("NativeAgentService", () => {
           headCommit: null,
         },
       }));
-      await service.dispatchPrompt({
+      await storage.patchRepositorySettings(project.id, { authorizedMerge: "on-request" });
+      await service.dispatchIntent({
         environmentId: runtimeId,
         agent: "codex",
         logicalSessionKey: "coordinator-coordinator-1:conversation-1",
         requestId: "request-unknown-base",
-        prompt: "Inspect unknown base",
+        prompt: "Merge PR #42",
+        userInteraction: true,
       });
       const sentUnknownBase = provider.send.mock.calls[2]![1];
+      expect(sentUnknownBase).toContain("Authorized merge is On request");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBe("https://github.com/acme/remote/pull/42");
       expect(sentUnknownBase).toContain("Branch: unknown");
       expect(sentUnknownBase).toContain("Commit: unknown");
       // A detached checkout no longer blocks launches from the base branch.
@@ -3216,6 +3280,10 @@ describe("NativeAgentService", () => {
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
           ?.lastTurnOrigin,
       ).toBe("mail");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBeUndefined();
       // A mail turn keeps the user's last prompt time (the "Most recent" order).
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
@@ -3239,14 +3307,92 @@ describe("NativeAgentService", () => {
         "Asia/Tokyo",
       );
 
+      // A send a returning draft withdraws before the provider call leaves the
+      // conversation's turn authority as it was, in both directions.
+      const internalDispatch = (
+        service as unknown as {
+          dispatchPromptInternal(
+            input: Record<string, unknown>,
+            prepare: () => Promise<{ dispatch: true; stillEligible: () => boolean }>,
+            persistAmbiguousDispatch: boolean,
+            mailInject: boolean,
+          ): Promise<unknown>;
+        }
+      ).dispatchPromptInternal.bind(service);
+      const withdrawnPrepare = async () => ({
+        dispatch: true as const,
+        stillEligible: () => false,
+      });
+      const turnAuthority = async () => {
+        const conversation = (await storage.coordinators.getCoordinatorWorkspace(project.id))!
+          .conversations[0]!;
+        return {
+          lastTurnOrigin: conversation.lastTurnOrigin,
+          lastTurnStartedAt: conversation.lastTurnStartedAt,
+          lastUserTurnStartedAt: conversation.lastUserTurnStartedAt,
+          requestedMergeUrl: conversation.requestedMergeUrl,
+        };
+      };
+      const afterMail = await turnAuthority();
+      const sendsBeforeWithdrawal = provider.send.mock.calls.length;
+      await internalDispatch(
+        {
+          environmentId: runtimeId,
+          agent: "codex",
+          logicalSessionKey: "coordinator-coordinator-1:conversation-1",
+          requestId: "request-withdrawn-user",
+          prompt: "Withdrawn by the draft",
+        },
+        withdrawnPrepare,
+        false,
+        false,
+      );
+      expect(provider.send.mock.calls).toHaveLength(sendsBeforeWithdrawal);
+      expect(await turnAuthority()).toEqual(afterMail);
+      expect(afterMail.lastTurnOrigin).toBe("mail");
+
+      const userAuthority = {
+        lastTurnOrigin: "user" as const,
+        lastTurnStartedAt: "2026-11-01T00:00:00.000Z",
+        lastUserTurnStartedAt: "2026-11-01T00:00:00.000Z",
+        // A withdrawn mail send would clear it; the merge request survives.
+        requestedMergeUrl: "https://github.com/acme/app/pull/7",
+      };
+      await storage.coordinators.mutateCoordinatorWorkspace(project.id, (workspace) => ({
+        ...workspace!,
+        conversations: workspace!.conversations.map((conversation) => ({
+          ...conversation,
+          ...userAuthority,
+        })),
+      }));
+      await internalDispatch(
+        {
+          environmentId: runtimeId,
+          agent: "codex",
+          logicalSessionKey: "coordinator-coordinator-1:conversation-1",
+          requestId: "request-withdrawn-mail",
+          prompt: "<orkestrator-peer-message>withdrawn</orkestrator-peer-message>",
+        },
+        withdrawnPrepare,
+        false,
+        true,
+      );
+      expect(provider.send.mock.calls).toHaveLength(sendsBeforeWithdrawal);
+      expect(await turnAuthority()).toEqual(userAuthority);
+
       delegationAvailable = false;
       await service.dispatchPrompt({
         environmentId: runtimeId,
         agent: "codex",
         logicalSessionKey: "coordinator-coordinator-1:conversation-1",
         requestId: "request-without-delegation",
-        prompt: "Inspect without workers",
+        // A direct-looking request sent without user interaction grants nothing.
+        prompt: "Merge PR #42",
       });
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBeUndefined();
       const sentWithoutDelegation = provider.send.mock.calls[4]![1];
       expect(sentWithoutDelegation).not.toContain("launch_environment");
       expect(sentWithoutDelegation).toContain(
@@ -3294,7 +3440,7 @@ describe("NativeAgentService", () => {
           prompt: "Do not send",
         }),
       ).rejects.toThrow("not ready");
-      expect(admit).toHaveBeenCalledTimes(7);
+      expect(admit).toHaveBeenCalledTimes(9);
 
       await storage.coordinators.mutateCoordinatorWorkspace(project.id, (workspace) => ({
         ...workspace!,

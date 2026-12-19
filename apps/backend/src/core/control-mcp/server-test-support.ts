@@ -198,7 +198,11 @@ export function useControlMcpServerHarness() {
    * (`operator-tools.test.ts`); coordinators keep these
    * implementations, which is what the tests below exercise.
    */
-  function coordinatorCredential(capabilities: string[]) {
+  function coordinatorCredential(
+    capabilities: string[],
+    /** A scheduled fire's credential carries the origin of the turn that set it. */
+    extra: { turnOrigin?: "user" | "mail" } = {},
+  ) {
     overrides.set("get_project_coordinator", () => ({
       workspace: {
         id: "coordinator-1",
@@ -217,6 +221,7 @@ export function useControlMcpServerHarness() {
       conversationId: "conversation-1",
       mailboxIncarnationId: "incarnation-1",
       capabilities,
+      ...extra,
     });
   }
 

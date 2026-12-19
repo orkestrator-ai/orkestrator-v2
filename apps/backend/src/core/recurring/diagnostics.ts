@@ -105,7 +105,7 @@ export function armedSignalHealth(
 }
 
 /**
- * Finite names for cache gauge sources: in-memory caches the soak footprint
+ * Finite names for cache gauge sources: caches the soak footprint
  * cannot see through schedulers, pools or subscribers (todo 0048 task 10).
  *
  * - `storage-row-cache`: each `StorageDatabase` connection's revision-validated
@@ -114,7 +114,8 @@ export function armedSignalHealth(
  *   tree lineages and retained bodies, and its ad hoc file-list and tree reads.
  * - `local-git-scan`: the process-wide per-worktree line-count cache.
  * - `native-projection`: the native agent transcript projection's per-session
- *   maps (views, sync revisions, history, tool details, progressive reads).
+ *   maps (views, sync revisions, history, tool details, progressive reads)
+ *   and restart preview occupancy, evictions and first reads.
  * - `change-tracking`: the change-tracking service's evidence sources and its
  *   deleted-environment fences.
  */

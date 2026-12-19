@@ -75,6 +75,8 @@ import {
   type NativeAgentProjectionContext,
 } from "./projection-context.js";
 
+type TranscriptReadPurpose = "view" | "tool-detail" | "tool-output";
+
 /**
  * The progressive transcript view (`get_native_agent_transcript_update`): the
  * bounded view cache with its delta bases and patches, the background
@@ -88,6 +90,8 @@ export class NativeAgentProgressiveTranscript {
   private readonly host: NativeAgentTranscriptProjectionHost;
   private readonly storage: StorageService;
   private readonly options: NativeAgentServiceOptions;
+  private displayTailFirstReadHits = 0;
+  private displayTailFirstReadMisses = 0;
 
   constructor(private readonly context: NativeAgentProjectionContext) {
     this.host = context.host;
@@ -120,6 +124,7 @@ export class NativeAgentProgressiveTranscript {
 
   /** Key counts and charged bytes of the transcript caches, for `native-projection` diagnostics. */
   cacheGauges(): Record<string, number> {
+    const tails = this.storage.nativeAgentDisplayTailStats?.();
     return {
       progressiveTranscripts: this.progressiveTranscriptCache.size,
       progressiveTranscriptBytes: this.progressiveTranscriptBytes,
@@ -131,6 +136,13 @@ export class NativeAgentProgressiveTranscript {
       progressiveHydrationReadStarts: this.progressiveHydrationReadStarts.size,
       progressivePreviewFills: this.progressivePreviewFills.size,
       displayTailCheckpoints: this.displayTailScheduler.size,
+      displayTailsHeld: tails?.tailsHeld ?? 0,
+      displayTailBytesHeld: tails?.bytesHeld ?? 0,
+      displayTailEvictions: tails?.evictions ?? 0,
+      displayTailSessionEvictions: tails?.sessionEvictions ?? 0,
+      displayTailByteEvictions: tails?.byteEvictions ?? 0,
+      displayTailFirstReadHits: this.displayTailFirstReadHits,
+      displayTailFirstReadMisses: this.displayTailFirstReadMisses,
     };
   }
 
@@ -1549,19 +1561,20 @@ export class NativeAgentProgressiveTranscript {
 
   getTranscriptUpdate(
     input: NativeAgentTranscriptUpdateInput,
-    bypassSourceToken = false,
+    purpose: TranscriptReadPurpose = "view",
   ): Promise<NativeAgentTranscriptUpdate> {
     return this.context.reads.trackProgressiveRequest(input, () =>
       // A forced view confirms unread work only from the provider, after
       // any earlier conditional read has settled.
-      this.getTranscriptUpdateOnce(input, bypassSourceToken || input.freshSource === true),
+      this.getTranscriptUpdateOnce(input, purpose),
     );
   }
 
   private async getTranscriptUpdateOnce(
     input: NativeAgentTranscriptUpdateInput,
-    bypassSourceToken = false,
+    purpose: TranscriptReadPurpose,
   ): Promise<NativeAgentTranscriptUpdate> {
+    const bypassSourceToken = purpose === "tool-detail" || input.freshSource === true;
     this.host.assertProjectionInput(input);
     if (input.viewVersion !== NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION) {
       throw new Error("Native agent progressive view version is unsupported");
@@ -1639,7 +1652,18 @@ export class NativeAgentProgressiveTranscript {
     const confirmsSource = input.freshSource === true;
     if (!cached && !input.forceSnapshot && !input.pushObservation && !confirmsSource) {
       const persisted = await this.storage.getNativeAgentDisplayTail(sessionKey).catch(() => null);
-      if (persisted && persisted.logicalSessionKey === input.logicalSessionKey) {
+      const usable = persisted?.logicalSessionKey === input.logicalSessionKey;
+      // A slow combined read and its standalone retry can overlap. Count
+      // one cold, tokenless view lookup across the live requests, including
+      // a first-open seed. No session identity survives for diagnostics.
+      const request = this.context.reads.progressiveRequests.get(sessionKey);
+      const first =
+        purpose === "view" &&
+        input.knownToken === undefined &&
+        request &&
+        !request.countedFirstTranscriptRead;
+      if (first) request.countedFirstTranscriptRead = true;
+      if (usable) {
         const historyComplete = persisted.historyComplete === true;
         const messageWindow = displayTailRecoveryWindow(persisted.messageWindow);
         const value: NativeAgentTranscriptView = {
@@ -1661,10 +1685,12 @@ export class NativeAgentProgressiveTranscript {
           ...(persisted.title ? { title: persisted.title } : {}),
         };
         const token = this.commitProgressiveTranscript(key, input, { value });
+        if (first) this.displayTailFirstReadHits += 1;
         if (!input.seedSession) void publish().catch(() => undefined);
         this.context.reads.recordProgressiveMetric("transcript", startedAt, "persisted", "cached");
         return { viewVersion: 1, status: "snapshot", token, value };
       }
+      if (first) this.displayTailFirstReadMisses += 1;
     }
     if (
       cached &&

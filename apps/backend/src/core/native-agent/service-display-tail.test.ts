@@ -152,13 +152,18 @@ describe("native agent display-tail checkpoints", () => {
         for (let poll = 0; poll < 2; poll++) {
           const full = await restarted.getTranscriptUpdate({ ...input, forceSnapshot: true });
           if (full.status !== "snapshot") throw new Error(full.status);
-          expect(full.value.messages.map((m) => m.id)).toEqual(rows.map((m) => m.id));
+          expect(full.value.messages.map((m) => (m as { id?: string }).id)).toEqual(
+            rows.map((m) => m.id),
+          );
         }
         await waitForCondition(() => release !== undefined);
         release!();
         await waitForCondition(async () => {
           const next = await restarted.getTranscriptUpdate({ ...input, forceSnapshot: true });
-          return next.status === "snapshot" && next.value.messages.at(-1)?.id === "100";
+          return (
+            next.status === "snapshot" &&
+            (next.value.messages.at(-1) as { id?: string } | undefined)?.id === "100"
+          );
         });
         await collaborators(restarted).projections.flushDisplayTailPersist(sessionKey);
       } finally {

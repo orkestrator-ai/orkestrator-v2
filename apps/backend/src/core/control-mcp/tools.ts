@@ -143,6 +143,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
 export const COORDINATOR_CAPABILITIES = new Set([
   ...COORDINATOR_TOOL_CAPABILITY.values(),
   "home-projects",
+  "home-delegation",
 ]);
 
 /**
@@ -193,7 +194,11 @@ export function coordinatorToolGranted(
   tool: string,
 ): boolean {
   if (scope.projectId === ORKESTRATOR_WORKSPACE_ID)
-    return scope.capabilities.includes("home-projects") && HOME_TOOLS.has(tool);
+    return (
+      scope.capabilities.includes("home-projects") &&
+      HOME_TOOLS.has(tool) &&
+      (tool !== "delegate_project_work" || scope.capabilities.includes("home-delegation"))
+    );
   const required = COORDINATOR_TOOL_CAPABILITY.get(tool);
   return Boolean(required && scope.capabilities.includes(required));
 }
@@ -297,6 +302,9 @@ export async function createControlMcp(
       invoke,
       coordinatorScope.capabilities.includes("home-projects"),
       coordinatorScope.homeMachineFilter,
+      coordinatorToolGranted(coordinatorScope, "delegate_project_work")
+        ? coordinatorScope
+        : undefined,
     );
   }
   const config = await invoke<unknown>("get_config");

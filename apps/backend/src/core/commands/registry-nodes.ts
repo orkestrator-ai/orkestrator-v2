@@ -89,6 +89,7 @@ import {
   returnNodeOutboxMailCommand,
 } from "@orkestrator/protocol/contract/domains/node-mail";
 
+import { registerHomeDelegation } from "./registry-home-delegation.js";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { coordinatorDeliverNowResult, settleCoordinatorDeliverNow } from "../coordinator/index.js";
@@ -149,6 +150,7 @@ function nodes(context: CommandContext): NodeService {
 }
 
 export function registerNodeCommands(register: CommandRegistrar): void {
+  registerHomeDelegation(register);
   register(getNodeStatusCommand, async (_args, context) => {
     return nodes(context).status();
   });

@@ -2908,6 +2908,7 @@ describe("NativeAgentService", () => {
       const mainPrompt = String(provider.send.mock.calls[0]![1]);
       expect(mainPrompt).toContain("You are Orkestrator, the top-level coordinator");
       expect(mainPrompt).toContain("resolve_project_coordinator");
+      expect(mainPrompt).toContain("delegate_project_work");
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(id))?.conversations[0]
           ?.homeMachineFilter,
@@ -2930,6 +2931,7 @@ describe("NativeAgentService", () => {
       const sidePrompt = String(provider.send.mock.calls[1]![1]);
       expect(sidePrompt).toContain(`You are ${side.title}, a side agent beside Orkestrator`);
       expect(sidePrompt).not.toContain("You are Orkestrator, the top-level coordinator");
+      expect(sidePrompt).not.toContain("delegate_project_work");
       expect(sidePrompt).not.toContain("resolve_project_coordinator");
       expect(sidePrompt).not.toContain(nodeLine);
 

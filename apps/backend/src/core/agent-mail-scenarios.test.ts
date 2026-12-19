@@ -357,6 +357,27 @@ describe("agent mail between many actors", () => {
         (await unused.storage.getAgentMailMessage(main.environmentId, main.tabId, sent.id))
           .placement,
       ).toBe("stored");
+      await unused.closeMain();
+      await expect(
+        unused.storage.sendAgentMail(
+          {
+            kind: "tab",
+            projectId: otherProject.id,
+            environmentId: remotePeer.id,
+            tabId: peer.tabId,
+          },
+          {
+            requestId: "cross-project-closed",
+            toEnvironmentId: main.environmentId,
+            toTabId: main.tabId,
+            body: "home-delegation",
+          },
+        ),
+      ).rejects.toThrow("not open");
+      await unused.deliver();
+      const workspace = await unused.storage.coordinators.getCoordinatorWorkspace(unused.projectId);
+      expect(workspace!.conversations.every((c) => c.closedAt || c.role !== "main")).toBe(true);
+      expect(unused.wakes(main)).toBe(0);
     } finally {
       await unused.close();
     }

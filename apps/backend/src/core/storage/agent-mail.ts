@@ -224,6 +224,14 @@ export class AgentMailRepository {
         return { ...input, toTabId: conversation.tabId };
       }
     }
+    // Cross-project mail may reach an existing inbox under the user's policy,
+    // but resolving a closed address must never create a new main for it.
+    if (
+      !open &&
+      (sender.kind === "tab" || sender.kind === "coordinator") &&
+      sender.projectId !== workspace.projectId
+    )
+      throw new AgentMailError("recipient-not-found", "The project coordinator is not open");
     if (open) await this.startUnassignedMain(sender, workspace, open);
     const address = open
       ? { environmentId: coordinatorRuntimeId(workspace.id, open.id), tabId: open.tabId }

@@ -707,6 +707,7 @@ export function sameCoordinatorMachineFilter(value: unknown, current: readonly s
 export const HOME_PROJECT_TOOL_NAMES = Object.freeze([
   "list_visible_projects",
   "resolve_project_coordinator",
+  "delegate_project_work",
 ] as const);
 
 /**

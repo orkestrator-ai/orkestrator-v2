@@ -36,6 +36,7 @@ export interface CoordinatorActionReceipt {
 }
 
 export const COORDINATOR_SURFACE_ACTIONS = Object.freeze([
+  "delegate-project-work",
   "launch-terminal",
   "open-browser",
   "create-pr",

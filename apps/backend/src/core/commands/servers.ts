@@ -1331,7 +1331,7 @@ async function startLocalServerAttempt(
   // leave valid, unused authority behind.
   assertLocalServerStartAllowed(context, environmentId);
 
-  // The main home conversation gets only the visible project directory.
+  // The main home conversation gets project discovery and scoped delegation only.
   if (
     coordinatorId &&
     selectedConversation &&
@@ -1347,7 +1347,7 @@ async function startLocalServerAttempt(
       mailboxIncarnationId: selectedConversation.mailboxIncarnationId,
       capabilities:
         environment.projectId === ORKESTRATOR_WORKSPACE_ID
-          ? ["home-projects"]
+          ? ["home-projects", "home-delegation"]
           : coordinatorRoleCapabilities(selectedConversation.role === "side" ? "side" : "main"),
     });
     env[ORKESTRATOR_AGENT_MCP_URL_ENV] = agentToolConnection.url;

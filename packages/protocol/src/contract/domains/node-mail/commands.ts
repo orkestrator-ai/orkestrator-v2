@@ -334,6 +334,59 @@ export const sendCoordinatorCommandNodeMailCommand = defineCommand({
   critical: ["requestId", "attachments", "replyToMessageId"],
 });
 
+/** Home presents a logical key, never an arbitrary destination or mail actor. */
+export const delegateHomeProjectWorkCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "delegate_home_project_work",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    coordinatorId: Schema.String,
+    conversationId: Schema.String,
+    mailboxIncarnationId: Schema.String,
+    key: Schema.String,
+    requestId: Schema.String,
+    instructions: Schema.String,
+  }),
+  result: openRecord({ key: Schema.String, requestId: Schema.String, status: Schema.String }),
+  critical: ["requestId"],
+});
+
+/** Separate command so an older leaf cannot silently treat a delegation as ordinary node mail. */
+export const deliverHomeProjectWorkCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "deliver_home_project_work",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    controllerId: Schema.String,
+    projectId: Schema.String,
+    delegationId: Schema.String,
+    instructions: Schema.String,
+  }),
+  result: Schema.Struct({
+    delegationId: Schema.String,
+    projectId: Schema.String,
+    messageId: optionalString,
+    outcome: Schema.Literals([
+      "delivered",
+      "queued",
+      "held",
+      "retrying",
+      "verifying",
+      "unavailable",
+      "messaging-disabled",
+      "paused",
+      "controls-off",
+      "startup-failed",
+      "no-agent",
+    ]),
+  }),
+  critical: ["delegationId"],
+});
+
 /** Every `node-mail` command definition, in registration order. */
 export const NODE_MAIL_COMMANDS = [
   deliverNodeMailCommand,
@@ -349,4 +402,6 @@ export const NODE_MAIL_COMMANDS = [
   prepareNodeMailAttachmentsCommand,
   placeNodeMailAttachmentsCommand,
   sendCoordinatorCommandNodeMailCommand,
+  delegateHomeProjectWorkCommand,
+  deliverHomeProjectWorkCommand,
 ] as const;

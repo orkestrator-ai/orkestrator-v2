@@ -78,7 +78,7 @@ environment. Its delivery, identity and expiry are the pipeline's
 | `tab` | An agent mailbox | Agent Tools MCP |
 | `coordinator` | A project coordinator conversation | Control MCP with a coordinator credential |
 | `user` | The human in the Orkestrator UI | `send_agent_mail` |
-| `system` | A backend workflow | Completion notices with a stable outbox id |
+| `system` | The backend | Workflow notices, self-reminders and Orkestrator implementation requests |
 | `external` | A Control MCP operator credential, or `orkestrator mail send` | `send_external_agent_mail` (public action `mail.send`) — inbox only |
 
 **Trust.** Derived at send time from sender and recipient project/environment:
@@ -86,7 +86,16 @@ environment. Its delivery, identity and expiry are the pipeline's
 `user` · `same-environment` · `same-project` · `cross-project` · `external`
 
 Cross-project and external mail is stored and never auto-injected. The
-carrier text tells the model the payload is untrusted.
+carrier text tells the model the payload is untrusted. A cross-project agent
+addressing a closed coordinator cannot cause the backend to reopen it.
+
+Only Orkestrator's main conversation can use `delegate_project_work` during a
+user turn. The target backend sends a project-local `system` message with
+source `home-delegation` to its main coordinator. The backend sets the
+delegation ID as both the resource and mail request ID. This lets a repeated
+delivery find the original message even after the main conversation changes.
+The carrier tells the main to organise implementation under its existing rules.
+Ordinary mail cannot select this source through its subject, body or address.
 
 **Placements.**
 
@@ -166,7 +175,7 @@ Every same-project message from a tab, a coordinator, or a workflow is given a
 
 | Route | Between | Wakes the recipient? |
 | --- | --- | --- |
-| `coordinator` | The main coordinator and a worker it (or a former main) launched; a coordinator and a tab no coordinator created; main ↔ side agent; workflow (`system`) notices; [node mail](#node-mail) | Yes |
+| `coordinator` | The main coordinator and a worker it (or a former main) launched; a coordinator and a tab no coordinator created; main ↔ side agent; workflow notices and Orkestrator delegations (`system`); [node mail](#node-mail) | Yes |
 | `peer` | Two tabs, neither in an environment a coordinator created (including sibling tabs in one environment) | Yes, while **Wake peers** is on (off by default) |
 | `isolated` | A tab in a coordinator-created environment and anyone other than its own coordinator: sibling workers, a worker and a peer, a worker and another conversation | Only if the recipient's policy is `idle` and inject depth is 0, like unrouted mail |
 

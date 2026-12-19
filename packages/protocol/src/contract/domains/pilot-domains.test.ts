@@ -36,6 +36,15 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "projectId",
     "attachments",
   ],
+  delegate_home_project_work: [
+    "coordinatorId",
+    "conversationId",
+    "mailboxIncarnationId",
+    "key",
+    "requestId",
+    "instructions",
+  ],
+  deliver_home_project_work: ["controllerId", "projectId", "delegationId", "instructions"],
   get_node_project_coordinator: ["projectId"],
   get_worker_request_state: ["environmentId", "tabId"],
   record_node_environment_origin: [
@@ -147,7 +156,7 @@ const ALL: readonly AnyCommandDef[] = [
 ];
 
 describe("pilot definitions", () => {
-  it("cover the 24 pilot commands, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, each in version 1 of its domain", () => {
+  it("cover the 24 pilot commands, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands and home delegation, each in version 1 of its domain", () => {
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(FORMER_KEYS).sort());
     for (const def of ALL) {
       expect(def.since).toBe(1);
@@ -172,6 +181,8 @@ describe("pilot definitions", () => {
       ALL.filter((def) => def.critical.length > 0).map((def) => [def.name, def.critical]),
     );
     expect(critical).toEqual({
+      delegate_home_project_work: ["requestId"],
+      deliver_home_project_work: ["delegationId"],
       deliver_node_mail: ["steer", "requestId", "nodeParent", "attachments"],
       create_node_action_request: ["requestId"],
       begin_node_file_write: ["sha256"],
@@ -194,7 +205,11 @@ describe("pilot definitions", () => {
 
   it("decode tolerantly: an unknown key is dropped, never refused (§11.4)", () => {
     for (const def of ALL) {
-      const decoded = decodeCommandArgs(def, { fromANewerPeer: true });
+      const required =
+        def.name === "delegate_home_project_work" || def.name === "deliver_home_project_work"
+          ? Object.fromEntries(FORMER_KEYS[def.name]!.map((key) => [key, "value"]))
+          : {};
+      const decoded = decodeCommandArgs(def, { ...required, fromANewerPeer: true });
       expect(decoded._tag).toBe("Success");
       // An empty `Schema.Struct({})` (list_node_transfers) passes its input
       // through; that handler reads no argument.

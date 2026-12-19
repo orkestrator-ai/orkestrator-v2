@@ -525,7 +525,7 @@ announceBridgeReady();
       },
     );
     expect(issue).toHaveBeenCalledWith(
-      expect.objectContaining({ capabilities: ["home-projects"] }),
+      expect.objectContaining({ capabilities: ["home-projects", "home-delegation"] }),
     );
   });
 
@@ -1126,7 +1126,7 @@ announceBridgeReady();
                 getSettings: () => ({ running: true }),
                 revokeCoordinatorCredentials: () => {},
                 issueCoordinatorCredential: (scope) => {
-                  expect(scope.capabilities).toEqual(["home-projects"]);
+                  expect(scope.capabilities).toEqual(["home-projects", "home-delegation"]);
                   return { url: "http://127.0.0.1/home", token: "home-only" };
                 },
               },

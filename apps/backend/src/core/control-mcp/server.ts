@@ -592,6 +592,7 @@ export class ControlMcpServer {
         }
       }
       const denied = new Set([
+        "deliver_home_project_work",
         "update_config",
         // The project's settings are the user's, the origin check's above all.
         "update_repository_config",
@@ -640,6 +641,11 @@ export class ControlMcpServer {
         // commands behind github_write (coordinator.md, "GitHub").
         ...GITHUB_ANY_REPOSITORY_WRITE_COMMANDS,
       ]);
+      if (
+        coordinatorScope.projectId !== ORKESTRATOR_WORKSPACE_ID ||
+        !coordinatorScope.capabilities.includes("home-delegation")
+      )
+        denied.add("delegate_home_project_work");
       if (denied.has(command)) throw new Error("Coordinator capability denied");
       // A command routed to a connected node is held to the same list, so a
       // denied command cannot reach a leaf by being wrapped.

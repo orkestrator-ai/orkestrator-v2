@@ -171,7 +171,7 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
     expect(reused.pid).toBe(started.pid);
   });
 
-  test("the Orkestrator home conversation attaches only the directory credential per session", async () => {
+  test("the Orkestrator home conversation attaches only the home credential per session", async () => {
     // The real home directory, as the Codex home launch test uses: the stand-in
     // server only reports where it started and writes nothing there.
     const { context, runtimeId, tabConnection } = await coordinatorContext({ home: true });
@@ -193,7 +193,7 @@ process.stdout.write("server listening on http://127.0.0.1:" + port + "\\n");
       context.controlMcp as unknown as { issueCoordinatorCredential: ReturnType<typeof mock> }
     ).issueCoordinatorCredential;
     expect(issue).toHaveBeenCalledWith(
-      expect.objectContaining({ capabilities: ["home-projects"] }),
+      expect.objectContaining({ capabilities: ["home-projects", "home-delegation"] }),
     );
     expect(tabConnection).not.toHaveBeenCalled();
   });

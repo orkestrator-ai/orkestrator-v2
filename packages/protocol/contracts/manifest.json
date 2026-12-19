@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1172,
-    "defined": 1172,
+    "commands": 1174,
+    "defined": 1174,
     "untyped": 0,
     "events": 49
   },
@@ -2020,6 +2020,15 @@
       "argsDigest": "sha256:39545f2031b64488a9af49453422c9b5b0c1d517f8c72f3eb541550f5f01eaea",
       "resultDigest": "sha256:b5aa9dfccb4039da9d3dd74db98032c3a499bdfb82992aa7301f0e0779d82b46"
     },
+    "delegate_home_project_work": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["requestId"],
+      "argsDigest": "sha256:7e05b286ad30518aec802f5e2bd7c73217c986b91c67a035498b8c6a27c6bf16",
+      "resultDigest": "sha256:d1590d04596b37d1d5770fa15909a6b7ed5c14f1a4000d855f450b1416e2a2f4"
+    },
     "delete_build_pipeline": {
       "domain": "pipelines",
       "since": 1,
@@ -2208,6 +2217,15 @@
       "critical": [],
       "argsDigest": "sha256:a3638ecb0be67a4a6e7a8e598863384d9a730da4a8c542c7b326c3b494624f4e",
       "resultDigest": "sha256:05ce9d45d7de7105d0fbbcf6dc4dbe09c0ac171c505be8a032a15aae988e4f87"
+    },
+    "deliver_home_project_work": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["delegationId"],
+      "argsDigest": "sha256:49d0553153bc9c0051d8500c162c534ef3eeb2e74731e0aadeb1065542fc9e7f",
+      "resultDigest": "sha256:4086abda9b81762996703ecb4da719e56d1207763f2adaa21466388a79b38d9f"
     },
     "deliver_node_mail": {
       "domain": "node-mail",

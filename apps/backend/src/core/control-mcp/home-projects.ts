@@ -2,19 +2,10 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { HOME_PROJECT_TOOL_NAMES } from "@orkestrator/protocol/coordinator";
-import {
-  toNodeProjectSummary,
-  type NodeSummariesResult,
-} from "@orkestrator/protocol/node-summaries";
-import {
-  buildRepositoryTree,
-  orderMachines,
-  repositoryLabel,
-  repositoryOpenTarget,
-  repositoryProjectList,
-  shownMachineIds,
-  type PortalLayout,
-} from "@orkestrator/protocol/portal-layout";
+import type { NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
+import type { PortalLayout } from "@orkestrator/protocol/portal-layout";
+import { homeDirectory } from "../coordinator/index.js";
+import type { CoordinatorControlScope } from "./tools.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import { int, str, toolInput, withDefault } from "../tool-schema.js";
 
@@ -25,7 +16,7 @@ export const HOME_TOOLS: ReadonlySet<string> = new Set(HOME_PROJECT_TOOL_NAMES);
 export async function visibleProjects(invoke: ControlMcpInvoker, filter: readonly string[]) {
   const status = await invoke<NodeStatus>("get_node_status");
   if (status.mode === "leaf") throw new Error("Project discovery requires the command node.");
-  const [layout, { selfId, nodes }, local, profile] = await Promise.all([
+  const [layout, summaries, local, profile] = await Promise.all([
     invoke<PortalLayout>("get_portal_layout"),
     invoke<NodeSummariesResult>("get_node_summaries"),
     // The command sidebar has the full project list. The portal's cached
@@ -33,51 +24,7 @@ export async function visibleProjects(invoke: ControlMcpInvoker, filter: readonl
     invoke<Record<string, unknown>[]>("get_projects"),
     invoke<{ displayName: string }>("get_backend_profile"),
   ]);
-  const machines = orderMachines(
-    [
-      {
-        backendId: selfId,
-        connectionId: selfId,
-        name: profile.displayName,
-        projects: local.flatMap((row, index) => toNodeProjectSummary(selfId, row, index) ?? []),
-        loaded: true,
-      },
-      ...nodes.map((node) => ({
-        backendId: node.nodeId,
-        connectionId: node.nodeId,
-        name: node.view.displayName,
-        projects: node.projects,
-        // Only a summary from the node's latest read. One kept after a failed
-        // refresh ("stale") or awaiting its reconnect read ("catching-up")
-        // can still list a project the node, and a window's live scope of
-        // it, already removed. Such a copy answers unavailable (no contact)
-        // rather than being resolved; "degraded" missed only environments.
-        loaded:
-          node.available &&
-          node.loadedAt !== null &&
-          (node.freshness === "current" || node.freshness === "degraded"),
-      })),
-    ],
-    layout,
-    selfId,
-  );
-  const shown = shownMachineIds(machines, filter);
-  for (const machine of machines) if (!machine.loaded) shown.delete(machine.connectionId);
-  const list = repositoryProjectList(machines, shown, layout, selfId);
-  return buildRepositoryTree(list.shown).map((entry) => {
-    const members = entry.kind === "folder" ? entry.projects : [entry.project];
-    const target = repositoryOpenTarget(members, selfId)!;
-    return {
-      key: entry.kind === "folder" ? entry.name : entry.project.id,
-      label: entry.kind === "folder" ? repositoryLabel(entry.name) : entry.project.name,
-      coordinator: {
-        nodeId: target.machine.backendId,
-        machine: target.machine.name,
-        projectId: target.project.ref.projectId,
-        role: "main" as const,
-      },
-    };
-  });
+  return homeDirectory(layout, summaries, local, profile, filter);
 }
 
 function result(value: Record<string, unknown>) {
@@ -91,6 +38,7 @@ export function homeProjectTools(
   invoke: ControlMcpInvoker,
   granted: boolean,
   filter: readonly string[] = [],
+  delegation?: CoordinatorControlScope,
 ) {
   const server = new McpServer({ name: "orkestrator-home", version: "1.0.0" });
   if (!granted) return server;
@@ -134,5 +82,49 @@ export function homeProjectTools(
       );
     },
   );
+  if (delegation) {
+    server.registerTool(
+      "delegate_project_work",
+      {
+        description:
+          "Send a user-requested implementation task by Agent Mail to the current main coordinator for one visible project, starting it if needed. Use the exact key from resolve_project_coordinator. Call once per project with its own instructions and a fresh requestId. Keep that ID for retries. Report unconfirmed delivery without resending under a new ID.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+        inputSchema: toolInput(
+          Schema.Struct({
+            key: str({ min: 1, max: 4096 }),
+            requestId: str({ min: 1, max: 128 }),
+            instructions: str({ min: 1, max: 32768 }),
+          }),
+        ),
+      },
+      async ({ key, requestId, instructions }) => {
+        try {
+          return result(
+            await invoke<Record<string, unknown>>("delegate_home_project_work", {
+              coordinatorId: delegation.coordinatorId,
+              conversationId: delegation.conversationId,
+              mailboxIncarnationId: delegation.mailboxIncarnationId,
+              key,
+              requestId,
+              instructions,
+            }),
+          );
+        } catch {
+          return result({
+            key,
+            requestId,
+            status: "unconfirmed",
+            message:
+              "Could not confirm the handoff. Check project availability and reuse the same request ID if retrying.",
+          });
+        }
+      },
+    );
+  }
   return server;
 }

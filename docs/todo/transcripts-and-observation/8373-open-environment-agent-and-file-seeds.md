@@ -19,7 +19,7 @@ each part only if a measurement shows it pays.
 1. **Measure the focused agent tab's and file tab's first-visit waterfalls.** Status: done (2026-12-11).
 2. **Build the agent seed if its chain is at least three round trips.** Status: done (2026-12-16). The focused tab consumes a read-only seed after establishment.
 3. **Build the file seed on the same rule.** Status: done (2026-12-11), closed without a seed. Layout and the parallel file/draft wave are below the three-round-trip rule.
-4. **Add the negotiated first transcript window.** Status: open. Measure a populated transcript before deciding whether to shrink the window.
+4. **Add the negotiated first transcript window.** Status: done (2026-12-19). The populated transfer delayed paint in all three baseline visits.
 5. **Add the focus hint, the focused cursor and the `others` cursors where a seed needs them.** Status: open. Check whether a held layout or cursor can remove work beyond the cold first visit.
 
 ### 1. Measure the focused agent tab's and file tab's first-visit waterfalls
@@ -311,8 +311,8 @@ post-layout wave. **Task 3 is closed without a seed.**
 
 ### 4. Add the negotiated first transcript window
 
-**Problem.** The first transcript read is always the full 100-message,
-512 KiB window: the backend rejects any other live window
+**Problem.** Before task 4 the first transcript read was always the full 100-message,
+512 KiB window: the backend still rejects any other ordinary live window
 (`assertNativeAgentLiveWindow` in
 `apps/backend/src/core/commands/registry-native.ts`).
 
@@ -333,22 +333,68 @@ across the two reads. The small read uses a read-only path with checkpoint
 scheduling disabled for every outcome, including empty and cached tails;
 the full read keeps its checkpoint behaviour.
 
-**Investigation.** The switch fixture sends a turn in A and opens D without
-sending a turn there. D measures the dependency on the state and transcript
-responses, but cannot establish that transferring a long conversation holds
-up first paint. Repeat with enough rows in D to fill the normal window.
-Measure encoded bytes and time waiting for the seed after establishment
-before adding a second read.
+**Investigation.** On 2026-12-19 the control page populated D with 51
+loopback Claude turns and checked a normal snapshot held 100 rows. The
+fresh browser timed a rendered message independently of the composer.
+Each prompt contained 46 deterministic base64 strings plus a marker. The
+model echoed the prompt. Compression still benefits from each echo, so
+these figures describe this workload rather than the maximum transfer.
+
+On beelink2 (Linux x64, 16 CPUs, Core Ultra 9 285H), headless Chromium
+159.0.8154.6 at 1440 × 900 used 150 ms latency, 1.6 Mbit/s down and
+750 kbit/s up. Both measurements used the task 2 command above with
+`--runs 3` and the same production renderer settings. The baseline used
+`e451e8e1e` with the populated probe subsequently committed in `b3f802c49`.
+The related early saved-preview change was still in progress and unavailable
+on the target branch. Its feature branch (`e437c3a7f`) covers saved-ID
+adoption in B. D has no saved ID and awaits ensure, so that preview cannot
+supply D’s first row.
+
+Times are milliseconds from the click, rounded. Bytes are Chromium's
+encoded transfer sizes for each entire response. The first response also
+carries session state. The second is a fallback before the change and a
+full read afterwards, including unread confirmation in run 1.
+
+| Report / run | Ensure answered | Open bytes | Open finished | Transcript bytes | Transcript finished | Composer | First row |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before `d7cf45df` / 1 | 998 | 88539 | 1447 | 85546 | 2675 | 2244 | 2827 |
+| Before / 2 | 978 | 88539 | 1429 | 85546 | 2710 | 2267 | 2813 |
+| Before / 3 | 1066 | 88532 | 1510 | 85546 | 2776 | 2403 | 2919 |
+| After `481d79bd` / 1 | 934 | 15898 | 596 | 85507 | 2434 | 2081 | 2562 |
+| After / 2 | 937 | 15898 | 628 | 85534 | 2518 | 999 | 1044 |
+| After / 3 | 1012 | 15886 | 651 | 85534 | 2594 | 1079 | 1130 |
+
+In all three baseline visits the open answer finished 444–451 ms after
+establishment, past the 250 ms wait. The separate transcript transfer
+finished 103–152 ms before the first rendered row. The median first row
+took 2827 ms and the two responses together cost a median 174085 bytes.
+
+An intermediate version (report `f1a8abde`) returned 362-byte open
+answers without a seed. Rows painted at 2521, 3078 and 2993 ms. The
+latter two runs tried a separate small read (404 bytes) before the full
+read. A regression test reproduced the budget failure with updates to
+older rows. The corrected version leaves those updates to the full read,
+since a cold reader has no older rows to patch.
+
+With the fix in `06b6e774b`, the median first row took **1130 ms**,
+1697 ms earlier (60%). The median open response fell from 88539 to
+15898 bytes. The two responses together cost a median 101420 bytes,
+including the repeated newest rows. All three open responses arrived
+before establishment. In runs 2 and 3 the tab accepted the seed and
+painted 1474 and 1464 ms before the full response finished. Run 1
+also issued a separate state read and cleared an unread result. Unread
+confirmation requires a fresh read, so that visit still painted after
+the full response. The median includes all three visits. These are
+single-host throttled measurements, with no independent relay timing.
 
 **Decisions.**
 
 - **Whether to build it.**
-  - **Only if the agent seed is built and the full window's transfer is on its critical path (recommended).**
-    - Pros: the window only shortens a paint the seed already carries.
-    - Cons: depends on task 2.
-  - **Build it for the agent tab's own first read as well.**
-    - Pros: helps without the seed.
-    - Cons: changes every first read and its checkpoint rules for an unmeasured gain.
+  - **Gate the change on the measured delay (recommended).** Avoids a second read without evidence. Requires a populated baseline. The baseline met the rule.
+  - **Always shrink the first read.** Saves the experiment but risks an extra round for no gain.
+- **Which first reads to cover.**
+  - **Seed and direct cold reads (recommended).** Covers both the initial transfer and the fallback observed here. Requires tests of both paths.
+  - **Seed only.** Simpler, but tabs without usable seeds still wait on the full transfer.
 
 ### 5. Add the focus hint, the focused cursor and the `others` cursors where a seed needs them
 
@@ -394,21 +440,14 @@ run and 2907 ms in the five-run follow-up. The projection trace verified
 four dependent requests through the accepted state and connected composer
 paint. Task 2 met the three-round-trip rule and is implemented here.
 Task 3 is closed without a file seed because the layout
-and parallel file/draft reads take two rounds.
+and parallel file/draft reads take two rounds. Task 4 added a negotiated
+first read for both seeded and unseeded cold visits.
 
 ## Outstanding work
 
-- Task 4 needs the populated-window measurement above. If it qualifies,
-  test that an old client still gets the 100-message window and only a
-  negotiated client can request the smaller one.
 - Task 5 needs evidence for a caller with a held base. Test conditional
   `unchanged` and `delta` replies against that base and reject a cursor
   whose focus, projection or generation no longer matches.
-- For the first window: a restored 100-message tail above 64 KiB and an
-  equivalent provider-backed tail check both caps, history paging and detail
-  reads; requesting a seed, flushing pending checkpoints and restarting keeps
-  the full recovery tail; the follow-up starts without the small cursor,
-  accounts for repeated bytes and reconciles a generation change.
 - Record before and after figures for each additional optimization.
 
 Validation: `mise run format:check`, `mise run lint`, `mise run typecheck`,
@@ -425,11 +464,6 @@ change touches `packages/protocol`, so review preparation runs
   (invariant 14).
 - Contract changes are additive; contract tooling owns version negotiation.
 - Fake or loopback models only.
-
-## Needs verification
-
-- The gain on a real remote connection needs two machines; a throttled
-  browser against one `dev:test` profile is the agent-side proof.
 
 ## Assumptions and decisions
 
@@ -497,8 +531,8 @@ ordinary progressive path. The seed never establishes a session.
   chosen because the seed does not say which write it saw.
 - A tab with a saved session starts its early transcript read beside
   adoption as soon as the open answer shows no views for it, or once that
-  answer is later than the 250 ms seed wait. A seeded open still makes no
-  separate read; an unseeded one (cold provider, older backend) keeps the
+  answer is later than the 250 ms seed wait. A seeded open avoids a competing
+  first read. An unseeded one (cold provider, older backend) keeps the
   overlap it had before the seed. Starting the read unconditionally was
   not chosen because it would spend the bytes the seed saves.
 - The first open keeps its establishment marker when the seed is rejected,
@@ -506,8 +540,21 @@ ordinary progressive path. The seed never establishes a session.
   the session a second time. The marker is still refused for any other
   session or generation, and cleared on deactivation or a failed read.
 
+### Task 4: keep the first snapshot out of live synchronization
+
+Version 9 clients request the 20-row, 64 KiB window explicitly. Project
+the provider at that boundary to keep its paging cursor valid and apply
+the same limits to saved rows. Leave 2 KiB for metadata and check the
+whole encoded transcript update. Fall back when even one valid update
+cannot fit. The ephemeral projection bypasses cache publication and
+checkpointing. The tab gives the rows a frame, then forces the live
+snapshot without a token and checks the generation before merging it.
+The full read owns recovery. An unread confirmation needs current provider
+evidence and keeps its original full read.
+
 ## Related
 
+- [Manual-test checklist](../manual-test/7568-manual-test-checklist.md#transcripts-observation-and-bandwidth) for task 4's two-machine comparison.
 - [interaction-timing.md](../../development/interaction-timing.md): the harness.
 - [federation.md](../../architecture/federation.md): node scopes, where the seed slot lives.
 - Flake case [10221](../../tests/flaky-tests/native-agents-and-transcripts/10221-environment-switch-first-agent-open-not-ready.md).

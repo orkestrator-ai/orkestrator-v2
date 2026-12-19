@@ -8,6 +8,7 @@ docker run --rm --label "orkestrator.agent-session=$session_id" --network none -
   --mount type=volume,dst=/home/bun -i "$image" bash -seu <<'CONTAINER'
 umask 077
 test "$(id -un)" = bun
+test "$(bun --version)" = "$(jq -er .version /opt/seed/bun-pins.json)"
 test -w "$HOME"
 mountpoint -q "$HOME"
 test ! -u /usr/bin/newuidmap

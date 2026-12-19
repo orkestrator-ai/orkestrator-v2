@@ -403,7 +403,7 @@ describe("a Linear-sourced build's completion comment", () => {
 
   test("a Kanban build never reaches the queue", async () => {
     const { storage, queue, pipeline } = await machine({ connected: false });
-    expect(
+    await expect(
       queue.submit(
         storage,
         { ...pipeline, source: { type: "kanban", taskId: "task-1" } },

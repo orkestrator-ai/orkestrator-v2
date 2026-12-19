@@ -1,5 +1,5 @@
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ActionsPanel, CoordinatorActionsPanel, fitNewestCards } from "./CoordinatorActionsPanel";
 import {
@@ -562,14 +562,18 @@ for (const cause of ["storage", "resize"]) {
 }
 
 test("unavailable storage defaults open and failed writes retain the local choice", () => {
-  const read = spyOn(localStorage, "getItem").mockImplementation(() => {
+  // Replace the global rather than spying on its methods. Happy DOM's
+  // Storage is a Proxy that binds its methods on first access, and on Bun 1.5
+  // `mockRestore()` on a spy installed through it does not put `setItem`
+  // back: later writes were silently dropped, so the next test's collapse
+  // never reached storage and its column never moved back.
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage")!;
+  const unavailable = () => {
     throw new Error("unavailable");
-  });
-  const write = spyOn(localStorage, "setItem").mockImplementation(() => {
-    throw new Error("unavailable");
-  });
-  const remove = spyOn(localStorage, "removeItem").mockImplementation(() => {
-    throw new Error("unavailable");
+  };
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: unavailable, setItem: unavailable, removeItem: unavailable },
   });
   try {
     render(<ActionsPanel docked cards={cards} onNavigate={() => {}} />);
@@ -579,9 +583,7 @@ test("unavailable storage defaults open and failed writes retain the local choic
     fireEvent.click(screen.getByRole("button", { name: /Actions,/ }));
     expect(region().getAttribute("aria-hidden")).toBe("false");
   } finally {
-    read.mockRestore();
-    write.mockRestore();
-    remove.mockRestore();
+    Object.defineProperty(globalThis, "localStorage", storage);
     act(() => setCoordinatorActionsDockedOpen(true));
   }
 });

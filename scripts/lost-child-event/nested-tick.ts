@@ -1,5 +1,5 @@
 /**
- * The standalone reproduction of Bun's lost child event (to-do 6900, task 3):
+ * The standalone reproduction of Bun 1.4.4's lost child event (to-do 6900, task 3):
  * an awaited `expect(promise).resolves` or `.rejects` in `bun test` drops the
  * completion of another child that is finishing at the same moment. Nothing
  * from this repository's runtime: `node:child_process` with `stdio: "pipe"`,
@@ -23,7 +23,8 @@
  * vary the run. The probe prints a `LOST_CLOSE` record for each child whose
  * `close` never came and a `SUMMARY` at the end.
  *
- * Bun's `expect(...).resolves` and `.rejects` settle the promise by running
+ * Bun 1.5 returns a promise here. In 1.4.4, `expect(...).resolves` and
+ * `.rejects` settle the promise by running
  * the event loop from inside the current callback (`waitForPromise`). The
  * nested tick overwrites the outer tick's list of ready polls, so the outer
  * dispatch skips the rest of its batch. A child's stdout and stderr readers

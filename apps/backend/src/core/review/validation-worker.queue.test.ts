@@ -418,7 +418,9 @@ test("worktree drift during host admission still runs and records the changed fi
     expect(done.error).toBeUndefined();
     expect(done.results[0]!.status).toBe("passed");
     expect(done.environmentChanges).toEqual(["source.txt"]);
-    expect(Bun.file(path.join(root, ".orkestrator/should-not-run")).exists()).resolves.toBe(true);
+    await expect(Bun.file(path.join(root, ".orkestrator/should-not-run")).exists()).resolves.toBe(
+      true,
+    );
   } finally {
     scheduler.release(ticket);
     scheduler.close();
@@ -452,7 +454,9 @@ test("HEAD change during host admission still refuses stale validation", async (
     expect(done.status).toBe("failed");
     expect(done.error).toContain("HEAD changed");
     expect(done.results[0]!.stdoutPath).toBeNull();
-    expect(Bun.file(path.join(root, ".orkestrator/should-not-run")).exists()).resolves.toBe(false);
+    await expect(Bun.file(path.join(root, ".orkestrator/should-not-run")).exists()).resolves.toBe(
+      false,
+    );
   } finally {
     scheduler.release(ticket);
     scheduler.close();

@@ -453,3 +453,21 @@ function json(status: number, body: unknown): Response {
 export async function settle(rounds = 20): Promise<void> {
   for (let index = 0; index < rounds; index += 1) await new Promise((r) => setTimeout(r, 0));
 }
+
+/**
+ * Poll `condition` until it holds, failing after `timeoutMs`. A fixed number
+ * of `settle` rounds is no clock: zero-delay timers run far faster on Bun 1.5
+ * than before, so a count that once outlasted a 20 ms job no longer does. Use
+ * this to wait for anything scheduled on a real timer.
+ */
+export async function waitUntil(
+  condition: () => boolean | Promise<boolean>,
+  label: string,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!(await condition())) {
+    if (performance.now() >= deadline) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}

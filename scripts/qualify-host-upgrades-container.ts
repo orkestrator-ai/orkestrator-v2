@@ -23,7 +23,7 @@
  *
  * Phases (`--phases`, default all):
  * - service: `scripts/qualify-standalone-service.ts` as `qual` (cancel,
- *   update, rollback and engines, with Bun 1.4.3 for the engines service).
+ *   update, rollback and engines, with Bun 1.4.5 for the engines service).
  * - linger: a service installed from npm in a login session (`su - qual`)
  *   keeps running after that session ends, after a second login, and after a
  *   container reboot with nobody logged in; with linger turned off its
@@ -74,13 +74,13 @@ const HOST_SERVICE_PORT = 41733;
 
 /** Bun releases, checked against the release's SHASUMS256.txt before unpacking. */
 export const BUN_DOWNLOADS: Record<string, Record<string, string>> = {
+  "1.5.0": {
+    x64: "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
+    arm64: "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159",
+  },
   "1.4.5": {
     x64: "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb",
     arm64: "18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84",
-  },
-  "1.4.3": {
-    x64: "3e730528d89775f03f87f05c06787c4df4099d0a37f3f252e7b829cb23816e18",
-    arm64: "efa9813da5ed72423bf847f916e8d2c47c0d776add972354026a75e10da9aa21",
   },
 };
 
@@ -194,7 +194,7 @@ RUN set -eu; for spec in ${buns.join(" ")}; do \\
       mkdir -p /opt/bun-$v; unzip -q -j /tmp/bun.zip -d /opt/bun-$v; rm /tmp/bun.zip; \\
       chmod 755 /opt/bun-$v/bun; \\
     done; \\
-    ln -s /opt/bun-1.4.5/bun /usr/local/bin/bun; ln -s /opt/bun-1.4.5/bun /usr/local/bin/bunx
+    ln -s /opt/bun-1.5.0/bun /usr/local/bin/bun; ln -s /opt/bun-1.5.0/bun /usr/local/bin/bunx
 RUN useradd -m -u ${UID} -s /bin/bash ${USER} \\
     && mkdir -p /var/lib/systemd/linger /opt/qualify && touch /var/lib/systemd/linger/${USER} \\
     && systemctl mask systemd-firstboot.service systemd-udevd.service systemd-modules-load.service \\
@@ -545,7 +545,7 @@ export async function qualifyHostUpgradesContainer(
           "--to",
           opts.to,
           "--engines-bun",
-          "/opt/bun-1.4.3/bun",
+          "/opt/bun-1.4.5/bun",
           "--engines-from",
           opts.enginesFrom,
           "--engines-to",
@@ -890,7 +890,7 @@ printf '%s\\n' "$out"
       daemon: process.env.ORKESTRATOR_DISPOSABLE_DOCKER_MODE ?? null,
       from: options?.from,
       to: options?.to,
-      engines: options ? { from: options.enginesFrom, to: options.enginesTo, bun: "1.4.3" } : null,
+      engines: options ? { from: options.enginesFrom, to: options.enginesTo, bun: "1.4.5" } : null,
       checks,
       service: serviceReport,
       interrupted: interruptedBy,

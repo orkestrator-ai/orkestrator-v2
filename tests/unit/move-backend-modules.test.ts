@@ -67,6 +67,27 @@ function move(root: string, args = ["--prefix", "design-", "--into", "design"]) 
 const read = (root: string, file: string) => readFile(path.join(root, file), "utf8");
 
 describe("move-backend-modules CLI", () => {
+  test("a signal during remote discovery stops the move before any rewrite", async () => {
+    const file = `${core}/design-alone.ts`;
+    const root = await fixture({ [file]: "export const value = 1;\n" });
+    // Only this child's git is replaced. Bun 1.5 reports a signal as a null exit code.
+    await writeFile(path.join(root, "git"), '#!/bin/sh\nkill -TERM "$$"\n', { mode: 0o755 });
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "scripts/move-backend-modules.ts",
+        "--prefix",
+        "design-",
+        "--into",
+        "design",
+      ],
+      { cwd: root, env: { ...process.env, PATH: `${root}:${process.env.PATH}` } },
+    );
+    expect(result.success).toBe(false);
+    expect(result.stderr.toString()).toContain("Could not read Git remotes");
+    expect(existsSync(path.join(root, file))).toBe(true);
+  });
+
   test("moves an unreferenced module without formatting unrelated files when no text changes", async () => {
     const source = "export const value = 1;\n";
     const unrelated = "export const unrelated={ messy:true}\n";

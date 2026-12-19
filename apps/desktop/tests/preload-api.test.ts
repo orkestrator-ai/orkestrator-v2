@@ -853,9 +853,32 @@ describe("node(nodeId)", () => {
       emit: (...args: unknown[]) => {
         for (const listener of listeners.get(NODE_EVENT_CHANNEL) ?? []) listener({}, ...args);
       },
+      emitCommand: (...args: unknown[]) => {
+        for (const listener of listeners.get("orkestrator:event") ?? []) listener({}, ...args);
+      },
       opens: () => invoke.mock.calls.filter(([channel]) => channel === "orkestrator:nodes:open"),
     };
   }
+
+  test("a rebound scope's new path reaches its node through the window's one command listener", async () => {
+    const { ipc, invoke, count, emitCommand } = nodeIpc();
+    invoke.mockImplementation(async (channel: string) =>
+      channel === "orkestrator:nodes:open" ? ({ path: "relay" } as never) : (undefined as never),
+    );
+    const api = createOrkestratorElectronApi(ipc);
+    const a = api.node("bk_a");
+    await a.eventStreamReady("project-updated");
+    expect(a.openRoute()).toBe("relay");
+    emitCommand("node-scope-changed", { nodeId: "bk_a", path: "direct" });
+    expect(a.openRoute()).toBe("direct");
+    // Malformed or foreign frames change nothing.
+    emitCommand("node-scope-changed", { nodeId: "bk_a", path: "carrier-pigeon" });
+    emitCommand("node-scope-changed", { nodeId: "bk_b", path: "relay" });
+    emitCommand("node-scope-changed", null);
+    emitCommand("project-updated", { nodeId: "bk_a", path: "relay" });
+    expect(a.openRoute()).toBe("direct");
+    expect(count("orkestrator:event")).toBe(1);
+  });
 
   test("invoke names the node; the top-level invoke without options stays two-argument", async () => {
     const { ipc, invoke } = nodeIpc();

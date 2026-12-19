@@ -58,6 +58,7 @@ import {
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 import { createTmuxPromptTransferBackend } from "../../mocks/tmux-prompt-transfer";
 import { appCommandScope } from "@/lib/node-scope-slots";
+import { useNoReactActOrTimerWarnings } from "@/test/react-warning-guard";
 
 const realTmuxClientSnapshot = { ...realTmuxClient };
 
@@ -720,6 +721,7 @@ describe("ClaudeTmuxChatTab", () => {
     dateNowSpy = undefined;
     resetPromptQueueRevisions();
   });
+  useNoReactActOrTimerWarnings();
 
   afterAll(() => {
     mock.module("@/lib/claude-tmux-client", () => realTmuxClientSnapshot);

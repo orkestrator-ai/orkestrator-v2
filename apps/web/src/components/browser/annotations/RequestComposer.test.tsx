@@ -16,6 +16,7 @@ import {
 } from "@/test/web-annotation-fakes";
 import { AnnotationHarness, flush, seedBrowserLayout } from "@/test/web-annotation-harness";
 import { appCommandStore } from "@/test/app-command-store";
+import { useNoReactActOrTimerWarnings } from "@/test/react-warning-guard";
 
 let backend: FakeWebAnnotationBackend;
 let bus: ReturnType<typeof installFakeOrkestrator>;
@@ -61,6 +62,7 @@ describe("request composer", () => {
     bus.restore();
     invokeMock.mockImplementation(() => Promise.resolve());
   });
+  useNoReactActOrTimerWarnings();
 
   test("advisory Discuss offers the sessions that can discuss read-only instead", async () => {
     const claude = backend.destinations[0]!;

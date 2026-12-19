@@ -204,6 +204,9 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
 const PullRequestCodeFixture = lazy(async () => ({
   default: (await import("./PullRequestCodeFixture")).PullRequestCodeFixture,
 }));
+const PullRequestMergeMenuFixture = lazy(async () => ({
+  default: (await import("./PullRequestMergeMenuFixture")).PullRequestMergeMenuFixture,
+}));
 const MarkdownEditorDiagramFixture = lazy(async () => ({
   default: (await import("./MarkdownEditorDiagramFixture")).MarkdownEditorDiagramFixture,
 }));
@@ -2606,6 +2609,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <PullRequestCodeFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/pull-request-merge-menu") {
+    return (
+      <Suspense fallback={null}>
+        <PullRequestMergeMenuFixture />
       </Suspense>
     );
   }

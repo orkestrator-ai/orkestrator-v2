@@ -150,11 +150,8 @@ interface StreamRow {
 }
 
 // Released turns and their successor share API message identity. The map is
-// bounded like each stream's row state and weakly owned by the session.
-const sessionStreamRows = new WeakMap<
-  SessionState,
-  { messages: NormalizedMessage[]; rows: Map<string, StreamRow> }
->();
+// weakly owned by the transcript so eviction releases the rows too.
+const sessionStreamRows = new WeakMap<NormalizedMessage[], Map<string, StreamRow>>();
 
 /**
  * Where a streamed block event lands: its row, its message's blocks, and the
@@ -262,12 +259,8 @@ class PromptStream implements PromptStreamState {
     this.toolTracker = options.toolTracker ?? new ToolTracker();
     this.taskRegistry = session.taskRegistry ??= new TaskRegistry();
     this.activeTaskIds = options.activeTaskIds ?? new Set<string>();
-    let sharedState = sessionStreamRows.get(session);
-    if (!sharedState || sharedState.messages !== session.messages) {
-      sharedState = { messages: session.messages, rows: new Map() };
-      sessionStreamRows.set(session, sharedState);
-    }
-    this.sharedRows = sharedState.rows;
+    this.sharedRows = sessionStreamRows.get(session.messages) ?? new Map();
+    sessionStreamRows.set(session.messages, this.sharedRows);
   }
 
   get currentAssistantMessage(): NormalizedMessage | null {

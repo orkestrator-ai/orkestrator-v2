@@ -207,7 +207,7 @@ directly on a bare session; extend it with any new row rule. When touching it:
 - **Rows are compared by identity** (`dirtyRows`, `rowOfMessage`,
   `sharedRows`). Never copy a row or rebuild those maps.
 - **A released turn and its successor share rows** through the module-level
-  `sessionStreamRows`, keyed by session and reset when `session.messages` is
+  `sessionStreamRows`, keyed by the message array and reset when `session.messages` is
   replaced.
 - **Coalescing.** Deltas land in their row at once; the rebuild and emit happen
   at most once per `STREAM_EVENT_COALESCE_MS`, and every non-delta frame

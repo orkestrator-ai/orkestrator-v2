@@ -27,6 +27,7 @@
  * and its marker: a read in that gap would pair new content with an old
  * token, which the reader would then cache as current.
  */
+import { forgetIdleTranscriptTail } from "./idle-transcript-tail.js";
 import type { NormalizedMessage, SessionState } from "../types/index.js";
 
 let lastStamp = 0;
@@ -61,7 +62,14 @@ export function markTranscriptChanged(session: SessionState): void {
  * Also advances the revision, so the pair is new even for a reader that keyed
  * only on one of them.
  */
-export function resetTranscriptEpoch(session: SessionState): void {
+export function resetTranscriptEpoch(
+  session: SessionState,
+  options: { keepIdleTail?: boolean } = {},
+): void {
+  // The idle preview belongs to the unloaded history. Only a prompt's claim of
+  // that same history, and its rollback, keep it: the prompt's own read has not
+  // installed anything yet (`session-manager-prompt-admission.ts`).
+  if (!options.keepIdleTail) forgetIdleTranscriptTail(session);
   // Ids noted against the previous history name nothing in the new one.
   session.revisedRows?.clear();
   session.transcriptEpoch = nextStamp();

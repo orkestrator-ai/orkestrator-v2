@@ -197,6 +197,28 @@ and PipelineFlow ran at three workers without retries (127 passed, one skipped).
 The 17-spec Chromium run used five workers and zero retries (223 passed, 32
 skipped, one failure in 10326).
 
+## Recurrence (2026-12-19): merge dropdown wrapping review fixes
+
+- **Base:** `e451e8e1ec27002aface14cf3c803503f65e5521`;
+  `mise run flaky:recurrence -- 6460 --base e451e8e1ec27002aface14cf3c803503f65e5521`
+  reported the case open and asked for this entry.
+- **Command:** `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS=5400000 mise run test:logged -- --name rerun-browser-2 -- mise run test:browser`
+  at `362ed057e` on macOS, three workers, no retries (not review
+  validation), host load about 18. The run completed in 38.8 min: 2,234
+  passed, 7 failed, 169 skipped. Six failures were the StartupShape font
+  cases, which fail on this host because FiraCode Nerd Font is installed
+  locally (`local()` wins, so the `.woff2` is never requested).
+- **Failure:** `[desktop-chromium] closing a OpenCode tab keeps the conversation; resume restores it and the next prompt continues it`
+  (`e2e/CloseRetention.spec.ts:327`) failed at `CloseRetention.spec.ts:377`:
+  after `page.reload()`, `getByRole('button', { name: /^Close / })` still
+  resolved to one element for 30 s (expected 0). The mobile run of the same
+  case and the other three platforms passed.
+- **Rerun:** the owner alone passed:
+  `mise run test:logged -- --name close-retention-alone -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts CloseRetention`
+  (exit 0, 75.7 s).
+- **Status:** stays `open`; the branch changed only the pull request merge
+  menu and its tests, no CloseRetention code or test.
+
 ## Recurrence (2026-12-19): PR target change review preparation
 
 - **Base:** `e451e8e1ec27002aface14cf3c803503f65e5521`;

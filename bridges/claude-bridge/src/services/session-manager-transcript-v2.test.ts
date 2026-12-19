@@ -6,6 +6,9 @@
  */
 import {
   createSession,
+  evictIdleHydratedTranscripts,
+  IDLE_TRANSCRIPT_EVICTION_MS,
+  hydratePersistedSessionMessages,
   getSession,
   materializePersistedSession,
   mockSdkGetSessionInfo,
@@ -355,6 +358,44 @@ describe("unknown sessions", () => {
       }
     },
   );
+
+  test("previews idle rows under rollout ids until the full read replaces them", async () => {
+    const state = await materializePersistedSession();
+    mockSdkGetSessionMessages.mockImplementation(async () => transcriptWithToolResult());
+    await hydratePersistedSessionMessages(state.id);
+    const expected = state.messages.map((m) => m.id);
+    const last = state.messages.at(-1)!;
+    state.messages = [
+      {
+        ...last,
+        id: "live-prompt",
+        content: "cached",
+        parts: [{ type: "text", content: "cached" }],
+      },
+    ];
+    evictIdleHydratedTranscripts(Date.now() + IDLE_TRANSCRIPT_EVICTION_MS + 1);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mockSdkGetSessionMessages.mockImplementation(async () => {
+      await gate;
+      return transcriptWithToolResult();
+    });
+    const path = transcriptPath(state.id, { version: "2" });
+    const preview = await read(path);
+    release();
+    expect(preview.value).toMatchObject({
+      complete: false,
+      freshness: "cached",
+      messages: [{ id: last.id, content: "cached" }],
+    });
+    await waitFor(() => state.persistedMessagesLoaded === true);
+    const full = await read(transcriptPath(state.id, { version: "2", knownToken: preview.token }));
+    expect(full.value).toMatchObject({ complete: true, freshness: "current" });
+    expect(full.value.messages.map((m: NormalizedMessage) => m.id)).toEqual(expected);
+    expect(full.value.messages.at(-1).content).toBe(last.content);
+  });
 
   test("failed background hydration stays retryable and the hydrated token invalidates the preview", async () => {
     const state = await materializePersistedSession();

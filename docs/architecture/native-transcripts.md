@@ -350,6 +350,17 @@ re-measure before marking another.
 
 ### Incomplete previews and exact recovery
 
+After 30 minutes unread, the Claude bridge can evict an idle transcript.
+It keeps up to 50 recent whole rows within 256 KiB of encoded JSON per
+conversation. The bridge drops the least recently read previews first to
+stay within 128 conversations and 16 MiB total. A transcript read can show
+these rows as cached and incomplete while the rollout loads, followed by
+any local rows added since eviction (an idle `/steer` reply). A prompt sent
+meanwhile keeps the preview on screen until its own read installs the full
+history, or fails and the turn carries on without it. The full read starts a
+new epoch and replaces the preview. Restarting the bridge clears these
+previews.
+
 A provider window marked `complete: false` is either a genuine remainder
 (the provider bounded it by count or bytes) or a hydration hole (a two-row
 preview of a longer session). When the preview has fewer rows than the live

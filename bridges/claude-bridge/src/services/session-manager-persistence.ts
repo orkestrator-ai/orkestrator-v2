@@ -61,6 +61,12 @@ import {
   touchSession,
 } from "./session-manager-core.js";
 import { sessionHasPendingInteractions } from "./session-manager-lifecycle.js";
+import {
+  idleTranscriptTail,
+  retainIdleTranscriptTail,
+  IDLE_TAIL_TOTAL_BYTES,
+  IDLE_TAIL_SESSIONS,
+} from "./idle-transcript-tail.js";
 import { normalizePersistedSessionMessages } from "./session-manager-messages.js";
 import { applyLostWriteAdvisory } from "./session-manager-lost-writes.js";
 import { rehydrateSubagentParts } from "./session-manager-subagent-rehydration.js";
@@ -484,7 +490,7 @@ export function getLastIdleTranscriptSweep(): IdleTranscriptSweepStats | undefin
  * now expires with {@link SessionState.lastStreamedRevisionAt}. A session
  * carrying revisions with no such timestamp is still never evicted.
  *
- * Eviction is invisible to clients: the next `GET /messages` (or `/tasks`, or
+ * Transcript reads can preview a bounded suffix during recovery. The next `GET /messages` (or `/tasks`, or
  * prompt) sees `persistedMessagesLoaded === false` and re-hydrates from the
  * SDK rollout, exactly as after a bridge restart.
  *
@@ -494,6 +500,18 @@ export function getLastIdleTranscriptSweep(): IdleTranscriptSweepStats | undefin
 export function evictIdleHydratedTranscripts(now: number = Date.now()): string[] {
   const sweepStart = performance.now();
   const evicted: string[] = [];
+  // Account for earlier sweeps too. A weak cache lets close and replacement
+  // release their rows without keeping a separate registry of session ids.
+  const previews: SessionState[] = [];
+  let bytes = 0;
+  const accessed = (s: SessionState) => s.lastAccessedAt ?? s.lastActivity.getTime();
+  for (const session of sessions.values()) {
+    const tail = idleTranscriptTail(session);
+    if (tail) {
+      previews.push(session);
+      bytes += tail.bytes;
+    }
+  }
   const skipped: Record<string, number> = {};
   let scanned = 0;
   const skip = (reason: string): void => {
@@ -577,12 +595,25 @@ export function evictIdleHydratedTranscripts(now: number = Date.now()): string[]
       }
     }
 
+    const history = session.messages;
     session.messages = [];
     session.taskRegistry = undefined;
     session.persistedMessagesLoaded = false;
     // An evicted transcript is an unloaded preview, not an empty conversation:
     // a new epoch keeps any token for the hydrated history from matching it.
     resetTranscriptEpoch(session);
+    retainIdleTranscriptTail(session, history);
+    const tail = idleTranscriptTail(session);
+    if (tail) {
+      previews.push(session);
+      bytes += tail.bytes;
+      while (previews.length > IDLE_TAIL_SESSIONS || bytes > IDLE_TAIL_TOTAL_BYTES) {
+        const oldest = previews.reduce((a, b) => (accessed(a) <= accessed(b) ? a : b));
+        bytes -= idleTranscriptTail(oldest)!.bytes;
+        previews.splice(previews.indexOf(oldest), 1);
+        resetTranscriptEpoch(oldest);
+      }
+    }
     evicted.push(session.id);
   }
 

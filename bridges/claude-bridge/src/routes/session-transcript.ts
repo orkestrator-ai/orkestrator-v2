@@ -7,6 +7,7 @@ import {
   bridgeTranscriptRouteBody,
   type BridgeTranscriptSource,
 } from "@orkestrator/protocol/node/bridge-transcript-routes";
+import { idleTranscriptPreview, idleTranscriptTail } from "../services/idle-transcript-tail.js";
 import { earlierHistoryFor } from "../services/earlier-history.js";
 import {
   getSessionMessages,
@@ -47,12 +48,16 @@ export function claudeTranscriptSource(
   const sessionData = peekSession(id);
   if (!sessionData) return undefined;
   const needsHydration = sessionData.persistedMessagesLoaded === false;
+  // An idle preview exists only until a full history is installed, including
+  // while a prompt that claimed the transcript is still reading it.
+  const tail = idleTranscriptTail(sessionData);
   // A prompt claims the transcript (`persistedMessagesLoaded = true`) before
   // its own pre-turn read has installed the history; while that read is in
   // flight `messages` is still the preview and must not read as a complete,
   // current (and possibly empty) conversation.
-  const loaded = !needsHydration && sessionData.persistedHydration === undefined;
-  const messages = touch ? getSessionMessages(id) : sessionData.messages;
+  const loaded = !needsHydration && sessionData.persistedHydration === undefined && !tail;
+  const resident = touch ? getSessionMessages(id) : sessionData.messages;
+  const messages = tail ? idleTranscriptPreview(tail, resident) : resident;
   const version = readTranscriptVersion(sessionData);
   const earlier = loaded ? earlierHistoryFor(sessionData, version.epoch) : undefined;
   return {

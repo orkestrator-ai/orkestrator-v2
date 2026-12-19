@@ -3477,6 +3477,19 @@ describe("prompt queue commands", () => {
     );
   });
 
+  test("refuses a malformed machine filter before anything is queued", async () => {
+    await withCommands(async (invoke) => {
+      await expect(
+        invoke("enqueue_prompt_queue_message", {
+          queueKey: KEY,
+          environmentId: "e1",
+          message: { id: "m1", text: "Next", machineFilter: [""] },
+        }),
+      ).rejects.toThrow("Invalid machine filter");
+      await expect(invoke("get_prompt_queue", { queueKey: KEY })).resolves.toBeNull();
+    });
+  });
+
   test("a queued prompt and a direct prompt start a new agent mail budget", async () => {
     const dispatchIntent = mock(async () => ({ outcome: "accepted" }));
     await withCommands(

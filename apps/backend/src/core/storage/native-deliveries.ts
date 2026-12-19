@@ -1,4 +1,5 @@
 import { promptQueueEditLease } from "@orkestrator/protocol/prompt-queue-edit";
+import { sameCoordinatorMachineFilter } from "@orkestrator/protocol/coordinator";
 import {
   goalContinuationRequestId,
   isGoalContinuationRequestId,
@@ -588,6 +589,12 @@ export class NativeAgentDeliveries {
     key: string,
     messageId: string,
     expectedRunId: string,
+    /**
+     * The home main conversation's stored machine filter. A message sent under
+     * another selection waits for its own turn: steering would leave the
+     * running turn on the old selection (coordinator.md, the Orkestrator home section).
+     */
+    options: { machineFilter?: readonly string[] } = {},
   ): Promise<PersistedNativeAgentPendingSteer | null> {
     return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
       const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
@@ -644,6 +651,14 @@ export class NativeAgentDeliveries {
               ) {
                 throw new Error(
                   "This automated request runs as its own Build turn once the current turn ends",
+                );
+              }
+              if (
+                options.machineFilter &&
+                !sameCoordinatorMachineFilter(message.machineFilter, options.machineFilter)
+              ) {
+                throw new Error(
+                  "This request was sent with a different machine selection from the running turn, so it runs as its own turn once the current turn ends",
                 );
               }
               if (

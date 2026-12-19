@@ -81,29 +81,11 @@ export function createMonacoConfigurator({
 }
 
 async function loadMonacoModules(): Promise<MonacoModuleBundle> {
-  const [
-    monaco,
-    { default: EditorWorker },
-    { default: JsonWorker },
-    { default: CssWorker },
-    { default: HtmlWorker },
-    { default: TypeScriptWorker },
-  ] = await Promise.all([
+  const [monaco, workers] = await Promise.all([
     import("monaco-editor"),
-    import("monaco-editor/editor/editor.worker?worker"),
-    import("monaco-editor/language/json/json.worker?worker"),
-    import("monaco-editor/language/css/css.worker?worker"),
-    import("monaco-editor/language/html/html.worker?worker"),
-    import("monaco-editor/language/typescript/ts.worker?worker"),
+    import("./monaco-worker-factories"),
   ]);
-  return {
-    monaco,
-    EditorWorker,
-    JsonWorker,
-    CssWorker,
-    HtmlWorker,
-    TypeScriptWorker,
-  };
+  return { monaco, ...workers };
 }
 
 const monacoConfigurator = createMonacoConfigurator({

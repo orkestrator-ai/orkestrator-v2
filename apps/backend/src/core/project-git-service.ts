@@ -194,6 +194,9 @@ export class ProjectGitService {
   >();
   private readonly fetching = new Set<string>();
   private readonly baseFetches = new Map<string, Promise<BaseFetchOutcome>>();
+  /** Projects whose checkout folder is moving, and base-tip reads holding each. */
+  private readonly moving = new Set<string>();
+  private readonly baseTipReads = new Map<string, number>();
   private readonly baseFetchAttempts = new Map<
     string,
     BaseFetchOutcome & { at: number; success?: { commit: string; at: string } }
@@ -229,6 +232,28 @@ export class ProjectGitService {
     if (this.activeMutations.has(projectId)) return true;
     if ((this.pendingTurns.get(projectId) ?? 0) > 0) return true;
     return this.hasActiveCoordinatorTurns(projectId);
+  }
+
+  /** Reserve the same checkout gate as a branch switch, including coordinator turns. */
+  async withProjectMove<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
+    if (
+      this.activeMutations.has(projectId) ||
+      this.fetches.has(projectId) ||
+      this.pendingTurns.has(projectId) ||
+      this.baseTipReads.has(projectId)
+    )
+      throw new Error("A Git operation or agent turn is running in the project checkout.");
+    this.activeMutations.add(projectId);
+    this.moving.add(projectId);
+    try {
+      if (await this.hasActiveCoordinatorTurns(projectId))
+        throw new Error("A coordinator or project-home agent turn is running.");
+      const root = await this.root(projectId);
+      return await this.serialize(root, operation);
+    } finally {
+      this.moving.delete(projectId);
+      this.activeMutations.delete(projectId);
+    }
   }
 
   beginCoordinatorTurn(projectId: string): () => void {
@@ -894,6 +919,24 @@ export class ProjectGitService {
     projectId: string,
     branch: string,
     retry = false,
+  ): Promise<ProjectBaseBranchTip> {
+    // The fetch runs outside serialize, so it reserves the project against a
+    // folder move for its whole duration, and a move refuses new ones.
+    if (this.moving.has(projectId)) throw new Error("The project folder is being moved.");
+    this.baseTipReads.set(projectId, (this.baseTipReads.get(projectId) ?? 0) + 1);
+    try {
+      return await this.readBaseBranchTip(projectId, branch, retry);
+    } finally {
+      const remaining = (this.baseTipReads.get(projectId) ?? 1) - 1;
+      if (remaining > 0) this.baseTipReads.set(projectId, remaining);
+      else this.baseTipReads.delete(projectId);
+    }
+  }
+
+  private async readBaseBranchTip(
+    projectId: string,
+    branch: string,
+    retry: boolean,
   ): Promise<ProjectBaseBranchTip> {
     const root = await this.root(projectId);
     await runCommand("git", ["check-ref-format", "--branch", branch], { cwd: root });

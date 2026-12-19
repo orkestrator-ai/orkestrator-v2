@@ -71,6 +71,10 @@ const ON_DEMAND_MODULES = [
   // Scheduled-job time rules; a prompt dispatch loads them for the zone (`hostTimeZone`).
   "../../../packages/protocol/src/schedule-time.ts",
   "lib/chat/native-message-adapters.ts",
+  // The workflow prompt facade and the PR prompt builder; the terminal imports
+  // only the Orkestrator-script prompt, by path.
+  "prompts/index.ts",
+  "../../../packages/protocol/src/pr-prompt.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",
@@ -148,7 +152,10 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * modules when a request of that kind is pending left 895 modules and
  * 7,709,184 bytes. Merged with main's on-demand Add project dialog, the
  * graph measures 888 modules and 7,645,002 bytes; the budget is that figure
- * plus one module, the bytes rounded up to the next 10,000.
+ * plus one module, the bytes rounded up to the next 10,000. That figure
+ * includes the terminal importing its one prompt builder by path: through
+ * the `prompts` facade, which also pulls in the 17 KB PR prompt, the graph
+ * measures 891 modules and 7,663,363 bytes.
  */
 const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 

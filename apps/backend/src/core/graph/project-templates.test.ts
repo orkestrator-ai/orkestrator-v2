@@ -159,6 +159,30 @@ describe("watching", () => {
     },
   );
 
+  test("a watch lost while the checkout is moving is rebound at the new root", async () => {
+    const { rename } = await import("node:fs/promises");
+    await reader.scan("p1");
+    await waitForGraphCondition(() => reader.watchedProjects().length === 1);
+    // A rescan between the folder's rename and its publication cannot read it.
+    const moved = path.join(root, "moved");
+    await rename(checkout, moved);
+    expect((await reader.scan("p1")).source.status).toBe("unavailable");
+    expect(reader.watchedProjects()).toEqual([]);
+    expect(reader.wantsWatch("p1")).toBe(true);
+    // Publication (or rollback) rebinds it wherever the checkout now is.
+    checkouts.p1 = moved;
+    await reader.rebind("p1");
+    await waitForGraphCondition(() => reader.watchedProjects().length === 1);
+    graphs = path.join(moved, ".orkestrator", "graphs");
+    await write("a.graph.json", sampleGraphTemplate("a"));
+    expect(watch.open()[0]?.startsWith(moved)).toBe(true);
+    watch.fire();
+    await waitForGraphCondition(() => changes.includes("p1"));
+    // An explicit forget (a removed project) drops the interest too.
+    reader.forget("p1");
+    expect(reader.wantsWatch("p1")).toBe(false);
+  });
+
   test("readiness from a retired watch cannot rescan or rearm it", async () => {
     reader.close();
     let ready!: () => void;

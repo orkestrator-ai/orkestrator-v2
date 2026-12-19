@@ -232,7 +232,8 @@ export class WindowScope {
     this.lifetime.close();
   }
 
-  private findCommandScope(): NodeScope | null {
+  /** The command scope, or null in a window that only holds leaf scopes. */
+  findCommandScope(): NodeScope | null {
     for (const scope of this.registry.values()) if (scope.role === "command") return scope;
     return null;
   }

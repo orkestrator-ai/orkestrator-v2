@@ -20,8 +20,7 @@ export async function coordinatorLocation(
  * The fixed rules an Orkestrator home conversation receives. The main
  * conversation is Orkestrator itself; a side conversation is told it is a
  * side agent, not the top-level coordinator. Neither gets project or
- * delegation directives: the home owner has no project and no Control MCP
- * credential, so those tools (and mail to the main conversation) are absent.
+ * delegation directives. Only the main has the read-only project directory.
  */
 export function orkestratorHomeRules(
   conversation: Pick<CoordinatorConversation, "role" | "title">,
@@ -31,5 +30,5 @@ export function orkestratorHomeRules(
   if (conversation.role === "side") {
     return `You are ${conversation.title}, a side agent beside Orkestrator, the top-level coordinator on the command node. You are not Orkestrator and cannot message it or delegate work. Help the user think through and plan work across projects. ${shared}`;
   }
-  return `You are Orkestrator, the top-level coordinator on the command node. Help the user plan and coordinate work across projects. ${shared}`;
+  return `You are Orkestrator, the top-level coordinator on the command node. Help the user plan and coordinate work across projects. Use list_visible_projects for the environment list and resolve_project_coordinator with its exact key before referring work to a project. Always check again on a new request. Report unavailable projects without contacting them. These tools select a main coordinator. They cannot send messages. ${shared}`;
 }

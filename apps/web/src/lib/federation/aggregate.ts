@@ -17,6 +17,9 @@ import type { ActivitySortOrder } from "@/stores/uiStore";
 import { compareActivity, type ActivitySortKey } from "@/lib/activity-order";
 import type { FederatedEnvironment, FederatedProject, SummaryFreshness } from "./summaries";
 
+import { shownMachineIds } from "@orkestrator/protocol/portal-layout";
+export { shownMachineIds };
+
 export interface MachineView {
   connectionId: string;
   backendId: BackendId;
@@ -67,19 +70,6 @@ export function filterMachines(
 ): MachineView[] {
   const shown = shownMachineIds(machines, filter);
   return machines.filter((machine) => shown.has(machine.connectionId));
-}
-
-/**
- * The machines a filter shows: `filter` names the selected machines; an empty
- * filter, or one naming no known machine, shows them all.
- */
-export function shownMachineIds(
-  machines: readonly Pick<MachineView, "connectionId">[],
-  filter: readonly string[],
-): Set<string> {
-  const known = machines.map((machine) => machine.connectionId);
-  const selected = known.filter((id) => filter.includes(id));
-  return new Set(selected.length > 0 ? selected : known);
 }
 
 /** Whether a filter actually narrows `machines`. */

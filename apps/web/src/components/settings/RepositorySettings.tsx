@@ -5,6 +5,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ProjectFolders } from "./ProjectFolders";
 import { AgentDefaultsPane } from "./agent/AgentDefaultsPane";
 import { AgentPlatformPane } from "./agent/AgentPlatformPane";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
@@ -147,6 +148,23 @@ export function RepositorySettings({
   // Reset form when project changes or dialog opens
   const formResetKey = open ? project.id : null;
   const [formFor, setFormFor] = useState(formResetKey);
+  // A completed folder move is already saved. Adopt it without resetting other edits.
+  if (
+    open &&
+    formFor === formResetKey &&
+    baselineProject.localPath !== project.localPath &&
+    localPath === (baselineProject.localPath ?? "")
+  ) {
+    setLocalPath(project.localPath ?? "");
+    const localRemote =
+      baselineProject.gitUrl === baselineProject.localPath && project.gitUrl === project.localPath;
+    if (localRemote && gitUrl === baselineProject.gitUrl) setGitUrl(project.gitUrl);
+    setBaselineProject({
+      ...baselineProject,
+      localPath: project.localPath,
+      ...(localRemote ? { gitUrl: project.gitUrl } : {}),
+    });
+  }
   // A remote icon replacement invalidates a pending conversion. Keep edits
   // to this and every other field anchored to their original values.
   if (
@@ -793,9 +811,14 @@ export function RepositorySettings({
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                If you have a local clone, select it to copy .env files to environments.
+                Select an existing checkout on this machine. Changing this path leaves files in
+                place.
               </p>
             </div>
+            <ProjectFolders
+              project={project}
+              disabled={isSaving || isReadingRemote || localPath !== (project.localPath ?? "")}
+            />
           </div>
         );
       case "branches":

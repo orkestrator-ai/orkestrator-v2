@@ -168,7 +168,10 @@ export const dispatchNativeAgentIntentCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: false,
-  args: dispatchArgs,
+  args: Schema.Struct({
+    ...dispatchArgs.fields,
+    machineFilter: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
   result: DispatchOutcomeSchema,
   critical: dispatchCritical,
 });

@@ -41,6 +41,7 @@ import {
 } from "./provider.js";
 
 import type { Environment } from "../models.js";
+import type { DispatchNativeAgentPromptInput } from "./service-shared.js";
 
 import {
   isAgentTurnEndTransition,
@@ -2901,10 +2902,16 @@ describe("NativeAgentService", () => {
         agent: "codex",
         logicalSessionKey: main.logicalSessionKey,
         requestId: "home-main",
+        machineFilter: ["bk_selected"],
         prompt: "Plan work",
       });
       const mainPrompt = String(provider.send.mock.calls[0]![1]);
       expect(mainPrompt).toContain("You are Orkestrator, the top-level coordinator");
+      expect(mainPrompt).toContain("resolve_project_coordinator");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(id))?.conversations[0]
+          ?.homeMachineFilter,
+      ).toEqual(["bk_selected"]);
       expect(mainPrompt).not.toContain(nodeLine);
       expect(mainPrompt).not.toContain("create_ticket");
       expect(mainPrompt).not.toContain("start_build_pipeline");
@@ -2923,7 +2930,59 @@ describe("NativeAgentService", () => {
       const sidePrompt = String(provider.send.mock.calls[1]![1]);
       expect(sidePrompt).toContain(`You are ${side.title}, a side agent beside Orkestrator`);
       expect(sidePrompt).not.toContain("You are Orkestrator, the top-level coordinator");
+      expect(sidePrompt).not.toContain("resolve_project_coordinator");
       expect(sidePrompt).not.toContain(nodeLine);
+
+      const homeFilters = async () =>
+        Object.fromEntries(
+          ((await storage.coordinators.getCoordinatorWorkspace(id))?.conversations ?? []).map(
+            (conversation) => [conversation.id, conversation.homeMachineFilter],
+          ),
+        );
+      // A side conversation's filter is never recorded, and main's is untouched.
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, side.id),
+        agent: "codex",
+        logicalSessionKey: side.logicalSessionKey,
+        requestId: "home-side-filtered",
+        machineFilter: ["bk_side"],
+        prompt: "Look elsewhere",
+      });
+      expect(await homeFilters()).toEqual({ [main.id]: ["bk_selected"], [side.id]: undefined });
+      // A mail turn on main is not the user's selection either.
+      await (
+        service as unknown as {
+          dispatchPromptInternal: (
+            input: DispatchNativeAgentPromptInput,
+            prepare: undefined,
+            persistAmbiguousDispatch: boolean,
+            mailInject: boolean,
+          ) => Promise<unknown>;
+        }
+      ).dispatchPromptInternal(
+        {
+          environmentId: coordinatorRuntimeId(workspace.id, main.id),
+          agent: "codex",
+          logicalSessionKey: main.logicalSessionKey,
+          requestId: "home-mail",
+          machineFilter: ["bk_mail"],
+          prompt: "Mail arrived",
+        },
+        undefined,
+        true,
+        true,
+      );
+      expect(provider.send).toHaveBeenCalledTimes(4);
+      expect((await homeFilters())[main.id]).toEqual(["bk_selected"]);
+      // A user turn from a client that sends no filter means all machines.
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, main.id),
+        agent: "codex",
+        logicalSessionKey: main.logicalSessionKey,
+        requestId: "home-main-unfiltered",
+        prompt: "Everything",
+      });
+      expect((await homeFilters())[main.id]).toEqual([]);
     } finally {
       await service.shutdown();
       await removeStorage(storage, dataDir);

@@ -585,7 +585,7 @@ describe("useNativeAgentSession progressive view", () => {
     );
     expect(result.current.transcriptAvailability).toBe("current");
     expect(getNativeAgentDiscoveryUpdateMock).toHaveBeenCalled();
-    releaseDiscovery();
+    await act(async () => releaseDiscovery());
   });
 
   // Discovery's models section is the bare catalogue. A Codex session can hold
@@ -778,6 +778,7 @@ describe("useNativeAgentSession progressive view", () => {
     const remount = renderSession();
     expect(remount.result.current.projection?.messages.map(({ id }) => id)).toEqual(["m1"]);
     expect(remount.result.current.transcriptAvailability).toBe("cached");
+    await waitFor(() => expect(remount.result.current.transcriptAvailability).toBe("current"));
   });
 
   test("a state-only empty projection is not an authoritative empty transcript on remount", async () => {

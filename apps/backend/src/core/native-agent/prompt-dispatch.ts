@@ -205,6 +205,20 @@ export interface NativeAgentPromptDispatchHost {
 /** Thrown inside the dispatch window when `stillEligible` withdraws a send. */
 class DispatchNoLongerEligible extends Error {}
 
+/** A coordinator conversation's turn authority as admission wrote it, and what it replaced. */
+interface CoordinatorTurnWrite {
+  projectId: string;
+  coordinatorId: string;
+  conversationId: string;
+  origin: "user" | "mail";
+  startedAt: string;
+  previous: {
+    lastTurnOrigin?: "user" | "mail";
+    lastTurnStartedAt?: string;
+    lastUserTurnStartedAt?: string;
+  };
+}
+
 /**
  * Prompt dispatch for native sessions: the intent path and its bounded
  * recovery retry, the at-most-once prompt path (`dispatchAdmittedPrompt`), the
@@ -1384,6 +1398,12 @@ export class NativeAgentPromptDispatch {
         input = { ...input, prompt: renderSuborkRequestCarrier(planned.request) };
       }
       if (commandPlan.kind === "goal") {
+        // A queued /goal yields to a draft the person returned to while the
+        // command resolved: asked last, just before the goal changes.
+        if (prepare) {
+          const preparation = await prepare(session, provider);
+          if (!preparation.dispatch || preparation.stillEligible?.() === false) return session;
+        }
         try {
           await this.host.goals.command(session, commandPlan.arguments, {
             busy: this.host.sessionTurnIsBusy(input),
@@ -1425,7 +1445,24 @@ export class NativeAgentPromptDispatch {
           session.key,
           input.requestId,
           async (durable) => {
-            await this.performCommandSessionAction(input, durable, provider, commandPlan);
+            // A queued /compact yields to a draft the person returned to; the
+            // last check sits after the status read, before the provider acts.
+            const preparation: PromptDispatchPreparation = prepare
+              ? await prepare(durable, provider)
+              : { dispatch: true };
+            if (!preparation.dispatch) return { dispatched: false as const };
+            try {
+              await this.performCommandSessionAction(
+                input,
+                durable,
+                provider,
+                commandPlan,
+                preparation.stillEligible,
+              );
+            } catch (error) {
+              if (error instanceof DispatchNoLongerEligible) return { dispatched: false as const };
+              throw error;
+            }
           },
         );
         return result.session;
@@ -1554,6 +1591,11 @@ export class NativeAgentPromptDispatch {
       try {
         let preparation: PromptDispatchPreparation = { dispatch: true };
         let userInteractionAt: string | undefined;
+        // Set when `stillEligible` withdrew the send before the provider call.
+        let withdrawn = false;
+        // What admission wrote to a coordinator conversation, and what it
+        // replaced, so a proven pre-send withdrawal can put it back.
+        let coordinatorTurnWrite: CoordinatorTurnWrite | undefined;
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
@@ -1756,7 +1798,10 @@ export class NativeAgentPromptDispatch {
                 }
               }
               // Cleanup above settled the turn as rejected; nothing was sent.
-              if (error instanceof DispatchNoLongerEligible) return { dispatched: false as const };
+              if (error instanceof DispatchNoLongerEligible) {
+                withdrawn = true;
+                return { dispatched: false as const };
+              }
               if (
                 mailInject &&
                 error instanceof ProviderUnavailableError &&
@@ -1838,26 +1883,35 @@ export class NativeAgentPromptDispatch {
                 userTurn && isValidTimeZone(input.clientTimeZone)
                   ? input.clientTimeZone
                   : undefined;
+              const origin = userTurn ? ("user" as const) : ("mail" as const);
               await this.host.storage.coordinators.mutateCoordinatorWorkspace(
                 owner.projectId,
                 (workspace) => {
-                  if (
-                    !workspace ||
-                    workspace.id !== owner.coordinatorId ||
-                    !workspace.conversations.some(
-                      (conversation) =>
-                        conversation.id === conversationId && !conversation.closedAt,
-                    )
-                  ) {
+                  const current = workspace?.conversations.find(
+                    (conversation) => conversation.id === conversationId && !conversation.closedAt,
+                  );
+                  if (!workspace || workspace.id !== owner.coordinatorId || !current) {
                     throw new PromptRejectedError("The coordinator conversation is unavailable");
                   }
+                  coordinatorTurnWrite = {
+                    projectId: owner.projectId,
+                    coordinatorId: owner.coordinatorId,
+                    conversationId: current.id,
+                    origin,
+                    startedAt,
+                    previous: {
+                      lastTurnOrigin: current.lastTurnOrigin,
+                      lastTurnStartedAt: current.lastTurnStartedAt,
+                      lastUserTurnStartedAt: current.lastUserTurnStartedAt,
+                    },
+                  };
                   return {
                     ...workspace,
                     conversations: workspace.conversations.map((conversation) =>
                       conversation.id === conversationId
                         ? {
                             ...conversation,
-                            lastTurnOrigin: userTurn ? ("user" as const) : ("mail" as const),
+                            lastTurnOrigin: origin,
                             lastTurnStartedAt: startedAt,
                             // Mail turns keep the user's last prompt time
                             // (the sidebar's "Most recent" project order).
@@ -1879,6 +1933,12 @@ export class NativeAgentPromptDispatch {
             return this.host.applySessionHeldDispatchModel(input, durable, provider);
           },
         );
+        // Nothing reached the provider: undo the turn authority admission
+        // recorded, unless a later attempt has since written its own.
+        // Rejections and ambiguous sends keep it (see admission above).
+        if (!result.dispatched && withdrawn && coordinatorTurnWrite) {
+          await this.restoreWithdrawnCoordinatorTurn(coordinatorTurnWrite);
+        }
         if (result.dispatched && userInteractionAt) {
           await this.host.storage.recordEnvironmentInteraction(
             input.environmentId,
@@ -2165,11 +2225,29 @@ export class NativeAgentPromptDispatch {
   }
 
   /** Run a command that resolved to an Orkestrator session action. */
+  private async restoreWithdrawnCoordinatorTurn(write: CoordinatorTurnWrite): Promise<void> {
+    await this.host.storage.coordinators.mutateCoordinatorWorkspace(write.projectId, (workspace) =>
+      workspace && workspace.id === write.coordinatorId
+        ? {
+            ...workspace,
+            conversations: workspace.conversations.map((conversation) =>
+              conversation.id === write.conversationId &&
+              conversation.lastTurnOrigin === write.origin &&
+              conversation.lastTurnStartedAt === write.startedAt
+                ? { ...conversation, ...write.previous }
+                : conversation,
+            ),
+          }
+        : workspace,
+    );
+  }
+
   private async performCommandSessionAction(
     input: DispatchNativeAgentPromptInput,
     session: PersistedNativeAgentSession,
     provider: NativeAgentRuntimeProvider,
     plan: Extract<CommandDispatchPlan, { kind: "session-action" }>,
+    stillEligible?: () => boolean,
   ): Promise<void> {
     const label = AGENT_PLATFORM_LABELS[input.agent] ?? input.agent;
     if (!nativeCapabilities(input.agent).actions?.compact || !provider.performSessionAction) {
@@ -2189,6 +2267,7 @@ export class NativeAgentPromptDispatch {
         `/compact runs when ${label} is idle. Try again after this turn.`,
       );
     }
+    if (stillEligible?.() === false) throw new DispatchNoLongerEligible();
     const outcome = await provider.performSessionAction(session.providerSessionId, {
       kind: plan.action,
       ...(plan.instructions ? { instructions: plan.instructions } : {}),

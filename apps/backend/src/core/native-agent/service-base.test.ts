@@ -3108,6 +3108,76 @@ describe("NativeAgentService", () => {
         "Asia/Tokyo",
       );
 
+      // A send a returning draft withdraws before the provider call leaves the
+      // conversation's turn authority as it was, in both directions.
+      const internalDispatch = (
+        service as unknown as {
+          dispatchPromptInternal(
+            input: Record<string, unknown>,
+            prepare: () => Promise<{ dispatch: true; stillEligible: () => boolean }>,
+            persistAmbiguousDispatch: boolean,
+            mailInject: boolean,
+          ): Promise<unknown>;
+        }
+      ).dispatchPromptInternal.bind(service);
+      const withdrawnPrepare = async () => ({
+        dispatch: true as const,
+        stillEligible: () => false,
+      });
+      const turnAuthority = async () => {
+        const conversation = (await storage.coordinators.getCoordinatorWorkspace(project.id))!
+          .conversations[0]!;
+        return {
+          lastTurnOrigin: conversation.lastTurnOrigin,
+          lastTurnStartedAt: conversation.lastTurnStartedAt,
+          lastUserTurnStartedAt: conversation.lastUserTurnStartedAt,
+        };
+      };
+      const afterMail = await turnAuthority();
+      const sendsBeforeWithdrawal = provider.send.mock.calls.length;
+      await internalDispatch(
+        {
+          environmentId: runtimeId,
+          agent: "codex",
+          logicalSessionKey: "coordinator-coordinator-1:conversation-1",
+          requestId: "request-withdrawn-user",
+          prompt: "Withdrawn by the draft",
+        },
+        withdrawnPrepare,
+        false,
+        false,
+      );
+      expect(provider.send.mock.calls).toHaveLength(sendsBeforeWithdrawal);
+      expect(await turnAuthority()).toEqual(afterMail);
+      expect(afterMail.lastTurnOrigin).toBe("mail");
+
+      const userAuthority = {
+        lastTurnOrigin: "user" as const,
+        lastTurnStartedAt: "2026-11-01T00:00:00.000Z",
+        lastUserTurnStartedAt: "2026-11-01T00:00:00.000Z",
+      };
+      await storage.coordinators.mutateCoordinatorWorkspace(project.id, (workspace) => ({
+        ...workspace!,
+        conversations: workspace!.conversations.map((conversation) => ({
+          ...conversation,
+          ...userAuthority,
+        })),
+      }));
+      await internalDispatch(
+        {
+          environmentId: runtimeId,
+          agent: "codex",
+          logicalSessionKey: "coordinator-coordinator-1:conversation-1",
+          requestId: "request-withdrawn-mail",
+          prompt: "<orkestrator-peer-message>withdrawn</orkestrator-peer-message>",
+        },
+        withdrawnPrepare,
+        false,
+        true,
+      );
+      expect(provider.send.mock.calls).toHaveLength(sendsBeforeWithdrawal);
+      expect(await turnAuthority()).toEqual(userAuthority);
+
       delegationAvailable = false;
       await service.dispatchPrompt({
         environmentId: runtimeId,
@@ -3163,7 +3233,7 @@ describe("NativeAgentService", () => {
           prompt: "Do not send",
         }),
       ).rejects.toThrow("not ready");
-      expect(admit).toHaveBeenCalledTimes(7);
+      expect(admit).toHaveBeenCalledTimes(9);
 
       await storage.coordinators.mutateCoordinatorWorkspace(project.id, (workspace) => ({
         ...workspace!,

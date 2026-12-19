@@ -694,6 +694,11 @@ export interface NodeActionRequestView {
   /** Why the user is asked although Settings lets coordinators act without asking. */
   askedBecause?: string;
   state: string;
+  /**
+   * Why the owner cannot carry out an approval now (it no longer reaches a
+   * target). The request can only be rejected until that changes.
+   */
+  approvalUnavailable?: string;
   /** `url`: the pull request an `update-agents-md` approval opened. */
   result?: { code: string; message: string; url?: string };
 }
@@ -709,10 +714,14 @@ function actionApi(owner?: BackendId) {
   return domainApi(backendClientOver(actionInvoke(owner)), nodeMailClient);
 }
 
-export async function listNodeActionRequests(owner?: BackendId): Promise<NodeActionRequestView[]> {
+/**
+ * A node's pending requests as sent: open records, unchecked. The window's
+ * watcher checks each row on its own (`action-request-rows.ts`).
+ */
+export async function listNodeActionRequests(owner?: BackendId): Promise<unknown[]> {
   const value: unknown = await actionApi(owner).actionRequests({ pendingOnly: true });
   if (!Array.isArray(value)) throw new Error("Invalid pending approvals list.");
-  return value as NodeActionRequestView[];
+  return value;
 }
 
 export async function resolveNodeActionRequest(

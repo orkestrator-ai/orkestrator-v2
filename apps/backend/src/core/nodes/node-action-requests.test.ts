@@ -303,3 +303,42 @@ test.each(["failed", "outcome-unknown"] as const)(
     else expect(next).toEqual({ overLimit: { recent: 1 } });
   },
 );
+
+test("an approval waits for the route check and never runs once another decision landed", async () => {
+  let executions = 0;
+  const check = Promise.withResolvers<string | null>();
+  const actions = new NodeActionRequests({
+    load: async () => [],
+    save: async () => {},
+    emit: () => {},
+    executors: {
+      "delete-environment": async () => {
+        executions++;
+        return { code: "deleted", message: "Deleted" };
+      },
+    },
+    unavailable: () => check.promise,
+  });
+  const request = await actions.create(input);
+  const approval = actions.resolve(request.requestId, "approve");
+  // The rejection needs no route and lands while the check runs.
+  expect(await actions.resolve(request.requestId, "reject")).toMatchObject({ state: "rejected" });
+  check.resolve(null);
+  await expect(approval).rejects.toThrow("already rejected");
+  expect(executions).toBe(0);
+});
+
+test("a check that throws never blocks an approval", async () => {
+  const actions = new NodeActionRequests({
+    load: async () => [],
+    save: async () => {},
+    emit: () => {},
+    executors: { "delete-environment": async () => ({ code: "deleted", message: "Deleted" }) },
+    unavailable: async () => {
+      throw new Error("registry not ready");
+    },
+  });
+  const request = await actions.create(input);
+  expect((await actions.list({ pendingOnly: true }))[0]).not.toHaveProperty("approvalUnavailable");
+  expect(await actions.resolve(request.requestId, "approve")).toMatchObject({ state: "executed" });
+});

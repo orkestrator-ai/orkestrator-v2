@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { createElement, useEffect, useRef, useState, type ComponentType } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -12,36 +12,65 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLoadBoundary";
+import { lazyWithPreload, type PreloadableLazy } from "@/components/lazy-with-preload";
 import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
-import { actionKey, watchActionRequests } from "@/lib/portal/action-requests";
+import {
+  actionKey,
+  watchActionRequests,
+  type ActionQueueSnapshot,
+  type ActionRequestNotice,
+} from "@/lib/portal/action-requests";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 
 export { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "@/lib/portal/action-requests";
 
+type EditorProps = { request: NodeActionRequestView; onSettled: () => void };
+type EditorKind =
+  "apply-root-changes" | "update-agents-md" | "answer-worker-question" | "message-project-home";
+
 // Listen at startup, but load each editor only when it has a request to show.
-const editors = {
-  "apply-root-changes": lazy(() =>
-    import("./RootChangesApprovalDialog").then((module) => ({
-      default: module.RootChangesApprovalDialog,
-    })),
-  ),
-  "update-agents-md": lazy(() =>
-    import("./AgentsMdApprovalDialog").then((module) => ({
-      default: module.AgentsMdApprovalDialog,
-    })),
-  ),
-  "answer-worker-question": lazy(() =>
-    import("./WorkerQuestionApprovalDialog").then((module) => ({
-      default: module.WorkerQuestionApprovalDialog,
-    })),
-  ),
-  "message-project-home": lazy(() =>
-    import("./ProjectHomeMessageApprovalDialog").then((module) => ({
-      default: module.ProjectHomeMessageApprovalDialog,
-    })),
-  ),
+const EDITOR_LOADERS: Record<EditorKind, () => Promise<ComponentType<EditorProps>>> = {
+  "apply-root-changes": async () =>
+    (await import("./RootChangesApprovalDialog")).RootChangesApprovalDialog,
+  "update-agents-md": async () => (await import("./AgentsMdApprovalDialog")).AgentsMdApprovalDialog,
+  "answer-worker-question": async () =>
+    (await import("./WorkerQuestionApprovalDialog")).WorkerQuestionApprovalDialog,
+  "message-project-home": async () =>
+    (await import("./ProjectHomeMessageApprovalDialog")).ProjectHomeMessageApprovalDialog,
 };
+
+const editors = new Map<EditorKind, PreloadableLazy<ComponentType<EditorProps>>>();
+let loaderOverrides: Partial<typeof EDITOR_LOADERS> = {};
+
+function isEditorKind(kind: string): kind is EditorKind {
+  return Object.hasOwn(EDITOR_LOADERS, kind);
+}
+
+/**
+ * The editor for a kind. React caches a failed load on its lazy type, so a
+ * retry after a failure (`fresh`) builds a new type that fetches again.
+ */
+function editorFor(kind: EditorKind, fresh = false) {
+  let editor = editors.get(kind);
+  if (!editor || fresh) {
+    editor = lazyWithPreload(loaderOverrides[kind] ?? EDITOR_LOADERS[kind]);
+    editors.set(kind, editor);
+  }
+  return editor;
+}
+
+/** The current editor type for a kind; a retry after a failed load swaps it. */
+function ActionRequestEditor({ kind, ...props }: EditorProps & { kind: EditorKind }) {
+  return createElement(editorFor(kind), props);
+}
+
+/** Test seam: forget the loaded editors; `loaders` replaces some until the next reset. */
+export function resetActionRequestEditorsForTests(loaders: Partial<typeof EDITOR_LOADERS> = {}) {
+  editors.clear();
+  loaderOverrides = loaders;
+}
 
 function targetLabel(request: NodeActionRequestView): string {
   return request.targets
@@ -77,17 +106,12 @@ const TITLES: Record<NodeActionRequestView["kind"], string> = {
   "message-project-home": "Send",
 };
 
-interface RequestQueue {
-  pending: NodeActionRequestView[];
-  answering: boolean;
+interface RequestQueue extends ActionQueueSnapshot {
   deletionConfirmation: "required" | "confirmed" | null;
 }
 
-function updatePending(
-  queue: RequestQueue,
-  pending: NodeActionRequestView[],
-  answering: boolean,
-): RequestQueue {
+function updatePending(queue: RequestQueue, snapshot: ActionQueueSnapshot): RequestQueue {
+  let { pending } = snapshot;
   const previous = queue.pending[0];
   const current = pending.find((entry) => previous && actionKey(entry) === actionKey(previous));
   // An earlier request returning for retry must not replace an open editor.
@@ -97,14 +121,67 @@ function updatePending(
   const next = pending[0];
   // A follow-on deletion needs its own confirmation before Delete is enabled.
   return {
+    ...snapshot,
     pending,
-    answering,
     deletionConfirmation: current
       ? queue.deletionConfirmation
-      : next?.kind === "delete-environment" && (previous || queue.answering)
+      : next?.kind === "delete-environment" && (previous || queue.answering.size > 0)
         ? "required"
         : null,
   };
+}
+
+function noticeText(notice: ActionRequestNotice): { title: string; description: string } {
+  const who = `The Coordinator${notice.ownerName ? ` on ${notice.ownerName}` : ""}`;
+  return notice.problem === "unsupported"
+    ? {
+        title: "A coordinator request needs a newer Orkestrator",
+        description: `${who} asked for something this version cannot review${notice.kind ? ` (${notice.kind})` : ""}. Update Orkestrator here to review it. Nothing happens unless someone approves it.`,
+      }
+    : {
+        title: "A coordinator request could not be read",
+        description: `${who} sent a request this window cannot display safely, so it cannot be approved here. Nothing happens unless someone approves it.`,
+      };
+}
+
+/** An editor's code failed to load: the request stays pending, the shell stays usable. */
+function EditorLoadFailed({
+  request,
+  details,
+  onRetry,
+  onReject,
+}: {
+  request: NodeActionRequestView;
+  details: LazyLoadErrorDetails;
+  onRetry: () => void;
+  onReject: () => void;
+}) {
+  return (
+    <AlertDialog open>
+      <AlertDialogContent data-testid="node-action-request-load-failed">
+        <AlertDialogHeader>
+          <AlertDialogTitle>This review could not load</AlertDialogTitle>
+          <AlertDialogDescription>
+            The Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} is waiting for a
+            decision, but the review could not be opened.{" "}
+            {details.isModuleLoadError
+              ? "Retry, or reload the application to fetch a fresh copy."
+              : "Retry, or reload the application if it fails again."}{" "}
+            The request stays pending until you decide.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel onClick={onReject}>Reject</AlertDialogCancel>
+          <Button type="button" variant="outline" onClick={details.onReload}>
+            Reload application
+          </Button>
+          <Button type="button" onClick={onRetry}>
+            Retry
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
 }
 
 /**
@@ -124,15 +201,17 @@ export function NodeActionRequestsDialog() {
   const openCopy = useProjectCopyStore((state) => state.open);
   const [queue, setQueue] = useState<RequestQueue>(() => ({
     pending: [],
-    answering: false,
+    answering: new Set(),
+    notices: [],
     deletionConfirmation: null,
   }));
+  const [, setEditorGeneration] = useState(0);
 
   const watcher = useRef<ReturnType<typeof watchActionRequests> | null>(null);
   useEffect(() => {
     if (kind === "none") return;
-    const subscription = watchActionRequests((pending, answering) => {
-      setQueue((current) => updatePending(current, pending, answering));
+    const subscription = watchActionRequests((snapshot) => {
+      setQueue((current) => updatePending(current, snapshot));
     });
     watcher.current = subscription;
     return () => {
@@ -141,49 +220,79 @@ export function NodeActionRequestsDialog() {
     };
   }, [kind]);
 
-  const first = queue.pending[0];
-  const reviewingCopy =
-    !!copyRequest?.actionRequestId &&
-    copyRequest.actionRequestId === first?.requestId &&
-    copyRequest.owner === first.owner;
+  // A request this window cannot review is announced once, never offered.
+  const announced = useRef(new Set<string>());
   useEffect(() => {
-    if (copyRequest?.actionRequestId && !reviewingCopy && !copyRequest.settled) {
-      openCopy({ ...copyRequest, settled: true });
+    for (const notice of queue.notices) {
+      const id = `node-action-notice:${actionKey(notice)}`;
+      if (announced.current.has(id)) continue;
+      announced.current.add(id);
+      const text = noticeText(notice);
+      toast.warning(text.title, { id, description: text.description, duration: Infinity });
     }
-  }, [copyRequest, reviewingCopy, openCopy]);
+  }, [queue.notices]);
 
-  if (!first || reviewingCopy) return null;
+  // Fetch an editor's code as soon as a request of its kind arrives.
+  useEffect(() => {
+    for (const entry of queue.pending) {
+      if (isEditorKind(entry.kind))
+        void editorFor(entry.kind)
+          .preload()
+          .catch(() => undefined);
+    }
+  }, [queue.pending]);
+
+  const first = queue.pending[0];
+  const copyKey = copyRequest?.actionRequestId
+    ? actionKey({ owner: copyRequest.owner, requestId: copyRequest.actionRequestId })
+    : null;
+  const reviewingCopy = copyKey !== null && !!first && actionKey(first) === copyKey;
+  const answeringCopy = copyKey !== null && queue.answering.has(copyKey);
+  // Settled only when the owner's own list dropped it: not while this window
+  // decides it, and not while the owner is disconnected (its rows are kept).
+  const copySettled =
+    copyKey !== null &&
+    !answeringCopy &&
+    !queue.pending.some((entry) => actionKey(entry) === copyKey);
+  useEffect(() => {
+    if (copyRequest?.actionRequestId && !!copyRequest.settled !== copySettled) {
+      openCopy({ ...copyRequest, settled: copySettled });
+    }
+  }, [copyRequest, copySettled, openCopy]);
+
+  if (!first || reviewingCopy || answeringCopy) return null;
   const request = { ...first, ownerName: first.ownerName ?? boundMachine?.name };
   const key = actionKey(request);
   const refresh = () => watcher.current?.refresh(request);
-  if (Object.hasOwn(editors, request.kind)) {
-    const Editor = editors[request.kind as keyof typeof editors];
-    return (
-      <Suspense fallback={null}>
-        <Editor key={key} request={request} onSettled={refresh} />
-      </Suspense>
-    );
-  }
+  // The copy review decides in its own dialog; the queue still tracks it.
+  const beginDecision = (target: NodeActionRequestView) => {
+    const handle = watcher.current?.dismiss(target);
+    return () => (handle ? handle.finish() : watcher.current?.refresh(target));
+  };
+  // The owner cannot carry out an approval (it no longer reaches a target):
+  // only a rejection is offered, and the request stays pending until then.
+  const blocked = request.approvalUnavailable;
   const label = targetLabel(request);
-  const reviewCopy =
-    request.kind === "create-project" && request.requestedBy && selfId
-      ? () =>
-          openCopy({
-            owner: request.owner,
-            source: { nodeId: request.owner ?? selfId!, projectId: request.requestedBy!.projectId },
-            targetNodeId: request.targets[0]?.nodeId,
-            ...(request.targets[0]?.location ? { location: request.targets[0].location } : {}),
-            paths: request.targets[0]?.files ?? [],
-            actionRequestId: request.requestId,
-            ...(request.reason ? { reason: request.reason } : {}),
-          })
-      : null;
+  const canReviewCopy =
+    !blocked && request.kind === "create-project" && !!request.requestedBy && !!selfId;
+  const reviewCopy = () =>
+    openCopy({
+      owner: request.owner,
+      source: { nodeId: request.owner ?? selfId!, projectId: request.requestedBy!.projectId },
+      targetNodeId: request.targets[0]?.nodeId,
+      ...(request.targets[0]?.location ? { location: request.targets[0].location } : {}),
+      paths: request.targets[0]?.files ?? [],
+      actionRequestId: request.requestId,
+      ...(request.reason ? { reason: request.reason } : {}),
+      beginDecision: () => beginDecision(request),
+    });
 
   const decide = async (decision: "approve" | "reject") => {
     const settled = request;
     if (decision === "approve" && queue.deletionConfirmation === "required") return;
-    const finish = watcher.current?.dismiss(settled);
-    if (!finish) return;
+    if (decision === "approve" && settled.approvalUnavailable) return;
+    const decisionHandle = watcher.current?.dismiss(settled);
+    if (!decisionHandle) return;
     const progress =
       decision === "approve"
         ? toast.loading(
@@ -215,9 +324,31 @@ export function NodeActionRequestsDialog() {
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      finish();
+      decisionHandle.finish();
     }
   };
+
+  if (!blocked && isEditorKind(request.kind)) {
+    return (
+      <LazyLoadBoundary
+        key={key}
+        renderError={(details) => (
+          <EditorLoadFailed
+            request={request}
+            details={details}
+            onReject={() => void decide("reject")}
+            onRetry={() => {
+              editorFor(request.kind as EditorKind, true);
+              setEditorGeneration((generation) => generation + 1);
+              details.onRetry();
+            }}
+          />
+        )}
+      >
+        <ActionRequestEditor kind={request.kind} request={request} onSettled={refresh} />
+      </LazyLoadBoundary>
+    );
+  }
 
   return (
     <AlertDialog key={key} open>
@@ -236,6 +367,7 @@ export function NodeActionRequestsDialog() {
               : request.kind === "switch-agent-account"
                 ? " New turns of every session of that provider on that machine run on, and are billed to, this account; a turn already running finishes on the current one. You can switch back in Settings."
                 : ""}
+            {blocked ? ` It cannot be approved here: ${blocked}` : ""}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {queue.deletionConfirmation !== null && (
@@ -258,7 +390,7 @@ export function NodeActionRequestsDialog() {
         )}
         <AlertDialogFooter>
           <AlertDialogCancel onClick={() => void decide("reject")}>Reject</AlertDialogCancel>
-          {reviewCopy ? (
+          {canReviewCopy ? (
             <Button type="button" onClick={reviewCopy}>
               Review and copy…
             </Button>
@@ -266,7 +398,7 @@ export function NodeActionRequestsDialog() {
             <Button
               type="button"
               variant={request.kind === "delete-environment" ? "destructive" : "default"}
-              disabled={queue.deletionConfirmation === "required"}
+              disabled={!!blocked || queue.deletionConfirmation === "required"}
               onClick={() => void decide("approve")}
             >
               {request.kind === "delete-environment"

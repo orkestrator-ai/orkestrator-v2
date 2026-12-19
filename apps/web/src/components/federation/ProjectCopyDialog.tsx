@@ -100,9 +100,10 @@ function ProjectCopyDialogBody({
   const lastCopy = useRef<Parameters<typeof copyProjectToNode>[0] | null>(null);
   const approving = Boolean(request.actionRequestId);
   useEffect(() => {
-    // Keep the submitting client's progress view when approval wins the race.
-    if (request.settled && !busy && !tracking) onClose();
-  }, [request.settled, busy, tracking, onClose]);
+    // Another window decided it: close an idle review. Keep the submitting
+    // client's progress view, and keep a failed submission's error in view.
+    if (request.settled && !busy && !tracking && !submitError) onClose();
+  }, [request.settled, busy, tracking, submitError, onClose]);
 
   useEffect(() => {
     let active = true;
@@ -228,6 +229,8 @@ function ProjectCopyDialogBody({
     setSubmitError(null);
     const paths = chosen.map((entry) => entry.path);
     const chosenLocation = target.hasProject ? undefined : location.trim();
+    // Reconcile the owner's queue after every attempt, whatever its outcome.
+    const finish = request.actionRequestId ? request.beginDecision?.() : undefined;
     try {
       if (request.actionRequestId) {
         const resolved = await resolveNodeActionRequest(
@@ -268,8 +271,10 @@ function ProjectCopyDialogBody({
         setTracking({ copyId: started.copyId });
       }
     } catch (error) {
+      // The selection stays: the request may still be pending to retry.
       setSubmitError(errorText(error));
     } finally {
+      finish?.();
       setBusy(false);
     }
   };
@@ -303,12 +308,15 @@ function ProjectCopyDialogBody({
   const reject = async () => {
     if (!request.actionRequestId) return onClose();
     setBusy(true);
+    setSubmitError(null);
+    const finish = request.beginDecision?.();
     try {
       await resolveNodeActionRequest(request.actionRequestId, "reject", undefined, request.owner);
       onClose();
     } catch (error) {
       setSubmitError(errorText(error));
     } finally {
+      finish?.();
       setBusy(false);
     }
   };

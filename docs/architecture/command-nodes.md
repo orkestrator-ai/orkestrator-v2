@@ -1101,7 +1101,23 @@ when an affected leaf cannot supply enough evidence. The model is in
   The admin client can route `list_node_action_requests`,
   `preview_agents_md_update` and `resolve_node_action_request` over the node
   link. Workspace grants cannot use these commands. The owner accepts one
-  decision and announces the resulting change to all clients.
+  decision and announces the resulting change to all clients. The preview
+  is classified as a read, so a lost reply is never recorded as an
+  uncertain write.
+- A disconnected machine keeps its last pending list in every client, so an
+  open review and its edits survive the outage; only a machine removed from
+  the fleet takes its requests out of the queue. Each row is checked on its
+  own (`apps/web/src/lib/portal/action-request-rows.ts`): a kind the client
+  does not know, or a record its review cannot render, is announced and never
+  offered for approval, while the other requests stay reviewable. A review's
+  code loads on demand inside a lazy boundary; when it fails to load, the
+  request stays pending with Retry, Reload and Reject.
+- A request can name a machine its owner no longer reaches, for example
+  after a handover turned the former command node into a leaf (a leaf opens
+  no outbound link). The owner checks the route before an approval consumes
+  the request (`NodeActionRequests`, `unavailable`), refuses it with
+  `route-unavailable` and lists the reason as `approvalUnavailable`; the
+  client offers only a rejection.
 - A coordinator never creates a project on a leaf without asking.
   `request_project_on_node` (with an optional location and suggested files)
   creates a request the user reviews in the same copy dialog, where the

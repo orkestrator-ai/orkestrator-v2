@@ -1,0 +1,114 @@
+import { parseProjectHomeMessage } from "@orkestrator/protocol/project-home-message";
+import { parseWorkerQuestionRelay } from "@orkestrator/protocol/worker-question-relay";
+import type { NodeActionRequestView } from "./portal-store";
+
+/**
+ * The request kinds this window can describe and review. A newer node can
+ * store a kind this client does not know: it is never offered for approval.
+ */
+export const SUPPORTED_ACTION_KINDS: ReadonlySet<string> = new Set<NodeActionRequestView["kind"]>([
+  "delete-environment",
+  "create-project",
+  "update-project-files",
+  "reveal-env-value",
+  "apply-root-changes",
+  "update-agents-md",
+  "switch-agent-account",
+  "answer-worker-question",
+  "message-project-home",
+]);
+
+/** A pending request this window cannot review: shown as a notice, never resolved here. */
+export interface NodeActionRequestNotice {
+  requestId: string;
+  kind: string;
+  problem: "unsupported" | "invalid";
+}
+
+export type ParsedActionRequestRow =
+  { row: NodeActionRequestView } | { notice: NodeActionRequestNotice } | null;
+
+const TARGET_TEXT = [
+  "environmentId",
+  "environmentName",
+  "projectId",
+  "nodeProjectId",
+  "projectName",
+  "location",
+  "gitRemote",
+  "platform",
+  "accountId",
+  "accountLabel",
+] as const;
+const ROW_TEXT = ["reason", "askedBecause", "approvalUnavailable", "state"] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+const optionalTextList = (value: unknown) =>
+  value === undefined ||
+  (Array.isArray(value) && value.every((entry) => typeof entry === "string"));
+
+function validTarget(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.nodeId === "string" &&
+    typeof value.nodeName === "string" &&
+    TARGET_TEXT.every((key) => optionalText(value[key])) &&
+    optionalTextList(value.files) &&
+    optionalTextList(value.keys)
+  );
+}
+
+/** The data each kind's review renders, checked before it can reach a dialog. */
+function validKindData(row: Record<string, unknown>, kind: string): boolean {
+  switch (kind) {
+    case "update-agents-md":
+      return (
+        isRecord(row.agentsMd) &&
+        Array.isArray(row.agentsMd.changes) &&
+        row.agentsMd.changes.every(
+          (change) =>
+            isRecord(change) &&
+            typeof change.action === "string" &&
+            typeof change.text === "string" &&
+            optionalText(change.replaces),
+        )
+      );
+    case "answer-worker-question":
+      return parseWorkerQuestionRelay(row.workerQuestion) !== null;
+    case "message-project-home":
+      return parseProjectHomeMessage(row.projectHomeMessage) !== null;
+    case "create-project":
+      return row.requestedBy === undefined || isRecord(row.requestedBy);
+    default:
+      return true;
+  }
+}
+
+/**
+ * One wire row from a node's pending list, checked on its own so a malformed
+ * or newer record never hides another request or breaks the window. Null for
+ * a row without even an identity, which nothing can show or resolve.
+ */
+export function parseActionRequestRow(value: unknown): ParsedActionRequestRow {
+  if (!isRecord(value) || typeof value.requestId !== "string" || !value.requestId) return null;
+  const kind = typeof value.kind === "string" ? value.kind.slice(0, 64) : "";
+  const notice = (problem: NodeActionRequestNotice["problem"]) => ({
+    notice: { requestId: value.requestId as string, kind, problem },
+  });
+  if (!SUPPORTED_ACTION_KINDS.has(kind)) return notice("unsupported");
+  if (
+    !Array.isArray(value.targets) ||
+    value.targets.length === 0 ||
+    !value.targets.every(validTarget) ||
+    !ROW_TEXT.every((key) => optionalText(value[key])) ||
+    (value.requestedBy !== undefined &&
+      (!isRecord(value.requestedBy) || typeof value.requestedBy.projectId !== "string")) ||
+    !validKindData(value, kind)
+  )
+    return notice("invalid");
+  return { row: value as unknown as NodeActionRequestView };
+}

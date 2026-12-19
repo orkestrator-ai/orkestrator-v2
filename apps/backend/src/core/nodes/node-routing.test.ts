@@ -5,6 +5,7 @@ import {
   MAX_NODE_OUTCOMES,
   routeToNode,
 } from "./node-routing.js";
+import { NodeOutcomeUnknownError } from "./node-link.js";
 import { grantAdmits } from "./workspace-grant-test-support.js";
 
 test.each([
@@ -209,4 +210,20 @@ test("only an admin client can review a coordinator request across the node link
     expect(result).toEqual({ outcome: "ok", result: "reviewed" });
     expect(invoke).toHaveBeenCalledWith(command, args);
   }
+});
+
+test("a lost AGENTS.md preview is a failed read, while a lost decision is recorded", async () => {
+  const outcomes = new NodeOutcomeLedger();
+  const link = {
+    connected: true,
+    invoke: async <T>(): Promise<T> => {
+      throw new NodeOutcomeUnknownError("connection lost");
+    },
+  };
+  const route = (command: string) =>
+    routeToNode({ nodeId: "bk_leaf" as never, link, command, args: {}, outcomes });
+  await expect(route("preview_agents_md_update")).rejects.toThrow("connection lost");
+  expect(outcomes.list()).toEqual([]);
+  expect(await route("resolve_node_action_request")).toMatchObject({ outcome: "unknown" });
+  expect(outcomes.list().map((entry) => entry.command)).toEqual(["resolve_node_action_request"]);
 });

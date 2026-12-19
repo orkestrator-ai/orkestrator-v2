@@ -18,6 +18,8 @@ import { comparableProjectPath } from "./projects.js";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import { stopLocalServersForEnvironmentUnlocked } from "./local-server-lifecycle.js";
+import { projectMoveJournal } from "./project-move-journal.js";
+import { configuredWorktreeLocations, resolveEnvironmentWorktreeRoot } from "../worktrees/index.js";
 import {
   inside,
   moveDestination,
@@ -104,6 +106,62 @@ async function assertIdle(
     throw new Error(`Stop the following before moving this project: ${blockers.join(", ")}.`);
 }
 
+/**
+ * Refuse a destination that another lifecycle owns or will create into: a
+ * worktree (any project's, live or awaiting cleanup) is deleted with its
+ * environment, so a checkout inside one would go with it; and a worktree base
+ * inside the checkout would make every later local start fail.
+ */
+async function assertDestinationUnclaimed(
+  context: CommandContext,
+  projectId: string,
+  expectedPath: string,
+  to: string,
+) {
+  const { storage } = context;
+  const config = await storage.loadConfig();
+  const configured = configuredWorktreeLocations(config);
+  const bases = [
+    { path: await resolveEnvironmentWorktreeRoot(context), label: "the default worktree folder" },
+    ...(configured.dev ? [{ path: configured.dev, label: "the development worktree folder" }] : []),
+  ];
+  const trees: { path: string; label: string }[] = [];
+  for (const env of await storage.loadEnvironments()) {
+    if (env.worktreeBaseDir)
+      bases.push({ path: env.worktreeBaseDir, label: `the worktree folder of ${env.name}` });
+    if (!env.worktreePath) continue;
+    // The moving project's own checkout (its home) travels with the move.
+    if (env.projectId === projectId && (env.projectHome || env.worktreePath === expectedPath))
+      continue;
+    trees.push({ path: env.worktreePath, label: `the worktree of ${env.name}` });
+  }
+  for (const entry of await environmentCleanupLedger(storage.getDataDir()).list()) {
+    if (entry.worktreePath)
+      trees.push({ path: entry.worktreePath, label: "a worktree awaiting deletion" });
+    if (entry.worktreeRoot)
+      bases.push({ path: entry.worktreeRoot, label: "a worktree folder awaiting cleanup" });
+  }
+  // An unreadable recorded path (an offline disk) still compares lexically.
+  const canonical = (value: string) => {
+    try {
+      return canonicalWorktreePath(value);
+    } catch {
+      return path.resolve(value);
+    }
+  };
+  for (const tree of trees) {
+    const root = canonical(tree.path);
+    if (inside(to, root) || inside(root, to))
+      throw new Error(`The destination overlaps ${tree.label}. Choose another folder.`);
+  }
+  for (const base of bases) {
+    if (inside(canonical(base.path), to))
+      throw new Error(
+        `The destination would contain ${base.label} (${base.path}). Choose another folder or change that worktree setting.`,
+      );
+  }
+}
+
 export async function moveProject(
   input: Move,
   context: CommandContext,
@@ -117,6 +175,7 @@ export async function moveProject(
   const fence = runtime.environments.fence;
   const release = runtime.environments.beginProjectMove(projectId);
   const held: string[] = [];
+  let releaseUploads: (() => void) | undefined;
   let refresh = false;
   try {
     const project = await storage.getProject(projectId);
@@ -135,6 +194,7 @@ export async function moveProject(
       if (inside(root, from) || inside(root, to) || inside(to, root))
         throw new Error(`The move would affect another project: ${other.name}.`);
     }
+    await assertDestinationUnclaimed(context, projectId, expectedPath, to);
     const environments = await storage.getEnvironmentsByProject(projectId);
     const workspace = await storage.coordinators.getCoordinatorWorkspace(projectId);
     const coordinators =
@@ -154,6 +214,9 @@ export async function moveProject(
       held.push(id);
     }
     fence.bindMovePaths(key, [from, to]);
+    // File transfers keep absolute targets from begin to commit or abort.
+    const files = context.nodeCoordination?.files;
+    releaseUploads = files?.reserveProjectMove?.(projectId, owners);
     await assertIdle(context, projectId, environments, coordinators);
     const move = async () => {
       if (
@@ -198,16 +261,24 @@ export async function moveProject(
           );
           if (!context.environmentLifecycleTasks.isAccepting())
             throw new Error("Backend is shutting down.");
-          try {
-            await storage.commitProjectMove(projectId, expectedPath, to, owners);
-          } catch (error) {
-            // Notifications run after COMMIT. Rolling back the files after a
-            // notification error would strand the now authoritative checkout.
-            if ((await storage.getProject(projectId))?.localPath !== to) throw error;
+          // Throws only before COMMIT. A notification failure after it is
+          // reported separately so the files are never rolled back under it.
+          const { notifyError } = await storage.commitProjectMove(
+            projectId,
+            expectedPath,
+            to,
+            owners,
+          );
+          if (notifyError)
             warnings.push("Folder moved. Refresh the project to see the updated location.");
-          }
         },
-        options,
+        {
+          ...options,
+          projectId,
+          expectedPath,
+          sessionOwners: checkoutUsers,
+          journal: options.journal ?? projectMoveJournal(storage.getDataDir(), projectId),
+        },
       );
       if (warning) warnings.push(warning);
       for (const id of checkoutUsers) {
@@ -232,9 +303,16 @@ export async function moveProject(
     );
   } finally {
     for (const id of held) fence.endMove(id);
+    releaseUploads?.();
     release();
     if (refresh)
-      await Promise.allSettled([runtime.diffStats.sync(context), runtime.prMonitor.sync(context)]);
+      await Promise.allSettled([
+        runtime.diffStats.sync(context),
+        runtime.prMonitor.sync(context),
+        // A template watch dropped while the checkout was absent is rebound
+        // at whichever root won, including after a rollback.
+        context.graphTemplates?.projectTemplates.rebind(projectId),
+      ]);
   }
 }
 
@@ -248,8 +326,9 @@ export function registerProjectMoveCommands(
     const project = await storage.getProject(projectId);
     if (!project) throw new Error("Project not found on this machine.");
     const job = jobs.get(projectId);
-    if (!job || (job.state.state !== "running" && job.state.localPath !== project.localPath))
-      return { state: "idle" as const, localPath: project.localPath };
+    if (!job) return { state: "idle" as const, localPath: project.localPath };
+    // The latest outcome stays readable under its request key, including a
+    // refusal because the location changed; localPath is always the current one.
     return {
       ...job.state,
       localPath: project.localPath,

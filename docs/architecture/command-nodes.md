@@ -1078,12 +1078,25 @@ when an affected leaf cannot supply enough evidence. The model is in
 ## Projects on leaf nodes
 
 - **Moving a checkout on its machine.** Repository settings groups copies
-  by their Git remote. The folder picker and move both run against the chosen
-  machine's project ID. The owning backend checks for running work, moves the
-  checkout and repairs linked worktrees before publishing the new path.
-  Settings can reconnect to the move after closing. For older nodes it reads
-  the path with `get_project` and disables the move. The command node refreshes
-  copy locations by node and project ID without putting paths in summaries.
+  by their Git remote and lists every real checkout of that remote on a
+  machine, so two registrations of one repository are both shown. The section
+  also renders in a window that holds only leaf scopes. The folder picker and
+  move both run against the chosen machine's project ID. The owning backend
+  checks for running work, file transfers and launch-base fetches, refuses a
+  destination inside any environment's worktree or around a worktree folder,
+  moves the checkout and repairs linked worktrees before publishing the new
+  path. The project, project home and coordinator paths commit in one
+  transaction; a notification failure after it never rolls the files back.
+  Across disks the copy is verified, the original is moved aside and kept if
+  any of its files changed afterwards, and rollback restores the original
+  first and only reclaims a destination that is still its own copy. A journal
+  under `project-moves/` in the data directory records each destructive step,
+  and startup restores (or, if the commit landed, keeps) an interrupted move.
+  The status read keeps the latest outcome under its request key, so a
+  refusal because the location changed is shown, and a start whose reply was
+  lost is matched with its job. For older nodes it reads the path with
+  `get_project` and disables the move. The command node refreshes copy
+  locations by node and project ID without putting paths in summaries.
 - **Copying a project to another machine.** Any project's menu offers
   "Copy to Machine…" for every machine the command node controls, in either
   direction (command node to leaf, leaf to command node, leaf to leaf). The

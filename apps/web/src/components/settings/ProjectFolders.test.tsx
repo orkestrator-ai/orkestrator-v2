@@ -146,3 +146,186 @@ test("reopens on a pending move and follows the outcome even after leaving setti
   );
   expect(client.calls("start_project_move")).toHaveLength(0);
 });
+
+const hostDirectory = {
+  path: "/work",
+  home: "/work",
+  parent: "/",
+  roots: ["/"],
+  entries: [],
+  truncated: false,
+};
+
+/** Opens the picker on `machine`, keeps the folder name and confirms the move. */
+async function chooseAndConfirm(machine: string) {
+  fireEvent.click(screen.getByRole("button", { name: `Move folder on ${machine}` }));
+  const select = await screen.findByRole("button", { name: "Select this folder" });
+  await waitFor(() => expect(select.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(select);
+  await screen.findByLabelText("Folder name");
+  fireEvent.click(screen.getByRole("button", { name: "Move folder" }));
+}
+
+test("a window holding only a leaf scope still lists and moves that machine's folder", async () => {
+  const leaf = new FakeNodeClient({
+    nodeId: "leaf-only" as never,
+    invoke: {
+      get_project_move: { state: "idle", localPath: project.localPath },
+      list_host_directory: hostDirectory,
+      start_project_move: { state: "running", localPath: project.localPath },
+    },
+  });
+  const view = renderInNodeScope(
+    <>
+      <ProjectFolders project={project} disabled={false} />
+      <HostPathPickerDialog />
+    </>,
+    { client: leaf, role: "leaf" },
+  );
+  expect(view.windowScope.findCommandScope()).toBeNull();
+  await screen.findByText(project.localPath);
+  await chooseAndConfirm("leaf-only");
+  await waitFor(() => expect(leaf.calls("start_project_move")).toHaveLength(1));
+  expect(leaf.calls("list_host_directory")[0]?.args.path).toBe("/local");
+});
+
+test("lists every real checkout of the repository on a machine, skipping a pathless record", async () => {
+  const windowScope = new WindowScope();
+  const client = new FakeNodeClient({
+    nodeId: SELF_NODE_ID,
+    invoke: { get_project_move: { state: "idle", localPath: project.localPath } },
+  });
+  windowScope.open({ role: "command", client });
+  const leaf = remoteConnection("b", "Studio", "teal");
+  const https = { ...project, id: "https-copy", localPath: "/remote/https" };
+  const ssh = {
+    ...project,
+    id: "ssh-copy",
+    gitUrl: "git@example.com:org/site.git",
+    localPath: "/remote/ssh",
+  };
+  installDesktopFake({
+    list: connectionList([leaf]),
+    datasets: {
+      b: {
+        projects: [{ ...project, id: "pathless", localPath: null }, https, ssh],
+        environments: {},
+      },
+    },
+  });
+  windowScope.open({
+    role: "leaf",
+    client: new FakeNodeClient({
+      nodeId: leaf.backendId!,
+      invoke: {
+        get_project_move: ({ projectId }: { projectId: string }) => ({
+          state: "idle",
+          localPath: projectId,
+        }),
+      },
+    }),
+  });
+  renderInNodeScope(
+    <FederationProvider>
+      <ProjectFolders project={project} disabled={false} />
+    </FederationProvider>,
+    { client, windowScope },
+  );
+  await screen.findByText("ssh-copy");
+  const rows = screen
+    .getAllByRole("button", { name: /Move folder on Studio/ })
+    .map((button) => button.getAttribute("aria-label"));
+  expect(rows).toEqual([
+    "Move folder on Studio · Site (https-co)",
+    "Move folder on Studio · Site (ssh-copy)",
+  ]);
+  expect(screen.getByText("https-copy")).toBeTruthy();
+  expect(screen.queryByText("pathless") === null).toBe(true);
+});
+
+test("confirms a move without crypto.randomUUID (plain-HTTP clients)", async () => {
+  const randomUUID = Object.getOwnPropertyDescriptor(globalThis.crypto, "randomUUID");
+  Object.defineProperty(globalThis.crypto, "randomUUID", { value: undefined, configurable: true });
+  try {
+    const client = new FakeNodeClient({
+      invoke: {
+        get_project_move: { state: "idle", localPath: project.localPath },
+        list_host_directory: hostDirectory,
+        start_project_move: { state: "running", localPath: project.localPath },
+      },
+    });
+    renderInNodeScope(
+      <>
+        <ProjectFolders project={project} disabled={false} />
+        <HostPathPickerDialog />
+      </>,
+      { client },
+    );
+    await screen.findByText(project.localPath);
+    await chooseAndConfirm("This machine");
+    await waitFor(() => expect(client.calls("start_project_move")).toHaveLength(1));
+    expect(client.calls("start_project_move")[0]?.args.requestKey).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  } finally {
+    if (randomUUID) Object.defineProperty(globalThis.crypto, "randomUUID", randomUUID);
+  }
+});
+
+test("a start whose reply was lost shows only the outcome of the job it started", async () => {
+  let started: string | undefined;
+  const client = new FakeNodeClient({
+    invoke: {
+      get_project_move: () =>
+        started
+          ? { state: "completed", requestKey: started, localPath: "/work/site" }
+          : { state: "completed", requestKey: "an-earlier-move", localPath: project.localPath },
+      list_host_directory: hostDirectory,
+      start_project_move: ({ requestKey }: { requestKey: string }) => {
+        // The backend accepted it, but the reply never arrived.
+        started = requestKey;
+        throw new Error("Request timed out");
+      },
+    },
+  });
+  renderInNodeScope(
+    <>
+      <ProjectFolders project={project} disabled={false} />
+      <HostPathPickerDialog />
+    </>,
+    { client },
+  );
+  await screen.findByText("Folder moved.");
+  await chooseAndConfirm("This machine");
+  await screen.findByText("/work/site");
+  expect(screen.getByText("Folder moved.")).toBeTruthy();
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("a start that failed and matches no job keeps its error over an earlier success", async () => {
+  const client = new FakeNodeClient({
+    invoke: {
+      get_project_move: {
+        state: "completed",
+        requestKey: "an-earlier-move",
+        localPath: project.localPath,
+      },
+      list_host_directory: hostDirectory,
+      start_project_move: () => {
+        throw new Error("Request timed out");
+      },
+    },
+  });
+  renderInNodeScope(
+    <>
+      <ProjectFolders project={project} disabled={false} />
+      <HostPathPickerDialog />
+    </>,
+    { client },
+  );
+  await screen.findByText("Folder moved.");
+  await chooseAndConfirm("This machine");
+  expect((await screen.findByRole("alert")).textContent).toContain("Request timed out");
+  await waitFor(() => expect(client.calls("get_project_move").length).toBeGreaterThan(1));
+  expect(screen.queryByText("Folder moved.") === null).toBe(true);
+});

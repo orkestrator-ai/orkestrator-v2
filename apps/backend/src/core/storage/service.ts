@@ -469,7 +469,7 @@ export class StorageService {
     expectedPath: string,
     to: string,
     owners: ReadonlySet<string>,
-  ): Promise<void> {
+  ): Promise<{ notifyError?: unknown }> {
     return this.repos.projects.commitProjectMove(projectId, expectedPath, to, owners);
   }
 

@@ -1,0 +1,123 @@
+import { randomBytes } from "node:crypto";
+import { constants, promises as fs } from "node:fs";
+import path from "node:path";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { defaultSessionRelocationHomes, relocateAgentSessionState } from "../environments/move.js";
+import type { CommandContext } from "./context.js";
+import { recoverProjectMoveFiles, type ProjectMoveRecord } from "./project-move-files.js";
+
+const log = createLogger("environment");
+
+const JOURNAL_DIR = "project-moves";
+const MAX_JOURNAL_BYTES = 1024 * 1024;
+
+function journalDir(dataDir: string): string {
+  return path.join(dataDir, JOURNAL_DIR);
+}
+
+function journalFile(dataDir: string, projectId: string): string {
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(projectId)) throw new Error("Invalid project ID.");
+  return path.join(journalDir(dataDir), `${projectId}.json`);
+}
+
+/**
+ * The durable record of one project's folder move. Each write is flushed and
+ * renamed into place before the destructive step it describes, so a backend
+ * that stops mid-move finds where every copy of the checkout is.
+ */
+export function projectMoveJournal(dataDir: string, projectId: string) {
+  const file = journalFile(dataDir, projectId);
+  return async (record: ProjectMoveRecord | null): Promise<void> => {
+    if (!record) {
+      await fs.rm(file, { force: true });
+      return;
+    }
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    const handle = await fs.open(
+      temporary,
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+      0o600,
+    );
+    try {
+      await handle.writeFile(JSON.stringify(record));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(temporary, file);
+    const directory = await fs.open(path.dirname(file), "r").catch(() => null);
+    await directory?.sync().catch(() => undefined);
+    await directory?.close();
+  };
+}
+
+function parseRecord(text: string): ProjectMoveRecord | null {
+  try {
+    const value = JSON.parse(text) as Partial<ProjectMoveRecord>;
+    if (
+      value?.version !== 1 ||
+      typeof value.projectId !== "string" ||
+      typeof value.from !== "string" ||
+      typeof value.to !== "string" ||
+      !path.isAbsolute(value.from) ||
+      !path.isAbsolute(value.to) ||
+      (value.mode !== "rename" && value.mode !== "copy") ||
+      !Array.isArray(value.trees)
+    )
+      return null;
+    return value as ProjectMoveRecord;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Startup: settle every project folder move a previous backend left behind.
+ * A committed move (the project already names the destination) keeps its
+ * files and finishes the history relocation. Anything else is restored to
+ * the original path with its linked worktrees repaired. A record that cannot
+ * be settled stays for the next start and is logged.
+ */
+export async function recoverInterruptedProjectMoves(
+  context: Pick<CommandContext, "storage">,
+): Promise<void> {
+  const directory = journalDir(context.storage.getDataDir());
+  const names = await fs.readdir(directory).catch(() => [] as string[]);
+  for (const name of names) {
+    const file = path.join(directory, name);
+    if (name.endsWith(".tmp")) {
+      await fs.rm(file, { force: true });
+      continue;
+    }
+    if (!name.endsWith(".json")) continue;
+    try {
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) throw new Error("Unreadable record.");
+      const record = parseRecord(await fs.readFile(file, "utf8"));
+      if (!record || `${record.projectId}.json` !== name) throw new Error("Unreadable record.");
+      const project = await context.storage.getProject(record.projectId);
+      if (!project) {
+        log.warn("project-move.recovery-orphaned", { projectId: record.projectId });
+        await fs.rm(file, { force: true });
+        continue;
+      }
+      const committed = project.localPath === record.to;
+      const notes = await recoverProjectMoveFiles(record, committed);
+      if (committed) {
+        for (const owner of record.sessionOwners ?? []) {
+          const homes = await defaultSessionRelocationHomes(owner, context);
+          await relocateAgentSessionState([record.expectedPath, record.from], record.to, homes);
+        }
+      }
+      await fs.rm(file, { force: true });
+      log.info("project-move.recovered", {
+        projectId: record.projectId,
+        outcome: committed ? "committed" : "restored",
+        keptOriginal: notes.length > 0,
+      });
+    } catch (error) {
+      log.warn("project-move.recovery-failed", { file: name, error: formatLogError(error) });
+    }
+  }
+}

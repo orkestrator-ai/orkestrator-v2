@@ -796,9 +796,9 @@ export class ProjectsRepository {
     expectedPath: string,
     to: string,
     owners: ReadonlySet<string>,
-  ): Promise<void> {
-    await this.enqueueProjectMutation(() =>
-      this.enqueueEnvironmentMutation(async () => {
+  ): Promise<{ notifyError?: unknown }> {
+    return this.enqueueProjectMutation(() =>
+      this.enqueueEnvironmentMutation(async (): Promise<{ notifyError?: unknown }> => {
         await this.assertProjectEditable(projectId);
         const project = await this.getProject(projectId);
         if (!project || project.localPath !== expectedPath)
@@ -828,7 +828,7 @@ export class ProjectsRepository {
           .map((env) => ({ ...env, worktreePath: to }));
         // atomically() buffers row edits as whole stores. Keep row semantics
         // by reading under all three leases and committing synchronously.
-        await this.repos.coordinators.enqueueCoordinatorMutation(async () => {
+        return this.repos.coordinators.enqueueCoordinatorMutation(async () => {
           const store = await this.repos.coordinators.loadCoordinatorStore();
           const status = store.workspaces[projectId]?.repositoryStatus;
           this.context.database.transaction(() => {
@@ -845,11 +845,18 @@ export class ProjectsRepository {
             });
             for (const home of homes) this.saveEnvironment(home);
           });
-          this.context.changes.announce("project", projectId);
-          for (const home of homes)
-            this.context.changes.announce("environment", home.id, projectId);
-          if (store.workspaces[projectId])
-            this.context.changes.announce("coordinator", projectId, projectId);
+          // Committed. A notification failure is reported, never mistaken for
+          // a failed transaction that the caller would roll back.
+          try {
+            this.context.changes.announce("project", projectId);
+            for (const home of homes)
+              this.context.changes.announce("environment", home.id, projectId);
+            if (store.workspaces[projectId])
+              this.context.changes.announce("coordinator", projectId, projectId);
+            return {};
+          } catch (notifyError) {
+            return { notifyError };
+          }
         });
       }),
     );

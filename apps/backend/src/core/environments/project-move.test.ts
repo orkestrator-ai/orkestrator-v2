@@ -5,8 +5,17 @@ import {
   COORDINATOR_EXECUTION_POLICY,
   COORDINATOR_WORKSPACE_VERSION,
 } from "@orkestrator/protocol/coordinator";
+import { createHash } from "node:crypto";
 import { startEnvironmentOnce } from "../commands/environment.js";
+import { moveProjectFiles } from "../commands/project-move-files.js";
+import {
+  projectMoveJournal,
+  recoverInterruptedProjectMoves,
+} from "../commands/project-move-journal.js";
 import { moveProject } from "../commands/registry-project-move.js";
+import { readProjectSeedFiles } from "../containers/project-seed-files.js";
+import { NodeFiles } from "../nodes/node-files.js";
+import { createProject } from "../storage/service.js";
 import { runCommand } from "../shell.js";
 import { ProjectGitService } from "../project-git-service.js";
 import {
@@ -262,10 +271,10 @@ test("an EXDEV rename falls back to verified copy and a late notification failur
     return rename(from, to);
   });
   const commit = storage.commitProjectMove.bind(storage);
-  spyOn(storage, "commitProjectMove").mockImplementation(async (...args) => {
-    await commit(...args);
-    throw new Error("notification failed");
-  });
+  spyOn(storage, "commitProjectMove").mockImplementation(async (...args) => ({
+    ...(await commit(...args)),
+    notifyError: new Error("notification failed"),
+  }));
   try {
     const result = await moveProject(input, context);
     expect(attempt).toHaveBeenCalledWith(projectPath, dest);
@@ -276,4 +285,206 @@ test("an EXDEV rename falls back to verified copy and a late notification failur
   } finally {
     attempt.mockRestore();
   }
+}, 30_000);
+
+test("refuses a destination inside another project's worktree or around a worktree folder", async () => {
+  const { root, storage, input, context, projectPath, dest, startLocal } = await fixture();
+  const env = await startLocal();
+  await storage.updateEnvironment(env.id, { status: "stopped" });
+  const other = await storage.addProject(
+    createProject("https://github.com/acme/other.git", path.join(root, "other")),
+  );
+  const otherTree = path.join(root, "other-trees", "feature");
+  await fs.mkdir(otherTree, { recursive: true });
+  await storage.addEnvironment({
+    ...env,
+    id: "other-env",
+    name: "other-feature",
+    projectId: other.id,
+    worktreePath: otherTree,
+    worktreeBaseDir: path.dirname(otherTree),
+  });
+  // Deleting the other environment would remove whatever is inside its worktree.
+  await expect(moveProject({ ...input, parent: otherTree }, context)).rejects.toThrow(
+    "overlaps the worktree of other-feature",
+  );
+  // A worktree folder recorded for an environment cannot end up inside the checkout.
+  await fs.mkdir(dest);
+  await storage.updateEnvironment("other-env", { worktreeBaseDir: dest });
+  await expect(moveProject(input, context)).rejects.toThrow("would contain the worktree folder");
+  await storage.updateEnvironment("other-env", { worktreeBaseDir: path.dirname(otherTree) });
+  // Nor the default worktree folder new environments use.
+  context.worktreeDir = dest;
+  await expect(moveProject(input, context)).rejects.toThrow("default worktree folder");
+  expect(await exists(projectPath)).toBe(true);
+  expect((await storage.getProject(input.projectId))?.localPath).toBe(projectPath);
+}, 30_000);
+
+test("a path edit cannot race a move's publication", async () => {
+  const { storage, context, input, projectPath, dest, commands } = await fixture();
+  await moveProject(input, context, {
+    forceCopy: true,
+    copy: async (from, to) => {
+      await expect(
+        commands.get("update_project")!(
+          { projectId: input.projectId, updates: { localPath: dest } },
+          context,
+        ),
+      ).rejects.toThrow("being moved");
+      await fs.cp(from, to, { recursive: true });
+    },
+  });
+  expect((await storage.getProject(input.projectId))?.localPath).toBe(dest);
+  // An edit that slipped in before admission makes the transaction refuse,
+  // and the move rolls back instead of treating it as committed.
+  const second = {
+    ...input,
+    expectedPath: dest,
+    parent: path.dirname(projectPath),
+    folderName: "again",
+  };
+  await expect(
+    moveProject(second, context, {
+      forceCopy: true,
+      copy: async (from, to) => {
+        await storage.updateProject(input.projectId, {
+          localPath: path.join(path.dirname(projectPath), "again"),
+        });
+        await fs.cp(from, to, { recursive: true });
+      },
+    }),
+  ).rejects.toThrow("changed during the move");
+  expect(await exists(dest)).toBe(true);
+  expect(await fs.readFile(path.join(dest, "README.md"), "utf8")).toBe("fixture");
+}, 30_000);
+
+test("file transfers and a move refuse each other in both orders", async () => {
+  const { storage, context, input, projectPath } = await fixture();
+  const files = new NodeFiles(storage);
+  context.nodeCoordination = { files } as never;
+  const content = Buffer.from("upload");
+  const sha256 = createHash("sha256").update(content).digest("hex");
+  const { uploadId } = await files.beginWrite({
+    scope: { projectId: input.projectId },
+    path: "notes/upload.txt",
+    size: content.length,
+    sha256,
+    overwrite: false,
+  });
+  await expect(moveProject(input, context)).rejects.toThrow("file transfer");
+  await files.abortWrite(uploadId);
+  await moveProject(input, context, {
+    forceCopy: true,
+    copy: async (from, to) => {
+      await expect(
+        files.beginWrite({
+          scope: { projectId: input.projectId },
+          path: "late.txt",
+          size: content.length,
+          sha256,
+          overwrite: false,
+        }),
+      ).rejects.toThrow("being moved");
+      await fs.cp(from, to, { recursive: true });
+    },
+  });
+  expect(await exists(path.join(projectPath, "notes"))).toBe(false);
+}, 30_000);
+
+test("a launch-base fetch and a move refuse each other", async () => {
+  const { context, input } = await fixture();
+  const git = context.projectGit!;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const root = spyOn(git as never as { root: (id: string) => Promise<string> }, "root");
+  root.mockImplementationOnce(async () => {
+    await gate;
+    return input.expectedPath;
+  });
+  const tip = git.baseBranchTip(input.projectId, "main");
+  await expect(moveProject(input, context)).rejects.toThrow("Git operation");
+  release();
+  await tip.catch(() => undefined);
+  root.mockRestore();
+  await moveProject(input, context, {
+    forceCopy: true,
+    copy: async (from, to) => {
+      await expect(git.baseBranchTip(input.projectId, "main")).rejects.toThrow("being moved");
+      await fs.cp(from, to, { recursive: true });
+    },
+  });
+}, 30_000);
+
+test("the status read reports a stale-path refusal under its request key", async () => {
+  const { context, input, commands, projectPath } = await fixture();
+  const stale = { ...input, expectedPath: path.join(path.dirname(projectPath), "elsewhere") };
+  expect(await commands.get("start_project_move")!(stale, context)).toMatchObject({
+    state: "running",
+  });
+  await context.environmentLifecycleTasks.whenDrained();
+  expect(
+    await commands.get("get_project_move")!({ projectId: input.projectId }, context),
+  ).toMatchObject({
+    state: "failed",
+    requestKey: input.requestKey,
+    localPath: projectPath,
+    message: expect.stringContaining("location has changed"),
+  });
+});
+
+test("startup recovery restores a move the backend stopped during publication", async () => {
+  const { storage, context, input, projectPath, dest, startLocal } = await fixture();
+  const env = await startLocal();
+  await storage.updateEnvironment(env.id, { status: "stopped" });
+  let reached!: () => void;
+  const stopped = new Promise<void>((resolve) => (reached = resolve));
+  void moveProjectFiles(
+    projectPath,
+    dest,
+    () => {
+      reached();
+      return new Promise<void>(() => undefined);
+    },
+    {
+      forceCopy: true,
+      projectId: input.projectId,
+      journal: projectMoveJournal(storage.getDataDir(), input.projectId),
+    },
+  );
+  await stopped;
+  expect(await exists(projectPath)).toBe(false);
+  await recoverInterruptedProjectMoves(context);
+  expect(await fs.readFile(path.join(projectPath, "README.md"), "utf8")).toBe("fixture");
+  expect(await commonDir(env.worktreePath!)).toBe(path.join(projectPath, ".git"));
+  expect(await exists(dest)).toBe(false);
+  expect(await fs.readdir(path.join(storage.getDataDir(), "project-moves"))).toEqual([]);
+  await startEnvironmentOnce(env.id, context, () => {});
+  expect((await storage.getEnvironment(env.id))?.status).toBe("running");
+}, 30_000);
+
+test("a stopped container environment keeps its record and seeds from the moved checkout", async () => {
+  const { storage, context, input, dest, projectPath, startLocal } = await fixture();
+  const local = await startLocal();
+  await storage.updateEnvironment(local.id, { status: "stopped" });
+  await fs.writeFile(path.join(projectPath, ".env"), "TOKEN=fixture");
+  const container = await storage.addEnvironment({
+    ...local,
+    id: "container-env",
+    name: "container",
+    environmentType: "containerized",
+    worktreePath: null,
+    worktreeBaseDir: undefined,
+    status: "stopped",
+  } as never);
+  await moveProject(input, context);
+  expect(await storage.getEnvironment(container.id)).toMatchObject({
+    environmentType: "containerized",
+    status: "stopped",
+    worktreePath: null,
+  });
+  // A container start seeds from the project's current checkout.
+  const project = await storage.getProject(input.projectId);
+  expect(project?.localPath).toBe(dest);
+  const seeds = await readProjectSeedFiles(project!.localPath!, { envFilePatterns: [".env"] });
+  expect(seeds.accepted.map((file) => file.name)).toEqual([".env"]);
 }, 30_000);

@@ -327,6 +327,47 @@ test("a node's project list read is announced when it is first read and when it 
   }
 });
 
+test("a leaf's moved checkout reaches the location listener, never the summaries", async () => {
+  // Project copies on the command node follow a checkout moved on the leaf.
+  const { TestNodeNetwork, settle } = await import("./node-network-test-support.js");
+  const network = new TestNodeNetwork();
+  const command = await network.add("command", { forceRegistration: true });
+  const leaf = await network.add("leaf");
+  let localPath = "/work/one";
+  leaf.commands.set("get_projects", () => [
+    { id: "p1", name: "One", gitUrl: "https://github.com/acme/one.git", localPath },
+  ]);
+  leaf.commands.set("get_environments", () => []);
+  await command.service.addNode({
+    routes: [{ id: "primary" as never, kind: "https", enabled: true, origin: leaf.origin }],
+    token: leaf.token,
+  });
+  const model = new NodeReadModel({
+    nodes: command.service,
+    emit: () => undefined,
+    fetchImpl: network.fetch,
+    reconcileMs: 60_000,
+  });
+  const seen: Array<[string, string | undefined]> = [];
+  model.onCheckoutLocations((nodeId, locations) => seen.push([nodeId, locations.get("p1")]));
+  try {
+    await model.start();
+    await settle(40);
+    expect(seen.at(-1)?.[1]).toBe("/work/one");
+    localPath = "/moved/one";
+    leaf.emit("resource-changed", { resource: "project", id: "p1", revision: 1 });
+    await settle(40);
+    const [nodeId, location] = seen.at(-1)!;
+    expect(location).toBe("/moved/one");
+    const summaries = await model.summaries();
+    const node = summaries.nodes.find((entry) => entry.nodeId === nodeId);
+    expect(node?.projects.map((project) => project.ref.projectId)).toEqual(["p1"]);
+    expect(JSON.stringify(node?.projects)).not.toContain("/moved/one");
+  } finally {
+    model.stop();
+  }
+});
+
 test("config-only leaf events rehydrate the remote project's default branch", async () => {
   const { TestNodeNetwork, settle } = await import("./node-network-test-support.js");
   const network = new TestNodeNetwork();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { FolderInput } from "lucide-react";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
@@ -13,6 +13,7 @@ import { pickHostPath } from "@/lib/host-path-picker";
 import { projects, type ProjectsApi } from "@/lib/node-scope/domains/projects";
 import { useNodeScope, useWindowScope } from "@/lib/node-scope/providers";
 import { routedBackendClient } from "@/lib/portal/routed-backend-client";
+import { createUuid } from "@/lib/uuid";
 import { projectStore } from "@/stores/projectStore";
 import type { Project } from "@/types";
 
@@ -25,42 +26,80 @@ interface Copy {
   path?: string | null;
 }
 
+/** Every candidate for one machine, preferring real checkouts over remote-only records. */
+function checkouts<T>(
+  items: readonly T[],
+  hint: string | undefined,
+  of: (item: T) => string | undefined,
+  checkout: (item: T) => boolean,
+): T[] {
+  if (!hint) return [];
+  const all = items.filter((item) => of(item) === hint);
+  const real = all.filter(checkout);
+  return real.length ? real : all.slice(0, 1);
+}
+
+function label(machine: string, name: string, id: string, count: number) {
+  return count > 1 ? `${machine} · ${name} (${id.slice(0, 8)})` : machine;
+}
+
 export function ProjectFolders({ project, disabled }: { project: Project; disabled: boolean }) {
   const scope = useNodeScope();
-  const command = useWindowScope().commandScope();
-  const local = useStore(command.store(projectStore), (state) => state.projects);
+  // A window can hold only leaf scopes (a remote project opened on its own).
+  const command = useWindowScope().findCommandScope();
+  const local = useStore((command ?? scope).store(projectStore), (state) => state.projects);
   const nodes = usePortalNodes();
   const { boundMachine } = useFederationScope();
   const hint = repositoryHint(project.gitUrl);
   const copies: Copy[] = [];
-  const primary =
-    scope === command
-      ? project
-      : hint && local.find((candidate) => repositoryHint(candidate.gitUrl) === hint);
-  if (primary)
-    copies.push({
-      nodeId: command.nodeId,
-      machine: boundMachine?.name || "This machine",
-      projectId: primary.id,
-      path: primary.localPath,
-      available: true,
-    });
-  for (const node of nodes) {
-    if (node.nodeId === command.nodeId) continue;
-    const current = node.nodeId === scope.nodeId;
-    const id = current
-      ? project.id
-      : hint && node.projects.find((candidate) => candidate.repositoryHint === hint)?.ref.projectId;
-    if (id)
+  if (command) {
+    const machine = boundMachine?.name || "This machine";
+    const primary =
+      scope === command
+        ? [project]
+        : checkouts(
+            local,
+            hint,
+            (candidate) => repositoryHint(candidate.gitUrl),
+            (candidate) => !!candidate.localPath,
+          );
+    for (const candidate of primary)
       copies.push({
-        nodeId: node.nodeId,
-        machine: node.view.displayName || node.nodeId,
-        projectId: id,
-        available: node.available,
-        path: current ? project.localPath : undefined,
+        nodeId: command.nodeId,
+        machine: label(machine, candidate.name, candidate.id, primary.length),
+        projectId: candidate.id,
+        path: candidate.localPath,
+        available: true,
       });
   }
-  if (!copies.some((copy) => copy.nodeId === scope.nodeId))
+  for (const node of nodes) {
+    if (node.nodeId === command?.nodeId) continue;
+    const machine = node.view.displayName || node.nodeId;
+    if (node.nodeId === scope.nodeId) {
+      copies.push({
+        nodeId: node.nodeId,
+        machine,
+        projectId: project.id,
+        available: node.available,
+        path: project.localPath,
+      });
+      continue;
+    }
+    const matches = checkouts(
+      node.projects,
+      hint,
+      (candidate) => candidate.repositoryHint,
+      (candidate) => !!candidate.pathName,
+    );
+    for (const candidate of matches)
+      copies.push({
+        nodeId: node.nodeId,
+        machine: label(machine, candidate.name, candidate.ref.projectId, matches.length),
+        projectId: candidate.ref.projectId,
+        available: node.available,
+      });
+  }
+  if (!copies.some((copy) => copy.nodeId === scope.nodeId && copy.projectId === project.id))
     copies.push({
       nodeId: scope.nodeId,
       machine: scope.nodeId,
@@ -105,6 +144,9 @@ function FolderRow({ copy, disabled }: { copy: Copy; disabled: boolean }) {
   const [refresh, setRefresh] = useState(0);
   const [choice, setChoice] = useState<{ parent: string; name: string; from: string }>();
   const [submitting, setSubmitting] = useState(false);
+  // The key this row last submitted. A start whose reply was lost is matched
+  // with the job the backend reports, so only one outcome is shown.
+  const submitted = useRef<string | undefined>(undefined);
   const busy = submitting || status?.state === "running";
   const path = status
     ? status.localPath
@@ -123,6 +165,11 @@ function FolderRow({ copy, disabled }: { copy: Copy; disabled: boolean }) {
         if (closed) return;
         setReason("");
         setStatus(result);
+        if (submitted.current && result.requestKey === submitted.current) {
+          // The backend did accept the start whose reply was lost.
+          setError("");
+          setChoice(undefined);
+        }
         if (result.state === "running") timer = setTimeout(read, 750);
         else if (result.state === "completed") {
           const store = windowScope.get(nodeId)?.store(projectStore).getState();
@@ -164,7 +211,7 @@ function FolderRow({ copy, disabled }: { copy: Copy; disabled: boolean }) {
     let hold: ReturnType<typeof holdInTreeScope> | null = null;
     try {
       hold =
-        nodeId !== windowScope.commandScope().nodeId
+        nodeId !== windowScope.findCommandScope()?.nodeId
           ? holdInTreeScope(nodeId, { windowScope, pin: true })
           : null;
       if (hold) await hold.scope;
@@ -188,17 +235,21 @@ function FolderRow({ copy, disabled }: { copy: Copy; disabled: boolean }) {
     if (!choice || busy) return;
     setSubmitting(true);
     setError("");
+    const requestKey = createUuid();
+    submitted.current = requestKey;
     try {
       const next = await api().start_project_move({
         projectId,
         expectedPath: choice.from,
         parent: choice.parent,
         folderName: choice.name,
-        requestKey: crypto.randomUUID(),
+        requestKey,
       });
       setChoice(undefined);
       setStatus(next);
     } catch (failure) {
+      // The backend may still have accepted it; the refresh below reconciles.
+      setStatus(undefined);
       setError(errorText(failure));
     } finally {
       setSubmitting(false);
@@ -297,7 +348,7 @@ function FolderRow({ copy, disabled }: { copy: Copy; disabled: boolean }) {
           {error || status?.message}
         </p>
       )}
-      {!choice && !busy && status?.state === "completed" && (
+      {!error && !choice && !busy && status?.state === "completed" && (
         <p role="status" className="text-xs">
           {status.message || "Folder moved."}
         </p>

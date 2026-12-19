@@ -11,7 +11,7 @@ export function inside(candidate: string, root: string): boolean {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-async function inspect(file: string) {
+export async function inspect(file: string) {
   return fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -126,7 +126,7 @@ async function git(directory: string, ...args: string[]) {
   return (await runCommand("git", ["-C", directory, ...args], { timeoutMs: 120_000 })).stdout;
 }
 
-async function worktrees(root: string) {
+export async function worktrees(root: string) {
   if (!(await fs.lstat(path.join(root, ".git"))).isDirectory())
     throw new Error("Move the main repository, not a linked checkout.");
   const listing = await git(root, "worktree", "list", "--porcelain", "-z");
@@ -148,9 +148,9 @@ async function worktrees(root: string) {
   return trees;
 }
 
-type LinkedTree = { tree: string; modules: WorktreeMoveSubmodule[] };
+export type LinkedTree = { tree: string; modules: WorktreeMoveSubmodule[] };
 
-async function repair(root: string, trees: LinkedTree[]) {
+export async function repair(root: string, trees: LinkedTree[]) {
   await git(root, "worktree", "repair");
   for (const { tree, modules } of [{ tree: root, modules: [] }, ...trees]) {
     await relinkSubmodules(
@@ -163,9 +163,76 @@ async function repair(root: string, trees: LinkedTree[]) {
   }
 }
 
+type Identity = { dev: number; ino: number };
+
+/**
+ * Durable record of a move in progress, written before every destructive
+ * rename. A backend that stops mid-move restores or finishes from it at
+ * startup ({@link recoverProjectMoveFiles}); the database publication is
+ * still the commit point.
+ */
+export interface ProjectMoveRecord {
+  version: 1;
+  projectId: string;
+  /** The registered path the move was checked against. */
+  expectedPath: string;
+  from: string;
+  to: string;
+  mode: "rename" | "copy";
+  /** The destination was an empty folder that rollback recreates. */
+  emptyTarget: { mode: number } | null;
+  trees: LinkedTree[];
+  /** Agent session owners whose history follows the checkout. */
+  sessionOwners: string[];
+  staged?: string;
+  stagedIdentity?: Identity;
+  /** The staged checkout; the identity travels with it when it is installed. */
+  copyIdentity?: Identity;
+  backup?: string;
+  backupIdentity?: Identity;
+  startedAt: string;
+}
+
 export interface MoveFileOptions {
   forceCopy?: boolean;
   copy?: (from: string, staged: string) => Promise<void>;
+  /** Persist the record before each destructive step; `null` clears it. */
+  journal?: (record: ProjectMoveRecord | null) => Promise<void>;
+  /** Test hook: runs after the original is moved aside and verified. */
+  afterBackup?: (backup: string) => Promise<void>;
+}
+
+function identity(stat: { dev: number; ino: number }): Identity {
+  return { dev: stat.dev, ino: stat.ino };
+}
+
+function same(stat: { dev: number; ino: number } | null, expected: Identity | undefined) {
+  return !!stat && !!expected && stat.dev === expected.dev && stat.ino === expected.ino;
+}
+
+/**
+ * Metadata of every entry, compared at cleanup to find writes made through a
+ * handle opened before the original was moved aside. A write changes the
+ * file's ctime even when its size and bytes up to the last comparison match.
+ */
+async function snapshot(root: string): Promise<Map<string, string>> {
+  const entries = new Map<string, string>();
+  const walk = async (relative: string) => {
+    const full = path.join(root, relative);
+    const stat = await fs.lstat(full, { bigint: true });
+    entries.set(relative, `${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`);
+    if (stat.isDirectory())
+      for (const name of await fs.readdir(full)) await walk(path.join(relative, name));
+  };
+  await walk("");
+  return entries;
+}
+
+async function unchanged(root: string, before: Map<string, string>): Promise<boolean> {
+  const after = await snapshot(root).catch(() => null);
+  if (!after || after.size !== before.size) return false;
+  for (const [name, value] of before) if (after.get(name) !== value) return false;
+  return true;
 }
 
 /** The database publication is the commit point. Never recursively delete the live source. */
@@ -173,7 +240,11 @@ export async function moveProjectFiles(
   from: string,
   to: string,
   publish: () => Promise<void>,
-  options: MoveFileOptions = {},
+  options: MoveFileOptions & {
+    projectId?: string;
+    expectedPath?: string;
+    sessionOwners?: string[];
+  } = {},
 ): Promise<string | undefined> {
   const recheckSource = captureWorktreePathIdentity(from);
   const recheckParent = captureWorktreePathIdentity(path.dirname(to));
@@ -181,6 +252,19 @@ export async function moveProjectFiles(
   if (trees.some(({ tree }) => inside(to, tree)))
     throw new Error("Choose a destination outside the project's linked worktrees.");
   const empty = await inspect(to);
+  const record: ProjectMoveRecord = {
+    version: 1,
+    projectId: options.projectId ?? "",
+    expectedPath: options.expectedPath ?? from,
+    from,
+    to,
+    mode: options.forceCopy ? "copy" : "rename",
+    emptyTarget: empty ? { mode: empty.mode } : null,
+    trees,
+    sessionOwners: options.sessionOwners ?? [],
+    startedAt: new Date().toISOString(),
+  };
+  const journal = async () => options.journal?.(record);
   let staged: string | undefined;
   let backup: string | undefined;
   let checkStaged: (() => void) | undefined;
@@ -188,6 +272,7 @@ export async function moveProjectFiles(
   let checkInstalled: (() => void) | undefined;
   let renamed = false;
   let installed = false;
+  let original: Map<string, string> | undefined;
   const check = async () => {
     recheckSource();
     recheckParent();
@@ -199,6 +284,7 @@ export async function moveProjectFiles(
   try {
     await check();
     if (!options.forceCopy) {
+      await journal();
       try {
         await fs.rename(from, to);
         renamed = installed = true;
@@ -207,47 +293,58 @@ export async function moveProjectFiles(
       }
     }
     if (!renamed) {
+      record.mode = "copy";
       staged = await fs.mkdtemp(path.join(path.dirname(to), ".ork-move-"));
       checkStaged = captureWorktreePathIdentity(staged);
+      record.staged = staged;
+      record.stagedIdentity = identity(await fs.lstat(staged));
+      await journal();
       const copy = path.join(staged, "checkout");
       if (options.copy) await options.copy(from, copy);
       else await runCommand("cp", ["-Rp", from, copy], { timeoutMs: 7_200_000 });
       await verifyProjectCopy(from, copy);
       await check();
       checkStaged();
+      // Recorded before installation: rollback reclaims the destination only
+      // while it is still this directory, never a replacement.
+      record.copyIdentity = identity(await fs.lstat(copy));
+      await journal();
       await fs.rename(copy, to);
       installed = true;
+      if (!same(await inspect(to), record.copyIdentity))
+        throw new Error("The destination changed during the move.");
       backup = await fs.mkdtemp(path.join(path.dirname(from), ".ork-original-"));
+      record.backup = backup;
+      record.backupIdentity = identity(await fs.lstat(backup));
+      await journal();
       recheckSource();
       await fs.rename(from, path.join(backup, "checkout"));
       checkBackup = captureWorktreePathIdentity(path.join(backup, "checkout"));
+      original = await snapshot(path.join(backup, "checkout"));
       // Catch edits to early files that landed while later files were being checked.
       await verifyProjectCopy(path.join(backup, "checkout"), to);
+      await options.afterBackup?.(backup);
     }
     checkInstalled = captureWorktreePathIdentity(to);
     await repair(to, trees);
     checkInstalled();
+    if (!renamed && !same(await inspect(to), record.copyIdentity))
+      throw new Error("The destination changed during the move.");
     checkBackup?.();
     await publish();
   } catch (error) {
-    try {
-      checkInstalled?.();
-      checkBackup?.();
-      if (renamed) await fs.rename(to, from);
-      else if (backup && (await inspect(path.join(backup, "checkout")))) {
-        await fs.rename(path.join(backup, "checkout"), from);
-      }
-      if (installed) {
-        await repair(from, trees);
-        if (!renamed && staged) {
-          checkStaged?.();
-          await fs.rename(to, path.join(staged, "checkout"));
-        }
-        if (empty) await fs.mkdir(to, { mode: empty.mode });
-      }
-    } catch (rollback) {
-      throw new Error(`${String(error)}. Recovery needs attention: ${String(rollback)}`);
-    }
+    const problems = await rollback({
+      error,
+      record,
+      renamed,
+      installed,
+      checkInstalled,
+      checkBackup,
+      checkStaged,
+    });
+    if (problems.restored) await options.journal?.(null).catch(() => undefined);
+    if (problems.notes.length)
+      throw new Error(`${String(error)}. Recovery needs attention: ${problems.notes.join("; ")}`);
     throw error;
   } finally {
     if (staged && checkStaged) {
@@ -260,13 +357,115 @@ export async function moveProjectFiles(
     }
     if (backup) await fs.rmdir(backup).catch(() => undefined);
   }
+  let warning: string | undefined;
   if (backup) {
+    const kept = path.join(backup, "checkout");
     try {
       checkBackup?.();
-      await fs.rm(backup, { recursive: true });
+      // A file opened before the move can still be written through its handle.
+      if (!original || !(await unchanged(kept, original))) {
+        warning =
+          `Moved successfully, but files in the original folder changed after they were ` +
+          `copied. The original was kept at ${kept}; copy any changes you need, then delete it.`;
+      } else {
+        await fs.rm(backup, { recursive: true });
+      }
     } catch {
-      return `Moved successfully. A backup could not be fully removed at ${backup}.`;
+      warning = `Moved successfully. A backup could not be fully removed at ${backup}.`;
     }
   }
-  return undefined;
+  await options.journal?.(null).catch(() => undefined);
+  return warning;
+}
+
+/**
+ * Restore the original first and independently of the destination: losing
+ * the destination disk must not keep the source hidden in its backup. Then
+ * reclaim the destination copy, but only while it is still our own copy.
+ */
+async function rollback(state: {
+  error: unknown;
+  record: ProjectMoveRecord;
+  renamed: boolean;
+  installed: boolean;
+  checkInstalled: (() => void) | undefined;
+  checkBackup: (() => void) | undefined;
+  checkStaged: (() => void) | undefined;
+}): Promise<{ restored: boolean; notes: string[] }> {
+  const { record, renamed, installed } = state;
+  const { from, to, staged, backup, trees } = record;
+  const notes: string[] = [];
+  let restored = false;
+  try {
+    if (renamed) {
+      state.checkInstalled?.();
+      await fs.rename(to, from);
+    } else if (backup && (await inspect(path.join(backup, "checkout")))) {
+      state.checkBackup?.();
+      await fs.rename(path.join(backup, "checkout"), from);
+    }
+    if (installed) await repair(from, trees);
+    restored = true;
+  } catch (failure) {
+    notes.push(`the original could not be restored to ${from}: ${String(failure)}`);
+  }
+  if (!renamed && installed) {
+    try {
+      const current = await inspect(to);
+      if (current && !same(current, record.copyIdentity)) {
+        notes.push(`${to} was replaced during the move and was left untouched`);
+      } else if (current && !restored) {
+        // The copy may be the only complete checkout; never reclaim it.
+        notes.push(`the copy at ${to} was kept because the original is not back in place`);
+      } else if (current && staged) {
+        state.checkStaged?.();
+        await fs.rename(to, path.join(staged, "checkout"));
+      }
+      if (restored && record.emptyTarget && !(await inspect(to)))
+        await fs.mkdir(to, { mode: record.emptyTarget.mode });
+    } catch (failure) {
+      notes.push(`the copy at ${to} could not be cleaned up: ${String(failure)}`);
+    }
+  } else if (renamed && restored && record.emptyTarget && !(await inspect(to))) {
+    await fs.mkdir(to, { mode: record.emptyTarget.mode }).catch(() => undefined);
+  }
+  return { restored, notes };
+}
+
+/**
+ * Startup recovery for a move a previous process left behind. `committed`
+ * says whether the database already names the destination. Nothing here
+ * recursively removes a folder unless its recorded identity still matches.
+ */
+export async function recoverProjectMoveFiles(
+  record: ProjectMoveRecord,
+  committed: boolean,
+): Promise<string[]> {
+  const notes: string[] = [];
+  const { from, to, staged, backup } = record;
+  const kept = backup ? path.join(backup, "checkout") : undefined;
+  if (committed) {
+    if (kept && (await inspect(kept)))
+      notes.push(`The move finished, and the original was kept at ${kept}.`);
+  } else {
+    if (!(await inspect(from))) {
+      if (kept && (await inspect(kept))) await fs.rename(kept, from);
+      else if (record.mode === "rename" && (await inspect(to))) await fs.rename(to, from);
+      else throw new Error(`The original checkout for ${from} could not be found.`);
+    }
+    if (record.mode === "copy" && same(await inspect(to), record.copyIdentity)) {
+      const own = staged && same(await inspect(staged), record.stagedIdentity);
+      const holder = own ? staged : await fs.mkdtemp(path.join(path.dirname(to), ".ork-move-"));
+      await fs.rename(to, path.join(holder, "checkout"));
+      if (!own) await fs.rm(holder, { recursive: true, force: true });
+    }
+    if (record.emptyTarget && !(await inspect(to)))
+      await fs.mkdir(to, { mode: record.emptyTarget.mode });
+    await repair(from, record.trees);
+  }
+  if (staged && same(await inspect(staged), record.stagedIdentity))
+    await fs.rm(staged, { recursive: true, force: true });
+  if (backup && same(await inspect(backup), record.backupIdentity))
+    await fs.rmdir(backup).catch(() => undefined);
+  return notes;
 }

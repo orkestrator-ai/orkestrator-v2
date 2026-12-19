@@ -118,6 +118,12 @@ describe("busy prompt queue message", () => {
     requestId: "busy-1",
   };
 
+  test("a busy coordinator keeps the sending window's machine selection", () => {
+    expect(busyPromptMessage({ ...base, machineFilter: ["bk_first"] }).machineFilter).toEqual([
+      "bk_first",
+    ]);
+  });
+
   test("a command intent is kept verbatim for revalidation at dequeue", () => {
     const command = { kind: "selected" as const, commandId: "review", bindingRevision: "r1" };
     const message = busyPromptMessage({ ...base, command });

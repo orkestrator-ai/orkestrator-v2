@@ -1,6 +1,9 @@
 export { coordinatorActionMark, type CoordinatorActionMark } from "./coordinator-actions.js";
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 
+/** Reserved coordinator owner outside the UUID namespace of registered projects. */
+export const ORKESTRATOR_WORKSPACE_ID = "orkestrator:home";
+
 export const COORDINATOR_WORKSPACE_VERSION = 1 as const;
 export const COORDINATOR_EXECUTION_POLICY = "coordinator-read-only" as const;
 /** For a blocked task, both in the prompt and at the point of refusal. */
@@ -137,6 +140,8 @@ export interface CoordinatorConversation {
    * carrying permission to switch accounts) checks it.
    */
   lastTurnOrigin?: CoordinatorTurnOrigin;
+  /** Exact project PR requested by a direct user turn. Cleared on every other turn. */
+  requestedMergeUrl?: string;
   lastTurnStartedAt?: string;
   /**
    * When the newest turn the user started themselves (`lastTurnOrigin` `user`)
@@ -146,6 +151,8 @@ export interface CoordinatorConversation {
    * existed; an older backend ignores it.
    */
   lastUserTurnStartedAt?: string;
+  /** Machine selection of the user turn admitted to the main home chat. */
+  homeMachineFilter?: readonly string[];
   bridgePort?: number;
   bridgePid?: number;
   /**
@@ -494,7 +501,7 @@ export interface CoordinatorStatusNoticeRecord {
  * only its merge or close reaches it (`CoordinatorWorkerOutcome`).
  */
 export interface CoordinatorPullRequestFollow {
-  source: "create-pr" | "resolve-conflicts" | "multi-review";
+  source: "create-pr" | "resolve-conflicts" | "multi-review" | "build-pipeline";
   /** The pull request followed, once seen; another URL on the worker is a different PR. */
   prUrl?: string;
   /** `multi-review`: the review association whose `pr-opened` notice this follows. */
@@ -520,6 +527,12 @@ export interface CoordinatorPullRequestFollow {
   };
   /** The PR publication attempt, including turns that end without opening a PR. */
   publication?: { tabId: string; requestedAt: string; seenWorkingAt?: string };
+  /**
+   * An Autonomous merge was refused for a reviewer's requested changes. The
+   * PR's ready wake is held until GitHub shows the change request cleared,
+   * then sent once more so the coordinator can try again.
+   */
+  reviewBlockedAt?: string;
   /** The newest `resolve_conflicts` run, reported once when its tab finishes. */
   resolve?: {
     tabId: string;
@@ -662,6 +675,40 @@ export function pullRequestStateFromNotice(
   return undefined;
 }
 
+/** A filter narrows the backend directory. Never accept client-supplied project records. */
+export function readCoordinatorMachineFilter(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length > 2048 ||
+    !value.every((id) => typeof id === "string" && id.length > 0 && id.length <= 256)
+  )
+    throw new Error("Invalid machine filter");
+  return value;
+}
+
+/**
+ * Whether a queued message's machine filter selects the same machines as
+ * `current`. Order is irrelevant; a malformed filter never matches. An absent
+ * filter is "all machines", as when a user turn is admitted without one.
+ */
+export function sameCoordinatorMachineFilter(value: unknown, current: readonly string[]): boolean {
+  let filter: string[];
+  try {
+    filter = readCoordinatorMachineFilter(value);
+  } catch {
+    return false;
+  }
+  const wanted = new Set(current);
+  const given = new Set(filter);
+  return given.size === wanted.size && [...given].every((id) => wanted.has(id));
+}
+
+export const HOME_PROJECT_TOOL_NAMES = Object.freeze([
+  "list_visible_projects",
+  "resolve_project_coordinator",
+] as const);
+
 /**
  * Every Control MCP tool a coordinator credential is offered.
  *
@@ -672,6 +719,7 @@ export function pullRequestStateFromNotice(
  * silently refused on one platform.
  */
 export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
+  ...HOME_PROJECT_TOOL_NAMES,
   "mark_topic",
   "mark_question",
   "ack_message",
@@ -864,7 +912,7 @@ export const COORDINATOR_PARALLEL_WORK_RULE =
  * is the next step for a conflicting one.
  */
 export const COORDINATOR_PR_RULE =
-  "Pull requests: workers never raise them. When you launch a worker or send it a prompt, ask it to commit its work and report back, and tell it not to open a pull request. For a prompt environment, a Multi Review with auto-address findings and auto-PR raises the PR itself; otherwise raise it with create_pr, which opens the worker's PR tab, only after you are told the review and Address Findings have finished. You are woken when a pull request you raised opens, conflicts with its base branch, fails its checks, becomes ready to merge, or is merged or closed; when it conflicts, call resolve_conflicts, which opens the worker's Resolve tab and wakes you once it finishes. Never merge a pull request: the user does. A pipeline environment (one a build pipeline runs, from start_build_pipeline or a Build button) has its own PR step, so never raise one for it.";
+  "Pull requests: workers never raise them. Ask each worker to commit and report, and tell it not to open a pull request. For a prompt environment, a Multi Review with auto-address findings and auto-PR raises the PR itself; otherwise use create_pr only after the review and Address Findings have finished. A pipeline environment (one a build pipeline runs, from start_build_pipeline or a Build button) has its own PR step. You are woken when a pull request you raised opens, conflicts, fails checks, becomes ready, merges or closes. On conflict call resolve_conflicts. Follow Authorized merge.";
 
 /**
  * Who runs full validation, told to every main coordinator verbatim.
@@ -948,7 +996,7 @@ export const COORDINATOR_MESSAGING_OFF_NOTE =
  * poll `get_environment` for `prUrl`.
  */
 export const COORDINATOR_PR_STATUS_WAKE =
-  "This conversation will be woken with a status update when this pull request opens (with its URL), starts conflicting with its base branch, fails its checks, becomes ready to merge, or is merged or closed, and once when a Resolve tab finishes, with the refreshed state. Updates that land together arrive in one wake. Read its state with get_environment; never merge it. Do not poll.";
+  "This conversation will be woken with a status update when this pull request opens (with its URL), starts conflicting with its base branch, fails its checks, becomes ready to merge, or is merged or closed, and once when a Resolve tab finishes, with the refreshed state. Updates that land together arrive in one wake. Read its state with get_environment and follow Authorized merge. Do not poll.";
 
 /**
  * What a workflow-starting tool tells a coordinator about being woken.

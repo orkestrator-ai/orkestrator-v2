@@ -326,6 +326,26 @@ test.each(["commit", "cancel"] as const)(
   },
 );
 
+test("a malformed queued machine filter is parked at once and never dispatched", async () => {
+  await withPersistedQueue(async (storage, { dispatcher, host }) => {
+    // Saved directly, as an older or damaged row would be: enqueue refuses it.
+    await storage.savePromptQueue(queueKey, identity.environmentId, [
+      { id: "head", text: "find bk_a", machineFilter: [""] },
+    ]);
+    await dispatcher.drainPromptQueueForSession(identity);
+    expect(host.dispatchPrompt).not.toHaveBeenCalled();
+    const queue = await storage.getPromptQueue(queueKey);
+    expect(queue?.inFlight).toBeUndefined();
+    expect(queue?.dispatchError).toMatchObject({
+      messageId: "head",
+      message: "Invalid machine filter",
+    });
+    // Latched with its reason, not left for a backoff retry.
+    await dispatcher.drainPromptQueueForSession(identity);
+    expect(host.dispatchPrompt).not.toHaveBeenCalled();
+  });
+});
+
 describe("NativeAgentPromptQueueDispatcher restored legacy claims", () => {
   test.each(["head", undefined, "", "  ", 42])(
     "the recurring scan dispatches a stored claim with id %p exactly once, live lease or not",
@@ -676,6 +696,7 @@ test("a coordinator's queued message waits for the running turn, then is sent as
       id: "queued-1",
       text: "also check the open pull requests",
       clientTimeZone: "Asia/Tokyo",
+      machineFilter: ["bk_second"],
     });
 
     await dispatcher.drainPromptQueueForSession(coordinator);
@@ -693,6 +714,7 @@ test("a coordinator's queued message waits for the running turn, then is sent as
       requestId: "queued-1",
       // The queueing renderer's zone travels with the prompt to dispatch.
       clientTimeZone: "Asia/Tokyo",
+      machineFilter: ["bk_second"],
     });
     expect((await storage.getPromptQueue(coordinatorQueueKey))?.messages ?? []).toHaveLength(0);
   } finally {

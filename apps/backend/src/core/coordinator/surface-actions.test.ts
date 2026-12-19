@@ -353,6 +353,33 @@ describe("edit_coordinator_worker_tab", () => {
   });
 });
 
+describe("merge_coordinator_pr", () => {
+  test("authenticates the caller and checks Authorized merge before any GitHub call", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch");
+    try {
+      // A conversation that is not this coordinator's main one.
+      await expect(
+        commands.get("merge_coordinator_pr")!(
+          { scope: { ...scope, conversationId: "someone-else" }, number: 7 },
+          context,
+        ),
+      ).rejects.toThrow();
+      // Off by default.
+      await expect(call("merge_coordinator_pr", { number: 7 })).rejects.toThrow(
+        "Authorized merge is Off",
+      );
+      // On request, but this project has no GitHub repository to merge in.
+      await storage.patchRepositorySettings(scope.projectId, { authorizedMerge: "on-request" });
+      await expect(call("merge_coordinator_pr", { number: 7 })).rejects.toThrow(
+        "this project's GitHub repository",
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
 describe("create_coordinator_pr", () => {
   function stubPrLaunch() {
     const launch = mock(async (args: Record<string, unknown>) => ({

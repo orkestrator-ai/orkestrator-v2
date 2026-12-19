@@ -607,6 +607,7 @@
                   "!**/commands/local-server-lifecycle.js",
                   "!**/commands/pr-monitor-batch.js",
                   "!**/commands/pr-monitor.js",
+                  "!**/commands/project-move-journal.js",
                   "!**/commands/projects.js",
                   "!**/commands/registry-coordinator-nodes.js",
                   "!**/commands/registry-coordinator.js",

@@ -3,6 +3,8 @@ import type {
   NativeAgentToolOutputRead,
   ToolOutputReadMode,
 } from "@orkestrator/protocol/native-agent-tool-output";
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
+import { useMachineViewStore } from "@/stores/machineViewStore";
 import { coordinatorApi } from "@/lib/node-scope/domains/coordinator";
 import { asWebModel, nativeSessions } from "@/lib/node-scope/domains/native-sessions";
 import { terminals } from "@/lib/node-scope/domains/terminals";
@@ -733,6 +735,11 @@ export function createWorkflowsApi(client: BackendClient) {
       native().dispatch_native_agent_intent({
         ...input,
         clientTimeZone,
+        // The backend refuses a malformed input; this capture must not throw first.
+        ...(typeof input.environmentId === "string" &&
+        coordinatorIdFromRuntimeId(input.environmentId)
+          ? { machineFilter: useMachineViewStore.getState().machineFilter }
+          : {}),
         userInteraction: true,
       }),
     );
@@ -809,7 +816,13 @@ export function createWorkflowsApi(client: BackendClient) {
       native().enqueue_prompt_queue_message({
         queueKey,
         environmentId,
-        message,
+        message:
+          typeof environmentId === "string" &&
+          coordinatorIdFromRuntimeId(environmentId) &&
+          message &&
+          typeof message === "object"
+            ? { ...message, machineFilter: useMachineViewStore.getState().machineFilter }
+            : message,
       }),
     );
   }

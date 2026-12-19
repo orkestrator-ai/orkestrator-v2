@@ -5,6 +5,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ProjectFolders } from "./ProjectFolders";
 import { AgentDefaultsPane } from "./agent/AgentDefaultsPane";
 import { AgentPlatformPane } from "./agent/AgentPlatformPane";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
@@ -131,6 +132,7 @@ export function RepositorySettings({
   const [entryPort, setEntryPort] = useState(
     initialConfig.entryPort != null ? String(initialConfig.entryPort) : "",
   );
+  const [authorizedMerge, setAuthorizedMerge] = useState(initialConfig.authorizedMerge ?? "off");
   const [coordinatorOtherEnvironments, setCoordinatorOtherEnvironments] = useState(
     initialConfig.coordinatorOtherEnvironments === true,
   );
@@ -146,6 +148,23 @@ export function RepositorySettings({
   // Reset form when project changes or dialog opens
   const formResetKey = open ? project.id : null;
   const [formFor, setFormFor] = useState(formResetKey);
+  // A completed folder move is already saved. Adopt it without resetting other edits.
+  if (
+    open &&
+    formFor === formResetKey &&
+    baselineProject.localPath !== project.localPath &&
+    localPath === (baselineProject.localPath ?? "")
+  ) {
+    setLocalPath(project.localPath ?? "");
+    const localRemote =
+      baselineProject.gitUrl === baselineProject.localPath && project.gitUrl === project.localPath;
+    if (localRemote && gitUrl === baselineProject.gitUrl) setGitUrl(project.gitUrl);
+    setBaselineProject({
+      ...baselineProject,
+      localPath: project.localPath,
+      ...(localRemote ? { gitUrl: project.gitUrl } : {}),
+    });
+  }
   // A remote icon replacement invalidates a pending conversion. Keep edits
   // to this and every other field anchored to their original values.
   if (
@@ -190,6 +209,7 @@ export function RepositorySettings({
         editableAgentSettings(repoConfig.agentSettings, config.global.enabledAgentPlatforms),
       );
       setEntryPort(repoConfig.entryPort != null ? String(repoConfig.entryPort) : "");
+      setAuthorizedMerge(repoConfig.authorizedMerge ?? "off");
       setCoordinatorOtherEnvironments(repoConfig.coordinatorOtherEnvironments === true);
     }
   }
@@ -465,6 +485,7 @@ export function RepositorySettings({
       filesToCopy,
       entryPort,
       agentSettings,
+      authorizedMerge,
       coordinatorOtherEnvironments,
     ]),
     // Advance only fields a settled receipt proves were written, whichever
@@ -560,6 +581,7 @@ export function RepositorySettings({
             ? parsedEntryPort
             : undefined,
         agentSettings: normalizeAgentSettings(agentSettings),
+        authorizedMerge,
         coordinatorOtherEnvironments: coordinatorOtherEnvironments ? true : undefined,
       };
 
@@ -612,6 +634,7 @@ export function RepositorySettings({
       editableAgentSettings(repoConfig.agentSettings, config.global.enabledAgentPlatforms),
     );
     setEntryPort(repoConfig.entryPort != null ? String(repoConfig.entryPort) : "");
+    setAuthorizedMerge(repoConfig.authorizedMerge ?? "off");
     onOpenChange(false);
   };
 
@@ -788,9 +811,14 @@ export function RepositorySettings({
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                If you have a local clone, select it to copy .env files to environments.
+                Select an existing checkout on this machine. Changing this path leaves files in
+                place.
               </p>
             </div>
+            <ProjectFolders
+              project={project}
+              disabled={isSaving || isReadingRemote || localPath !== (project.localPath ?? "")}
+            />
           </div>
         );
       case "branches":
@@ -856,6 +884,49 @@ export function RepositorySettings({
       case "coordinator":
         return (
           <div className="space-y-6">
+            <fieldset className="space-y-3" disabled={isSaving}>
+              <legend className="text-sm font-medium">Authorized merge</legend>
+              <p className="text-xs text-muted-foreground">
+                Applies to this project on this machine. GitHub must report the pull request ready
+                to merge.
+              </p>
+              {(
+                [
+                  ["off", "Off", "Only you can merge from Orkestrator."],
+                  [
+                    "on-request",
+                    "On request",
+                    "Ask the coordinator to merge a specific pull request, for example “Merge PR #42”.",
+                  ],
+                  [
+                    "autonomous",
+                    "Autonomous",
+                    "The coordinator merges ready pull requests it or a build pipeline opened for this project without asking.",
+                  ],
+                ] as const
+              ).map(([value, label, help]) => (
+                <label key={value} className="flex cursor-pointer items-start gap-3">
+                  <input
+                    className="mt-1 accent-primary"
+                    type="radio"
+                    name="authorizedMerge"
+                    aria-label={label}
+                    aria-describedby={`merge-${value}`}
+                    checked={authorizedMerge === value}
+                    onChange={() => setAuthorizedMerge(value)}
+                  />
+                  <span className="grid gap-1 text-sm font-medium">
+                    {label}
+                    <span
+                      id={`merge-${value}`}
+                      className="text-xs font-normal text-muted-foreground"
+                    >
+                      {help}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
             <div className="flex items-start justify-between gap-4">
               <div className="grid gap-1">
                 <Label htmlFor="coordinatorOtherEnvironments">

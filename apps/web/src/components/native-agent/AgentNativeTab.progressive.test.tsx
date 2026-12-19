@@ -1800,13 +1800,15 @@ describe("AgentNativeTab progressive controller", () => {
     await waitFor(() => expect(transcriptReads).toBe(1));
     expect(transcriptInputs[0]?.freshSource).toBeUndefined();
     // The turn ends after that read went out.
-    appCommandStore(environmentStore).setState((state) => ({
-      environments: state.environments.map((env) => ({
-        ...env,
-        hasUnreadWork: true,
-        unreadSessionKeys: [identity.logicalSessionKey],
-      })),
-    }));
+    await act(async () => {
+      appCommandStore(environmentStore).setState((state) => ({
+        environments: state.environments.map((env) => ({
+          ...env,
+          hasUnreadWork: true,
+          unreadSessionKeys: [identity.logicalSessionKey],
+        })),
+      }));
+    });
     const expectLoading = () => {
       expect(screen.getByTestId("native-transcript-skeleton")).toBeTruthy();
       expect(screen.getByTestId("compose-dock").className).not.toContain("top-1/2");

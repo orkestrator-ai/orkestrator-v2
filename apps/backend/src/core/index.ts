@@ -323,6 +323,7 @@ import {
   reconcileInterruptedEnvironmentLifecycleTasks,
 } from "./environments/index.js";
 import { recoverInterruptedEnvironmentMoves } from "./environments/move.js";
+import { recoverInterruptedProjectMoves } from "./commands/project-move-journal.js";
 import { sweepRemovedProjectContentAtStartup } from "./removed-project-content-sweep.js";
 import { createBackendChangeTracking } from "./change-tracking/index.js";
 import {
@@ -363,7 +364,13 @@ import {
   withWorkspaceCodeRewindReservation,
 } from "./workspace-code-rewind.js";
 import { WorkspaceWriters } from "./workspace-writers.js";
-import { resolveGitHubTokenStrict, resolveOutcome } from "./git/index.js";
+import {
+  pullRequestChangesRequested,
+  resolveGitHubToken,
+  resolveGitHubTokenStrict,
+  resolveOutcome,
+} from "./git/index.js";
+import { parseGitHubPullRequestLink } from "@orkestrator/protocol/github-pull-requests";
 import { resolveTabsSettled } from "./git/pr-auto-merge-resolve-settled.js";
 import { PrAutoMergeController } from "./git/pr-auto-merge.js";
 import { autoPipelineToolHost, createAutoPipelineService } from "./auto-pipeline-wiring.js";
@@ -1052,6 +1059,18 @@ export class OrkestratorBackend {
           };
         },
         workerGoal: (environmentId, tabId) => workerSessionGoal(storage, environmentId, tabId),
+        // Only for a follow an Autonomous merge refused for requested changes,
+        // throttled by the status wakes: fail closed (still blocked) when unreadable.
+        pullRequestChangesRequested: async (prUrl) => {
+          const ref = parseGitHubPullRequestLink(prUrl);
+          const token = await resolveGitHubToken(
+            (await storage.loadConfig()).global,
+            this.runtime.gitHubCli,
+          );
+          if (!ref || !token) return true;
+          // Never log a GitHub error here: it can echo the credential.
+          return pullRequestChangesRequested(token, ref, { cache: null }).catch(() => true);
+        },
         gitHubCli: this.runtime.gitHubCli,
       },
     );
@@ -2672,6 +2691,8 @@ export class OrkestratorBackend {
     );
     // Before any bridge or terminal can start in a half-moved worktree.
     await recoverInterruptedEnvironmentMoves(this.context);
+    // And before any of them can start in a half-moved project checkout.
+    await recoverInterruptedProjectMoves(this.context);
     // Before background launch or cleanup can act on their resources:
     // operations a previous process left unresolved are settled by exact
     // Docker identity. An unreachable daemon leaves them for the next attempt.

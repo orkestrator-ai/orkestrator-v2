@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { expectDomAbsent } from "../../../../../tests/bounded-test-diagnostics";
 import { createPortal } from "react-dom";
@@ -10,6 +10,8 @@ import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { uiStore } from "@/stores/uiStore";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { OrkestratorButton } from "./OrkestratorButton";
 import { useMergePrRequestStore } from "@/stores/mergePrRequestStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
 import { useBugReportStore } from "@/stores/bugReportStore";
@@ -19,7 +21,11 @@ import {
   MOBILE_TOOLS_TRIGGER_LABEL,
   MOBILE_TOOLS_TRIGGER_SELECTOR,
   MobileAppShellLayout,
+  MobileToolsContent,
+  type MobileToolsHost,
 } from "./MobileAppShellLayout";
+import { CloseMobileToolsContext } from "./mobile-tools-context";
+import { useContext } from "react";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { appCommandStore } from "@/test/app-command-store";
 import { PINNED_SCROLL_ATTRIBUTE } from "@/lib/pinned-scroll";
@@ -263,13 +269,51 @@ describe("MobileAppShellLayout", () => {
     expect(title.querySelector("[data-merge-ready]") === null).toBe(true);
   });
 
+  test("the header's Orkestrator button is labelled and opens the home conversation", () => {
+    const ui = appCommandStore(uiStore);
+    const before = ui.getState();
+    try {
+      renderLayout();
+      const button = screen.getByRole("button", { name: "Orkestrator" });
+      expect(button.getAttribute("title")).toBe("Orkestrator");
+      fireEvent.click(button);
+      expect(ui.getState()).toMatchObject({
+        selectedProjectId: ORKESTRATOR_WORKSPACE_ID,
+        selectedEnvironmentId: null,
+        projectBoardTab: "coordinator",
+      });
+    } finally {
+      ui.setState(before, true);
+    }
+  });
+
+  test("the drawer's Orkestrator row opens the home conversation and closes the drawer", async () => {
+    const ui = appCommandStore(uiStore);
+    const before = ui.getState();
+    try {
+      renderLayout({ sidebar: <OrkestratorButton sidebar /> }, { keepInitialDrawerOpen: true });
+      const dialog = screen.getByRole("dialog", { name: "Projects and environments" });
+      const row = [...dialog.querySelectorAll("button")].find(
+        (item) => item.getAttribute("aria-label") === "Orkestrator",
+      );
+      expect(row).toBeTruthy();
+      fireEvent.click(row!);
+      expect(ui.getState().selectedProjectId).toBe(ORKESTRATOR_WORKSPACE_ID);
+      await waitFor(() =>
+        expectDomAbsent(screen.queryByRole("dialog", { name: "Projects and environments" })),
+      );
+    } finally {
+      ui.setState(before, true);
+    }
+  });
+
   test("bounds the mobile title and toggles its full text with touch taps", async () => {
     const title = "A project and environment name that is far too long for a mobile title bar";
     const { props } = renderLayout({ title });
 
     const titleButton = screen.getByRole("button", { name: title });
     expect(titleButton.classList.contains("truncate")).toBe(true);
-    expect(titleButton.classList.contains("ml-12")).toBe(true);
+    expect(titleButton.classList.contains("ml-20")).toBe(true);
     expect(titleButton.classList.contains("flex-1")).toBe(true);
     expect([...titleButton.classList].some((name) => name.startsWith("right-"))).toBe(false);
 
@@ -764,6 +808,129 @@ describe("MobileAppShellLayout", () => {
       />,
     );
     expect(screen.queryByRole("dialog", { name: "Projects and environments" }) === null).toBe(true);
+  });
+
+  test("closes tools and the drawer across nodes even when the project and environment ids match", () => {
+    const { rerender, props } = renderLayout({ selectedNodeId: "bk_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Open tools" }));
+    rerender(<MobileAppShellLayout {...props} selectedNodeId="bk_b" />);
+    expect(screen.getByRole("button", { name: "Open tools" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open projects and environments" }));
+    rerender(<MobileAppShellLayout {...props} />);
+    expect(screen.queryByRole("dialog", { name: "Projects and environments" }) === null).toBe(true);
+  });
+
+  test("lends the tools popover to another node's toolbar and disables it until one attaches", () => {
+    const hosts: Array<MobileToolsHost | null> = [];
+    const onToolsHostChange = mock((host: MobileToolsHost | null) => {
+      hosts.push(host);
+    });
+    const { rerender, props } = renderLayout({
+      actionBar: null,
+      onToolsHostChange,
+      selectedNodeId: "bk_leaf",
+    });
+    const trigger = () =>
+      document.querySelector<HTMLButtonElement>("button[aria-controls='mobile-tools-popover']")!;
+    // A leaf still connecting or showing a snapshot has no actions yet.
+    expect(trigger().disabled).toBe(true);
+    const host = hosts.at(-1);
+    expect(host).toBeTruthy();
+
+    const content = document.createElement("div");
+    content.textContent = "Leaf actions";
+    let detach: () => void = () => undefined;
+    act(() => {
+      detach = host!.attach(content);
+    });
+    expect(trigger().disabled).toBe(false);
+    fireEvent.click(trigger());
+    const popover = screen.getByRole("dialog", { name: "Tools" });
+    expect(popover.contains(content)).toBe(true);
+
+    // The leaf's toolbar leaves (another node, the desktop layout): the open
+    // popover closes rather than showing nothing, and the trigger disables.
+    act(() => detach());
+    expect(content.parentNode === null).toBe(true);
+    expect(trigger().disabled).toBe(true);
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+
+    // Reattaching works, so a leaf shown again gets its tools back.
+    act(() => {
+      detach = host!.attach(content);
+    });
+    expect(trigger().disabled).toBe(false);
+
+    // The command node's own workspace takes the tools back.
+    const handOffs = hosts.length;
+    rerender(
+      <MobileAppShellLayout
+        {...props}
+        onToolsHostChange={undefined}
+        actionBar={<button type="button">Command actions</button>}
+      />,
+    );
+    expect(hosts.length).toBe(handOffs + 1);
+    expect(hosts.at(-1) === null).toBe(true);
+    expect(trigger().disabled).toBe(false);
+    act(() => detach());
+  });
+
+  test("dismisses tools for an action in an attached toolbar but not for its chooser", () => {
+    const hosts: Array<MobileToolsHost | null> = [];
+    renderLayout({
+      actionBar: null,
+      onToolsHostChange: (host) => {
+        hosts.push(host);
+      },
+    });
+    const host = hosts.at(-1)!;
+    const content = document.createElement("div");
+    let closeFromContext: (() => void) | null = null;
+    function ContextReader() {
+      closeFromContext = useContext(CloseMobileToolsContext);
+      return null;
+    }
+    render(
+      <MobileToolsContent closeTools={host.closeTools}>
+        <ContextReader />
+        <button type="button" data-keep-mobile-tools-open>
+          Machine
+        </button>
+        <button type="button">Merge PR</button>
+      </MobileToolsContent>,
+      { container: content },
+    );
+    act(() => {
+      host.attach(content);
+    });
+    expect(closeFromContext === host.closeTools).toBe(true);
+    const trigger = document.querySelector<HTMLButtonElement>(
+      "button[aria-controls='mobile-tools-popover']",
+    )!;
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Machine" }));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Merge PR" }));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("leaves a toolbar outside the popover alone when it has no tools to close", () => {
+    let closeFromContext: (() => void) | null | undefined;
+    function ContextReader() {
+      closeFromContext = useContext(CloseMobileToolsContext);
+      return null;
+    }
+    render(
+      <MobileToolsContent closeTools={null}>
+        <ContextReader />
+        <button type="button">Merge PR</button>
+      </MobileToolsContent>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Merge PR" }));
+    expect(closeFromContext === null).toBe(true);
   });
 
   test("closes the drawer when project or environment selection changes", () => {

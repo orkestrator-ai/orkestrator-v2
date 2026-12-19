@@ -20,12 +20,27 @@ import {
 import { commandScopeListenAuthoritative } from "@/lib/portal/command-scope";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
-import { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
-import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
-import { WorkerQuestionApprovalDialog } from "./WorkerQuestionApprovalDialog";
 
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
 
+// Each kind's own review dialog shows only while such a request is pending,
+// so it and its protocol module load then, not at startup
+// (startup-closure.test.ts).
+const RootChangesApprovalDialog = lazy(() =>
+  import("./RootChangesApprovalDialog").then((module) => ({
+    default: module.RootChangesApprovalDialog,
+  })),
+);
+const AgentsMdApprovalDialog = lazy(() =>
+  import("./AgentsMdApprovalDialog").then((module) => ({
+    default: module.AgentsMdApprovalDialog,
+  })),
+);
+const WorkerQuestionApprovalDialog = lazy(() =>
+  import("./WorkerQuestionApprovalDialog").then((module) => ({
+    default: module.WorkerQuestionApprovalDialog,
+  })),
+);
 const ProjectHomeMessageApprovalDialog = lazy(() =>
   import("./ProjectHomeMessageApprovalDialog").then((module) => ({
     default: module.ProjectHomeMessageApprovalDialog,
@@ -168,15 +183,27 @@ export function NodeActionRequestsDialog() {
   // The user picks which changed files go to the worker in their own dialog.
   if (request.kind === "apply-root-changes")
     return (
-      <RootChangesApprovalDialog key={request.requestId} request={request} onSettled={refresh} />
+      <Suspense fallback={null}>
+        <RootChangesApprovalDialog key={request.requestId} request={request} onSettled={refresh} />
+      </Suspense>
     );
   // The user reviews the section diff and may edit the entries in their own dialog.
   if (request.kind === "update-agents-md")
-    return <AgentsMdApprovalDialog key={request.requestId} request={request} onSettled={refresh} />;
+    return (
+      <Suspense fallback={null}>
+        <AgentsMdApprovalDialog key={request.requestId} request={request} onSettled={refresh} />
+      </Suspense>
+    );
   // The user reviews, may edit, and confirms the coordinator's proposed answer.
   if (request.kind === "answer-worker-question")
     return (
-      <WorkerQuestionApprovalDialog key={request.requestId} request={request} onSettled={refresh} />
+      <Suspense fallback={null}>
+        <WorkerQuestionApprovalDialog
+          key={request.requestId}
+          request={request}
+          onSettled={refresh}
+        />
+      </Suspense>
     );
   // The user reads the message and the coordinator's reason before sending it.
   if (request.kind === "message-project-home")

@@ -1,3 +1,4 @@
+import type { MobileToolsHost } from "@/components/layout/MobileAppShellLayout";
 import type { PortalState } from "@/lib/portal/portal-store";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -23,9 +24,11 @@ const selectNodeIds = (state: PortalState) => state.nodes.map((node) => node.nod
 
 export function RemoteWorkspaceRegion({
   anchor,
+  mobileToolsHost,
   mobileFilesHost,
 }: {
   anchor: HTMLElement | null;
+  mobileToolsHost?: MobileToolsHost | null;
   mobileFilesHost?: HTMLElement | null;
 }) {
   const { kind } = useFederationScope();
@@ -63,6 +66,7 @@ export function RemoteWorkspaceRegion({
           key={nodeId}
           nodeId={nodeId}
           shown={shown && nodeId === activeNodeId}
+          mobileToolsHost={nodeId === activeNodeId ? mobileToolsHost : null}
           mobileFilesHost={nodeId === activeNodeId ? mobileFilesHost : null}
         />
       ))}

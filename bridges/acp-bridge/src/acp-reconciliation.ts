@@ -1,4 +1,4 @@
-import { acpToolSourceStates, type BridgeToolPart, type SessionState } from "./acp-context.js";
+import { acpToolSourceStates, type SessionState } from "./acp-context.js";
 import {
   failAllActiveSubagents,
   settleActiveSubagent,

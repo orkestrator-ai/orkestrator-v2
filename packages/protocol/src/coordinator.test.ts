@@ -15,8 +15,28 @@ import {
   stripCoordinatorContext,
   normalizeCoordinatorRoles,
   normalizeCoordinatorSessionKeys,
+  readCoordinatorMachineFilter,
+  sameCoordinatorMachineFilter,
   type CoordinatorWorkspace,
 } from "./coordinator.js";
+
+describe("coordinator machine filters", () => {
+  test("an absent filter is all machines and a malformed one is refused", () => {
+    expect(readCoordinatorMachineFilter(undefined)).toEqual([]);
+    expect(readCoordinatorMachineFilter(["bk_a"])).toEqual(["bk_a"]);
+    for (const bad of [null, "bk_a", [""], [1], ["x".repeat(257)]]) {
+      expect(() => readCoordinatorMachineFilter(bad)).toThrow("Invalid machine filter");
+    }
+  });
+
+  test("two filters match when they select the same machines in any order", () => {
+    expect(sameCoordinatorMachineFilter(["bk_b", "bk_a"], ["bk_a", "bk_b"])).toBe(true);
+    expect(sameCoordinatorMachineFilter(undefined, [])).toBe(true);
+    expect(sameCoordinatorMachineFilter(undefined, ["bk_a"])).toBe(false);
+    expect(sameCoordinatorMachineFilter(["bk_a"], ["bk_a", "bk_b"])).toBe(false);
+    expect(sameCoordinatorMachineFilter([""], [])).toBe(false);
+  });
+});
 
 describe("normalizeCoordinatorDelegationRequest", () => {
   test("keeps one bounded line of the ask and the selection", () => {

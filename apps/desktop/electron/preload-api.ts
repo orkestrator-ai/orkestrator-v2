@@ -443,9 +443,10 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
   };
   /**
    * A command-node event, from the window's one `orkestrator:event` listener
-   * (`createOrkestratorElectronApi`). A rebound scope (relay upgraded to
-   * direct, say) names its new path there, so later opens on a held scope
-   * report the route its invokes now take.
+   * (`createOrkestratorElectronApi`): node events have their own channel, so
+   * the node APIs add no second listener there. A rebound scope (relay
+   * upgraded to direct, say) names its new path, so later opens on a held
+   * scope report the route its invokes now take.
    */
   const commandEvent = (name: unknown, payload: unknown) => {
     if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
@@ -537,8 +538,8 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
     return entry.api;
   };
   return {
-    node,
     commandEvent,
+    node,
     nodes: {
       /** Close the node's scope in this window now. */
       release(nodeId: string): Promise<void> {

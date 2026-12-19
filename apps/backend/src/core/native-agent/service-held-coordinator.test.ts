@@ -211,6 +211,24 @@ async function withHeldConversation(
 const EVERY_HOLD = ["paused", "startup-failed", "platform-off", "safety-level"] as const;
 
 describe.each(EVERY_HOLD)("a %s coordinator conversation", (hold) => {
+  test("its idle saved session does not block a project folder move", async () => {
+    await withHeldConversation(hold, async ({ service, storage, providerStarts }) => {
+      const { environmentId, agent, logicalSessionKey } = held(hold);
+      await expect(service.assertEnvironmentIdleForMove(environmentId)).resolves.toBeUndefined();
+      // Judging it never starts the provider the hold refuses.
+      expect(providerStarts()).toBe(0);
+      // An unresolved submission still blocks it.
+      const key = nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey);
+      const saved = (await storage.getNativeAgentSession(key))!;
+      spyOn(storage, "listNativeAgentSessions").mockResolvedValue([
+        { ...saved, pendingDispatch: { requestId: "pending" } } as never,
+      ]);
+      await expect(service.assertEnvironmentIdleForMove(environmentId)).rejects.toThrow(
+        "submission is unresolved",
+      );
+    });
+  });
+
   test("Stop without a cached provider returns null and starts nothing", async () => {
     await withHeldConversation(hold, async ({ service, providerStarts, turns, aborted }) => {
       expect(await service.stopProjectionSession(held(hold))).toBeNull();

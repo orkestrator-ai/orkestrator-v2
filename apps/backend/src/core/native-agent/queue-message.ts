@@ -33,6 +33,7 @@ export function busyPromptMessage(input: DispatchNativeAgentPromptInput) {
     includeLocalSettings: input.includeLocalSettings,
     promptSuggestions: input.promptSuggestions,
     clientTimeZone: input.clientTimeZone,
+    ...(input.machineFilter ? { machineFilter: input.machineFilter } : {}),
   };
 }
 

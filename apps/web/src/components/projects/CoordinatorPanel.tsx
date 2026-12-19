@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { flushSync } from "react-dom";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Loader2, Pause, Play, Plus, RotateCcw } from "lucide-react";
@@ -264,7 +265,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
     mountedConversationIds,
   );
 
-  if (checkout !== "ready") {
+  if (projectId !== ORKESTRATOR_WORKSPACE_ID && checkout !== "ready") {
     return <ProjectCheckoutNotice projectId={projectId} state={checkout} />;
   }
 

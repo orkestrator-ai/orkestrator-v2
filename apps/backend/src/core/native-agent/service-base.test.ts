@@ -6,7 +6,12 @@ import type { CommandContext } from "../commands/context.js";
 
 import { promises as fs } from "node:fs";
 
-import { tmpdir } from "node:os";
+import { CoordinatorService } from "../coordinator/service.js";
+import {
+  resolveCoordinatorRuntime,
+  coordinatorRuntimeEnvironment,
+} from "../coordinator/runtime.js";
+import { homedir, tmpdir } from "node:os";
 
 import path from "node:path";
 
@@ -36,6 +41,7 @@ import {
 } from "./provider.js";
 
 import type { Environment } from "../models.js";
+import type { DispatchNativeAgentPromptInput } from "./service-shared.js";
 
 import {
   isAgentTurnEndTransition,
@@ -64,6 +70,7 @@ import {
   COORDINATOR_TIMERS_AND_ACCOUNTS_RULE,
   COORDINATOR_VALIDATION_RULE,
   COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorRuntimeId,
 } from "@orkestrator/protocol/coordinator";
 import { collaborators, launchInternals, queueInternals } from "./service-test-collaborators.js";
@@ -2806,6 +2813,178 @@ describe("NativeAgentService", () => {
     }
   });
 
+  test("Orkestrator runs from home without a project and keeps its session across visits", async () => {
+    const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-home-chat-"));
+    const storage = await createStorage(dataDir);
+    const provider = createProviderStub("codex");
+    const admit = mock(() => () => undefined);
+    const service = new NativeAgentService(storage, refusingInvoke, {
+      provider: async () => provider.provider,
+      beginCoordinatorTurn: admit,
+    });
+    const coordinators = new CoordinatorService(storage, () => ({
+      enabled: true,
+      running: true,
+      error: null,
+    }));
+    const id = ORKESTRATOR_WORKSPACE_ID;
+    try {
+      const { workspace, projectPath } = await coordinators.ensure(id);
+      expect(projectPath).toBe(homedir());
+      expect(await storage.getProject(id)).toBeNull();
+      const main = workspace.conversations[0]!;
+      await coordinators.assignConversationAgent(id, main.id, "codex");
+      const environmentId = coordinatorRuntimeId(workspace.id, main.id);
+      const runtime = await resolveCoordinatorRuntime(storage, environmentId);
+      if (runtime.status !== "ready") throw new Error("Expected a ready coordinator");
+      expect(coordinatorRuntimeEnvironment(environmentId, runtime).worktreePath).toBe(homedir());
+      const session = await service.dispatchPrompt({
+        environmentId,
+        agent: "codex",
+        logicalSessionKey: main.logicalSessionKey,
+        requestId: "home-1",
+        prompt: "Plan work",
+      });
+      expect(session.executionPolicy).toBe("coordinator-read-only");
+      expect(provider.send.mock.calls[0]![1]).toContain("top-level coordinator");
+      expect(admit).not.toHaveBeenCalled();
+      const reopened = await coordinators.ensure(id);
+      expect(reopened.workspace.selectedConversationId).toBe(main.id);
+      expect(reopened.workspace.conversations[0]?.logicalSessionKey).toBe(main.logicalSessionKey);
+      expect((await storage.getNativeAgentSession(session.key))?.providerSessionId).toBe(
+        session.providerSessionId,
+      );
+      const next = await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(
+          reopened.workspace.id,
+          reopened.workspace.selectedConversationId!,
+        ),
+        agent: "codex",
+        logicalSessionKey: reopened.workspace.conversations[0]!.logicalSessionKey,
+        requestId: "home-2",
+        prompt: "Continue",
+      });
+      expect(next.providerSessionId).toBe(session.providerSessionId);
+      expect(provider.createSession).toHaveBeenCalledTimes(1);
+      expect(provider.send.mock.calls[1]![0]).toBe(session.providerSessionId);
+    } finally {
+      await service.shutdown();
+      await removeStorage(storage, dataDir);
+    }
+  });
+
+  test("Orkestrator home turns carry no project node directives and side agents are told they are side agents", async () => {
+    const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-home-rules-"));
+    const storage = await createStorage(dataDir);
+    const provider = createProviderStub("codex");
+    const nodeLine = "Nodes: this is a command node with 1 connected node (list_nodes).";
+    const service = new NativeAgentService(storage, refusingInvoke, {
+      provider: async () => provider.provider,
+      beginCoordinatorTurn: mock(() => () => undefined),
+      coordinatorNodeContext: async () => nodeLine,
+    });
+    const coordinators = new CoordinatorService(storage, () => ({
+      enabled: true,
+      running: true,
+      error: null,
+    }));
+    const id = ORKESTRATOR_WORKSPACE_ID;
+    try {
+      const { workspace } = await coordinators.ensure(id);
+      const main = workspace.conversations[0]!;
+      await coordinators.assignConversationAgent(id, main.id, "codex");
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, main.id),
+        agent: "codex",
+        logicalSessionKey: main.logicalSessionKey,
+        requestId: "home-main",
+        machineFilter: ["bk_selected"],
+        prompt: "Plan work",
+      });
+      const mainPrompt = String(provider.send.mock.calls[0]![1]);
+      expect(mainPrompt).toContain("You are Orkestrator, the top-level coordinator");
+      expect(mainPrompt).toContain("resolve_project_coordinator");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(id))?.conversations[0]
+          ?.homeMachineFilter,
+      ).toEqual(["bk_selected"]);
+      expect(mainPrompt).not.toContain(nodeLine);
+      expect(mainPrompt).not.toContain("create_ticket");
+      expect(mainPrompt).not.toContain("start_build_pipeline");
+
+      const created = await coordinators.createConversation(id);
+      const side = created.workspace.conversations.find((item) => item.role === "side")!;
+      expect(side).toBeDefined();
+      await coordinators.assignConversationAgent(id, side.id, "codex");
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, side.id),
+        agent: "codex",
+        logicalSessionKey: side.logicalSessionKey,
+        requestId: "home-side",
+        prompt: "Think it through",
+      });
+      const sidePrompt = String(provider.send.mock.calls[1]![1]);
+      expect(sidePrompt).toContain(`You are ${side.title}, a side agent beside Orkestrator`);
+      expect(sidePrompt).not.toContain("You are Orkestrator, the top-level coordinator");
+      expect(sidePrompt).not.toContain("resolve_project_coordinator");
+      expect(sidePrompt).not.toContain(nodeLine);
+
+      const homeFilters = async () =>
+        Object.fromEntries(
+          ((await storage.coordinators.getCoordinatorWorkspace(id))?.conversations ?? []).map(
+            (conversation) => [conversation.id, conversation.homeMachineFilter],
+          ),
+        );
+      // A side conversation's filter is never recorded, and main's is untouched.
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, side.id),
+        agent: "codex",
+        logicalSessionKey: side.logicalSessionKey,
+        requestId: "home-side-filtered",
+        machineFilter: ["bk_side"],
+        prompt: "Look elsewhere",
+      });
+      expect(await homeFilters()).toEqual({ [main.id]: ["bk_selected"], [side.id]: undefined });
+      // A mail turn on main is not the user's selection either.
+      await (
+        service as unknown as {
+          dispatchPromptInternal: (
+            input: DispatchNativeAgentPromptInput,
+            prepare: undefined,
+            persistAmbiguousDispatch: boolean,
+            mailInject: boolean,
+          ) => Promise<unknown>;
+        }
+      ).dispatchPromptInternal(
+        {
+          environmentId: coordinatorRuntimeId(workspace.id, main.id),
+          agent: "codex",
+          logicalSessionKey: main.logicalSessionKey,
+          requestId: "home-mail",
+          machineFilter: ["bk_mail"],
+          prompt: "Mail arrived",
+        },
+        undefined,
+        true,
+        true,
+      );
+      expect(provider.send).toHaveBeenCalledTimes(4);
+      expect((await homeFilters())[main.id]).toEqual(["bk_selected"]);
+      // A user turn from a client that sends no filter means all machines.
+      await service.dispatchPrompt({
+        environmentId: coordinatorRuntimeId(workspace.id, main.id),
+        agent: "codex",
+        logicalSessionKey: main.logicalSessionKey,
+        requestId: "home-main-unfiltered",
+        prompt: "Everything",
+      });
+      expect((await homeFilters())[main.id]).toEqual([]);
+    } finally {
+      await service.shutdown();
+      await removeStorage(storage, dataDir);
+    }
+  });
+
   test("derives coordinator authority, prepends context once, and uses turn admission", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "orkestrator-native-coordinator-"));
     const storage = await createStorage(dataDir);
@@ -2815,7 +2994,9 @@ describe("NativeAgentService", () => {
     });
     const checkout = path.join(dataDir, "checkout");
     await fs.mkdir(checkout);
-    const project = await storage.addProject(createProject("remote", checkout));
+    const project = await storage.addProject(
+      createProject("https://github.com/acme/remote.git", checkout),
+    );
     const now = new Date(0).toISOString();
     await storage.coordinators.mutateCoordinatorWorkspace(project.id, () => ({
       version: COORDINATOR_WORKSPACE_VERSION,
@@ -2876,6 +3057,7 @@ describe("NativeAgentService", () => {
       provider: async () => provider.provider,
       beginCoordinatorTurn: admit,
       coordinatorDelegationAvailable: delegationFor,
+      coordinatorNodeContext: async () => "Nodes: project node directives.",
     });
     try {
       const runtimeId = coordinatorRuntimeId("coordinator-1", "conversation-1");
@@ -2911,6 +3093,8 @@ describe("NativeAgentService", () => {
       expect(sent).toContain(`Commit: ${"a".repeat(40)}`);
       // The project by name and checkout, not only its id.
       expect(sent).toContain(`Project: remote at ${checkout} (id ${project.id})\n`);
+      // A project coordinator keeps its node directives; only home drops them.
+      expect(sent).toContain("Nodes: project node directives.");
       // Nothing is open, so nothing is said about open work.
       expect(sent).not.toContain("Waiting on");
       // A coordinator that can delegate is told, in the same breath, that
@@ -3027,14 +3211,21 @@ describe("NativeAgentService", () => {
           headCommit: null,
         },
       }));
-      await service.dispatchPrompt({
+      await storage.patchRepositorySettings(project.id, { authorizedMerge: "on-request" });
+      await service.dispatchIntent({
         environmentId: runtimeId,
         agent: "codex",
         logicalSessionKey: "coordinator-coordinator-1:conversation-1",
         requestId: "request-unknown-base",
-        prompt: "Inspect unknown base",
+        prompt: "Merge PR #42",
+        userInteraction: true,
       });
       const sentUnknownBase = provider.send.mock.calls[2]![1];
+      expect(sentUnknownBase).toContain("Authorized merge is On request");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBe("https://github.com/acme/remote/pull/42");
       expect(sentUnknownBase).toContain("Branch: unknown");
       expect(sentUnknownBase).toContain("Commit: unknown");
       // A detached checkout no longer blocks launches from the base branch.
@@ -3085,6 +3276,10 @@ describe("NativeAgentService", () => {
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
           ?.lastTurnOrigin,
       ).toBe("mail");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBeUndefined();
       // A mail turn keeps the user's last prompt time (the "Most recent" order).
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
@@ -3131,6 +3326,7 @@ describe("NativeAgentService", () => {
           lastTurnOrigin: conversation.lastTurnOrigin,
           lastTurnStartedAt: conversation.lastTurnStartedAt,
           lastUserTurnStartedAt: conversation.lastUserTurnStartedAt,
+          requestedMergeUrl: conversation.requestedMergeUrl,
         };
       };
       const afterMail = await turnAuthority();
@@ -3155,6 +3351,8 @@ describe("NativeAgentService", () => {
         lastTurnOrigin: "user" as const,
         lastTurnStartedAt: "2026-11-01T00:00:00.000Z",
         lastUserTurnStartedAt: "2026-11-01T00:00:00.000Z",
+        // A withdrawn mail send would clear it; the merge request survives.
+        requestedMergeUrl: "https://github.com/acme/app/pull/7",
       };
       await storage.coordinators.mutateCoordinatorWorkspace(project.id, (workspace) => ({
         ...workspace!,
@@ -3184,8 +3382,13 @@ describe("NativeAgentService", () => {
         agent: "codex",
         logicalSessionKey: "coordinator-coordinator-1:conversation-1",
         requestId: "request-without-delegation",
-        prompt: "Inspect without workers",
+        // A direct-looking request sent without user interaction grants nothing.
+        prompt: "Merge PR #42",
       });
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBeUndefined();
       const sentWithoutDelegation = provider.send.mock.calls[4]![1];
       expect(sentWithoutDelegation).not.toContain("launch_environment");
       expect(sentWithoutDelegation).toContain(

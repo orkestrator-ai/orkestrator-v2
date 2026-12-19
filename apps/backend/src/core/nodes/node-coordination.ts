@@ -223,6 +223,7 @@ export class NodeCoordination {
   private recoveryTimer: ReturnType<typeof setInterval> | undefined;
   private unsubscribeNodes: (() => void) | undefined;
   private unsubscribeKanban: (() => void) | undefined;
+  private unsubscribeLocations: (() => void) | undefined;
   private unsubscribeProjects: (() => void) | undefined;
   private ticketSyncTimer: ReturnType<typeof setInterval> | undefined;
   private readonly pollSchedule: NodePollSchedule;
@@ -375,6 +376,7 @@ export class NodeCoordination {
     this.unsubscribeNodes?.();
     this.unsubscribeKanban?.();
     this.unsubscribeProjects?.();
+    this.unsubscribeLocations?.();
     this.collector.dispose();
     this.ticketSync.dispose();
     this.linearSync.dispose();
@@ -526,6 +528,14 @@ export class NodeCoordination {
     // a change queued for a command node is announced to it (leaf). Test
     // fixtures may hand in partial services, hence the optional calls.
     this.unsubscribeKanban = storage.addResourceChangeListener?.((change) => {
+      if (change.resource === "project" && !change.deleted && this.copies.hasRecords()) {
+        void Promise.all([nodes.selfIdentity(), storage.getProject(change.id)])
+          .then(([id, project]) => {
+            if (project?.localPath)
+              this.copies.refreshLocations(id, new Map([[change.id, project.localPath]]));
+          })
+          .catch(() => undefined);
+      }
       if (change.resource !== "kanban") return;
       if (nodes.mode?.() === "command") this.ticketSync.noteLocalChange(change.id);
       if (!nodes.listControllers?.().length) return;
@@ -609,6 +619,9 @@ export class NodeCoordination {
         if (record.actionRequestId) void this.notifyCopyFinished(record);
       },
     });
+    this.unsubscribeLocations = portal.readModel.onCheckoutLocations?.((id, locations) =>
+      this.copies.refreshLocations(id, locations),
+    );
     portal.afterRouted = async (nodeId, command, args, result) => {
       // A coordinator's launch creates through `create_controller_environment`.
       const input =

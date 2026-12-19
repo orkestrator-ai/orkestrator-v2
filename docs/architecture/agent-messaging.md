@@ -530,10 +530,12 @@ A withdrawn native send returns its queue item to the head only when this
 attempt reserved it. A reservation an earlier attempt left (one whose
 acknowledgement was lost, say) may already have reached the provider, so it
 stays in flight under the same request ID until it is retried and reconciled.
-A withdrawn coordinator send puts back the turn origin and timestamps its
-admission recorded, unless a later attempt has replaced them. Nothing withdrawn
-names the environment: the first-prompt naming intent, and the tmux
-first-prompt claim, are committed only once the prompt is sent or typed.
+A withdrawn coordinator send puts back the turn origin, timestamps, requested
+merge and home machine selection its admission recorded, unless a later attempt
+has replaced them, so a send that never reached the provider leaves no merge
+authority behind. Nothing withdrawn names the environment: the first-prompt
+naming intent, and the tmux first-prompt claim, are committed only once the
+prompt is sent or typed.
 
 **Presence.** Native inject uses `mailInjectPresence` (queue, focused draft,
 pending dispatch, environment readiness, then turn activity). Drain admits

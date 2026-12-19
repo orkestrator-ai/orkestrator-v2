@@ -187,6 +187,22 @@ describe("a prompt queue mutation touches one row", () => {
     expect((await storage.getNativeAgentSession(SESSION))?.pendingSteer).toBeUndefined();
   });
 
+  test("a home message under another machine selection waits for its own turn", async () => {
+    const other = { id: "m1", text: "first", machineFilter: ["bk_b"] };
+    const same = { id: "m2", text: "second", machineFilter: ["bk_a", "bk_c"] };
+    const { storage } = await seeded({ [KEY]: record(KEY, "e1", [other, same]) });
+    await expect(
+      storage.reservePromptQueueSteer(SESSION, "m1", "run-1", { machineFilter: ["bk_a"] }),
+    ).rejects.toThrow("different machine selection");
+    expect(await storage.getPromptQueue(KEY)).toEqual(record(KEY, "e1", [other, same]));
+    expect((await storage.getNativeAgentSession(SESSION))?.pendingSteer).toBeUndefined();
+    // Order does not matter; the same machines steer.
+    const pending = await storage.reservePromptQueueSteer(SESSION, "m2", "run-1", {
+      machineFilter: ["bk_c", "bk_a"],
+    });
+    expect(pending?.requestId).toBe("m2");
+  });
+
   test.each<[string, (storage: StorageService) => Promise<unknown>]>([
     ["a whole-list save", (s) => s.savePromptQueue(KEY, "e1", [{ id: "m9" }], 1)],
     ["an append", (s) => s.enqueuePromptQueueMessage(KEY, "e1", { id: "m9" })],

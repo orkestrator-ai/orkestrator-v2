@@ -1,3 +1,4 @@
+import { requestedProjectMerge, turnMayRequestMerge } from "../coordinator/index.js";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import { beginCapabilityTurn } from "../capabilities/index.js";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
@@ -51,8 +52,10 @@ import {
   ProviderUnavailableError,
 } from "./service-shared.js";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   stripCoordinatorContext,
   coordinatorConversationIdFromRuntimeId,
+  coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
 import {
   insertUserCommandContext,
@@ -216,6 +219,8 @@ interface CoordinatorTurnWrite {
     lastTurnOrigin?: "user" | "mail";
     lastTurnStartedAt?: string;
     lastUserTurnStartedAt?: string;
+    requestedMergeUrl?: string;
+    homeMachineFilter?: readonly string[];
   };
 }
 
@@ -959,10 +964,12 @@ export class NativeAgentPromptDispatch {
     const active = await resolved.provider.activeSteerRun(resolved.session.providerSessionId);
     if (active.state === "idle") return { outcome: "idle" };
     if (active.state !== "running") throw new Error("The active turn is not ready to steer");
+    const machineFilter = await this.homeMainMachineFilter(resolved.session.environmentId);
     const pending = await this.host.storage.reservePromptQueueSteer(
       resolved.key,
       input.messageId,
       active.runId,
+      machineFilter ? { machineFilter } : {},
     );
     if (!pending) return null;
     const outcome = await this.dispatchPersistedSteer(
@@ -973,6 +980,26 @@ export class NativeAgentPromptDispatch {
     );
     this.host.projections.invalidateProjection(resolved.key);
     return outcome;
+  }
+
+  /**
+   * The machine filter the home main conversation's running turn uses, or
+   * undefined for any other conversation. Only an admitted user turn changes
+   * it, so a queued message sent under another selection must not be steered
+   * into this turn.
+   */
+  private async homeMainMachineFilter(
+    environmentId: string,
+  ): Promise<readonly string[] | undefined> {
+    const coordinatorId = coordinatorIdFromRuntimeId(environmentId);
+    const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
+    if (!coordinatorId || !conversationId) return undefined;
+    const workspace =
+      await this.host.storage.coordinators.getCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID);
+    if (workspace?.id !== coordinatorId) return undefined;
+    const conversation = workspace.conversations.find((entry) => entry.id === conversationId);
+    if (conversation?.role !== "main") return undefined;
+    return Array.isArray(conversation.homeMachineFilter) ? conversation.homeMachineFilter : [];
   }
 
   /**
@@ -1278,6 +1305,8 @@ export class NativeAgentPromptDispatch {
     const goalCarrier =
       recovery || goalText === undefined ? undefined : queuedGoalCarrier(goalText, goalRequestId);
     input = await this.host.trustedSessionInput(input, !mailInject && !recovery);
+    const userPrompt =
+      input.owner?.kind === "coordinator" ? stripCoordinatorContext(input.prompt) : "";
     const coordinatorContextRevision =
       input.owner?.kind === "coordinator"
         ? Number(input.prompt.match(/Repository context revision: (\d+)/)?.[1] ?? Number.NaN)
@@ -1292,9 +1321,10 @@ export class NativeAgentPromptDispatch {
         : isProjectHomeEnvironment(home)
           ? home!.projectId
           : undefined;
-    const releaseCoordinatorTurn = checkoutProjectId
-      ? await this.host.options.beginCoordinatorTurn?.(checkoutProjectId)
-      : undefined;
+    const releaseCoordinatorTurn =
+      checkoutProjectId && checkoutProjectId !== ORKESTRATOR_WORKSPACE_ID
+        ? await this.host.options.beginCoordinatorTurn?.(checkoutProjectId)
+        : undefined;
     try {
       if (isProjectHomeEnvironment(home))
         await reconcileProjectHomeEnvironment(home!, this.host.storage);
@@ -1879,6 +1909,15 @@ export class NativeAgentPromptDispatch {
             }
             if (input.owner?.kind === "coordinator") {
               const owner = input.owner;
+              const requestedMergeUrl = turnMayRequestMerge({
+                userInteraction: input.userInteraction === true,
+                mailInject,
+                recovery,
+                pendingDispatch: Boolean(durable.pendingDispatch),
+                signInResend: Boolean(input.signInResendOf),
+              })
+                ? await requestedProjectMerge(this.host.storage, owner.projectId, userPrompt)
+                : undefined;
               const conversationId = coordinatorConversationIdFromRuntimeId(input.environmentId);
               const startedAt = new Date(this.host.now()).toISOString();
               // The user's own device's zone, for self-timers' absolute times.
@@ -1887,6 +1926,12 @@ export class NativeAgentPromptDispatch {
                   ? input.clientTimeZone
                   : undefined;
               const origin = userTurn ? ("user" as const) : ("mail" as const);
+              // Only an admitted user turn changes the directory.
+              // A queued request must not redirect the turn still running.
+              const writesHomeMachineFilter = (conversation: { role?: string }) =>
+                userTurn &&
+                owner.projectId === ORKESTRATOR_WORKSPACE_ID &&
+                conversation.role === "main";
               await this.host.storage.coordinators.mutateCoordinatorWorkspace(
                 owner.projectId,
                 (workspace) => {
@@ -1906,6 +1951,10 @@ export class NativeAgentPromptDispatch {
                       lastTurnOrigin: current.lastTurnOrigin,
                       lastTurnStartedAt: current.lastTurnStartedAt,
                       lastUserTurnStartedAt: current.lastUserTurnStartedAt,
+                      requestedMergeUrl: current.requestedMergeUrl,
+                      ...(writesHomeMachineFilter(current)
+                        ? { homeMachineFilter: current.homeMachineFilter }
+                        : {}),
                     },
                   };
                   return {
@@ -1914,8 +1963,12 @@ export class NativeAgentPromptDispatch {
                       conversation.id === conversationId
                         ? {
                             ...conversation,
+                            requestedMergeUrl,
                             lastTurnOrigin: origin,
                             lastTurnStartedAt: startedAt,
+                            ...(writesHomeMachineFilter(conversation)
+                              ? { homeMachineFilter: input.machineFilter ?? [] }
+                              : {}),
                             // Mail turns keep the user's last prompt time
                             // (the sidebar's "Most recent" project order).
                             lastUserTurnStartedAt: userTurn

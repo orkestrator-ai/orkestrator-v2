@@ -344,10 +344,11 @@ describe("coordinator read-only conformance", () => {
     expect(COORDINATOR_PR_RULE).toContain(
       "A pipeline environment (one a build pipeline runs, from start_build_pipeline or a Build button) has its own PR step",
     );
-    // It also says how a raised PR is followed, and that merging is the user's.
+    // It also says how a raised PR is followed, and where merging is authorized.
     expect(COORDINATOR_PR_RULE).toContain("You are woken when a pull request you raised opens");
     expect(COORDINATOR_PR_RULE).toContain("call resolve_conflicts");
-    expect(COORDINATOR_PR_RULE).toContain("Never merge a pull request");
+    expect(COORDINATOR_PR_RULE).toContain("Follow Authorized merge");
+    expect(COORDINATOR_PR_RULE).toContain("becomes ready, merges or closes");
     // The worker is told the same, whatever the coordinator's prompt says.
     expect(COORDINATOR_WORKER_NO_PR_INSTRUCTION).toContain("Do not open a pull request");
     expect(COORDINATOR_WORKER_NO_PR_INSTRUCTION).toContain("even if the prompt below asks");

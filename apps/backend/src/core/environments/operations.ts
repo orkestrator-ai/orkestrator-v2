@@ -163,6 +163,19 @@ export class EnvironmentOperations {
     return result;
   }
 
+  private readonly movingProjects = new Set<string>();
+
+  assertProjectStationary(projectId: string): void {
+    if (this.movingProjects.has(projectId)) throw new Error("The project folder is being moved.");
+  }
+
+  beginProjectMove(projectId: string): () => void {
+    this.assertProjectStationary(projectId);
+    if (this.projectHomeEnsures.has(projectId)) throw new Error("The project home is opening.");
+    this.movingProjects.add(projectId);
+    return () => this.movingProjects.delete(projectId);
+  }
+
   // Project homes and allowlist applies
 
   /** Joins the project's in-flight project-home ensure, or begins one. */
@@ -170,6 +183,7 @@ export class EnvironmentOperations {
     projectId: string,
     ensure: () => Promise<EnsureProjectHomeResult>,
   ): Promise<EnsureProjectHomeResult> {
+    this.assertProjectStationary(projectId);
     return dedupe(this.projectHomeEnsures, projectId, ensure);
   }
 

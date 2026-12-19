@@ -10,6 +10,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/server";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   COORDINATOR_ASYNC_CONTRACT,
   COORDINATOR_MESSAGING_OFF_NOTE,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
@@ -23,6 +24,7 @@ import {
   coordinatorIdFromRuntimeId,
   type CoordinatorTurnOrigin,
 } from "@orkestrator/protocol/coordinator";
+import { homeProjectTools, HOME_TOOLS } from "./home-projects.js";
 import type { CoordinatorPollGuard } from "./poll-guard.js";
 import type { ControlMcpCaller } from "./caller.js";
 import { registerCoordinatorWorkflowTools } from "./coordinator-tools.js";
@@ -138,7 +140,10 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
 ]);
-export const COORDINATOR_CAPABILITIES = new Set(COORDINATOR_TOOL_CAPABILITY.values());
+export const COORDINATOR_CAPABILITIES = new Set([
+  ...COORDINATOR_TOOL_CAPABILITY.values(),
+  "home-projects",
+]);
 
 /**
  * Coordinator tools that were removed, with what does the same job now.
@@ -184,9 +189,11 @@ export function coordinatorRoleCapabilities(role: "main" | "side"): string[] {
 
 /** Whether a coordinator scope may call `tool` (listed and granted). */
 export function coordinatorToolGranted(
-  scope: Pick<CoordinatorControlScope, "capabilities">,
+  scope: Pick<CoordinatorControlScope, "capabilities" | "projectId">,
   tool: string,
 ): boolean {
+  if (scope.projectId === ORKESTRATOR_WORKSPACE_ID)
+    return scope.capabilities.includes("home-projects") && HOME_TOOLS.has(tool);
   const required = COORDINATOR_TOOL_CAPABILITY.get(tool);
   return Boolean(required && scope.capabilities.includes(required));
 }
@@ -198,6 +205,8 @@ export type CoordinatorControlScope = {
   conversationId: string;
   mailboxIncarnationId: string;
   capabilities: readonly string[];
+  /** From the revalidated workspace, never a credential or tool argument. */
+  homeMachineFilter?: readonly string[];
   /**
    * The origin of the turn this call stands for, when that is not the
    * conversation's newest turn: a scheduled fire carries the origin of the
@@ -283,6 +292,13 @@ export async function createControlMcp(
   pollGuard?: CoordinatorPollGuard,
   operatorCaller?: (messagingEnabled: boolean) => ControlMcpCaller,
 ): Promise<McpServer> {
+  if (coordinatorScope?.projectId === ORKESTRATOR_WORKSPACE_ID) {
+    return homeProjectTools(
+      invoke,
+      coordinatorScope.capabilities.includes("home-projects"),
+      coordinatorScope.homeMachineFilter,
+    );
+  }
   const config = await invoke<unknown>("get_config");
   const messagingEnabled =
     isRecord(config) &&

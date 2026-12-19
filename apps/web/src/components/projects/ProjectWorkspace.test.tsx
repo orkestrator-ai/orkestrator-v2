@@ -4,6 +4,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { configStore, projectStore, uiStore } from "@/stores";
 import { kanbanStore } from "@/stores/kanbanStore";
 import type { Project } from "@/types";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { ProjectWorkspace } from "./ProjectWorkspace";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -85,4 +86,20 @@ test("Scheduling tab shows the project's schedules in its own panel", () => {
     cleanup();
     config.setState({ hasLoaded: previous.hasLoaded, config: previous.config });
   }
+});
+
+test("Orkestrator opens its coordinator on any tab, with no project record or checkout", () => {
+  // The reserved id is never in the project list, and the tab left over from
+  // the last project (here Home) must not route it to a project view.
+  appCommandStore(uiStore).setState({ projectBoardTab: "home" });
+  appCommandStore(projectStore).setState({
+    projects: [],
+    hasLoaded: true,
+    isLoading: false,
+    error: null,
+  });
+  renderInAppCommandScope(<ProjectWorkspace projectId={ORKESTRATOR_WORKSPACE_ID} />);
+  expect(document.getElementById("project-panel-home") === null).toBe(true);
+  expect(screen.queryByText(/no project with this id/) === null).toBe(true);
+  expect(screen.queryByText(/Set a local checkout/) === null).toBe(true);
 });

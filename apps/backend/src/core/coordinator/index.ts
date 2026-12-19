@@ -97,6 +97,7 @@ export type {
 } from "./remote.js";
 export { coordinatorRepairJob } from "./repair-job.js";
 export { CoordinatorRequestFlights } from "./request-flights.js";
+export { coordinatorLocation, orkestratorHomeRules } from "./location.js";
 export { coordinatorResearchLine, loadCoordinatorResearch } from "./research-context.js";
 export {
   multiReviewButtonStart,
@@ -138,3 +139,4 @@ export {
   selectCoordinatorWorkflowsToClear,
 } from "./workflow-retention.js";
 export { coordinatorProviderQualifications } from "./providers.js";
+export { requestedProjectMerge, turnMayRequestMerge } from "./merge-request.js";

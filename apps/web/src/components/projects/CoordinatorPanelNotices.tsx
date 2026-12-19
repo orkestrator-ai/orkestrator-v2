@@ -106,10 +106,11 @@ export function CoordinatorIsolationBadge({
   tier,
 }: {
   projectPath: string;
-  contextRevision: number;
+  contextRevision: number | undefined;
   platform: string | null;
   tier: CoordinatorReadOnlyTier | null;
 }) {
+  const home = contextRevision === undefined;
   const caution = tier !== null && tier !== "enforced";
   const Icon = caution ? ShieldAlert : LockKeyhole;
   const tierLabel = tier ? COORDINATOR_TIER_LABELS[tier] : null;
@@ -126,7 +127,9 @@ export function CoordinatorIsolationBadge({
           )}
         >
           <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate max-sm:sr-only">Changes run in isolated environments</span>
+          <span className="truncate max-sm:sr-only">
+            {home ? "Orkestrator · Read-only" : "Changes run in isolated environments"}
+          </span>
           {tierLabel ? (
             <span
               data-coordinator-tier-pill={tier}
@@ -148,8 +151,9 @@ export function CoordinatorIsolationBadge({
         data-coordinator-isolation-details
       >
         <p>
-          The Coordinator reads this checkout but never changes it. Builds, fixes and other changes
-          run in build pipelines or prompt environments.
+          {home
+            ? "Orkestrator starts in your home directory on the command node."
+            : "The Coordinator reads this checkout but never changes it. Builds, fixes and other changes run in build pipelines or prompt environments."}
         </p>
         {tier && platform ? (
           <p className={caution ? "text-amber-200" : "text-success"}>
@@ -162,12 +166,14 @@ export function CoordinatorIsolationBadge({
           Coordinator safety level in Settings
         </DropdownMenuItem>
         <p className="break-all text-muted-foreground">
-          Checkout: <code>{projectPath}</code>
+          {home ? "Home" : "Checkout"}: <code>{projectPath}</code>
         </p>
-        <p className="text-muted-foreground">
-          Context revision r{contextRevision}. It increases when the branch or HEAD changes, so
-          earlier analysis may describe an older revision.
-        </p>
+        {!home && (
+          <p className="text-muted-foreground">
+            Context revision r{contextRevision}. It increases when the branch or HEAD changes, so
+            earlier analysis may describe an older revision.
+          </p>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

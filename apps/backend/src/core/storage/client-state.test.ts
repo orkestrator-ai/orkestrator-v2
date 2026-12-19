@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { describe, expect, test } from "bun:test";
 import type { ProjectGitStatus } from "@orkestrator/protocol/coordinator";
 import type { CoordinatorPaneLayout } from "@orkestrator/protocol/coordinator-pane-layout";
@@ -319,6 +320,23 @@ describe("client state commands", () => {
         offer: false,
         reason: "blocked",
       });
+    });
+  });
+
+  test("Orkestrator has independent tab groups without a project checkout", async () => {
+    await withCommands({}, async (call, projectId) => {
+      await call("save_coordinator_pane_layout", {
+        projectId: ORKESTRATOR_WORKSPACE_ID,
+        layout: layout(["main"]),
+        expectedRevision: 0,
+      });
+      expect(
+        await call("get_coordinator_pane_layout", { projectId: ORKESTRATOR_WORKSPACE_ID }),
+      ).toMatchObject({ revision: 1 });
+      expect(await call("get_coordinator_pane_layout", { projectId })).toBeNull();
+      await expect(
+        call("check_coordinator_upstream_merge", { projectId: ORKESTRATOR_WORKSPACE_ID }),
+      ).rejects.toThrow("Project not found");
     });
   });
 

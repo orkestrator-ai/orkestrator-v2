@@ -38,7 +38,7 @@ describe("GET /servers", () => {
 
   test("returns server list and the cwd that was used", async () => {
     process.env.CWD = "/fake/project";
-    mockGetMcpServerInfo.mockImplementationOnce(async (cwd) => [
+    mockGetMcpServerInfo.mockImplementationOnce(async () => [
       { name: "github", type: "stdio", command: "node", source: "global" },
       { name: "remote", type: "http", url: "https://example.com", source: "project" },
     ]);

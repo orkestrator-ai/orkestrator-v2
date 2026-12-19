@@ -1343,8 +1343,14 @@ export class NativeAgentProgressiveTranscript {
       input.agent,
       input.logicalSessionKey,
     );
-    // The session's projection epoch as this read starts; see `scheduleHydration`.
-    const startedEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
+    /*
+     * The session's epoch as this read starts. An invalidation while the
+     * provider read is in flight drops every recovery entry and preview-fill
+     * answer and gives the covering read a trailing re-read, so a snapshot
+     * from before it must not schedule recovery: that would re-measure and
+     * re-read the old history.
+     */
+    const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
     const previous = this.progressiveTranscriptCache.get(key);
@@ -1414,16 +1420,16 @@ export class NativeAgentProgressiveTranscript {
       this.progressiveSourceTokens.set(key, snapshot.sourceToken);
     else this.progressiveSourceTokens.delete(key);
     /*
-     * An invalidation since this read started (a new provider revision, a
-     * dispatch) dropped the session's recovery bookkeeping, and the covering
-     * read that follows it schedules for what the provider holds now. This
-     * read's preview predates that, so it must not schedule a recovery or
-     * measure the window again for a revision already superseded.
+     * A read whose session was invalidated (or its epoch otherwise moved)
+     * while the source answered holds a snapshot of the old history: the
+     * invalidation already dropped that history's recovery, and the next read
+     * schedules one for the current source. Recovering, or even measuring the
+     * preview, for the stale snapshot is wasted work.
      */
     const scheduleHydration = (directPagingAdopted: boolean) =>
       !input.seedSession &&
       !input.firstWindow &&
-      (this.context.projectionEpochs.get(sessionKey) ?? 0) === startedEpoch &&
+      (this.context.projectionEpochs.get(sessionKey) ?? 0) === startEpoch &&
       this.scheduleIncompleteProgressiveHydration(
         input,
         key,

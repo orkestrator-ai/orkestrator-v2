@@ -385,7 +385,7 @@ describe("renewing and rebinding node scopes", () => {
       expect(h.manager.rebindWorkspace).not.toHaveBeenCalled();
       jest.advanceTimersByTime(helloDelayMs - DIRECT_GRACE_MS);
       await until(() => w.sent.length === 1);
-      // The upgrade names its new path, which the preload reports as the route.
+      // The rebind names the route its invokes now take (the preload's openRoute).
       expect(w.sent).toEqual([
         ["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a", path: "direct" }],
       ]);

@@ -11,7 +11,7 @@ import { runCommand } from "../shell.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import { StorageService, createEnvironment, createProject } from "../storage/service.js";
 import { CoordinatorService } from "../coordinator/service.js";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { ORKESTRATOR_WORKSPACE_ID, coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import type { CommandContext } from "./context.js";
 import type { Environment } from "../models.js";
 import * as pty from "../pty.js";
@@ -149,6 +149,35 @@ test("coordinator launches require an open conversation and an existing project 
   launch.release?.();
   await coordinator.closeConversation(environment.projectId, conversation.id);
   await expect(resolveUserCommandLaunch(context, id)).rejects.toThrow("closed");
+});
+
+test("Orkestrator home `!` commands run in the home directory, and closing the conversation refuses them", async () => {
+  const coordinator = new CoordinatorService(storage, () => ({
+    enabled: true,
+    running: true,
+    error: null,
+  }));
+  const snapshot = await coordinator.ensure(ORKESTRATOR_WORKSPACE_ID);
+  expect(await storage.getProject(ORKESTRATOR_WORKSPACE_ID)).toBeNull();
+  const conversation = snapshot.workspace.conversations[0]!;
+  const id = coordinatorRuntimeId(snapshot.workspace.id, conversation.id);
+  const launch = await resolveUserCommandLaunch(context, id);
+  expect(launch).toMatchObject({ target: "project-checkout", cwd: os.homedir() });
+  launch.release?.();
+
+  // Closing the conversation while account setup is awaiting still refuses
+  // the launch: the post-setup recheck reads the live conversation again.
+  const account = spyOn(accounts, "activeAgentAccountShellEnvironment").mockImplementation(
+    async () => {
+      await coordinator.closeConversation(ORKESTRATOR_WORKSPACE_ID, conversation.id);
+      return {};
+    },
+  );
+  try {
+    await expect(resolveUserCommandLaunch(context, id)).rejects.toThrow("unavailable");
+  } finally {
+    account.mockRestore();
+  }
 });
 
 test("container launch uses a private in-container session and identity", async () => {

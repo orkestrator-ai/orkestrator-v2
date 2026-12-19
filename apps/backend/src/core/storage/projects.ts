@@ -790,6 +790,78 @@ export class ProjectsRepository {
     });
   }
 
+  /** Publish the checkout, project home and coordinator paths together under their leases. */
+  async commitProjectMove(
+    projectId: string,
+    expectedPath: string,
+    to: string,
+    owners: ReadonlySet<string>,
+  ): Promise<{ notifyError?: unknown }> {
+    return this.enqueueProjectMutation(() =>
+      this.enqueueEnvironmentMutation(async (): Promise<{ notifyError?: unknown }> => {
+        await this.assertProjectEditable(projectId);
+        const project = await this.getProject(projectId);
+        if (!project || project.localPath !== expectedPath)
+          throw new Error("The project's local path changed during the move.");
+        const environments = await this.getEnvironmentsByProject(projectId);
+        if (
+          environments.length !== owners.size ||
+          environments.some(
+            (env) =>
+              !owners.has(env.id) ||
+              (env.status !== "stopped" && env.status !== "error") ||
+              env.lifecycleOperation ||
+              env.deletionRequestedAt ||
+              env.agentActivityState === "working" ||
+              env.agentActivityState === "waiting",
+          )
+        )
+          throw new Error("The project's environments changed during the move. Try again.");
+        if (
+          (await this.loadProjects()).some(
+            (other) => other.id !== projectId && other.localPath === to,
+          )
+        )
+          throw new Error("Another project uses the destination.");
+        const homes = environments
+          .filter((env) => env.projectHome || env.worktreePath === expectedPath)
+          .map((env) => ({ ...env, worktreePath: to }));
+        // atomically() buffers row edits as whole stores. Keep row semantics
+        // by reading under all three leases and committing synchronously.
+        return this.repos.coordinators.enqueueCoordinatorMutation(async () => {
+          const store = await this.repos.coordinators.loadCoordinatorStore();
+          const status = store.workspaces[projectId]?.repositoryStatus;
+          this.context.database.transaction(() => {
+            if (status) {
+              status.repositoryRoot = to;
+              status.revision++;
+              store.revision++;
+              this.context.saveJsonNow(this.files.coordinatorsFile(), store);
+            }
+            this.saveProject({
+              ...project,
+              localPath: to,
+              gitUrl: project.gitUrl === expectedPath ? to : project.gitUrl,
+            });
+            for (const home of homes) this.saveEnvironment(home);
+          });
+          // Committed. A notification failure is reported, never mistaken for
+          // a failed transaction that the caller would roll back.
+          try {
+            this.context.changes.announce("project", projectId);
+            for (const home of homes)
+              this.context.changes.announce("environment", home.id, projectId);
+            if (store.workspaces[projectId])
+              this.context.changes.announce("coordinator", projectId, projectId);
+            return {};
+          } catch (notifyError) {
+            return { notifyError };
+          }
+        });
+      }),
+    );
+  }
+
   async updateProject(
     projectId: string,
     updates: Partial<Pick<Project, "name" | "gitUrl" | "localPath" | "folder" | "icon">>,

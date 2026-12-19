@@ -1,3 +1,4 @@
+import { coordinatorLocation } from "./location.js";
 import {
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
@@ -38,7 +39,7 @@ export type CoordinatorRuntimeResolution =
       conversationId: string;
       workspace: CoordinatorWorkspace;
       conversation: CoordinatorConversation & { agent: AgentPlatform };
-      project: Project;
+      project: Pick<Project, "localPath">;
     };
 
 /**
@@ -104,7 +105,7 @@ export async function resolveCoordinatorRuntime(
     return { status: "unavailable", coordinatorId, reason: "unsupported-agent" };
   }
 
-  const project = await storage.getProject(workspace.projectId);
+  const project = await coordinatorLocation(storage, workspace.projectId);
   if (!project?.localPath) {
     return { status: "unavailable", coordinatorId, reason: "checkout" };
   }

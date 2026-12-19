@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 
 import { MailDraftFocus } from "../src/core/mail-draft-focus.js";
 import { claudeTmuxDraftKey, TmuxSubmitHeldByDraftError } from "../src/core/tmux/draft-hold.js";
-import { createHandlers, encodeCwd, invoke, withFakeTmuxRuntime } from "./tmux-test-harness.js";
+import {
+  createHandlers,
+  encodeCwd,
+  invoke,
+  waitFor,
+  withFakeTmuxRuntime,
+} from "./tmux-test-harness.js";
 
 const carrier = renderAgentMailCarrier({
   version: 1,
@@ -136,6 +142,63 @@ describe("Claude tmux mail delivery", () => {
       focus.report("editor", 2, null);
       await invoke(handlers, "claude_tmux_submit_queued", { ...args, text: "now" }, context);
       expect(await fs.readFile(log, "utf8")).toContain("paste-buffer");
+
+      await invoke(handlers, "claude_tmux_stop", args, context);
+    });
+  });
+
+  test("a draft focused while tmux loads the paste buffer gets nothing pasted or entered", async () => {
+    const handlers = createHandlers();
+
+    await withFakeTmuxRuntime(async ({ environment, log, alive }) => {
+      const focus = new MailDraftFocus();
+      const context = {
+        storage: { getEnvironment: async () => environment, mailDraftFocus: focus },
+        emit: () => undefined,
+        appRoot: "",
+        resourceRoot: "",
+      };
+      const args = { tabId: "tab-loading", environmentId: environment.id };
+      const status = (await invoke(handlers, "claude_tmux_start", args, context)) as {
+        tmux_session: string;
+      };
+      const logBefore = await fs.readFile(log, "utf8");
+
+      // Both locks are taken and the first focus check has passed; the fake
+      // holds load-buffer open until the test releases it.
+      await fs.writeFile(path.join(alive, "load-buffer.barrier"), "");
+      const submission = invoke(
+        handlers,
+        "claude_tmux_submit_queued",
+        { ...args, text: "held back" },
+        context,
+      );
+      await waitFor(() => existsSync(path.join(alive, "load-buffer.started")));
+      focus.report("editor", 1, claudeTmuxDraftKey(environment.id, args.tabId));
+      await fs.writeFile(path.join(alive, "load-buffer.release"), "");
+      await expect(submission).rejects.toBeInstanceOf(TmuxSubmitHeldByDraftError);
+
+      const during = (await fs.readFile(log, "utf8")).slice(logBefore.length);
+      expect(during).toContain("load-buffer");
+      expect(during).not.toContain("paste-buffer");
+      expect(during).not.toContain("Enter");
+      expect(during).toContain(`delete-buffer -b claude-tmux-input-${status.tmux_session}`);
+      expect(existsSync(path.join(alive, `buffer-claude-tmux-input-${status.tmux_session}`))).toBe(
+        false,
+      );
+
+      // Released, one retry types the text once.
+      await fs.rm(path.join(alive, "load-buffer.barrier"));
+      focus.report("editor", 2, null);
+      await invoke(handlers, "claude_tmux_submit_queued", { ...args, text: "now" }, context);
+      const after = (await fs.readFile(log, "utf8")).slice(logBefore.length);
+      expect(after.match(/paste-buffer/g)).toHaveLength(1);
+      expect(
+        await fs.readFile(
+          path.join(alive, `buffer-claude-tmux-input-${status.tmux_session}`),
+          "utf8",
+        ),
+      ).toBe("now");
 
       await invoke(handlers, "claude_tmux_stop", args, context);
     });

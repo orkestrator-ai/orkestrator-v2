@@ -1257,7 +1257,14 @@ export class TmuxSession {
     return this.livenessWatched && last.alive ? true : undefined;
   }
 
-  private async sendTextUnlocked(text: string): Promise<void> {
+  /**
+   * `stillEligible`, when given, is asked again after the buffer has loaded
+   * and immediately before the paste: loading awaits a tmux process, and a
+   * person can return to the tab's draft in that time. A refusal deletes the
+   * loaded buffer and throws {@link TmuxSubmitHeldByDraftError} before any
+   * key reaches the pane.
+   */
+  private async sendTextUnlocked(text: string, stillEligible?: () => boolean): Promise<void> {
     if (!text) return;
     this.assertOwner();
     const bufferName = `claude-tmux-input-${this.tmuxSession}`;
@@ -1266,6 +1273,14 @@ export class TmuxSession {
       text,
     );
     if (load.status !== 0) throw new Error(load.stderr || "tmux load-buffer failed");
+    if (stillEligible?.() === false) {
+      // Best effort: a buffer left behind is overwritten by the next load
+      // under the same name and never pasted on its own.
+      await this.backend
+        .exec([this.tmuxCommand, "delete-buffer", "-b", bufferName])
+        .catch(() => undefined);
+      throw new TmuxSubmitHeldByDraftError();
+    }
     const paste = await this.backend.exec([
       this.tmuxCommand,
       "paste-buffer",
@@ -1390,9 +1405,9 @@ export class TmuxSession {
     });
   }
 
-  private async submitUnlocked(text: string): Promise<void> {
+  private async submitUnlocked(text: string, stillEligible?: () => boolean): Promise<void> {
     if (text) {
-      await this.sendTextUnlocked(text);
+      await this.sendTextUnlocked(text, stillEligible);
       await delay(250);
     }
     await this.sendKeysUnlocked(["Enter"]);
@@ -1401,13 +1416,14 @@ export class TmuxSession {
   /**
    * `stillEligible` lets a background submission (agent mail, a queued
    * prompt) yield to a person who returned to the tab's draft while it waited
-   * for this input lock. It is asked under the lock, before anything is typed;
+   * for this input lock. It is asked under the lock before anything is typed,
+   * and again after the paste buffer has loaded, just before the paste;
    * false throws {@link TmuxSubmitHeldByDraftError} with the pane untouched.
    */
   async submit(text: string, stillEligible?: () => boolean): Promise<void> {
     await this.inputMutex.runExclusive(async () => {
       if (stillEligible?.() === false) throw new TmuxSubmitHeldByDraftError();
-      await this.submitUnlocked(text);
+      await this.submitUnlocked(text, stillEligible);
       if (text.trim()) {
         // Hooks arrive asynchronously. Mark a submitted user turn busy before
         // releasing the input lock so a queued mode switch cannot run in the

@@ -440,14 +440,17 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
         for (const callback of Array.from(callbacks)) callback(payload);
       },
     );
-    // A rebound scope (relay upgraded to direct, say) names its new path, so
-    // later opens on a held scope report the route its invokes now take.
-    ipcRenderer.on("orkestrator:event", (_event, name: unknown, payload: unknown) => {
-      if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
-      const { nodeId, path } = payload as { nodeId?: unknown; path?: unknown };
-      const entry = typeof nodeId === "string" ? entries.get(nodeId) : undefined;
-      if (entry && (path === "relay" || path === "direct")) entry.route = path;
-    });
+  };
+  /**
+   * A command-node event the window's one `orkestrator:event` listener hands
+   * on. A rebound scope (relay upgraded to direct, say) names its new path, so
+   * later opens on a held scope report the route its invokes now take.
+   */
+  const commandEvent = (name: unknown, payload: unknown) => {
+    if (name !== NODE_SCOPE_CHANGED_EVENT || !payload || typeof payload !== "object") return;
+    const { nodeId, path } = payload as { nodeId?: unknown; path?: unknown };
+    const entry = typeof nodeId === "string" ? entries.get(nodeId) : undefined;
+    if (entry && (path === "relay" || path === "direct")) entry.route = path;
   };
   const open = (entry: NodeEntry, openId?: string): Promise<void> => {
     if (!entry.opening) {
@@ -534,6 +537,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
   };
   return {
     node,
+    commandEvent,
     nodes: {
       /** Close the node's scope in this window now. */
       release(nodeId: string): Promise<void> {
@@ -556,7 +560,10 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
   const nodeApis = createNodeApis(ipcRenderer);
   let pushStreamState: unknown;
 
+  // The window's one listener for command-node events; node scopes read
+  // their own (`node-scope-changed`) from it rather than adding another.
   ipcRenderer.on("orkestrator:event", (_event, name: string, payload: unknown) => {
+    nodeApis.commandEvent(name, payload);
     if (name === PUSH_STREAM_STATE_EVENT) pushStreamState = payload;
     const callbacks = listeners.get(name);
     if (!callbacks) return;

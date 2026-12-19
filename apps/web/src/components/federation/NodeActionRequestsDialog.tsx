@@ -16,17 +16,32 @@ import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/port
 import { actionKey, watchActionRequests } from "@/lib/portal/action-requests";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
-import { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
-import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
-import { WorkerQuestionApprovalDialog } from "./WorkerQuestionApprovalDialog";
 
 export { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "@/lib/portal/action-requests";
 
-const ProjectHomeMessageApprovalDialog = lazy(() =>
-  import("./ProjectHomeMessageApprovalDialog").then((module) => ({
-    default: module.ProjectHomeMessageApprovalDialog,
-  })),
-);
+// Listen at startup, but load each editor only when it has a request to show.
+const editors = {
+  "apply-root-changes": lazy(() =>
+    import("./RootChangesApprovalDialog").then((module) => ({
+      default: module.RootChangesApprovalDialog,
+    })),
+  ),
+  "update-agents-md": lazy(() =>
+    import("./AgentsMdApprovalDialog").then((module) => ({
+      default: module.AgentsMdApprovalDialog,
+    })),
+  ),
+  "answer-worker-question": lazy(() =>
+    import("./WorkerQuestionApprovalDialog").then((module) => ({
+      default: module.WorkerQuestionApprovalDialog,
+    })),
+  ),
+  "message-project-home": lazy(() =>
+    import("./ProjectHomeMessageApprovalDialog").then((module) => ({
+      default: module.ProjectHomeMessageApprovalDialog,
+    })),
+  ),
+};
 
 function targetLabel(request: NodeActionRequestView): string {
   return request.targets
@@ -141,22 +156,14 @@ export function NodeActionRequestsDialog() {
   const request = { ...first, ownerName: first.ownerName ?? boundMachine?.name };
   const key = actionKey(request);
   const refresh = () => watcher.current?.refresh(request);
-  // The user picks which changed files go to the worker in their own dialog.
-  if (request.kind === "apply-root-changes")
-    return <RootChangesApprovalDialog key={key} request={request} onSettled={refresh} />;
-  // The user reviews the section diff and may edit the entries in their own dialog.
-  if (request.kind === "update-agents-md")
-    return <AgentsMdApprovalDialog key={key} request={request} onSettled={refresh} />;
-  // The user reviews, may edit, and confirms the coordinator's proposed answer.
-  if (request.kind === "answer-worker-question")
-    return <WorkerQuestionApprovalDialog key={key} request={request} onSettled={refresh} />;
-  // The user reads the message and the coordinator's reason before sending it.
-  if (request.kind === "message-project-home")
+  if (Object.hasOwn(editors, request.kind)) {
+    const Editor = editors[request.kind as keyof typeof editors];
     return (
       <Suspense fallback={null}>
-        <ProjectHomeMessageApprovalDialog key={key} request={request} onSettled={refresh} />
+        <Editor key={key} request={request} onSettled={refresh} />
       </Suspense>
     );
+  }
   const label = targetLabel(request);
   const reviewCopy =
     request.kind === "create-project" && request.requestedBy && selfId

@@ -794,7 +794,9 @@ describe("BuildChatTab agent messaging", () => {
       description: "queue is full",
     });
     // Losing the user's typing on a transient failure is worse than the failure.
-    expect(box.value).toBe("do not lose me");
+    // The draft comes back in a React commit after the rejection, which can land
+    // after the toast is recorded (flake 10396), so wait for it.
+    await waitFor(() => expect(box.value).toBe("do not lose me"));
   });
 
   test("formats a non-Error message rejection in the failure toast", async () => {
@@ -810,7 +812,7 @@ describe("BuildChatTab agent messaging", () => {
         description: "queue disconnected",
       });
     });
-    expect(box.value).toBe("keep this draft");
+    await waitFor(() => expect(box.value).toBe("keep this draft"));
   });
 
   test("refuses to send an empty or whitespace-only message", () => {

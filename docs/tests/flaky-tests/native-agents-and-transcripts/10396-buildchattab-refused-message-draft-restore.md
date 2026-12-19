@@ -1,7 +1,7 @@
 # A refused pipeline message's draft was read before React restored it
 
 - **ID:** 10396
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-19
 - **Base commit:** `e451e8e1e` (merge base with origin/main), branch `upgrade-bun-version-6d1df970162d-r1` at `42484b076` on top of the Bun 1.5.0 upgrade `5a349b6ea`
 - **Test:** `BuildChatTab agent messaging > keeps the draft when the backend refuses the message`
@@ -25,3 +25,19 @@ The likely fix is to wait for the restored value
 (`await waitFor(() => expect(box.value).toBe("do not lose me"))`). This has
 not been reproduced yet; reproduce it first by delaying the commit after the
 rejection.
+
+## Resolution (2026-12-19)
+
+- **Recurrence:** review validation of branch `panel-tooltip-overlap-d7ce92c7f9a6-r1`
+  (merge base `f4f3297a4`) failed the same assertion in `mise run test` and
+  labelled it pre-existing; the file passed alone.
+- **Reproduction:** a temporary copy of the test read `box.value` from inside
+  the `toast.error` mock, the moment the failure toast is recorded. It read
+  `""`: `restoreFailedSend` has queued `setDraft` but React has not committed
+  it, so any read between the toast and the commit sees the cleared box. This
+  confirms the hypothesis above; the component is correct.
+- **Fix:** the test, and its sibling "formats a non-Error message rejection in
+  the failure toast" which read the box the same way, now wait for the restored
+  value with `waitFor`. The asserted value is unchanged.
+- **Verification:** the owning file passed (70 tests), and the two draft tests
+  passed 10 of 10 consecutive runs.

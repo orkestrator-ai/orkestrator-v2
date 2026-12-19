@@ -26,6 +26,12 @@ const ON_DEMAND_MODULES = [
   "components/bug-report/BugReportSheet.tsx",
   "components/debug-build/DebugBuildDialog.tsx",
   "components/federation/ProjectCopyDialog.tsx",
+  // Node action review dialogs show only while such a request is pending.
+  "components/federation/AgentsMdApprovalDialog.tsx",
+  "components/federation/RootChangesApprovalDialog.tsx",
+  "components/federation/WorkerQuestionApprovalDialog.tsx",
+  "../../../packages/protocol/src/agents-md-orkestrator.ts",
+  "../../../packages/protocol/src/worker-question-relay.ts",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -127,8 +133,14 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
  * prompt dispatch needs only for `hostTimeZone`, on first send left 903
  * modules and 7,758,209 bytes under the unchanged budget.
+ * Main at f4f3297a4 measured 901 modules and 7,786,364 bytes with the
+ * Orkestrator navbar branch, over the bytes. Loading the three node action
+ * review dialogs (AGENTS.md, root changes, worker question) and their protocol
+ * modules when a request of that kind is pending left 895 modules and
+ * 7,709,184 bytes; the budget is that figure plus one module, the bytes
+ * rounded up to the next 10,000.
  */
-const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
+const STARTUP_BUDGET = { modules: 896, sourceBytes: 7_710_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

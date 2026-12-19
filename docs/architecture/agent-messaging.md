@@ -500,21 +500,29 @@ covers does not hold. Text, mentions, attachments and annotations count.
 Moving focus elsewhere, switching tabs or environments, or leaving the window
 releases the hold. The next delivery pass can send queued user prompts
 and agent mail without changing the draft. Queued prompts take priority
-over mail. A native draft that still names a queued or already delivered
-request is a copy of that submission and does not hold the queue.
+over mail. A native composer showing, unchanged, a request it already
+submitted is a copy of that submission and does not hold the queue once that
+request is queued or delivered; an edit makes it a new draft that holds.
 
 The editor reports only its draft key, editor ID and sequence to its node
-through `report_mail_draft_focus`. Each editor renews every four seconds
-and releases with a null key. The backend forgets a hold after twelve seconds
-without renewal or on restart, but remembers each editor's latest sequence for
-ten minutes, so a late report cannot reverse a newer release even after the
-hold has expired. A node whose negotiated `native-sessions` version predates
+through `report_mail_draft_focus`, plus the submitted request ID while it
+shows an unchanged copy. Each editor renews every four seconds, reports at
+once when that ID changes, and releases with a null key. The backend forgets
+a hold after twelve seconds without renewal or on restart, but remembers each
+editor's latest sequence for ten minutes, so a late report cannot reverse a
+newer release even after the hold has expired. Sequences are compared before
+any capacity eviction, and a release never evicts another editor's hold. A node whose negotiated `native-sessions` version predates
 the command is never asked; one that refuses it is not asked again until its
 next connection generation (a new hello or a reconnect), so a node upgraded in
 place starts holding again without a remount. Both presence and dispatch check
 live focus, including edits awaiting a save. Native dispatch asks once more
 inside the dispatch window, immediately before the provider send, because the
-pending-record write and change tracking's capture run after admission.
+pending-record write and change tracking's capture run after admission. A
+queued Codex answer steered into a running turn is asked under the session
+lease just before the steer. Tmux asks under its environment and input locks,
+before anything is pasted; a submission refused there types nothing, mail
+reads it as a draft hold, and a queued prompt returns to the head of its
+queue.
 
 **Presence.** Native inject uses `mailInjectPresence` (queue, focused draft,
 pending dispatch, environment readiness, then turn activity). Drain admits

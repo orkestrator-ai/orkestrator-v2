@@ -61,6 +61,7 @@ import {
 } from "./shared.js";
 import { recurringWorkMetrics, type RecurringWorkMetrics } from "../recurring/index.js";
 import { TmuxBackend } from "./backend.js";
+import { TmuxSubmitHeldByDraftError } from "./draft-hold.js";
 import { TmuxTranscriptReader, type TmuxTranscriptPage } from "./transcript-reader.js";
 import type { TerminalRuntime } from "../terminals/index.js";
 import {
@@ -1397,8 +1398,15 @@ export class TmuxSession {
     await this.sendKeysUnlocked(["Enter"]);
   }
 
-  async submit(text: string): Promise<void> {
+  /**
+   * `stillEligible` lets a background submission (agent mail, a queued
+   * prompt) yield to a person who returned to the tab's draft while it waited
+   * for this input lock. It is asked under the lock, before anything is typed;
+   * false throws {@link TmuxSubmitHeldByDraftError} with the pane untouched.
+   */
+  async submit(text: string, stillEligible?: () => boolean): Promise<void> {
     await this.inputMutex.runExclusive(async () => {
+      if (stillEligible?.() === false) throw new TmuxSubmitHeldByDraftError();
       await this.submitUnlocked(text);
       if (text.trim()) {
         // Hooks arrive asynchronously. Mark a submitted user turn busy before

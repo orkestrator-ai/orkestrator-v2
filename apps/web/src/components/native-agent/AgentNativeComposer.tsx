@@ -194,8 +194,15 @@ export function AgentNativeComposer({
   const editComposerDraft = useNativeComposeStore((state) => state.editComposerDraft);
   const joinFollowUp = useNativeComposeStore((state) => state.joinFollowUp);
   const shows = launchOwnsDraft ? NOTHING_SHOWN : nativeComposerContent(draft);
-  useMailDraftFocus(inputContainerRef, composerContentIsEmpty(shows) ? undefined : activeDraftKey);
   const hidden = draft.composerHidden === true;
+  // The top-level content keeps its request id only until it is edited, so a
+  // shown draft with one is the unchanged copy of that submission. A follow-up
+  // shown over a hidden send is new text and never carries the earlier id.
+  useMailDraftFocus(
+    inputContainerRef,
+    composerContentIsEmpty(shows) ? undefined : activeDraftKey,
+    launchOwnsDraft || hidden ? undefined : draft.requestId,
+  );
   const submissionPending = draft.submissionPending === true;
   // Edits wait for the submission they would otherwise be cleared with.
   const lockedForSubmission = ownSubmissionPending && !hidden;

@@ -10,6 +10,7 @@ import type { Environment } from "./models.js";
 import { isGeneratedEnvironmentName } from "./environments/index.js";
 import { promptQueueHeadHeldByEdit } from "@orkestrator/protocol/prompt-queue-edit";
 import { recurringWorkMetrics } from "./recurring/index.js";
+import { claudeTmuxDraftKey, isTmuxSubmitHeldByDraft } from "./tmux/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("tmux");
@@ -141,7 +142,7 @@ export class PromptQueueDrainer {
   > {
     const stateKey = createClaudeTmuxStateKey(input.environmentId, input.tabId);
     const queueKey = `${TMUX_AGENT}\0${stateKey}`;
-    const draftKey = `${TMUX_AGENT}:${input.environmentId}:${encodeURIComponent(stateKey)}`;
+    const draftKey = claudeTmuxDraftKey(input.environmentId, input.tabId);
     if (input.presence !== "idle") {
       const held = await this.mailInjectHold(input.environmentId, queueKey, draftKey);
       if (held) return held;
@@ -168,7 +169,10 @@ export class PromptQueueDrainer {
             text: input.text,
           });
           return { outcome: "accepted" } as const;
-        } catch {
+        } catch (error) {
+          // Refused under the tmux locks before anything was typed: a draft
+          // hold like any other, not an ambiguous send.
+          if (isTmuxSubmitHeldByDraft(error)) return { outcome: "held", reason: "draft" } as const;
           return { outcome: "unknown" } as const;
         }
       },
@@ -214,7 +218,7 @@ export class PromptQueueDrainer {
   ): Promise<"idle" | "working" | "draft" | "environment_unready"> {
     const stateKey = createClaudeTmuxStateKey(input.environmentId, input.tabId);
     const queueKey = `${TMUX_AGENT}\0${stateKey}`;
-    const draftKey = `${TMUX_AGENT}:${input.environmentId}:${encodeURIComponent(stateKey)}`;
+    const draftKey = claudeTmuxDraftKey(input.environmentId, input.tabId);
     const [environment, queue] = await Promise.all([
       known.environment !== undefined
         ? known.environment
@@ -345,7 +349,7 @@ export class PromptQueueDrainer {
       return;
     }
 
-    const draftKey = `${TMUX_AGENT}:${queue.environmentId}:${encodeURIComponent(stateKey)}`;
+    const draftKey = claudeTmuxDraftKey(target.environmentId, target.tabId);
     const draftHeld = () => this.storage.mailDraftFocus.holds(draftKey);
     if (draftHeld()) return;
 
@@ -432,8 +436,12 @@ export class PromptQueueDrainer {
       this.clearBackoff(queueKey);
       return;
     }
-    // A reserved head stays durable until focus moves away.
-    if (draftHeld()) return;
+    // Nothing has been typed: a focused draft puts the head back, under its
+    // own identity, to wait visibly until focus moves away.
+    if (draftHeld()) {
+      await this.storage.returnUnsentPromptQueueHead(queueKey, reservation.requestId);
+      return;
+    }
     const message = reservation.message as Record<string, unknown>;
     const attachments = parseTmuxPromptAttachments(message.attachments);
     if (!nonBlank(message.text) && attachments.length === 0) {
@@ -457,8 +465,12 @@ export class PromptQueueDrainer {
     if (
       submitting?.inFlight?.requestId !== reservation.requestId ||
       !submitting.inFlight.submittingAt
-    )
+    ) {
+      // Refused inside the queue write: unfenced, so certainly not typed.
+      if (draftHeld())
+        await this.storage.returnUnsentPromptQueueHead(queueKey, reservation.requestId);
       return;
+    }
     try {
       await this.invoke("claude_tmux_submit_queued", {
         environmentId: target.environmentId,
@@ -466,6 +478,15 @@ export class PromptQueueDrainer {
         text: prompt,
       });
     } catch (error) {
+      if (isTmuxSubmitHeldByDraft(error)) {
+        // Focus returned while tmux waited for its locks, and the submission
+        // was refused there before anything was typed. Lift the fence and put
+        // the prompt back at the head, so it waits visibly for the draft.
+        await this.storage.returnUnsentPromptQueueHead(queueKey, reservation.requestId, {
+          nothingTyped: true,
+        });
+        return;
+      }
       // `send-keys` can fail after typing some or all of the prompt. There is no
       // safe automatic retry after crossing this boundary, so park it for an
       // explicit, informed user decision.

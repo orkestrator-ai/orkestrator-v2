@@ -25,43 +25,30 @@ export function composeDraftHoldsQueue(value: unknown): boolean {
 }
 
 /**
- * The request id a persisted native composer draft says it already submitted.
- *
- * A native composer records the id of a send in the draft's `metadata` before
- * it dispatches, and clears the draft once the send is answered. A draft still
- * naming an id therefore belongs to that submission, not to a new message.
- */
-export function composeDraftSubmittedRequestId(value: unknown): string | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const metadata = (value as Record<string, unknown>).metadata;
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
-  const requestId = (metadata as Record<string, unknown>).requestId;
-  return typeof requestId === "string" && requestId.trim().length > 0 ? requestId : undefined;
-}
-
-/**
- * A live editor can hold the queue before its first save. Only read storage
- * to recognize a submitted copy left behind after a busy send. A request
- * already queued or delivered must never wait on its own copy.
+ * Whether a live native editor holds this tab's queue. An editor showing, unchanged,
+ * a copy it already submitted reports that request id with its focus; that
+ * editor alone yields once the request is queued or delivered, because a
+ * message must never wait on its own copy. Any other focused editor, or the
+ * same one after an edit, still holds. The saved draft is not consulted: it
+ * lags the editor and can name an earlier submission than the one on screen.
  */
 export function nativeDraftHoldsQueue(
-  storage: Pick<StorageService, "mailDraftFocus" | "readComposeDraft">,
+  storage: Pick<StorageService, "mailDraftFocus">,
   draftKey: string,
   queue: PersistedPromptQueue | null,
   session: PersistedNativeAgentSession | null,
 ): boolean {
-  if (!storage.mailDraftFocus.holds(draftKey)) return false;
-  const submitted = composeDraftSubmittedRequestId(storage.readComposeDraft(draftKey)?.value);
-  if (!submitted) return true;
-  return (
-    queue?.inFlight?.requestId !== submitted &&
-    !queue?.messages.some(
-      (message) =>
-        typeof message === "object" &&
-        message !== null &&
-        "id" in message &&
-        message.id === submitted,
-    ) &&
-    !session?.dispatchedRequestIds?.includes(submitted)
+  return storage.mailDraftFocus.holds(
+    draftKey,
+    (submitted) =>
+      queue?.inFlight?.requestId === submitted ||
+      queue?.messages.some(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "id" in message &&
+          message.id === submitted,
+      ) === true ||
+      session?.dispatchedRequestIds?.includes(submitted) === true,
   );
 }

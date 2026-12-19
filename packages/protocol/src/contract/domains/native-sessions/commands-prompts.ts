@@ -257,7 +257,12 @@ export const retryPromptQueueDispatchCommand = defineCommand({
   critical: [],
 });
 
-/** A nonempty, focused composer renews its mail hold. Null releases it. */
+/**
+ * A nonempty, focused composer renews its mail hold. Null releases it.
+ * `submittedRequestId` is sent only while the editor shows, unchanged, a copy
+ * it already submitted under that id, so the hold yields to that request's own
+ * delivery; an edit drops it.
+ */
 export const reportMailDraftFocusCommand = defineCommand({
   domain: nativeSessionsDomain,
   name: "report_mail_draft_focus",
@@ -268,6 +273,7 @@ export const reportMailDraftFocusCommand = defineCommand({
     editorId: Schema.String,
     sequence: Schema.Int,
     draftKey: Schema.NullOr(Schema.String),
+    submittedRequestId: Schema.optionalKey(Schema.String),
   }),
   result: Schema.Void,
   critical: [],

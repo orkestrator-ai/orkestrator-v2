@@ -781,8 +781,14 @@ export class NativeAgentService {
       provider: (input) => this.provider(input),
       dispatchPrompt: (input, prepare) =>
         this.promptDispatch.dispatchPromptInternal(input, prepare),
-      dispatchQueuedAsyncQuestionAnswer: (input, resolved, text, requestId) =>
-        this.promptDispatch.dispatchQueuedAsyncQuestionAnswer(input, resolved, text, requestId),
+      dispatchQueuedAsyncQuestionAnswer: (input, resolved, text, requestId, stillEligible) =>
+        this.promptDispatch.dispatchQueuedAsyncQuestionAnswer(
+          input,
+          resolved,
+          text,
+          requestId,
+          stillEligible,
+        ),
       recordObservedTurnOutcome: (session, status, detail, provider, failureKind, usage) =>
         this.recordObservedTurnOutcome(session, status, detail, provider, failureKind, usage),
       usageLimitResendPending: (key) => this.usageLimitResend.isPending(key),

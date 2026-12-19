@@ -136,4 +136,88 @@ describe("progressive preview fill check", () => {
       },
     );
   });
+
+  test("a read the session outran schedules no recovery; the covering read recovers the latest preview", async () => {
+    let revision = 1;
+    let gate: Promise<void> | undefined;
+    let entered: (() => void) | undefined;
+    // Which revision each window the provider handed out belongs to.
+    const windowRevision = new Map<unknown, number>();
+    const messages = mock(async () => [
+      row("prompt", "first"),
+      row("response", `short-${revision}`),
+    ]);
+    const stub = createProviderStub("opencode", {
+      interactiveSnapshot: async () => {
+        // The revision this read captured before it paused.
+        const captured = revision;
+        entered?.();
+        await gate;
+        const window = [row("response", `short-${captured}`)];
+        windowRevision.set(window, captured);
+        return {
+          status: "idle" as const,
+          messages: window,
+          messagesComplete: false,
+          providerRevision: captured,
+        };
+      },
+      messages,
+    });
+    const measured = new Map<number, number>();
+    spyOn(JSON, "stringify").mockImplementation(((value: unknown, ...rest: unknown[]) => {
+      const owner = windowRevision.get(value);
+      if (owner !== undefined) measured.set(owner, (measured.get(owner) ?? 0) + 1);
+      return (stringify as (...args: unknown[]) => string)(value, ...rest);
+    }) as typeof JSON.stringify);
+    await withService(
+      { prefix: "orkestrator-preview-fill-outran-", provider: async () => stub.provider },
+      async ({ service }) => {
+        const identity: Identity = {
+          environmentId: "env-1",
+          agent: "opencode",
+          logicalSessionKey: "env-env-1:preview-fill-outran",
+        };
+        await service.ensureSession(identity);
+        const read = () => service.getTranscriptUpdate({ ...identity, viewVersion: 1, liveWindow });
+        let release: (() => void) | undefined;
+        gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const reached = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        const stale = read();
+        await reached;
+        // A new provider revision invalidates the projection mid-read.
+        revision += 1;
+        collaborators(service).projections.invalidateProjection(
+          nativeAgentSessionStorageKey(
+            identity.environmentId,
+            identity.agent,
+            identity.logicalSessionKey,
+          ),
+        );
+        gate = undefined;
+        entered = undefined;
+        release?.();
+        await stale;
+
+        // The covering read schedules exactly one recovery, for the current
+        // revision; the superseded read neither measured its window nor
+        // scheduled one of its own.
+        await read();
+        await waitForCondition(() => messages.mock.calls.length === 1);
+        const recovered = await read();
+        expect(recovered.status).toBe("snapshot");
+        if (recovered.status !== "snapshot") throw new Error("expected a snapshot");
+        expect(
+          recovered.value.messages.map((message) => (message as { content: string }).content),
+        ).toEqual(["first", "short-2"]);
+        expect(messages).toHaveBeenCalledTimes(1);
+        expect(measured.get(1) ?? 0).toBe(0);
+        expect(measured.get(2)).toBe(1);
+      },
+    );
+  });
 });

@@ -68,6 +68,16 @@ test("composer focus reaches the backend without writing a draft", async () => {
     expect(await storage.getComposeDraft(draftKey)).toBeNull();
     await invoke("report_mail_draft_focus", { editorId, sequence: 2, draftKey: null });
     expect(storage.mailDraftFocus.holds(draftKey)).toBe(false);
+    // A shown, unchanged submitted copy names its request; the hold then
+    // yields to that request's own delivery.
+    await invoke("report_mail_draft_focus", {
+      editorId,
+      sequence: 3,
+      draftKey,
+      submittedRequestId: "sent",
+    });
+    expect(storage.mailDraftFocus.holds(draftKey)).toBe(true);
+    expect(storage.mailDraftFocus.holds(draftKey, (id) => id === "sent")).toBe(false);
   });
 });
 

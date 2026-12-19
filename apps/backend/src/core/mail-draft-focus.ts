@@ -12,6 +12,8 @@ const MAX_ORDERING = 4_096;
 
 interface Hold {
   draftKey: string;
+  /** The request the editor's visible content was submitted as, if it is still that copy. */
+  submittedRequestId?: string;
   expiresAt: number;
 }
 
@@ -32,46 +34,79 @@ export class MailDraftFocus {
 
   constructor(private readonly now = () => performance.now()) {}
 
-  report(editorId: string, sequence: number, draftKey: string | null): void {
+  /**
+   * `submittedRequestId` is set only while the editor shows, unchanged, the
+   * content it already submitted under that id. Such a hold yields to its own
+   * delivery (see {@link holds}); any edit sends a report without it.
+   */
+  report(
+    editorId: string,
+    sequence: number,
+    draftKey: string | null,
+    submittedRequestId?: string,
+  ): void {
     if (
       !editorId ||
       editorId.length > 128 ||
       !Number.isSafeInteger(sequence) ||
       sequence < 1 ||
-      (draftKey !== null && (!draftKey || draftKey.length > 4096))
+      (draftKey !== null && (!draftKey || draftKey.length > 4096)) ||
+      (submittedRequestId !== undefined &&
+        (draftKey === null || !submittedRequestId || submittedRequestId.length > 512))
     ) {
       throw new Error("Invalid composer focus report");
     }
     const now = this.now();
-    // Insertion order is report order, so the oldest entries come first.
-    prune(this.ordering, MAX_ORDERING, (entry) => entry.seenAt + ORDERING_TTL_MS > now);
+    // Insertion order is report order, so the oldest entries come first. Only
+    // expired history goes before the comparison: evicting for room first could
+    // forget this very editor and let its stale report through.
+    dropExpired(this.ordering, (entry) => entry.seenAt + ORDERING_TTL_MS > now);
     const previous = this.ordering.get(editorId);
     if (previous && previous.sequence >= sequence) return;
     this.ordering.delete(editorId);
+    makeRoom(this.ordering, MAX_ORDERING);
     this.ordering.set(editorId, { sequence, seenAt: now });
 
     this.holdsByEditor.delete(editorId);
     // Keep presence reads cheap even after a window has visited many tabs.
-    prune(this.holdsByEditor, MAX_HOLDS, (hold) => hold.expiresAt > now);
-    if (draftKey !== null) {
-      this.holdsByEditor.set(editorId, { draftKey, expiresAt: now + FOCUS_TTL_MS });
-    }
+    dropExpired(this.holdsByEditor, (hold) => hold.expiresAt > now);
+    // A release inserts nothing, so it must never evict another editor's hold.
+    if (draftKey === null) return;
+    makeRoom(this.holdsByEditor, MAX_HOLDS);
+    this.holdsByEditor.set(editorId, {
+      draftKey,
+      ...(submittedRequestId !== undefined ? { submittedRequestId } : {}),
+      expiresAt: now + FOCUS_TTL_MS,
+    });
   }
 
-  holds(draftKey: string): boolean {
+  /**
+   * Whether a live editor holds `draftKey`. A hold that shows an unchanged
+   * submitted copy counts unless `submitted` confirms that request is already
+   * queued or delivered: a message must never wait on its own copy. Each
+   * editor is judged on its own, so another editor's new text still holds.
+   */
+  holds(draftKey: string, submitted?: (requestId: string) => boolean): boolean {
     const now = this.now();
     for (const hold of this.holdsByEditor.values()) {
-      if (hold.draftKey === draftKey && hold.expiresAt > now) return true;
+      if (hold.draftKey !== draftKey || hold.expiresAt <= now) continue;
+      if (hold.submittedRequestId !== undefined && submitted?.(hold.submittedRequestId)) continue;
+      return true;
     }
     return false;
   }
 }
 
-/** Drop the oldest entries while they are stale or leave no room for one more. */
-function prune<T>(map: Map<string, T>, max: number, live: (entry: T) => boolean): void {
+/** Drop the oldest entries while they are stale. */
+function dropExpired<T>(map: Map<string, T>, live: (entry: T) => boolean): void {
   while (map.size) {
     const [oldest, entry] = map.entries().next().value!;
-    if (live(entry) && map.size < max) break;
+    if (live(entry)) break;
     map.delete(oldest);
   }
+}
+
+/** Drop the oldest entries until there is room for one more. */
+function makeRoom<T>(map: Map<string, T>, max: number): void {
+  while (map.size >= max) map.delete(map.keys().next().value!);
 }

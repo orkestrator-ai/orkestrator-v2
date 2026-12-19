@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import {
   nativeSessionsClient,
   reportMailDraftFocusCommand,
@@ -15,12 +15,25 @@ const COMMAND = reportMailDraftFocusCommand.name;
  * hold itself is taken only while that composer's input has keyboard focus in
  * a visible, focused window, so a split pane the person tabbed into holds as
  * well as one they clicked.
+ *
+ * `submittedRequestId` names the request the visible content was already
+ * submitted as, only while it is shown unchanged. The backend then lets that
+ * request's own delivery pass this editor. A change is reported at once, so an
+ * edit holds again without waiting for the next renewal.
  */
 export function useMailDraftFocus(
   inputRef: RefObject<HTMLElement | null>,
   draftKey: string | undefined,
+  submittedRequestId?: string,
 ): void {
   const scope = useNodeScope();
+  const submittedRef = useRef(submittedRequestId);
+  const refreshRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => {
+    if (submittedRef.current === submittedRequestId) return;
+    submittedRef.current = submittedRequestId;
+    refreshRef.current?.();
+  }, [submittedRequestId]);
   useEffect(() => {
     if (!draftKey) return;
     const root = inputRef.current;
@@ -55,10 +68,12 @@ export function useMailDraftFocus(
       if (!supported()) return;
       const asked = generation;
       try {
+        const submitted = key === null ? undefined : submittedRef.current;
         await client.api().report_mail_draft_focus({
           editorId,
           sequence: ++sequence,
           draftKey: key,
+          ...(submitted ? { submittedRequestId: submitted } : {}),
         });
       } catch (error) {
         // A lost renewal or release on a current node is bounded by the
@@ -92,6 +107,9 @@ export function useMailDraftFocus(
       // Hold at once on a node that has just gained the command.
       if (renewal !== undefined && focused()) void report(draftKey);
     };
+    refreshRef.current = () => {
+      if (renewal !== undefined && focused()) void report(draftKey);
+    };
     const stopDomains = node.domains.subscribe(nextGeneration);
     const stopConnection = node.connection.subscribe((state) => {
       const live = state === "live";
@@ -107,6 +125,7 @@ export function useMailDraftFocus(
     document.addEventListener("visibilitychange", sync);
     sync();
     return () => {
+      refreshRef.current = undefined;
       stopDomains();
       stopConnection();
       input.removeEventListener("focus", sync);

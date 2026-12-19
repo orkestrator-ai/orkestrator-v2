@@ -240,9 +240,16 @@ this path even when it now shows the running turn.
 
 As with [agent mail](agent-messaging.md), a draft pauses the queue only
 while the nonempty input has focus in a visible tab of the active environment.
-The drain checks focus again just before sending. A persisted composer draft
-that still names the queued, or already delivered, request ID is that send's
-leftover copy and does not hold the queue. It is not deleted.
+The drain checks focus again just before sending, and for a queued answer
+steered into a running Codex turn, under the session lease just before the
+steer. A send or steer focus withdraws there reached no provider, so the item
+goes back to the queue head under its own identity: it waits visibly, and
+can still be cancelled, until the draft lets go. A composer showing,
+unchanged, a copy it already submitted reports that request ID with its
+focus; that editor does not hold the queue once the request is queued or
+delivered. Any edit drops the ID, and any other focused editor still holds.
+The saved draft is not consulted, since its saves lag the editor and can name
+an earlier submission. It is not deleted.
 
 A queue drain sends its head only to a session whose last turn reads idle.
 If the same busy refusal reaches the drain, it restores the head in place

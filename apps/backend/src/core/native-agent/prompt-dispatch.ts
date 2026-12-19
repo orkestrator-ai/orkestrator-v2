@@ -1041,6 +1041,7 @@ export class NativeAgentPromptDispatch {
     action: Extract<NativeAgentSessionAction, { kind: "steer" }>,
     requestId: string = randomUUID(),
     origin?: "user",
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     const text = action.text.trim();
     if (!text) throw new Error("Steering text must not be blank");
@@ -1102,6 +1103,7 @@ export class NativeAgentPromptDispatch {
       resolved.session.providerSessionId,
       resolved.key,
       pending,
+      stillEligible,
     );
     this.host.projections.invalidateProjection(resolved.key);
     return outcome;
@@ -1116,12 +1118,22 @@ export class NativeAgentPromptDispatch {
     },
     text: string,
     requestId: string,
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     if (!nativeAsyncQuestionItemId(requestId)) {
       throw new Error("Queued response is not an asynchronous-question answer");
     }
     // The queue owns this answer: a miss leaves it queued, never a second copy.
-    return this.steerProjectionOnce(input, resolved, { kind: "steer", text }, requestId);
+    // `stillEligible` is the queue's live draft check, asked again under the
+    // session lease just before the provider call (`dispatchNativeAgentSteerOnce`).
+    return this.steerProjectionOnce(
+      input,
+      resolved,
+      { kind: "steer", text },
+      requestId,
+      undefined,
+      stillEligible,
+    );
   }
 
   async dispatchPersistedSteer(
@@ -1129,6 +1141,7 @@ export class NativeAgentPromptDispatch {
     providerSessionId: string,
     key: string,
     pending: PersistedNativeAgentPendingSteer,
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     if (!provider.performSessionAction) {
       throw new Error(`${provider.agent} does not support steer`);
@@ -1146,14 +1159,18 @@ export class NativeAgentPromptDispatch {
           logicalSessionKey: session.logicalSessionKey,
         },
         () =>
-          this.host.storage.dispatchNativeAgentSteerOnce(key, pending, () =>
-            provider.performSessionAction!(providerSessionId, {
-              kind: "steer",
-              text: pending.text,
-              requestId: pending.requestId,
-              expectedRunId: pending.expectedRunId,
-              ...(pending.origin ? { origin: pending.origin } : {}),
-            }),
+          this.host.storage.dispatchNativeAgentSteerOnce(
+            key,
+            pending,
+            () =>
+              provider.performSessionAction!(providerSessionId, {
+                kind: "steer",
+                text: pending.text,
+                requestId: pending.requestId,
+                expectedRunId: pending.expectedRunId,
+                ...(pending.origin ? { origin: pending.origin } : {}),
+              }),
+            stillEligible,
           ),
         // A state read that starts before this steer must still see it when
         // it hands off its identity write (`progressive-session-state.ts`).

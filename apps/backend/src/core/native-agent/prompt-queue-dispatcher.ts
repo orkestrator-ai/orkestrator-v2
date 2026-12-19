@@ -84,6 +84,11 @@ export interface NativeAgentPromptQueueDispatcherHost {
     },
     text: string,
     requestId: string,
+    /**
+     * Checked synchronously just before the provider is asked to steer. False
+     * withdraws the attempt unsent (settled `idle`, the steer record cleared).
+     */
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome>;
   /** Returns a retry delay when the previous turn's evidence must settle before dispatch. */
   recordObservedTurnOutcome(
@@ -528,6 +533,26 @@ export class NativeAgentPromptQueueDispatcher {
     this.queueRetryAt.set(queueKey, Date.now() + backoff);
   }
 
+  /**
+   * Return a reserved item a live draft withdrew before anything was sent.
+   * A record of this request on the session (a parked send or steer, or a
+   * delivery) means it may have reached the provider, so it stays reserved.
+   */
+  private async returnUnsentHead(
+    queueKey: string,
+    sessionKey: string,
+    requestId: string,
+  ): Promise<void> {
+    const session = await this.storage.getNativeAgentSession(sessionKey);
+    if (
+      session?.pendingDispatch?.requestId === requestId ||
+      session?.pendingSteer?.requestId === requestId ||
+      session?.dispatchedRequestIds?.includes(requestId)
+    )
+      return;
+    await this.storage.returnUnsentPromptQueueHead(queueKey, requestId);
+  }
+
   private clearQueueBackoff(queueKey: string): void {
     this.queueAttempts.delete(queueKey);
     this.queueRetryAt.delete(queueKey);
@@ -737,14 +762,30 @@ export class NativeAgentPromptQueueDispatcher {
         );
         return;
       }
+      // Focus can return while steering is qualified (capability, active run,
+      // steer record, session fence). The last check sits just before the
+      // provider call; a withdrawn answer goes back to the queue head unsent,
+      // so it stays visible and cancellable while the draft holds it.
+      let held = false;
       try {
-        if (draftHeld(latestSession)) return;
+        if (draftHeld(latestSession)) {
+          await this.returnUnsentHead(queueKey, session.key, reservation.requestId);
+          return;
+        }
         const outcome = await this.host.dispatchQueuedAsyncQuestionAnswer(
           { environmentId: queue.environmentId, agent, logicalSessionKey },
           { key: session.key, session, provider },
           message.text,
           reservation.requestId,
+          () => {
+            held = draftHeld(latestSession);
+            return !held;
+          },
         );
+        if (held) {
+          await this.returnUnsentHead(queueKey, session.key, reservation.requestId);
+          return;
+        }
         if (outcome.outcome === "applied") {
           await this.storage.acknowledgePromptQueueDispatch(queueKey, reservation.requestId);
           this.clearQueueBackoff(queueKey);
@@ -922,14 +963,20 @@ export class NativeAgentPromptQueueDispatcher {
         };
         return stillEligible() ? { dispatch: true, stillEligible } : { dispatch: false };
       });
-      if (held) return;
+      if (held) {
+        // Nothing reached the provider. Put the item back at the head with its
+        // identity, so observers see it queued (and can cancel it) while the
+        // draft holds it, instead of a delivery in progress.
+        await this.returnUnsentHead(queueKey, session.key, reservation.requestId);
+        return;
+      }
       await this.storage.acknowledgePromptQueueDispatch(queueKey, reservation.requestId);
       this.clearQueueBackoff(queueKey);
     } catch (error) {
       if (error instanceof ProviderUnavailableError && error.sessionBusy) {
         // A turn began after the idle read. Put the unsent head back in view
         // and let the normal turn-end wakeup retry it without a failure latch.
-        await this.storage.returnBusyPromptQueueHead(queueKey, reservation.requestId);
+        await this.storage.returnUnsentPromptQueueHead(queueKey, reservation.requestId);
         // Restoring the row itself wakes the scheduler. Limit those wakeups
         // to the normal cadence if the status keeps reading idle. A direct
         // turn-end notification still drains immediately.

@@ -3,10 +3,14 @@
  * dispatch checks that hold at admission, again after the provider status
  * probe, and one last time inside the dispatch window immediately before the
  * provider sees the prompt: the pending-record write and change tracking's
- * capture run after admission and can outlast a return to the draft.
+ * capture run after admission and can outlast a return to the draft. A
+ * queued Codex answer steered into a running turn is checked the same way,
+ * under the session lease just before the provider is asked to steer.
  */
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
+import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
 import type { NativeAgentChangeTrackingHooks } from "./service-shared.js";
+import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
 
 const identity = {
@@ -120,7 +124,11 @@ test("a queued prompt keeps its request id if focus returns just before provider
       ]);
       await service.drainPromptQueueForSession(identity);
       expect(stub.send).not.toHaveBeenCalled();
-      expect((await storage.getPromptQueue(queueKey))?.inFlight?.requestId).toBe("queued");
+      // Nothing was sent, so the item is back at the head, still queued (and
+      // so cancellable) under its own identity rather than shown in flight.
+      const held = await storage.getPromptQueue(queueKey);
+      expect(held?.inFlight).toBeUndefined();
+      expect(held?.messages).toMatchObject([{ id: "queued", text: "Queued prompt" }]);
       expect((await storage.getNativeAgentSession(session.key))?.pendingDispatch).toBeUndefined();
 
       focusDuringCapture = undefined;
@@ -130,6 +138,78 @@ test("a queued prompt keeps its request id if focus returns just before provider
       expect(stub.send).toHaveBeenCalledTimes(1);
       expect(stub.send.mock.calls[0]?.[2].requestId).toBe("queued");
       expect((await storage.getPromptQueue(queueKey))?.inFlight).toBeUndefined();
+    },
+  );
+});
+
+test("a queued Codex answer is not steered if focus returns while steering is qualified", async () => {
+  const codex = { ...identity, agent: "codex" as const, logicalSessionKey: "env-env-1:tab-answer" };
+  const codexDraftKey = `codex:env-1:${encodeURIComponent(codex.logicalSessionKey)}`;
+  const queueKey = `codex\0${codex.logicalSessionKey}`;
+  const requestId = nativeAsyncQuestionRequestId("question-focus");
+  let pause: Promise<void> | undefined;
+  let entered: (() => void) | undefined;
+  const stub = createProviderStub("codex", { status: async () => "running" });
+  // The shared stub has no steering surface; add the three calls steering uses.
+  const performSessionAction = mock(
+    async (_sessionId: string, action: { kind: string; requestId?: string }) => ({
+      outcome: "applied" as const,
+      requestId: action.kind === "steer" ? action.requestId : undefined,
+    }),
+  );
+  const provider = Object.assign(stub.provider, {
+    activeSteerRun: async () => {
+      entered?.();
+      await pause;
+      return { state: "running" as const, runId: "turn-9" };
+    },
+    steerStatus: async () => "unknown" as const,
+    performSessionAction,
+  }) as unknown as NativeAgentRuntimeProvider;
+  await withService(
+    { prefix: "native-steer-focus-race-", provider: async () => provider },
+    async ({ storage, service }) => {
+      const session = await service.ensureSession(codex);
+      await storage.savePromptQueue(queueKey, codex.environmentId, [
+        { id: requestId, text: "Answers to your questions:\n\n- Target: Staging" },
+      ]);
+      let resume: (() => void) | undefined;
+      pause = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const reached = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const drain = service.drainPromptQueueForSession(codex);
+      await reached;
+      // The answer is reserved and steering is being qualified; the person
+      // clicks back into the draft now.
+      storage.mailDraftFocus.report("editor", 1, codexDraftKey);
+      resume?.();
+      await drain;
+      expect(performSessionAction).not.toHaveBeenCalled();
+      const held = await storage.getNativeAgentSession(session.key);
+      expect(held?.pendingSteer).toBeUndefined();
+      expect(held?.dispatchedRequestIds ?? []).not.toContain(requestId);
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.inFlight).toBeUndefined();
+      expect(queue?.messages).toMatchObject([{ id: requestId }]);
+
+      // Released, the same answer is steered exactly once under its own id.
+      pause = undefined;
+      entered = undefined;
+      storage.mailDraftFocus.report("editor", 2, null);
+      await service.drainPromptQueueForSession(codex);
+      expect(performSessionAction).toHaveBeenCalledTimes(1);
+      expect(performSessionAction.mock.calls[0]?.[1]).toMatchObject({
+        kind: "steer",
+        requestId,
+        expectedRunId: "turn-9",
+      });
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([]);
+      expect((await storage.getNativeAgentSession(session.key))?.dispatchedRequestIds).toContain(
+        requestId,
+      );
     },
   );
 });

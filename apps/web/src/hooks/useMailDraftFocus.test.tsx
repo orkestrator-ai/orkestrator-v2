@@ -8,9 +8,9 @@ import { useMailDraftFocus } from "./useMailDraftFocus";
 const key = "codex:env-1:env-env-1%3Atab-1";
 const command = "report_mail_draft_focus";
 
-function Native({ draftKey }: { draftKey?: string }) {
+function Native({ draftKey, submitted }: { draftKey?: string; submitted?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  useMailDraftFocus(ref, draftKey);
+  useMailDraftFocus(ref, draftKey, submitted);
   return (
     <div ref={ref}>
       <button type="button">Menu</button>
@@ -50,6 +50,43 @@ test("only the active nonempty editor holds mail on its own node, even when focu
     expect(reports()).toEqual([key, null, key, null, key, null]);
     expect(client.calls(command)[0]?.envelope).toEqual({ domain: "native-sessions", version: 9 });
   } finally {
+    focus.mockRestore();
+  }
+});
+
+test("an unchanged submitted copy names its request, and an edit reports at once without it", async () => {
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const timers = captureRenewals();
+  try {
+    const client = new FakeNodeClient({
+      domains: { "native-sessions": { min: 1, max: 9 } },
+      invoke: { [command]: undefined },
+    });
+    const view = renderInNodeScope(<Native draftKey={key} submitted="request-1" />, {
+      client,
+      role: "leaf",
+    });
+    const reports = () =>
+      client.calls(command).map(({ args }) => ({
+        draftKey: args.draftKey,
+        submittedRequestId: args.submittedRequestId,
+      }));
+    view.getByRole("textbox").focus();
+    expect(reports()).toEqual([{ draftKey: key, submittedRequestId: "request-1" }]);
+    await timers.renew();
+    expect(reports()[1]).toEqual({ draftKey: key, submittedRequestId: "request-1" });
+    // An edit drops the composer's request id: the hold is renewed at once,
+    // without it, rather than four seconds later, and nothing is released.
+    view.rerender(<Native draftKey={key} />);
+    expect(reports().slice(2)).toEqual([{ draftKey: key, submittedRequestId: undefined }]);
+    // Releases never carry an id.
+    view.getByRole("button").focus();
+    expect(reports().at(-1)).toEqual({ draftKey: null, submittedRequestId: undefined });
+    // Unfocused, a change of id reports nothing.
+    view.rerender(<Native draftKey={key} submitted="request-2" />);
+    expect(reports()).toHaveLength(4);
+  } finally {
+    timers.restore();
     focus.mockRestore();
   }
 });

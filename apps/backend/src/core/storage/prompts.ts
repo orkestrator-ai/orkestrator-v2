@@ -877,15 +877,28 @@ export class PromptsRepository {
     });
   }
 
-  /** Only for a definitive busy refusal of a native prompt, never an uncertain send. */
-  async returnBusyPromptQueueHead(queueKey: string, requestId: string): Promise<void> {
+  /**
+   * Put a reserved item back at the head with its identity. Only for a prompt
+   * definitely not delivered: a native busy refusal, or a live draft that
+   * withdrew it before any send. Never for an uncertain send.
+   *
+   * `nothingTyped` is for a tmux submission fenced with `submittingAt` that the
+   * tmux layer refused before pasting anything; that fence is then lifted with
+   * the reservation. A submission already marked submitted never returns.
+   */
+  async returnUnsentPromptQueueHead(
+    queueKey: string,
+    requestId: string,
+    options: { nothingTyped?: boolean } = {},
+  ): Promise<void> {
     await this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
       this.repos.promptQueues.updatePromptQueue<void>(queueKey, (previous) => {
         if (
           !previous?.inFlight ||
           previous.inFlight.requestId !== requestId ||
           previous.inFlight.steer ||
-          previous.inFlight.submittingAt
+          previous.inFlight.submittedAt ||
+          (previous.inFlight.submittingAt && !options.nothingTyped)
         )
           return { result: undefined };
         const { inFlight, ...rest } = previous;

@@ -383,6 +383,39 @@ describe("web annotation request flow (real queue and adapter)", () => {
     });
   });
 
+  test("a reservation a focused draft withdrew before sending stays queued and cancellable", async () => {
+    await createSession(ENV_A);
+    const x = await note(ENV_A, "Trim the footer");
+    await sendRequest(ENV_A, [x.annotationId], "req-flow-held");
+    const queueKey = webAnnotationQueueKey(destination(ENV_A));
+    // The drain reserves the head; focus returns during change tracking and
+    // the send is withdrawn unsent. The drain puts the item back at the head
+    // (`returnUnsentPromptQueueHead`), as it does for a busy refusal.
+    expect((await storage.reservePromptQueueHeadForDispatch(queueKey))?.requestId).toBe(
+      "req-flow-held",
+    );
+    storage.mailDraftFocus.report("editor", 1, draftKey(ENV_A));
+    await storage.returnUnsentPromptQueueHead(queueKey, "req-flow-held");
+    await service.reconcileOnce();
+    const held = await requestOf(ENV_A, "req-flow-held");
+    expect(held).toMatchObject({
+      state: "queued",
+      blockedReason: "compose-draft",
+    });
+
+    // The person can cancel it while the draft holds it, and nothing is sent
+    // once the draft lets go.
+    const cancel = await service.cancelRequest(ENV_A, "req-flow-held", held.revision);
+    expect(cancel).toMatchObject({ request: { state: "cancelled" } });
+    expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([]);
+    expect((await storage.getPromptQueue(queueKey))?.inFlight).toBeUndefined();
+    storage.mailDraftFocus.report("editor", 2, null);
+    expect(await storage.reservePromptQueueHeadForDispatch(queueKey)).toBeNull();
+    expect(
+      (await storage.getNativeAgentSession(sessionKey(ENV_A)))?.dispatchedRequestIds ?? [],
+    ).toEqual([]);
+  });
+
   test("work finishing in environment A while B is in use recovers without re-running", async () => {
     await createSession(ENV_A);
     await createSession(ENV_B);

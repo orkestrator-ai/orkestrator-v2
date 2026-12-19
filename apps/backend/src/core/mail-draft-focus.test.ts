@@ -97,3 +97,65 @@ test("the 257th live editor evicts the oldest hold, never a newer one", () => {
   focus.report("editor-0", 1, "tab-0");
   expect(focus.holds("tab-0")).toBe(false);
 });
+
+test("a release at the hold limit evicts no other editor's hold", () => {
+  let now = 0;
+  const focus = new MailDraftFocus(() => now);
+  for (let index = 0; index < 256; index++) {
+    focus.report(`editor-${index}`, 1, `tab-${index}`);
+    now += 1;
+  }
+  // An editor with no live hold releases: nothing is inserted, nothing evicted.
+  focus.report("stranger", 1, null);
+  expect(focus.holds("tab-0")).toBe(true);
+  // An editor with a hold releases its own and leaves the oldest one alone.
+  focus.report("editor-255", 2, null);
+  expect(focus.holds("tab-255")).toBe(false);
+  expect(focus.holds("tab-0")).toBe(true);
+  // Expired holds still go on a release.
+  now += 12_000;
+  focus.report("stranger", 2, null);
+  focus.report("fresh", 1, "tab-fresh");
+  expect(focus.holds("tab-0")).toBe(false);
+  expect(focus.holds("tab-fresh")).toBe(true);
+});
+
+test("a stale report from the oldest editor stays stale when ordering history is full", () => {
+  let now = 0;
+  const focus = new MailDraftFocus(() => now);
+  focus.report("oldest", 2, null);
+  for (let index = 1; index < 4_096; index++) focus.report(`editor-${index}`, 1, null);
+  // History is full and "oldest" is first in line. Its own stale renewal must
+  // be compared before any eviction, so its release stands.
+  focus.report("oldest", 1, "tab");
+  expect(focus.holds("tab")).toBe(false);
+  // A new editor still gets room, at the expense of the oldest history entry.
+  focus.report("newcomer", 1, "tab-new");
+  expect(focus.holds("tab-new")).toBe(true);
+});
+
+test("an unchanged submitted copy yields to its own delivery, per editor", () => {
+  const focus = new MailDraftFocus();
+  const delivered = (requestId: string) => requestId === "sent";
+  focus.report("copy", 1, "tab", "sent");
+  expect(focus.holds("tab")).toBe(true);
+  expect(focus.holds("tab", delivered)).toBe(false);
+  // A copy whose request nothing knows of still holds.
+  focus.report("copy", 2, "tab", "unknown");
+  expect(focus.holds("tab", delivered)).toBe(true);
+  // An edit drops the id and holds, even though the earlier one was delivered.
+  focus.report("copy", 3, "tab");
+  expect(focus.holds("tab", delivered)).toBe(true);
+  // Another editor's new text holds while the first shows the submitted copy.
+  focus.report("copy", 4, "tab", "sent");
+  focus.report("other", 1, "tab");
+  expect(focus.holds("tab", delivered)).toBe(true);
+  focus.report("other", 2, null);
+  expect(focus.holds("tab", delivered)).toBe(false);
+  // A release never carries a submitted id; neither may an empty one.
+  expect(() => focus.report("copy", 5, null, "sent")).toThrow("Invalid composer focus report");
+  expect(() => focus.report("copy", 5, "tab", "")).toThrow("Invalid composer focus report");
+  expect(() => focus.report("copy", 5, "tab", "r".repeat(513))).toThrow(
+    "Invalid composer focus report",
+  );
+});

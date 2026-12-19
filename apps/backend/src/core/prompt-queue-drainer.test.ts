@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StorageService } from "./storage/service.js";
 import { PromptQueueDrainer } from "./prompt-queue-drainer.js";
+import { claudeTmuxDraftKey, TmuxSubmitHeldByDraftError } from "./tmux/draft-hold.js";
 
 const ENVIRONMENT_ID = "env-1";
 const TAB_ID = "tab-1";
@@ -521,9 +522,10 @@ describe("PromptQueueDrainer", () => {
       };
       await context.drainer.drainAll();
       expect(context.submits()).toHaveLength(0);
-      const reserved = (await context.queue())?.inFlight;
-      expect(reserved?.requestId).toBe("m-1");
-      expect(reserved?.submittingAt).toBeUndefined();
+      // Unfenced and untyped, so it waits at the head under its own identity.
+      const held = await context.queue();
+      expect(held?.inFlight).toBeUndefined();
+      expect(held?.messages).toMatchObject([{ id: "m-1" }]);
 
       context.storage.markPromptQueueDispatchSubmitting = mark;
       context.storage.mailDraftFocus.report("editor", 4, null);
@@ -531,6 +533,52 @@ describe("PromptQueueDrainer", () => {
       await context.drainer.drainAll();
       expect(context.submits()).toHaveLength(1);
       expect((await context.queue())?.inFlight).toBeUndefined();
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test("focus that returns while tmux waits for its locks types nothing and keeps the prompt", async () => {
+    // The handler and the drainer key focus the same way the editor reports it.
+    expect(claudeTmuxDraftKey(ENVIRONMENT_ID, TAB_ID)).toBe(DRAFT_KEY);
+    const context = await harness();
+    try {
+      await enqueue(context.storage, [{ id: "m-1", text: "Queued", attachments: [] }]);
+      // The tmux handler refuses under its environment and input locks
+      // (`claude_tmux_submit_queued`); the drainer has already fenced it.
+      context.onSubmit = async () => {
+        context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+        throw new TmuxSubmitHeldByDraftError();
+      };
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      const held = await context.queue();
+      expect(held?.inFlight).toBeUndefined();
+      expect(held?.dispatchError).toBeUndefined();
+      expect(held?.messages).toMatchObject([{ id: "m-1", text: "Queued" }]);
+
+      context.onSubmit = undefined;
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(1);
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      await context.drainer.drainAll();
+      expect(context.submits()).toHaveLength(2);
+      const delivered = await context.queue();
+      expect(delivered?.messages).toEqual([]);
+      expect(delivered?.inFlight).toBeUndefined();
+      expect(delivered?.dispatchError).toBeUndefined();
+
+      // Mail refused the same way is a draft hold, not an ambiguous send.
+      context.onSubmit = async () => {
+        throw new TmuxSubmitHeldByDraftError();
+      };
+      expect(
+        await context.drainer.dispatchMailInject({
+          environmentId: ENVIRONMENT_ID,
+          tabId: TAB_ID,
+          text: "mail",
+        }),
+      ).toEqual({ outcome: "held", reason: "draft" });
     } finally {
       await context.dispose();
     }

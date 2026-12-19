@@ -1469,11 +1469,13 @@ export class StorageService {
     key: string,
     pendingSteer: PersistedNativeAgentPendingSteer,
     dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentSessionActionOutcome>,
+    stillEligible?: () => boolean,
   ): Promise<NativeAgentSessionActionOutcome> {
     return this.repos.nativeAgentDeliveries.dispatchNativeAgentSteerOnce(
       key,
       pendingSteer,
       dispatch,
+      stillEligible,
     );
   }
 
@@ -1661,8 +1663,12 @@ export class StorageService {
     return this.repos.prompts.markPromptQueueDispatchSubmitted(queueKey, requestId);
   }
 
-  returnBusyPromptQueueHead(queueKey: string, requestId: string): Promise<void> {
-    return this.repos.prompts.returnBusyPromptQueueHead(queueKey, requestId);
+  returnUnsentPromptQueueHead(
+    queueKey: string,
+    requestId: string,
+    options?: { nothingTyped?: boolean },
+  ): Promise<void> {
+    return this.repos.prompts.returnUnsentPromptQueueHead(queueKey, requestId, options);
   }
 
   failPromptQueueDispatch(

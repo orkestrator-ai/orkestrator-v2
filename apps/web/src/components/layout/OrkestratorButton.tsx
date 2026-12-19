@@ -9,9 +9,16 @@ import { cn } from "@/lib/utils";
 export function OrkestratorButton({
   sidebar = false,
   compact = false,
+  nativeTitle = compact && sidebar,
 }: {
   sidebar?: boolean;
   compact?: boolean;
+  /**
+   * Show the name as a native title. An icon-only instance needs a visible
+   * label: the compact sidebar row and the phone header have no tooltip of
+   * their own, while the toolbar wraps the button in one and passes `false`.
+   */
+  nativeTitle?: boolean;
 }) {
   // Even a toolbar rendered inside another machine's workspace returns to
   // the command node. Its selection also clears the previous environment.
@@ -29,7 +36,7 @@ export function OrkestratorButton({
       )}
       aria-label="Orkestrator"
       aria-pressed={active}
-      title={compact && sidebar ? "Orkestrator" : undefined}
+      title={nativeTitle ? "Orkestrator" : undefined}
       onClick={() => {
         ui.getState().selectProject(ORKESTRATOR_WORKSPACE_ID, {
           landingTab: "coordinator",

@@ -294,7 +294,7 @@ export function MobileAppShellLayout({
           style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
           onMouseDown={(event) => event.stopPropagation()}
         >
-          <OrkestratorButton compact />
+          <OrkestratorButton compact nativeTitle />
         </div>
         <Tooltip open={titleTooltipOpen} onOpenChange={setTitleTooltipOpen}>
           <TooltipTrigger asChild>

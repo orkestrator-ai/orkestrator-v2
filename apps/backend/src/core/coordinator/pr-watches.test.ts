@@ -11,6 +11,7 @@ import {
 } from "../git/index.js";
 import * as shell from "../shell.js";
 import { AgentMailError, type AgentMailNotice } from "@orkestrator/protocol/agent-mail";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import type { GitHubPullRequestRef } from "@orkestrator/protocol/github-pull-requests";
 import {
   CoordinatorPullRequestWatches,
@@ -301,6 +302,12 @@ describe("watching a pull request", () => {
       await expect(watches.watch("missing", ref(1), "rendered")).rejects.toThrow(
         "Project not found",
       );
+      // The Orkestrator home conversation has no project: answered in band,
+      // never thrown, so the renderer does not retry it.
+      expect(await watches.watch(ORKESTRATOR_WORKSPACE_ID, ref(1), "rendered")).toEqual({
+        watched: false,
+        reason: "no-repository",
+      });
     });
   });
 

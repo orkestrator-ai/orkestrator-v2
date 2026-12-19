@@ -90,6 +90,7 @@ import {
   coordinatorRuntimeUnavailableMessage,
   heldCoordinatorConversation,
   loadCoordinatorResearch,
+  orkestratorHomeRules,
   pendingCheckoutUpdate,
   readCoordinatorWaitingOn,
   renderCheckoutUpdate,
@@ -1571,13 +1572,14 @@ export class NativeAgentService {
       !(COORDINATOR_CONTEXT_APPLIED in input)
     ) {
       if (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) {
-        const rules =
-          "You are Orkestrator, the top-level coordinator on the command node. Help the user plan and coordinate work across projects. Your working directory is the user's home directory. No project is selected. Stay read-only and never claim access to project information or delegation that is unavailable.";
+        const rules = orkestratorHomeRules(coordinator.conversation);
+        // No node line: its directives name project tools (launch_environment,
+        // create_ticket, send_message, ...) that need the project Control MCP
+        // credential the home conversation is never given.
         const context = [
           COORDINATOR_CONTEXT_OPEN_TAG,
           rules,
           coordinatorResearchLine(research),
-          await this.options.coordinatorNodeContext?.().catch(() => null),
           COORDINATOR_CONTEXT_CLOSE_TAG,
         ]
           .filter(Boolean)

@@ -66,6 +66,18 @@ uses global agent defaults and skips repository sync. It receives no project
 Control MCP credential. The same conversation
 and session keys keep the chat available across project switches.
 
+Because it holds no project tools, its context carries none of the project
+coordinator's directives: no node line (whose launch, ticket and mail
+directives need that credential), and a side conversation is told it is a
+side agent beside Orkestrator rather than Orkestrator itself
+(`orkestratorHomeRules`). Pull request links it shows are not watched: the
+renderer skips the report and the backend answers `no-repository` in band.
+`!` commands run as the user in the home directory (`coordinatorLocation`).
+Orkestrator's data directory normally lies under home, so the Claude bridge's
+read gate refuses a Grep or Glob rooted at home itself (it would traverse the
+data directory outside the sandbox); the rules and the refusal both tell the
+agent to search a specific subdirectory instead.
+
 One workspace is persisted per project and one for Orkestrator: conversations, selected tab, immutable
 `coordinator-read-only` execution policy, repository-context revision and
 lifecycle state. Each conversation holds its own sanitized startup error.
@@ -2240,7 +2252,8 @@ says what it may show.
 ## User `!` commands
 
 A message that starts with `!` in a coordinator conversation's composer runs
-the command as the user in the project's checkout on this node, with the
+the command as the user in the project's checkout on this node (in the home
+directory for the Orkestrator conversation), with the
 user's own environment, and shows its output, the prompt it waits on (link,
 code, ENTER), an input line and Cancel in the conversation. The coordinator's
 agent is told what ran, and what it printed, at the start of its next turn.

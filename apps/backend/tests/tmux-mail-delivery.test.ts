@@ -148,7 +148,12 @@ describe("Claude tmux mail delivery", () => {
   });
 
   test("a draft focused while tmux loads the paste buffer gets nothing pasted or entered", async () => {
-    const handlers = createHandlers();
+    const named: string[] = [];
+    const handlers = createHandlers({
+      prepareEnvironmentFirstPrompt: async (_environmentId, prompt) => {
+        named.push(prompt);
+      },
+    });
 
     await withFakeTmuxRuntime(async ({ environment, log, alive }) => {
       const focus = new MailDraftFocus();
@@ -187,12 +192,17 @@ describe("Claude tmux mail delivery", () => {
         false,
       );
 
-      // Released, one retry types the text once.
+      // The refused submission typed nothing, so the first prompt the person
+      // sends still names the environment.
       await fs.rm(path.join(alive, "load-buffer.barrier"));
       focus.report("editor", 2, null);
+      await invoke(handlers, "claude_tmux_submit", { ...args, text: "typed first" }, context);
+      expect(named).toEqual(["typed first"]);
+
+      // Released, one retry types the queued text once.
       await invoke(handlers, "claude_tmux_submit_queued", { ...args, text: "now" }, context);
       const after = (await fs.readFile(log, "utf8")).slice(logBefore.length);
-      expect(after.match(/paste-buffer/g)).toHaveLength(1);
+      expect(after.match(/paste-buffer/g)).toHaveLength(2);
       expect(
         await fs.readFile(
           path.join(alive, `buffer-claude-tmux-input-${status.tmux_session}`),

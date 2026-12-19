@@ -540,8 +540,10 @@ export function registerTmuxBackendCommands(
         }
         const session = requireSession(context, envId, tab);
         if (!stillEligible()) throw new TmuxSubmitHeldByDraftError();
-        if (prompt.trim()) session.claimFirstPromptForNaming();
         await session.submit(prompt, stillEligible);
+        // Claimed once typed, so a submission refused for focus leaves the
+        // next real first prompt free to name the environment.
+        if (prompt.trim()) session.claimFirstPromptForNaming();
         await context.runtime.tmux.persistEnvironmentActivity(context, envId);
       });
     },

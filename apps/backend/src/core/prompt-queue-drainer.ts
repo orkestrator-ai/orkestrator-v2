@@ -455,8 +455,7 @@ export class PromptQueueDrainer {
       attachments,
       latestEnvironment.containerId ?? undefined,
     );
-    await this.renameEnvironmentFromFirstPrompt(latestEnvironment, prompt);
-    // Recheck inside the queue write after naming and waiting for the lease.
+    // Recheck inside the queue write after waiting for the lease.
     const submitting = await this.storage.markPromptQueueDispatchSubmitting(
       queueKey,
       reservation.requestId,
@@ -498,6 +497,9 @@ export class PromptQueueDrainer {
       this.clearBackoff(queueKey);
       return;
     }
+    // Named only from a prompt that was typed: a submission withdrawn for a
+    // focused draft can be cancelled, and must not leave its text as the name.
+    await this.renameEnvironmentFromFirstPrompt(latestEnvironment, prompt);
     this.confirmedSubmissions.set(queueKey, reservation.requestId);
     const submitted = await this.storage.markPromptQueueDispatchSubmitted(
       queueKey,

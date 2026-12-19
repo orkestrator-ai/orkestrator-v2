@@ -837,6 +837,35 @@ describe("PromptQueueDrainer", () => {
     }
   });
 
+  test("a first prompt withdrawn for a focused draft does not name the environment", async () => {
+    const context = await harness({ environmentName: "20260804-093809" });
+    try {
+      await enqueue(context.storage, [{ id: "m-1", text: "Never sent", attachments: [] }]);
+      context.onSubmit = async () => {
+        context.storage.mailDraftFocus.report("editor", 1, DRAFT_KEY);
+        throw new TmuxSubmitHeldByDraftError();
+      };
+      await context.drainer.drainAll();
+      expect(
+        context.calls.some((call) => call.command === "prepare_environment_first_prompt"),
+      ).toBe(false);
+
+      // Cancelled, then a different first prompt goes out and names it.
+      await context.storage.removePromptQueueMessage(QUEUE_KEY, ENVIRONMENT_ID, "m-1");
+      context.onSubmit = undefined;
+      context.storage.mailDraftFocus.report("editor", 2, null);
+      await enqueue(context.storage, [{ id: "m-2", text: "Add CSV export", attachments: [] }]);
+      await context.drainer.drainAll();
+      expect(
+        context.calls
+          .filter((call) => call.command === "prepare_environment_first_prompt")
+          .map((call) => call.args),
+      ).toEqual([{ environmentId: ENVIRONMENT_ID, prompt: "Add CSV export" }]);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test("leaves an already-named environment alone", async () => {
     const context = await harness({ environmentName: "csv-export" });
     try {

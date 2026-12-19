@@ -1561,7 +1561,10 @@ export class NativeAgentPromptDispatch {
         .catch((error: unknown) => {
           log.warn("dispatch.attach-failed", { agent: input.agent, error: formatLogError(error) });
         });
-      await this.prepareEnvironmentFirstPrompt(input, session, provider);
+      // Decided before the send (the transcript must still be empty), committed
+      // only once the prompt is dispatched: a send withdrawn for a focused
+      // draft can be cancelled, and must not leave its text as the name.
+      const firstPromptName = await this.environmentFirstPromptName(input, session, provider);
       const commandContextBlock = userCommands?.block || leadingUserCommandContext(input.prompt);
       if (commandContextBlock) {
         input = { ...input, prompt: insertUserCommandContext(input.prompt, commandContextBlock) };
@@ -1939,6 +1942,9 @@ export class NativeAgentPromptDispatch {
         if (!result.dispatched && withdrawn && coordinatorTurnWrite) {
           await this.restoreWithdrawnCoordinatorTurn(coordinatorTurnWrite);
         }
+        if (result.dispatched && firstPromptName !== undefined) {
+          await this.nameEnvironmentFromFirstPrompt(input.environmentId, firstPromptName);
+        }
         if (result.dispatched && userInteractionAt) {
           await this.host.storage.recordEnvironmentInteraction(
             input.environmentId,
@@ -2056,11 +2062,12 @@ export class NativeAgentPromptDispatch {
    * local request journal alone does not prove that this is the conversation's
    * first prompt. Naming failure remains cosmetic and never blocks dispatch.
    */
-  private async prepareEnvironmentFirstPrompt(
+  /** The text to name the environment from, when this is its first prompt. */
+  private async environmentFirstPromptName(
     input: DispatchNativeAgentPromptInput,
     session: PersistedNativeAgentSession,
     provider: NativeAgentRuntimeProvider,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     if ((session.dispatchedRequestIds?.length ?? 0) > 0 || !nonBlank(input.prompt)) return;
     try {
       const environment = await this.host.storage.getEnvironment(input.environmentId);
@@ -2069,18 +2076,31 @@ export class NativeAgentPromptDispatch {
       // that can bound the read.
       const messages = await provider.messages(session.providerSessionId, { limit: 1 });
       if (messages.length > 0) return;
-      await this.host.invoke("prepare_environment_first_prompt", {
-        environmentId: input.environmentId,
-        // A goal's first turn is a carrier. Name the environment from what the
-        // person asked for, not from its framing.
-        prompt:
-          parseGoalCarrier(input.prompt)?.objective ??
-          parseSuborkRequestCarrier(input.prompt)?.request ??
-          input.prompt,
-      });
+      // A goal's first turn is a carrier. Name the environment from what the
+      // person asked for, not from its framing.
+      return (
+        parseGoalCarrier(input.prompt)?.objective ??
+        parseSuborkRequestCarrier(input.prompt)?.request ??
+        input.prompt
+      );
     } catch (error) {
       log.warn("naming.prepare-failed", {
         environmentId: input.environmentId,
+        error: formatLogError(error, { message: false }),
+      });
+      return undefined;
+    }
+  }
+
+  private async nameEnvironmentFromFirstPrompt(
+    environmentId: string,
+    prompt: string,
+  ): Promise<void> {
+    try {
+      await this.host.invoke("prepare_environment_first_prompt", { environmentId, prompt });
+    } catch (error) {
+      log.warn("naming.prepare-failed", {
+        environmentId,
         error: formatLogError(error, { message: false }),
       });
     }

@@ -112,7 +112,7 @@ test("partial self snapshot failure retains last known environments, marks trunc
 });
 
 test("named summary due job reconciles missed events and stops with the model", async () => {
-  const { TestNodeNetwork, settle } = await import("./node-network-test-support.js");
+  const { TestNodeNetwork, settle, waitUntil } = await import("./node-network-test-support.js");
   const network = new TestNodeNetwork();
   const command = await network.add("command", { forceRegistration: true });
   const leaf = await network.add("leaf");
@@ -138,17 +138,30 @@ test("named summary due job reconciles missed events and stops with the model", 
   try {
     await model.start();
     expect(summarySchedulers()).toBe(before + 1);
-    await settle(40);
-    expect((await model.summaries()).nodes[0]!.projects[0]!.name).toBe("before");
+    const projectReads = () =>
+      leaf.received.filter((call) => call.command === "get_projects").length;
+    await waitUntil(
+      async () => (await model.summaries()).nodes[0]?.projects[0]?.name === "before",
+      "the first summary",
+    );
+    // No event announces this change: only the reconcile job can pick it up,
+    // on a read it makes after the change.
     name = "missed-event";
-    await settle(80);
-    expect((await model.summaries()).nodes[0]!.projects[0]!.name).toBe("missed-event");
+    const readsBeforeChange = projectReads();
+    await waitUntil(() => projectReads() > readsBeforeChange, "a reconcile read after the change");
+    await waitUntil(
+      async () => (await model.summaries()).nodes[0]?.projects[0]?.name === "missed-event",
+      "the reconciled summary",
+    );
     model.stop();
     expect(summarySchedulers()).toBe(before);
-    await settle(40);
-    const reads = leaf.received.filter((call) => call.command === "get_projects").length;
-    await settle(60);
-    expect(leaf.received.filter((call) => call.command === "get_projects")).toHaveLength(reads);
+    // Let any read already in flight land, then wait several reconcile
+    // intervals (20 ms) of real time: a stopped job makes no further reads.
+    await settle(20);
+    await Bun.sleep(40);
+    const reads = projectReads();
+    await Bun.sleep(120);
+    expect(projectReads()).toBe(reads);
   } finally {
     model.stop();
   }

@@ -1,9 +1,18 @@
 # Bun: rebuilding the FSEvents stream loses events for every other `fs.watch`
 
 **Tracker:** Bun, <https://github.com/oven-sh/bun/issues> (bug report)
-**Status:** ready to file, as a comment on [oven-sh/bun#44385](https://github.com/oven-sh/bun/issues/44385) (2026-11-15): that open issue already reports this bug with a self-contained reproduction, so post the issue text below there instead of opening a new issue.
+**Status:** ready to file, as a comment on [oven-sh/bun#44385](https://github.com/oven-sh/bun/issues/44385). Still reproducible on Bun 1.5.0 on 2026-12-19.
 **Source:** [7551](../todo/cross-cutting/7551-macos-watch-churn-loses-events.md) task 2 (the draft is in its Investigation); filed through the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md)'s "file the upstream reports marked ready" item; reproduction [`benchmark-recursive-watch-stall.ts`](../../scripts/benchmark-recursive-watch-stall.ts)
 **Filed:** —
+
+## Bun 1.5.0 check
+
+Keep the watch helper's lost-event flags and owner rescans. On macOS arm64,
+`bun scripts/benchmark-recursive-watch-stall.ts --count=1 --churn=10 --json`
+lost 80 of 185 writes during churn and 0 of 175 without churn. With `--host`,
+68 of 176 writes were lost during churn and 0 of 178 without. The helper
+sent 20 flags and covered all 68 misses within the benchmark's one-second
+window (`steadyUncovered: 0`).
 
 ## Issue text
 
@@ -18,9 +27,9 @@ Another data point, with one long-lived **recursive** watch rather than many dir
 
 That is about 30 ms of events per rebuild, and it did not change whether 1 or 50 other watches churned, so the gap is per rebuild rather than per path in this shape.
 
-The rebuild still starts at `kFSEventStreamEventIdSinceNow` on `main` (checked at `ed4363334`, 2026-11-15), and nothing calls `FSEventStreamSetExclusionPaths`.
+On Bun 1.5.0, macOS arm64, the same test lost 80 of 185 writes during churn and 0 of 175 without it. [The tagged source](https://github.com/oven-sh/bun/blob/bun-v1.5.0/src/runtime/node/fs_events.rs#L504-L592) now supports multiple streams and releases the state lock before rebuilding them. `schedule` still drops the old streams before `start_stream` creates their replacements from `k_fs_event_stream_event_id_since_now`.
 
-On the comment in `schedule` about not reusing the last event id: the old stream's last id (`FSEventStreamGetLatestEventId` before it is stopped) is one id for the whole stream, and replaying from it only reports past changes for **paths new to the stream**. Those could be dropped by remembering, for each watcher added in that rebuild, that only events with ids after the rebuild belong to it. Existing paths would then lose nothing.
+Could each replacement resume from the old stream's last event ID? For newly added paths the watcher could ignore IDs from before registration, avoiding stale events while preserving changes on existing paths.
 
 Related request: `FSEventStreamSetExclusionPaths` support (for example an `exclude` option on a recursive `fs.watch`), so a recursive watch can skip a subtree such as `node_modules` without one watch per sibling, which multiplies these rebuilds.
 

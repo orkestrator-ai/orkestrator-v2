@@ -174,11 +174,14 @@ export class NativeAgentToolOutputReads {
       // Nothing has read this session's live view yet: read it once, the way
       // a mounting view would, so the call can be found.
       await this.context.transcript
-        .getTranscriptUpdate({
-          ...session,
-          viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
-          liveWindow: { ...DEFAULT_NATIVE_AGENT_LIVE_WINDOW },
-        })
+        .getTranscriptUpdate(
+          {
+            ...session,
+            viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+            liveWindow: { ...DEFAULT_NATIVE_AGENT_LIVE_WINDOW },
+          },
+          "tool-output",
+        )
         .catch(() => undefined);
       source = this.toolOutputSource(session, input.toolUseId, input.messageId);
     }

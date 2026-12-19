@@ -853,6 +853,18 @@ describe("contract negotiation over a node transport (plan item 2011)", () => {
     });
   });
 
+  // A large attachment that compresses well but not without limit. A single
+  // repeated line compresses past the client's expansion-ratio bound
+  // (MAX_CODED_INVOKE_BODY_RATIO), so the client would rightly keep it as
+  // identity and these cases would not exercise the coded path at all. Each
+  // line here differs, which keeps the gzip ratio near 6x on every zlib.
+  const VARIED_ATTACHMENT_BASE64 = btoa(
+    Array.from(
+      { length: 4_000 },
+      (_, i) => `export const value${i} = ${(i * 7919) % 10007};\n`,
+    ).join(""),
+  );
+
   test.each([false, true])(
     "coded invokes through relay advertise support: %s",
     async (supported) => {
@@ -872,7 +884,7 @@ describe("contract negotiation over a node transport (plan item 2011)", () => {
       }) as unknown as typeof fetch;
       const node = transport({ baseUrl: RELAY, credential: "grant-a" });
       await node.hello();
-      const args = { contentBase64: btoa("export const value = 1;\n".repeat(4_000)) };
+      const args = { contentBase64: VARIED_ATTACHMENT_BASE64 };
       expect(await node.invoke("stage_attachment", args)).toBe("ok");
       expect(encodings).toEqual([supported ? "gzip" : null]);
     },
@@ -902,7 +914,7 @@ describe("contract negotiation over a node transport (plan item 2011)", () => {
       return new Response(JSON.stringify({ result: "ok" }));
     }) as unknown as typeof fetch;
     const node = transport({ baseUrl: A, credential: "grant-a" });
-    const args = { contentBase64: btoa("export const value = 1;\n".repeat(4_000)) };
+    const args = { contentBase64: VARIED_ATTACHMENT_BASE64 };
 
     // No hello read yet: identity.
     await node.invoke("stage_attachment", args);

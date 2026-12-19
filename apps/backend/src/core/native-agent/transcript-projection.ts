@@ -379,6 +379,11 @@ export class NativeAgentTranscriptProjection {
     };
   }
 
+  /** Cumulative counters for recurring diagnostics (`native-projection`), kept apart from gauges. */
+  cacheCounters(): Record<string, number> {
+    return this.transcript.cacheCounters();
+  }
+
   /** Drop every legacy projection cache; run after shutdown settled the reads. */
   clear(): void {
     this.full.clear();

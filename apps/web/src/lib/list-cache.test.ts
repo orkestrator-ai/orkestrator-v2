@@ -131,6 +131,24 @@ function openLeaf(key: string, nodeId: BackendId = LEAF) {
 }
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Wait, in real time, until `condition` holds or `timeoutMs` passes; the
+ * caller asserts afterwards. The writer runs on a 5 ms interval, and a fixed
+ * count of zero-delay turns is no clock: on Bun 1.5 thirty of them finish
+ * before its next tick is due.
+ */
+async function eventually(
+  condition: () => boolean | Promise<boolean>,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!(await condition()) && performance.now() < deadline) await sleep(1);
+}
+
+/** Several writer intervals of real time, for asserting a write did NOT happen. */
+const WRITER_INTERVALS = 25;
 
 function payloadOf(...rows: Environment[]): ListCachePayload {
   return {
@@ -464,10 +482,12 @@ describe("the writer", () => {
       try {
         await paused.promise;
         clearProtectedRichContent("credentials", target === "node" ? { nodeId: LEAF } : {});
-        for (let round = 0; round < 30 && backend.bodies.has(LEAF); round += 1) await flush();
+        await eventually(() => !backend.bodies.has(LEAF));
         expect(backend.bodies.has(LEAF)).toBe(false);
         release.resolve();
-        for (let round = 0; round < 20; round += 1) await flush();
+        // The paused write finishes and later ticks run: none may write.
+        await sleep(WRITER_INTERVALS);
+        await flush();
         expect(write).toHaveBeenCalledTimes(fallback ? 1 : 0);
         expect(backend.bodies.has(LEAF)).toBe(false);
         const next = openLeaf(key).scope;
@@ -483,7 +503,7 @@ describe("the writer", () => {
           KNOWLEDGE,
           scope.store(environmentStore).getState().environments,
         );
-        for (let round = 0; round < 30 && !backend.bodies.has(LEAF); round += 1) await flush();
+        await eventually(() => backend.bodies.has(LEAF));
         expect(backend.bodies.has(LEAF)).toBe(true);
       } finally {
         release.resolve();

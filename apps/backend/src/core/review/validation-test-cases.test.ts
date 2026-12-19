@@ -36,7 +36,7 @@ describe("console output", () => {
   test("Bun: file headers, nested names, durations and the failure's error", () => {
     const cases = scan(
       [
-        "bun test v1.4.5 (a7733435c)",
+        "bun test v1.5.0 (9749a871a) 2x PARALLEL",
         "",
         "src/a.test.ts:",
         "(pass) Outer > Inner > passes [0.02ms]",

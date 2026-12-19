@@ -105,7 +105,7 @@ export function armedSignalHealth(
 }
 
 /**
- * Finite names for cache gauge sources: in-memory caches the soak footprint
+ * Finite names for cache gauge sources: caches the soak footprint
  * cannot see through schedulers, pools or subscribers (todo 0048 task 10).
  *
  * - `storage-row-cache`: each `StorageDatabase` connection's revision-validated
@@ -114,7 +114,8 @@ export function armedSignalHealth(
  *   tree lineages and retained bodies, and its ad hoc file-list and tree reads.
  * - `local-git-scan`: the process-wide per-worktree line-count cache.
  * - `native-projection`: the native agent transcript projection's per-session
- *   maps (views, sync revisions, history, tool details, progressive reads).
+ *   maps (views, sync revisions, history, tool details, progressive reads)
+ *   and restart preview occupancy, evictions and first reads.
  * - `change-tracking`: the change-tracking service's evidence sources and its
  *   deleted-environment fences.
  */
@@ -131,8 +132,14 @@ export type CacheGaugeName =
  */
 export type CacheGauges = Readonly<Record<string, number>>;
 
-/** A cache source: reading it walks memory only and never performs I/O. */
-export type CacheGaugeSource = { cacheGauges(): CacheGauges };
+/**
+ * A cache source: reading it walks memory only and never performs I/O.
+ * `cacheGauges` are levels that can fall again (entries, bytes held), which
+ * a soak trends. `cacheCounters` are optional cumulative totals for the
+ * backend run (evictions, hits), which only rise and so are kept apart:
+ * trending them would read every one as growth.
+ */
+export type CacheGaugeSource = { cacheGauges(): CacheGauges; cacheCounters?(): CacheGauges };
 
 /**
  * Field names a cache source may report: a short lowercase identifier, so a
@@ -170,9 +177,16 @@ export interface RecurringWorkDiagnostics {
    * Cache gauges by cache name, summed over that name's live sources (one per
    * open database connection, say), with how many sources reported. Content-
    * free counts only; a field that is not a finite, non-negative number is
-   * dropped.
+   * dropped. `counters` holds the sources' cumulative totals, present only
+   * when a source reports any: they only rise within a backend run, so a
+   * soak must not trend them as gauges.
    */
-  caches: { name: CacheGaugeName; sources: number; gauges: Record<string, number> }[];
+  caches: {
+    name: CacheGaugeName;
+    sources: number;
+    gauges: Record<string, number>;
+    counters?: Record<string, number>;
+  }[];
   /** Registrations refused because the source table was full. */
   droppedSources: number;
   /** Sources whose `status()` threw; they are skipped, never propagated. */
@@ -326,26 +340,38 @@ export class RecurringDiagnosticsRegistry {
       signals.push({ name, status });
     }
     const caches: RecurringWorkDiagnostics["caches"] = [];
+    const addFields = (into: Record<string, number>, current: CacheGauges) => {
+      for (const [field, value] of Object.entries(current)) {
+        if (!CACHE_GAUGE_FIELD.test(field)) continue;
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue;
+        if (!(field in into) && Object.keys(into).length >= MAX_CACHE_GAUGE_FIELDS) continue;
+        into[field] = (into[field] ?? 0) + value;
+      }
+    };
     for (const [name, sources] of this.caches) {
       const gauges: Record<string, number> = {};
+      const counters: Record<string, number> = {};
       let reported = 0;
       for (const source of sources) {
         let current: CacheGauges;
+        let totals: CacheGauges | undefined;
         try {
           current = source.cacheGauges();
+          totals = source.cacheCounters?.();
         } catch {
           faultedSources += 1;
           continue;
         }
         reported += 1;
-        for (const [field, value] of Object.entries(current)) {
-          if (!CACHE_GAUGE_FIELD.test(field)) continue;
-          if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue;
-          if (!(field in gauges) && Object.keys(gauges).length >= MAX_CACHE_GAUGE_FIELDS) continue;
-          gauges[field] = (gauges[field] ?? 0) + value;
-        }
+        addFields(gauges, current);
+        if (totals) addFields(counters, totals);
       }
-      if (reported > 0) caches.push({ name, sources: reported, gauges });
+      if (reported === 0) continue;
+      caches.push(
+        Object.keys(counters).length > 0
+          ? { name, sources: reported, gauges, counters }
+          : { name, sources: reported, gauges },
+      );
     }
     return {
       metrics: metrics.snapshot(),

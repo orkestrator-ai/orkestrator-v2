@@ -685,11 +685,69 @@ ordinary discovery job; an identity change while the read is in flight
 The backend keeps one display tail per session in SQLite so a restarted app
 can paint before the provider answers (the native display tails store in
 [storage.md](storage.md)). Tails are capped at `NATIVE_DISPLAY_TAIL_MAX_BYTES` (512 KiB)
-each, `NATIVE_DISPLAY_TAIL_MAX_SESSIONS` (128) sessions and
-`NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES` (64 MiB), with LRU eviction
-(`native-agent/display-tails.ts`).
+each, `NATIVE_DISPLAY_TAIL_MAX_SESSIONS` (256) sessions and
+`NATIVE_DISPLAY_TAIL_MAX_TOTAL_BYTES` (64 MiB). Each write evicts the
+least recently written rows until both limits hold. Reading a preview
+does not change its place in the eviction order. Large previews can
+reach the byte limit before the session limit.
 
-`NativeAgentDisplayTailScheduler` holds at most one pending value per session.
+The session limit is provisional. On 2026-12-19 the SQLite comparison in
+`native-agent/display-tail-store.test.ts` used two waves of 128 sessions
+with the efficiency harness's 20 messages of 2 KiB each per preview.
+On a fresh connection the 128-row limit had lost all 128 older previews
+to count eviction, holding 5,531,008 bytes. At 256 rows all 128 older
+previews were readable, with 11,059,596 bytes held and no evictions.
+That covers both waves within the existing byte budget. A separate
+test in the same file writes 129 previews just under 512 KiB at the
+default limits and checks that the oldest is evicted by the byte limit,
+leaving 128 rows within 64 MiB.
+Neither fixture measures the miss rate on a real node. The
+[manual checklist](../todo/manual-test/7568-manual-test-checklist.md#transcripts-observation-and-bandwidth)
+tracks the real-node reading for ork-1087.
+
+The [recurring diagnostics](recurring-work.md) entry `native-projection`
+reports numbers only, via `get_recurring_work_diagnostics` or the
+`recurringWork` block of `/__orkestrator/metrics`. Levels are in
+`caches[].gauges`, which a soak trends; run totals are in
+`caches[].counters`, which only rise and so are kept out of the trend.
+
+- Gauges: `displayTailsHeld` and `displayTailBytesHeld` count stored rows
+  and serialized UTF-8 bytes. The store samples sizes at startup, updates
+  the totals on local commits and refreshes them on observing another
+  writer's revision. Reading diagnostics does no I/O. The sample is
+  optional: when its metadata scan fails, the last totals stay, the
+  operation that asked for it (startup, a read, a committed delete) still
+  succeeds, the next operation retries, and
+  `displayTailOccupancySampleFailures` counts the failure.
+  `displayTailFirstReadLookups` is the number of sessions with a cold view
+  request in flight.
+- Counters: `displayTailEvictions` counts rows removed by committed writes.
+  `displayTailSessionEvictions` counts the rows needed to satisfy the
+  session limit first, even when both limits apply. Any further removals
+  count as `displayTailByteEvictions`. Explicit deletes count toward neither.
+- Counters: `displayTailFirstReadHits` and `displayTailFirstReadMisses`
+  count cold, tokenless transcript view lookups eligible for a restart
+  preview, including first-open seeds. Overlapping view requests for the
+  same session count once per projection epoch; state reads and
+  background refreshes do not extend that window, so a lookup after the
+  last overlapping view request settled, or after an invalidation, is a
+  new sample. A valid saved answer, including an empty transcript, is a
+  hit. A row saved for another logical key, or, for a seed, for a provider
+  session other than the one the seed resolved (a tab resumed onto another
+  conversation), is a miss and is never served. Warm views, conditional
+  reads, forced or fresh provider reads, push observations, tool lookups
+  and held coordinator history are excluded. A miss may also mean a new
+  session, a skipped checkpoint or an unusable row, and a client retrying
+  after a failed provider read counts each retry as another miss. These
+  counts measure availability, without tracking individual sessions.
+
+Counters start at zero on backend restart. Divide the increase in misses
+by the increase in hits plus misses over the same run, provided at least
+one eligible lookup occurred.
+
+`NativeAgentDisplayTailScheduler` holds at most one pending value per session
+across `NATIVE_DISPLAY_TAIL_MAX_PENDING_KEYS` (128) pending or writing sessions.
+The separate decoded cache holds at most 16 previews and 8 MiB.
 A session becomes due `NATIVE_DISPLAY_TAIL_WRITE_DEBOUNCE_MS` (2 s) after its
 last update, but no later than `NATIVE_DISPLAY_TAIL_MAX_CHECKPOINT_AGE_MS`
 (10 s) after it first became dirty, so a session that streams continuously
@@ -746,7 +804,7 @@ These are ceilings, not targets to raise.
 | Projected history | 4,096 messages, 16 MiB | `NATIVE_PROJECTION_MAX_WINDOW_MESSAGES`, `NATIVE_PROJECTION_MAX_BYTES` (`native-agent/service-shared.ts`) |
 | Client retained history | 4,096 messages and 8 MiB per session, 32 MiB in total | `CLIENT_HISTORY_MAX_MESSAGES`, `CLIENT_HISTORY_MAX_BYTES`, `CLIENT_HISTORY_TOTAL_MAX_BYTES` (`apps/web/src/hooks/useNativeAgentSession.ts`) |
 | Backend history page | 100 messages and 512 KiB by default, at most 200 and 1 MiB | `NATIVE_HISTORY_PAGE_*` (`native-agent/service-shared.ts`) |
-| Display tails | 512 KiB each, 128 sessions, 64 MiB | `NATIVE_DISPLAY_TAIL_MAX_*` (`native-agent/display-tails.ts`) |
+| [Display tails](#restart-previews-display-tails) | 512 KiB each, 256 sessions (provisional), 64 MiB | `NATIVE_DISPLAY_TAIL_MAX_*` (`native-agent/display-tails.ts`) |
 
 ## Retired compatibility paths
 

@@ -1,5 +1,11 @@
 import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
-import type { CanUseTool, HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  CanUseTool,
+  ElicitationResult,
+  HookCallback,
+  Options,
+  PermissionResult,
+} from "@anthropic-ai/claude-agent-sdk";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_SUBORK_TOOL_NAMES } from "@orkestrator/protocol/suborks";
@@ -702,7 +708,7 @@ export function claudeQueryOptions(
     // redelivery the SDK makes after a rejoin's re-read shares or refuses the
     // first answer, and the card withdraws when the CLI does or ends.
     canUseTool: ((toolName, input, permissionContext) =>
-      requests.answerOnce(
+      requests.answerOnce<PermissionResult | null>(
         permissionContext?.requestId,
         permissionContext?.signal,
         refusedPermission,
@@ -720,7 +726,7 @@ export function claudeQueryOptions(
      * saw as the tab freezing for minutes with nothing to explain it.
      */
     onElicitation: (request, elicitationOptions) =>
-      requests.answerOnce(
+      requests.answerOnce<ElicitationResult>(
         elicitationOptions.requestId,
         elicitationOptions.signal,
         () => ({ action: "cancel" as const }),

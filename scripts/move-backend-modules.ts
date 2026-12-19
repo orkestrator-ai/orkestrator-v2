@@ -181,7 +181,8 @@ function readGitHubRefs() {
     cwd: root,
     stdout: "pipe",
   });
-  if (config.exitCode > 1) throw new Error("Could not read Git remotes");
+  // git config returns 1 for no matching remotes. A signal is a failed read.
+  if (config.exitCode !== 0 && config.exitCode !== 1) throw new Error("Could not read Git remotes");
   const repositories = new Map<string, string>();
   for (const entry of config.stdout.toString().split("\0")) {
     const remote = /^remote\.(.+)\.url\n(.*)$/.exec(entry);

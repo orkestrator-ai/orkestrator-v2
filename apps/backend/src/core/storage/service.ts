@@ -248,6 +248,7 @@ export class StorageService {
     await this.repos.config.restrictConfigFileModes();
     await this.repos.config.migrateConfigSchema();
     await this.repos.nativeAgentSessions.migrateNativeAgentSessionOwners();
+    this.repos.nativeAgentSessions.loadNativeAgentDisplayTailOccupancy();
   }
 
   reconcileRetiredLoopedReviews(
@@ -1360,6 +1361,10 @@ export class StorageService {
 
   invalidateNativeAgentSession(key: string, providerSessionId: string): Promise<boolean> {
     return this.repos.nativeAgentSessions.invalidateNativeAgentSession(key, providerSessionId);
+  }
+
+  nativeAgentDisplayTailStats() {
+    return this.repos.nativeAgentSessions.nativeAgentDisplayTailStats();
   }
 
   getNativeAgentDisplayTail(key: string): Promise<NativeAgentDisplayTail | null> {

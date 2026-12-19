@@ -1,4 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
+import { recurringWorkDiagnostics } from "../recurring/diagnostics.js";
+import { createNativeAgentDisplayTail } from "./display-tails.js";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { NativeAgentService } from "./service.js";
 import {
@@ -204,6 +206,322 @@ describe("native agent display-tail checkpoints", () => {
       );
     },
   );
+
+  test("diagnostics count cold view reads and committed evictions without exposing previews", async () => {
+    const stub = transcriptProvider("private preview ✨");
+    const entry = () =>
+      recurringWorkDiagnostics().caches.find((cache) => cache.name === "native-projection")!;
+    // Levels a soak trends, and run totals kept apart from them.
+    const gauges = () => entry().gauges;
+    const counters = () => entry().counters ?? {};
+    await withService(
+      { prefix: "orkestrator-tail-diagnostics-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        await service.ensureSession(identity);
+        const read = { ...identity, viewVersion: 1 as const, liveWindow };
+        expect(gauges()).toMatchObject({ displayTailsHeld: 0, displayTailBytesHeld: 0 });
+        expect(counters()).toMatchObject({
+          displayTailEvictions: 0,
+          displayTailFirstReadHits: 0,
+          displayTailFirstReadMisses: 0,
+        });
+        for (const field of Object.keys(counters())) expect(gauges()).not.toHaveProperty(field);
+        // One opening with overlapping requests, followed by a warm read.
+        await Promise.all([service.getTranscriptUpdate(read), service.getTranscriptUpdate(read)]);
+        await service.getTranscriptUpdate(read);
+        await collaborators(service).projections.flushDisplayTailPersist(sessionKey);
+        const saved = (await storage.getNativeAgentDisplayTail(sessionKey))!;
+        expect(saved.messages).toMatchObject([{ content: "private preview ✨" }]);
+        expect(gauges()).toMatchObject({
+          displayTailsHeld: 1,
+          displayTailBytesHeld: Buffer.byteLength(JSON.stringify(saved)),
+          displayTailFirstReadLookups: 0,
+        });
+        expect(counters()).toMatchObject({
+          displayTailFirstReadHits: 0,
+          displayTailFirstReadMisses: 1,
+        });
+        const writeOther = async (index: number) => {
+          const logicalSessionKey = `other-${index}`;
+          const value = createNativeAgentDisplayTail({
+            ...saved,
+            logicalSessionKey,
+            providerSessionId: `provider-${index}`,
+            title: "private title",
+          })!;
+          expect(
+            await storage.putNativeAgentDisplayTail(
+              nativeAgentSessionStorageKey(
+                identity.environmentId,
+                identity.agent,
+                logicalSessionKey,
+              ),
+              value,
+            ),
+          ).toBe(true);
+        };
+        for (let index = 1; index < 256; index++) await writeOther(index);
+        service.forgetEnvironmentProjections(identity.environmentId);
+        const seed = await service.readAgentSeed(identity);
+        expect(seed?.transcript.value).toMatchObject({
+          freshness: "cached",
+          messages: [{ content: "private preview ✨" }],
+        });
+        await writeOther(256);
+        expect(await storage.getNativeAgentDisplayTail(sessionKey)).toBeNull();
+        expect(gauges()).toMatchObject({ displayTailsHeld: 256 });
+        const snapshot = { ...gauges(), ...counters() };
+        expect(snapshot).toMatchObject({
+          displayTailsHeld: 256,
+          displayTailEvictions: 1,
+          displayTailSessionEvictions: 1,
+          displayTailByteEvictions: 0,
+          displayTailFirstReadHits: 1,
+          displayTailFirstReadMisses: 1,
+        });
+        for (const value of Object.values(snapshot)) expect(Number.isSafeInteger(value)).toBe(true);
+        for (const text of [
+          "private preview",
+          "private title",
+          identity.logicalSessionKey,
+          saved.providerSessionId,
+        ]) {
+          expect(JSON.stringify(snapshot)).not.toContain(text);
+        }
+      },
+    );
+  });
+
+  test("conditional, forced, observer and tool reads do not count as first opens", async () => {
+    const stub = transcriptProvider("reply");
+    await withService(
+      { prefix: "orkestrator-tail-internal-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        for (const flags of [
+          { knownToken: "prior" },
+          { forceSnapshot: true },
+          { freshSource: true },
+          { pushObservation: true },
+        ]) {
+          await service.getTranscriptUpdate({ ...identity, viewVersion: 1, liveWindow, ...flags });
+          service.forgetEnvironmentProjections(identity.environmentId);
+        }
+        await service.readToolOutput({
+          ...identity,
+          toolUseId: "call",
+          messageId: "m1",
+          mode: "tail",
+          limit: 128,
+        });
+        expect(collaborators(service).projections.cacheCounters()).toMatchObject({
+          displayTailFirstReadHits: 0,
+          displayTailFirstReadMisses: 0,
+        });
+      },
+    );
+  });
+
+  test("a seed never counts or serves a preview saved for a replaced provider session", async () => {
+    const stub = transcriptProvider("current conversation");
+    await withService(
+      { prefix: "orkestrator-tail-replaced-seed-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const session = await service.ensureSession(identity);
+        // The logical key was resumed onto another conversation: its saved
+        // row still belongs to the previous provider session.
+        const previous = createNativeAgentDisplayTail({
+          environmentId: identity.environmentId,
+          agent: identity.agent,
+          logicalSessionKey: identity.logicalSessionKey,
+          providerSessionId: `${session.providerSessionId}-previous`,
+          historyEpoch: "epoch-previous",
+          messages: [{ id: "old", role: "assistant", content: "previous conversation", parts: [] }],
+          historyComplete: true,
+          updatedAt: "2026-09-09T00:00:00.000Z",
+        })!;
+        expect(await storage.putNativeAgentDisplayTail(sessionKey, previous)).toBe(true);
+        const seed = await service.readAgentSeed(identity);
+        expect(seed?.transcript.value.messages).toMatchObject([
+          { content: "current conversation" },
+        ]);
+        expect(seed?.transcript.value.identity.providerSessionId).toBe(session.providerSessionId);
+        expect(collaborators(service).projections.cacheCounters()).toMatchObject({
+          displayTailFirstReadHits: 0,
+          displayTailFirstReadMisses: 1,
+        });
+        // The previous conversation's view was never cached for later readers.
+        const later = await service.getTranscriptUpdate({
+          ...identity,
+          viewVersion: 1,
+          liveWindow,
+        });
+        expect(later.status === "snapshot" && later.value.messages).toMatchObject([
+          { content: "current conversation" },
+        ]);
+      },
+    );
+  });
+
+  test("a row whose logical key differs counts as a miss", async () => {
+    const stub = transcriptProvider("reply");
+    await withService(
+      { prefix: "orkestrator-tail-logical-mismatch-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const session = await service.ensureSession(identity);
+        const foreign = createNativeAgentDisplayTail({
+          environmentId: identity.environmentId,
+          agent: identity.agent,
+          logicalSessionKey: "some-other-tab",
+          providerSessionId: session.providerSessionId,
+          historyEpoch: "epoch-1",
+          messages: [{ id: "x", role: "assistant", content: "foreign preview", parts: [] }],
+          historyComplete: true,
+          updatedAt: "2026-09-09T00:00:00.000Z",
+        })!;
+        expect(await storage.putNativeAgentDisplayTail(sessionKey, foreign)).toBe(true);
+        const read = await service.getTranscriptUpdate({ ...identity, viewVersion: 1, liveWindow });
+        expect(read.status === "snapshot" && read.value.messages).toMatchObject([
+          { content: "reply" },
+        ]);
+        expect(collaborators(service).projections.cacheCounters()).toMatchObject({
+          displayTailFirstReadHits: 0,
+          displayTailFirstReadMisses: 1,
+        });
+      },
+    );
+  });
+
+  test("a pending state read does not hide a later cold view lookup", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let gate = true;
+    const stub = createProviderStub("cursor", {
+      transcriptSnapshot: transcriptProvider("reply").provider.transcriptSnapshot,
+      sessionStateSnapshot: async () => {
+        if (gate) {
+          started.resolve();
+          await release.promise;
+        }
+        return { status: "idle" as const };
+      },
+    });
+    await withService(
+      { prefix: "orkestrator-tail-state-overlap-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        const projections = collaborators(service).projections;
+        const read = { ...identity, viewVersion: 1 as const, liveWindow };
+        const state = service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+        try {
+          await started.promise;
+          await service.getTranscriptUpdate(read);
+          projections.invalidateProjection(sessionKey);
+          await service.getTranscriptUpdate(read);
+          // Both lookups were separate cold opens of the same session.
+          const totals = projections.cacheCounters();
+          expect(totals.displayTailFirstReadHits! + totals.displayTailFirstReadMisses!).toBe(2);
+          expect(projections.cacheGauges().displayTailFirstReadLookups).toBe(0);
+        } finally {
+          gate = false;
+          release.resolve();
+        }
+        await state;
+        // Overlapping equivalent view requests are still one sample.
+        projections.invalidateProjection(sessionKey);
+        await Promise.all([service.getTranscriptUpdate(read), service.getTranscriptUpdate(read)]);
+        const totals = projections.cacheCounters();
+        expect(totals.displayTailFirstReadHits! + totals.displayTailFirstReadMisses!).toBe(3);
+      },
+    );
+  });
+
+  test("a tool read racing a cold view leaves exactly the view's sample", async () => {
+    const stub = transcriptProvider("reply");
+    await withService(
+      { prefix: "orkestrator-tail-tool-overlap-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        await Promise.all([
+          service.readToolOutput({
+            ...identity,
+            toolUseId: "call",
+            messageId: "m1",
+            mode: "tail",
+            limit: 128,
+          }),
+          service.getTranscriptUpdate({ ...identity, viewVersion: 1, liveWindow }),
+        ]);
+        expect(collaborators(service).projections.cacheCounters()).toMatchObject({
+          displayTailFirstReadHits: 0,
+          displayTailFirstReadMisses: 1,
+        });
+      },
+    );
+  });
+
+  test("each retry after a failed provider read is its own cold lookup", async () => {
+    let failures = 1;
+    const working = transcriptProvider("reply").provider.transcriptSnapshot!;
+    const stub = createProviderStub("cursor", {
+      transcriptSnapshot: async (...args) => {
+        if (failures-- > 0) throw new Error("provider unavailable");
+        return working(...args);
+      },
+    });
+    await withService(
+      { prefix: "orkestrator-tail-retry-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        const read = { ...identity, viewVersion: 1 as const, liveWindow };
+        const failed = await service.getTranscriptUpdate(read).catch(() => null);
+        expect(failed?.status === "snapshot").toBe(false);
+        const retried = await service.getTranscriptUpdate(read);
+        expect(retried.status).toBe("snapshot");
+        // Nothing was cached by the failure, so the retry is a second miss.
+        expect(collaborators(service).projections.cacheCounters()).toMatchObject({
+          displayTailFirstReadHits: 0,
+          displayTailFirstReadMisses: 2,
+        });
+      },
+    );
+  });
+
+  test("real checkpoints keep accumulating past the scheduler's 128 pending keys", async () => {
+    let created = 0;
+    const stub = createProviderStub("cursor", {
+      createSession: async () => `provider-${created++}`,
+      transcriptSnapshot: transcriptProvider("checkpointed").provider.transcriptSnapshot,
+    });
+    await withService(
+      { prefix: "orkestrator-tail-many-checkpoints-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const projections = collaborators(service).projections;
+        const count = 130;
+        for (let index = 0; index < count; index++) {
+          const session = { ...identity, logicalSessionKey: `env-env-1:many-${index}` };
+          await service.ensureSession(session);
+          await service.getTranscriptUpdate({ ...session, viewVersion: 1, liveWindow });
+          await projections.flushDisplayTailPersist(
+            nativeAgentSessionStorageKey(
+              session.environmentId,
+              session.agent,
+              session.logicalSessionKey,
+            ),
+          );
+        }
+        expect(projections.cacheGauges()).toMatchObject({
+          displayTailsHeld: count,
+          displayTailCheckpoints: 0,
+        });
+        expect(projections.cacheCounters()).toMatchObject({ displayTailEvictions: 0 });
+        const oldest = await storage.getNativeAgentDisplayTail(
+          nativeAgentSessionStorageKey(identity.environmentId, identity.agent, "env-env-1:many-0"),
+        );
+        expect(oldest?.messages).toMatchObject([{ content: "checkpointed" }]);
+      },
+    );
+  });
 
   test("a checkpoint pending across session invalidation never resurrects the tail", async () => {
     const stub = transcriptProvider("before invalidation");

@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner";
 import { hasEnvironmentBranchOwnership } from "@orkestrator/protocol/environment-branch";
 import {
+  gitHubPullRequestKey,
   gitHubPullRequestUrl,
   type GitHubPullRequestDetail,
   type GitHubPullRequestMergeMethod,
@@ -75,6 +76,7 @@ import {
   errorMessage,
   userLogin,
 } from "./pull-request-shared";
+import { PullRequestTarget } from "./PullRequestTarget";
 import { PullRequestStateBadge } from "./PullRequestStateIcon";
 
 function openExternal(url: string) {
@@ -147,7 +149,10 @@ export function MergeButton({
   const blocked = mergeBlockedReason(detail);
   const warning = blocked ? null : mergeWarning(detail);
   const reasonId = useId();
-  const disabled = Boolean(blocked) || merging || !method || !detail.baseRef.trim();
+  const changingBase = usePullRequestsStore((state) =>
+    state.mutations.has(`base:${gitHubPullRequestKey(pullRequest)}`),
+  );
+  const disabled = changingBase || Boolean(blocked) || merging || !method || !detail.baseRef.trim();
 
   const confirm = async () => {
     if (!method || disabled || !confirmOpen) return;
@@ -366,6 +371,12 @@ function PullRequestActionsMenu({
   onRefresh: () => void;
 }) {
   const updateState = usePullRequestsStore((state) => state.updateState);
+  // State changes wait for a retarget (and each other): both reply with the base.
+  const stateBusy = usePullRequestsStore(
+    (state) =>
+      state.mutations.has(`base:${gitHubPullRequestKey(pullRequest)}`) ||
+      state.mutations.has(`state:${gitHubPullRequestKey(pullRequest)}`),
+  );
   const url = detail?.htmlUrl ?? gitHubPullRequestUrl(pullRequest);
   const checkout = `gh pr checkout ${pullRequest.number} --repo ${pullRequest.owner}/${pullRequest.repo}`;
   const canChangeState = Boolean(
@@ -406,18 +417,23 @@ function PullRequestActionsMenu({
             <DropdownMenuSeparator />
             {detail.isDraft ? (
               <DropdownMenuItem
+                disabled={stateBusy}
                 onSelect={() => void run("ready-for-review", "Marked ready for review")}
               >
                 <Eye />
                 Mark ready for review
               </DropdownMenuItem>
             ) : (
-              <DropdownMenuItem onSelect={() => void run("convert-to-draft", "Converted to draft")}>
+              <DropdownMenuItem
+                disabled={stateBusy}
+                onSelect={() => void run("convert-to-draft", "Converted to draft")}
+              >
                 <GitPullRequestDraft />
                 Convert to draft
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
+              disabled={stateBusy}
               variant="destructive"
               onSelect={() => void run("close", "Pull request closed")}
             >
@@ -551,7 +567,12 @@ export function PullRequestHeader({
                 data-testid="pull-request-base-ref"
                 data-target-mismatch={targetMismatch ? "true" : undefined}
               >
-                <span className="truncate">{detail.baseRef}</span>
+                <PullRequestTarget
+                  key={gitHubPullRequestKey(pullRequest)}
+                  pullRequest={pullRequest}
+                  detail={detail}
+                  configuredTarget={configuredTarget}
+                />
                 {targetWarning && (
                   <Tooltip>
                     <TooltipTrigger asChild>

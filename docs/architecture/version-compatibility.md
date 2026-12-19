@@ -1128,7 +1128,8 @@ export const nodeMailClient = domainClient(nodeMail, {
   (plan item 7006): `git` (22
   commands: the changes ledger, diff-stat snapshots, the Files panel's git
   status, the "Compare against" diff base and the build pipeline's worktree
-  probes) and `pull-requests` (39: GitHub issues, the pull request viewer,
+  probes) and `pull-requests` (53 commands covering GitHub issues, repository
+  operations, the pull request viewer including target changes,
   and an environment's PR detection, verification, merge, monitor,
   auto-merge, post-turn recheck and review packages), `git` at version 2
   and `pull-requests` at version 4 (both min 1). The latest pull-request
@@ -1145,7 +1146,8 @@ export const nodeMailClient = domainClient(nodeMail, {
   `changes_prepare_restore`; `expectedHeadSha`, `expectedPrUrl`,
   `autoMergeEnabledAt`, `method` and `deleteBranch` on `merge_environment_pr`
   (`method`, `deleteBranch` on `merge_pr`, `expectedHeadSha`
-  on `merge_github_pull_request`); `comments` and `commitId` on
+  on `merge_github_pull_request`); `expectedBaseRef` on `change_github_pull_request_base`;
+  `comments` and `commitId` on
   `submit_github_pull_request_review`; `expectedHead`, `validationPlan` and
   `additionalLimitations` on `generate_review_package`. The 29 formerly
   strict commands drop unknown keys; nested values the handlers check

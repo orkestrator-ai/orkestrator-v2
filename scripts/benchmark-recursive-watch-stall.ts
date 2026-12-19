@@ -1,8 +1,8 @@
 /**
  * What extra recursive watches cost one process (to-do 5060 (retired), task 3).
  *
- * Bun keeps every directory watch of a process in one FSEvents stream on macOS,
- * and each `fs.watch` or `close()` rebuilds it (`watch-host.ts`). This measures
+ * Bun shares FSEvents streams among directory watches on macOS,
+ * and each `fs.watch` or `close()` can rebuild them (`watch-host.ts`). This measures
  * what a split watch plan would add per worktree there:
  *
  * - **Start and close.** `--count` recursive watches on sibling directories are

@@ -110,3 +110,34 @@ test("cache sources are bounded per name, and a refused registration counts as d
     { name: "local-git-scan", sources: 1, gauges: { worktrees: 0 } },
   ]);
 });
+
+test("cumulative cache counters are summed apart from gauges and filtered the same way", () => {
+  const registry = new RecurringDiagnosticsRegistry();
+  registry.addCacheSource("native-projection", {
+    cacheGauges: () => ({ held: 2 }),
+    cacheCounters: () => ({ evictions: 3, "/private/path": 1, negative: -1 }),
+  });
+  registry.addCacheSource("native-projection", {
+    cacheGauges: () => ({ held: 1 }),
+    cacheCounters: () => ({ evictions: 4, hits: 5 }),
+  });
+  registry.addCacheSource("local-git-scan", { cacheGauges: () => ({ worktrees: 1 }) });
+  registry.addCacheSource("change-tracking", {
+    cacheGauges: () => ({ owners: 1 }),
+    cacheCounters: () => {
+      throw new Error("counter read failed");
+    },
+  });
+  const result = snapshot(registry);
+  expect(result.caches).toEqual([
+    {
+      name: "native-projection",
+      sources: 2,
+      gauges: { held: 3 },
+      counters: { evictions: 7, hits: 5 },
+    },
+    // A source without counters reports no counters block at all.
+    { name: "local-git-scan", sources: 1, gauges: { worktrees: 1 } },
+  ]);
+  expect(result.faultedSources).toBe(1);
+});

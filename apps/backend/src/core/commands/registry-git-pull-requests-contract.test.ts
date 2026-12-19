@@ -20,8 +20,8 @@ const context = {} as CommandContext;
 describe("git and pull-requests registrations", () => {
   const commands = createCommandRegistry();
 
-  test("registers all 77 commands with their definitions", () => {
-    expect(DEFINITIONS).toHaveLength(77);
+  test("registers all 79 commands with their definitions", () => {
+    expect(DEFINITIONS).toHaveLength(79);
     for (const def of DEFINITIONS) {
       expect({ name: def.name, defined: commands.contracts.get(def.name) === def }).toEqual({
         name: def.name,

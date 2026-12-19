@@ -1051,9 +1051,10 @@ export class NativeAgentSessionsRepository {
 
   /**
    * Display tails are rows of their own database store, one per session:
-   * reading or writing one session's restart preview touches only that row.
-   * Constructed lazily so storage that never shows a native session never
-   * runs the one-time cleanup of the old cache files.
+   * reading or writing one session's restart preview fetches no other
+   * payloads. Occupancy and eviction use only row metadata.
+   * Subscribing and sampling sizes leave the one-time legacy file cleanup
+   * to the first get, put or delete.
    */
   private nativeAgentDisplayTailStore(): NativeAgentDisplayTailStore {
     this.displayTailStoreInstance ??= new NativeAgentDisplayTailStore({
@@ -1061,6 +1062,15 @@ export class NativeAgentSessionsRepository {
       legacyRoot: this.context.dataDir,
     });
     return this.displayTailStoreInstance;
+  }
+
+  loadNativeAgentDisplayTailOccupancy(): void {
+    this.nativeAgentDisplayTailStore().loadOccupancy();
+  }
+
+  /** Memory only, including before storage opens. */
+  nativeAgentDisplayTailStats() {
+    return this.nativeAgentDisplayTailStore().stats();
   }
 
   async getNativeAgentDisplayTail(key: string): Promise<NativeAgentDisplayTail | null> {

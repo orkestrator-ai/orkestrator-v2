@@ -1,3 +1,4 @@
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { useState } from "react";
 import { CheckCircle2, GitBranch, Pause, RefreshCw, RotateCcw } from "lucide-react";
 import type {
@@ -115,6 +116,7 @@ export function CoordinatorToolbar({
   const selectedTier = selectedAgent
     ? coordinatorReadOnlyTier(snapshot.providerAvailability[selectedAgent]?.tier)
     : null;
+  const home = snapshot.workspace.projectId === ORKESTRATOR_WORKSPACE_ID;
   const gitError = coordinatorGitErrorText(git);
 
   return (
@@ -125,61 +127,66 @@ export function CoordinatorToolbar({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <CoordinatorIsolationBadge
             projectPath={snapshot.projectPath}
-            contextRevision={snapshot.workspace.repositoryContextRevision}
+            contextRevision={home ? undefined : snapshot.workspace.repositoryContextRevision}
             platform={selectedAgent ? AGENT_PLATFORM_LABELS[selectedAgent] : null}
             tier={selectedTier}
           />
-          <CoordinatorIntroButton />
+          {!home && <CoordinatorIntroButton />}
           <div className="min-w-3 flex-1" />
-          <Select
-            value={git?.branch ? `refs/heads/${git.branch}` : undefined}
-            onValueChange={(value) => {
-              if (!discardableDirty) {
-                void runGit("switch", value);
-                return;
-              }
-              void prepareSwitch(value, setPendingSwitch);
-            }}
-            disabled={branchSwitchDisabled}
-          >
-            <SelectTrigger
-              size="sm"
-              className="max-w-40 sm:max-w-56"
-              title={
-                activeTurnReason ??
-                (switchBlocked ? blocked : null) ??
-                (dirty
-                  ? "Switch branch and choose whether to discard local changes"
-                  : "Switch branch")
-              }
-            >
-              <GitBranch className="size-3.5" />
-              <SelectValue placeholder={git?.detached ? "Detached HEAD" : "Choose branch"} />
-            </SelectTrigger>
-            <SelectContent align="end">
-              {git?.branches.map((branch) => (
-                <SelectItem
-                  key={branch.ref}
-                  value={branch.ref}
-                  disabled={Boolean(branch.occupiedWorktreePath)}
+          {!home && (
+            <>
+              {" "}
+              <Select
+                value={git?.branch ? `refs/heads/${git.branch}` : undefined}
+                onValueChange={(value) => {
+                  if (!discardableDirty) {
+                    void runGit("switch", value);
+                    return;
+                  }
+                  void prepareSwitch(value, setPendingSwitch);
+                }}
+                disabled={branchSwitchDisabled}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="max-w-40 sm:max-w-56"
+                  title={
+                    activeTurnReason ??
+                    (switchBlocked ? blocked : null) ??
+                    (dirty
+                      ? "Switch branch and choose whether to discard local changes"
+                      : "Switch branch")
+                  }
                 >
-                  {branch.name}
-                  {branch.occupiedWorktreePath ? " (in another worktree)" : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <span
-            className={cn(
-              "text-xs text-muted-foreground",
-              git?.remoteState === "fresh" && !git.lastError && "text-success",
-            )}
-          >
-            {git?.remoteState === "fresh" && !git.lastError ? (
-              <CheckCircle2 className="mr-1 inline size-3.5" />
-            ) : null}
-            {gitSummary(git)}
-          </span>
+                  <GitBranch className="size-3.5" />
+                  <SelectValue placeholder={git?.detached ? "Detached HEAD" : "Choose branch"} />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {git?.branches.map((branch) => (
+                    <SelectItem
+                      key={branch.ref}
+                      value={branch.ref}
+                      disabled={Boolean(branch.occupiedWorktreePath)}
+                    >
+                      {branch.name}
+                      {branch.occupiedWorktreePath ? " (in another worktree)" : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <span
+                className={cn(
+                  "text-xs text-muted-foreground",
+                  git?.remoteState === "fresh" && !git.lastError && "text-success",
+                )}
+              >
+                {git?.remoteState === "fresh" && !git.lastError ? (
+                  <CheckCircle2 className="mr-1 inline size-3.5" />
+                ) : null}
+                {gitSummary(git)}
+              </span>
+            </>
+          )}
           {freshness ? (
             <span
               role="status"
@@ -191,31 +198,36 @@ export function CoordinatorToolbar({
               {freshness.label}
             </span>
           ) : null}
-          {canSync ? (
-            // A disabled button takes no pointer events, so its reason shows from here.
-            <span className="inline-flex" title={activeTurnReason}>
+          {!home && (
+            <>
+              {" "}
+              {canSync ? (
+                // A disabled button takes no pointer events, so its reason shows from here.
+                <span className="inline-flex" title={activeTurnReason}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={syncDisabled}
+                    title={activeTurnReason}
+                    onClick={() => void runGit("sync")}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span className="max-sm:sr-only">Sync</span>
+                  </Button>
+                </span>
+              ) : null}
               <Button
-                size="sm"
-                variant="outline"
-                disabled={syncDisabled}
-                title={activeTurnReason}
-                onClick={() => void runGit("sync")}
+                size="icon"
+                variant="ghost"
+                aria-label="Refresh repository status"
+                title="Fetch and refresh"
+                disabled={gitBusy}
+                onClick={() => void runGit("fetch")}
               >
-                <RotateCcw className="size-3.5" />
-                <span className="max-sm:sr-only">Sync</span>
+                <RefreshCw className={cn("size-4", fetching && "animate-spin")} />
               </Button>
-            </span>
-          ) : null}
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label="Refresh repository status"
-            title="Fetch and refresh"
-            disabled={gitBusy}
-            onClick={() => void runGit("fetch")}
-          >
-            <RefreshCw className={cn("size-4", fetching && "animate-spin")} />
-          </Button>
+            </>
+          )}
           {/* While paused, the banner below the header offers Resume. */}
           {paused ? null : (
             <Button
@@ -223,7 +235,11 @@ export function CoordinatorToolbar({
               variant="outline"
               disabled={conversationBusy}
               onClick={onPause}
-              title="Pause this project's Coordinator: mail and new turns are held until you resume. Conversations stay readable."
+              title={
+                home
+                  ? "Pause Orkestrator"
+                  : "Pause this project's Coordinator: mail and new turns are held until you resume. Conversations stay readable."
+              }
             >
               <Pause className="size-3.5" />
               <span className="max-sm:sr-only">Pause</span>
@@ -241,14 +257,14 @@ export function CoordinatorToolbar({
         {gitError && gitError !== announcedError ? (
           <CoordinatorErrorDetails label="Repository error" message={gitError} />
         ) : null}
-        {!snapshot.controlMcp.enabled || !snapshot.controlMcp.running ? (
+        {!home && (!snapshot.controlMcp.enabled || !snapshot.controlMcp.running) ? (
           <p className="mt-1 text-xs text-amber-300">
             Orchestration controls are unavailable because Control MCP is{" "}
             {snapshot.controlMcp.enabled ? "not running" : "disabled"}
             {snapshot.controlMcp.error ? `: ${snapshot.controlMcp.error}` : "."}
           </p>
         ) : null}
-        {snapshot.agentMessaging?.enabled === false ? (
+        {!home && snapshot.agentMessaging?.enabled === false ? (
           <p className="mt-1 text-xs text-amber-300">
             Delegation unavailable: agent messaging is off, so workers cannot report back.{" "}
             <button

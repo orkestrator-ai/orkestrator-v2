@@ -1352,6 +1352,15 @@ export class NativeAgentProgressiveTranscript {
     const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const resolved = input.seedSession ?? (await this.host.resolveProjectionSession(input));
     if (!resolved) return null;
+    const sessionKey = nativeAgentSessionStorageKey(
+      input.environmentId,
+      input.agent,
+      input.logicalSessionKey,
+    );
+    // An invalidation during the provider read drops this session's
+    // recoveries and preview-fill answers; the answer read before it must not
+    // measure and schedule a recovery for the revision it replaced.
+    const startEpoch = this.context.projectionEpochs.get(sessionKey) ?? 0;
     const previous = this.progressiveTranscriptCache.get(key);
     // The artifact ledger is read once per transcript read and passed on
     // (efficiency 2005, T-7), before the provider read: a publication that

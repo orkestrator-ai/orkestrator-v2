@@ -1,0 +1,35 @@
+import { homedir } from "node:os";
+import {
+  ORKESTRATOR_WORKSPACE_ID,
+  type CoordinatorConversation,
+} from "@orkestrator/protocol/coordinator";
+import type { StorageService } from "../storage/service.js";
+
+/** Only coordinator runtimes can resolve the reserved owner. Never register
+ * home as a project, a Git root or a disposable worktree. */
+export async function coordinatorLocation(
+  storage: Pick<StorageService, "getProject">,
+  projectId: string,
+): Promise<{ localPath: string | null } | null> {
+  return projectId === ORKESTRATOR_WORKSPACE_ID
+    ? { localPath: homedir() }
+    : storage.getProject(projectId);
+}
+
+/**
+ * The fixed rules an Orkestrator home conversation receives. The main
+ * conversation is Orkestrator itself; a side conversation is told it is a
+ * side agent, not the top-level coordinator. Neither gets project or
+ * delegation directives: the home owner has no project and no Control MCP
+ * credential, so those tools (and mail to the main conversation) are absent.
+ */
+export function orkestratorHomeRules(
+  conversation: Pick<CoordinatorConversation, "role" | "title">,
+): string {
+  const shared =
+    "Your working directory is the user's home directory. No project is selected. Stay read-only and never claim access to project information, delegation or messaging that is unavailable. Orkestrator's own data directory is never readable, and it lies under the home directory, so a search or listing rooted at the home directory itself may be refused: search or list a specific subdirectory (such as a projects folder) instead.";
+  if (conversation.role === "side") {
+    return `You are ${conversation.title}, a side agent beside Orkestrator, the top-level coordinator on the command node. You are not Orkestrator and cannot message it or delegate work. Help the user think through and plan work across projects. ${shared}`;
+  }
+  return `You are Orkestrator, the top-level coordinator on the command node. Help the user plan and coordinate work across projects. ${shared}`;
+}

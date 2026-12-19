@@ -233,6 +233,50 @@ describe("PullRequestView", () => {
     expect(callsFor("merge_github_pull_request")[0]).toMatchObject({ deleteBranch: false });
   });
 
+  test("merge options truncate visually but keep the full labels and branch explanation", async () => {
+    renderView(makeDetail());
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Merge options" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const content = screen.getByRole("menu");
+    // Wide enough for the explanations at desktop sizes, never wider than the
+    // space Radix reports beside the trigger. e2e/PullRequestMergeMenu.spec.ts
+    // measures the rendered width and the ellipsis in a real browser.
+    expect(content.classList.contains("w-96")).toBe(true);
+    expect(
+      content.classList.contains("max-w-(--radix-dropdown-menu-content-available-width)"),
+    ).toBe(true);
+    expect(content.classList.contains("w-60")).toBe(false);
+    const menu = within(content);
+    for (const label of ["Create a merge commit", "Delete branch after merge"]) {
+      expect(menu.getByText(label).classList.contains("truncate")).toBe(true);
+    }
+    const reason = menu.getByText("Only branches created for an environment can be deleted.");
+    expect(reason.classList.contains("truncate")).toBe(true);
+    expect(reason.title).toBe(reason.textContent);
+    fireEvent.keyDown(content, { key: "Escape" });
+  });
+
+  test("a fork's merge options truncate its branch explanation but keep the full text", async () => {
+    renderView(makeDetail({ isCrossRepository: true, headRepositoryFullName: "grace/widget" }));
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Merge options" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const menu = within(screen.getByRole("menu"));
+    expect(
+      menu
+        .getByRole("menuitemcheckbox", { name: "Delete branch after merge" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    const reason = menu.getByTestId("merge-keeps-branch-reason");
+    expect(reason.textContent).toBe("Branches in a fork are never deleted.");
+    expect(reason.classList.contains("truncate")).toBe(true);
+    expect(reason.title).toBe("Branches in a fork are never deleted.");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  });
+
   for (const headRef of ["release-202611091405", "hotfix-deadbeefcafe"]) {
     test(`keeps handwritten matching branch ${headRef} without ownership`, async () => {
       renderView(makeDetail({ headRef }));

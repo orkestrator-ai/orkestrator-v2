@@ -54,7 +54,6 @@ import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { showTabLimitReachedToast } from "@/lib/tab-limit-toast";
 import { isDesignFilePath, openDesignFile } from "@/components/design/design-open-file";
-import { designApiFor } from "@/lib/design-client";
 import { openDesignCanvasTab } from "@/components/design/design-open-tab";
 import { visibleTabsOf } from "@/lib/pane-layout-embedded";
 import { openGraphDesignerTab } from "@/components/graph-designer/graph-designer-open-tab";
@@ -1919,10 +1918,20 @@ export function TerminalContainer({
       }
 
       // Accepted design paths open in the canvas; other paths use the text editor.
+      // The design client (and its contract domain) loads on the first one.
       if (!changeDiff && isDesignFilePath(relativeFilePath)) {
-        void openDesignFile(environmentId, relativeFilePath, handleCreateTab, {
-          openFile: designApiFor(paneLayoutScope).openFile,
-        });
+        void import("@/lib/design-client")
+          .then(({ designApiFor }) =>
+            openDesignFile(environmentId, relativeFilePath, handleCreateTab, {
+              openFile: designApiFor(paneLayoutScope).openFile,
+            }),
+          )
+          // openDesignFile reports its own failures; this is the chunk load.
+          .catch((error: unknown) => {
+            toast.error("Could not open design", {
+              description: error instanceof Error ? error.message : String(error),
+            });
+          });
         return;
       }
 

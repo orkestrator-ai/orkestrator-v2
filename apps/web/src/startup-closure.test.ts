@@ -77,6 +77,10 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
+  // The design client and its domain load when a design surface is first used;
+  // the file tree and the delete dialog's notice reach them dynamically.
+  "lib/design-client.ts",
+  "../../../packages/protocol/src/contract/domains/design/index.ts",
   // The aggregate events barrel names every domain's events: shell code
   // imports the one domain's `events` it listens to (plan item 3003). The
   // annotation and MCP vocabularies are only reached through features.
@@ -127,8 +131,13 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * domain's command list. Loading `schedule-time.ts` (about 19 KB), which
  * prompt dispatch needs only for `hostTimeZone`, on first send left 903
  * modules and 7,758,209 bytes under the unchanged budget.
+ * Main at f4f3297a4 measured past it again (about 7,783,000 bytes). Loading
+ * the design client and its contract domain (about 52 KB, reached eagerly
+ * from the file tree's design-file open and the delete dialog's design
+ * notice) on first use left 895 modules and 7,734,532 bytes; the budget is
+ * that figure plus one module, the bytes rounded up to the next 10,000.
  */
-const STARTUP_BUDGET = { modules: 903, sourceBytes: 7_770_000 };
+const STARTUP_BUDGET = { modules: 896, sourceBytes: 7_740_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

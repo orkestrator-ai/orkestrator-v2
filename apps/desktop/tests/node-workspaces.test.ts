@@ -1,5 +1,6 @@
 import { expect, jest, mock, setSystemTime, test } from "bun:test";
 import {
+  DIRECT_GRACE_MS,
   DIRECT_PROBE_TIMEOUT_MS,
   NodeWorkspaceScopes,
   openNodeWorkspace,
@@ -162,6 +163,51 @@ test("a direct panel is never re-probed on use", async () => {
     setSystemTime();
   }
 });
+
+for (const retained of [false, true]) {
+  test(`only the background upgrade asks for the full direct window (retained access=${retained})`, async () => {
+    setSystemTime(new Date("2026-10-25T00:00:00Z"));
+    const flags: Array<[string, boolean | undefined]> = [];
+    const scopes = new NodeWorkspaceScopes(async () => ({}));
+    const reopen = (via: string) => async (upgrade?: boolean) => {
+      flags.push([via, upgrade]);
+      return binding(`relay-${flags.length}`, 45000 + flags.length);
+    };
+    scopes.track("panel", "old", {
+      invoke: async () => ({}),
+      relayed: true,
+      reopen: reopen("scope"),
+      ...(retained
+        ? {
+            retain: async () => ({
+              invoke: async () => ({}),
+              reopen: reopen("retained"),
+              release: () => undefined,
+            }),
+          }
+        : {}),
+    });
+    try {
+      const via = retained ? "retained" : "scope";
+      setSystemTime(new Date(Date.now() + WORKSPACE_DIRECT_RETRY_MS));
+      scopes.noteUse("panel");
+      await settle();
+      await settle();
+      expect(flags).toEqual([[via, true]]);
+      // A reconcile replaces a lost grant: a foreground open, grace and all.
+      scopes.invalidate("panel");
+      await settle();
+      await settle();
+      expect(flags).toEqual([
+        [via, true],
+        [via, undefined],
+      ]);
+    } finally {
+      scopes.releaseAll();
+      setSystemTime();
+    }
+  });
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -375,7 +421,7 @@ test("logs the grant and every route probe with its node, outcome and duration, 
           route: "direct",
           attempt: 1,
           outcome: "unreachable",
-          durationMs: 25,
+          durationMs: 50,
         },
       },
       {
@@ -387,7 +433,7 @@ test("logs the grant and every route probe with its node, outcome and duration, 
           route: "direct",
           attempt: 2,
           outcome: "authentication-required",
-          durationMs: 25,
+          durationMs: 50,
         },
       },
     ]);
@@ -628,12 +674,10 @@ test("with no relay, a leaf that never answers fails within the bounded probes",
     const elapsed = await driveFakeTime(outcome);
     expect(await outcome).toBe("Leaf cannot be reached from this computer right now.");
     expect(calls).toEqual(["open_node_workspace", "close_node_workspace"]);
-    // Two short probes in turn, then both routes' patient probes together.
+    // Both passes run their probes together.
     expect(leaf.requests).toHaveLength(4);
-    expect(elapsed).toBeGreaterThanOrEqual(2 * DIRECT_PROBE_TIMEOUT_MS + PATIENT_PROBE_TIMEOUT_MS);
-    expect(elapsed).toBeLessThanOrEqual(
-      2 * DIRECT_PROBE_TIMEOUT_MS + PATIENT_PROBE_TIMEOUT_MS + 200,
-    );
+    expect(elapsed).toBeGreaterThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + PATIENT_PROBE_TIMEOUT_MS);
+    expect(elapsed).toBeLessThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + PATIENT_PROBE_TIMEOUT_MS + 200);
   } finally {
     jest.useRealTimers();
   }
@@ -661,13 +705,15 @@ test("with no relay, the first route to answer its patient probe wins", async ()
     const opened = await opening;
     expect(opened.baseUrl).toBe("https://c.example.ts.net");
     // Not held until the dead route's patient probe times out.
-    expect(elapsed).toBeLessThan(2 * DIRECT_PROBE_TIMEOUT_MS + PATIENT_PROBE_TIMEOUT_MS);
+    expect(elapsed).toBeLessThan(DIRECT_PROBE_TIMEOUT_MS + PATIENT_PROBE_TIMEOUT_MS);
   } finally {
     jest.useRealTimers();
   }
 });
 
-test("with a relay, a slow direct route falls back to the relay after the short probe", async () => {
+test("several stalled routes share one sub-second grace period before relay", async () => {
+  const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+  const logs = captureLogs();
   jest.useFakeTimers();
   try {
     const calls: string[] = [];
@@ -676,7 +722,9 @@ test("with a relay, a slow direct route falls back to the relay after the short 
       nodeId: "bk_c",
       commandNodeName: "B",
       now: () => 0,
-      invoke: leafWorkspace(calls),
+      invoke: leafWorkspace(calls, {
+        directOrigins: ["https://one.test", "https://two.test", "https://three.test"],
+      }),
       fetchImpl: leaf.fetchImpl,
       relay: () => ({ baseUrl: "http://127.0.0.1:45001", token: "command-b-token" }),
     });
@@ -684,14 +732,75 @@ test("with a relay, a slow direct route falls back to the relay after the short 
     const opened = await opening;
     expect(opened.params.path).toBe("relay");
     expect(opened.baseUrl).toBe("http://127.0.0.1:45001/__orkestrator/nodes/bk_c");
-    expect(leaf.requests).toHaveLength(1);
-    expect(elapsed).toBeLessThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + 200);
+    expect(leaf.requests).toHaveLength(3);
+    expect(elapsed).toBeLessThan(1000);
+    expect(elapsed).toBeGreaterThanOrEqual(DIRECT_GRACE_MS);
+    const probes = logs.records().filter((r) => r.event === "workspace.route-probed");
+    expect(probes.map((r) => r.fields?.outcome)).toEqual(["cancelled", "cancelled", "cancelled"]);
+    expect(JSON.stringify(probes)).not.toContain(".test");
+    await settle();
+    expect(logs.records().filter((r) => r.event === "workspace.route-probed")).toHaveLength(3);
+    expect(elapsed).toBeLessThanOrEqual(DIRECT_GRACE_MS + 200);
+  } finally {
+    logs.restore();
+    jest.useRealTimers();
+  }
+});
+
+for (const backgroundUpgrade of [false, true]) {
+  test(`first matching hello wins despite a wrong node and a stalled route (upgrade=${backgroundUpgrade})`, async () => {
+    jest.useFakeTimers();
+    try {
+      const slow = slowLeaf(null);
+      const delay = backgroundUpgrade ? 900 : 100;
+      const leaf = slowLeaf(delay);
+      const opening = openNodeWorkspace({
+        nodeId: "bk_c",
+        commandNodeName: "B",
+        backgroundUpgrade,
+        invoke: leafWorkspace([], {
+          directOrigins: ["https://wrong.test", "https://dead.test", "https://leaf.test"],
+        }),
+        relay: () => ({ baseUrl: "https://relay.test", token: "relay" }),
+        fetchImpl: (async (input: URL, init?: RequestInit) => {
+          if (input.hostname === "wrong.test") return new Response(leafHello("bk_other"));
+          return (input.hostname === "dead.test" ? slow : leaf).fetchImpl(input, init);
+        }) as typeof fetch,
+      });
+      const elapsed = await driveFakeTime(opening);
+      expect((await opening).baseUrl).toBe("https://leaf.test");
+      expect(elapsed).toBeLessThanOrEqual(delay + 200);
+      expect(slow.requests).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+}
+
+test("a verified SSH forward can win while direct routes are stalled", async () => {
+  jest.useFakeTimers();
+  try {
+    const dead = slowLeaf(null);
+    const forward = slowLeaf(100);
+    const loopbackOrigin = "http://127.0.0.1:45002";
+    const opening = openNodeWorkspace({
+      nodeId: "bk_c",
+      commandNodeName: "B",
+      invoke: leafWorkspace([], { loopbackOrigin }),
+      fetchImpl: ((input: URL, init?: RequestInit) =>
+        (input.origin === loopbackOrigin ? forward : dead).fetchImpl(input, init)) as typeof fetch,
+    });
+    expect(await driveFakeTime(opening)).toBeLessThan(1000);
+    expect((await opening).baseUrl).toBe(loopbackOrigin);
+    expect(forward.requests).toHaveLength(1);
   } finally {
     jest.useRealTimers();
   }
 });
 
 test("when the relay returns null, only timed-out direct routes get the patient probe", async () => {
+  const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+  const logs = captureLogs();
   jest.useFakeTimers();
   try {
     const calls: string[] = [];
@@ -714,14 +823,102 @@ test("when the relay returns null, only timed-out direct routes get the patient 
         return leaf.fetchImpl(input, init);
       }) as typeof fetch,
     });
-    await driveFakeTime(opening);
+    const elapsed = await driveFakeTime(opening);
     const opened = await opening;
     expect(opened.baseUrl).toBe(slow);
     expect(opened.params.path).toBe("direct");
     expect(relay).toHaveBeenCalledTimes(1);
     expect(requests).toEqual([unreachable, slow, slow]);
     expect(calls).toEqual(["open_node_workspace"]);
+    // The grace period did not cut the slow route's first check short: it ran
+    // its full timeout, and only then did the patient probe start.
+    const outcomes = logs
+      .records()
+      .filter((record) => record.event === "workspace.route-probed")
+      .map(({ fields }) => [fields?.outcome, fields?.patient ?? false]);
+    expect(outcomes).toEqual([
+      ["unreachable", false],
+      ["timeout", false],
+      ["hello", true],
+    ]);
+    expect(elapsed).toBeGreaterThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + 5_000);
+    expect(elapsed).toBeLessThanOrEqual(DIRECT_PROBE_TIMEOUT_MS + 5_000 + 200);
   } finally {
     jest.useRealTimers();
+    logs.restore();
   }
 });
+
+for (const scenario of [
+  { name: "grace period", relay: true, abortAfterMs: 200 },
+  { name: "patient probe", relay: false, abortAfterMs: DIRECT_PROBE_TIMEOUT_MS + 500 },
+] as const) {
+  test(`aborting the caller during the ${scenario.name} cancels each probe once and revokes the grant`, async () => {
+    const { captureLogs } = await import("@orkestrator/protocol/testing/log-capture");
+    const logs = captureLogs();
+    jest.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const leaf = slowLeaf(null);
+      const relay = mock(() => ({ baseUrl: "http://127.0.0.1:45001", token: "command-b-token" }));
+      const caller = new AbortController();
+      const reason = new Error("Node scope was released");
+      const opening = openNodeWorkspace({
+        nodeId: "bk_c",
+        commandNodeName: "B",
+        now: () => 0,
+        signal: caller.signal,
+        invoke: leafWorkspace(calls, {
+          directOrigins: ["https://one.test", "https://two.test"],
+        }),
+        fetchImpl: leaf.fetchImpl,
+        ...(scenario.relay ? { relay } : {}),
+      });
+      const outcome = opening.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await settle();
+      jest.advanceTimersByTime(scenario.abortAfterMs);
+      await settle();
+      await settle();
+      const probesBefore = scenario.relay ? 2 : 4;
+      expect(leaf.requests).toHaveLength(probesBefore);
+      let settled = false;
+      void outcome.then(() => (settled = true));
+      caller.abort(reason);
+      // Settles without advancing the clock: no grace or probe timer is awaited.
+      for (let i = 0; i < 20 && !settled; i++) await settle();
+      expect(settled).toBe(true);
+      expect(await outcome).toBe(reason);
+      expect(relay).not.toHaveBeenCalled();
+      expect(calls).toEqual(["open_node_workspace", "close_node_workspace"]);
+      const outcomes = () =>
+        logs
+          .records()
+          .filter((record) => record.event === "workspace.route-probed")
+          .map(({ fields }) => [fields?.outcome, fields?.patient ?? false]);
+      const expected = scenario.relay
+        ? [
+            ["cancelled", false],
+            ["cancelled", false],
+          ]
+        : [
+            ["timeout", false],
+            ["timeout", false],
+            ["cancelled", true],
+            ["cancelled", true],
+          ];
+      expect(outcomes()).toEqual(expected);
+      // Nothing more is logged or opened once the timers would have fired.
+      jest.advanceTimersByTime(PATIENT_PROBE_TIMEOUT_MS + DIRECT_PROBE_TIMEOUT_MS);
+      await settle();
+      expect(outcomes()).toEqual(expected);
+      expect(leaf.requests).toHaveLength(probesBefore);
+      expect(calls).toEqual(["open_node_workspace", "close_node_workspace"]);
+    } finally {
+      jest.useRealTimers();
+      logs.restore();
+    }
+  });
+}

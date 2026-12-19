@@ -1,3 +1,4 @@
+import { timingId } from "@orkestrator/protocol/open-timing";
 /**
  * One node's transport (docs/architecture/federation.md,
  * "Node scopes: one scope per node in the window's tree"):
@@ -106,6 +107,7 @@ const ENVELOPE_FIELDS = ["domain", "version", "critical"] as const;
 
 /** The invoke envelope's contract fields (`ContractEnvelopeFields` in the protocol). */
 export interface NodeTransportEnvelope {
+  readonly openId?: string;
   readonly domain?: unknown;
   readonly version?: unknown;
   readonly critical?: unknown;
@@ -149,6 +151,7 @@ export async function gzipInvokeBody(body: string): Promise<ArrayBuffer | null> 
 function envelopeBodyFields(envelope: NodeTransportEnvelope | undefined): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   if (!envelope) return fields;
+  if (timingId(envelope.openId)) fields.openId = envelope.openId;
   for (const key of ENVELOPE_FIELDS) {
     if (Object.hasOwn(envelope, key) && envelope[key] !== undefined) fields[key] = envelope[key];
   }

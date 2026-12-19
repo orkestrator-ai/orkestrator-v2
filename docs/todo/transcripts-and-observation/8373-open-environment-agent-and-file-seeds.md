@@ -196,7 +196,8 @@ The renderer supplies a causal baseline for a successful cold connection.
 2. With no provider session ID in the tab, `useNativeAgentSession.connect`
    awaits `ensure_native_agent_session`. With a saved ID it awaits adoption on
    the normal resume path. The early transcript read on resume can overlap
-   adoption and is held for that attempt until adoption succeeds.
+   adoption. Matching saved rows can [paint read-only](../../architecture/native-transcripts.md#restart-previews-display-tails)
+   while the attempt waits for adoption.
 3. The ensuing `refresh` starts transcript and session state independently.
    `applyProgressiveState` provides the authoritative connection state
    consumed by `AgentNativeTab.controller.tsx`. On the empty cold-connect
@@ -531,10 +532,12 @@ ordinary progressive path. The seed never establishes a session.
   chosen because the seed does not say which write it saw.
 - A tab with a saved session starts its early transcript read beside
   adoption as soon as the open answer shows no views for it, or once that
-  answer is later than the 250 ms seed wait. A seeded open avoids a competing
-  first read. An unseeded one (cold provider, older backend) keeps the
-  overlap it had before the seed. Starting the read unconditionally was
-  not chosen because it would spend the bytes the seed saves.
+  answer is later than the 250 ms seed wait. A usable seed still saves
+  the separate read. Unread tabs bypass the seed, start the preview
+  immediately and confirm with a fresh read after adoption. The early
+  read asks for a bounded first window; a saved tail answers it only as a
+  read-only preview, and a provider answer widens to the full snapshot
+  after paint.
 - The first open keeps its establishment marker when the seed is rejected,
   so the session-ID write-back and the launch-option clear do not establish
   the session a second time. The marker is still refused for any other

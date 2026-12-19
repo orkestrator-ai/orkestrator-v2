@@ -595,8 +595,12 @@ completion notes, snapshots).
   (`apps/desktop/electron/node-scopes.ts`, `${windowScope}:node:${nodeId}`),
   opened with `open_node_workspace` through the command node, direct first,
   then relayed (`node-workspaces.ts`: renewed every 10 minutes, a relayed
-  scope retries direct every 5 minutes). Each route's hello gets 3 s
-  (`DIRECT_PROBE_TIMEOUT_MS`). A window with no relay to fall back on probes
+  scope retries direct every 5 minutes of use). Direct hellos run together.
+  The first authenticated match wins. After 400 ms (`DIRECT_GRACE_MS`),
+  or sooner if every route fails, main uses the command node's relay or
+  checks its local SSH forward. Direct checks can still win while the
+  forward is being checked. Background upgrades and opens without a relay
+  get the full 3 s (`DIRECT_PROBE_TIMEOUT_MS`). With no usable relay, main probes
   the routes that only timed out once more, together, for up to 12 s
   (`PATIENT_PROBE_TIMEOUT_MS`), so a loaded leaf that answers slowly still
   opens; a leaf that answers on none fails with node-unavailable. Releasing
@@ -614,8 +618,8 @@ completion notes, snapshots).
 - **Browser and iOS.** The page's node-client registry
   (`createNodeClientRegistry`, `lib/node-scope/node-clients.ts`) opens one
   workspace grant per (window, node) with `openLeafWorkspace`
-  (`lib/portal/workspaces.ts`): direct to one of the node's origins when its
-  hello answers with the node's identity and `endpointRole: "client"`,
+  (`lib/portal/workspaces.ts`): probes the origins together for up to 3 s
+  and uses the first direct route whose hello answers with the node's identity and `endpointRole: "client"`,
   otherwise relayed through the command node. The grant lives only in the
   registry's closures, never in storage or the URL. A lapse, a refused
   credential or a back/forward-cache restore opens a new grant and hands the
@@ -941,7 +945,7 @@ process's, see [logging.md](logging.md)), each with `nodeId`, `nodeName` and
 | Event | Written by | Step |
 | --- | --- | --- |
 | `workspace.opened` | main process (`node-workspaces.ts`) | The `open_node_workspace` call, which issues the node's client grant; `directRoutes` counts the routes to probe. |
-| `workspace.route-probed` | main process | One direct (or loopback) route probe: `route`, `attempt`, and an `outcome` from a fixed list (`hello`, `other-node`, `legacy`, `unreachable`, `timeout`, `authentication-required`, …); `patient: true` on the longer second probe of a timed-out route when there is no relay. Never the origin. |
+| `workspace.route-probed` | main process | One direct (or loopback) route probe: `route`, `attempt`, and an `outcome` from a fixed list (`hello`, `other-node`, `cancelled`, `unreachable`, `timeout`, `authentication-required`, …); `patient: true` on the longer second probe of a timed-out route when there is no relay. Never the origin. |
 
 ## Sidebar presentation
 

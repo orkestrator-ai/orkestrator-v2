@@ -36,11 +36,16 @@ const liveTail = [stop("live-3", "call-3"), stop("live-4", "call-4")];
 const replayedTail = [stop("msg-r-3", "call-3"), stop("msg-r-4", "call-4")];
 const replayedPage = [prompt("msg-r-0"), stop("msg-r-1", "call-1"), stop("msg-r-2", "call-2")];
 
-type Props = { messages: NativeMessage[]; loading: boolean; canLoadEarlier: boolean };
+type Props = {
+  messages: NativeMessage[];
+  loading: boolean;
+  canLoadEarlier: boolean;
+  provisional?: boolean;
+};
 
 function setup(
   anchor: SemanticAnchor | null,
-  options: { wantsFollow?: boolean; initialMessages?: NativeMessage[] } = {},
+  options: { wantsFollow?: boolean; initialMessages?: NativeMessage[]; provisional?: boolean } = {},
 ) {
   const listeners = new Set<() => void>();
   const controller: { -readonly [K in keyof ReaderPlaceSource]: ReaderPlaceSource[K] } = {
@@ -68,10 +73,11 @@ function setup(
     await settle();
   };
   const hook = renderHook(
-    ({ messages, loading, canLoadEarlier }: Props) =>
+    ({ messages, loading, canLoadEarlier, provisional }: Props) =>
       useRestorePlaceAfterHistoryDrop({
         sessionKey: "env:codex:tab",
         messages,
+        provisional,
         controller,
         loading,
         canLoadEarlier,
@@ -82,8 +88,9 @@ function setup(
       initialProps: {
         messages: options.initialMessages ?? [...live, ...liveTail],
         loading: false,
-        canLoadEarlier: true,
-      },
+        canLoadEarlier: !options.provisional,
+        provisional: options.provisional,
+      } as Props,
     },
   );
   const notify = () =>
@@ -122,6 +129,32 @@ describe("useRestorePlaceAfterHistoryDrop", () => {
     });
     expect(hook.result.current).toBe(false);
     expect(scrollToIndex).toHaveBeenCalledTimes(1);
+  });
+
+  test("a saved preview before the first tail keeps a remounted anchor pending", () => {
+    // The preview has no paging cursor and lacks the reader's call; it must
+    // not be taken as the first tail, or the pageable tail after it would be
+    // treated as a list the reader already saw.
+    const { hook, loadEarlier, scrollToIndex } = setup(readerOnCall1, {
+      initialMessages: [stop("saved-3", "call-3"), stop("saved-4", "call-4")],
+      provisional: true,
+    });
+    expect(hook.result.current).toBe(false);
+    expect(loadEarlier).not.toHaveBeenCalled();
+    hook.rerender({ messages: replayedTail, loading: false, canLoadEarlier: true });
+    expect(hook.result.current).toBe(true);
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+    hook.rerender({
+      messages: [...replayedPage, ...replayedTail],
+      loading: false,
+      canLoadEarlier: false,
+    });
+    expect(hook.result.current).toBe(false);
+    expect(scrollToIndex).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex.mock.calls[0]![0]).toBe(1);
+    expect(scrollToIndex.mock.calls[0]![1]).toEqual(
+      expect.objectContaining({ rowKey: "msg-r-1", partId: "call-1", offset: 228 }),
+    );
   });
 
   test("pages the dropped history back and returns the reader to their call", () => {

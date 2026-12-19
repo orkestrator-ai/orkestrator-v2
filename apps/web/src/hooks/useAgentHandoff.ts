@@ -74,6 +74,8 @@ export function useAgentHandoff(
    */
   pendingHistory?: string;
   displayMessages: NativeMessage[];
+  /** Ids whose carrier prompt is stripped from the provider's first row. */
+  carrierIds: readonly string[];
 } {
   // The node this tab's session (and so its handoff) lives on.
   const scope = useNodeScope();
@@ -205,5 +207,6 @@ export function useAgentHandoff(
         ? state.handoff?.bootstrapPrompt
         : undefined,
     displayMessages,
+    carrierIds,
   };
 }

@@ -1,3 +1,4 @@
+import { visit, scopeReady } from "@/lib/open-timing";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { createUuid } from "@/lib/uuid";
 import { loadOpenEnvironmentSeed, loadTabActionRecoveryObserver } from "@/lib/lazy-view-loaders";
@@ -293,6 +294,22 @@ export function TerminalContainer({
     activeTabId: null,
   };
   const activePaneId = currentEnvState?.activePaneId ?? "default";
+  useLayoutEffect(() => {
+    if (!isActive) return;
+    const v = visit(paneLayoutScope.nodeId, environmentId);
+    if (!v) return;
+    scopeReady(paneLayoutScope.nodeId);
+    if (hydrationStatus !== "done" || !currentEnvState) return;
+    // Only a layout this open never had to read is retained; a read it made
+    // (answered or failed) already recorded its own stages.
+    if (v.report.layout === undefined) {
+      v.report.layout = "retained";
+      v.report.layoutMs = v.elapsed();
+      v.report.dependenciesMs ??= v.elapsed();
+    }
+    v.report.mountedMs ??= v.elapsed();
+    v.settle();
+  }, [isActive, paneLayoutScope, environmentId, hydrationStatus, currentEnvState]);
 
   // Pane layout actions (stable references, shallow-compared bundle)
   const {
@@ -933,8 +950,22 @@ export function TerminalContainer({
       const prefetchedLayout = takePrefetchedPaneLayout(environmentId, paneLayoutScope);
       const trace = focusedVisitTrace(environmentId);
       const hydrationStartedAt = trace && prefetchedLayout ? performance.now() : 0;
+      const layoutAnswer = prefetchedLayout ?? layoutBackend.getPaneLayout(environmentId);
+      const opening = visit(paneLayoutScope.nodeId, environmentId);
+      if (opening)
+        void layoutAnswer.then(
+          () => {
+            opening.report.layout = prefetchedLayout ? "prefetch" : "read";
+            opening.report.layoutMs = opening.elapsed();
+          },
+          () => {
+            // A rejected read reused nothing: say it failed, not "retained".
+            opening.report.layout = "failed";
+            opening.report.layoutMs = opening.elapsed();
+          },
+        );
       void Promise.allSettled([
-        prefetchedLayout ?? layoutBackend.getPaneLayout(environmentId),
+        layoutAnswer,
         ensureMultiReviewWorkflowsForEnvironment(environmentId, multiReviewScope),
       ]).then(async ([layoutResult, multiReviewResult]) => {
         // These independent snapshots need not describe the same instant.
@@ -950,6 +981,9 @@ export function TerminalContainer({
             dependenciesUnknown = true;
           }
         }
+        // No dependencies were read for a failed layout read: leave the stage out.
+        if (opening && layoutResult.status === "fulfilled")
+          opening.report.dependenciesMs = opening.elapsed();
         const paneStore = paneLayouts.getState();
         // A stop/replacement can clear hydration and start another request
         // before this read settles. "pending" alone cannot identify it.

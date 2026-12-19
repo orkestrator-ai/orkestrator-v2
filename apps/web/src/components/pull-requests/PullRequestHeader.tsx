@@ -133,6 +133,9 @@ export function MergeButton({
     hasEnvironmentBranchOwnership(pullRequest, detail.headRef, environments);
   const [deleteBranch, setDeleteBranch] = useState(true);
   const shouldDeleteBranch = deleteBranch && canDeleteBranch;
+  const keepBranchReason = detail.isCrossRepository
+    ? "Branches in a fork are never deleted."
+    : "Only branches created for an environment can be deleted.";
   const confirmation = JSON.stringify([
     pullRequest.owner,
     pullRequest.repo,
@@ -238,7 +241,11 @@ export function MergeButton({
               <ChevronDown className="size-3.5" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-60">
+          <DropdownMenuContent
+            align="end"
+            collisionPadding={8}
+            className="w-96 max-w-(--radix-dropdown-menu-content-available-width)"
+          >
             <DropdownMenuLabel className="text-[11px] text-muted-foreground">
               Merge method
             </DropdownMenuLabel>
@@ -248,7 +255,7 @@ export function MergeButton({
             >
               {allowed.map((option) => (
                 <DropdownMenuRadioItem key={option} value={option} className="text-xs">
-                  {MERGE_METHOD_LABELS[option]}
+                  <span className="truncate">{MERGE_METHOD_LABELS[option]}</span>
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
@@ -260,16 +267,15 @@ export function MergeButton({
               onSelect={(event) => event.preventDefault()}
               className="text-xs"
             >
-              Delete branch after merge
+              <span className="truncate">Delete branch after merge</span>
             </DropdownMenuCheckboxItem>
             {!canDeleteBranch && (
               <p
-                className="px-2 pb-1.5 pl-8 text-[11px] leading-snug text-muted-foreground"
+                className="truncate px-2 pb-1.5 pl-8 text-[11px] leading-snug text-muted-foreground"
                 data-testid="merge-keeps-branch-reason"
+                title={keepBranchReason}
               >
-                {detail.isCrossRepository
-                  ? "Branches in a fork are never deleted."
-                  : "Only branches created for an environment can be deleted."}
+                {keepBranchReason}
               </p>
             )}
           </DropdownMenuContent>

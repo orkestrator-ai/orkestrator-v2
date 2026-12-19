@@ -4,6 +4,8 @@ export const WEB_ENVIRONMENT_LOG_AREAS = defineLogAreas({
   "web.environment": {
     description: "Environment lifecycle and dialogs as the renderer drives them.",
     events: {
+      "open.complete": "One environment visit and its visible panes.",
+      "transcript.changes": "Cumulative push and poll transcript discoveries for a visible pane.",
       "start.called": "The renderer was asked to start an environment.",
       "start.unknown-environment": "A start was requested for an id the store does not hold.",
       "start.snapshot-read": "An environment's state as its start began.",

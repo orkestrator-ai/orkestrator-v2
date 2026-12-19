@@ -43,6 +43,8 @@ import { formatTable, median, reduceTimings } from "./interaction-timing-reducer
 import {
   WINDOW_MARKER,
   CHAT_OPEN_MARKER,
+  COLD_CHAT_MARKER,
+  COLD_VISIT_MILESTONES,
   fillCommand,
   followInactivePath,
   formatFocusedFirstVisits,
@@ -1073,7 +1075,7 @@ test("environment switch timing", async ({ browser }) => {
     model = await startFakeAnthropicModel(0);
     await configureFakeModel(status, invoke, model);
     const { environments, firstTerminalOfA } = await prepareSwitchEnvironments(invoke, project);
-    // Visit each once, so no run waits on a first agent session or a cold bridge.
+    // Populate A and B, and warm the remaining bridges. B stops before each timed visit.
     await controlPage.goto(gatewayUrl, { waitUntil: "domcontentloaded" });
     await dismissStartupDialogs(controlPage, project.name);
     if (PRODUCTION_RENDERER) {
@@ -1100,10 +1102,11 @@ test("environment switch timing", async ({ browser }) => {
         key === "a" ? ids.secondAgent : ids.firstAgent,
       );
       if (key === "d") await populateFocusedTranscript(controlPage, invoke, environments[key]!.id);
-      if (key === "a") {
-        await fillComposer(controlPage, CHAT_OPEN_MARKER);
+      if (key === "a" || key === "b") {
+        const marker = key === "a" ? CHAT_OPEN_MARKER : COLD_CHAT_MARKER;
+        await fillComposer(controlPage, marker);
         await composer(controlPage).press("Enter");
-        await expect(controlPage.locator(assistantRow(CHAT_OPEN_MARKER)).first()).toBeVisible({
+        await expect(controlPage.locator(assistantRow(marker)).first()).toBeVisible({
           timeout: 180_000,
         });
         await expect(stopButton(controlPage)).toHaveCount(0, { timeout: 120_000 });
@@ -1119,11 +1122,39 @@ test("environment switch timing", async ({ browser }) => {
     // open) is pinned in apps/web/src/hooks/useUnreadEnvironmentSync.test.tsx.
     await invoke("set_environment_unread", { environmentId: environments.a.id, unread: false });
 
+    const coldEnvironment = { environmentId: environments.b.id };
+    await invoke("set_environment_unread", { ...coldEnvironment, unread: false });
+    const saved = await invoke<{ value?: { identity: { providerSessionId: string } } }>(
+      "get_native_agent_session_state_update",
+      {
+        ...coldEnvironment,
+        agent: "claude",
+        logicalSessionKey: `env-${environments.b.id}:${switchIds("b").firstAgent}`,
+        viewVersion: 1,
+        forceSnapshot: true,
+      },
+    );
+    const savedId = saved.value?.identity.providerSessionId;
+    if (!savedId) throw new Error("Cold visit needs a saved session");
+    const stopColdBridge = async () => {
+      await invoke("stop_local_claude_server_cmd", coldEnvironment);
+      const status = await invoke<{ running: boolean }>(
+        "get_local_claude_server_status",
+        coldEnvironment,
+      );
+      expect(status.running, "B's bridge is stopped at the first visit").toBe(false);
+    };
+
     for (let run = 1; run <= RUNS; run += 1) {
       progress(`environment switch: run ${run} of ${RUNS}`);
       for (const key of SWITCH_KEYS) {
         const { id } = environments[key]!;
-        await seedLayout(invoke, id, switchLayout(id, key), switchFocusedPane(key));
+        await seedLayout(
+          invoke,
+          id,
+          switchLayout(id, key, "first", key === "b" ? savedId : undefined),
+          switchFocusedPane(key),
+        );
       }
       const { context, page } = await newRunPage(browser, gatewayUrl, project, environments.d?.id);
       contexts.push(context);
@@ -1137,6 +1168,7 @@ test("environment switch timing", async ({ browser }) => {
           environments,
           settle,
           resultTimeoutMs: RESULT_TIMEOUT_MS,
+          stopColdBridge,
           framesDir: measurements.length === 0 ? FRAMES_DIR : null,
         });
         measurements.push(...result.measurements);
@@ -1259,7 +1291,7 @@ test("environment switch timing", async ({ browser }) => {
       focusedTabs: FOCUSED_TABS,
       slowLink: SLOW_LINK ? { ...SLOW_LINK_PROFILE, appliedAfter: "first page load" } : null,
       method:
-        "Per switch: input event timeStamp to the frame that rendered the sidebar highlight, tab bar, terminal, agent, or file; last paint is the latest. The populated agent visit also records the first transcript row separately. Requests are tracked from the click until 1.5 s of quiet. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage. A separate first activation of the second chat tab in the loaded first environment times the editable composer and first seeded transcript row.",
+        "Per switch: input event timeStamp to the frame that rendered the sidebar highlight, tab bar, terminal, agent, or file; last paint is the latest. The populated agent visit also records the first transcript row separately. B also times a saved conversation with its bridge stopped before the click. Requests are tracked from the click until 1.5 s of quiet. Heap is Runtime.getHeapUsage after HeapProfiler.collectGarbage. A separate first activation of the second chat tab in the loaded first environment times the editable composer and first seeded transcript row.",
       rows,
       samples,
       environmentSwitch: {
@@ -1292,6 +1324,12 @@ test("environment switch timing", async ({ browser }) => {
     ).toBe(true);
   }
   expect(errors, "every run completed").toEqual([]);
+  const cold = samples.filter(({ interaction }) => interaction.startsWith("Cold agent visit:"));
+  expect(cold).toHaveLength(RUNS * COLD_VISIT_MILESTONES.length);
+  expect(
+    cold.every(({ durationMs }) => durationMs !== null),
+    "every cold milestone paints, the read-only preview row included",
+  ).toBe(true);
   const firstChat = samples.filter(({ interaction }) =>
     interaction.startsWith("Open unvisited chat tab:"),
   );

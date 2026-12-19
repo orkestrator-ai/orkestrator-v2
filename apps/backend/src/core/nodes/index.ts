@@ -4,6 +4,7 @@
 // here: only storage/service.ts reaches it, and nothing this file reaches
 // imports service.ts at run time.
 export { installNodeLog } from "./node-log.js";
+export { relayTiming } from "./relay-timing.js";
 export { diagnosticsLink, LINK_HEADER, type DiagnosticsLink } from "./diagnostics-link.js";
 export { readNodeDiagnostics } from "./node-diagnostics.js";
 export { parseNodeActionApproval } from "./node-action-requests.js";

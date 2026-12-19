@@ -102,7 +102,8 @@ interface Window {
         options?: { envelope?: Record<string, unknown> },
       ): Promise<T>;
       listen<T = unknown>(event: string, callback: (payload: T) => void): () => void;
-      eventStreamReady(event: string): Promise<void>;
+      openRoute?(): unknown;
+      eventStreamReady(event: string, openId?: string): Promise<void>;
       eventStreamConnection: {
         state(): "idle" | "connecting" | "connected" | "disconnected";
         subscribe(
@@ -287,6 +288,7 @@ interface Window {
       startDragging(): Promise<void>;
       /** Electron only. Browser gateway implementations return false. */
       setZoomFactor?(factor: number): Promise<boolean>;
+      recordOpenTiming?(report: unknown): Promise<void>;
       /**
        * Electron only: this renderer's `orkestrator:debug` preference, so the
        * Help menu offers Open Developer Tools while it is on.

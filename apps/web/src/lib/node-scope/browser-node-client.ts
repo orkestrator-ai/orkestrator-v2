@@ -1,3 +1,4 @@
+import { visitId } from "@/lib/open-timing";
 /**
  * The browser and iOS `NodeClient` (report §6.1, §6.2): one node's commands,
  * events and terminals over its own `createNodeTransport` (plan item 2002),
@@ -180,6 +181,7 @@ export function createBrowserNodeClient(options: BrowserNodeClientOptions): Brow
 
   const connection: ReadableSignal<NodeConnectionState> = state;
 
+  const timingNode = options.nodeId;
   function invokeRaw<T>(
     command: string,
     args?: Readonly<Record<string, unknown>>,
@@ -187,7 +189,13 @@ export function createBrowserNodeClient(options: BrowserNodeClientOptions): Brow
   ): Promise<T> {
     if (disposed) return Promise.reject(new Error("This node client is disposed."));
     const wireArgs = args as Record<string, unknown> | undefined;
-    // An untyped call stays two arguments, as before.
+    // Keep timing metadata beside the contract fields, outside the wire arguments.
+    const openId = visitId(timingNode, command, args);
+    if (openId)
+      return created.invoke<T>(command, wireArgs, {
+        ...options,
+        envelope: { ...options?.envelope, openId },
+      });
     return options
       ? created.invoke<T>(command, wireArgs, options)
       : created.invoke<T>(command, wireArgs);

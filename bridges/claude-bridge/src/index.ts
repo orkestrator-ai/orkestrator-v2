@@ -5,6 +5,7 @@ import { replayRecorder } from "./services/replay-recorder.js";
 // First, before any module reads the environment: what the bridge launcher
 // recorded for the agents this bridge spawns (bridge-launch-environment.ts).
 import "@orkestrator/protocol/node/bridge-launch-environment";
+import { bridgeTiming, OPEN_HEADER } from "@orkestrator/protocol/node/open-timing";
 import { announceLocalBridgeReady } from "@orkestrator/protocol/node/local-bridge-readiness";
 import { BRIDGE_LOG_POLICY_ROUTE } from "@orkestrator/protocol/log-policy";
 import {
@@ -148,7 +149,7 @@ app.use("*", async (c, next) => {
     }
     if (admission.request) c.req.raw = admission.request;
   }
-  await next();
+  await bridgeTiming(c.req.raw.headers.get(OPEN_HEADER), next);
 });
 // Request logging is debug-only, and follows a change to that setting; see
 // `createRequestLogger`.

@@ -1,3 +1,4 @@
+import { phaseStart, phaseEnd } from "@orkestrator/protocol/node/open-timing";
 import {
   assertContainerNotDraining,
   backendHostPortLabelArguments,
@@ -858,11 +859,17 @@ export async function startContainerServer(
   }
   const hostPort = await getHostPort(containerId, port);
   if (!hostPort) throw new Error(`Container port ${port} is not mapped`);
-  if (await checkHttpHealth(hostPort)) return { hostPort, wasRunning: true };
+  const checkStart = phaseStart();
+  const healthy = await checkHttpHealth(hostPort);
+  phaseEnd("reuseMs", checkStart);
+  if (healthy) return { hostPort, wasRunning: true };
   // Launching into a container Docker restarted since readiness was checked
   // would start the bridge before this boot's configuration exists.
   await ensureCurrentBootReady(containerId);
+  const launchStart = phaseStart();
   const launched = await launchContainerScript(containerId, command, launch);
+  phaseEnd("containerLaunchMs", launchStart);
+  const healthStart = phaseStart();
   dockerLog.info("bridge.launched", { provider: processName, containerPort: port });
   bridgeRestarts.containerLaunched(processName);
   await waitForLocalServerHealth(hostPort, processName).catch(async (error) => {
@@ -875,6 +882,7 @@ export async function startContainerServer(
       `${error instanceof Error ? error.message : String(error)}${log.trim() ? `\n${log.trim()}` : ""}`,
     );
   });
+  phaseEnd("healthMs", healthStart);
   // A token in root's file is handed out only to the socket recorded here.
   if (launch?.rootCredential && isContainerBridgeKind(processName)) {
     await recordLaunchedContainerBridge(containerId, processName, launched.session);

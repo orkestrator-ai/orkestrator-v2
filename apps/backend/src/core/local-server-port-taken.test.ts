@@ -184,3 +184,21 @@ describe("waitForLocalServerStartup and a lost port", () => {
     },
   );
 });
+
+test("a timed start splits the ready line from authenticated health", async () => {
+  const { activeRead } = await import("@orkestrator/protocol/node/open-timing");
+  const sample = { openId: crypto.randomUUID() };
+  const port = serve(200);
+  const child = fakeChild();
+  const waiting = activeRead.run(sample, () =>
+    waitForLocalServerStartup(child, port, "codex", undefined, {
+      health: immediate,
+      identityHeaders: headers,
+      spawnStart: performance.now(),
+    }),
+  );
+  announce(child, port);
+  await waiting;
+  expect(sample).toHaveProperty("spawnMs");
+  expect(sample).toHaveProperty("healthMs");
+});

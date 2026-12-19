@@ -244,7 +244,12 @@ describe("opening a leaf", () => {
       reachable: ["https://leaf.test"],
     });
     const client = await registry.acquire(LEAF);
-    expect(probe).toHaveBeenCalledWith("https://leaf.test", "grant-1", LEAF);
+    expect(probe).toHaveBeenCalledWith(
+      "https://leaf.test",
+      "grant-1",
+      LEAF,
+      expect.any(AbortSignal),
+    );
     expect(client.route.get()).toEqual({
       nodeName: `Node ${LEAF}`,
       path: "direct",

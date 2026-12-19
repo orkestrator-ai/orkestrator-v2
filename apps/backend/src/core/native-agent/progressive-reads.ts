@@ -1,3 +1,23 @@
+import { activeRead, phaseEnd, type ReadTiming } from "@orkestrator/protocol/node/open-timing";
+
+/**
+ * Deferred work runs in the timing context of the request that queued it, not
+ * of whichever read frees a slot (whose `finally` drains the queues). A queue
+ * entered with no context clears it explicitly. `waited` names the phase
+ * charged with the time spent queued, also when the wait ends by expiry.
+ */
+function inQueuingContext<A extends unknown[], R>(
+  fn: (...args: A) => R,
+  waited?: "admissionMs",
+): (...args: A) => R {
+  const timing = activeRead.getStore();
+  const queued = waited && timing ? performance.now() : undefined;
+  return (...args) =>
+    activeRead.run(timing as ReadTiming, () => {
+      if (waited) phaseEnd(waited, queued);
+      return fn(...args);
+    });
+}
 import type {
   StorageService,
   NativeAgentRuntimeProvider,
@@ -545,17 +565,17 @@ export class NativeAgentProgressiveReads {
       const queued = {
         key,
         sessionKey,
-        start: () => {
+        start: inQueuingContext(() => {
           this.forcedQueue.delete(queued);
           budget.waiting = undefined;
           resolve(read(budget));
-        },
-        cancel: () => {
+        }, "admissionMs"),
+        cancel: inQueuingContext(() => {
           this.forcedQueue.delete(queued);
           budget.waiting = undefined;
           budget.expired = true;
           reject(overloaded());
-        },
+        }, "admissionMs"),
       };
       budget.waiting = queued;
       if (!budget.timer) {
@@ -596,8 +616,10 @@ export class NativeAgentProgressiveReads {
       // Only defer idempotent reads. An MCP mutation must never run later.
       if (!sessionKey || key.includes("\0progressive-v1\0mcp-action:"))
         return Promise.reject(this.admission.overload("source"));
-      return this.admission.enqueue(key, sessionKey, () =>
-        this.progressiveRead(key, read, sessionKey),
+      return this.admission.enqueue(
+        key,
+        sessionKey,
+        inQueuingContext(() => this.progressiveRead(key, read, sessionKey), "admissionMs"),
       );
     }
     if (sessionKey)
@@ -711,9 +733,9 @@ export class NativeAgentProgressiveReads {
     this.observerQueue.set(key, {
       sessionKey,
       promise: deferred.promise,
-      start: () => {
+      start: inQueuingContext(() => {
         void read().then(deferred.resolve, deferred.reject);
-      },
+      }),
       cancel: () =>
         deferred.reject(new ProviderUnavailableError("Native agent observation stopped")),
     });

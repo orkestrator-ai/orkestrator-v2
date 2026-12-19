@@ -384,6 +384,17 @@ re-measure before marking another.
 
 ### Incomplete previews and exact recovery
 
+After 30 minutes unread, the Claude bridge can evict an idle transcript.
+It keeps up to 50 recent whole rows within 256 KiB of encoded JSON per
+conversation. The bridge drops the least recently read previews first to
+stay within 128 conversations and 16 MiB total. A transcript read can show
+these rows as cached and incomplete while the rollout loads, followed by
+any local rows added since eviction (an idle `/steer` reply). A prompt sent
+meanwhile keeps the preview on screen until its own read installs the full
+history, or fails and the turn carries on without it. The full read starts a
+new epoch and replaces the preview. Restarting the bridge clears these
+previews.
+
 A provider window marked `complete: false` is either a genuine remainder
 (the provider bounded it by count or bytes) or a hydration hole (a two-row
 preview of a longer session). When the preview has fewer rows than the live
@@ -744,6 +755,34 @@ reports numbers only, via `get_recurring_work_diagnostics` or the
 Counters start at zero on backend restart. Divide the increase in misses
 by the increase in hits plus misses over the same run, provided at least
 one eligible lookup occurred.
+
+On a first open with a saved session ID and no renderer projection,
+`useNativeAgentSession` asks for the transcript alongside adoption. This
+read has no token, `forceSnapshot` or `freshSource`, so the backend can
+answer from memory or SQLite while it refreshes from the provider. Each
+visible pane's active tab can do this. A usable focused-tab seed avoids
+the extra read. A tab with unread work bypasses that seed.
+
+A nonempty `cached` snapshot for the same node, environment, platform,
+logical tab and provider session can immediately populate the existing
+scrolling list. The rows' content is inert and local to this connection
+attempt; each row's text stays readable to screen readers beside it. They get
+the same presentation as provider rows, a consumed handoff's carrier
+stripped included. They never enter the shared projection, supply a token,
+confirm a prompt, clear an unread badge, enable an action or count as the
+first tail when a remounted reader's saved place is recovered. A prompt the
+user sends once state allows it shows below them. Without such a preview the
+usual loading skeleton stays in place. A retained `empty` marker with no
+projection does not hide a nonempty saved tail.
+
+After adoption a matching `current` answer can supply the transcript.
+A cached or empty checkpoint needs a forced provider snapshot. An unread
+tab always makes its own [confirmation](#backend-projection-and-client-delivery).
+A cached answer that arrives after adoption still paints. Session state, or a
+newer read that supersedes the establishment's, can arrive without blanking
+the preview. The provider rows replace it in the same list, keyed by message
+ID. A failed adoption, a changed conversation, the tab going inactive or a
+new establishment drops the preview before any replacement is loaded.
 
 `NativeAgentDisplayTailScheduler` holds at most one pending value per session
 across `NATIVE_DISPLAY_TAIL_MAX_PENDING_KEYS` (128) pending or writing sessions.

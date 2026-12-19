@@ -114,3 +114,40 @@ describe("bridge Accept-Encoding", () => {
     expect(bridge.seen).toEqual(["identity", "gzip"]);
   });
 });
+
+test("a measured read forwards only its open ID and a subsequent read carries none", async () => {
+  const { activeRead, OPEN_HEADER } = await import("@orkestrator/protocol/node/open-timing");
+  const sample = { openId: crypto.randomUUID() };
+  const recorded = recordingFetch();
+  const read = () =>
+    bridgeFetch(
+      hostConnection("http://bridge.test"),
+      "/session/s/messages",
+      {},
+      recorded.fetchImpl,
+    );
+  await activeRead.run(sample, read);
+  await read();
+  expect(recorded.headers.map((headers) => headers.get(OPEN_HEADER))).toEqual([
+    sample.openId,
+    null,
+  ]);
+  expect(sample).toHaveProperty("bridgeMs");
+});
+
+test("a bridge body that fails mid-read keeps its error and still reports the body phase", async () => {
+  const { activeRead } = await import("@orkestrator/protocol/node/open-timing");
+  const { boundedJson } = await import("./transport.js");
+  const sample: { openId?: string; bridgeBodyMs?: number } = { openId: crypto.randomUUID() };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await Bun.sleep(30);
+      controller.enqueue(new Uint8Array(64));
+    },
+  });
+  const failure = await activeRead
+    .run(sample, () => boundedJson(new Response(stream), "Bridge transcript", { remaining: 100 }))
+    .catch((error: unknown) => error);
+  expect(String(failure)).toContain("Bridge transcript is oversized");
+  expect(sample.bridgeBodyMs).toBeGreaterThanOrEqual(25);
+});

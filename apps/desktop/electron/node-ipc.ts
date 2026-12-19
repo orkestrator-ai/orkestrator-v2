@@ -1,3 +1,4 @@
+import { recordTiming } from "@orkestrator/protocol/node/open-timing";
 import { Data } from "effect";
 import type { BackendHello } from "@orkestrator/protocol/backend-profile";
 import {
@@ -153,7 +154,15 @@ export class DesktopNodeIpc<W extends NodeIpcWindow> {
     }
     const record = await this.open(context, nodeId);
     return {
-      invoke: async (command, args, options) => this.invokeIn(record.scope, command, args, options),
+      invoke: async (command, args, options) =>
+        this.invokeIn(
+          record.scope,
+          command,
+          args,
+          record.target
+            ? { envelope: { ...options?.envelope, leafRoute: record.target.path } }
+            : options,
+        ),
     };
   }
 
@@ -178,10 +187,20 @@ export class DesktopNodeIpc<W extends NodeIpcWindow> {
   }
 
   /** `orkestrator:nodes:open`: open with a renderer hold, answer the snapshot. */
-  async openForRenderer(context: W, nodeId: string): Promise<NodeGatewaySnapshot | null> {
+  async openForRenderer(
+    context: W,
+    nodeId: string,
+    openId?: string,
+  ): Promise<NodeGatewaySnapshot | null> {
     if (this.isCommandNode(context, nodeId)) return this.gateway(context, nodeId);
+    const started = performance.now();
     await this.open(context, nodeId, { hold: true });
-    return this.gateway(context, nodeId);
+    const snapshot = await this.gateway(context, nodeId);
+    recordTiming("scope.opened", performance.now() - started, {
+      openId,
+      route: snapshot && !snapshot.commandNode ? snapshot.path : undefined,
+    });
+    return snapshot;
   }
 
   release(context: W, nodeId: string): void {
@@ -255,7 +274,7 @@ export class DesktopNodeIpc<W extends NodeIpcWindow> {
     return context.scope;
   }
 
-  /** An envelope is passed on only when the renderer sent one, so older calls stay three-argument. */
+  /** Leaf calls also carry the resolved route for desktop timing. It stays in main. */
   private invokeIn(
     scope: string,
     command: string,

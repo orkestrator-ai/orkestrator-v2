@@ -1,3 +1,4 @@
+import { visitId, scopeVisitId } from "@/lib/open-timing";
 /**
  * The Electron `NodeClient` (report §6.1, §6.3): another node through this
  * window's node scope in main, over the preload's `node(nodeId)` API (plan
@@ -195,10 +196,13 @@ export function createDesktopNodeClient(options: DesktopNodeClientOptions): Node
     const api = nodeApi();
     if (!api) return Promise.reject(new Error(NO_NODE_SCOPES));
     watch(api);
-    return api.eventStreamReady(event ?? "").catch((error: unknown) => {
-      noteRefusal(error);
-      throw error;
-    });
+    const id = scopeVisitId(nodeId);
+    return (id ? api.eventStreamReady(event ?? "", id) : api.eventStreamReady(event ?? "")).catch(
+      (error: unknown) => {
+        noteRefusal(error);
+        throw error;
+      },
+    );
   };
 
   const connection: ReadableSignal<NodeConnectionState> = state;
@@ -213,13 +217,16 @@ export function createDesktopNodeClient(options: DesktopNodeClientOptions): Node
     if (!api) return Promise.reject(new Error(NO_NODE_SCOPES));
     watch(api);
     const wireArgs = args as Record<string, unknown> | undefined;
-    // The envelope crosses IPC without the arguments (plan item 1003); an
-    // untyped call stays two arguments, as before.
-    const sent = options?.envelope
-      ? api.invoke<T>(command, wireArgs, {
-          envelope: options.envelope as unknown as Record<string, unknown>,
-        })
-      : api.invoke<T>(command, wireArgs);
+    // The optional timing id accompanies typed and legacy reads outside their arguments.
+    const openId = visitId(nodeId, command, args);
+    const sent =
+      options?.envelope || openId
+        ? api.invoke<T>(command, wireArgs, {
+            envelope: openId
+              ? { ...options?.envelope, openId }
+              : (options?.envelope as unknown as Record<string, unknown>),
+          })
+        : api.invoke<T>(command, wireArgs);
     // A registered code arrives as a `[code …] ` message prefix; every screen
     // shows `error.message`, so the prefix becomes the error's own `code`.
     return sent.catch((error: unknown) => {

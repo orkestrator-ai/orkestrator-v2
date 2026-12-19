@@ -22,6 +22,7 @@ import {
 import { claimedPromptDispatches } from "./session-manager-core.js";
 import { getPromptDispatchRecord, recordPromptDispatch } from "./session-manager-lifecycle.js";
 import { captureTurnStartup } from "./session-manager-prompt-turn.js";
+import { idleTranscriptTail, retainIdleTranscriptTail } from "./idle-transcript-tail.js";
 
 function bareSession(fields: Partial<SessionState> = {}): SessionState {
   return { id: "session-admission", messages: [], ...fields } as unknown as SessionState;
@@ -168,6 +169,60 @@ describe("prompt admission", () => {
       expect(promptPlanModeChange(bareSession({ planMode }), options)).toBe(expected);
     },
   );
+
+  describe("an evicted session's idle preview", () => {
+    const row = {
+      id: "row",
+      sdkUuid: "00000000-0000-4000-8000-0000000000aa",
+      role: "assistant" as const,
+      content: "cached",
+      parts: [{ type: "text" as const, content: "cached" }],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    function evicted() {
+      const session = registeredSession({ persistedMessagesLoaded: false });
+      retainIdleTranscriptTail(session, [row]);
+      expect(idleTranscriptTail(session)).toBeDefined();
+      return session;
+    }
+
+    test("survives the claim, which still starts a new epoch", () => {
+      const session = evicted();
+      const epoch = session.transcriptEpoch;
+      const admission = admitPrompt(session.id, undefined)!;
+      expect(admission.needsTranscriptHydration).toBe(true);
+      expect(session.transcriptEpoch).not.toBe(epoch);
+      expect(idleTranscriptTail(session)?.messages.map((m) => m.id)).toEqual([row.sdkUuid]);
+    });
+
+    test("survives a failed plan-mode change that hands the claim back", async () => {
+      const directory = await mkdtemp(join(tmpdir(), "claude-admission-tail-"));
+      setClaudeHomeForTesting(directory);
+      try {
+        await blockClaudeConfigDir(directory);
+        const session = evicted();
+        session.planMode = false;
+        const admission = admitPrompt(session.id, undefined)!;
+        await expect(applyPromptPlanMode(admission, true)).rejects.toBeTruthy();
+        expect(session.persistedMessagesLoaded).toBe(false);
+        expect(idleTranscriptTail(session)?.messages.map((m) => m.id)).toEqual([row.sdkUuid]);
+      } finally {
+        await releaseTemporaryClaudeHome(directory);
+      }
+    });
+
+    test.each([
+      ["an installed history", { messages: [], taskRegistry: undefined, backgroundTasks: {} }],
+      ["a failed read", TRANSCRIPT_READ_FAILED],
+      ["an absent rollout", undefined],
+    ] as const)("ends with %s", (_name, read) => {
+      const session = evicted();
+      admitPrompt(session.id, undefined);
+      installPromptTranscript(session, read as Parameters<typeof installPromptTranscript>[1]);
+      expect(idleTranscriptTail(session)).toBeUndefined();
+    });
+  });
 
   test("a failed transcript read installs nothing and is reported", () => {
     const session = bareSession();

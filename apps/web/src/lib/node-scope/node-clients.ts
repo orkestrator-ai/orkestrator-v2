@@ -1,3 +1,4 @@
+import { scopeReady, rememberRoute } from "@/lib/open-timing";
 /**
  * The browser's per-node client registry (report §6.2 steps 4-5, plan item
  * 2004): for every leaf a window works with, one short-lived workspace grant
@@ -178,7 +179,12 @@ export interface NodeClientRegistryOptions {
     "baseUrl" | "resolvePageUrl" | "credential" | "onCredentialRejected" | "lifecycle"
   >;
   /** Test seam for the direct-origin probe. */
-  readonly probe?: (origin: string, token: string, nodeId: string) => Promise<boolean>;
+  readonly probe?: (
+    origin: string,
+    token: string,
+    nodeId: string,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   readonly renewal?: Omit<KeepWorkspaceAliveOptions, "invoke">;
   readonly openPolicy?: Partial<GrantOpenPolicy>;
   readonly credentialReopenMinIntervalMs?: number;
@@ -722,6 +728,8 @@ export function createNodeClientRegistry(
       const open = windowScope.get(nodeId);
       if (open) return open;
       const client = await registry.acquire(nodeId);
+      rememberRoute(client, () => client.route.get().path);
+      scopeReady(nodeId, client.route.get().path);
       const raced = windowScope.get(nodeId);
       if (raced) {
         client.dispose();

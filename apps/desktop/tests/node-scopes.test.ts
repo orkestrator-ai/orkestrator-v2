@@ -12,6 +12,7 @@ import {
   type NodeScopeWindow,
 } from "../electron/node-scopes";
 import {
+  DIRECT_GRACE_MS,
   DIRECT_PROBE_TIMEOUT_MS,
   NodeWorkspaceScopes,
   PATIENT_PROBE_TIMEOUT_MS,
@@ -326,7 +327,9 @@ describe("renewing and rebinding node scopes", () => {
     setSystemTime(new Date(Date.now() + WORKSPACE_DIRECT_RETRY_MS));
     await h.nodeScopes.ensureNodeScope(w.context, "bk_a");
     await until(() => w.sent.length === 1);
-    expect(w.sent).toEqual([["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a" }]]);
+    expect(w.sent).toEqual([
+      ["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a", path: "direct" }],
+    ]);
     expect(h.manager.rebindWorkspace).toHaveBeenCalledTimes(1);
     expect(h.manager.rebindWorkspace.mock.calls[0]?.[0]).toBe("w1:node:bk_a");
     expect(record.target).toMatchObject({ nodeId: "bk_a", path: "direct", routeKind: "https" });
@@ -336,13 +339,81 @@ describe("renewing and rebinding node scopes", () => {
     expect(h.routes.get("w1")).toBe("command");
   });
 
+  test("a direct route slower than the grace opens relayed, then the background upgrade adopts it", async () => {
+    jest.useFakeTimers();
+    try {
+      setSystemTime(new Date("2026-11-07T00:00:00Z"));
+      const helloDelayMs = 900;
+      expect(helloDelayMs).toBeGreaterThan(DIRECT_GRACE_MS);
+      expect(helloDelayMs).toBeLessThan(DIRECT_PROBE_TIMEOUT_MS);
+      const hellos: AbortSignal[] = [];
+      mockHello("bk_a", (init) => {
+        const signal = init?.signal;
+        if (!signal) throw new Error("Hello request is missing its abort signal");
+        hellos.push(signal);
+        return new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, helloDelayMs);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+      });
+      const h = harness();
+      h.direct("bk_a", "https://direct.test");
+      const w = h.window("w1");
+      const opening = h.nodeScopes.ensureNodeScope(w.context, "bk_a");
+      // The foreground open waits out the grace, cancels the hello and relays.
+      await until(() => hellos.length === 1);
+      jest.advanceTimersByTime(DIRECT_GRACE_MS);
+      const record = await opening;
+      expect(record.target).toMatchObject({ nodeId: "bk_a", path: "relay" });
+      expect(hellos[0]!.aborted).toBe(true);
+      expect(h.routes.get("w1:node:bk_a")).toBe("grant-1-bk_a");
+
+      // In use after the retry interval: the upgrade keeps the hello for its full window.
+      setSystemTime(new Date(Date.now() + WORKSPACE_DIRECT_RETRY_MS));
+      await h.nodeScopes.ensureNodeScope(w.context, "bk_a");
+      await until(() => hellos.length === 2);
+      jest.advanceTimersByTime(DIRECT_GRACE_MS);
+      await until(() => true);
+      expect(hellos[1]!.aborted).toBe(false);
+      expect(h.manager.rebindWorkspace).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(helloDelayMs - DIRECT_GRACE_MS);
+      await until(() => w.sent.length === 1);
+      expect(w.sent).toEqual([["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "bk_a" }]]);
+      expect(h.manager.rebindWorkspace).toHaveBeenCalledTimes(1);
+      expect(h.manager.rebindWorkspace.mock.calls[0]?.[0]).toBe("w1:node:bk_a");
+      expect(h.manager.rebindWorkspace.mock.calls[0]?.[1]).toMatchObject({
+        workspaceId: "grant-2-bk_a",
+        baseUrl: "https://direct.test",
+        token: "token-2",
+      });
+      expect(record.target).toMatchObject({ nodeId: "bk_a", path: "direct", routeKind: "https" });
+      // The relayed grant is revoked once the direct one is in place, and only it.
+      await until(() => h.revoked.includes("grant-1-bk_a"));
+      expect(h.revoked).toEqual(["grant-1-bk_a"]);
+      expect([...h.routes.keys()].some((scope) => scope.includes("workspace-retry"))).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("a reopen after the node becomes unavailable emits node-scope-changed", async () => {
     const h = harness();
     const w = h.window("w1");
     const record = await h.nodeScopes.ensureNodeScope(w.context, "A");
     h.unavailable.get("w1:node:A")!();
     await until(() => w.sent.length === 1);
-    expect(w.sent[0]).toEqual(["orkestrator:event", NODE_SCOPE_CHANGED_EVENT, { nodeId: "A" }]);
+    expect(w.sent[0]).toEqual([
+      "orkestrator:event",
+      NODE_SCOPE_CHANGED_EVENT,
+      { nodeId: "A", path: record.target?.path },
+    ]);
     expect(h.opens()).toHaveLength(2);
     expect(record.target?.nodeId).toBe("A");
     await until(() => h.revoked.includes("grant-1-A"));

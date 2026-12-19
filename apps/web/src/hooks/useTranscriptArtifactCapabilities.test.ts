@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, mock, test } from "bun:test";
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { getTranscriptArtifactCapabilities } from "@/lib/backend/transcript-artifacts";
 import { invoke } from "@/lib/native/backend";
 import {
   resetTranscriptArtifactCapabilities,
@@ -14,6 +15,12 @@ afterEach(() => {
   invokeMock.mockImplementation(() => Promise.resolve());
 });
 test("mounted subscribers recover from an initial capabilities transport failure", async () => {
+  // The `transcripts` domain client loads with its first call
+  // (`lazyDomainApi`), and that import takes longer than the microtask
+  // flushes below. Load it first, as any earlier transcript read does in the
+  // app, so the hook's reads reach `invoke` in the tick they are made.
+  await getTranscriptArtifactCapabilities().catch(() => undefined);
+  invokeMock.mockReset();
   jest.useFakeTimers();
   resetTranscriptArtifactCapabilities();
   let reads = 0;

@@ -109,6 +109,8 @@
     "./contract/ipc-error": "./src/contract/ipc-error.ts",
     "./contract/json-schema": "./src/contract/json-schema.ts",
     "./contract/node-refusal": "./src/contract/node-refusal.ts",
+    "./open-timing": "./src/open-timing.ts",
+    "./node/open-timing": "./src/node/open-timing.ts",
     "./node/logger-environment": "./src/node/logger-environment.ts",
     "./node/command-capture": "./src/node/command-capture.ts",
     "./node/command-failure-reason": "./src/node/command-failure-reason.ts",

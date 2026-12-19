@@ -796,6 +796,17 @@ describe("contract negotiation over a node transport (plan item 2011)", () => {
     return requests;
   }
 
+  test("only valid trace ids accompany the invoke beside the arguments", async () => {
+    const requests = answering(() => Response.json({ result: {} }));
+    const node = transport({ baseUrl: A, credential: "grant-a" });
+    const openId = crypto.randomUUID();
+    for (const id of [openId, "invalid"])
+      await node.invoke("get_pane_layout", { environmentId: "e" }, { envelope: { openId: id } });
+    expect(requests.map((request) => request.body)).toEqual([
+      { command: "get_pane_layout", args: { environmentId: "e" }, openId },
+      { command: "get_pane_layout", args: { environmentId: "e" } },
+    ]);
+  });
   test("an invoke envelope's contract fields go beside command and args, and nothing else", async () => {
     const requests = answering(() => new Response(JSON.stringify({ result: { ok: true } })));
     const node = transport({ baseUrl: A, credential: "grant-a" });

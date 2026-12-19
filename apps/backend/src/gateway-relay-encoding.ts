@@ -3,6 +3,7 @@ import { pipeline } from "node:stream";
 import type { Gzip } from "node:zlib";
 
 import {
+  relayTiming,
   openIdentityEventStream,
   writeHeldRelayBytes,
   type RelayClientEncoder,
@@ -94,7 +95,17 @@ export function createRelayClientEncoder(
     },
     reserveBody: (bytes) => dynamicProxyCompressionBufferBudget.tryReserve(bytes),
     async sendBody(target, status, headers, body, contentType) {
+      const timing = relayTiming(target);
+      if (timing) {
+        timing.bytes = body.byteLength;
+        timing.encodeAt = performance.now();
+      }
       const prepared = await prepareCompressedBody(body, contentType, context());
+      if (timing) {
+        timing.writeAt = performance.now();
+        timing.noSlot = !!prepared.noSlot;
+        timing.coding = prepared.encoding;
+      }
       if (target.destroyed) return;
       const out: OutgoingHttpHeaders = { ...headers };
       // Validators and digests computed over the leaf's identity bytes cannot
@@ -136,11 +147,15 @@ export function createRelayClientEncoder(
     etag: string | null,
   ): RelayEventSink {
     const negotiated = context();
-    const release =
+    const wantsGzip =
       negotiated?.mode === "on" &&
-      negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip"
-        ? metrics.tryStartStreamingCompression(kind)
-        : null;
+      negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip";
+    const release = wantsGzip ? metrics.tryStartStreamingCompression(kind) : null;
+    const timing = relayTiming(target);
+    if (timing) {
+      timing.noSlot = !!wantsGzip && !release;
+      timing.coding = release ? "gzip" : "identity";
+    }
     if (!release) {
       return openIdentityEventStream(target, status, out);
     }

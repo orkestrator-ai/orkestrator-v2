@@ -10,7 +10,7 @@ import type {
   ControlMcpCredentialPolicy,
   ControlMcpCredentialSummary,
 } from "@orkestrator/protocol/control-mcp";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { coordinatorRuntimeId, ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { AgentVoiceChats, type AgentVoiceChatHost } from "../agent-voice-chats.js";
 import { ConfirmTokens } from "./confirm.js";
 import {
@@ -292,6 +292,9 @@ export class ControlMcpServer {
     }
     if (
       scope.capabilities.length === 0 ||
+      scope.capabilities.some(
+        (capability) => (capability === "home") !== (scope.projectId === ORKESTRATOR_WORKSPACE_ID),
+      ) ||
       scope.capabilities.some((capability) => !COORDINATOR_CAPABILITIES.has(capability))
     ) {
       throw new Error("Coordinator capabilities are invalid");
@@ -528,11 +531,14 @@ export class ControlMcpServer {
     if (
       !workspace ||
       workspace.id !== coordinatorScope.coordinatorId ||
+      (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) !==
+        (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) ||
       !isRecord(conversation) ||
       conversation.closedAt !== undefined ||
       // A converted conversation retains its mailbox and session, but an
       // in-flight bridge start may still carry its old main capabilities.
-      (conversation.role === "side" &&
+      (coordinatorScope.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+        conversation.role === "side" &&
         coordinatorScope.capabilities.some(
           (capability) => !coordinatorRoleCapabilities("side").includes(capability),
         )) ||
@@ -553,6 +559,14 @@ export class ControlMcpServer {
       args: Record<string, unknown> = {},
       options?: InvokeOptions,
     ) => {
+      if (coordinatorScope.projectId === ORKESTRATOR_WORKSPACE_ID) {
+        if (
+          !coordinatorScope.capabilities.includes("home") ||
+          !["list_nodes", "get_node_status", "read_orkestrator_home"].includes(command)
+        )
+          throw new Error("Coordinator capability denied");
+        return this.invoke<T>(command, args, options);
+      }
       const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
       if (projectId && projectId !== coordinatorScope.projectId) {
         throw new Error("Coordinator credential cannot access another project");
@@ -587,6 +601,7 @@ export class ControlMcpServer {
         }
       }
       const denied = new Set([
+        "read_orkestrator_home",
         "update_config",
         // The project's settings are the user's, the origin check's above all.
         "update_repository_config",

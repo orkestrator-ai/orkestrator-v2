@@ -60,14 +60,16 @@ const ADMIN = new Set([
   "reconcile_workflow_scheduling",
 ]);
 
-/** `internal`: the leaf side of a command node's self-improvement run, over its link only. */
+/** `internal`: Orkestrator home reads and the leaf side of self-improvement runs. */
 const INTERNAL = new Set([
+  "read_orkestrator_home",
   "collect_self_improvement_diagnostics",
   "collect_self_improvement_conversations",
 ]);
 
 /** Commands added after version 1. */
 const SINCE: Record<string, number> = {
+  read_orkestrator_home: 2,
   get_fleet_update: 2,
   start_fleet_update: 2,
   collect_self_improvement_diagnostics: 2,
@@ -93,10 +95,10 @@ const CRITICAL: Record<string, readonly string[]> = {
 };
 
 describe("system definitions", () => {
-  it("defines the domain's 59 commands once each, since version 1 unless recorded", () => {
+  it("defines the domain's 60 commands once each, since version 1 unless recorded", () => {
     const names = SYSTEM_COMMANDS.map((def) => def.name);
-    expect(names).toHaveLength(59);
-    expect(new Set(names).size).toBe(59);
+    expect(names).toHaveLength(60);
+    expect(new Set(names).size).toBe(60);
     expect(systemDomain).toMatchObject({ name: "system", version: 2, min: 1 });
     for (const def of SYSTEM_COMMANDS) {
       expect(def.domain).toBe(systemDomain);

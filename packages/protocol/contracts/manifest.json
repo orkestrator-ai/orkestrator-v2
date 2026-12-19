@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1169,
-    "defined": 1169,
+    "commands": 1170,
+    "defined": 1170,
     "untyped": 0,
     "events": 49
   },
@@ -3415,7 +3415,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:5fd12da5d5cca12609b12d4219f92281cdacce83d09a40a840f05431a73827b5",
-      "resultDigest": "sha256:205701247525428fbf7177ecfdb9536d79df63e759f2f0facedfdde1bf2da2e3"
+      "resultDigest": "sha256:3ee5fe2db65c7ca56801c134bcc1b1d506881a8451bfc269d05b19b6763f839e"
     },
     "get_container_github_credential_status": {
       "domain": "agent-servers",
@@ -6735,7 +6735,7 @@
       "read": false,
       "critical": ["unset"],
       "argsDigest": "sha256:d9d2ec2805142b5145d6836ef9894a8cb626660b087f3fb8707dc3d4a0112867",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "patch_repository_settings": {
       "domain": "config",
@@ -6744,7 +6744,7 @@
       "read": false,
       "critical": ["unset"],
       "argsDigest": "sha256:0df0c5d4da03a7363c3f6ea2881f630ea4d44f28fdb969a3cbc77c83c5b1653d",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "pause_build_pipeline": {
       "domain": "pipelines",
@@ -7222,6 +7222,15 @@
       "critical": [],
       "argsDigest": "sha256:7a830950de30938a5a0ec3b74acc6e055cee019ef30b4ee2f5abfa0aeb0cf350",
       "resultDigest": "sha256:30eff7dc27f9f59171474f6a00bf65f00c0b169a7adeb5b43588ff57943a0e79"
+    },
+    "read_orkestrator_home": {
+      "domain": "system",
+      "since": 2,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:c046d7aebc6864c896bda6f169e102f8b4c907abbd47aad4410faa83c5d30f84",
+      "resultDigest": "sha256:276a7cfca7f8cdeede689a26134370557eec056599573e2b43116773a989d580"
     },
     "read_project_agents_md_section": {
       "domain": "projects",
@@ -7734,7 +7743,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:2415f7b173dfb39bef016a20720690c04b9022c66147e8b25499bf067c4b0c09",
-      "resultDigest": "sha256:6ce920db24dab1ba4b46164b052cf67239929fddf99bee3a414e8c93ac336201"
+      "resultDigest": "sha256:9282b91654fba790202c17bbb8b4a0d86e8d938e2a32b20a6e1c37eea8612dd5"
     },
     "resolve_capability_drift": {
       "domain": "capabilities",
@@ -8569,7 +8578,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:adb51eb53a995589b66c1689ff2dda370872caf40af68fb0c3d2443d0121cc78",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "set_capability_admin_policy": {
       "domain": "capabilities",
@@ -8695,7 +8704,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:adb51eb53a995589b66c1689ff2dda370872caf40af68fb0c3d2443d0121cc78",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "set_environment_auto_merge": {
       "domain": "pull-requests",
@@ -8749,7 +8758,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:58550adbce345e1852d146122acefd98ecaf98edf34fafd1c0031582bd521043",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "set_github_pull_request_file_viewed": {
       "domain": "pull-requests",
@@ -8794,7 +8803,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:7009a8d59b90b62ab3c4699375d29e33847e46bd9f55b933d8532e74cf5e0be9",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "set_host_gh_channel": {
       "domain": "system",
@@ -8866,7 +8875,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:adb51eb53a995589b66c1689ff2dda370872caf40af68fb0c3d2443d0121cc78",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "set_preferred_agent_identity": {
       "domain": "accounts",
@@ -10132,7 +10141,7 @@
       "read": false,
       "critical": ["preserveInheritedSettings"],
       "argsDigest": "sha256:418776fac180e0d0e5638510682576e8d4e02d9dea3094146059d517464b95f4",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "update_kanban_task": {
       "domain": "kanban",
@@ -10177,7 +10186,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:2ad3430306348be73279c9dd0ad5283c4578ed8c572f59700b407ba75476b466",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "update_port_mappings": {
       "domain": "environments",
@@ -10231,7 +10240,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:aa23803e28cf28fe8c52c8c564368012503896f02356fb23ec851ce4e163a98a",
-      "resultDigest": "sha256:90b7b24a23c824ae198599b441c01d01b7582078f0a1ee71c5483f2b1b6dc3d5"
+      "resultDigest": "sha256:d4819a4f8cbf9f86c6dc89f6f70b756ca89400a205743fedec984ac2611e60d9"
     },
     "update_repository_environment_order": {
       "domain": "nodes",

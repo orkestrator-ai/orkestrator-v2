@@ -61,22 +61,31 @@ The **Orkestrator** button beside the left panel toggle and the fixed row
 above the project list both select the command node's top-level coordinator.
 Its reserved owner key `orkestrator:home` occupies the `projectId` slot in
 coordinator records only. It has no project, project home environment or Git
-checkout. The backend resolves the user's home directory for the runtime,
-uses global agent defaults and skips repository sync. It receives no project
-Control MCP credential. The same conversation
-and session keys keep the chat available across project switches.
+checkout. It uses global agent defaults and skips repository sync. The same
+conversation and session keys keep the chat available across project switches.
 
-Because it holds no project tools, its context carries none of the project
-coordinator's directives: no node line (whose launch, ticket and mail
-directives need that credential), and a side conversation is told it is a
-side agent beside Orkestrator rather than Orkestrator itself
-(`orkestratorHomeRules`). Pull request links it shows are not watched: the
-renderer skips the report and the backend answers `no-repository` in band.
-`!` commands run as the user in the home directory (`coordinatorLocation`).
-Orkestrator's data directory normally lies under home, so the Claude bridge's
-read gate refuses a Grep or Glob rooted at home itself (it would traverse the
-data directory outside the sandbox); the rules and the refusal both tell the
-agent to search a specific subdirectory instead.
+The main and side conversations receive a home-only Control MCP credential.
+`list_home_machines` identifies connected machines. `list_home_folder` and
+`read_home_file` default to the command node and accept a connected node's ID.
+The serving backend resolves `~` to its own user's home and checks its own
+**Settings → Coordinator → Orkestrator home folder access** switch before
+every page, including in an open conversation. It defaults to on. Turning
+it off stops further reads on that machine and persists across reconnects.
+It cannot withdraw content already in the conversation.
+
+Reads are bounded and read-only. The backend checks the named and resolved
+paths, refuses escapes and its own data directory, and opens canonical paths
+without following links again. Files must be regular and single-linked.
+Providers run in a private working directory with native reads restricted,
+so retaining a session cannot retain a grant to the login home. Advisory
+providers cannot enforce this restriction and are unavailable for Orkestrator.
+The user's explicit `!` commands still run as the user in the command node's
+home directory (`userCommandLocation`), independently of the agent's tools.
+
+Home conversations have no project tools or project directives. A side
+conversation is told it is a side agent beside Orkestrator
+(`orkestratorHomeRules`). Pull request links it shows are not watched.
+The renderer skips the report and the backend answers `no-repository` in band.
 
 One workspace is persisted per project and one for Orkestrator: conversations, selected tab, immutable
 `coordinator-read-only` execution policy, repository-context revision and
@@ -1040,7 +1049,9 @@ places the user acts:
   `advisory` platform is called advisory. The badge opens a menu, so it
   works by touch and keyboard, with the tier's one-sentence meaning from the
   table below, the checkout path and context revision, and a link to
-  **Settings → Coordinator**, where the safety level is set. In the picker,
+  **Settings → Coordinator**, where the safety level is set. Orkestrator's
+  badge shows the home path and links to the home folder switch in that section.
+  In the picker,
   each platform button keeps the tier in its accessible name and tooltip,
   and a platform with a qualification reason keeps its amber dot on the
   icon. Only the note above the models shows a tier pill for the platform in view,
@@ -1076,7 +1087,7 @@ still repeat them in every turn's message, is in the table under
 **Settings → Coordinator → Coordinator safety level** chooses the weakest
 tier this installation will offer. It defaults to `provider-configured`:
 `enforced` and `provider-configured` platforms are offered, and `advisory`
-stays opt-in.
+stays opt-in for project coordinators. Orkestrator always excludes advisory platforms.
 
 What each enforced platform actually does:
 
@@ -1320,7 +1331,7 @@ conversation.
 
 ### Skills
 
-A coordinator can load and invoke the user's own skills and the project's,
+A project coordinator can load and invoke the user's own skills and the project's,
 the ones a worker sees, so that a procedure such as this repository's
 `.claude/skills/release` is followed rather than improvised. A skill is
 instructions, but it can also carry parts that run or grant, so each platform
@@ -1396,7 +1407,7 @@ billed, uses the caller's login), which runs a hostile skill both mirrored and r
 the Skill tool and as a typed slash command, and reports that no hook, inline
 shell, Write, Bash `touch` or worktree ran while the mirrored skill loaded.
 
-**Other platforms.** Every coordinator loads the user's skills from its own
+**Other platforms.** Every project coordinator loads the user's skills from its own
 platform's directories and the project's from the checkout, including the
 checkout's `.claude/skills`, so a project that keeps its procedures there (as
 this one does) is not invisible to a coordinator on another platform. What

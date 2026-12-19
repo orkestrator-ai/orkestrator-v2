@@ -1,7 +1,10 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { COORDINATOR_PROTECTED_DATA_DIR_ENV } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_PROTECTED_DATA_DIR_ENV,
+  ORKESTRATOR_HOME_PROCESS_ENV,
+} from "@orkestrator/protocol/coordinator";
 import {
   canonicalPath,
   protectedDataDirBoundary,
@@ -33,6 +36,10 @@ export function piCoordinatorReadBoundary(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ReadBoundary | null {
+  // The top-level agent reads the login home only through the owning backend.
+  if (env[ORKESTRATOR_HOME_PROCESS_ENV] === "1") {
+    return protectedDataDirBoundary("/", [configuredAttachmentRoot(env)]);
+  }
   return protectedDataDirBoundary(env[COORDINATOR_PROTECTED_DATA_DIR_ENV], [
     cwd,
     canonicalPath(cwd),

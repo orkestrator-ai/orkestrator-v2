@@ -18,7 +18,10 @@ import {
   nativeAgentUserMcpGrant,
   type NativeAgentExecutionPolicy,
 } from "@orkestrator/protocol/native-agent";
-import { COORDINATOR_CODEX_USER_SKILLS_DIR_ENV } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_CODEX_USER_SKILLS_DIR_ENV,
+  ORKESTRATOR_HOME_PROCESS_ENV,
+} from "@orkestrator/protocol/coordinator";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
@@ -181,7 +184,8 @@ export function codexCoordinatorSkillExtraRoots(
   env: NodeJS.ProcessEnv = process.env,
   cwd: string | undefined = env.CWD?.trim(),
 ): string[] {
-  if (!isCoordinatorReadOnlyEnvironment(env)) return [];
+  if (!isCoordinatorReadOnlyEnvironment(env) || env[ORKESTRATOR_HOME_PROCESS_ENV] === "1")
+    return [];
   const userDir = env[COORDINATOR_CODEX_USER_SKILLS_DIR_ENV]?.trim();
   return [
     ...(userDir && isAbsolute(userDir) ? [userDir] : []),
@@ -214,6 +218,7 @@ export function codexCoordinatorSkillReadRoots(
   home: string = env.HOME?.trim() || homedir(),
 ): string[] {
   const userDir = env[COORDINATOR_CODEX_USER_SKILLS_DIR_ENV]?.trim();
+  if (env[ORKESTRATOR_HOME_PROCESS_ENV] === "1") return [];
   const roots = [
     ...(userDir && isAbsolute(userDir) ? [userDir] : []),
     join(home, ".agents", "skills"),
@@ -741,7 +746,11 @@ export function codexAppServerConfigOverrides(
       `${JSON.stringify(readableRuntimeRoot)} = "read", ` +
       (grantedAttachmentRoot ? `${JSON.stringify(grantedAttachmentRoot)} = "read", ` : "") +
       skillReadRoots.map((root) => `${JSON.stringify(root)} = "read", `).join("") +
-      `":workspace_roots" = { "." = "read" } }`;
+      // A resumed thread may remember the old home cwd. Pin only the
+      // private launch directory even if the provider restores that root.
+      (env[ORKESTRATOR_HOME_PROCESS_ENV] === "1"
+        ? `${JSON.stringify(projectRoot)} = "read" }`
+        : `":workspace_roots" = { "." = "read" } }`);
     overrides[`permissions.${permissionProfile}.network.enabled`] = "false";
     // The profile above stops commands; hosted web search runs on OpenAI's
     // servers and is governed only by configuration: off, or `cached` when the

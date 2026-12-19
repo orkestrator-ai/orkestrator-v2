@@ -7,6 +7,7 @@
  * restart, an idle detach or a crashed child all recover without the renderer
  * seeing anything other than a session that was briefly connecting.
  */
+import { ORKESTRATOR_HOME_PROCESS_ENV } from "@orkestrator/protocol/coordinator";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import {
   nativeAgentDeniedCapabilities,
@@ -539,9 +540,11 @@ async function attach(state: SessionState): Promise<SDKAgent> {
   }
   // The user's and the project's skills, served by a read-only tool of the
   // bridge's own: the SDK cannot load skills without a whole settings layer.
-  const skills = readOnly
-    ? hostSkillCustomTools(process.env, skillsProjectForTests ?? workingDirectory)
-    : undefined;
+  const home = process.env[ORKESTRATOR_HOME_PROCESS_ENV] === "1";
+  const skills =
+    readOnly && !home
+      ? hostSkillCustomTools(process.env, skillsProjectForTests ?? workingDirectory)
+      : undefined;
   const customTools =
     hosted || research || skills
       ? { ...skills?.customTools, ...research?.customTools, ...hosted?.customTools }
@@ -592,7 +595,9 @@ async function attach(state: SessionState): Promise<SDKAgent> {
           // Hosted search joins the closed allowlist only when the policy's
           // `allow` names it; `webFetch` never does.
           tools: [
-            ...CURSOR_READ_ONLY_TOOLS,
+            ...(home
+              ? (["read", "readTodos", "askQuestion", "mcp"] as const)
+              : CURSOR_READ_ONLY_TOOLS),
             ...(nativeAgentPolicyDeniesWebSearch(policy) ? [] : (["webSearch"] as const)),
           ],
         }

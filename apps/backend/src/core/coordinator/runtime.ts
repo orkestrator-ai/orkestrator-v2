@@ -51,9 +51,11 @@ export type CoordinatorRuntimeResolution =
 export async function coordinatorPlatformAllowed(
   storage: Pick<StorageService, "loadConfig">,
   agent: AgentPlatform,
+  projectId?: string,
 ): Promise<boolean> {
   const config = await storage.loadConfig().catch(() => null);
   return coordinatorProviderAllowed(agent, {
+    projectId,
     tierSetting: config?.global.coordinatorProviderTiers,
     ...(config
       ? { enabledPlatforms: normalizeAgentPlatforms(config.global.enabledAgentPlatforms) }
@@ -101,11 +103,11 @@ export async function resolveCoordinatorRuntime(
   if (!conversation.agent) {
     return { status: "unavailable", coordinatorId, reason: "unassigned" };
   }
-  if (!(await coordinatorPlatformAllowed(storage, conversation.agent))) {
+  if (!(await coordinatorPlatformAllowed(storage, conversation.agent, workspace.projectId))) {
     return { status: "unavailable", coordinatorId, reason: "unsupported-agent" };
   }
 
-  const project = await coordinatorLocation(storage, workspace.projectId);
+  const project = await coordinatorLocation(storage, workspace.projectId, storage.getDataDir());
   if (!project?.localPath) {
     return { status: "unavailable", coordinatorId, reason: "checkout" };
   }
@@ -166,7 +168,8 @@ export async function heldCoordinatorConversation(
     return { ...open, message };
   }
   const agent = open.conversation.agent;
-  if (!agent || (await coordinatorPlatformAllowed(storage, agent))) return null;
+  if (!agent || (await coordinatorPlatformAllowed(storage, agent, open.workspace.projectId)))
+    return null;
   return {
     ...open,
     message: `${AGENT_PLATFORM_LABELS[agent]} is unavailable for Coordinator; showing saved history`,

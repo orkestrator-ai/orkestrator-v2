@@ -665,8 +665,16 @@ export function pullRequestStateFromNotice(
   return undefined;
 }
 
+/** Separate credentials. The home conversation has no project capabilities. */
+export const HOME_CONTROL_TOOL_NAMES = [
+  "list_home_machines",
+  "list_home_folder",
+  "read_home_file",
+] as const;
+export const ORKESTRATOR_HOME_PROCESS_ENV = "ORKESTRATOR_HOME_COORDINATOR";
+
 /**
- * Every Control MCP tool a coordinator credential is offered.
+ * Every Control MCP tool a project coordinator credential is offered.
  *
  * Bridges that gate a read-only coordinator's tools by name (Pi) exempt exactly
  * these. They are Orkestrator's own actions, served by the backend under the

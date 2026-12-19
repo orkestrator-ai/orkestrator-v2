@@ -10,6 +10,8 @@
  */
 import { McpServer } from "@modelcontextprotocol/server";
 import {
+  HOME_CONTROL_TOOL_NAMES,
+  ORKESTRATOR_WORKSPACE_ID,
   COORDINATOR_ASYNC_CONTRACT,
   COORDINATOR_MESSAGING_OFF_NOTE,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
@@ -27,6 +29,7 @@ import type { CoordinatorPollGuard } from "./poll-guard.js";
 import type { ControlMcpCaller } from "./caller.js";
 import { registerCoordinatorWorkflowTools } from "./coordinator-tools.js";
 import { isRecord, type JsonRecord } from "./tool-support.js";
+import { createHomeMcp } from "./home-tools.js";
 import { registerDirectTools } from "./direct-tools.js";
 import { registerGatewayTools } from "./gateway.js";
 import { operatorCoordinatorLayout, operatorNode, operatorToolListed } from "./operator-tools.js";
@@ -138,7 +141,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...COORDINATOR_GOAL_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
 ]);
-export const COORDINATOR_CAPABILITIES = new Set(COORDINATOR_TOOL_CAPABILITY.values());
+export const COORDINATOR_CAPABILITIES = new Set(["home", ...COORDINATOR_TOOL_CAPABILITY.values()]);
 
 /**
  * Coordinator tools that were removed, with what does the same job now.
@@ -184,9 +187,14 @@ export function coordinatorRoleCapabilities(role: "main" | "side"): string[] {
 
 /** Whether a coordinator scope may call `tool` (listed and granted). */
 export function coordinatorToolGranted(
-  scope: Pick<CoordinatorControlScope, "capabilities">,
+  scope: Pick<CoordinatorControlScope, "capabilities" | "projectId">,
   tool: string,
 ): boolean {
+  if (scope.projectId === ORKESTRATOR_WORKSPACE_ID) {
+    return (
+      scope.capabilities.includes("home") && HOME_CONTROL_TOOL_NAMES.some((name) => name === tool)
+    );
+  }
   const required = COORDINATOR_TOOL_CAPABILITY.get(tool);
   return Boolean(required && scope.capabilities.includes(required));
 }
@@ -283,6 +291,7 @@ export async function createControlMcp(
   pollGuard?: CoordinatorPollGuard,
   operatorCaller?: (messagingEnabled: boolean) => ControlMcpCaller,
 ): Promise<McpServer> {
+  if (coordinatorScope?.projectId === ORKESTRATOR_WORKSPACE_ID) return createHomeMcp(invoke);
   const config = await invoke<unknown>("get_config");
   const messagingEnabled =
     isRecord(config) &&

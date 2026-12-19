@@ -1046,8 +1046,11 @@ function skillOpenError(errno: number): Error {
 
 const INVALID_SKILL_FILE = "SKILL.md must be a regular file with a single hard link";
 
-function assertSkillRootStillNamed(canonicalRoot: string, handle: FileHandle): void {
-  const message = "The skill root changed while opening SKILL.md";
+function assertRootStillNamed(
+  canonicalRoot: string,
+  handle: FileHandle,
+  message = "The skill root changed while opening SKILL.md",
+): void {
   try {
     if (fsSync.realpathSync(canonicalRoot) === canonicalRoot) {
       assertPinnedDirectoryStillNamed(canonicalRoot, ".", handle.fd, message);
@@ -1061,18 +1064,32 @@ function assertSkillRootStillNamed(canonicalRoot: string, handle: FileHandle): v
 
 /** Pin a canonical skill directory without following any newly introduced symlink. */
 export async function pinSkillReadRoot(canonicalRoot: string): Promise<FileHandle> {
+  return pinReadDirectory(
+    canonicalRoot,
+    skillOpenError,
+    "The skill root changed while opening SKILL.md",
+  );
+}
+
+/** Open every component without following links, including the directory itself. */
+export async function pinReadDirectory(
+  canonicalRoot: string,
+  openError = (_errno: number) => new Error("Cannot open directory"),
+  changedMessage = "Directory changed while opening",
+): Promise<FileHandle> {
   if (!supportsAnchoredHostReads()) throw new Error("Anchored host reads are unavailable");
-  rejectControlCharacters(canonicalRoot, "skill root");
+  rejectControlCharacters(canonicalRoot, "directory");
+  if (!path.isAbsolute(canonicalRoot)) throw new Error("Expected an absolute directory");
   const filesystemRoot = path.parse(canonicalRoot).root;
   const parent = await fs.open(filesystemRoot, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     const handle = await openBelowDirectory(parent, path.relative(filesystemRoot, canonicalRoot), {
       directory: true,
-      openError: skillOpenError,
-      invalidFileMessage: INVALID_SKILL_FILE,
+      openError,
+      invalidFileMessage: changedMessage,
     });
     try {
-      assertSkillRootStillNamed(canonicalRoot, handle);
+      assertRootStillNamed(canonicalRoot, handle, changedMessage);
       return handle;
     } catch (error) {
       await handle.close().catch(() => undefined);
@@ -1094,14 +1111,14 @@ export async function openPinnedSkillFile(
   if (relative === "" || !isPathInsideRoot(canonicalTarget, canonicalRoot)) {
     throw new Error("Refusing to read a file outside the agent skill directories");
   }
-  assertSkillRootStillNamed(canonicalRoot, root);
+  assertRootStillNamed(canonicalRoot, root);
   const handle = await openBelowDirectory(root, relative, {
     openError: skillOpenError,
     invalidFileMessage: INVALID_SKILL_FILE,
   });
   try {
     await assertOpenedHostFile(canonicalTarget, canonicalRoot, await handle.stat());
-    assertSkillRootStillNamed(canonicalRoot, root);
+    assertRootStillNamed(canonicalRoot, root);
     return handle;
   } catch (error) {
     await handle.close().catch(() => undefined);

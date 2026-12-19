@@ -132,6 +132,7 @@ export function storedCoreFields(global: GlobalConfig): CoreFieldsSnapshot {
     containerGitHubCredential: global.containerGitHubCredential ?? "none",
     sshAgentSocketPath: global.sshAgentSocketPath ?? "",
     autoMergeRequireChecks: global.autoMergeRequireChecks ?? true,
+    orkestratorHomeAccess: global.orkestratorHomeAccess ?? true,
     autoSteer: global.autoSteer ?? false,
     defaultProjectsDirectory: global.defaultProjectsDirectory ?? "",
     useHostClaudeCredentials: global.useHostClaudeCredentials ?? true,
@@ -233,6 +234,7 @@ export function globalFormSignature(global: GlobalConfig): string {
     global.containerGitHubCredential ?? "none",
     global.sshAgentSocketPath ?? "",
     global.autoMergeRequireChecks ?? true,
+    global.orkestratorHomeAccess ?? true,
     global.autoSteer ?? false,
     global.defaultProjectsDirectory ?? "",
     global.useHostClaudeCredentials ?? true,
@@ -322,6 +324,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   const [sshAgentSocketPath, setSshAgentSocketPath] = useState(global.sshAgentSocketPath ?? "");
   const [autoMergeRequireChecks, setAutoMergeRequireChecks] = useState(
     global.autoMergeRequireChecks ?? true,
+  );
+  const [orkestratorHomeAccess, setOrkestratorHomeAccess] = useState(
+    global.orkestratorHomeAccess ?? true,
   );
   const [autoSteer, setAutoSteer] = useState(global.autoSteer ?? false);
   const [defaultProjectsDirectory, setDefaultProjectsDirectory] = useState(
@@ -497,6 +502,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     sync(setContainerGitHubCredential, (global) => global.containerGitHubCredential ?? "none");
     sync(setSshAgentSocketPath, (global) => global.sshAgentSocketPath ?? "");
     sync(setAutoMergeRequireChecks, (global) => global.autoMergeRequireChecks ?? true);
+    sync(setOrkestratorHomeAccess, (global) => global.orkestratorHomeAccess ?? true);
     sync(setAutoSteer, (global) => global.autoSteer ?? false);
     sync(setDefaultProjectsDirectory, (global) => global.defaultProjectsDirectory ?? "");
     sync(setUseHostClaudeCredentials, (global) => global.useHostClaudeCredentials ?? true);
@@ -736,6 +742,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       containerGitHubCredential,
       sshAgentSocketPath: sshAgentSocketPathForSave(sshAgentSocketPath) ?? "",
       autoMergeRequireChecks,
+      orkestratorHomeAccess,
       autoSteer,
       defaultProjectsDirectory: defaultProjectsDirectory.trim(),
       useHostClaudeCredentials,
@@ -782,6 +789,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       containerGitHubCredential,
       sshAgentSocketPath,
       autoMergeRequireChecks,
+      orkestratorHomeAccess,
       autoSteer,
       defaultProjectsDirectory,
       useHostClaudeCredentials,
@@ -1155,6 +1163,8 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     sshAgentSocketPathValidationError,
     autoMergeRequireChecks,
     setAutoMergeRequireChecks,
+    orkestratorHomeAccess,
+    setOrkestratorHomeAccess,
     autoSteer,
     setAutoSteer,
     defaultProjectsDirectory,

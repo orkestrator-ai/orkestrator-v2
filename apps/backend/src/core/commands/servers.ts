@@ -112,6 +112,7 @@ import {
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
   COORDINATOR_EXECUTION_POLICY,
   ORKESTRATOR_WORKSPACE_ID,
+  ORKESTRATOR_HOME_PROCESS_ENV,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -302,6 +303,15 @@ export async function localRuntimeEnvironment(
   if (bugReport.status === "unavailable") return null;
   const coordinator = await resolveCoordinatorRuntime(context.storage, environmentId);
   if (coordinator.status !== "ready") return null;
+  if (coordinator.workspace.projectId === ORKESTRATOR_WORKSPACE_ID) {
+    await mkdir(coordinator.project.localPath!, { recursive: true, mode: 0o700 });
+    const base = await realpath(context.storage.getDataDir());
+    if (
+      (await realpath(coordinator.project.localPath!)) !==
+      path.join(base, "coordinator-runtime", "home-workspace")
+    )
+      throw new Error("Invalid Orkestrator working directory");
+  }
   const projectPath = await realpath(coordinator.project.localPath!).catch(() => null);
   if (!projectPath) return null;
   return {
@@ -1074,6 +1084,7 @@ async function startLocalServerAttempt(
   dropInheritedVendorDebug(env);
   // The same for coordinator research: read-only review turns in a worker
   // bridge consult these too, so only the coordinator branch may set them.
+  delete env[ORKESTRATOR_HOME_PROCESS_ENV];
   delete env[COORDINATOR_WEB_RESEARCH_ENV];
   delete env[COORDINATOR_RESEARCH_MCP_ENV];
   delete env[COORDINATOR_COMMAND_SANDBOX_ENV];
@@ -1099,9 +1110,8 @@ async function startLocalServerAttempt(
     delete env[ORKESTRATOR_AGENT_MCP_TOKEN_ENV];
   }
   // A worktree's own Compose project and port block, so the agent's commands
-  // cannot reach another environment's services. A coordinator works in the
-  // project checkout or home and a bug report in a scratch directory: neither is an
-  // environment with a reservation.
+  // cannot reach another environment's services. Coordinators and bug
+  // reports have no environment with a reservation.
   const isolation =
     !coordinatorId && !bugReportId
       ? await localEnvironmentIsolationEnv(environment, context.storage)
@@ -1136,6 +1146,7 @@ async function startLocalServerAttempt(
       : "unavailable";
     // What its turns may not read; the Claude bridge carves its own runtime back out.
     env[COORDINATOR_PROTECTED_DATA_DIR_ENV] = context.storage.getDataDir();
+    if (environment.projectId === ORKESTRATOR_WORKSPACE_ID) env[ORKESTRATOR_HOME_PROCESS_ENV] = "1";
   }
 
   if (kind === "opencode") {
@@ -1171,6 +1182,9 @@ async function startLocalServerAttempt(
         env,
         prepareCoordinatorClaudeHome,
       );
+      if (environment.projectId === ORKESTRATOR_WORKSPACE_ID) {
+        delete env[COORDINATOR_CLAUDE_USER_SKILLS_DIR_ENV];
+      }
       launchedAccountId = account.accountId;
       launchedTokenExpiresAt = account.tokenExpiresAt;
       launchedLoginless = account.loginless === true;
@@ -1223,12 +1237,16 @@ async function startLocalServerAttempt(
         account.home,
         context.runtime.accounts,
       );
-      // The skills a worker on this account reads. The bridge lists them
-      // through app-server and grants the permission profile read access.
-      env[COORDINATOR_CODEX_USER_SKILLS_DIR_ENV] = path.join(
-        account.home ?? coordinatorHostCodexHome(),
-        "skills",
-      );
+      if (environment.projectId === ORKESTRATOR_WORKSPACE_ID) {
+        // Codex also discovers ~/.agents/skills independently of CODEX_HOME.
+        env.HOME = coordinatorCodexHome;
+      } else {
+        // Project coordinators can read the same skills as workers on the account.
+        env[COORDINATOR_CODEX_USER_SKILLS_DIR_ENV] = path.join(
+          account.home ?? coordinatorHostCodexHome(),
+          "skills",
+        );
+      }
       env.CODEX_HOME = coordinatorCodexHome;
       launchedAccountId = account.accountId;
       launchedTokenExpiresAt = login.tokenExpiresAt;
@@ -1331,13 +1349,8 @@ async function startLocalServerAttempt(
   // leave valid, unused authority behind.
   assertLocalServerStartAllowed(context, environmentId);
 
-  // Orkestrator has no project whose tools it can be granted.
-  if (
-    coordinatorId &&
-    selectedConversation &&
-    environment.projectId !== ORKESTRATOR_WORKSPACE_ID &&
-    context.controlMcp?.getSettings().running
-  ) {
+  // Orkestrator receives only the home tools, never a project grant.
+  if (coordinatorId && selectedConversation && context.controlMcp?.getSettings().running) {
     context.controlMcp.revokeCoordinatorCredentials(coordinatorId, selectedConversation.id);
     agentToolConnection = context.controlMcp.issueCoordinatorCredential({
       role: "coordinator",
@@ -1345,9 +1358,10 @@ async function startLocalServerAttempt(
       coordinatorId,
       conversationId: selectedConversation.id,
       mailboxIncarnationId: selectedConversation.mailboxIncarnationId,
-      capabilities: coordinatorRoleCapabilities(
-        selectedConversation.role === "side" ? "side" : "main",
-      ),
+      capabilities:
+        environment.projectId === ORKESTRATOR_WORKSPACE_ID
+          ? ["home"]
+          : coordinatorRoleCapabilities(selectedConversation.role === "side" ? "side" : "main"),
     });
     env[ORKESTRATOR_AGENT_MCP_URL_ENV] = agentToolConnection.url;
     env[ORKESTRATOR_AGENT_MCP_TOKEN_ENV] = agentToolConnection.token;

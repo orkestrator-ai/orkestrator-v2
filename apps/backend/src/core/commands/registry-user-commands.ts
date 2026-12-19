@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { stat } from "node:fs/promises";
 
 import {
@@ -8,6 +9,7 @@ import {
   writeUserCommandInputCommand,
 } from "@orkestrator/protocol/contract/domains/terminals";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -19,7 +21,7 @@ import {
 import { envWithManagedBinaries } from "./agent-support.js";
 import { localEnvironmentIsolationEnv, withEnvironmentIsolation } from "../environments/index.js";
 import type { CommandContext } from "./context.js";
-import { coordinatorLocation } from "../coordinator/index.js";
+
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import {
@@ -42,6 +44,12 @@ import { UserCommandError, type UserCommandLaunch } from "../user-commands.js";
  * cannot use them to run something in a coordinator's checkout.
  */
 
+async function userCommandLocation(context: CommandContext, projectId: string) {
+  return projectId === ORKESTRATOR_WORKSPACE_ID
+    ? { localPath: homedir() }
+    : context.storage.getProject(projectId);
+}
+
 const COLS = 120;
 const ROWS = 40;
 
@@ -60,7 +68,7 @@ function service(context: CommandContext) {
  *   container as the `node` user in `/workspace`.
  * - A coordinator conversation: the project's own checkout on this node, as
  *   the user. The Orkestrator home conversation has no project and runs in
- *   the command node's home directory instead (`coordinatorLocation`). The
+ *   the command node's home directory instead (`userCommandLocation`). The
  *   coordinator's agent stays read-only; this is the person acting, the same
  *   as typing in a terminal there (docs/architecture/coordinator.md,
  *   "User `!` commands").
@@ -83,9 +91,7 @@ export async function resolveUserCommandLaunch(
       const workspace =
         await context.storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
       const conversationId = coordinatorConversationIdFromRuntimeId(environmentId);
-      const project = workspace
-        ? await coordinatorLocation(context.storage, workspace.projectId)
-        : null;
+      const project = workspace ? await userCommandLocation(context, workspace.projectId) : null;
       if (
         !workspace?.conversations.some((item) => item.id === conversationId && !item.closedAt) ||
         project?.localPath !== launch.cwd
@@ -169,8 +175,8 @@ async function resolveLaunch(
       throw new UserCommandError("unavailable", "This coordinator conversation is closed.");
     }
     // The Orkestrator home conversation has no project: its `!` commands run
-    // in the command node's home directory, the same place its agent runs.
-    const project = await coordinatorLocation(context.storage, workspace.projectId);
+    // in the command node's home directory, independently of the agent.
+    const project = await userCommandLocation(context, workspace.projectId);
     if (!project?.localPath) {
       throw new UserCommandError("unavailable", "This project has no checkout on this machine.");
     }

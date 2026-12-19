@@ -92,6 +92,8 @@ export const globalSettingsFields = {
   enabledAgentPlatforms: Schema.optional(mutableArray(AgentPlatformSchema)),
   /** Which runtime runs new Multi Reviews; absent means `bespoke`. */
   multiReviewEngine: Schema.optional(Schema.Literals(MULTI_REVIEW_ENGINES)),
+  /** This machine alone permits Orkestrator home reads by default. */
+  orkestratorHomeAccess: optionalBoolean,
   /** Weakest read-only guarantee a coordinator conversation may run under. */
   coordinatorProviderTiers: Schema.optional(
     Schema.Literals(["enforced", "provider-configured", "advisory"]),

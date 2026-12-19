@@ -109,6 +109,31 @@ for (const machine of ["other"]) {
   });
 }
 
+test("home access defaults on, saves only to the selected machine and survives reopening", async () => {
+  const save = spyOn(backend, "patchGlobalConfig").mockImplementation(
+    async (patch) => (selected = { ...selected, global: { ...selected.global, ...patch } }),
+  );
+  const name = "Orkestrator home folder access";
+  mount("coordinator");
+  const toggle = await screen.findByRole("switch", { name });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(/Access is read-only/)).toBeDefined();
+  fireEvent.click(toggle);
+  await letSwitchSave();
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      { orkestratorHomeAccess: false },
+      { unset: [], machine: "other" },
+    ),
+  );
+  cleanup();
+  mount("coordinator");
+  expect((await screen.findByRole("switch", { name })).getAttribute("aria-checked")).toBe("false");
+  cleanup();
+  mount("coordinator", null);
+  expect((await screen.findByRole("switch", { name })).getAttribute("aria-checked")).toBe("true");
+});
+
 test("remote DNS tests use the selected machine", async () => {
   const testDNS = spyOn(backend, "testDomainResolution").mockResolvedValue([]);
   mount("network");

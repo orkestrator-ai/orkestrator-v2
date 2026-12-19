@@ -7,7 +7,10 @@
  * `extensionFactories` path as the approval gate, and forgets every client
  * on detach. Agent MCP down is a notice, not a failed attach.
  */
-import { COORDINATOR_CONTROL_TOOL_NAMES } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_CONTROL_TOOL_NAMES,
+  HOME_CONTROL_TOOL_NAMES,
+} from "@orkestrator/protocol/coordinator";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_SUBORK_TOOL_NAMES } from "@orkestrator/protocol/suborks";
@@ -90,6 +93,7 @@ const MAX_MCP_SCHEMA_BYTES = 20_000;
  */
 const COORDINATOR_MAIL_TOOLS = new Set<string>([
   ...COORDINATOR_CONTROL_TOOL_NAMES,
+  ...HOME_CONTROL_TOOL_NAMES,
   "check_inbox",
   "read_message",
   "reply_message",

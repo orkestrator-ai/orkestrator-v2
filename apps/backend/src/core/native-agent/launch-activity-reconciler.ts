@@ -799,7 +799,7 @@ export class NativeAgentLaunchActivityReconciler {
         if (!projects.has(workspace.projectId)) {
           projects.set(
             workspace.projectId,
-            await coordinatorLocation(this.storage, workspace.projectId),
+            await coordinatorLocation(this.storage, workspace.projectId, this.storage.getDataDir()),
           );
         }
         const project = projects.get(workspace.projectId);

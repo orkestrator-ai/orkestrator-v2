@@ -83,6 +83,8 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   // Shared usage readings move over the link between a command node and its leaf only.
   "collect_shared_usage_readings",
   "apply_shared_usage_readings",
+  // Home reads travel directly over the attached controller link.
+  "read_orkestrator_home",
   // A fleet self-improvement run reads its leaves over the link only.
   "collect_self_improvement_diagnostics",
   "collect_self_improvement_conversations",

@@ -26,6 +26,7 @@ type Plugin = {
 };
 
 const NAMES = [
+  "ORKESTRATOR_HOME_COORDINATOR",
   OPENCODE2_EXECUTION_POLICY_ENV,
   OPENCODE2_ATTACHMENT_ROOT_ENV,
   COORDINATOR_PROTECTED_DATA_DIR_ENV,
@@ -110,6 +111,15 @@ describe("the OpenCode 2 coordinator guard", () => {
   test("does nothing in a server that is not a coordinator's", async () => {
     expect(await setup({})).toBeUndefined();
     expect(await setup({ [OPENCODE2_EXECUTION_POLICY_ENV]: "pipeline" })).toBeUndefined();
+  });
+
+  test("home tools stay available without native access to the login home", async () => {
+    const hook = (await setup(coordinatorEnv({ ORKESTRATOR_HOME_COORDINATOR: "1" })))!;
+    expect(refusal(hook, "read", { filePath: "~/sample" })).not.toBeNull();
+    expect(refusal(hook, "read", { filePath: "relative" })).not.toBeNull();
+    expect(refusal(hook, "subagent", {})).not.toBeNull();
+    expect(refusal(hook, "grep", { path: "~" })).not.toBeNull();
+    expect(refusal(hook, "orkestrator_read_home_file", { path: "~/sample" })).toBeNull();
   });
 
   test("allows only the read-only tools and the coordinator's own tools", async () => {

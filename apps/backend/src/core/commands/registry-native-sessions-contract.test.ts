@@ -41,6 +41,10 @@ test("only a negotiated, cursor-free first read may shrink the transcript", asyn
   }
   await command({ ...args, knownToken: "held" }, ctx, { domain: "native-sessions", version: 9 });
   expect(getTranscriptUpdate.mock.calls.at(-1)![0]).not.toHaveProperty("firstWindow");
+  // An unread confirmation keeps its authoritative full provider read.
+  await command({ ...args, freshSource: true }, ctx, { domain: "native-sessions", version: 9 });
+  expect(getTranscriptUpdate.mock.calls.at(-1)![0]).not.toHaveProperty("firstWindow");
+  expect(getTranscriptUpdate.mock.calls.at(-1)![0]).toMatchObject({ freshSource: true });
 });
 
 test("a dispatch reaches the service with every key the parser reads", async () => {

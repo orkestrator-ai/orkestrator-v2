@@ -2998,7 +2998,9 @@ describe("NativeAgentService", () => {
     });
     const checkout = path.join(dataDir, "checkout");
     await fs.mkdir(checkout);
-    const project = await storage.addProject(createProject("remote", checkout));
+    const project = await storage.addProject(
+      createProject("https://github.com/acme/remote.git", checkout),
+    );
     const now = new Date(0).toISOString();
     await storage.coordinators.mutateCoordinatorWorkspace(project.id, () => ({
       version: COORDINATOR_WORKSPACE_VERSION,
@@ -3213,14 +3215,21 @@ describe("NativeAgentService", () => {
           headCommit: null,
         },
       }));
-      await service.dispatchPrompt({
+      await storage.patchRepositorySettings(project.id, { authorizedMerge: "on-request" });
+      await service.dispatchIntent({
         environmentId: runtimeId,
         agent: "codex",
         logicalSessionKey: "coordinator-coordinator-1:conversation-1",
         requestId: "request-unknown-base",
-        prompt: "Inspect unknown base",
+        prompt: "Merge PR #42",
+        userInteraction: true,
       });
       const sentUnknownBase = provider.send.mock.calls[2]![1];
+      expect(sentUnknownBase).toContain("Authorized merge is On request");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBe("https://github.com/acme/remote/pull/42");
       expect(sentUnknownBase).toContain("Branch: unknown");
       expect(sentUnknownBase).toContain("Commit: unknown");
       // A detached checkout no longer blocks launches from the base branch.
@@ -3271,6 +3280,10 @@ describe("NativeAgentService", () => {
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
           ?.lastTurnOrigin,
       ).toBe("mail");
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBeUndefined();
       // A mail turn keeps the user's last prompt time (the "Most recent" order).
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
@@ -3300,8 +3313,13 @@ describe("NativeAgentService", () => {
         agent: "codex",
         logicalSessionKey: "coordinator-coordinator-1:conversation-1",
         requestId: "request-without-delegation",
-        prompt: "Inspect without workers",
+        // A direct-looking request sent without user interaction grants nothing.
+        prompt: "Merge PR #42",
       });
+      expect(
+        (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
+          ?.requestedMergeUrl,
+      ).toBeUndefined();
       const sentWithoutDelegation = provider.send.mock.calls[4]![1];
       expect(sentWithoutDelegation).not.toContain("launch_environment");
       expect(sentWithoutDelegation).toContain(

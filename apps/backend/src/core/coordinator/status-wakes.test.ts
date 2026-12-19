@@ -1,3 +1,4 @@
+import { createEnvironment } from "../storage/service.js";
 import { multiReviewAddressFindingsIdentity } from "../review/address-findings-identity.js";
 /**
  * Status wakes on the real mail world: storage, routes, budgets, the
@@ -158,7 +159,7 @@ async function saveReview(
 
 async function savePipeline(
   world: MailWorld,
-  environment: MailActor,
+  environment: Pick<MailActor, "environmentId">,
   id: string,
   snapshot: Record<string, unknown>,
 ): Promise<void> {
@@ -485,7 +486,7 @@ describe("coordinator status wakes", () => {
     expect(world.received(coordinator)[1]).toContain(
       "Pull request: https://github.com/org/repo/pull/7",
     );
-    expect(world.received(coordinator)[1]).toContain("does not merge");
+    expect(world.received(coordinator)[1]).toContain("Authorized merge");
     expect(world.carriers(coordinator)[1]![0]!.notice?.pullRequest).toEqual({
       url: "https://github.com/org/repo/pull/7",
       number: 7,
@@ -710,6 +711,65 @@ describe("coordinator status wakes", () => {
       expect.objectContaining({ state: "completed", tone: "success" }),
     ]);
     expect(world.received(coordinator)[0]).toContain("Error: The fix changed nothing");
+  });
+
+  test("autonomous recovery follows a Build button PR only with completed publication evidence", async () => {
+    const context = await createWorld();
+    const { world } = context;
+    await world.main();
+    const environment = createEnvironment(world.projectId, {
+      name: "button-pr",
+      environmentType: "local",
+      buildPipelineId: "button",
+    });
+    await world.storage.addEnvironment(environment);
+    const worker = { environmentId: environment.id };
+    const prUrl = "https://github.com/org/repo/pull/7";
+    await world.storage.patchRepositorySettings(world.projectId, { authorizedMerge: "autonomous" });
+    await savePipeline(world, worker, "button", {
+      phase: "complete",
+      shippedPullRequestUrl: prUrl + "8",
+    });
+    await world.storage.updateEnvironment(worker.environmentId, {
+      prUrl,
+      prState: "open",
+    });
+    const follows = async () =>
+      (
+        await world.storage.coordinators.listCoordinatorWorkflowAssociations(world.projectId)
+      ).filter((a) => a.kind === "pull-request");
+    await settle(context);
+    expect(await follows()).toHaveLength(0);
+    await savePipeline(world, worker, "button", {
+      phase: "complete",
+      shippedPullRequestUrl: prUrl,
+    });
+    await settle(context);
+    expect(await follows()).toHaveLength(1);
+  });
+
+  test("a completed pipeline hands its published PR to the readiness monitor exactly once", async () => {
+    const context = await createWorld();
+    const { world } = context;
+    await world.main();
+    const worker = await world.addEnvironment("pipeline-pr");
+    const prUrl = "https://github.com/org/repo/pull/7";
+    await world.storage.updateEnvironment(worker.environmentId, { prUrl, prState: "open" });
+    await savePipeline(world, worker, "shipped", {
+      phase: "complete",
+      shippedPullRequestUrl: prUrl,
+    });
+    await associate(world, "build-pipeline", "shipped");
+    await settle(context);
+    await settle(context);
+    const follows = (
+      await world.storage.coordinators.listCoordinatorWorkflowAssociations(world.projectId)
+    ).filter((a) => a.kind === "pull-request");
+    expect(follows).toHaveLength(1);
+    expect(follows[0]).toMatchObject({
+      resourceId: worker.environmentId,
+      pullRequest: { source: "build-pipeline", prUrl },
+    });
   });
 
   test("a cancelled build wakes its coordinator with a cancel, not a failure to restart", async () => {

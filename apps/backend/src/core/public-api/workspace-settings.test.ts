@@ -39,6 +39,27 @@ function client(h: PublicApiHarness, kind: "environment" | "project", targetId: 
 }
 const change = (field: string, before: unknown, after: unknown) => ({ field, before, after });
 
+test("authorized merge stays local to the project and only accepts known modes", async () => {
+  const { h, project } = await fixture();
+  const other = await h.storage.addProject(createProject(h.root + "/other.git"));
+  const form = client(h, "project", project.id);
+  const mode = async (id = project.id) => (await h.storage.getRepositoryConfig(id)).authorizedMerge;
+  expect(await mode()).toBeUndefined();
+  await expect(form.save("invalid", [change("authorizedMerge", null, "yes")])).rejects.toThrow();
+  for (const [before, after] of [
+    [null, "on-request"],
+    ["on-request", "autonomous"],
+    ["autonomous", null],
+  ] as const) {
+    expect(
+      (await form.save("save-" + after, [change("authorizedMerge", before, after)])).operation
+        ?.state,
+    ).toBe("succeeded");
+    expect(await mode()).toBe(after ?? undefined);
+    expect(await mode(other.id)).toBeUndefined();
+  }
+});
+
 test("two notes editors race, a lost acknowledgement and a stale draft cannot overwrite committed notes", async () => {
   const { h, second, project } = await fixture();
   const results = (await Promise.all(

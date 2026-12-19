@@ -139,3 +139,4 @@ export {
   selectCoordinatorWorkflowsToClear,
 } from "./workflow-retention.js";
 export { coordinatorProviderQualifications } from "./providers.js";
+export { requestedProjectMerge, turnMayRequestMerge } from "./merge-request.js";

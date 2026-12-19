@@ -258,7 +258,7 @@ export function registerCoordinatorSurfaceTools(
     {
       title: "Raise a worker's pull request (PR tab)",
       description:
-        "The Create PR button: open the worker's PR tab, whose agent commits, pushes and opens a pull request against targetBranch (default: the repository's PR base branch). It never merges. This is how a coordinator raises a pull request: call it only after the review and its fix have finished, and only when the review did not run with auto-PR. Refused while the worker's build pipeline still owns publication; skipped when the worker already has a pull request. You are woken when the pull request opens and when it later conflicts, fails its checks, becomes ready to merge, or is merged or closed. Omit targetBranch to use the owning node's PR base branch. Pass nodeId for a worker on another connected node.",
+        "The Create PR button: open the worker's PR tab to commit, push and open a PR against targetBranch (default: owning node's PR base branch). Use only after the review and its fix have finished without auto-PR. Refused during pipeline publication, skipped for an existing PR. Wakes on open, conflicts, failed checks, readiness, merge or close. Follow Authorized merge via github_write. Pass nodeId for another node.",
       inputSchema: toolInput(
         strictObject({
           requestId,

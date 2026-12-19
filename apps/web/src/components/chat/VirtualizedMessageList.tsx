@@ -130,7 +130,11 @@ interface VirtualizedMessageListProps<TMessage> {
    * height rather than appearing at full size (`lib/transcript-scroll/arrivals.ts`).
    */
   animateArrivals?: boolean;
-  /** Lock controls inside provisional rows without locking the scroller or footer. */
+  /**
+   * Lock controls inside provisional rows without locking the scroller or
+   * footer. Each row's searchable text stays readable to assistive technology
+   * beside the locked content, which `inert` would otherwise hide with it.
+   */
   inertRows?: boolean;
   find?: {
     isActive: boolean;
@@ -366,6 +370,7 @@ function TranscriptRow({
   arrivals,
   isCurrentFindMessage,
   inert,
+  inertText,
   highlight,
   children,
 }: {
@@ -375,6 +380,8 @@ function TranscriptRow({
   arrivals: LiveArrivalBatch;
   isCurrentFindMessage: boolean;
   inert: boolean;
+  /** What a screen reader reads for an inert row instead of its locked content. */
+  inertText: string | null;
   /** This row's jump highlight, when it is the jumped-to row. */
   highlight: ConversationTargetHighlight | null;
   children: ReactNode;
@@ -414,7 +421,6 @@ function TranscriptRow({
   return (
     <div
       ref={ref}
-      inert={inert}
       data-chat-message-index={index}
       data-chat-message-key={rowKey}
       data-conversation-target={highlight ? "true" : undefined}
@@ -425,8 +431,11 @@ function TranscriptRow({
     >
       <RichRowVisibilityContext value={visibility}>
         <ChatFindActiveContext value={isCurrentFindMessage}>
+          {inert && inertText ? <p className="sr-only">{inertText}</p> : null}
           {/* One grid track must contain every root returned by the message. */}
-          <div ref={contentRef}>{children}</div>
+          <div ref={contentRef} inert={inert}>
+            {children}
+          </div>
         </ChatFindActiveContext>
       </RichRowVisibilityContext>
     </div>
@@ -1210,6 +1219,7 @@ export function VirtualizedMessageList<TMessage>({
           arrivals={arrivals}
           isCurrentFindMessage={currentFindIndex === index}
           inert={inertRows}
+          inertText={inertRows ? baseGetSearchText(data) || null : null}
           highlight={highlight !== null && rowKey === highlight.messageId ? highlight : null}
         >
           {renderMessage(
@@ -1226,6 +1236,7 @@ export function VirtualizedMessageList<TMessage>({
     },
     [
       arrivals,
+      baseGetSearchText,
       computeItemKey,
       currentFindIndex,
       firstItemIndex,

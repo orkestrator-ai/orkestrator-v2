@@ -40,7 +40,11 @@ import { timeInteraction, type ResultCondition } from "./interaction-timing-prob
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import { median, type InteractionSample } from "./interaction-timing-reducer";
-import { hasCompleteStream, submittedUserRow } from "./interaction-timing-samples";
+import {
+  hasCompleteStream,
+  provisionalUserRow,
+  submittedUserRow,
+} from "./interaction-timing-samples";
 import {
   buildWaterfall,
   chainTo,
@@ -334,6 +338,8 @@ const paneTab = (environmentId: string, paneId: string, tabId: string) =>
   ["pane-tab", environmentId, paneId, tabId].map((part) => encodeURIComponent(part)).join(":");
 
 export const COLD_CHAT_MARKER = "Summarize the latest changes";
+/** The cold agent visit's samples, in the order their conditions are timed. */
+export const COLD_VISIT_MILESTONES = ["first saved row", "editable composer", "provisional row"];
 export const CHAT_OPEN_MARKER = "TIMINGCHATOPENX";
 
 const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
@@ -813,11 +819,17 @@ export async function performSwitchRun(context: SwitchRunContext) {
       // conversation separately, in the visible pane beside the focused terminal.
       const panel = agentPanel(environments.b.id, "b", switchIds("b").firstAgent);
       const row = submittedUserRow(COLD_CHAT_MARKER);
+      const provisional = provisionalUserRow(COLD_CHAT_MARKER);
       conditions.push(
         { ...row, selector: `${panel} ${row.selector}` },
         {
           selector: `${panel} [data-testid="shared-native-compose-bar"] [role="textbox"][contenteditable="true"]`,
         },
+        // The same row while it is still the read-only preview. B's bridge is
+        // stopped, so adoption has to start it again: a row that only ever
+        // appears after adoption never matches, and the run fails rather than
+        // recording a preview that did not happen.
+        { ...provisional, selector: `${panel} ${provisional.selector}` },
       );
       await context.stopColdBridge();
     }
@@ -830,7 +842,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
     const start = timed.inputEpochMs;
     const partsMs = timed.durationsMs.slice(0, SWITCH_PARTS.length);
     if (step.to === "b") {
-      for (const [offset, name] of ["first saved row", "editable composer"].entries()) {
+      for (const [offset, name] of COLD_VISIT_MILESTONES.entries()) {
         samples.push({
           interaction: `Cold agent visit: ${name}`,
           run,
@@ -868,7 +880,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       await expect(panel.locator(row.selector).filter({ hasText: COLD_CHAT_MARKER })).toHaveCount(
         1,
       );
-      await expect(panel.locator("[data-chat-message-key][inert]")).toHaveCount(0);
+      await expect(panel.locator("[data-chat-message-key] [inert]")).toHaveCount(0);
     }
     const waterfall = visited.has(step.to)
       ? null

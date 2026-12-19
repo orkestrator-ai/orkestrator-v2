@@ -227,17 +227,21 @@ describe("AgentNativeTab", () => {
       ...(await defaultProjection(input)),
       sessionId: "session-a",
     });
-    sessionProjectionMock
-      .mockImplementationOnce(sessionA)
-      .mockImplementationOnce(async () => staleProjection)
-      .mockImplementation(sessionA);
+    sessionProjectionMock.mockImplementation(sessionA);
 
     renderInAppCommandScope(<NativeSessionHarness />);
     await waitFor(() =>
       expect(screen.getByTestId("hook-session-id").textContent).toBe("session-a"),
     );
+    // Arm the stale answer only once establishment has settled, so it belongs
+    // to the explicit refresh however many reads the cold open made.
+    await waitFor(() => expect(screen.getByTestId("hook-refreshing").textContent).toBe("false"));
+    const readsBeforeRefresh = sessionProjectionMock.mock.calls.length;
+    sessionProjectionMock.mockImplementationOnce(async () => staleProjection);
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    await waitFor(() => expect(sessionProjectionMock).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(sessionProjectionMock.mock.calls.length).toBe(readsBeforeRefresh + 1),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Resume B" }));
     await waitFor(() =>
       expect(screen.getByTestId("hook-session-id").textContent).toBe("session-b"),

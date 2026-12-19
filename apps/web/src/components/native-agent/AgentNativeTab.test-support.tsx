@@ -752,6 +752,7 @@ export function NativeSessionHarness({ isActive = true }: { isActive?: boolean }
   return (
     <div>
       <output data-testid="hook-session-id">{session.projection?.sessionId}</output>
+      <output data-testid="hook-refreshing">{String(session.isRefreshing)}</output>
       <output data-testid="hook-message">
         {(session.projection?.messages[0] as NativeMessage | undefined)?.content}
       </output>

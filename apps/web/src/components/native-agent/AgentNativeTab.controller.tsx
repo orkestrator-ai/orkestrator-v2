@@ -152,6 +152,7 @@ import { buildInitialPromptWithAttachmentReferences } from "@/lib/initial-prompt
 import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { beginTabInitialPromptFallback, tabInitialPromptRequestId } from "@/lib/tab-initial-prompt";
 import { STARTUP_AGENT_TAB_ID } from "@/lib/startup-agent-handoff";
+import { stripAgentHandoffCarriers } from "@/lib/agent-handoff";
 import { forkTab, reviewedPrompt } from "@/lib/tab-actions";
 import { attachAddressFindingsPromptEvidence } from "@/lib/chat/address-findings-prompt-evidence";
 import { findMultiReviewAddressFindingsReport } from "@/lib/multi-review-address-findings-tab";
@@ -165,7 +166,9 @@ import { hideMachineOutputText } from "@orkestrator/protocol/structured-review-t
 import {
   presentPeerMailRows,
   createOptimisticNativeMessage,
+  ERROR_MESSAGE_PREFIX,
   isClientOnlyNativeMessage,
+  isOptimisticNativeMessage,
   TURN_STOPPED_BY_USER,
 } from "@/lib/chat/client-only-messages";
 import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
@@ -1274,14 +1277,40 @@ export function SharedNativeAgentController({
   ]);
   // Keep saved rows out of the action, recovery and dispatch paths above and
   // below. Only the display list and its scroll controller see the preview.
+  // They get the same presentation as provider rows, handoff carrier included:
+  // a transferred conversation's first prompt must not show its wrapper.
+  const handoffCarrierIds = handoff.carrierIds;
   const previewRows = useMemo(() => {
     if (!transcriptPreview) return null;
     const rows = presentPeerMailRows(normalizeNativeMessages(transcriptPreview), presentCarrierRow);
-    return withholdStructuredOutput
+    const presented = withholdStructuredOutput
       ? hideMachineOutputText(rows, { stripTrailingPayload: true })
       : rows;
-  }, [transcriptPreview, withholdStructuredOutput]);
-  const visibleMessages = previewRows ?? messages;
+    return handoffCarrierIds.length > 0
+      ? stripAgentHandoffCarriers(handoffCarrierIds, presented)
+      : presented;
+  }, [handoffCarrierIds, transcriptPreview, withholdStructuredOutput]);
+  /*
+   * The preview stands in for provider rows only, which are empty while it
+   * shows. The imported handoff history stays ahead of it, and the user's own
+   * local rows (a prompt submitted once state allowed it, its failure) follow
+   * it, so a send made while the transcript is still confirming is not hidden
+   * behind the saved list. Rows synthesised from session state (rowless
+   * tasks, goal and sub-agent cards) wait for the transcript they belong in.
+   */
+  const handoffLeadingMessages = handoff.displayMessages;
+  const visibleMessages = useMemo(() => {
+    if (!previewRows) return messages;
+    const leadingIds = new Set(handoffLeadingMessages.map((message) => message.id));
+    const leading: NativeMessage[] = [];
+    const trailing: NativeMessage[] = [];
+    for (const message of messages) {
+      if (leadingIds.has(message.id)) leading.push(message);
+      else if (isOptimisticNativeMessage(message) || message.id.startsWith(ERROR_MESSAGE_PREFIX))
+        trailing.push(message);
+    }
+    return [...leading, ...previewRows, ...trailing];
+  }, [handoffLeadingMessages, messages, previewRows]);
   // "Open full conversation" (web annotations) parks a scroll target for this
   // tab; it is consumed here once the message is rendered.
   const requestActionNavigation = useCallback(
@@ -1341,6 +1370,7 @@ export function SharedNativeAgentController({
   const restoringDroppedPlace = useRestorePlaceAfterHistoryDrop({
     sessionKey,
     messages: visibleMessages,
+    provisional: previewRows !== null,
     controller: scrollProps.controller,
     loading: loadingEarlier,
     canLoadEarlier: canLoadEarlierHistory,

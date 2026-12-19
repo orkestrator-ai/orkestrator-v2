@@ -1868,6 +1868,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       progressiveTranscriptTokenRef.current = token;
       lastTranscriptViewRef.current = value;
       transcriptViewRestoredRef.current = false;
+      // The provider's transcript replaces any saved preview still held.
+      cancelPreview.current?.();
       progressiveHistoryEpochRef.current = value.historyEpoch;
       progressiveHistoryEvictionRef.current = evictionGeneration;
       progressiveIdentityRef.current = value.identity;
@@ -3041,6 +3043,10 @@ export function useNativeAgentSession<TMessage = unknown>({
     const seed = adoptWritesControls ? undefined : capturedSeed;
     const seedEpoch = projectionOperationEpochRef.current;
     let established: EstablishedNativeAgentSession | undefined;
+    // An override a previous establishment followed belongs to that one: this
+    // attempt finds its own, so a tab that later names the old session again
+    // (an explicit resume) is not still redirected to the replacement.
+    replacedProviderSessionRef.current = null;
     cancelPreview.current?.();
     // Read only the transcript on a cold open. Show a matching saved tail
     // while adoption runs, without giving it any session authority.
@@ -3049,6 +3055,18 @@ export function useNativeAgentSession<TMessage = unknown>({
     let earlyTranscript: Promise<NativeAgentTranscriptUpdate<TMessage> | null> | undefined;
     let earlyTranscriptClosed = false;
     let earlyTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
+    /*
+     * Stopping the seed timer (closeEarlyTranscript) is not cancelling the
+     * preview: adoption can finish just before the cached answer arrives, and
+     * that answer still has the provider read to wait for. Only a discard (a
+     * failure, a remap, a cancelled or finished establishment) withdraws it.
+     */
+    let previewOpen = true;
+    let keepPreview = false;
+    const transcriptViewAtStart = lastTranscriptViewRef.current;
+    // Restored with no projection, an "empty" marker can predate rows another
+    // client has added since; a saved tail with rows overrules it.
+    const restoredEmptyMarker = transcriptAvailabilityRef.current === "empty";
     const startEarlyTranscript = () => {
       clearTimeout(earlyTranscriptTimer);
       earlyTranscriptTimer = undefined;
@@ -3062,16 +3080,22 @@ export function useNativeAgentSession<TMessage = unknown>({
           }),
         )
         .then((update) => {
+          const availability = transcriptAvailabilityRef.current;
           if (
-            !earlyTranscriptClosed &&
+            previewOpen &&
             !scope.disposed &&
             seedEpoch === projectionOperationEpochRef.current &&
-            !projectionRef.current &&
+            // Session state may have landed first; a transcript may not have.
+            lastTranscriptViewRef.current === transcriptViewAtStart &&
+            !projectionRef.current?.messages.length &&
+            (availability === "unavailable" || (availability === "empty" && restoredEmptyMarker)) &&
             update.status === "snapshot" &&
             update.value.freshness === "cached" &&
             update.value.messages.length > 0 &&
             identityBelongsToView(update.value.identity)
           ) {
+            // Not acknowledged as anything: the provider read still decides.
+            if (availability === "empty") markTranscriptAvailability("unavailable");
             setSavedPreview({
               scope,
               identity: update.value.identity,
@@ -3089,6 +3113,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     };
     const discardPreview = () => {
       closeEarlyTranscript();
+      previewOpen = false;
       if (cancelPreview.current !== discardPreview) return;
       cancelPreview.current = null;
       setSavedPreview(null);
@@ -3259,7 +3284,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           return hydrated;
         }
       }
-      return await refresh({
+      const refreshed = await refresh({
         seed: consumeSeed,
         remapped: Boolean(initialProviderSessionId && !adoptedOriginalSession),
         earlyTranscript: adoptedOriginalSession
@@ -3271,6 +3296,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           : undefined,
         tracedEstablishmentAt,
       });
+      // A newer read can supersede this one before any transcript lands (a
+      // poll, a dispatch). The preview then stays until a transcript replaces
+      // it (`transcriptPreview` hides it as soon as one is installed), or the
+      // next establishment or this effect's cleanup discards it.
+      keepPreview =
+        adoptedOriginalSession && lastTranscriptViewRef.current === transcriptViewAtStart;
+      return refreshed;
     } catch (error) {
       // A failed adopt/ensure is a real, reportable failure: close the window
       // first so this error actually reaches the connection surface, and mark it
@@ -3287,7 +3319,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       setHasCompletedRead(true);
       return null;
     } finally {
-      discardPreview();
+      if (keepPreview) closeEarlyTranscript();
+      else discardPreview();
       if (capturedSeed && !projectionRef.current) seededEstablishmentRef.current = null;
       // Backstop for a path that returned before the settle above, and the
       // point where a reconciliation coalesced during establishment is run.
@@ -3308,6 +3341,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     initialAgentModel,
     initialConversationMode,
     initialFastMode,
+    markTranscriptAvailability,
     initialExecutionProfileId,
     initialProviderSessionId,
     initialReasoningEffort,
@@ -4198,6 +4232,9 @@ export function useNativeAgentSession<TMessage = unknown>({
   );
   const resume = useCallback(
     async (providerSessionId: string, controls?: NativeAgentControlUpdate) => {
+      // An explicit resume supersedes a session an earlier establishment
+      // followed in this tab's place; its views are this session's own.
+      replacedProviderSessionRef.current = null;
       const operationEpoch = beginProjectionMutation();
       const next = await backendForScope(scope).resumeNativeAgentSession<TMessage>({
         ...identity,

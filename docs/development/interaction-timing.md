@@ -191,13 +191,16 @@ local Claude bridge and verifies it is down. The terminal has focus, so
 the visible chat pane has to load its own rows. The backend stays up and
 can answer from its in-memory view or persisted display tail.
 
-The two **Cold agent visit** samples time the first visible saved user row
-and the editable composer from the sidebar click. They are separate from
+The three **Cold agent visit** samples time the first visible saved user row,
+the editable composer and the same row while it is still the read-only
+preview (its content inert) from the sidebar click. They are separate from
 the five parts used for last paint. Editing is possible while a send is
-still held. Compare the row time with the first completed
-`adopt_native_agent_session` for `switch-b-a1` in the request waterfall
-to see whether history appeared before adoption. After the switch settles,
-the harness checks for one copy of the saved prompt and no inert rows.
+still held. The provisional-row milestone is required: with B's bridge
+stopped, adoption has to start it again, so a run whose saved row appears
+only after adoption never matches it and fails. Compare the row time with the
+first completed `adopt_native_agent_session` for `switch-b-a1` in the request
+waterfall to see by how much history led adoption. After the switch settles,
+the harness checks for one copy of the saved prompt and no inert row content.
 
 With `--focused-tabs` (to-do 8373 task 1) two more environments of the same
 shape take part: `switch-d`, whose saved focus (the layout's `activePaneId`)

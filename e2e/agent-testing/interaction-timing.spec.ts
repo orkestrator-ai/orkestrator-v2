@@ -41,6 +41,7 @@ import { formatTable, median, reduceTimings } from "./interaction-timing-reducer
 import {
   CHAT_OPEN_MARKER,
   COLD_CHAT_MARKER,
+  COLD_VISIT_MILESTONES,
   fillCommand,
   followInactivePath,
   formatFocusedFirstVisits,
@@ -1286,10 +1287,10 @@ test("environment switch timing", async ({ browser }) => {
   }
   expect(errors, "every run completed").toEqual([]);
   const cold = samples.filter(({ interaction }) => interaction.startsWith("Cold agent visit:"));
-  expect(cold).toHaveLength(RUNS * 2);
+  expect(cold).toHaveLength(RUNS * COLD_VISIT_MILESTONES.length);
   expect(
     cold.every(({ durationMs }) => durationMs !== null),
-    "both cold milestones paint",
+    "every cold milestone paints, the read-only preview row included",
   ).toBe(true);
   const firstChat = samples.filter(({ interaction }) =>
     interaction.startsWith("Open unvisited chat tab:"),

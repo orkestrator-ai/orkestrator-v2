@@ -33,6 +33,7 @@ import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore"
 import { nativeComposeDraft, nativeComposeStore } from "@/stores/nativeComposeStore";
 import {
   createAgentHandoffSnapshot,
+  prependAgentHandoffHistory,
   resetAgentHandoffCache,
   type AgentHandoffSnapshot,
 } from "@/lib/agent-handoff";
@@ -1431,6 +1432,120 @@ describe("AgentNativeTab progressive controller", () => {
       expect(screen.queryByText("Old conversation") === null).toBe(true);
     });
   }
+
+  test("a consumed transfer's saved first prompt shows without its handoff wrapper", async () => {
+    const snapshot = createAgentHandoffSnapshot({
+      id: "handoff-saved",
+      environmentId: "env-1",
+      sourceProvider: "claude",
+      destinationProvider: "codex",
+      sourceSessionId: "source-session",
+      messages: [],
+    });
+    const transported = prependAgentHandoffHistory(snapshot.bootstrapPrompt, "Keep going in Codex");
+    const carrier: TestMessage = {
+      id: "codex-bootstrap",
+      role: "user",
+      content: transported,
+      createdAt: "2026-09-09T00:00:00.000Z",
+      parts: [{ type: "text", content: transported }],
+    };
+    const adoption = deferred<unknown>();
+    adoptionRead = () => adoption.promise;
+    transcriptUpdates = [
+      async () => transcriptSnapshot("saved", [carrier], { freshness: "cached" }),
+      async () => transcriptSnapshot("current", [carrier, message("a", "On it")]),
+    ];
+    stateUpdates = [async () => stateSnapshot("state-1")];
+    renderInAppCommandScope(
+      <AgentNativeTab
+        tabId="tab-progressive"
+        data={tabData()}
+        isActive
+        consumedAgentHandoffId={snapshot.id}
+      />,
+    );
+    const wrapperShown = () =>
+      screen.queryByText((text) => text.includes("orkestrator-handoff")) !== null;
+    await screen.findByText("Keep going in Codex");
+    expect(screen.getByText("Keep going in Codex").closest("[inert]")).toBeTruthy();
+    expect(wrapperShown()).toBe(false);
+    await act(async () => adoption.resolve({ providerSessionId: identity.providerSessionId }));
+    await screen.findByText("On it");
+    expect(screen.getAllByText("Keep going in Codex")).toHaveLength(1);
+    expect(wrapperShown()).toBe(false);
+  });
+
+  test("a prompt sent once state lands shows below the saved rows until its echo replaces it", async () => {
+    // State answers before the provider transcript: the composer may send,
+    // and the preview stays in place for the transcript to replace.
+    const transcript = deferred<NativeAgentTranscriptUpdate<TestMessage>>();
+    transcriptUpdates = [
+      async () =>
+        transcriptSnapshot("saved", [message("a", "Saved answer")], { freshness: "cached" }),
+      () => transcript.promise,
+    ];
+    stateUpdates = [async () => stateSnapshot("state-1")];
+    renderTab();
+    await screen.findByText("Saved answer");
+    await waitFor(() => expect(transcriptReads).toBe(2));
+    // The state read has landed; the saved rows are still the preview.
+    expect(screen.getByText("Saved answer").closest("[inert]")).toBeTruthy();
+    expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+
+    // The send's own refresh supersedes the confirmation read; it answers.
+    const echoed = transcriptSnapshot("current", [
+      message("a", "Saved answer"),
+      { ...message("u", "Follow-up question"), role: "user" },
+    ]);
+    const answerEcho = deferred<void>();
+    transcriptUpdates.push(async () => {
+      await answerEcho.promise;
+      return echoed;
+    });
+    const composer = await screen.findByRole("textbox");
+    fireEvent.input(composer, { target: { textContent: "Follow-up question" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(dispatched).toEqual(["Follow-up question"]));
+    await screen.findByText("Follow-up question");
+    expect(screen.getAllByText("Follow-up question")).toHaveLength(1);
+    expect(screen.getByText("Saved answer")).toBeTruthy();
+    const rows = Array.from(
+      screen.getByTestId("progressive-transcript-list").querySelectorAll("[data-message-id]"),
+    ).map((row) => row.getAttribute("data-message-id"));
+    expect(rows[0]).toBe("a");
+    expect(rows.at(-1)?.startsWith("optimistic-")).toBe(true);
+
+    await act(async () => {
+      transcript.resolve(echoed);
+      answerEcho.resolve();
+    });
+    await waitFor(() =>
+      expect(screen.getByText("Saved answer").closest("[inert]") === null).toBe(true),
+    );
+    expect(screen.getAllByText("Follow-up question")).toHaveLength(1);
+  });
+
+  test("a saved preview is not covered by the empty layout, a centred composer or a retry", async () => {
+    const adoption = deferred<unknown>();
+    adoptionRead = () => adoption.promise;
+    transcriptUpdates = [
+      async () =>
+        transcriptSnapshot("saved", [message("a", "Saved answer")], {
+          freshness: "cached",
+          historyComplete: false,
+          messageWindow: { limit: 1, truncated: true, canLoadEarlier: false },
+        }),
+    ];
+    renderTab();
+    await screen.findByText("Saved answer");
+    expect(screen.getByTestId("compose-dock").className).not.toContain("top-1/2");
+    expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true);
+    expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
+    expect(screen.queryByRole("button", { name: "Load earlier messages" }) === null).toBe(true);
+    await act(async () => adoption.reject(new Error("Bridge unavailable")));
+    await waitFor(() => expect(screen.queryByText("Saved answer") === null).toBe(true));
+  });
 
   test("keeps the transcript header and scroll position stable while a non-pageable preview hydrates", async () => {
     transcriptUpdates = [

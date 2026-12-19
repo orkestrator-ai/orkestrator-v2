@@ -2224,8 +2224,8 @@
       "access": "internal",
       "read": false,
       "critical": ["delegationId"],
-      "argsDigest": "sha256:49d0553153bc9c0051d8500c162c534ef3eeb2e74731e0aadeb1065542fc9e7f",
-      "resultDigest": "sha256:4086abda9b81762996703ecb4da719e56d1207763f2adaa21466388a79b38d9f"
+      "argsDigest": "sha256:80bce9b96795f27670256d541b7696dfa58e33590abdf3df40d30dd1f33f709d",
+      "resultDigest": "sha256:ca9ccafe419b379aef11e7f86eee7f7126e54f2747e00e0ff26656e247c8cdd2"
     },
     "deliver_node_mail": {
       "domain": "node-mail",

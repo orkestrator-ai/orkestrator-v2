@@ -41,6 +41,7 @@ import type { AppConfig } from "../models.js";
 import type { StorageContext } from "./context.js";
 import type { StorageRepositories } from "./repositories.js";
 import {
+  AGENT_MAIL_UNVERIFIED_HANDOVER_REASON,
   AgentMailStore,
   countsAsPendingInject,
   metadataMessage,
@@ -750,8 +751,22 @@ export class AgentMailboxDirectory {
             isAgentMailBudgetHeld(message)
           )
             continue;
+          // A dispatch in flight or awaiting its journal check may already
+          // be in the old session: the next main must not be sent it again.
+          const unverified =
+            mailbox.ownerKind === "coordinator" &&
+            mailbox.coordinatorRole !== "side" &&
+            ((message.placement === "inject-held" && message.placementReason === "submitting") ||
+              store.pendingInject.some(
+                (entry) =>
+                  entry.mailboxId === mailboxId &&
+                  entry.messageId === message.id &&
+                  Boolean(entry.verifyRequestId || entry.steerRequestId),
+              ));
           message.placement = "undeliverable";
-          message.placementReason = "tab-closed";
+          message.placementReason = unverified
+            ? AGENT_MAIL_UNVERIFIED_HANDOVER_REASON
+            : "tab-closed";
           message.revision += 1;
         }
         changedMailboxIds.add(mailboxId);

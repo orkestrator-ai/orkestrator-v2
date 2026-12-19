@@ -44,7 +44,13 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "requestId",
     "instructions",
   ],
-  deliver_home_project_work: ["controllerId", "projectId", "delegationId", "instructions"],
+  deliver_home_project_work: [
+    "controllerId",
+    "projectId",
+    "repositoryKey",
+    "delegationId",
+    "instructions",
+  ],
   get_node_project_coordinator: ["projectId"],
   get_worker_request_state: ["environmentId", "tabId"],
   record_node_environment_origin: [

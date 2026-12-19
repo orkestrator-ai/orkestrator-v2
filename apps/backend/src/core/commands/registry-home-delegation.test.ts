@@ -8,6 +8,8 @@ import {
 } from "@orkestrator/protocol/coordinator";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { toNodeProjectSummary } from "@orkestrator/protocol/node-summaries";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
+import { AGENT_MAIL_UNVERIFIED_HANDOVER_REASON } from "../storage/agent-mail-store.js";
 import { AgentMailService } from "../agent-mail-service.js";
 import { NativeAgentService } from "../native-agent/service.js";
 import {
@@ -62,7 +64,9 @@ async function setup() {
     loadedAt: 1,
     projects: [toNodeProjectSummary("bk_leaf" as BackendId, { ...remote }, 0)!],
   };
-  const link = { attached: true, dropReply: false, wrongReceipt: false };
+  const link = { attached: true, dropReply: false, wrongReceipt: false, olderNode: false };
+  // The home main's live turn, as the native activity observer reports it.
+  const homeTurn = { state: "working" as "working" | "waiting" | "idle" | "unknown" };
   const routed: Record<string, unknown>[] = [];
   const context = (world: MailWorld) =>
     ({
@@ -70,6 +74,7 @@ async function setup() {
       coordinators: world.coordinator,
       runtime: { coordinatorRequests: world.coordinatorRequests },
       drainAgentMail: () => world.mail.drainInjects(),
+      nativeAgents: { sessionTurnActivitySnapshot: () => homeTurn.state },
       nodes: {
         status: async () => ({ nodeId: "bk_command", mode: "command" }),
         listControllers: () => (link.attached ? [{ controllerId: "bk_command" }] : []),
@@ -79,6 +84,8 @@ async function setup() {
         summaries: async () => ({ selfId: "bk_command", nodes: [remoteNode] }),
         invokeOnNode: async (input: { command: string; args: Record<string, unknown> }) => {
           routed.push(input.args);
+          // An older leaf advertises node-mail v1 without this command.
+          if (link.olderNode) throw new Error(unknownBackendCommandMessage(input.command));
           const result = await commands.get(input.command)!(input.args, context(leaf));
           if (link.wrongReceipt)
             return {
@@ -107,7 +114,7 @@ async function setup() {
       context(command),
     ) as Promise<Record<string, unknown>>;
   const replayLeaf = () => commands.get("deliver_home_project_work")!(routed[0]!, context(leaf));
-  return { command, leaf, turn, send, remoteNode, link, routed, replayLeaf };
+  return { command, leaf, turn, homeTurn, send, remoteNode, link, routed, replayLeaf };
 }
 
 test("one request across visible projects reaches only each main, once across concurrent retries and restart", async () => {
@@ -233,9 +240,12 @@ test("lost replies stay unconfirmed and cannot redirect to a different copy", as
   await command.storage.updateProject(command.projectId, {
     gitUrl: "https://" + remoteKey + ".git",
   });
+  // The directory now selects the command node's copy. The stored handoff
+  // still names the original machine and is replayed, never redirected.
   expect(await send(remoteKey, "Build server")).toMatchObject({
     status: "unconfirmed",
-    message: expect.stringContaining("different machine"),
+    replayed: true,
+    nodeId: "bk_leaf",
   });
   expect(routed).toHaveLength(1);
   expect(leaf.received(await leaf.main())).toEqual(["Build server"]);
@@ -255,13 +265,23 @@ test("mail turns, filters, stale summaries and detached controllers cannot start
   expect(routed).toHaveLength(0);
   remoteNode.freshness = "current";
   link.attached = false;
-  expect(await send(remoteKey, "Build")).toMatchObject({ status: "unconfirmed" });
+  expect(await send(remoteKey, "Build")).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("No mail sent"),
+  });
   expect(routed).toHaveLength(1);
   expect(
     coordinatorMainConversation(
       (await leaf.storage.coordinators.getCoordinatorWorkspace(leaf.projectId))!,
     ),
   ).toBeUndefined();
+  // The refusal came before any effect, so the same request delivers once
+  // the controller is attached again, and only once.
+  link.attached = true;
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered" });
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered", replayed: true });
+  expect(routed).toHaveLength(2);
+  expect(leaf.received(await leaf.main())).toEqual(["Build"]);
 });
 
 test("a bridge refusal or missing checkout is never confirmed", async () => {
@@ -322,4 +342,167 @@ test("disabled messaging on the leaf blocks startup before assigning a coordinat
       (await leaf.storage.coordinators.getCoordinatorWorkspace(leaf.projectId))!,
     ),
   ).toBeUndefined();
+});
+
+test("a definitive no-send refusal can be retried under the same request ID once resolved", async () => {
+  const { leaf, send, routed } = await setup();
+  await leaf.coordinator.setPaused(leaf.projectId, true);
+  expect(await send(remoteKey, "Wait")).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("same request ID"),
+  });
+  await leaf.coordinator.setPaused(leaf.projectId, false);
+  const delivered = await send(remoteKey, "Wait");
+  expect(delivered).toMatchObject({ status: "delivered" });
+  // Delivered work is never sent again under that ID.
+  expect(await send(remoteKey, "Wait")).toMatchObject({
+    replayed: true,
+    messageId: delivered.messageId,
+  });
+  expect(routed).toHaveLength(2);
+  expect(leaf.received(await leaf.main())).toEqual(["Wait"]);
+});
+
+test("an older machine without the command is refused before contact and can be retried", async () => {
+  const { leaf, link, send } = await setup();
+  link.olderNode = true;
+  expect(await send(remoteKey, "Build")).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("does not support delegation"),
+  });
+  expect(leaf.received(await leaf.main())).toEqual([]);
+  link.olderNode = false;
+  expect(await send(remoteKey, "Build")).toMatchObject({ status: "delivered" });
+  expect(leaf.received(await leaf.main())).toEqual(["Build"]);
+});
+
+test("a muted main's inbox rejects the request and says so", async () => {
+  const { leaf, send } = await setup();
+  const main = await leaf.main();
+  await leaf.storage.updateAgentMailboxPolicy(main.environmentId, main.tabId, {
+    mutedInbound: true,
+  });
+  const result = await send(remoteKey, "Build");
+  expect(result).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("muted and rejected"),
+  });
+  expect(String(result.message)).toContain("new request ID");
+  expect(await leaf.undelivered(main)).toEqual([]);
+  expect(leaf.received(main)).toEqual([]);
+  expect(leaf.wakes(main)).toBe(0);
+});
+
+test("a coordinator whose start recorded an error is reported blocked, then delivers once", async () => {
+  const { command, send } = await setup();
+  const main = await command.main();
+  command.refuseNext.add(command.key(main));
+  command.onRefuse = async () => {
+    await command.storage.coordinators.mutateCoordinatorWorkspace(command.projectId, (ws) => ({
+      ...ws!,
+      conversations: ws!.conversations.map((c) =>
+        c.id === main.conversationId ? { ...c, startupError: "Bridge failed to start" } : c,
+      ),
+    }));
+  };
+  const result = await send(localKey, "Build");
+  expect(result).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("failed to start"),
+  });
+  expect(String(result.message)).not.toContain("retry automatically");
+  expect(command.received(main)).toEqual([]);
+  // The user fixes and retries the coordinator; the stored request arrives once.
+  await command.coordinator.retryConversation(command.projectId, main.conversationId!);
+  await command.storage.retryAgentMailInject(
+    main.environmentId,
+    main.tabId,
+    String(result.messageId),
+  );
+  await command.deliver();
+  await command.finishTurn(main);
+  expect(command.received(main)).toEqual(["Build"]);
+});
+
+test("a leaf project whose repository changed under the same id receives nothing", async () => {
+  const { leaf, send, routed } = await setup();
+  await leaf.closeMain();
+  // The command node still holds the summary for the original repository.
+  await leaf.storage.updateProject(leaf.projectId, {
+    gitUrl: "https://github.com/example/replacement.git",
+  });
+  expect(await send(remoteKey, "Build server")).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("No mail sent"),
+  });
+  expect(routed).toHaveLength(1);
+  expect(
+    coordinatorMainConversation(
+      (await leaf.storage.coordinators.getCoordinatorWorkspace(leaf.projectId))!,
+    ),
+  ).toBeUndefined();
+});
+
+test("delegation needs the user's turn to still be running", async () => {
+  const { homeTurn, send, routed, leaf } = await setup();
+  for (const state of ["idle", "unknown"] as const) {
+    homeTurn.state = state;
+    expect(await send(remoteKey, "Late", `late-${state}`)).toMatchObject({
+      status: "unconfirmed",
+      message: expect.stringContaining("running user turn"),
+    });
+  }
+  expect(routed).toHaveLength(0);
+  expect(leaf.received(await leaf.main())).toEqual([]);
+  homeTurn.state = "waiting";
+  expect(await send(remoteKey, "Now")).toMatchObject({ status: "delivered" });
+});
+
+test("a completed handoff replays after the turn, filter or visibility changes", async () => {
+  const { turn, homeTurn, remoteNode, send, routed } = await setup();
+  const delivered = await send(remoteKey, "Build server");
+  expect(delivered).toMatchObject({ status: "delivered" });
+  await turn("mail", ["bk_command"]);
+  homeTurn.state = "idle";
+  remoteNode.freshness = "stale";
+  expect(await send(remoteKey, "Build server")).toMatchObject({
+    key: remoteKey,
+    requestId: "build-1",
+    status: "delivered",
+    replayed: true,
+    messageId: delivered.messageId,
+  });
+  // Different instructions under the same ID never replay the stored answer.
+  expect(await send(remoteKey, "Something else")).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("running user turn"),
+  });
+  expect(routed).toHaveLength(1);
+});
+
+test("replacing a main never resends a request whose first dispatch is unconfirmed", async () => {
+  const { command, send } = await setup();
+  const first = await command.main();
+  command.loseAnswerNext.add(command.key(first));
+  const unconfirmed = await send(localKey, "First", "first");
+  expect(unconfirmed).toMatchObject({
+    status: "unconfirmed",
+    message: expect.stringContaining("awaiting confirmation"),
+  });
+  expect(command.received(first)).toEqual(["First"]);
+  await command.closeMain();
+  expect(await send(localKey, "Second", "second")).toMatchObject({ status: "delivered" });
+  const replacement = await command.main();
+  expect(replacement.conversationId).not.toBe(first.conversationId);
+  await command.finishTurn(replacement);
+  expect(command.received(replacement)).toEqual(["Second"]);
+  const held = await command.storage.getAgentMailMessage(
+    replacement.environmentId,
+    replacement.tabId,
+    String(unconfirmed.messageId),
+  );
+  expect(held).toMatchObject({
+    placement: "stored",
+    placementReason: AGENT_MAIL_UNVERIFIED_HANDOVER_REASON,
+  });
 });

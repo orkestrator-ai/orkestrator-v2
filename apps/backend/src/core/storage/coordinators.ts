@@ -442,6 +442,17 @@ export class CoordinatorsRepository {
     return (await this.loadCoordinatorStore()).workspaces[projectId] ?? null;
   }
 
+  /** A completed action's stored receipt, read without admitting anything. */
+  async getCompletedCoordinatorActionReceipt(
+    coordinatorId: string,
+    requestId: string,
+  ): Promise<CoordinatorActionReceipt | null> {
+    const receipt = (await this.loadCoordinatorStore()).actionReceipts.find(
+      (item) => item.coordinatorId === coordinatorId && item.requestId === requestId,
+    );
+    return receipt?.state === "completed" ? receipt : null;
+  }
+
   async getCoordinatorWorkspaceById(coordinatorId: string): Promise<CoordinatorWorkspace | null> {
     return (
       Object.values((await this.loadCoordinatorStore()).workspaces).find(
@@ -1703,6 +1714,7 @@ export type CoordinatorsStorage = Pick<
   | "writeCoordinatorAttachment"
   | "deleteCoordinatorByProject"
   | "admitCoordinatorActionReceipt"
+  | "getCompletedCoordinatorActionReceipt"
   | "completeCoordinatorActionReceipt"
   | "releaseCoordinatorActionReceipt"
 >;

@@ -91,16 +91,29 @@ coordinator or sends mail. A missing group returns `unavailable`.
 
 For an implementation request, Orkestrator calls `delegate_project_work`
 once per project with its key, instructions and a request ID. The command node
-checks the main conversation, mailbox incarnation and user turn, then resolves
-the key again against the stored machine filter. A coordinator action receipt
-binds the request for this logical project to its machine, project and instruction
-hash before delivery. A matching retry replays the handoff result, including
-an uncertain one. It cannot silently send work to another copy.
+checks the main conversation and mailbox incarnation, then replays a completed
+handoff for the same request and instructions whatever has changed since (the
+turn, the filter or the project's visibility). Otherwise it requires a user
+turn that is still running, then resolves the key again against the stored
+machine filter. A coordinator action receipt binds the request for this
+logical project to its machine, project, repository key and instruction hash
+before delivery. A matching retry replays the handoff result, including an
+uncertain one. It cannot silently send work to another copy. The exception is
+an answer that proves nothing was sent (paused, messaging disabled, no
+agent, startup refused, project unavailable, a machine that is not connected
+or lacks the command, a detached controller): its receipt is released, so the
+same request ID delivers once the cause is fixed.
 
 The owning backend creates a first workspace or opens the current main with
 the project's preferred eligible agent. On a leaf this requires an attached
 controller and the internal `deliver_home_project_work` command. An older
-leaf cannot fall back to ordinary node mail. A paused coordinator stays paused.
+leaf cannot fall back to ordinary node mail. The owner refuses a project
+whose repository no longer matches the key the command node resolved, so a
+project re-pointed under the same id never receives the old repository's work.
+A paused coordinator stays paused. A muted inbox rejects the request (nothing
+is stored), and a main whose start recorded a startup error is reported
+blocked rather than retrying, since the drain skips it until the user retries
+that conversation.
 Agent Mail starts the turn through its normal injector, including when no
 window has opened the project. Only an accepted injection counts as delivered.
 The result identifies the project, request and delegation, plus the mail ID

@@ -8,7 +8,9 @@ import {
   ORKESTRATOR_WORKSPACE_ID,
   coordinatorConversationRunnable,
   coordinatorMainConversation,
+  coordinatorRuntimeId,
   readCoordinatorMachineFilter,
+  type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import {
@@ -20,11 +22,19 @@ import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { routedDomainApi } from "../nodes/index.js";
-import { actionHash, homeDirectory, withCoordinatorReceipt } from "../coordinator/index.js";
+import { NodeUnavailableError, routedDomainApi } from "../nodes/index.js";
+import {
+  actionHash,
+  coordinatorReceiptPayloadHash,
+  homeDirectory,
+  projectMatchesDirectoryKey,
+  withCoordinatorReceipt,
+} from "../coordinator/index.js";
 
 type Delivery = ArgsOf<typeof deliverHomeProjectWorkCommand>;
 type Outcome = ResultOf<typeof deliverHomeProjectWorkCommand>;
+
+const RETRY_SAME_ID = "Retry with the same request ID once that is resolved.";
 
 // Keep the receipt and the model's answer free of peer-supplied prose.
 const messages: Record<Outcome["outcome"], string> = {
@@ -33,14 +43,38 @@ const messages: Record<Outcome["outcome"], string> = {
   held: "Mail stored without confirmed delivery. Check the coordinator inbox and delivery settings.",
   retrying: "The coordinator could not accept the request. Agent Mail will retry automatically.",
   verifying: "Mail dispatch is awaiting confirmation. Do not resend.",
-  unavailable: "Project coordinator unavailable. No mail sent.",
-  "messaging-disabled": "Agent Mail is disabled or paused. No mail sent.",
-  paused: "The coordinator is paused or unavailable. No mail sent.",
-  "controls-off": "Control MCP is unavailable on this machine. No mail sent.",
-  "startup-failed":
-    "Could not open the main coordinator. Check the checkout and coordinator startup state. No mail sent.",
-  "no-agent": "No eligible agent for the main coordinator. No mail sent.",
+  rejected:
+    "The coordinator's inbox is muted and rejected the request. Nothing is waiting in its inbox. Ask the user to unmute the project's main coordinator, then delegate again with a new request ID.",
+  "startup-blocked":
+    "Mail is stored, but the main coordinator failed to start. Ask the user to fix the startup error and retry that coordinator in its project; the stored request is delivered then. Do not resend.",
+  unavailable: `Project coordinator unavailable. No mail sent. ${RETRY_SAME_ID}`,
+  "messaging-disabled": `Agent Mail is disabled or paused. No mail sent. ${RETRY_SAME_ID}`,
+  paused: `The coordinator is paused or unavailable. No mail sent. ${RETRY_SAME_ID}`,
+  "controls-off": `Control MCP is unavailable on this machine. No mail sent. ${RETRY_SAME_ID}`,
+  "startup-failed": `Could not open the main coordinator. Check the checkout and coordinator startup state. No mail sent. ${RETRY_SAME_ID}`,
+  "no-agent": `No eligible agent for the main coordinator. No mail sent. ${RETRY_SAME_ID}`,
 };
+
+/**
+ * Outcomes where the owner confirmed it sent nothing. Their receipt is
+ * released, so the same request ID can deliver once the cause is fixed;
+ * every other outcome is stored and replayed so it is never sent twice.
+ */
+const NO_SEND: ReadonlySet<Outcome["outcome"]> = new Set([
+  "unavailable",
+  "messaging-disabled",
+  "paused",
+  "controls-off",
+  "startup-failed",
+  "no-agent",
+]);
+
+/** Carries a definitive no-send answer out of the receipt, releasing it. */
+class NoSendRefusal extends Error {
+  constructor(readonly answer: Record<string, unknown>) {
+    super("Delegation refused before any mail was sent");
+  }
+}
 
 function validInstructions(body: string) {
   return body.trim().length > 0 && Buffer.byteLength(body, "utf8") <= AGENT_MAIL_MAX_BODY_BYTES;
@@ -49,15 +83,12 @@ function validInstructions(body: string) {
 /** Runs on the owning backend. The mail injector owns the only prompt dispatch,
  * including the cold start. Never send a separate startup prompt. */
 async function deliver(context: CommandContext, input: Delivery): Promise<Outcome> {
-  const { projectId, delegationId, instructions } = input;
+  const { projectId, repositoryKey, delegationId, instructions } = input;
   const { storage, coordinators } = context;
   const failed = (outcome: Outcome["outcome"]): Outcome => ({ projectId, delegationId, outcome });
-  if (
-    !coordinators ||
-    projectId === ORKESTRATOR_WORKSPACE_ID ||
-    !(await storage.getProject(projectId))
-  )
-    return failed("unavailable");
+  const project =
+    projectId === ORKESTRATOR_WORKSPACE_ID ? null : await storage.getProject(projectId);
+  if (!coordinators || !project) return failed("unavailable");
   if (!validInstructions(instructions) || !/^home-[a-f0-9]{64}$/.test(delegationId))
     throw new Error("Invalid delegation");
 
@@ -77,6 +108,9 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
   // A retried node write must not even reopen a main the user has since closed.
   let sent = await storage.replayAgentMail(sender, mail);
   if (!sent) {
+    // The command node resolved the key from cached summaries. A project whose
+    // repository changed in place under the same id is not the one it named.
+    if (!projectMatchesDirectoryKey(project, repositoryKey)) return failed("unavailable");
     const settings = normalizeAgentMessagingSettings(
       (await storage.loadConfig()).global.agentMessaging,
     );
@@ -104,12 +138,55 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
     }
   }
   if (sent.placement === "injected") return { ...receipt, outcome: "delivered" };
+  // A muted inbox keeps nothing: the bounce lives only in the send record.
+  if (sent.placement === "bounced") return { ...receipt, outcome: "rejected" };
   if (sent.placement !== "pending-inject") return { ...receipt, outcome: "held" };
   const reason = sent.placementReason;
-  return {
-    ...receipt,
-    outcome: reason === "retrying" || reason === "verifying" ? reason : "queued",
-  };
+  if (reason === "verifying") return { ...receipt, outcome: "verifying" };
+  // A start that recorded a startup error is not retried by the drain until
+  // someone retries the conversation, so "will retry automatically" is wrong.
+  if (await startupBlocked(context, projectId, sent))
+    return { ...receipt, outcome: "startup-blocked" };
+  return { ...receipt, outcome: reason === "retrying" ? reason : "queued" };
+}
+
+async function startupBlocked(
+  context: CommandContext,
+  projectId: string,
+  sent: { toEnvironmentId: string; toTabId: string },
+): Promise<boolean> {
+  try {
+    const workspace = await context.storage.coordinators.getCoordinatorWorkspace(projectId);
+    const addressed = workspace?.conversations.find(
+      (conversation) =>
+        coordinatorRuntimeId(workspace.id, conversation.id) === sent.toEnvironmentId &&
+        conversation.tabId === sent.toTabId,
+    );
+    return Boolean(addressed?.startupError);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the home main is inside a turn right now. The Control MCP
+ * credential lives as long as its bridge, so a call that arrives after the
+ * user's turn ended (a background task, a late retry) carries no user
+ * authority. Background work alone counts as idle, and so does a session the
+ * backend has not observed: delegation fails closed.
+ */
+function userTurnActive(
+  context: CommandContext,
+  home: CoordinatorWorkspace,
+  main: CoordinatorWorkspace["conversations"][number],
+): boolean {
+  if (main.lastTurnOrigin !== "user" || !main.agent || !context.nativeAgents) return false;
+  const state = context.nativeAgents.sessionTurnActivitySnapshot(
+    coordinatorRuntimeId(home.id, main.id),
+    main.agent,
+    main.logicalSessionKey,
+  );
+  return state === "working" || state === "waiting";
 }
 
 async function dispatch(
@@ -153,14 +230,28 @@ async function dispatch(
       status: outcome.outcome === "delivered" ? "delivered" : "unconfirmed",
       message: messages[outcome.outcome],
       messageId: outcome.messageId,
+      noSend: NO_SEND.has(outcome.outcome),
     };
   } catch (error) {
-    const unsupported = incompatibility(error, deliverHomeProjectWorkCommand.name);
+    // Both answers come before the target could act: an older machine that
+    // does not know the command, or a machine that is not connected.
+    if (incompatibility(error, deliverHomeProjectWorkCommand.name))
+      return {
+        status: "unconfirmed",
+        message: `This machine does not support delegation. Check its Orkestrator version. No mail sent. ${RETRY_SAME_ID}`,
+        noSend: true,
+      };
+    if (error instanceof NodeUnavailableError)
+      return {
+        status: "unconfirmed",
+        message: `The machine is not connected. No mail sent. ${RETRY_SAME_ID}`,
+        noSend: true,
+      };
     return {
       status: "unconfirmed",
-      message: unsupported
-        ? "This machine does not support delegation. Check its Orkestrator version."
-        : "Coordinator startup and mail delivery could not be confirmed. Do not send a duplicate.",
+      message:
+        "Coordinator startup and mail delivery could not be confirmed. Do not send a duplicate.",
+      noSend: false,
     };
   }
 }
@@ -195,16 +286,34 @@ async function delegate(
     storage.loadConfig(),
   ]);
   const main = home && coordinatorMainConversation(home);
+  const refused = "Only a running user turn in Orkestrator's main conversation can delegate work.";
   if (
     !home ||
     home.id !== coordinatorId ||
     !main ||
     main.id !== conversationId ||
-    main.mailboxIncarnationId !== input.mailboxIncarnationId ||
-    !coordinatorConversationRunnable(home, main) ||
-    main.lastTurnOrigin !== "user"
+    main.mailboxIncarnationId !== input.mailboxIncarnationId
   )
-    return unavailable("Only a user turn in Orkestrator's main conversation can delegate work.");
+    return unavailable(refused);
+  const controllerId = summaries.selfId;
+  // One id per logical project and request, even if the directory later
+  // selects a different copy. The receipt binds that id to the original node.
+  const delegationId =
+    "home-" + actionHash({ controllerId, coordinatorId, conversationId, key, requestId });
+  // A completed handoff replays whatever has changed since: the turn, the
+  // machine filter or the target's visibility. Answering a fresh refusal
+  // instead would invite the model to resend under a new request ID.
+  const replay = await storedHandoff(context, {
+    coordinatorId,
+    conversationId,
+    controllerId,
+    key,
+    delegationId,
+    instructions,
+  });
+  if (replay) return { ...replay, ...identity };
+  if (!coordinatorConversationRunnable(home, main) || !userTurnActive(context, home, main))
+    return unavailable(refused);
   const settings = normalizeAgentMessagingSettings(config.global.agentMessaging);
   if (!settings.enabled || settings.paused) return unavailable(messages["messaging-disabled"]);
   const project = homeDirectory(
@@ -218,12 +327,7 @@ async function delegate(
     return unavailable("Project is no longer visible or available. No coordinator contacted.");
 
   const { nodeId, projectId } = project.coordinator;
-  const controllerId = summaries.selfId;
-  // One id per logical project and request, even if the directory later
-  // selects a different copy. The receipt binds that id to the original node.
-  const delegationId =
-    "home-" + actionHash({ controllerId, coordinatorId, conversationId, key, requestId });
-  const delivery = { controllerId, projectId, delegationId, instructions };
+  const delivery = { controllerId, projectId, repositoryKey: key, delegationId, instructions };
   const caller = { projectId: ORKESTRATOR_WORKSPACE_ID, coordinatorId, conversationId };
   const target = {
     ...identity,
@@ -243,7 +347,8 @@ async function delegate(
         payload: { nodeId, ...delivery },
       },
       async () => {
-        const answer = await dispatch(context, nodes, nodePortal, nodeId, delivery);
+        const { noSend, ...answer } = await dispatch(context, nodes, nodePortal, nodeId, delivery);
+        if (noSend) throw new NoSendRefusal({ ...target, ...answer });
         return { ...target, ...answer };
       },
     );
@@ -253,6 +358,8 @@ async function delegate(
       status: result.status === "delivered" ? "delivered" : "unconfirmed",
     };
   } catch (error) {
+    if (error instanceof NoSendRefusal)
+      return { ...target, ...error.answer, status: "unconfirmed" };
     return {
       ...target,
       status: "unconfirmed",
@@ -264,11 +371,69 @@ async function delegate(
   }
 }
 
+/**
+ * The stored answer for this exact handoff, when one completed. The payload
+ * hash is recomputed from the stored target and the presented instructions,
+ * so different instructions under the same request ID never replay; they
+ * reach the receipt's own refusal on the normal path.
+ */
+async function storedHandoff(
+  context: CommandContext,
+  input: {
+    coordinatorId: string;
+    conversationId: string;
+    controllerId: string;
+    key: string;
+    delegationId: string;
+    instructions: string;
+  },
+): Promise<(Record<string, unknown> & { status: string }) | null> {
+  const { coordinatorId, conversationId, controllerId, key, delegationId, instructions } = input;
+  const receipt = await context.storage.coordinators.getCompletedCoordinatorActionReceipt(
+    coordinatorId,
+    delegationId,
+  );
+  const result = receipt?.result;
+  if (
+    !receipt ||
+    !result ||
+    receipt.action !== "delegate-project-work" ||
+    receipt.projectId !== ORKESTRATOR_WORKSPACE_ID ||
+    receipt.conversationId !== conversationId ||
+    typeof result.nodeId !== "string" ||
+    typeof result.projectId !== "string"
+  )
+    return null;
+  const payloadHash = coordinatorReceiptPayloadHash({
+    action: "delegate-project-work",
+    payload: {
+      nodeId: result.nodeId,
+      controllerId,
+      projectId: result.projectId,
+      repositoryKey: key,
+      delegationId,
+      instructions,
+    },
+  });
+  if (payloadHash !== receipt.payloadHash) return null;
+  return {
+    ...result,
+    replayed: true,
+    status: result.status === "delivered" ? "delivered" : "unconfirmed",
+  };
+}
+
 export function registerHomeDelegation(register: CommandRegistrar) {
   register(delegateHomeProjectWorkCommand, delegate);
   register(deliverHomeProjectWorkCommand, async (args, context) => {
+    // A definitive refusal before any effect, so the command node can let the
+    // same request ID deliver once this controller is attached again.
     if (!context.nodes?.listControllers().some((c) => c.controllerId === args.controllerId))
-      throw new Error("Only an attached command node may deliver delegated work.");
+      return {
+        projectId: args.projectId,
+        delegationId: args.delegationId,
+        outcome: "unavailable" as const,
+      };
     return deliver(context, args);
   });
 }

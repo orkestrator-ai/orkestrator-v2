@@ -363,6 +363,8 @@ export const deliverHomeProjectWorkCommand = defineCommand({
   args: Schema.Struct({
     controllerId: Schema.String,
     projectId: Schema.String,
+    /** The directory key the command node resolved; the owner refuses a project it no longer names. */
+    repositoryKey: Schema.String,
     delegationId: Schema.String,
     instructions: Schema.String,
   }),
@@ -376,6 +378,8 @@ export const deliverHomeProjectWorkCommand = defineCommand({
       "held",
       "retrying",
       "verifying",
+      "rejected",
+      "startup-blocked",
       "unavailable",
       "messaging-disabled",
       "paused",

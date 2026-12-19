@@ -90,6 +90,10 @@ export class MailWorld {
   readonly refuseNext = new Set<string>();
   /** Simulate the dispatch gate finding a busy session after the presence read. */
   readonly holdNext = new Set<string>();
+  /** Actors whose next dispatch reaches the agent but whose answer is lost. */
+  readonly loseAnswerNext = new Set<string>();
+  /** Runs when a dispatch is refused, as a bridge start that records its error would. */
+  onRefuse?: (key: string) => Promise<void>;
   /** Force the next steer offered to an actor to end this way (by actor key). */
   readonly steerNext = new Map<string, MailSteerDispatchOutcome>();
   /** What the steer journal answers when an unanswered steer is verified. */
@@ -239,12 +243,19 @@ export class MailWorld {
   }) {
     const key = `${input.environmentId}\0${input.logicalSessionKey}`;
     if (this.refuseNext.delete(key)) {
-      return Promise.resolve({ outcome: "rejected" as const, error: "bridge would not start" });
+      const refused = { outcome: "rejected" as const, error: "bridge would not start" };
+      return this.onRefuse ? this.onRefuse(key).then(() => refused) : Promise.resolve(refused);
     }
     if (this.holdNext.delete(key) || this.busy.has(key))
       return Promise.resolve({ outcome: "held" as const, reason: "busy" as const });
     this.busy.add(key);
     this.prompts.set(key, [...(this.prompts.get(key) ?? []), input.prompt]);
+    if (this.loseAnswerNext.delete(key))
+      return Promise.resolve({
+        outcome: "unknown" as const,
+        requestId: input.requestId,
+        error: "answer lost",
+      });
     return Promise.resolve({ outcome: "accepted" as const, requestId: input.requestId });
   }
 

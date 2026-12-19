@@ -44,7 +44,7 @@ import {
   queueString,
 } from "./queue-message.js";
 import { createLogger } from "@orkestrator/protocol/logger";
-import type { PromptQueueReservation } from "../storage/prompts.js";
+import type { PromptQueueReservation } from "../storage/index.js";
 
 const log = createLogger("native-agent");
 

@@ -1,7 +1,11 @@
 import { jest } from "bun:test";
 import { act } from "@testing-library/react";
 
-/** One animation frame. Happy DOM delivers frames on real immediates, outside Bun's fake clock. */
+/**
+ * One animation frame. Happy DOM delivers frames on real immediates, outside
+ * Bun's fake clock. Bun 1.5 would fake them too; the DOM preload
+ * (`tests/register-dom.ts`) keeps them out of `jest.useFakeTimers()`.
+ */
 export const animationFrame = () =>
   act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
 

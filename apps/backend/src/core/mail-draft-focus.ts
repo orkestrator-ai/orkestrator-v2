@@ -1,16 +1,34 @@
 /** Focus belongs to a live editor. It must never survive a backend restart. */
 const FOCUS_TTL_MS = 12_000;
-const MAX_EDITORS = 256;
+const MAX_HOLDS = 256;
+/**
+ * How long an editor's latest sequence is remembered after its last report.
+ * Far longer than a hold lives, so a renewal still in flight when its release
+ * (and the hold's expiry) has come and gone cannot start a new hold. A report
+ * delayed beyond this is not a renewal anyone is still waiting on.
+ */
+const ORDERING_TTL_MS = 10 * 60_000;
+const MAX_ORDERING = 4_096;
 
-interface Editor {
-  sequence: number;
-  draftKey: string | null;
+interface Hold {
+  draftKey: string;
   expiresAt: number;
 }
 
-/** Shared by native and tmux mail on one backend, independent of draft persistence. */
+interface Ordering {
+  sequence: number;
+  seenAt: number;
+}
+
+/**
+ * Shared by native and tmux mail on one backend, independent of draft
+ * persistence. Ordering history is kept apart from the live holds: a hold
+ * expires 12 seconds after its last renewal, but the editor's sequence is
+ * remembered for ten minutes, so a late report never outranks a newer one.
+ */
 export class MailDraftFocus {
-  private readonly editors = new Map<string, Editor>();
+  private readonly holdsByEditor = new Map<string, Hold>();
+  private readonly ordering = new Map<string, Ordering>();
 
   constructor(private readonly now = () => performance.now()) {}
 
@@ -25,26 +43,35 @@ export class MailDraftFocus {
       throw new Error("Invalid composer focus report");
     }
     const now = this.now();
-    const previous = this.editors.get(editorId);
+    // Insertion order is report order, so the oldest entries come first.
+    prune(this.ordering, MAX_ORDERING, (entry) => entry.seenAt + ORDERING_TTL_MS > now);
+    const previous = this.ordering.get(editorId);
     if (previous && previous.sequence >= sequence) return;
+    this.ordering.delete(editorId);
+    this.ordering.set(editorId, { sequence, seenAt: now });
 
-    // Retain a release briefly too, so a delayed renewal cannot undo it.
-    this.editors.delete(editorId);
-    // Insertion order is expiry order. Keep presence reads cheap even after
-    // a window has visited many tabs.
-    while (this.editors.size) {
-      const [oldest, editor] = this.editors.entries().next().value!;
-      if (editor.expiresAt > now && this.editors.size < MAX_EDITORS) break;
-      this.editors.delete(oldest);
+    this.holdsByEditor.delete(editorId);
+    // Keep presence reads cheap even after a window has visited many tabs.
+    prune(this.holdsByEditor, MAX_HOLDS, (hold) => hold.expiresAt > now);
+    if (draftKey !== null) {
+      this.holdsByEditor.set(editorId, { draftKey, expiresAt: now + FOCUS_TTL_MS });
     }
-    this.editors.set(editorId, { sequence, draftKey, expiresAt: now + FOCUS_TTL_MS });
   }
 
   holds(draftKey: string): boolean {
     const now = this.now();
-    for (const editor of this.editors.values()) {
-      if (editor.draftKey === draftKey && editor.expiresAt > now) return true;
+    for (const hold of this.holdsByEditor.values()) {
+      if (hold.draftKey === draftKey && hold.expiresAt > now) return true;
     }
     return false;
+  }
+}
+
+/** Drop the oldest entries while they are stale or leave no room for one more. */
+function prune<T>(map: Map<string, T>, max: number, live: (entry: T) => boolean): void {
+  while (map.size) {
+    const [oldest, entry] = map.entries().next().value!;
+    if (live(entry) && map.size < max) break;
+    map.delete(oldest);
   }
 }

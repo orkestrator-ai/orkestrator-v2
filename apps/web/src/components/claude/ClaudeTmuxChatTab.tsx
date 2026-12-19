@@ -1499,7 +1499,7 @@ export function ClaudeTmuxChatTab({
               submitting={sending}
               settingsSwitching={settingsSwitching}
               autoFocus={isActive}
-              active={isActive && ownsGlobalShortcuts}
+              active={isActive}
               onSubmit={handleSubmit}
               onQueue={handleQueue}
               onQueueError={setError}

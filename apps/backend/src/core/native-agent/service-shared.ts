@@ -1137,6 +1137,14 @@ export type PromptDispatchPreparation =
       model?: string;
       effort?: string;
       executionAgent?: string;
+      /**
+       * Synchronous last word, asked after every await in the dispatch window
+       * and immediately before the provider sees the prompt. `false` sends
+       * nothing and releases the durable pending record like a refused
+       * preparation. Agent mail uses it so a person who returns to a draft
+       * while the turn is still being prepared keeps the mail out.
+       */
+      stillEligible?: () => boolean;
     };
 
 /**

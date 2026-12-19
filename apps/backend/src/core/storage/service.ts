@@ -210,8 +210,9 @@ export class StorageService {
   /** Agent Capabilities: setups, packages, operations, receipts (`capabilities/`). */
   readonly capabilities: CapabilitiesStorage;
   /** In-place edits of queued prompts (`@orkestrator/protocol/prompt-queue-edit`). */
-  readonly mailDraftFocus = new MailDraftFocus();
   readonly promptQueueEdits: PromptQueueEditsStorage;
+  /** Live composer focus that holds agent mail (`../mail-draft-focus.ts`); in memory only. */
+  readonly mailDraftFocus = new MailDraftFocus();
 
   constructor(dataDir: string, options: { snapshots?: boolean } = {}) {
     this.context = new StorageContext(dataDir, { snapshots: options.snapshots });

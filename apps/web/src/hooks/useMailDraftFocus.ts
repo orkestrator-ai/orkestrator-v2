@@ -1,10 +1,21 @@
 import { useEffect, type RefObject } from "react";
-import { nativeSessionsClient } from "@orkestrator/protocol/contract/domains/native-sessions";
+import {
+  nativeSessionsClient,
+  reportMailDraftFocusCommand,
+} from "@orkestrator/protocol/contract/domains/native-sessions";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { createUuid } from "@/lib/uuid";
 
-/** Only the active tab supplies a key, and only while its visible draft has content. */
+const COMMAND = reportMailDraftFocusCommand.name;
+
+/**
+ * Reports, renews and releases the mail hold of one composer. Only a tab laid
+ * out on screen supplies a key, and only while its draft has content; the
+ * hold itself is taken only while that composer's input has keyboard focus in
+ * a visible, focused window, so a split pane the person tabbed into holds as
+ * well as one they clicked.
+ */
 export function useMailDraftFocus(
   inputRef: RefObject<HTMLElement | null>,
   draftKey: string | undefined,
@@ -20,24 +31,41 @@ export function useMailDraftFocus(
         : root?.querySelector<HTMLElement>(".native-compose-input");
     if (!input) return;
 
+    const client = scope.domain(nativeSessionsClient);
+    const node = scope.client;
+    // A node's support can change only with its connection: a new hello or
+    // a reconnect after a gap (the backend may have been upgraded in place).
+    let generation = 0;
+    let wasLive = node.connection.get() === "live";
+    let refusedIn: number | undefined;
+    const supported = () => {
+      if (refusedIn === generation) return false;
+      // A node with no negotiated domains answers for itself (an older one
+      // with `unknown-command`). A negotiated node below the command's
+      // version keeps its own policy and is never asked.
+      if (node.domains.get() == null) return true;
+      const version = client.version();
+      return version !== null && version >= reportMailDraftFocusCommand.since;
+    };
+
     const editorId = createUuid();
     let sequence = 0;
     let renewal: ReturnType<typeof setInterval> | undefined;
-    let unsupported = false;
     const report = async (key: string | null) => {
-      if (unsupported) return;
+      if (!supported()) return;
+      const asked = generation;
       try {
-        await scope.domain(nativeSessionsClient).api().report_mail_draft_focus({
+        await client.api().report_mail_draft_focus({
           editorId,
           sequence: ++sequence,
           draftKey: key,
         });
       } catch (error) {
-        // Older nodes keep their existing policy. A lost renewal or release
-        // on a current node is bounded by the backend's 12-second expiry.
-        if (incompatibility(error, "report_mail_draft_focus")?.code === "unknown-command") {
-          unsupported = true;
-        }
+        // A lost renewal or release on a current node is bounded by the
+        // backend's 12-second expiry. A refusal stops renewals only for the
+        // generation that gave it; a late one from an older generation is moot.
+        const code = incompatibility(error, COMMAND)?.code;
+        if (code === "unknown-command" || code === "unsupported-version") refusedIn = asked;
       }
     };
     const release = () => {
@@ -59,6 +87,17 @@ export function useMailDraftFocus(
         else release();
       }, 4_000);
     };
+    const nextGeneration = () => {
+      generation++;
+      // Hold at once on a node that has just gained the command.
+      if (renewal !== undefined && focused()) void report(draftKey);
+    };
+    const stopDomains = node.domains.subscribe(nextGeneration);
+    const stopConnection = node.connection.subscribe((state) => {
+      const live = state === "live";
+      if (live && !wasLive) nextGeneration();
+      wasLive = live;
+    });
     input.addEventListener("focus", sync);
     input.addEventListener("blur", release);
     window.addEventListener("focus", sync);
@@ -68,6 +107,8 @@ export function useMailDraftFocus(
     document.addEventListener("visibilitychange", sync);
     sync();
     return () => {
+      stopDomains();
+      stopConnection();
       input.removeEventListener("focus", sync);
       input.removeEventListener("blur", release);
       window.removeEventListener("focus", sync);

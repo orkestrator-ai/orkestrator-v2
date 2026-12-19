@@ -202,6 +202,9 @@ export interface NativeAgentPromptDispatchHost {
   notifyPromptQueueChanged(queueKey: string): void;
 }
 
+/** Thrown inside the dispatch window when `stillEligible` withdraws a send. */
+class DispatchNoLongerEligible extends Error {}
+
 /**
  * Prompt dispatch for native sessions: the intent path and its bounded
  * recovery retry, the at-most-once prompt path (`dispatchAdmittedPrompt`), the
@@ -223,6 +226,7 @@ export interface NativeAgentPromptDispatchHost {
  *
  * It owns no state.
  */
+
 export class NativeAgentPromptDispatch {
   /** Tail of each in-progress same-request dispatch chain; see `serializeSameRequest`. */
   private readonly sameRequestDispatches = new Map<string, Promise<void>>();
@@ -1614,6 +1618,11 @@ export class NativeAgentPromptDispatch {
                 opening?.mode,
                 hasAttachments,
               );
+              // Nothing below awaits before the send, so this answer holds
+              // for the prompt the provider receives.
+              if (preparation.dispatch && preparation.stillEligible?.() === false) {
+                throw new DispatchNoLongerEligible();
+              }
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
                 // Set only by the coordinator trust boundary (network-bytes 3007).
@@ -1729,6 +1738,8 @@ export class NativeAgentPromptDispatch {
                     .catch(() => undefined);
                 }
               }
+              // Cleanup above settled the turn as rejected; nothing was sent.
+              if (error instanceof DispatchNoLongerEligible) return { dispatched: false as const };
               if (
                 mailInject &&
                 error instanceof ProviderUnavailableError &&

@@ -274,6 +274,42 @@ test("leaving a tab releases mail without clearing or submitting its focused dra
   }
 });
 
+test("a visible split pane without shortcut ownership still holds mail while its draft is focused", async () => {
+  const tabId = "composer-split";
+  const tab = (props: { ownsGlobalShortcuts?: boolean; hiddenByLayout?: boolean }) => (
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 60 }}>
+      <AgentNativeTab tabId={tabId} data={identity("codex")} isActive {...props} />
+    </VirtuosoMockContext.Provider>
+  );
+  const { input, client, rerender } = await renderTab(tabId);
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const invoke = spyOn(client, "invokeRaw");
+  const reports = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "report_mail_draft_focus")
+      .map(([, args]) => args?.draftKey);
+  const key = "codex:env-1:env-env-1%3Acomposer-split";
+  try {
+    // The other pane owns shortcuts; the person tabbed into this one.
+    rerender(tab({ ownsGlobalShortcuts: false }));
+    input.focus();
+    await type(input, "typed in the other pane");
+    expect(reports()).toEqual([key]);
+    // The mobile switcher covers the pane but keeps it laid out.
+    rerender(tab({ ownsGlobalShortcuts: false, hiddenByLayout: true }));
+    expect(reports()).toEqual([key, null]);
+    rerender(tab({ ownsGlobalShortcuts: false }));
+    input.focus();
+    expect(reports()).toEqual([key, null, key]);
+    input.blur();
+    expect(reports()).toEqual([key, null, key, null]);
+    expect(draftFor(tabId)?.text).toBe("typed in the other pane");
+  } finally {
+    invoke.mockRestore();
+    focus.mockRestore();
+  }
+});
+
 test("Enter waits for a local upload, then dispatches the saved workspace image", async () => {
   const { input } = await renderTab("composer-upload");
   await type(input, "Inspect");

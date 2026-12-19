@@ -240,6 +240,7 @@ export async function withService(
     artifactLedger?: NativeAgentServiceOptions["artifactLedger"];
     beforeMailInject?: NativeAgentServiceOptions["beforeMailInject"];
     suborks?: NativeAgentServiceOptions["suborks"];
+    changeTracking?: NativeAgentServiceOptions["changeTracking"];
   },
   run: (context: { storage: StorageService; service: NativeAgentService }) => Promise<void>,
 ): Promise<void> {
@@ -278,6 +279,7 @@ export async function withService(
       : {}),
     ...(setup.artifactLedger ? { artifactLedger: setup.artifactLedger } : {}),
     ...(setup.beforeMailInject ? { beforeMailInject: setup.beforeMailInject } : {}),
+    ...(setup.changeTracking ? { changeTracking: setup.changeTracking } : {}),
   });
   try {
     await run({ storage, service });

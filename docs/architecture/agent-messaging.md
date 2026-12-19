@@ -493,17 +493,27 @@ a cut row reports that its latest sender and batch size cannot be determined
 ([control-mcp-voice.md](control-mcp-voice.md#the-tools)).
 
 **Drafts.** Automatic delivery to native and Claude tmux tabs waits while
-a nonempty composer has focus in the active tab of the active environment.
-Text, mentions, attachments and annotations count. Moving focus elsewhere,
-switching tabs or environments, or leaving the window releases the hold.
-The next mail pass can deliver without changing the draft. Queued user prompts
-keep their own saved-draft checks and their priority over mail.
+a nonempty composer has keyboard focus in a tab laid out on screen in the
+active environment. In a desktop split that includes a pane reached by
+keyboard, which does not own global shortcuts; a pane the mobile switcher
+covers does not hold. Text, mentions, attachments and annotations count.
+Moving focus elsewhere, switching tabs or environments, or leaving the window
+releases the hold. The next mail pass can deliver without changing the draft.
+Queued user prompts keep their own saved-draft checks and their priority over
+mail.
 
 The editor reports only its draft key, editor ID and sequence to its node
 through `report_mail_draft_focus`. Each editor renews every four seconds
-and releases with a null key. Late reports cannot reverse a newer release.
-The backend forgets a hold after twelve seconds without renewal or on restart.
-Both presence and dispatch check live focus, including edits awaiting a save.
+and releases with a null key. The backend forgets a hold after twelve seconds
+without renewal or on restart, but remembers each editor's latest sequence for
+ten minutes, so a late report cannot reverse a newer release even after the
+hold has expired. A node whose negotiated `native-sessions` version predates
+the command is never asked; one that refuses it is not asked again until its
+next connection generation (a new hello or a reconnect), so a node upgraded in
+place starts holding again without a remount. Both presence and dispatch check
+live focus, including edits awaiting a save. Native dispatch asks once more
+inside the dispatch window, immediately before the provider send, because the
+pending-record write and change tracking's capture run after admission.
 
 **Presence.** Native inject uses `mailInjectPresence` (queue, focused draft,
 pending dispatch, environment readiness, then turn activity). Drain admits

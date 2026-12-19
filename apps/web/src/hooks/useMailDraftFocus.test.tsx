@@ -1,5 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { useRef } from "react";
+import { act } from "@testing-library/react";
+import { unknownCommand, unsupportedVersion } from "@orkestrator/protocol/contract/errors";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import { useMailDraftFocus } from "./useMailDraftFocus";
 
@@ -73,6 +75,125 @@ test("window blur releases a focused tmux draft and returning renews it", () => 
       { editorId, sequence: 3, draftKey: "claude-tmux:env-1:tab" },
     ]);
   } finally {
+    focus.mockRestore();
+  }
+});
+
+/** Runs the hook's renewal timer by hand: what four more seconds would do. */
+function captureRenewals() {
+  const ticks: (() => void)[] = [];
+  const spy = spyOn(globalThis, "setInterval").mockImplementation(((callback: () => void) => {
+    ticks.push(callback);
+    return ticks.length as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval);
+  return {
+    renew: async () => {
+      await act(async () => {
+        for (const tick of ticks) tick();
+        await Promise.resolve();
+      });
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
+async function settle() {
+  await act(async () => {
+    for (let index = 0; index < 5; index++) await Promise.resolve();
+  });
+}
+
+test("a negotiated node below the command's version is never asked, focused or renewing", async () => {
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const timers = captureRenewals();
+  try {
+    const client = new FakeNodeClient({
+      domains: { "native-sessions": { min: 3, max: 8 } },
+      invoke: { [command]: undefined },
+    });
+    const view = renderInNodeScope(<Native draftKey={key} />, { client, role: "leaf" });
+    view.getByRole("textbox").focus();
+    await settle();
+    await timers.renew();
+    await timers.renew();
+    expect(client.calls(command)).toHaveLength(0);
+  } finally {
+    timers.restore();
+    focus.mockRestore();
+  }
+});
+
+for (const [label, refusal] of [
+  ["unknown-command", () => unknownCommand(command, "native-sessions")],
+  [
+    "unsupported-version",
+    () => unsupportedVersion({ domain: "native-sessions", range: { min: 3, max: 8 }, version: 9 }),
+  ],
+] as const) {
+  test(`${label} stops renewals until the node's next connection generation`, async () => {
+    const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+    const timers = captureRenewals();
+    try {
+      const client = new FakeNodeClient({
+        invoke: {
+          [command]: () => {
+            throw refusal();
+          },
+        },
+      });
+      const view = renderInNodeScope(<Native draftKey={key} />, { client, role: "leaf" });
+      view.getByRole("textbox").focus();
+      await settle();
+      expect(client.calls(command)).toHaveLength(1);
+      await timers.renew();
+      await timers.renew();
+      expect(client.calls(command)).toHaveLength(1);
+
+      // The node is upgraded in place: its next hello advertises the command,
+      // and the still-focused draft holds at once, without a remount.
+      client.respond(command, undefined);
+      act(() => client.setHello({ domains: { "native-sessions": { min: 3, max: 9 } } }));
+      await settle();
+      expect(client.calls(command).map(({ args }) => args.draftKey)).toEqual([key, key]);
+      await timers.renew();
+      expect(client.calls(command)).toHaveLength(3);
+    } finally {
+      timers.restore();
+      focus.mockRestore();
+    }
+  });
+}
+
+test("a reconnect after a gap retries a node that refused, and a late refusal from before it is ignored", async () => {
+  const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+  const timers = captureRenewals();
+  try {
+    let refuse: ((error: unknown) => void) | undefined;
+    const client = new FakeNodeClient({
+      invoke: {
+        [command]: () =>
+          new Promise((_resolve, reject) => {
+            refuse = reject;
+          }),
+      },
+    });
+    const view = renderInNodeScope(<Native draftKey={key} />, { client, role: "leaf" });
+    view.getByRole("textbox").focus();
+    await settle();
+    expect(client.calls(command)).toHaveLength(1);
+    // The connection drops and comes back while that report is unanswered.
+    act(() => client.connection.set("lapsed"));
+    client.respond(command, undefined);
+    act(() => client.connection.set("live"));
+    await settle();
+    expect(client.calls(command)).toHaveLength(2);
+    // The old generation's refusal lands late; renewals carry on.
+    refuse?.(unknownCommand(command, "native-sessions"));
+    await settle();
+    await timers.renew();
+    expect(client.calls(command)).toHaveLength(3);
+  } finally {
+    timers.restore();
     focus.mockRestore();
   }
 });

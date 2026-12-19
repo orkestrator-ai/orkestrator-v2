@@ -266,11 +266,15 @@ export class NativeAgentMailInjection {
             return { dispatch: false };
           }
           // A cold status read can outlast a switch back to this composer.
-          if (this.host.storage.mailDraftFocus.holds(draftKey)) {
+          const draftHeld = () => {
+            if (!this.host.storage.mailDraftFocus.holds(draftKey)) return false;
             heldReason = "draft";
-            return { dispatch: false };
-          }
-          return { dispatch: true };
+            return true;
+          };
+          if (draftHeld()) return { dispatch: false };
+          // So can the pending-record write and change tracking's capture,
+          // which run after this admission; ask again just before the send.
+          return { dispatch: true, stillEligible: () => !draftHeld() };
         },
         true,
         true,

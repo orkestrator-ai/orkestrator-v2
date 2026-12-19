@@ -1400,6 +1400,50 @@ describe("ClaudeTmuxChatTab", () => {
     expect(screen.queryByRole("search", { name: "Find in agent chat" }) === null).toBe(true);
   });
 
+  test("a focused tmux draft holds mail in a visible pane, with or without shortcut ownership", async () => {
+    mockRunningTmuxStatus();
+    appCommandStore(claudeTmuxStore).getState().setRunning(TMUX_STATE_KEY, true, {
+      environmentId: "env-1",
+      sessionId: "session-1",
+    });
+    const tab = (isActive: boolean, ownsGlobalShortcuts?: boolean) => (
+      <ClaudeTmuxChatTab
+        tabId="tab-1"
+        data={{ environmentId: "env-1", containerId: "container-1" }}
+        isActive={isActive}
+        ownsGlobalShortcuts={ownsGlobalShortcuts}
+      />
+    );
+    const view = renderInAppCommandScope(tab(true, false));
+    const focus = spyOn(document, "hasFocus").mockReturnValue(true);
+    const invoke = spyOn(view.client, "invokeRaw");
+    const reports = () =>
+      invoke.mock.calls
+        .filter(([command]) => command === "report_mail_draft_focus")
+        .map(([, args]) => args?.draftKey);
+    const key = `claude-tmux:env-1:${encodeURIComponent(TMUX_STATE_KEY)}`;
+    try {
+      const textarea = (await screen.findByPlaceholderText(/@ to mention/)) as HTMLTextAreaElement;
+      act(() => textarea.focus());
+      // An empty or whitespace-only composer holds nothing.
+      fireEvent.change(textarea, { target: { value: "   " } });
+      expect(reports()).toEqual([]);
+      // The other pane owns shortcuts; this one was reached by keyboard.
+      fireEvent.change(textarea, { target: { value: "still typing" } });
+      await waitFor(() => expect(reports()).toEqual([key]));
+      // Laid out off screen, or behind another tab, releases it.
+      view.rerender(tab(false));
+      await waitFor(() => expect(reports()).toEqual([key, null]));
+      expect(textarea.value).toBe("still typing");
+      view.rerender(tab(true, true));
+      act(() => textarea.focus());
+      await waitFor(() => expect(reports()).toEqual([key, null, key]));
+    } finally {
+      invoke.mockRestore();
+      focus.mockRestore();
+    }
+  });
+
   test("surfaces Claude tmux agent tokens in native rows", async () => {
     getTranscriptMock.mockImplementation(async () => [
       {

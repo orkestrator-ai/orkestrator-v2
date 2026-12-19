@@ -156,6 +156,13 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * includes the terminal importing its one prompt builder by path: through
  * the `prompts` facade, which also pulls in the 17 KB PR prompt, the graph
  * measures 891 modules and 7,663,363 bytes.
+ * A branch on main at 319aa7682 measured 889 modules and 7,658,197 bytes,
+ * over the bytes (main alone was over too).
+ * The coordinator account-switch grant read its platform list from the whole
+ * 49 KB `agent-accounts.ts`; moving that list into
+ * `agent-account-platforms.ts` took the accounts module off the startup path
+ * (measured with the home-delegation branch it was repaired on):
+ * 888 modules and 7,609,902 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 

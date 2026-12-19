@@ -24,6 +24,7 @@ import { uiStore } from "@/stores/uiStore";
 import { promptDraftStore } from "@/stores/promptDraftStore";
 
 import { clearPersistedVirtuosoState } from "@/hooks/useVirtuosoScrollState";
+import { resetTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifactCapabilities";
 
 import * as realTmuxClient from "@/lib/claude-tmux-client";
 
@@ -696,8 +697,25 @@ function seedEnvironment(overrides: Partial<Environment> = {}) {
   });
 }
 
+// Even a null status completes hydration asynchronously after the initial render.
+async function renderHydratedTab() {
+  await act(async () => {
+    renderInAppCommandScope(
+      <ClaudeTmuxChatTab
+        tabId="tab-1"
+        data={{ environmentId: "env-1", containerId: "container-1" }}
+        isActive
+      />,
+    );
+  });
+}
+
 describe("ClaudeTmuxChatTab", () => {
   afterEach(() => {
+    cleanup();
+    // The command scope outlives the tab. A retry timestamp from one test's
+    // clock can be years ahead of the next test's Date.now().
+    resetTranscriptArtifactCapabilities();
     dateNowSpy?.mockRestore();
     dateNowSpy = undefined;
     resetPromptQueueRevisions();
@@ -723,7 +741,6 @@ describe("ClaudeTmuxChatTab", () => {
 
   beforeEach(() => {
     setMobileViewport(false);
-    cleanup();
     resetPromptQueueRevisions();
     startReviewedPromptMock.mockClear();
     getTabActionMock.mockClear();
@@ -3145,6 +3162,15 @@ Running 1 Explore agent...
     });
   });
 
+  async function selectFastMode() {
+    fireEvent.pointerDown(screen.getByRole("button", { name: /Default.*· High/ }));
+    const option = await screen.findByRole("menuitemradio", { name: /^Fast Lower latency/ });
+    await act(async () => {
+      fireEvent.click(option);
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    });
+  }
+
   test("passes a pre-launch fast-mode selection to the new tmux session", async () => {
     seedPane();
     appCommandStore(configStore).setState((state) => ({
@@ -3173,16 +3199,7 @@ Running 1 Explore agent...
     );
 
     expect(await screen.findByRole("button", { name: "Start fresh" })).toBeTruthy();
-    fireEvent.pointerDown(screen.getByRole("button", { name: /Default.*· High/ }));
-    await act(async () => {
-      fireEvent.click(
-        await screen.findByRole("menuitemradio", {
-          name: /^Fast Lower latency/,
-        }),
-      );
-      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-      await Promise.resolve();
-    });
+    await selectFastMode();
     fireEvent.click(screen.getByRole("button", { name: "Start fresh" }));
 
     await waitFor(() => {
@@ -3227,16 +3244,7 @@ Running 1 Explore agent...
       />,
     );
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: /Default.*· High/ }));
-    await act(async () => {
-      fireEvent.click(
-        await screen.findByRole("menuitemradio", {
-          name: /^Fast Lower latency/,
-        }),
-      );
-      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-      await Promise.resolve();
-    });
+    await selectFastMode();
 
     await waitFor(() => {
       expect(screen.getByPlaceholderText(/Ask Claude anything/)).toHaveProperty("disabled", true);
@@ -3974,13 +3982,7 @@ Running 1 Explore agent...
       message: { role: "assistant", content: "done" },
     });
 
-    renderInAppCommandScope(
-      <ClaudeTmuxChatTab
-        tabId="tab-1"
-        data={{ environmentId: "env-1", containerId: "container-1" }}
-        isActive
-      />,
-    );
+    await renderHydratedTab();
 
     const renderedMessages = lastVirtuosoProps?.data ?? [];
     expect(renderedMessages.map((message: { id: string }) => message.id)).toEqual([
@@ -4159,13 +4161,7 @@ Running 1 Explore agent...
       },
     );
 
-    renderInAppCommandScope(
-      <ClaudeTmuxChatTab
-        tabId="tab-1"
-        data={{ environmentId: "env-1", containerId: "container-1" }}
-        isActive
-      />,
-    );
+    await renderHydratedTab();
 
     const renderedMessages = lastVirtuosoProps?.data ?? [];
     expect(renderedMessages).toHaveLength(1);
@@ -4341,7 +4337,7 @@ Enter to select · Esc to cancel
     });
   });
 
-  test("restores unfinished plan feedback after the tmux tab remounts", () => {
+  test("restores unfinished plan feedback after the tmux tab remounts", async () => {
     appCommandStore(claudeTmuxStore).getState().setRunning(TMUX_STATE_KEY, true, {
       environmentId: "env-1",
       sessionId: "session-1",
@@ -4371,13 +4367,7 @@ Enter to select · Esc to cancel
     });
 
     view.unmount();
-    renderInAppCommandScope(
-      <ClaudeTmuxChatTab
-        tabId="tab-1"
-        data={{ environmentId: "env-1", containerId: "container-1" }}
-        isActive
-      />,
-    );
+    await renderHydratedTab();
 
     expect(
       (screen.getByPlaceholderText("What should Claude change?") as HTMLTextAreaElement).value,

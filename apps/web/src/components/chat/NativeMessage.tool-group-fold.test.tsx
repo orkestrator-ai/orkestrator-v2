@@ -17,8 +17,8 @@ import { NativeMessage } from "./NativeMessage";
 import { toolGroupEntryIndex } from "./NativeMessage.tool-group";
 
 afterEach(() => {
-  document.getSelection()?.removeAllRanges();
   cleanup();
+  document.getSelection()?.removeAllRanges();
 });
 
 let messageCounter = 0;
@@ -311,7 +311,7 @@ describe("folded tool group", () => {
       } else {
         const range = document.createRange();
         range.selectNodeContents(row);
-        document.getSelection()!.addRange(range);
+        act(() => document.getSelection()!.addRange(range));
         fireEvent(document, new Event("selectionchange"));
       }
       rerender(messageView(id, calls));
@@ -322,7 +322,7 @@ describe("folded tool group", () => {
       if (interaction === "focus") {
         act(() => control.blur());
       } else {
-        document.getSelection()!.removeAllRanges();
+        act(() => document.getSelection()!.removeAllRanges());
         fireEvent(document, new Event("selectionchange"));
       }
       expect(container.querySelector(".tool-group-fold-content")?.getAttribute("data-state")).toBe(
@@ -337,14 +337,14 @@ describe("folded tool group", () => {
     const { container, rerender } = renderInAppCommandScope(messageView(id, calls.slice(0, 2)));
     const range = document.createRange();
     range.selectNodeContents(screen.getByText("git status"));
-    document.getSelection()!.addRange(range);
+    act(() => document.getSelection()!.addRange(range));
     fireEvent(document, new Event("selectionchange"));
     rerender(messageView(id, calls));
     fireEvent.click(screen.getByRole("button", { name: /^Fold 3 tool calls:/ }));
     expect(container.querySelector(".tool-group-fold-content")?.getAttribute("data-state")).toBe(
       "closed",
     );
-    document.getSelection()!.removeAllRanges();
+    act(() => document.getSelection()!.removeAllRanges());
     fireEvent(document, new Event("selectionchange"));
     rerender(messageView(id, calls.slice(0, 2)));
     act(() => screen.getByText("git status").closest("button")!.focus());

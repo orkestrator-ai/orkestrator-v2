@@ -37,7 +37,7 @@ import { SidebarDragOverlay } from "./SidebarDragOverlay";
 import { SidebarEmptyState, SidebarReadError } from "./SidebarEmptyState";
 import { SortableProjectFolder } from "./SortableProjectFolder";
 import { SidebarRootDropZone } from "./SidebarRootDropZone";
-import { AddProjectDialog } from "@/components/projects/AddProjectDialog";
+import { LazyAddProjectDialog } from "@/components/projects/LazyAddProjectDialog";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
 import { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
 import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
@@ -1583,7 +1583,7 @@ export function HierarchicalSidebar() {
       <SidebarBottomBar stacked={compactActive} />
 
       {/* Add Project Dialog */}
-      <AddProjectDialog
+      <LazyAddProjectDialog
         open={showAddProjectDialog}
         onOpenChange={setShowAddProjectDialog}
         onAdd={handleAddProject}

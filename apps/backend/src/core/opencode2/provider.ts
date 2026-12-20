@@ -437,8 +437,17 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     return this.refused.has(requestId) ? "absent" : "unknown";
   }
 
+  /**
+   * A user's steer still waiting in the inbox is not delivered yet: a stop
+   * withdraws it (`withdrawUserSteers`), so confirming it there would clear
+   * the only receipt a Retry could use. It reads `unknown` until a run takes
+   * it (history) or a stop withdraws it (`absent`). Other steers survive a
+   * stop, so the inbox is evidence enough for them.
+   */
   async steerStatus(sessionId: string, requestId: string): Promise<ProviderSteerDispatchStatus> {
-    if (await this.hasEvidence(sessionId, requestId)) return "dispatched";
+    const evidence = await this.steerEvidence(sessionId, requestId);
+    if (evidence === "history" || evidence === "inbox") return "dispatched";
+    if (evidence === "withdrawable") return "unknown";
     return this.refused.has(requestId) ? "absent" : "unknown";
   }
 
@@ -871,6 +880,12 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         throw new ProviderUnavailableError("OpenCode 2.x run state is unavailable");
       }
       if (current.runId !== action.expectedRunId) return { outcome: "mismatch" };
+      // A retry of a steer this server already holds must not post it again:
+      // each post is a new input. One a run has taken is delivered; one still
+      // in the inbox stays unconfirmed until a run takes it or a stop withdraws it.
+      const evidence = await this.steerEvidence(sessionId, action.requestId);
+      if (evidence === "history") return { outcome: "applied", requestId: action.requestId };
+      if (evidence) return { outcome: "unknown", requestId: action.requestId };
       const id = mintOpenCode2InputId(this.now());
       let answer: unknown;
       try {
@@ -1087,6 +1102,21 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   /** The same id the session projection publishes as `turnRunId` (`session-state.ts`). */
   private currentRunId(sessionId: string): Promise<string> {
     return openCode2RunId(this.client, sessionId);
+  }
+
+  /** Where this steer's request id is held: taken by a run, or still in the inbox. */
+  private async steerEvidence(
+    sessionId: string,
+    requestId: string,
+  ): Promise<"history" | "inbox" | "withdrawable" | undefined> {
+    const [rows, inbox] = await Promise.all([
+      this.history(sessionId, OPENCODE2_EVIDENCE_SCAN_LIMIT),
+      this.client.listInbox(sessionId).catch((): OpenCode2InboxItem[] => []),
+    ]);
+    if (rows.some((row) => carriesRequest(row.metadata, requestId))) return "history";
+    const held = inbox.find((item) => carriesRequest(item.payload?.metadata, requestId));
+    if (!held) return undefined;
+    return userSteerRequestId(held.payload?.metadata) === requestId ? "withdrawable" : "inbox";
   }
 
   private async hasEvidence(sessionId: string, requestId: string): Promise<boolean> {

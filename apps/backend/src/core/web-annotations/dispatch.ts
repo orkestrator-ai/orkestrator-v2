@@ -1187,7 +1187,10 @@ export class WebAnnotationDispatchAdapter implements WebAnnotationDispatchPort {
         const queue = await this.storage.getPromptQueue(queueKey);
         const latch = queue?.dispatchError;
         if (latch && (latch.requestId === request.id || latch.messageId === request.id)) {
-          await this.storage.retryPromptQueueDispatch(queueKey);
+          await this.storage.retryPromptQueueDispatch(queueKey, {
+            requestId: latch.requestId,
+            messageFingerprint: latch.messageFingerprint,
+          });
           try {
             this.nativeAgents?.notifyPromptQueueChanged?.(queueKey);
           } catch {

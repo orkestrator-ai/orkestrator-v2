@@ -176,6 +176,8 @@ describe("usePromptQueueDispatchRecovery", () => {
         "retry_prompt_queue_dispatch",
         {
           queueKey: promptQueueKey("claude-tmux", "env:abc123:tab:tab-9"),
+          // The failure on screen, so a stale Retry changes nothing.
+          expected: { requestId: "req-1", messageFingerprint: "fingerprint-1" },
         },
       ],
     ]);

@@ -94,6 +94,7 @@ import {
   type StorageService,
   PendingNativeAgentDispatchError,
   PendingNativeAgentSteerError,
+  RecoverableDispatchChangedError,
 } from "../storage/index.js";
 import type { CheckoutChanges } from "../project-git-service.js";
 import type { DirectHistoryPageCacheLimits } from "./direct-history.js";
@@ -1177,6 +1178,7 @@ export {
   resolveAgentPlatformSettings,
   PendingNativeAgentDispatchError,
   PendingNativeAgentSteerError,
+  RecoverableDispatchChangedError,
   AmbiguousPromptDispatchError,
   createNativeAgentProvider,
   PromptRejectedError,

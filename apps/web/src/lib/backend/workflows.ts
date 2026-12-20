@@ -923,9 +923,11 @@ export function createWorkflowsApi(client: BackendClient) {
 
   async function retryPromptQueueDispatch<T = unknown>(
     queueKey: string,
+    /** The failure the caller showed; a queue now holding another one is returned unchanged. */
+    expected?: { requestId: string; messageFingerprint: string },
   ): Promise<PersistedPromptQueue<T> | null> {
     return asWebModel<PersistedPromptQueue<T> | null>(
-      native().retry_prompt_queue_dispatch({ queueKey }),
+      native().retry_prompt_queue_dispatch(expected ? { queueKey, expected } : { queueKey }),
     );
   }
 

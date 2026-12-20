@@ -25,11 +25,14 @@ import {
   QUEUE_RETRY_BASE_MS,
   QUEUE_RETRY_CEILING_MS,
   assertValidPromptAttachments,
+  PendingNativeAgentDispatchError,
+  PendingNativeAgentSteerError,
 } from "./service-shared.js";
 import {
   nativeAsyncQuestionItemId,
   type NativeAgentContextUsage,
 } from "@orkestrator/protocol/native-agent";
+import { promptQueueMessageMatches } from "../storage/index.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
 import { NativeQueueScheduling } from "./queue-scheduling.js";
 import { PromptRejectedError, ProviderUnavailableError } from "../agent-provider-contract.js";
@@ -659,6 +662,12 @@ export class NativeAgentPromptQueueDispatcher {
     )
       return;
 
+    // A steer parked for the user's Retry or Discard (one Stop withdrew, say)
+    // holds the queue: dispatch would refuse every prompt while it is parked,
+    // and counting those refusals parked the head with a class name as its
+    // error. Retry, Discard and a settled steer each wake the queue again.
+    if ((await this.storage.getNativeAgentSession(sessionStorageKey))?.pendingSteer) return;
+
     const head = queue.inFlight?.message ?? queue.messages[0];
     /*
      * Share the activity sweep's answer instead of reading the provider again.
@@ -834,7 +843,11 @@ export class NativeAgentPromptQueueDispatcher {
      * of which the user asked for, rather than parking the queue.
      */
     const restartInterrupted = status === "error" && interruption === "restart";
-    if (status !== "idle" && !goalTurn && !restartInterrupted) {
+    // Retry is the user's decision to try this message even if the provider
+    // still reports the last turn's failure. The revision check below also
+    // fences an edit or a reorder between this read and reservation.
+    const explicitRetry = status === "error" && promptQueueMessageMatches(head, queue.retryMessage);
+    if (status !== "idle" && !goalTurn && !restartInterrupted && !explicitRetry) {
       await this.deferQueue(queueKey, `provider session is ${status}`, queue.inFlight?.requestId, {
         /*
          * A terminal turn error is sticky until the next turn runs, and the
@@ -1012,6 +1025,19 @@ export class NativeAgentPromptQueueDispatcher {
           requestIdRetired: error.requestIdRetired,
         });
         this.clearQueueBackoff(queueKey);
+        return;
+      }
+      // Another request's parked steer or dispatch took the session between
+      // the check above and this send: nothing was sent, and nothing is wrong
+      // with this prompt. Hold it like a busy session, without an attempt.
+      if (
+        (error instanceof PendingNativeAgentSteerError ||
+          error instanceof PendingNativeAgentDispatchError) &&
+        error.pendingRequestId !== reservation.requestId
+      ) {
+        await this.returnUnsentHead(queueKey, sessionStorageKey, reservation);
+        this.queueAttempts.delete(queueKey);
+        this.queueRetryAt.set(queueKey, Date.now() + QUEUE_RETRY_BASE_MS);
         return;
       }
       // Keep the in-flight record durable. The same request id is retried after

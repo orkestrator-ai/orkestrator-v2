@@ -410,6 +410,11 @@ describe("a steer sent while a card is parked (to-do 7905 (retired) task 3)", ()
     expect(await p.activity(id)).toBe("idle");
     expect((await p.interactions.listPendingInteractions(id)).requests).toEqual([]);
     expect(server.sessions.get(id)!.inbox).toHaveLength(1);
+    // Still in the inbox, so still withdrawable: not yet delivered.
+    expect(await p.steerStatus(id, "stop-steer")).toBe("unknown");
+    // The next run takes it, and only then is it delivered.
+    await p.send(id, "the next prompt", { requestId: "after-stop" });
+    server.finishRun(id);
     expect(await p.steerStatus(id, "stop-steer")).toBe("dispatched");
   });
 });

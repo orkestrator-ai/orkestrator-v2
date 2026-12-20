@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:4d8e887e554a9729be8899ba623c20fbb5aac9f38ca53833ad5a72ed1957f4bf",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "expected": {
+          "additionalProperties": true,
+          "properties": {
+            "messageFingerprint": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": ["messageFingerprint", "requestId"],
+          "type": "object"
+        },
+        "queueKey": {
+          "type": "string"
+        }
+      },
+      "required": ["queueKey"],
+      "type": "object"
+    }
+  }
+}

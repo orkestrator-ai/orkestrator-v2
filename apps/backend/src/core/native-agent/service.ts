@@ -800,7 +800,7 @@ export class NativeAgentService {
       settleAmbiguousDispatch: (input, key, requestId, provider) =>
         this.promptDispatch.settleAmbiguousDispatch(input, key, requestId, provider),
       settleAmbiguousSteer: (input, key, requestId, provider) =>
-        this.promptDispatch.settleAmbiguousSteer(input, key, requestId, provider),
+        this.promptDispatch.settleAmbiguousSteer(input, key, requestId, provider, "background"),
     });
     this.launches = new NativeAgentLaunchActivityReconciler({
       storage,

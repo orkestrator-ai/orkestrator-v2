@@ -215,6 +215,17 @@ export class PendingNativeAgentSteerError extends Error {
   }
 }
 
+/**
+ * A recovery choice raced another client's Retry or Discard: the record the
+ * caller was shown is no longer the one parked. Nothing was sent.
+ */
+export class RecoverableDispatchChangedError extends Error {
+  constructor() {
+    super("The recoverable dispatch changed; refresh before retrying");
+    this.name = "RecoverableDispatchChangedError";
+  }
+}
+
 export function parseUpdateObject(value: unknown): JsonRecord {
   return isRecord(value) ? value : {};
 }

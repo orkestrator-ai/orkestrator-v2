@@ -222,7 +222,25 @@ the backend clears the unsent attempt and saves the original message under
 the same request ID. The tab replaces its provisional transcript row with the
 queue entry and can Auto-steer it just like a message queued while running.
 A missed steer's new turn can hit the same race and stays literal in the queue.
-Other conflicts and uncertain outcomes keep their existing recovery paths.
+When a provider confirms it withdrew a user's unconfirmed steer, a background
+refresh keeps the text available for Retry or Discard. OpenCode reports a
+user's steer that still waits in its inbox as unknown, not delivered: Stop can
+still withdraw it, so only a run taking it confirms it, and a Retry never
+posts it a second time. Only Retry sends a withdrawn steer's text as a new
+turn, subject to the same queue order and busy checks. Retry first records
+the replacement turn's request ID on the parked steer
+(`replacementRequestId`) and releases the steer only once that turn is
+journaled or queued; a refused or interrupted replacement keeps the steer,
+and the next Retry, even after a restart, sends the same ID. A steer
+restricted to its original turn cannot start a new one. While delivery
+remains uncertain, Retry still uses the original steer identity and run. A
+Retry that loses a race with another client's Retry or Discard answers
+`rejected` and sends nothing. A queued steer returns to its original slot on
+a miss; when that item was the queue's failed head, the same Retry also
+retries that failure, so the head can run. Delivery or discard clears only
+that item's queue error. While any steer is parked, the queue drain holds
+instead of sending (dispatch would refuse every prompt), and Retry, Discard
+or the steer settling wakes it.
 
 The busy refusals are each bridge's exact prompt-route wording
 (`SESSION_BUSY_PROMPT_REFUSALS` in `http-bridge/transport.ts`), plus the
@@ -251,12 +269,18 @@ delivered. Any edit drops the ID, and any other focused editor still holds.
 The saved draft is not consulted, since its saves lag the editor and can name
 an earlier submission. It is not deleted.
 
-A queue drain sends its head only to a session whose last turn reads idle.
+A queue drain normally sends its head when the last turn reads idle.
 If the same busy refusal reaches the drain, it restores the head in place
 for the next turn-end notification without counting a failed attempt.
 A terminal error holds the queue with back-off and then parks the head with
 the provider's explanation, so an at-capacity model cannot burn a whole
-queue. A turn a provider restart cut short (`status: "error"` with
+queue. Retry names the failure the user saw (its request ID and message
+fingerprint), and a queue that now holds a different failure is left as it
+is. Retry records the failed item's ID and fingerprint on the queue.
+That exact message can start a turn while the previous error is still visible,
+as a direct message or a missed user steer can. An edit, removal, delivery or
+new failure clears the retry. Older backends ignore the optional marker and
+may park the message again. A turn a provider restart cut short (`status: "error"` with
 `interruption: "restart"`, which the Claude and Codex bridges report) is not
 a model failure: the drain sends the head at once, as after an idle turn, so
 a prompt queued before the restart still goes out before one typed after it.

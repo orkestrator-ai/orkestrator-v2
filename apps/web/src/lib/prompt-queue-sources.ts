@@ -89,8 +89,8 @@ export async function retryAgentPromptQueueDispatch(
 ): Promise<void> {
   const source = sourceFor(agent, scope);
   if (!source) return;
-  await retryPromptQueueDispatch(source, sessionKey, (queueKey) =>
-    backendForScope(scope).retryPromptQueueDispatch(queueKey),
+  await retryPromptQueueDispatch(source, sessionKey, (queueKey, expected) =>
+    backendForScope(scope).retryPromptQueueDispatch(queueKey, expected),
   );
 }
 

@@ -121,7 +121,7 @@ export class StorageRepositories {
     this.reviews = new ReviewsRepository(context, files, this);
     this.nativeAgentSessions = new NativeAgentSessionsRepository(context, files, this);
     this.nativeAgentDeliveries = new NativeAgentDeliveries(context, files, this);
-    this.promptQueues = new PromptQueueStore(context, files, this);
+    this.promptQueues = new PromptQueueStore(context, files);
     this.promptQueueEdits = new PromptQueueEditsRepository(this, context);
     this.prompts = new PromptsRepository(context, files, this);
     this.diffReviews = new DiffReviews(context, files, this);

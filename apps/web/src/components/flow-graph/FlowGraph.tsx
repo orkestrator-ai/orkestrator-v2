@@ -335,8 +335,14 @@ function FlowNode({
         style={style}
         className={cn(
           "flex min-w-0 flex-col justify-center rounded-xl border px-3 py-3 text-left transition-[border-color,box-shadow,outline-color] outline outline-offset-[3px] outline-transparent focus-hairline",
-          // Keep iOS text selection from competing with the long-press menu.
-          "select-none",
+          // A long press opens the step's menu. The reported iPhone screenshot
+          // also showed selection handles on the title, and taps on menu items
+          // did nothing. `select-none` stops the text selection (the
+          // PipelineFlow touch spec checks it in mobile Chromium), and
+          // touch-callout stops Safari's own long-press callout, as on
+          // MessageShell's long-press target. No WebKit engine runs in CI, so
+          // the iOS behaviour itself is checked by hand.
+          "select-none [-webkit-touch-callout:none]",
           NODE_STATE_CLASS[node.state],
           node.placeholder && "opacity-55",
           node.superseded && "border-dashed opacity-60 grayscale",

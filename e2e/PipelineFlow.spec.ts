@@ -317,6 +317,20 @@ test("a long press on the Build title lets a single tap open its session", async
   await page.goto("/pipeline-flow?scenario=fanout");
   const title = node(page, "Build").locator("[data-flow-node-title]");
   await expect(node(page, "Build")).toHaveCSS("user-select", "none");
+  // The report came from an iPhone, and no WebKit engine runs here. Chromium
+  // drops the WebKit-only declarations from computed style, so check that the
+  // stylesheet still ships the ones Safari reads.
+  const css = await page.evaluate(async () => {
+    const texts = await Promise.all(
+      Array.from(document.styleSheets, async (sheet) =>
+        sheet.href ? (await fetch(sheet.href)).text() : (sheet.ownerNode?.textContent ?? ""),
+      ),
+    );
+    return texts.join("\n");
+  });
+  expect(css).toMatch(/\.select-none\s*\{[^}]*-webkit-user-select:\s*none/);
+  expect(css).toMatch(/-webkit-touch-callout\\:none\\\]\s*\{[^}]*-webkit-touch-callout:\s*none/);
+  await expect(node(page, "Build")).toHaveClass(/\[-webkit-touch-callout:none\]/);
   await title.evaluate((element) => element.scrollIntoView({ block: "center" }));
   const box = (await title.boundingBox())!;
   const cdp = await context.newCDPSession(page);

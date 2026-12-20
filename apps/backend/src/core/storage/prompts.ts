@@ -221,6 +221,12 @@ export function isFrozenPromptQueueMessage(message: unknown): boolean {
   return isRecord(message) && isRecord(message.origin) && isNonBlankString(message.origin.kind);
 }
 
+/** The parked failure a Retry was chosen for (`PersistedPromptQueue.dispatchError`). */
+export interface PromptQueueRetryExpectation {
+  requestId: string;
+  messageFingerprint: string;
+}
+
 export class PromptsRepository {
   constructor(
     private readonly context: StorageContext,
@@ -981,15 +987,36 @@ export class PromptsRepository {
     });
   }
 
-  async retryPromptQueueDispatch(queueKey: string): Promise<PersistedPromptQueue | null> {
+  /**
+   * The user's Retry of a parked queue. `expected` is the failure the caller
+   * saw: a queue that now holds another failure (another message, or an edited
+   * copy of the same one) is returned unchanged, so a stale Retry never grants
+   * a message the user did not choose the right to run past an error.
+   */
+  async retryPromptQueueDispatch(
+    queueKey: string,
+    expected?: PromptQueueRetryExpectation,
+  ): Promise<PersistedPromptQueue | null> {
     if (!isNonBlankString(queueKey)) {
       throw new Error("Prompt queue key must not be blank");
+    }
+    if (
+      expected !== undefined &&
+      (!isNonBlankString(expected.requestId) || !isNonBlankString(expected.messageFingerprint))
+    ) {
+      throw new Error("Expected prompt queue failure must name its request and fingerprint");
     }
     return this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
       return this.repos.promptQueues.updatePromptQueue<PersistedPromptQueue | null>(
         queueKey,
         (previous) => {
           if (!previous?.dispatchError) return { result: previous ?? null };
+          if (
+            expected &&
+            (previous.dispatchError.requestId !== expected.requestId ||
+              previous.dispatchError.messageFingerprint !== expected.messageFingerprint)
+          )
+            return { result: previous };
           const { dispatchError, ...withoutError } = previous;
           const { messageId, messageFingerprint } = dispatchError;
           // Only the backend can grant this exception to the terminal-error

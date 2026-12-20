@@ -48,9 +48,11 @@ import {
   isTransientDispatchRefusal,
   PendingNativeAgentDispatchError,
   PendingNativeAgentSteerError,
+  RecoverableDispatchChangedError,
   createHash,
   ProviderUnavailableError,
 } from "./service-shared.js";
+import { promptQueueMessageMatches } from "../storage/index.js";
 import {
   ORKESTRATOR_WORKSPACE_ID,
   stripCoordinatorContext,
@@ -657,6 +659,8 @@ export class NativeAgentPromptDispatch {
       // put the discarded request back on screen.
       this.host.projections.advanceProjectionEpoch(key);
       void this.host.projections.refreshProjectionState(input).catch(() => undefined);
+      // The parked record held the queue (`prompt-queue-dispatcher.ts`).
+      this.notifyQueue(`${input.agent}\0${input.logicalSessionKey}`);
     }
     return { discarded };
   }
@@ -742,9 +746,12 @@ export class NativeAgentPromptDispatch {
       if (session?.pendingSteer?.requestId !== requestId) {
         return session?.dispatchedRequestIds?.includes(requestId) ? "dispatched" : undefined;
       }
+      const pending = session.pendingSteer;
+      // Already proven absent and kept for its replacement turn: there is
+      // nothing for a passive read to learn from the provider.
+      if (mode === "background" && pending.replacementRequestId) return undefined;
       const provider = resolved ?? (await this.host.provider(input));
       if (!provider.steerStatus) return undefined;
-      const pending = session.pendingSteer;
       const status = await this.host.storage.reconcileNativeAgentSteer(key, requestId, async () => {
         const evidence = await provider.steerStatus!(session.providerSessionId, requestId);
         // Stop can withdraw a user's steer. A passive refresh must not erase
@@ -761,9 +768,249 @@ export class NativeAgentPromptDispatch {
       });
       if (status === "dispatched")
         await this.acknowledgeQueuedAsyncQuestionAnswer(input, requestId);
+      // The settled steer no longer holds the queue.
+      if (status) this.notifyQueue(`${input.agent}\0${input.logicalSessionKey}`);
       return status;
     } catch {
       return undefined;
+    }
+  }
+
+  /**
+   * Retry of a parked steer. The record is the only copy of its text, so it is
+   * released only once the text is somewhere else: delivered into its turn,
+   * back in the queue it came from, or (for a user's redirect that missed its
+   * turn) in the journal or the queue under its replacement turn's id.
+   */
+  private async retryRecoverableSteer(
+    input: NativeAgentProjectionInput & { requestId: string },
+    key: string,
+    pendingSteer: PersistedNativeAgentPendingSteer,
+  ): Promise<NativeAgentDispatchOutcome> {
+    const resolved = await this.host.resolveProjectionSession(input);
+    if (!resolved?.provider.performSessionAction || !resolved.provider.steerSupported) {
+      return { outcome: "rejected", error: `${input.agent} does not support steer` };
+    }
+    const qualified = await resolved.provider
+      .steerSupported(resolved.session.providerSessionId)
+      .catch(() => false);
+    if (!qualified) {
+      return {
+        outcome: "rejected",
+        error: `${input.agent} bridge does not support reliable steering; recovery remains parked`,
+      };
+    }
+    const queueKey = `${input.agent}\0${input.logicalSessionKey}`;
+    try {
+      return await this.retryQualifiedSteer(input, key, queueKey, resolved, pendingSteer);
+    } catch (error) {
+      // Another client's Retry or Discard won the session lease first.
+      if (error instanceof RecoverableDispatchChangedError) {
+        return { outcome: "rejected", error: error.message };
+      }
+      throw error;
+    } finally {
+      this.host.projections.invalidateProjection(key);
+      // A parked steer holds the queue (`prompt-queue-dispatcher.ts`); whatever
+      // this Retry settled, let the queue look again now.
+      this.notifyQueue(queueKey);
+    }
+  }
+
+  private async retryQualifiedSteer(
+    input: NativeAgentProjectionInput & { requestId: string },
+    key: string,
+    queueKey: string,
+    resolved: ResolvedProjectionSession,
+    pendingSteer: PersistedNativeAgentPendingSteer,
+  ): Promise<NativeAgentDispatchOutcome> {
+    const { provider } = resolved;
+    const providerSessionId = resolved.session.providerSessionId;
+    // A redirect the user typed that missed its turn becomes a turn of its
+    // own. Its record stays parked until that turn exists, under one id that
+    // survives a refusal, an error or a restart (`replacementRequestId`).
+    const handOff =
+      pendingSteer.origin === "user" &&
+      !pendingSteer.sourceQueue &&
+      pendingSteer.onMissedTurn !== "refuse";
+    const candidate = pendingSteer.turnRequestId ?? randomUUID();
+    // A failed queue head the user steered: if the steer misses, the head goes
+    // back to the queue, and this Retry is also the user's retry of that head.
+    const failedSource = pendingSteer.sourceQueue
+      ? await this.failedSteerSource(queueKey, input.requestId)
+      : undefined;
+    let missed: "idle" | "mismatch" | undefined;
+    let missedOnDispatch = false;
+    let replacement = pendingSteer.replacementRequestId;
+    if (handOff) {
+      const settled = await this.host.storage.handOffWithdrawnNativeAgentSteer(
+        key,
+        input.requestId,
+        candidate,
+        () =>
+          provider.steerStatus
+            ? provider.steerStatus(providerSessionId, input.requestId)
+            : Promise.resolve("unknown" as const),
+      );
+      if (settled.status === "dispatched")
+        return { outcome: "accepted", requestId: input.requestId };
+      if (settled.status === "changed") throw new RecoverableDispatchChangedError();
+      if (settled.status === "handoff") {
+        replacement = settled.pendingSteer.replacementRequestId;
+        missed = "idle";
+      }
+    } else {
+      const settlement = await this.settleAmbiguousSteer(input, key, input.requestId, provider);
+      if (settlement === "dispatched") {
+        return { outcome: "accepted", requestId: input.requestId };
+      }
+      if (settlement === "absent") {
+        missed = "idle";
+      } else if (
+        (await this.host.storage.getNativeAgentSession(key))?.pendingSteer?.requestId !==
+        input.requestId
+      ) {
+        // A concurrent discard or another client's successful retry must never
+        // recreate the steer.
+        throw new RecoverableDispatchChangedError();
+      }
+    }
+    if (!missed) {
+      const outcome = await this.dispatchPersistedSteer(
+        provider,
+        providerSessionId,
+        key,
+        pendingSteer,
+        { requirePending: true, ...(handOff ? { handOffMiss: candidate } : {}) },
+      );
+      if (outcome.outcome === "applied") {
+        await this.acknowledgeQueuedAsyncQuestionAnswer(input, input.requestId);
+        return { outcome: "accepted", requestId: input.requestId };
+      }
+      if (outcome.outcome === "unknown") {
+        return {
+          outcome: "unknown",
+          requestId: input.requestId,
+          error: "The steering instruction is still being reconciled.",
+        };
+      }
+      if (outcome.outcome === "rejected") {
+        return { outcome: "rejected", error: nativeAgentSteerRejectionMessage(outcome) };
+      }
+      missed = outcome.outcome === "mismatch" ? "mismatch" : "idle";
+      missedOnDispatch = true;
+      if (handOff) replacement = candidate;
+    }
+    if (pendingSteer.onMissedTurn === "refuse") {
+      return {
+        outcome: "rejected",
+        error: "The steering instruction missed its turn and was refused.",
+      };
+    }
+    // Missed its turn. A steer taken from the queue was put back there, and
+    // the queue sends it as the next turn: sending it here as well would
+    // deliver it twice.
+    if (pendingSteer.sourceQueue) {
+      // Its own earlier failure would park it there again. The user asked for
+      // it to run, so this is that head's retry, but only of that failure.
+      if (failedSource) await this.host.storage.retryPromptQueueDispatch(queueKey, failedSource);
+      return { outcome: "accepted", deliveredAs: "queued", requestId: input.requestId };
+    }
+    if (handOff && replacement) {
+      return this.deliverHandedOffSteer(resolved, key, input.requestId, pendingSteer.text, {
+        missed,
+        replacement,
+      });
+    }
+    // Mail and pipeline steers carry no user mark. Proven absent, they are
+    // not delivered; a turn that ended before they arrived still gets them.
+    if (!missedOnDispatch) {
+      return { outcome: "rejected", error: "The steering instruction was not delivered." };
+    }
+    const delivered = await this.deliverMissedSteer(
+      resolved,
+      pendingSteer.text,
+      missed,
+      pendingSteer.turnRequestId,
+    );
+    if (delivered.outcome === "applied") {
+      return {
+        outcome: "accepted",
+        requestId: delivered.requestId!,
+        ...(delivered.deliveredAs ? { deliveredAs: delivered.deliveredAs } : {}),
+      };
+    }
+    return {
+      outcome: "unknown",
+      requestId: delivered.requestId!,
+      error: "The steering instruction was sent as a new turn and is still being reconciled.",
+    };
+  }
+
+  /**
+   * Send a handed-off steer's text as its replacement turn, then release the
+   * steer. Anything that leaves the text neither journaled nor queued keeps the
+   * steer parked, so the next Retry tries the same id again.
+   */
+  private async deliverHandedOffSteer(
+    resolved: ResolvedProjectionSession,
+    key: string,
+    steerRequestId: string,
+    text: string,
+    handOff: { missed: "idle" | "mismatch"; replacement: string },
+  ): Promise<NativeAgentDispatchOutcome> {
+    let delivered: NativeAgentSessionActionOutcome;
+    try {
+      delivered = await this.deliverMissedSteer(
+        resolved,
+        text,
+        handOff.missed,
+        handOff.replacement,
+      );
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        outcome: "rejected",
+        error: `${reason} The steering instruction is kept: retry it or discard it.`,
+      };
+    }
+    await this.host.storage.finishNativeAgentSteerHandoff(key, steerRequestId);
+    if (delivered.outcome === "applied") {
+      return {
+        outcome: "accepted",
+        requestId: handOff.replacement,
+        ...(delivered.deliveredAs ? { deliveredAs: delivered.deliveredAs } : {}),
+      };
+    }
+    return {
+      outcome: "unknown",
+      requestId: handOff.replacement,
+      error: "The steering instruction was sent as a new turn and is still being reconciled.",
+    };
+  }
+
+  /** The failure of the queue item a steer holds, when that item is the one that failed. */
+  private async failedSteerSource(
+    queueKey: string,
+    requestId: string,
+  ): Promise<{ requestId: string; messageFingerprint: string } | undefined> {
+    const queue = await this.host.storage.getPromptQueue(queueKey).catch(() => null);
+    const failure = queue?.dispatchError;
+    if (
+      !failure ||
+      !queue.inFlight?.steer ||
+      queue.inFlight.requestId !== requestId ||
+      !promptQueueMessageMatches(queue.inFlight.message, failure)
+    )
+      return undefined;
+    return { requestId: failure.requestId, messageFingerprint: failure.messageFingerprint };
+  }
+
+  private notifyQueue(queueKey: string): void {
+    try {
+      this.host.notifyPromptQueueChanged(queueKey);
+    } catch {
+      // The drainer's periodic sweep is the safety net for a missed wake-up.
     }
   }
 
@@ -805,104 +1052,7 @@ export class NativeAgentPromptDispatch {
         error: "The recoverable dispatch changed; refresh before retrying",
       };
     }
-    if (pendingSteer) {
-      const resolved = await this.host.resolveProjectionSession(input);
-      if (!resolved?.provider.performSessionAction || !resolved.provider.steerSupported) {
-        return { outcome: "rejected", error: `${input.agent} does not support steer` };
-      }
-      const qualified = await resolved.provider
-        .steerSupported(resolved.session.providerSessionId)
-        .catch(() => false);
-      if (!qualified) {
-        return {
-          outcome: "rejected",
-          error: `${input.agent} bridge does not support reliable steering; recovery remains parked`,
-        };
-      }
-      const settlement = await this.settleAmbiguousSteer(
-        input,
-        key,
-        input.requestId,
-        resolved.provider,
-      );
-      if (settlement === "dispatched") {
-        this.host.projections.invalidateProjection(key);
-        return { outcome: "accepted", requestId: input.requestId };
-      }
-      // Only an explicit Retry plus proof of non-delivery can turn a
-      // withdrawn user steer into a new prompt. A concurrent discard or
-      // another client's successful retry must never recreate the steer.
-      if (
-        settlement !== "absent" &&
-        (await this.host.storage.getNativeAgentSession(key))?.pendingSteer?.requestId !==
-          input.requestId
-      ) {
-        this.host.projections.invalidateProjection(key);
-        return {
-          outcome: "rejected",
-          error: "The recoverable dispatch changed; refresh before retrying",
-        };
-      }
-      if (settlement === "absent" && !pendingSteer.sourceQueue && pendingSteer.origin !== "user") {
-        this.host.projections.invalidateProjection(key);
-        return { outcome: "rejected", error: "The steering instruction was not delivered." };
-      }
-      const outcome =
-        settlement === "absent"
-          ? { outcome: "idle" as const }
-          : await this.dispatchPersistedSteer(
-              resolved.provider,
-              resolved.session.providerSessionId,
-              key,
-              pendingSteer,
-              { requirePending: true },
-            );
-      this.host.projections.invalidateProjection(key);
-      if (outcome.outcome === "applied") {
-        await this.acknowledgeQueuedAsyncQuestionAnswer(input, input.requestId);
-        return { outcome: "accepted", requestId: input.requestId };
-      }
-      if (outcome.outcome === "unknown") {
-        return {
-          outcome: "unknown",
-          requestId: input.requestId,
-          error: "The steering instruction is still being reconciled.",
-        };
-      }
-      if (outcome.outcome === "rejected") {
-        return { outcome: "rejected", error: nativeAgentSteerRejectionMessage(outcome) };
-      }
-      if (pendingSteer.onMissedTurn === "refuse") {
-        return {
-          outcome: "rejected",
-          error: "The steering instruction missed its turn and was refused.",
-        };
-      }
-      // Missed its turn. A steer taken from the queue was put back there, and
-      // the queue sends it as the next turn: sending it here as well would
-      // deliver it twice.
-      if (pendingSteer.sourceQueue) {
-        return { outcome: "accepted", deliveredAs: "queued", requestId: input.requestId };
-      }
-      const delivered = await this.deliverMissedSteer(
-        resolved,
-        pendingSteer.text,
-        outcome.outcome === "mismatch" ? "mismatch" : "idle",
-        pendingSteer.turnRequestId,
-      );
-      if (delivered.outcome === "applied") {
-        return {
-          outcome: "accepted",
-          requestId: delivered.requestId!,
-          ...(delivered.deliveredAs ? { deliveredAs: delivered.deliveredAs } : {}),
-        };
-      }
-      return {
-        outcome: "unknown",
-        requestId: delivered.requestId!,
-        error: "The steering instruction was sent as a new turn and is still being reconciled.",
-      };
-    }
+    if (pendingSteer) return this.retryRecoverableSteer(input, key, pendingSteer);
     if (!pending) {
       return { outcome: "rejected", error: "There is no recoverable dispatch for this session" };
     }
@@ -1202,7 +1352,7 @@ export class NativeAgentPromptDispatch {
     providerSessionId: string,
     key: string,
     pending: PersistedNativeAgentPendingSteer,
-    options: { stillEligible?: () => boolean; requirePending?: boolean } = {},
+    options: { stillEligible?: () => boolean; requirePending?: boolean; handOffMiss?: string } = {},
   ): Promise<NativeAgentSessionActionOutcome> {
     if (!provider.performSessionAction) {
       throw new Error(`${provider.agent} does not support steer`);

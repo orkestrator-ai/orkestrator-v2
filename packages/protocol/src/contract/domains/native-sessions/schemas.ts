@@ -512,6 +512,13 @@ export const PendingSteerSchema = openRecord({
   /** Source reservation survives until delivery or definitive non-delivery. */
   sourceQueue: Schema.optional(Schema.Literal(true)),
   queueSettlement: Schema.optional(Schema.Literals(["applied", "restore", "discard"])),
+  /**
+   * Set by an explicit Retry once the provider proved a user steer never
+   * arrived: the id of the turn that carries its text instead. The steer is
+   * kept until that turn is journaled or queued, so a refused or interrupted
+   * replacement can be retried under the same id.
+   */
+  replacementRequestId: optionalString,
   createdAt: Schema.String,
 });
 export type PersistedNativeAgentPendingSteer = Mutable<typeof PendingSteerSchema.Type>;

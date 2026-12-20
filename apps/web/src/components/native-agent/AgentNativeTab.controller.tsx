@@ -202,6 +202,7 @@ import {
   attachmentsSteerByPath,
   queuedPromptSteerable,
   directSteerNotice,
+  recoveredSteerNotice,
   queuedSteerNote,
   shouldAutoSteer,
   steerRefusalNote,
@@ -4830,7 +4831,7 @@ export function SharedNativeAgentController({
       >
         <span>
           {actionableDispatch.kind === "steer"
-            ? `${label} could not confirm delivery of the steering instruction. Retry to resend it under the same request id, or discard it if it already ran.`
+            ? `${label} could not confirm delivery of the steering instruction. Retry checks whether it arrived: if its turn is still running it is resent under the same request id, and if it never arrived it is sent as a new turn or queued. Discard it if it already ran.`
             : `${label} could not confirm delivery of your last message. Retry to resend it under the same request id, or discard it if it already ran.`}
         </span>
         <div className="flex shrink-0 items-center gap-2">
@@ -4848,6 +4849,9 @@ export function SharedNativeAgentController({
                   if (outcome.outcome === "accepted") {
                     if (actionableDispatch.kind !== "steer") {
                       clearConfirmedDraft(actionableDispatch.requestId);
+                    } else {
+                      const notice = recoveredSteerNotice(outcome, label);
+                      if (notice) toast.info(notice.message);
                     }
                     setSendError(null);
                     removeOptimisticRequest(actionableDispatch.requestId);
@@ -5730,7 +5734,7 @@ export function SharedNativeAgentController({
                       : undefined
                   }
                   onRetryDispatch={async () => {
-                    await retryQueue();
+                    await retryQueue(projection.queue?.blocked);
                   }}
                 />
               ) : null}

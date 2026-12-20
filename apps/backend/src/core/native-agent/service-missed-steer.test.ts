@@ -307,9 +307,17 @@ describe("a steer that misses its turn", () => {
         const retry = () =>
           service.retryRecoverableDispatch({ ...identity, requestId: parked.requestId! });
         const results = await Promise.all([retry(), retry()]);
-        expect(results.filter((r) => r.outcome === "accepted")).toEqual([
-          expect.objectContaining({ deliveredAs: "queued" }),
-        ]);
+        // Whichever retry sees the record handed off delivers the same
+        // replacement id; a later one may find the record already gone.
+        const accepted = results.filter((r) => r.outcome === "accepted");
+        expect(accepted.length).toBeGreaterThan(0);
+        expect(new Set(accepted.map((r) => r.requestId)).size).toBe(1);
+        for (const result of accepted) expect(result).toMatchObject({ deliveredAs: "queued" });
+        for (const result of results.filter((r) => r.outcome !== "accepted"))
+          expect(result).toEqual({
+            outcome: "rejected",
+            error: "The recoverable dispatch changed; refresh before retrying",
+          });
         expect(stub.performSessionAction).toHaveBeenCalledTimes(1);
         expect(stub.send).not.toHaveBeenCalled();
         expect((await storage.getPromptQueue(queueKeyFor(identity)))?.messages).toEqual([

@@ -240,6 +240,32 @@ export function directSteerNotice(
   }
 }
 
+/**
+ * What a Retry of a parked steer did, when it did more than resend it into its
+ * own turn: a steer that never arrived (Stop withdrew it, or its turn ended
+ * first) goes out as a new turn or waits in the queue under a new id.
+ */
+export function recoveredSteerNotice(
+  outcome: { deliveredAs?: NativeAgentSteerDelivery },
+  label: string,
+): AutoSteerNotice {
+  switch (outcome.deliveredAs) {
+    case "new-turn":
+      return {
+        tone: "info",
+        message: `The steering instruction never reached its turn, so ${label} received it as a new turn.`,
+      };
+    case "queued":
+      return {
+        tone: "info",
+        message:
+          "The steering instruction never reached its turn, so it was queued as the next turn.",
+      };
+    default:
+      return null;
+  }
+}
+
 /** Keep the most recent 32 refusals; a confirmed transfer clears its old note. */
 export function updateSteerRefusals(
   current: ReadonlyMap<string, string>,

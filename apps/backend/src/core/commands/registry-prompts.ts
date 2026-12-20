@@ -196,8 +196,19 @@ export function registerPromptCommands(
       return result;
     },
   );
-  register(retryPromptQueueDispatchCommand, ({ queueKey }, { storage }) =>
-    storage.retryPromptQueueDispatch(asString(queueKey, "queueKey")),
+  register(retryPromptQueueDispatchCommand, ({ queueKey, expected }, { storage }) =>
+    storage.retryPromptQueueDispatch(
+      asString(queueKey, "queueKey"),
+      expected === undefined
+        ? undefined
+        : {
+            requestId: asString(expected.requestId, "expected.requestId"),
+            messageFingerprint: asString(
+              expected.messageFingerprint,
+              "expected.messageFingerprint",
+            ),
+          },
+    ),
   );
   register(
     reportMailDraftFocusCommand,

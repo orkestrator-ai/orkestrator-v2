@@ -25,6 +25,8 @@ import {
   QUEUE_RETRY_BASE_MS,
   QUEUE_RETRY_CEILING_MS,
   assertValidPromptAttachments,
+  PendingNativeAgentDispatchError,
+  PendingNativeAgentSteerError,
 } from "./service-shared.js";
 import {
   nativeAsyncQuestionItemId,
@@ -660,6 +662,12 @@ export class NativeAgentPromptQueueDispatcher {
     )
       return;
 
+    // A steer parked for the user's Retry or Discard (one Stop withdrew, say)
+    // holds the queue: dispatch would refuse every prompt while it is parked,
+    // and counting those refusals parked the head with a class name as its
+    // error. Retry, Discard and a settled steer each wake the queue again.
+    if ((await this.storage.getNativeAgentSession(sessionStorageKey))?.pendingSteer) return;
+
     const head = queue.inFlight?.message ?? queue.messages[0];
     /*
      * Share the activity sweep's answer instead of reading the provider again.
@@ -1017,6 +1025,19 @@ export class NativeAgentPromptQueueDispatcher {
           requestIdRetired: error.requestIdRetired,
         });
         this.clearQueueBackoff(queueKey);
+        return;
+      }
+      // Another request's parked steer or dispatch took the session between
+      // the check above and this send: nothing was sent, and nothing is wrong
+      // with this prompt. Hold it like a busy session, without an attempt.
+      if (
+        (error instanceof PendingNativeAgentSteerError ||
+          error instanceof PendingNativeAgentDispatchError) &&
+        error.pendingRequestId !== reservation.requestId
+      ) {
+        await this.returnUnsentHead(queueKey, sessionStorageKey, reservation);
+        this.queueAttempts.delete(queueKey);
+        this.queueRetryAt.set(queueKey, Date.now() + QUEUE_RETRY_BASE_MS);
         return;
       }
       // Keep the in-flight record durable. The same request id is retried after

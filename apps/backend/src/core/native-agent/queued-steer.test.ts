@@ -39,12 +39,15 @@ async function fixture(
       perform: ReturnType<typeof mock>;
       setStatus: (value: "dispatched" | "absent" | "unknown") => void;
       setResponse: (value: NativeAgentSessionActionOutcome | Error) => void;
+      setProviderStatus: (value: "running" | "idle" | "error") => void;
+      send: ReturnType<typeof createProviderStub>["send"];
     },
   ) => Promise<void>,
 ) {
   let status: "dispatched" | "absent" | "unknown" = "unknown";
   let response: NativeAgentSessionActionOutcome | Error = { outcome: "applied" };
-  const stub = createProviderStub("cursor", { status: async () => "running" });
+  let providerStatus: "running" | "idle" | "error" = "running";
+  const stub = createProviderStub("cursor", { status: async () => providerStatus });
   const perform = mock(async () => {
     if (response instanceof Error) throw response;
     return response;
@@ -69,6 +72,10 @@ async function fixture(
         setResponse: (value) => {
           response = value;
         },
+        setProviderStatus: (value) => {
+          providerStatus = value;
+        },
+        send: stub.send,
       });
     },
   );
@@ -96,6 +103,52 @@ describe("durable queue-to-steer handoff", () => {
       expect(await storage.reservePromptQueueHeadForDispatch(queueKey)).toMatchObject({
         message: tail,
       });
+    });
+  });
+
+  test("a Retry that finds a failed head's steer missed also retries that head, which drains", async () => {
+    await fixture(
+      async ({ service, storage, setResponse, setStatus, setProviderStatus, perform, send }) => {
+        await storage.reservePromptQueueHeadForDispatch(queueKey);
+        await storage.failPromptQueueDispatch(queueKey, item.requestId, "The model is at capacity");
+        setResponse({ outcome: "unknown" });
+        await service.steerQueuedPrompt({ ...identity, messageId: item.id });
+        setStatus("absent");
+        expect(
+          await service.retryRecoverableDispatch({ ...identity, requestId: item.requestId }),
+        ).toEqual({ outcome: "accepted", deliveredAs: "queued", requestId: item.requestId });
+        const queue = await storage.getPromptQueue(queueKey);
+        expect(queue?.messages).toEqual([item, tail]);
+        // The reported success is real: the head is no longer parked on its
+        // own earlier failure, and only it may run past that failure.
+        expect(queue?.dispatchError).toBeUndefined();
+        expect(queue?.retryMessage?.messageId).toBe(item.id);
+        expect(perform).toHaveBeenCalledTimes(1);
+
+        // The turn ends on the provider's sticky error; the head still goes.
+        setProviderStatus("error");
+        await service.drainPromptQueueForSession(identity);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0]?.[2]?.requestId).toBe(item.requestId);
+        expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([tail]);
+      },
+    );
+  });
+
+  test("a Retry whose steer of another message missed leaves the failed head parked", async () => {
+    await fixture(async ({ service, storage, setResponse, setStatus }) => {
+      await storage.reservePromptQueueHeadForDispatch(queueKey);
+      await storage.failPromptQueueDispatch(queueKey, item.requestId);
+      setResponse({ outcome: "unknown" });
+      await service.steerQueuedPrompt({ ...identity, messageId: tail.id });
+      setStatus("absent");
+      expect(
+        await service.retryRecoverableDispatch({ ...identity, requestId: tail.id }),
+      ).toMatchObject({ outcome: "accepted", deliveredAs: "queued" });
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.messages).toEqual([item, tail]);
+      expect(queue?.dispatchError?.messageId).toBe(item.id);
+      expect(queue?.retryMessage).toBeUndefined();
     });
   });
 

@@ -119,6 +119,7 @@ export {
   isPromptQueueMessageConflict,
   PROMPT_QUEUE_NEW_PUBLICATION_REFUSED,
   type PromptQueueReservation,
+  type PromptQueueRetryExpectation,
 } from "./prompts.js";
 export { RETIRED_REVIEW_ENVIRONMENT_GONE, type RetirementSchedule } from "./retired-features.js";
 export type { StorageService } from "./service.js";
@@ -147,6 +148,7 @@ export {
   parseUpdateObject,
   PendingNativeAgentDispatchError,
   PendingNativeAgentSteerError,
+  RecoverableDispatchChangedError,
   type ResourceChangeListener,
 } from "./shared-extra.js";
 export { AGENT_MODEL_CATALOG_MAX_AGE_MS } from "./shared-model-catalogs.js";

@@ -56,6 +56,23 @@ describe("unreadAcknowledgement", () => {
     ).toEqual({ kind: "environment" });
   });
 
+  test("a shown Claude tmux tab acknowledges its failure without a render receipt", () => {
+    const environment = { id: "env-1", unreadSessionKeys: [key("term"), key("native")] };
+    const shown = layout([
+      { tabs: [tab("term", { type: "claude-tmux" })], activeTabId: "term" },
+      { tabs: [tab("native")], activeTabId: "native" },
+    ]);
+    // No receipts at all: only the terminal is acknowledged by being shown.
+    expect(decide(environment, shown, "done", false, new Map())).toEqual({
+      kind: "sessions",
+      sessionKeys: [key("term")],
+    });
+    const hidden = layout([
+      { tabs: [tab("term", { type: "claude-tmux" }), tab("other")], activeTabId: "other" },
+    ]);
+    expect(decide(environment, hidden, "done", false, new Map())).toEqual({ kind: "none" });
+  });
+
   test("waits for the environment's tabs before deciding", () => {
     const environment = { id: "env-1", unreadSessionKeys: [key("a")] };
     expect(unreadAcknowledgement(environment, undefined, undefined).kind).toBe("pending");

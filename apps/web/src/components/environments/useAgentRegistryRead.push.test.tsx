@@ -42,7 +42,7 @@ afterEach(() => {
   for (const time of controlled.splice(0)) time.restore();
 });
 
-function waitingEntry(label: string): AgentRegistryEntry {
+function waitingEntry(label: string, interactionId = "request-1"): AgentRegistryEntry {
   return {
     projectId: "p1",
     environmentId: "env-1",
@@ -55,7 +55,7 @@ function waitingEntry(label: string): AgentRegistryEntry {
     tabOrdinal: 1,
     state: "waiting",
     pending: {
-      interactionId: "request-1",
+      interactionId,
       kind: "command-approval",
       label,
       since: 1_000,
@@ -86,10 +86,10 @@ function setup(mode?: "alerts") {
   });
   const windowScope = new WindowScope();
   const scope: NodeScope = windowScope.open({ role: "command", client });
-  const model = { label: "Needs approval" };
+  const model = { label: "Needs approval", interactionId: "request-1" };
   const read = mock(async (): Promise<AgentRegistrySnapshot> => ({
     generatedAt: "now",
-    entries: [waitingEntry(model.label)],
+    entries: [waitingEntry(model.label, model.interactionId)],
     environments: [],
   }));
   const events: Array<(immediate?: boolean) => void> = [];
@@ -162,6 +162,28 @@ describe("useAgentRegistryRead over push", () => {
     expect(h.recovery.pendingCount()).toBe(0);
     h.hide();
     expect(h.events).toHaveLength(0);
+  });
+
+  test("Alerts reads a replaced request from an attention frame alone, still without polling", async () => {
+    const h = setup("alerts");
+    await waitFor(() =>
+      expect(h.latest.value?.entries[0]?.pending?.interactionId).toBe("request-1"),
+    );
+    await h.connect();
+    await waitFor(() => expect(h.healthy()).toBe(true));
+    await h.settle();
+    // The provider swaps the request on a tab that stays waiting: no raw
+    // event fires, only the owner's attention frame.
+    h.model.interactionId = "request-2";
+    const before = h.read.mock.calls.length;
+    await h.frame(["attention"]);
+    await waitFor(() => expect(h.read.mock.calls.length).toBe(before + 1));
+    await waitFor(() =>
+      expect(h.latest.value?.entries[0]?.pending?.interactionId).toBe("request-2"),
+    );
+    await h.settle();
+    expect(h.pending.pendingCount()).toBe(0);
+    expect(h.recovery.pendingCount()).toBe(0);
   });
 
   test("remount reads the current prompt after missing a change while away", async () => {

@@ -24,9 +24,10 @@ export interface AgentSummarySource {
    * The node whose `environment` push topic announces this source's changes
    * (docs/architecture/push-events.md). While that subscription is healthy a
    * reader reads on its frames instead of on `subscribe`'s events, and slows
-   * its own refresh to the recovery poll. Absent: events and polls only.
+   * its own refresh to the recovery poll. Absent, or null while the node has
+   * no scope in this window: events and polls only.
    */
-  pushScope?: () => NodeScope;
+  pushScope?: () => NodeScope | null;
 }
 
 /** This window's own backend. */

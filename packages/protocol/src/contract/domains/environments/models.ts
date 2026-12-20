@@ -404,6 +404,14 @@ export const clientEnvironmentFields = {
   agentActivityState: Schema.optional(AgentActivityStateSchema),
   /** A native tab is waiting, even when another activity source is working. */
   hasWaitingNativeTab: Schema.optional(Schema.Boolean),
+  /**
+   * Claude tmux tabs showing a prompt that waits on the user, with when each
+   * prompt appeared, even while a sibling tab keeps the aggregate working.
+   * Backend-owned; at most 32, sorted by tab.
+   */
+  waitingTmuxTabs: Schema.optional(
+    mutableArray(Schema.Struct({ tabId: Schema.String, since: Schema.String })),
+  ),
   /** Last-write-wins timestamp for the aggregate activity snapshot. */
   agentActivityUpdatedAt: optionalString,
   createdFromCommit: optionalString,
@@ -503,6 +511,11 @@ export const clientEnvironmentFields = {
   unreadSessionKeys: Schema.optional(mutableArray(Schema.String)),
   /** Environment-wide work can remain unread alongside individual sessions. */
   unreadEnvironmentReason: Schema.optional(EnvironmentUnreadReasonSchema),
+  /**
+   * When the environment-wide `agent_failed` reason was last recorded, so a
+   * later failure is told apart from the same one. Cleared with the reason.
+   */
+  unreadEnvironmentFailureAt: optionalString,
   /** Bounded per-session reasons and the activity each session view must cover. */
   unreadSessionEntries: Schema.optional(
     mutableArray(

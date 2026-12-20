@@ -20,7 +20,13 @@ import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { nodeAgentSummarySource } from "@/lib/federation/node-environment-reads";
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { useAlertsStore, type AlertSource, type WindowAlert } from "@/stores/alertsStore";
+import {
+  subscribeAlertsAcrossWindows,
+  useAlertsStore,
+  type AlertErrorCause,
+  type AlertSource,
+  type WindowAlert,
+} from "@/stores/alertsStore";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useConfigStore } from "@/stores/configStore";
@@ -29,6 +35,13 @@ interface Owner {
   nodeId: BackendId | null;
   machine?: string;
 }
+
+/**
+ * A window focus re-reads sign-in status for a login made outside the app.
+ * Some platforms answer that by starting a CLI, and every connected machine
+ * has its own observer, so a focus refreshes each at most once a minute.
+ */
+export const ACCOUNT_FOCUS_REFRESH_MS = 60_000;
 
 function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () => void }) {
   const api = useScopeBackend();
@@ -82,7 +95,12 @@ function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () =>
           const missing = rows.filter(
             (account) => !account.isDefault && account.signedIn === false,
           );
-          const host = rows.find((account) => account.isDefault && account.isActive);
+          const host = rows.find((account) => account.isDefault);
+          // A switch to a named login leaves the host slot as it was. An alert
+          // already raised for it stays, with its decisions, until the host is
+          // seen signed in; an unused host never raises one.
+          if (host && !host.isActive)
+            return update(platform, missing, host.signedIn === true ? undefined : host.id);
           if (host && host.signedIn === false && !selected)
             return update(platform, missing, host.id);
           if (host && host.signedIn === false && selected?.includes(platform)) {
@@ -126,11 +144,18 @@ function AccountObserver({ nodeId, machine, onReady }: Owner & { onReady?: () =>
       ? subscribeNodeEvents(nodeId, subscriber)
       : subscribeCommandNodeEvents(subscriber);
     // A terminal login made outside the app may not announce an account change.
-    window.addEventListener("focus", refresh);
+    let focusedAt = Date.now();
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - focusedAt < ACCOUNT_FOCUS_REFRESH_MS) return;
+      focusedAt = now;
+      void refresh();
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       stopped = true;
       stop();
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", onFocus);
     };
   }, [api, enabled, loaded, nodeId, machine, onReady]);
   return null;
@@ -145,7 +170,14 @@ function sourceFor(
   { environment, project, nodeId, machine }: Issue,
   kind: "error" | "question",
   title: string,
-  details: { tabId?: string; interactionId?: string; failureAt?: string; since?: number } = {},
+  details: {
+    tabId?: string;
+    interactionId?: string;
+    failureAt?: string;
+    cause?: AlertErrorCause;
+    provisional?: true;
+    since?: number;
+  } = {},
 ): AlertSource {
   return {
     nodeId,
@@ -161,6 +193,8 @@ function sourceFor(
       tabId: details.tabId,
       interactionId: details.interactionId,
       failureAt: details.failureAt,
+      ...(details.cause ? { cause: details.cause } : {}),
+      ...(details.provisional ? { provisional: true as const } : {}),
     },
   };
 }
@@ -168,25 +202,30 @@ function sourceFor(
 function errors(issue: Issue): AlertSource[] {
   const env = issue.environment;
   const result: AlertSource[] = [];
+  // The environment's own failure and a failed agent turn are separate
+  // alerts: dismissing one never hides the other.
   if (env.status === "error" || env.lifecycleFailed || env.deleteFailure)
     result.push(
       sourceFor(
         issue,
         "error",
         env.deleteFailure ? "Environment deletion failed" : "Environment error",
+        { cause: env.deleteFailure ? "deletion" : "environment" },
       ),
     );
   const failed = env.alertTabs?.filter((tab) => tab.reason === "agent_failed");
   if (failed?.length || env.unreadReason === "agent_failed") {
     // A session's unread marker can outlast a restart. Keep its occurrence
-    // matched until the marker clears or another turn replaces it.
+    // matched until the marker clears or another turn replaces it. A failure
+    // no tab owns carries the owner's time for it, so a later one is new.
     for (const tab of failed?.length ? failed : [undefined]) {
-      if (!tab && result.length) continue;
+      const failureAt = tab ? tab.activityAt : env.environmentFailureAt;
       result.push({
         ...sourceFor(issue, "error", "Agent turn failed", {
           tabId: tab?.tabId,
-          failureAt: tab?.activityAt,
-          since: Date.parse(tab?.activityAt ?? ""),
+          failureAt,
+          cause: "turn",
+          since: Date.parse(failureAt ?? ""),
         }),
         settled: env.status !== "running",
       });
@@ -197,7 +236,10 @@ function errors(issue: Issue): AlertSource[] {
 
 function waiting(env: NodeEnvironmentSummary) {
   return (
-    env.status === "running" && (env.activity === "waiting" || env.hasWaitingNativeTab === true)
+    env.status === "running" &&
+    (env.activity === "waiting" ||
+      env.hasWaitingNativeTab === true ||
+      (env.waitingTmuxTabs?.length ?? 0) > 0)
   );
 }
 
@@ -219,32 +261,51 @@ function QuestionObserver({ issue }: { issue: Issue }) {
       row.nodeId === nodeId &&
       row.target.kind === "question" &&
       row.target.environmentId === environmentId;
-    const entries = registry?.entries.filter((entry) => entry.environmentId === environmentId);
-    if (!entries?.length) {
+    // The owner names each waiting tmux tab and when its prompt appeared, so
+    // a replaced prompt is a new alert. The registry names native requests.
+    const tmux = environment.waitingTmuxTabs ?? [];
+    const tmuxTabs = new Set(tmux.map((tab) => tab.tabId));
+    const entries =
+      registry?.entries.filter(
+        (entry) => entry.environmentId === environmentId && !tmuxTabs.has(entry.tabId),
+      ) ?? [];
+    const sources = [
+      ...tmux.map((tab) =>
+        sourceFor(issue, "question", "Waiting for your input", {
+          tabId: tab.tabId,
+          interactionId: `tmux:${tab.since}`,
+          since: Date.parse(tab.since),
+        }),
+      ),
+      ...entries.map((entry) =>
+        sourceFor(
+          issue,
+          "question",
+          entry.pending?.kind === "question"
+            ? "Question awaiting an answer"
+            : "Waiting for your input",
+          {
+            tabId: entry.tabId,
+            interactionId: entry.pending?.interactionId,
+            since: entry.pending?.since,
+          },
+        ),
+      ),
+    ];
+    if (!sources.length) {
       if (store.rows.some((row) => row.active && owns(row))) return;
+      // Until the registry names the tab, the bell's tab is only a guess: the
+      // registry's answer replaces it rather than adding a second alert.
       const tab = environment.alertTabs?.findLast((tab) => tab.reason !== "agent_failed");
       store.reconcile(owns, [
         sourceFor(issue, "question", "Waiting for your input", {
           tabId: tab?.tabId,
+          provisional: true,
           since: Date.parse(tab?.activityAt ?? environment.activityUpdatedAt ?? ""),
         }),
       ]);
       return;
     }
-    const sources = entries.map((entry) =>
-      sourceFor(
-        issue,
-        "question",
-        entry.pending?.kind === "question"
-          ? "Question awaiting an answer"
-          : "Waiting for your input",
-        {
-          tabId: entry.tabId,
-          interactionId: entry.pending?.interactionId,
-          since: entry.pending?.since,
-        },
-      ),
-    );
     store.reconcile(owns, sources);
   }, [nodeId, environment, environmentId, issue, registry]);
   return null;
@@ -296,6 +357,17 @@ export function AlertObserver() {
   useEffect(() => {
     if (complete && accountsReady && portalLoaded) useAlertsStore.getState().setReady();
   }, [complete, accountsReady, portalLoaded]);
+  useEffect(() => subscribeAlertsAcrossWindows(), []);
+  // A machine removed from the roster has no observer left to resolve its
+  // alerts. A disconnected one is still listed (unavailable) and keeps them.
+  const roster = usePortalState((state) => (state.rosterKnown ? state.nodes : null));
+  useEffect(() => {
+    if (!roster) return;
+    const listed = new Set<string>(roster.map((node) => node.nodeId));
+    useAlertsStore
+      .getState()
+      .reconcile((row) => row.nodeId !== null && !listed.has(row.nodeId), []);
+  }, [roster]);
   const local = useMemo(() => {
     const names = new Map(projects.map((project) => [project.id, project.name]));
     return environments.flatMap((record) => {

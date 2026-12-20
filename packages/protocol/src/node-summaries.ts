@@ -124,6 +124,16 @@ export interface NodeEnvironmentSummary {
     reason: "agent_failed" | "agent_question" | "agent_waiting";
     activityAt?: string;
   }[];
+  /**
+   * When an environment-wide agent failure (one no tab owns) was recorded, so
+   * a later failure is a new alert rather than the dismissed one.
+   */
+  environmentFailureAt?: string;
+  /**
+   * Claude tmux tabs waiting on the user and when each prompt appeared, kept
+   * apart from `activity`, which reports working while any sibling works.
+   */
+  waitingTmuxTabs?: { tabId: string; since: string }[];
   /** The error message stays on its owner. */
   lifecycleFailed?: true;
   environmentType?: string;
@@ -525,6 +535,21 @@ function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["ale
   return tabs.length ? tabs : undefined;
 }
 
+/** At most 32, as the owner writes them; anything malformed is dropped. */
+function waitingTmuxTabsFor(
+  raw: Record<string, unknown>,
+): NodeEnvironmentSummary["waitingTmuxTabs"] {
+  if (!Array.isArray(raw.waitingTmuxTabs)) return;
+  const tabs: NonNullable<NodeEnvironmentSummary["waitingTmuxTabs"]> = [];
+  for (const entry of raw.waitingTmuxTabs.slice(0, 32)) {
+    const tabId: unknown = entry?.tabId;
+    const since = summaryTimestamp(entry?.since);
+    if (typeof tabId !== "string" || !tabId || tabId.length > 2048 || !since) continue;
+    tabs.push({ tabId, since });
+  }
+  return tabs.length ? tabs : undefined;
+}
+
 export function toNodeEnvironmentSummary(
   nodeId: BackendId,
   raw: Record<string, unknown>,
@@ -537,6 +562,11 @@ export function toNodeEnvironmentSummary(
   const worktree = pathName(raw.worktreePath);
   const lastUserInteractionAt = summaryTimestamp(raw.lastUserInteractionAt);
   const alertTabs = alertTabsFor(raw);
+  const waitingTmuxTabs = waitingTmuxTabsFor(raw);
+  const environmentFailureAt =
+    raw.hasUnreadWork === true && raw.unreadEnvironmentReason === "agent_failed"
+      ? summaryTimestamp(raw.unreadEnvironmentFailureAt)
+      : undefined;
   return {
     ref,
     key: environmentKey(ref),
@@ -555,6 +585,8 @@ export function toNodeEnvironmentSummary(
     ...(lastUserInteractionAt ? { lastUserInteractionAt } : {}),
     hasUnreadWork: raw.hasUnreadWork === true,
     ...(alertTabs ? { alertTabs } : {}),
+    ...(waitingTmuxTabs ? { waitingTmuxTabs } : {}),
+    ...(environmentFailureAt ? { environmentFailureAt } : {}),
     ...(typeof raw.lifecycleError === "string" && raw.lifecycleError
       ? { lifecycleFailed: true as const }
       : {}),

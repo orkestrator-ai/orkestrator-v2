@@ -1192,14 +1192,29 @@ button):
   a tooltip.
 - The window's Alerts tab combines local environments and current machine
   summaries, including projects hidden by sidebar filters. A summary can
-  include a lifecycle failure flag and up to 32 tab references for waiting
-  or failed sessions. The question itself and error text stay out of these
-  fields. While an environment waits, Alerts reads the owner's registry on
-  subscription and changes to locate the tab and interaction. It does not
-  poll. Account changes and reconnects refresh the owner's sign-in status.
-  Reading or dismissing an alert is local to the window's stored history.
-  The active issue retains that choice until it clears or a new occurrence
-  replaces it. Alerts keeps the newest 500 resolved rows.
+  include a lifecycle failure flag with the time it was recorded
+  (`environmentFailureAt`), up to 32 tab references for waiting or failed
+  sessions, and up to 32 Claude tmux tabs showing a prompt with when each
+  prompt appeared (`waitingTmuxTabs`), listed even while a sibling tab keeps
+  the environment working. A failed tmux turn is attributed to its tab. The
+  question itself and error text stay out of these fields. While an
+  environment waits, Alerts reads the owner's registry on subscription and
+  on its push frames to locate the tab and interaction. It does not poll. A
+  remote machine's frames reach it only while that machine's scope is open
+  in the window; otherwise the next summary change triggers the read.
+  Account changes (Cursor's sign-in, sign-out and API key included),
+  reconnects and a window focus at most once a minute refresh the owner's
+  sign-in status. A signed-out host login keeps its alert after the user
+  switches to another account. A question shown before its tab is known
+  opens that tab once the registry names it, within 15 seconds, unless the
+  user goes elsewhere first. Reading or dismissing an alert is local to the
+  window's stored history, and windows merge each other's choices. The
+  active issue retains that choice until it clears or a new occurrence
+  replaces it; a read that briefly misses an issue does not bring a
+  dismissed one back. A machine removed from a roster that was read retires
+  its alerts. When a project's first environment read fails, Alerts says so
+  with a Retry instead of loading forever. Alerts keeps the newest 500
+  resolved rows.
 - A row that needs the user has a second line under its name
   (`EnvironmentAttentionLine`, decided by `environmentRowModel`'s `attention`),
   so a list of agents shows which one to open without opening each. A running,

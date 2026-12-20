@@ -196,6 +196,8 @@ export class TmuxSession {
     usage: [],
     prompt: null,
   };
+  /** When the prompt in {@link observation} appeared; cleared with it. */
+  private promptSince: string | undefined;
   private nextObservationAt = 0;
   /** Force the next scheduled capture to re-emit even if the pane is unchanged. */
   private forceNextObservation = false;
@@ -293,6 +295,15 @@ export class TmuxSession {
   activityState(): "idle" | "working" | "waiting" {
     if (this.busy) return "working";
     return this.observation.prompt ? "waiting" : "idle";
+  }
+
+  /**
+   * This tab's prompt while it waits on the user, and when that prompt first
+   * appeared: a replaced prompt is a new request even on the same tab.
+   */
+  waitingPrompt(): { tabId: string; since: string } | undefined {
+    if (this.activityState() !== "waiting" || !this.promptSince) return undefined;
+    return { tabId: this.tabId, since: this.promptSince };
   }
 
   /** Atomically reserves this fresh session's first user prompt for naming. */
@@ -1072,6 +1083,7 @@ export class TmuxSession {
 
     const previousPrompt = this.observation.prompt;
     this.observation = next;
+    if (promptChanged) this.promptSince = next.prompt ? next.observedAt : undefined;
     context.emit(claudeTmuxEvent, {
       kind: "observation",
       tab_id: this.tabId,
@@ -1181,7 +1193,12 @@ export class TmuxSession {
       void tmux.noteTurnFinished(context, this.environmentId);
     } else if (kind === "StopFailure") {
       void tmux
-        .noteTurnFailed(context, this.environmentId, `claude-tmux:${this.sessionId}:${event.id}`)
+        .noteTurnFailed(
+          context,
+          this.environmentId,
+          `claude-tmux:${this.sessionId}:${event.id}`,
+          this.tabId,
+        )
         .catch((error: unknown) => {
           log.warn("turn.failure-record-failed", {
             environmentId: this.environmentId,
@@ -2003,6 +2020,17 @@ export class TmuxSessionManager {
         return session;
     }
     return undefined;
+  }
+
+  /** The environment's tabs waiting on the user, whatever its siblings are doing. */
+  waitingTabs(environmentId: string): { tabId: string; since: string }[] {
+    const tabs: { tabId: string; since: string }[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.environmentId !== environmentId) continue;
+      const waiting = session.waitingPrompt();
+      if (waiting) tabs.push(waiting);
+    }
+    return tabs.sort((a, b) => (a.tabId < b.tabId ? -1 : a.tabId > b.tabId ? 1 : 0)).slice(0, 32);
   }
 
   activityState(environmentId: string): "idle" | "working" | "waiting" {

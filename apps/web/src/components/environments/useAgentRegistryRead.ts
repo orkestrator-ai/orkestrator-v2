@@ -115,8 +115,9 @@ function sameRead(left: RegistryRead | null, right: RegistryRead | null): boolea
  * backend's observer re-reads it for every view). While it is not healthy the
  * view keeps its events and its 15 s cadence.
  *
- * The window's Alerts observer also needs waiting tmux tab ids. It only
- * reads on subscription, invalidation and reconnect, with no polling.
+ * The window's Alerts observer also needs waiting tmux tab ids. It reads on
+ * subscription, invalidation, reconnect and the push frames above, and never
+ * polls: a replaced pending request reaches it as an `attention` frame.
  */
 export function useAgentRegistryRead(
   environmentId: string,
@@ -133,7 +134,7 @@ export function useAgentRegistryRead(
     snapshot: RegistryRead | null;
   }>();
 
-  const pushScope = alerts ? null : (source.pushScope?.() ?? null);
+  const pushScope = source.pushScope?.() ?? null;
   const refreshRef = useRef<((immediate?: boolean) => void) | null>(null);
   const onPushChange = useCallback((change: PushKeyChange) => {
     if (

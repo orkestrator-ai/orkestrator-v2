@@ -335,6 +335,8 @@ function FlowNode({
         style={style}
         className={cn(
           "flex min-w-0 flex-col justify-center rounded-xl border px-3 py-3 text-left transition-[border-color,box-shadow,outline-color] outline outline-offset-[3px] outline-transparent focus-hairline",
+          // Keep iOS text selection from competing with the long-press menu.
+          "select-none",
           NODE_STATE_CLASS[node.state],
           node.placeholder && "opacity-55",
           node.superseded && "border-dashed opacity-60 grayscale",

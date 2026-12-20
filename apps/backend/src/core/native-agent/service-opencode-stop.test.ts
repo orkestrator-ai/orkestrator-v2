@@ -8,7 +8,9 @@ import {
   addEnvironment,
   createStorage,
   refusingInvoke,
+  waitForCondition,
 } from "./service-projection-test-support.js";
+import { queueInternals } from "./service-test-collaborators.js";
 import { FakeOpenCode2Server } from "../opencode2/fake-server.test-support.js";
 import { OpenCode2Provider } from "../opencode2/provider.js";
 
@@ -161,11 +163,11 @@ describe("OpenCode stop with a pending-request reject the server refuses", () =>
 /**
  * A user steer whose acknowledgement was lost stays a pending steer in storage.
  * When it is still held behind a card, the stop withdraws it (#2250
- * (retired)), and OpenCode's answer for it becomes `absent`: the pending steer
- * clears and the next prompt runs alone, without the stopped redirect.
+ * (retired)), and OpenCode's answer for it becomes `absent`. Only an explicit
+ * Retry should send the withdrawn redirect as a new turn.
  */
 describe("OpenCode stop with an unconfirmed user steer held behind a card", () => {
-  test("the view names the parked run, and the withdrawn steer clears so the next prompt runs alone", async () => {
+  async function afterWithdrawal(action: "send" | "retry") {
     const root = await mkdtemp(join(tmpdir(), "ork-opencode-stop-unknown-"));
     const storage = await createStorage(root);
     await addEnvironment(storage);
@@ -222,25 +224,53 @@ describe("OpenCode stop with an unconfirmed user steer held behind a card", () =
       expect(server.sessions.get(providerSessionId)!.inbox).toEqual([]);
       expect(await provider.steerStatus!(providerSessionId, steerRequestId)).toBe("absent");
 
-      // The next prompt settles the pending steer as never delivered and runs.
-      await expect(
-        service.dispatchIntent({ ...identity, prompt: "the next prompt", requestId: "after-stop" }),
-      ).resolves.toEqual({ outcome: "accepted", requestId: "after-stop" });
+      let nextRequestId = "after-stop";
+      if (action === "retry") {
+        // Let the stop projection's background reconciliation finish before
+        // pressing Retry. A passive read cannot consume this decision.
+        await waitForCondition(() => queueInternals(service).settlingDispatches.size === 0);
+        expect((await service.getProjection(identity))?.recoverableDispatch?.requestId).toBe(
+          steerRequestId,
+        );
+        const retry = await service.retryRecoverableDispatch({
+          ...identity,
+          requestId: steerRequestId,
+        });
+        expect(retry).toMatchObject({ outcome: "accepted", deliveredAs: "new-turn" });
+        if (retry.outcome !== "accepted") throw new Error("expected acceptance");
+        nextRequestId = retry.requestId;
+      } else {
+        await expect(
+          service.dispatchIntent({
+            ...identity,
+            prompt: "the next prompt",
+            requestId: nextRequestId,
+          }),
+        ).resolves.toEqual({ outcome: "accepted", requestId: nextRequestId });
+      }
       const settled = await storage.getNativeAgentSession(key);
       expect(settled?.pendingSteer).toBeUndefined();
       expect(settled?.dispatchedRequestIds ?? []).not.toContain(steerRequestId);
-      expect(settled?.dispatchedRequestIds).toContain("after-stop");
+      expect(settled?.dispatchedRequestIds).toContain(nextRequestId);
       server.finishRun(providerSessionId);
       const texts = server.sessions
         .get(providerSessionId)!
         .rows.filter((row) => row.type === "user")
         .map((row) => String(row.text));
-      expect(texts).toEqual(["run a command", "the next prompt"]);
+      expect(texts).toEqual([
+        "run a command",
+        action === "retry" ? "held redirect" : "the next prompt",
+      ]);
     } finally {
       await service.shutdown();
       await provider.dispose?.();
       server.stop();
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }
+
+  test("the view names the parked run, and the withdrawn steer clears so the next prompt runs alone", () =>
+    afterWithdrawal("send"));
+  test("after withdrawal, retry the steer as a new turn exactly once", () =>
+    afterWithdrawal("retry"));
 });

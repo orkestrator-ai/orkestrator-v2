@@ -290,6 +290,7 @@ export class NativeAgentPromptDispatch {
           session.key,
           session.pendingSteer.requestId,
           provider,
+          "background",
         );
       if (session.pendingDispatch || session.pendingSteer)
         session = (await this.host.storage.getNativeAgentSession(session.key)) ?? session;
@@ -733,6 +734,7 @@ export class NativeAgentPromptDispatch {
     key: string,
     requestId: string,
     resolved?: NativeAgentRuntimeProvider,
+    mode: "background" | "interactive" = "interactive",
   ): Promise<"dispatched" | "absent" | undefined> {
     try {
       await this.host.storage.recoverPromptQueueSteer(key, requestId);
@@ -742,9 +744,21 @@ export class NativeAgentPromptDispatch {
       }
       const provider = resolved ?? (await this.host.provider(input));
       if (!provider.steerStatus) return undefined;
-      const status = await this.host.storage.reconcileNativeAgentSteer(key, requestId, () =>
-        provider.steerStatus!(session.providerSessionId, requestId),
-      );
+      const pending = session.pendingSteer;
+      const status = await this.host.storage.reconcileNativeAgentSteer(key, requestId, async () => {
+        const evidence = await provider.steerStatus!(session.providerSessionId, requestId);
+        // Stop can withdraw a user's steer. A passive refresh must not erase
+        // its only copy before Retry or Discard. Queue steers have a source
+        // to restore, and a new prompt can still release a withdrawn steer.
+        if (
+          evidence === "absent" &&
+          mode === "background" &&
+          pending.origin === "user" &&
+          pending.onMissedTurn !== "refuse"
+        )
+          return "unknown";
+        return evidence;
+      });
       if (status === "dispatched")
         await this.acknowledgeQueuedAsyncQuestionAnswer(input, requestId);
       return status;
@@ -815,24 +829,34 @@ export class NativeAgentPromptDispatch {
         this.host.projections.invalidateProjection(key);
         return { outcome: "accepted", requestId: input.requestId };
       }
+      // Only an explicit Retry plus proof of non-delivery can turn a
+      // withdrawn user steer into a new prompt. A concurrent discard or
+      // another client's successful retry must never recreate the steer.
       if (
-        settlement === "absent" ||
-        !(await this.host.storage.getNativeAgentSession(key))?.pendingSteer
+        settlement !== "absent" &&
+        (await this.host.storage.getNativeAgentSession(key))?.pendingSteer?.requestId !==
+          input.requestId
       ) {
         this.host.projections.invalidateProjection(key);
         return {
           outcome: "rejected",
-          error: pendingSteer.sourceQueue
-            ? "The steering instruction was not delivered. The prompt was returned to the queue."
-            : "The steering instruction was not delivered.",
+          error: "The recoverable dispatch changed; refresh before retrying",
         };
       }
-      const outcome = await this.dispatchPersistedSteer(
-        resolved.provider,
-        resolved.session.providerSessionId,
-        key,
-        pendingSteer,
-      );
+      if (settlement === "absent" && !pendingSteer.sourceQueue && pendingSteer.origin !== "user") {
+        this.host.projections.invalidateProjection(key);
+        return { outcome: "rejected", error: "The steering instruction was not delivered." };
+      }
+      const outcome =
+        settlement === "absent"
+          ? { outcome: "idle" as const }
+          : await this.dispatchPersistedSteer(
+              resolved.provider,
+              resolved.session.providerSessionId,
+              key,
+              pendingSteer,
+              { requirePending: true },
+            );
       this.host.projections.invalidateProjection(key);
       if (outcome.outcome === "applied") {
         await this.acknowledgeQueuedAsyncQuestionAnswer(input, input.requestId);
@@ -858,11 +882,7 @@ export class NativeAgentPromptDispatch {
       // the queue sends it as the next turn: sending it here as well would
       // deliver it twice.
       if (pendingSteer.sourceQueue) {
-        return {
-          outcome: "rejected",
-          error:
-            "The steering instruction missed its turn. The prompt was returned to the queue and is sent as the next turn.",
-        };
+        return { outcome: "accepted", deliveredAs: "queued", requestId: input.requestId };
       }
       const delivered = await this.deliverMissedSteer(
         resolved,
@@ -1144,7 +1164,7 @@ export class NativeAgentPromptDispatch {
       resolved.session.providerSessionId,
       resolved.key,
       pending,
-      stillEligible,
+      { stillEligible },
     );
     this.host.projections.invalidateProjection(resolved.key);
     return outcome;
@@ -1182,7 +1202,7 @@ export class NativeAgentPromptDispatch {
     providerSessionId: string,
     key: string,
     pending: PersistedNativeAgentPendingSteer,
-    stillEligible?: () => boolean,
+    options: { stillEligible?: () => boolean; requirePending?: boolean } = {},
   ): Promise<NativeAgentSessionActionOutcome> {
     if (!provider.performSessionAction) {
       throw new Error(`${provider.agent} does not support steer`);
@@ -1211,7 +1231,7 @@ export class NativeAgentPromptDispatch {
                 expectedRunId: pending.expectedRunId,
                 ...(pending.origin ? { origin: pending.origin } : {}),
               }),
-            stillEligible,
+            options,
           ),
         // A state read that starts before this steer must still see it when
         // it hands off its identity write (`progressive-session-state.ts`).

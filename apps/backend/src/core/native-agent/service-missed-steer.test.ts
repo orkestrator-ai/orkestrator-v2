@@ -86,6 +86,28 @@ describe("a steer that misses its turn", () => {
     );
   });
 
+  test("a missed steer starts a new turn even if the previous turn still reports an error", async () => {
+    const stub = steerProvider({ active: "idle", status: () => "error" });
+    await withService(
+      { prefix: "ork-missed-steer-error-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const identity = identityFor("after-error");
+        await service.ensureSession(identity);
+        const outcome = await service.performProjectionAction({
+          ...identity,
+          action: { kind: "steer", text: "Continue", turnRequestId: "retry-turn" },
+        });
+        expect(outcome).toEqual({
+          outcome: "applied",
+          deliveredAs: "new-turn",
+          requestId: "retry-turn",
+        });
+        expect(stub.send).toHaveBeenCalledTimes(1);
+        expect(await storage.getPromptQueue(queueKeyFor(identity))).toBeNull();
+      },
+    );
+  });
+
   test("is sent as a new turn when the provider answers that its turn ended", async () => {
     const stub = steerProvider({ active: "running", steer: async () => ({ outcome: "idle" }) });
     await withService(
@@ -263,6 +285,39 @@ describe("a steer that misses its turn", () => {
       );
     },
   );
+
+  test("two clients retrying a withdrawn steer enqueue it once behind a different turn", async () => {
+    const stub = steerProvider({
+      active: "running",
+      status: () => "running",
+      steer: async (requestId) => ({ outcome: "unknown", requestId }),
+    });
+    await withService(
+      { prefix: "ork-steer-withdrawn-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const identity = identityFor("retry-withdrawn");
+        await service.ensureSession(identity);
+        const parked = await service.performProjectionAction({
+          ...identity,
+          action: { kind: "steer", text: "Only once" },
+        });
+        expect(parked.outcome).toBe("unknown");
+        stub.provider.steerStatus = async () => "absent" as const;
+        expect(await service.promptReadiness(identity)).toBe("unavailable");
+        const retry = () =>
+          service.retryRecoverableDispatch({ ...identity, requestId: parked.requestId! });
+        const results = await Promise.all([retry(), retry()]);
+        expect(results.filter((r) => r.outcome === "accepted")).toEqual([
+          expect.objectContaining({ deliveredAs: "queued" }),
+        ]);
+        expect(stub.performSessionAction).toHaveBeenCalledTimes(1);
+        expect(stub.send).not.toHaveBeenCalled();
+        expect((await storage.getPromptQueue(queueKeyFor(identity)))?.messages).toEqual([
+          expect.objectContaining({ text: "Only once", command: { kind: "literal" } }),
+        ]);
+      },
+    );
+  });
 
   test("a parked steer whose retry finds the turn over becomes a new turn", async () => {
     let lose = true;

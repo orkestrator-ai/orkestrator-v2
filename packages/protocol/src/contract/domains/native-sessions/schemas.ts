@@ -251,6 +251,10 @@ export const PromptQueueSchema = openRecord({
       failedAt: Schema.String,
     }),
   ),
+  /** Explicit retry of this exact item may start a turn past the previous turn's error. */
+  retryMessage: Schema.optional(
+    openRecord({ messageId: Schema.String, messageFingerprint: Schema.String }),
+  ),
   /**
    * Bounded tombstones for backend-authored items that left `messages`
    * without being reserved (removed or replaced before dispatch).

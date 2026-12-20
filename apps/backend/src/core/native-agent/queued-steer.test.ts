@@ -81,6 +81,35 @@ async function reopened(storage: StorageService) {
 }
 
 describe("durable queue-to-steer handoff", () => {
+  test("steering a failed message releases its queue error only when it leaves the queue", async () => {
+    await fixture(async ({ service, storage, setResponse }) => {
+      await storage.reservePromptQueueHeadForDispatch(queueKey);
+      await storage.failPromptQueueDispatch(queueKey, item.requestId);
+      setResponse({ outcome: "idle" });
+      await service.steerQueuedPrompt({ ...identity, messageId: item.id });
+      expect((await storage.getPromptQueue(queueKey))?.dispatchError?.messageId).toBe(item.id);
+      setResponse({ outcome: "applied" });
+      await service.steerQueuedPrompt({ ...identity, messageId: item.id });
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.messages).toEqual([tail]);
+      expect(queue?.dispatchError).toBeUndefined();
+      expect(await storage.reservePromptQueueHeadForDispatch(queueKey)).toMatchObject({
+        message: tail,
+      });
+    });
+  });
+
+  test("steering a different message preserves the failed head", async () => {
+    await fixture(async ({ service, storage }) => {
+      await storage.reservePromptQueueHeadForDispatch(queueKey);
+      await storage.failPromptQueueDispatch(queueKey, item.requestId);
+      await service.steerQueuedPrompt({ ...identity, messageId: tail.id });
+      const queue = await storage.getPromptQueue(queueKey);
+      expect(queue?.messages).toEqual([item]);
+      expect(queue?.dispatchError?.messageId).toBe(item.id);
+    });
+  });
+
   test("a lost applied response cannot dispatch the item twice", async () => {
     await fixture(async ({ service, storage, perform }) => {
       await service.steerQueuedPrompt({ ...identity, messageId: item.id }); // caller loses this response
@@ -128,7 +157,17 @@ describe("durable queue-to-steer handoff", () => {
             ? { outcome, requestId: item.requestId, reason: "steer-not-recorded" }
             : { outcome },
         );
-        await service.retryRecoverableDispatch({ ...identity, requestId: item.requestId });
+        const retry = await service.retryRecoverableDispatch({
+          ...identity,
+          requestId: item.requestId,
+        });
+        if (outcome !== "rejected") {
+          expect(retry).toEqual({
+            outcome: "accepted",
+            deliveredAs: "queued",
+            requestId: item.requestId,
+          });
+        }
         const next = await reopened(storage);
         await next.recoverPromptQueueSteer(key, item.requestId);
         await next.recoverPromptQueueSteer(key, item.requestId);
@@ -137,6 +176,21 @@ describe("durable queue-to-steer handoff", () => {
       });
     });
   }
+
+  test("a queued steer confirmed absent on Retry returns to its slot without a second steer", async () => {
+    await fixture(async ({ service, storage, setResponse, setStatus, perform }) => {
+      setResponse({ outcome: "unknown" });
+      await service.steerQueuedPrompt({ ...identity, messageId: tail.id });
+      setStatus("absent");
+      expect(await service.retryRecoverableDispatch({ ...identity, requestId: tail.id })).toEqual({
+        outcome: "accepted",
+        deliveredAs: "queued",
+        requestId: tail.id,
+      });
+      expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([item, tail]);
+      expect(perform).toHaveBeenCalledTimes(1);
+    });
+  });
 
   test("absent reconciliation restores the reserved item with no mounted renderer", async () => {
     await fixture(async ({ service, storage, setResponse, setStatus, perform }) => {
@@ -248,6 +302,26 @@ describe("durable queue-to-steer handoff", () => {
       await sending;
       expect(await reconciling).toBe("dispatched");
       expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([tail]);
+    });
+  });
+
+  test("a retry waiting on the session lease cannot revive a discarded steer", async () => {
+    await fixture(async ({ storage, service, setResponse, perform }) => {
+      setResponse({ outcome: "unknown" });
+      const outcome = await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "Withdraw this" },
+      });
+      const pending = (await storage.getNativeAgentSession(key))!.pendingSteer!;
+      expect(outcome.requestId).toBe(pending.requestId);
+      await service.discardRecoverableDispatch({ ...identity, requestId: pending.requestId });
+      const retry = mock(async () => ({ outcome: "applied" as const }));
+      await expect(
+        storage.dispatchNativeAgentSteerOnce(key, pending, retry, { requirePending: true }),
+      ).rejects.toThrow("recoverable dispatch changed");
+      expect(retry).not.toHaveBeenCalled();
+      expect(perform).toHaveBeenCalledTimes(1);
+      expect((await storage.getNativeAgentSession(key))?.pendingSteer).toBeUndefined();
     });
   });
 

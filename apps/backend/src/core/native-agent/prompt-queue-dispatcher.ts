@@ -30,6 +30,7 @@ import {
   nativeAsyncQuestionItemId,
   type NativeAgentContextUsage,
 } from "@orkestrator/protocol/native-agent";
+import { promptQueueMessageMatches } from "../storage/index.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
 import { NativeQueueScheduling } from "./queue-scheduling.js";
 import { PromptRejectedError, ProviderUnavailableError } from "../agent-provider-contract.js";
@@ -834,7 +835,11 @@ export class NativeAgentPromptQueueDispatcher {
      * of which the user asked for, rather than parking the queue.
      */
     const restartInterrupted = status === "error" && interruption === "restart";
-    if (status !== "idle" && !goalTurn && !restartInterrupted) {
+    // Retry is the user's decision to try this message even if the provider
+    // still reports the last turn's failure. The revision check below also
+    // fences an edit or a reorder between this read and reservation.
+    const explicitRetry = status === "error" && promptQueueMessageMatches(head, queue.retryMessage);
+    if (status !== "idle" && !goalTurn && !restartInterrupted && !explicitRetry) {
       await this.deferQueue(queueKey, `provider session is ${status}`, queue.inFlight?.requestId, {
         /*
          * A terminal turn error is sticky until the next turn runs, and the

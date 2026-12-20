@@ -1,3 +1,4 @@
+import { promptQueueMessageMatches } from "./prompt-queue-store.js";
 import { promptQueueEditLease } from "@orkestrator/protocol/prompt-queue-edit";
 import { sameCoordinatorMachineFilter } from "@orkestrator/protocol/coordinator";
 import {
@@ -774,6 +775,12 @@ export class NativeAgentDeliveries {
         )
           return { result: undefined };
         const { inFlight, ...rest } = queue;
+        if (settlement !== "restore") {
+          if (promptQueueMessageMatches(inFlight.message, queue.dispatchError))
+            delete rest.dispatchError;
+          if (promptQueueMessageMatches(inFlight.message, queue.retryMessage))
+            delete rest.retryMessage;
+        }
         return {
           result: undefined,
           value: {
@@ -883,8 +890,9 @@ export class NativeAgentDeliveries {
     key: string,
     pendingSteer: PersistedNativeAgentPendingSteer,
     dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentSessionActionOutcome>,
-    stillEligible?: () => boolean,
+    options: { stillEligible?: () => boolean; requirePending?: boolean } = {},
   ): Promise<NativeAgentSessionActionOutcome> {
+    const { stillEligible, requirePending } = options;
     if (
       !isNonBlankString(key) ||
       !isNonBlankString(pendingSteer.requestId) ||
@@ -916,6 +924,11 @@ export class NativeAgentDeliveries {
       }
       if (session.dispatchedRequestIds?.includes(pendingSteer.requestId) && !session.pendingSteer) {
         return { outcome: "applied" };
+      }
+      // Recovery can race another client's Retry or Discard after its
+      // journal read. Only the original submission may create a receipt.
+      if (requirePending && session.pendingSteer?.requestId !== pendingSteer.requestId) {
+        throw new Error("The recoverable dispatch changed; refresh before retrying");
       }
       if (pendingSteer.sourceQueue && session.pendingSteer?.requestId !== pendingSteer.requestId)
         return { outcome: "mismatch" };

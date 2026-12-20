@@ -165,6 +165,24 @@ describe("StorageService prompt queues", () => {
     });
   });
 
+  test("a retry follows its unchanged message through a busy refusal and expires on edit or removal", async () => {
+    await withStorage(async (storage) => {
+      const queueKey = "codex\0env-e1:tab-1";
+      const item = { id: "row-1", requestId: "send-1", text: "Try again" };
+      for (const replacement of [[], [{ ...item, text: "Different" }]]) {
+        await storage.savePromptQueue(queueKey, "e1", [item]);
+        await storage.reservePromptQueueHeadForDispatch(queueKey);
+        await storage.failPromptQueueDispatch(queueKey, item.requestId);
+        await storage.retryPromptQueueDispatch(queueKey);
+        await storage.reservePromptQueueHeadForDispatch(queueKey);
+        await storage.returnUnsentPromptQueueHead(queueKey, item.requestId);
+        expect((await storage.getPromptQueue(queueKey))?.retryMessage?.messageId).toBe(item.id);
+        await storage.savePromptQueue(queueKey, "e1", replacement);
+        expect((await storage.getPromptQueue(queueKey))?.retryMessage).toBeUndefined();
+      }
+    });
+  });
+
   test("clears a rejection when the failed prompt is edited or removed", async () => {
     await withStorage(async (storage) => {
       await storage.savePromptQueue(KEY, "e1", [

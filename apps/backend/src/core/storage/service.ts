@@ -1498,13 +1498,13 @@ export class StorageService {
     key: string,
     pendingSteer: PersistedNativeAgentPendingSteer,
     dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentSessionActionOutcome>,
-    stillEligible?: () => boolean,
+    options: { stillEligible?: () => boolean; requirePending?: boolean } = {},
   ): Promise<NativeAgentSessionActionOutcome> {
     return this.repos.nativeAgentDeliveries.dispatchNativeAgentSteerOnce(
       key,
       pendingSteer,
       dispatch,
-      stillEligible,
+      options,
     );
   }
 

@@ -3,6 +3,8 @@ import { hasErrorCode } from "@orkestrator/protocol/contract/ipc-error";
 import { sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import { promptQueueEditLease } from "@orkestrator/protocol/prompt-queue-edit";
 import { nativeAgentJobReceiptIsActive } from "../models.js";
+import { CLAUDE_TMUX_QUEUE_PREFIX } from "./shared-records.js";
+import { promptQueueMessageMatches } from "./prompt-queue-store.js";
 import { promptQueueMessageFingerprint } from "./record-upgrades.js";
 import * as shared from "./shared.js";
 import {
@@ -820,7 +822,10 @@ export class PromptsRepository {
           if (!previous?.inFlight || previous.inFlight.requestId !== requestId) {
             return { result: previous ?? null };
           }
-          const { inFlight: _inFlight, ...withoutInFlight } = previous;
+          const { inFlight, ...withoutInFlight } = previous;
+          if (promptQueueMessageMatches(inFlight.message, previous.retryMessage)) {
+            delete withoutInFlight.retryMessage;
+          }
           const saved: PersistedPromptQueue = {
             ...withoutInFlight,
             updatedAt: nowIso(),
@@ -943,7 +948,7 @@ export class PromptsRepository {
           if (!previous?.inFlight || previous.inFlight.requestId !== requestId) {
             return { result: previous ?? null };
           }
-          const { inFlight, ...withoutInFlight } = previous;
+          const { inFlight, retryMessage: _retry, ...withoutInFlight } = previous;
           if (!isRecord(inFlight.message) || !isNonBlankString(inFlight.message.id)) {
             return { result: previous };
           }
@@ -985,9 +990,19 @@ export class PromptsRepository {
         queueKey,
         (previous) => {
           if (!previous?.dispatchError) return { result: previous ?? null };
-          const { dispatchError: _dispatchError, ...withoutError } = previous;
+          const { dispatchError, ...withoutError } = previous;
+          const { messageId, messageFingerprint } = dispatchError;
+          // Only the backend can grant this exception to the terminal-error
+          // hold. It must survive a restart, a busy refusal or a focused draft.
+          const retry =
+            !queueKey.startsWith(CLAUDE_TMUX_QUEUE_PREFIX) &&
+            (promptQueueMessageMatches(previous.inFlight?.message, dispatchError) ||
+              previous.messages.some((message) =>
+                promptQueueMessageMatches(message, dispatchError),
+              ));
           const saved: PersistedPromptQueue = {
             ...withoutError,
+            ...(retry ? { retryMessage: { messageId, messageFingerprint } } : {}),
             updatedAt: nowIso(),
             revision: previous.revision + 1,
           };

@@ -1190,6 +1190,16 @@ button):
   inactive and idle halos are hidden. Machine dots keep an outline and compact
   badges show the name. "Compact machine labels" reduces labels to the dot plus
   a tooltip.
+- The window's Alerts tab combines local environments and current machine
+  summaries, including projects hidden by sidebar filters. A summary can
+  include a lifecycle failure flag and up to 32 tab references for waiting
+  or failed sessions. The question itself and error text stay out of these
+  fields. While an environment waits, Alerts reads the owner's registry on
+  subscription and changes to locate the tab and interaction. It does not
+  poll. Account changes and reconnects refresh the owner's sign-in status.
+  Reading or dismissing an alert is local to the window's stored history.
+  The active issue retains that choice until it clears or a new occurrence
+  replaces it. Alerts keeps the newest 500 resolved rows.
 - A row that needs the user has a second line under its name
   (`EnvironmentAttentionLine`, decided by `environmentRowModel`'s `attention`),
   so a list of agents shows which one to open without opening each. A running,

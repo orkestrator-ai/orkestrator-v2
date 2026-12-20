@@ -4,8 +4,8 @@
  * A command node keeps a live read model of each connected node's projects
  * and environments and serves it to clients (`get_node_summaries`). These
  * are the bounded projections of a node's ordinary summary reads
- * (`get_projects`, `get_environment_snapshots`): names, status and activity
- * only, never transcripts, prompts, paths or credentials. Summary reads ask
+ * (`get_projects`, `get_environment_snapshots`): names, status, activity and
+ * tab references, never transcripts, prompts, paths or credentials. Summary reads ask
  * for {@link NODE_SUMMARY_ENVIRONMENT_READ_ARGS}, which adds the node's PR
  * monitor health, live pipeline membership, agent-mail counts and Docker
  * availability to each environment. The search fields
@@ -118,6 +118,14 @@ export interface NodeEnvironmentSummary {
    * machines whose records predate it.
    */
   unreadReason?: NodeUnreadReason;
+  /** Only navigation metadata, including failures hidden by a higher-priority bell. */
+  alertTabs?: {
+    tabId: string;
+    reason: "agent_failed" | "agent_question" | "agent_waiting";
+    activityAt?: string;
+  }[];
+  /** The error message stays on its owner. */
+  lifecycleFailed?: true;
   environmentType?: string;
   /** Last segment of the environment's worktree path, for search. */
   worktreeName?: string;
@@ -485,6 +493,38 @@ export function isNodeUnreadReason(value: unknown): value is NodeUnreadReason {
   return (NODE_UNREAD_REASONS as readonly unknown[]).includes(value);
 }
 
+/** As in the owner's unread-session list, at most 32 logical sessions. */
+function alertTabsFor(raw: Record<string, unknown>): NodeEnvironmentSummary["alertTabs"] {
+  if (raw.hasUnreadWork !== true) return;
+  const prefix = `env-${raw.id}:`;
+  const entries = Array.isArray(raw.unreadSessionEntries)
+    ? raw.unreadSessionEntries.slice(-32)
+    : Array.isArray(raw.unreadSessionKeys)
+      ? raw.unreadSessionKeys.slice(-32).map((sessionKey) => ({
+          sessionKey,
+          reason: raw.unreadReason,
+          activityAt: raw.lastActivityAt,
+        }))
+      : [];
+  const tabs: NonNullable<NodeEnvironmentSummary["alertTabs"]> = [];
+  for (const entry of entries) {
+    const key: unknown = entry?.sessionKey;
+    const reason: unknown = entry?.reason;
+    if (
+      typeof key !== "string" ||
+      !key.startsWith(prefix) ||
+      key.length <= prefix.length ||
+      key.length > 2048
+    )
+      continue;
+    if (reason !== "agent_failed" && reason !== "agent_question" && reason !== "agent_waiting")
+      continue;
+    const activityAt = summaryTimestamp(entry.activityAt);
+    tabs.push({ tabId: key.slice(prefix.length), reason, ...(activityAt ? { activityAt } : {}) });
+  }
+  return tabs.length ? tabs : undefined;
+}
+
 export function toNodeEnvironmentSummary(
   nodeId: BackendId,
   raw: Record<string, unknown>,
@@ -496,6 +536,7 @@ export function toNodeEnvironmentSummary(
   const deletingStep = environmentDeletionStep(raw);
   const worktree = pathName(raw.worktreePath);
   const lastUserInteractionAt = summaryTimestamp(raw.lastUserInteractionAt);
+  const alertTabs = alertTabsFor(raw);
   return {
     ref,
     key: environmentKey(ref),
@@ -513,6 +554,10 @@ export function toNodeEnvironmentSummary(
       : {}),
     ...(lastUserInteractionAt ? { lastUserInteractionAt } : {}),
     hasUnreadWork: raw.hasUnreadWork === true,
+    ...(alertTabs ? { alertTabs } : {}),
+    ...(typeof raw.lifecycleError === "string" && raw.lifecycleError
+      ? { lifecycleFailed: true as const }
+      : {}),
     ...(raw.hasWaitingNativeTab === true ? { hasWaitingNativeTab: true } : {}),
     ...(raw.hasUnreadWork === true && isNodeUnreadReason(raw.unreadReason)
       ? { unreadReason: raw.unreadReason }

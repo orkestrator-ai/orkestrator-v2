@@ -64,7 +64,7 @@ function waitingEntry(label: string): AgentRegistryEntry {
   };
 }
 
-function setup() {
+function setup(mode?: "alerts") {
   const pending = installControlledTimeout(PENDING_REFRESH_MS, { label: "pending refresh" });
   const recovery = installControlledTimeout(PUSH_RECOVERY_POLL_MS, { label: "recovery poll" });
   controlled.push(pending, recovery);
@@ -105,7 +105,7 @@ function setup() {
   };
   const latest: { value: RegistryRead | null } = { value: null };
   function Probe() {
-    const value = useAgentRegistryRead("env-1", true, source, { includePending: true });
+    const value = useAgentRegistryRead("env-1", true, source, { includePending: true, mode });
     useLayoutEffect(() => {
       latest.value = value;
     }, [value]);
@@ -151,6 +151,19 @@ function setup() {
 }
 
 describe("useAgentRegistryRead over push", () => {
+  test("Alerts responds to invalidations without scheduling a pending or recovery poll", async () => {
+    const h = setup("alerts");
+    await waitFor(() => expect(h.latest.value?.entries[0]?.pending?.label).toBe("Needs approval"));
+    h.model.label = "Needs input";
+    act(() => h.events[0]!(true));
+    await waitFor(() => expect(h.latest.value?.entries[0]?.pending?.label).toBe("Needs input"));
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(h.pending.pendingCount()).toBe(0);
+    expect(h.recovery.pendingCount()).toBe(0);
+    h.hide();
+    expect(h.events).toHaveLength(0);
+  });
+
   test("remount reads the current prompt after missing a change while away", async () => {
     const h = setup();
     await h.connect();

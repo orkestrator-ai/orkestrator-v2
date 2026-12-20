@@ -413,3 +413,32 @@ test("an environment summary is the same with or without the opening prompt", ()
   expect(withMarker).toEqual(bare);
   expect(JSON.stringify(withPrompt)).not.toContain("Build the whole thing");
 });
+
+test("alerts project only bounded tab references, including a failure behind another bell", () => {
+  const raw = {
+    id: "e",
+    projectId: "p",
+    status: "running",
+    hasUnreadWork: true,
+    lifecycleError: "private error text",
+    unreadReason: "agent_question",
+    unreadSessionEntries: [
+      { sessionKey: "env-e:agent:one", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
+      { sessionKey: "env-e:two", reason: "agent_question" },
+      { sessionKey: "env-e:three", reason: "agent_finished" },
+      { sessionKey: "env-other:four", reason: "agent_failed" },
+      { sessionKey: "env-e:" + "x".repeat(2048), reason: "agent_failed" },
+      null,
+    ],
+  };
+  const summary = toNodeEnvironmentSummary("bk_test" as BackendId, raw);
+  expect(summary?.alertTabs).toEqual([
+    { tabId: "agent:one", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
+    { tabId: "two", reason: "agent_question" },
+  ]);
+  expect(summary?.lifecycleFailed).toBe(true);
+  expect(JSON.stringify(summary)).not.toContain("private error text");
+  expect(
+    toNodeEnvironmentSummary("bk_test" as BackendId, { ...raw, hasUnreadWork: false })?.alertTabs,
+  ).toBeUndefined();
+});

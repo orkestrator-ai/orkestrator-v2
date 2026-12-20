@@ -1,7 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { X, RefreshCw, GitPullRequest } from "lucide-react";
+import type { ReactNode } from "react";
+import { X, RefreshCw, GitPullRequest, FolderTree, TriangleAlert } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -30,7 +31,32 @@ interface FilesPanelHeaderProps {
   onChooseDiffBase?: () => void;
 }
 
-const TAB_TRIGGER_CLASS = "shrink-0 px-2.5 text-xs";
+function PanelTab({
+  value,
+  label,
+  children,
+  className,
+}: {
+  value: FilesPanelTab;
+  label: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <Tooltip>
+      {/* Radix tooltips and tabs both own data-state. Keep the trigger on its own element. */}
+      <TooltipTrigger asChild>
+        <span className="inline-flex shrink-0">
+          <TabsTrigger value={value} className={cn("shrink-0 px-2 text-xs", className)}>
+            <span className="sr-only">{label}</span>
+            {children}
+          </TabsTrigger>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 export function FilesPanelHeader({
   onRefresh,
@@ -84,14 +110,23 @@ export function FilesPanelHeader({
           <ContextMenu>
             <ContextMenuTrigger asChild disabled={!changeEnvironmentId || !onChooseDiffBase}>
               <span className="inline-flex">
-                <TabsTrigger value="changes" className={cn(TAB_TRIGGER_CLASS, "group/changes")}>
-                  Changes
+                <PanelTab value="changes" label="Changes" className="group/changes">
+                  <svg
+                    aria-hidden
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    className="size-4"
+                  >
+                    <path d="M12 3 2.5 20h19Z" />
+                  </svg>
                   {changesCount !== null && (changesCount === "?" || changesCount > 0) && (
-                    <span className="ml-1.5 rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-foreground group-data-[state=active]/changes:bg-black/20 group-data-[state=active]/changes:text-current">
+                    <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-foreground group-data-[state=active]/changes:bg-black/20 group-data-[state=active]/changes:text-current">
                       {changesCount}
                     </span>
                   )}
-                </TabsTrigger>
+                </PanelTab>
               </span>
             </ContextMenuTrigger>
             <ContextMenuContent>
@@ -107,24 +142,22 @@ export function FilesPanelHeader({
               )}
             </ContextMenuContent>
           </ContextMenu>
-          <TabsTrigger value="all-files" className={TAB_TRIGGER_CLASS}>
-            All files
-          </TabsTrigger>
-          <TabsTrigger value="pull-requests" className={TAB_TRIGGER_CLASS} title="Pull requests">
-            <GitPullRequest className="size-3.5" />
-            PRs
-          </TabsTrigger>
+          <PanelTab value="all-files" label="All files">
+            <FolderTree aria-hidden />
+          </PanelTab>
+          <PanelTab value="pull-requests" label="Pull requests">
+            <GitPullRequest aria-hidden />
+          </PanelTab>
+          <PanelTab value="alerts" label="Alerts">
+            <TriangleAlert aria-hidden />
+          </PanelTab>
           {pullRequestTabs.map((tab) => {
             const label = `${tab.ref.owner}/${tab.ref.repo} #${tab.ref.number}${tab.title ? ` · ${tab.title}` : ""}`;
-            const value = `pull-request:${tab.key}`;
+            const value = `pull-request:${tab.key}` as const;
             const selected = shownTab === value;
             return (
               <div key={tab.key} className="relative flex shrink-0 items-center">
-                <TabsTrigger
-                  value={value}
-                  className={`${TAB_TRIGGER_CLASS} gap-1 pr-6`}
-                  title={label}
-                >
+                <PanelTab value={value} className="pr-6" label={label}>
                   {tab.state ? (
                     <PullRequestStateIcon
                       state={tab.state}
@@ -134,8 +167,7 @@ export function FilesPanelHeader({
                   ) : (
                     <GitPullRequest className="size-3.5" />
                   )}
-                  #{tab.ref.number}
-                </TabsTrigger>
+                </PanelTab>
                 <button
                   type="button"
                   aria-label={`Close ${label}`}

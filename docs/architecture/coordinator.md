@@ -255,6 +255,16 @@ connects, and connecting is what starts the bridge. A second failure records
 itself again. Opening the panel (`ensure_project_coordinator`) never clears the
 error, so a reload cannot hide it.
 
+### Restarting one conversation
+
+Choose **Restart backend…** from the main or side agent tab menu to recover
+an unresponsive conversation. After confirmation, `restart_coordinator_backend`
+uses that conversation's runtime ID to stop its bridge, revoke its control
+credential and replace its provider. The tab, provider session mapping and
+delegations survive. The other tabs and worker environments keep running.
+The workspace must be ready and the assigned platform allowed. A conversation
+with a startup error can also restart this way.
+
 ### Reading while paused, after a failed start, or with its platform unavailable
 
 A paused coordinator, a conversation that failed to start, or one whose platform

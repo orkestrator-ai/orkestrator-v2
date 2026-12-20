@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
+import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import type { ProcessTreeChild } from "./process-tree.js";
+import { BackendRuntime } from "./backend-runtime.js";
+import {
+  resolveContainerOwnership,
+  resetContainerOwnershipCache,
+} from "./containers/lifecycle-service.js";
+import { dockerOwnerNamespace } from "./containers/ownership.js";
+import { CoordinatorService } from "./coordinator/service.js";
+import { NativeAgentService, nativeAgentSessionStorageKey } from "./native-agent/service.js";
+import {
+  createProviderStub,
+  refusingInvoke,
+} from "./native-agent/service-projection-test-support.js";
+import { createPublicApiHarness, type PublicApiHarness } from "./public-api/test-support.js";
+import { createEnvironment, createProject } from "./storage/service.js";
+import type { CommandContext } from "./commands/index.js";
+import { stopEnvironmentOnce } from "./commands/environment.js";
+import { restartEnvironmentBackend } from "./restart-backend.js";
+
+let harness: PublicApiHarness;
+let context: CommandContext;
+let projectId: string;
+let canTerminate = true;
+const terminate = mock(async (_child: ProcessTreeChild) => canTerminate);
+const started = mock((_environmentId: string, _agent: string) => {});
+function own(key: string, number: number) {
+  const child = { pid: fakePid(number) } as ChildProcessWithoutNullStreams;
+  context.runtime.localServers.adoptProcess(key, child);
+  return child;
+}
+beforeEach(async () => {
+  harness = await createPublicApiHarness();
+  const { storage } = harness;
+  const { projectPath } = await harness.createRepository("repo");
+  canTerminate = true;
+  started.mockClear();
+  terminate.mockClear();
+  projectId = (await storage.addProject(createProject("project", projectPath))).id;
+  const runtime = new BackendRuntime({
+    emit: () => {},
+    localServers: { terminateProcessTree: terminate },
+  });
+  context = {
+    ...harness.context,
+    runtime,
+    coordinators: new CoordinatorService(storage, () => ({
+      enabled: true,
+      running: true,
+      error: null,
+    })),
+    nativeAgents: new NativeAgentService(storage, refusingInvoke, {
+      environmentFence: runtime.environments.fence,
+      provider: async ({ environmentId, agent }) => {
+        started(environmentId, agent);
+        return createProviderStub(agent).provider;
+      },
+    }),
+  };
+});
+afterEach(async () => {
+  resetContainerOwnershipCache();
+  await context.nativeAgents?.shutdown();
+  canTerminate = true;
+  await context.runtime.localServers.shutdown();
+  context.runtime.shutdown();
+  await harness.cleanup();
+});
+
+test("a local restart replaces all owned trees and cached providers, leaving a sibling untouched", async () => {
+  const { storage, runtime, nativeAgents } = context;
+  const { id } = await storage.addEnvironment({
+    ...createEnvironment(projectId, { environmentType: "local" }),
+    worktreePath: harness.root,
+    status: "running",
+  });
+  const resetProviders = mock((_id: string) => {});
+  context.resetWorkflowProviders = resetProviders;
+  const terminals = spyOn(runtime.terminals, "terminateSessionsForEnvironment");
+  const first = own("claude:" + id, 1);
+  const second = own("codex:" + id, 2);
+  const sibling = own("codex:" + id + "-other", 3);
+  await nativeAgents!.startRuntimeProvider(id, "codex");
+  await nativeAgents!.startRuntimeProvider(id, "pi");
+  const end = runtime.environments.fence.beginAgentWork(id);
+  try {
+    await restartEnvironmentBackend(id, context, async () => {
+      expect(() => runtime.environments.fence.beginAgentWork(id)).toThrow("restarting");
+      runtime.environments.fence.beginAgentWork(id + "-other")();
+      await stopEnvironmentOnce(id, context, () => {});
+      expect(nativeAgents!.cachedAgents(id)).toEqual([]);
+      await storage.updateEnvironment(id, { status: "running" });
+    });
+  } finally {
+    end();
+  }
+  expect(resetProviders.mock.calls).toEqual([[id]]);
+  expect(terminals.mock.calls).toEqual([[id]]);
+  expect(terminate.mock.calls.map(([child]) => child)).toEqual([first, second]);
+  expect(runtime.localServers.process("codex:" + id + "-other")).toBe(sibling);
+  expect(nativeAgents!.cachedAgents(id)).toEqual(["claude", "codex", "pi"]);
+  expect(started.mock.calls).toHaveLength(5);
+  expect((await storage.getEnvironment(id))?.worktreePath).toBe(harness.root);
+});
+
+test("an auxiliary shutdown failure is reported without leaving the stuck bridge in place", async () => {
+  const { storage, runtime } = context;
+  const { id } = await storage.addEnvironment({
+    ...createEnvironment(projectId, { environmentType: "local" }),
+    worktreePath: harness.root,
+    status: "running",
+  });
+  own("codex:" + id, 1);
+  spyOn(runtime.terminals, "terminateSessionsForEnvironment").mockResolvedValueOnce(["terminal"]);
+  await expect(
+    restartEnvironmentBackend(id, context, async () => {
+      await stopEnvironmentOnce(id, context, () => {});
+      await storage.updateEnvironment(id, { status: "running" });
+    }),
+  ).rejects.toThrow("terminal process did not stop");
+  expect(terminate).toHaveBeenCalledTimes(1);
+  expect(started.mock.calls).toEqual([[id, "codex"]]);
+  runtime.environments.fence.beginAgentWork(id)();
+});
+
+test("the container restart drops checked addresses only for its owner before bringing providers up", async () => {
+  const containerId = "0123456789abcdef";
+  const { id } = await context.storage.addEnvironment({
+    ...createEnvironment(projectId),
+    containerId,
+    status: "running",
+  });
+  const owner = dockerOwnerNamespace(context.storage.getDataDir());
+  expect(
+    await resolveContainerOwnership(containerId, context, {
+      run: async () => ({ stdout: owner + "\trunning", stderr: "" }),
+    }),
+  ).toMatchObject({ verdict: "owned" });
+  const memo = context.runtime.localServers.containerConnections;
+  for (const cid of [containerId, "fedcba9876543210"])
+    memo.rememberStart("claude", cid, { authToken: "test", hostPort: 4231 });
+  await restartEnvironmentBackend(id, context, async () => {
+    expect(memo.checked("claude", containerId)).toBeUndefined();
+    expect(memo.checked("claude", "fedcba9876543210")).toBeDefined();
+    expect(started).not.toHaveBeenCalled();
+  });
+  expect(started.mock.calls).toEqual([[id, "claude"]]);
+});
+
+test("the coordinator restart keeps the session and only retires the named conversation", async () => {
+  const { storage, coordinators, runtime } = context;
+  const { workspace } = await coordinators!.ensure(projectId);
+  const conversation = workspace.conversations[0]!;
+  const id = coordinatorRuntimeId(workspace.id, conversation.id);
+  const restart = () =>
+    harness.commands.get("restart_coordinator_backend")!(
+      { projectId, conversationId: conversation.id },
+      context,
+    );
+  await expect(restart()).rejects.toThrow("assigned conversation");
+  await coordinators!.assignConversationAgent(projectId, conversation.id, "claude");
+  const { logicalSessionKey } = conversation;
+  const key = nativeAgentSessionStorageKey(id, "claude", logicalSessionKey);
+  await storage.adoptNativeAgentSession({
+    key,
+    environmentId: id,
+    agent: "claude",
+    logicalSessionKey,
+    providerSessionId: "thread",
+    origin: "coordinator",
+    executionPolicy: "coordinator-read-only",
+    owner: { kind: "coordinator", projectId, coordinatorId: workspace.id },
+  });
+  const child = own("claude:" + id, 1);
+  const sibling = own("claude:" + coordinatorRuntimeId(workspace.id, "other"), 2);
+  const revoke = mock(() => {});
+  context.controlMcp = {
+    revokeCoordinatorCredentials: revoke,
+  } as unknown as CommandContext["controlMcp"];
+  await coordinators!.setPaused(projectId, true);
+  await expect(restart()).rejects.toThrow("Resume");
+  expect(terminate).not.toHaveBeenCalled();
+  await coordinators!.setPaused(projectId, false);
+  canTerminate = false;
+  await expect(restart()).rejects.toThrow("did not exit");
+  expect(started).not.toHaveBeenCalled();
+  expect(runtime.localServers.process("claude:" + id)).toBe(child);
+  canTerminate = true;
+  await restart();
+  expect(terminate.mock.calls.map(([owned]) => owned)).toEqual([child, child]);
+  expect(
+    runtime.localServers.process("claude:" + coordinatorRuntimeId(workspace.id, "other")),
+  ).toBe(sibling);
+  expect(revoke).toHaveBeenCalledWith(workspace.id, conversation.id);
+  expect(started.mock.calls).toEqual([[id, "claude"]]);
+  expect((await storage.getNativeAgentSession(key))?.providerSessionId).toBe("thread");
+  runtime.environments.fence.beginAgentWork(id)();
+});

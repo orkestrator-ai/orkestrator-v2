@@ -37,7 +37,7 @@ import type {
 import { stagePromptImages } from "../prompt-attachments.js";
 import type { AgentSettingsTier } from "@orkestrator/protocol/agent-settings";
 import type { BuildPipelineContext } from "./context.js";
-import { managedProvider, retireProvider } from "../provider-retirement.js";
+import { workflowProvider, retireProvider } from "../provider-retirement.js";
 import { clearReviewerAdmission, disputedCheckRerunRequest } from "../review/index.js";
 
 /** Tiers and catalogue access shared by every selection in one operation. */
@@ -73,27 +73,12 @@ export class BuildPipelineAgents {
     // the in-flight creation keeps it to one provider per key: a second
     // instance would never be cached, so nothing would dispose it, and an
     // OpenCode provider's event monitor runs until it is disposed.
-    let provider = this.ctx.providers.get(providerKey);
-    if (!provider) {
-      let creation = this.ctx.providerCreations.get(providerKey);
-      if (!creation) {
-        creation = this.createProvider(pipeline, agent).then((created) => {
-          const managed = managedProvider(created);
-          this.ctx.providers.set(providerKey, managed);
-          return managed;
-        });
-        const pending = creation;
-        this.ctx.providerCreations.set(providerKey, pending);
-        void pending
-          .catch(() => undefined)
-          .finally(() => {
-            if (this.ctx.providerCreations.get(providerKey) === pending) {
-              this.ctx.providerCreations.delete(providerKey);
-            }
-          });
-      }
-      provider = await creation;
-    }
+    const provider = await workflowProvider(
+      this.ctx.providers,
+      this.ctx.providerCreations,
+      providerKey,
+      () => this.createProvider(pipeline, agent),
+    );
     // Only this harness's own sessions. Registering a sibling step's session id
     // would put a foreign session into an environment-wide monitor that is
     // supposed to ignore everything it does not own.

@@ -22,6 +22,7 @@ import {
   startEnvironmentOnce,
   stopEnvironmentOnce,
 } from "../commands/environment.js";
+import { restartEnvironmentBackend } from "../restart-backend.js";
 import { forkEnvironmentRecord } from "../commands/environment-fork.js";
 import { toClientEnvironment } from "../commands/index.js";
 import type { Environment } from "../models.js";
@@ -396,7 +397,7 @@ export function registerEnvironmentWork(
               };
             if (kind === "restart" || kind === "stop") {
               command.runtime.environments.invalidateStartDedupe(id);
-              await enqueueEnvironmentLifecycleOperation(id, command, async () => {
+              const stopOrRestart = async () => {
                 await operation.update({ stage: "stopping" });
                 // stopEnvironmentOnce settles stopped runtime sessions before returning.
                 await stopEnvironmentOnce(id, command, (key) =>
@@ -412,7 +413,12 @@ export function registerEnvironmentWork(
                   command,
                   dependencies.schedulePendingEnvironmentRename,
                 );
-              });
+              };
+              await enqueueEnvironmentLifecycleOperation(id, command, () =>
+                kind === "restart"
+                  ? restartEnvironmentBackend(id, command, stopOrRestart)
+                  : stopOrRestart(),
+              );
             } else {
               await operation.update({ stage: kind === "delete" ? "deleting" : "starting" });
               await context.invoke(`${kind}_environment`, result);

@@ -239,7 +239,8 @@ export const EnvironmentItem = memo(function EnvironmentItem({
         fork: (environmentType) => onFork?.(environment.id, environmentType),
         start: () => onStart(environment.id),
         stop: () => onStop(environment.id),
-        restart: () => onRestart(environment.id),
+        // useEnvironments reports failures and rethrows for bulk callers.
+        restart: () => void Promise.resolve(onRestart(environment.id)).catch(() => undefined),
         confirmDelete: () => onDelete(environment.id),
       }}
       changes={changes}

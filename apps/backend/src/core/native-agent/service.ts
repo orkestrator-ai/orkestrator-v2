@@ -630,9 +630,21 @@ export class NativeAgentService {
    * container runtimes that stopped some other way.
    */
   async environmentRuntimeStopped(environmentId: string): Promise<void> {
+    this.providerRegistry.resetEnvironment(environmentId);
     this.withdrawEnvironmentInteractions(environmentId);
     const sessions = await this.storage.listNativeAgentSessions();
     await this.launches.settleStoppedSessions(environmentId, sessions);
+  }
+
+  cachedAgents(environmentId: string): BuildPipelineAgent[] {
+    return BUILD_PIPELINE_AGENTS.filter((agent) =>
+      this.providerRegistry.cached(providerCacheKey(environmentId, agent)),
+    );
+  }
+
+  /** Start the server and install a fresh client without creating a session or sending a prompt. */
+  async startRuntimeProvider(environmentId: string, agent: BuildPipelineAgent): Promise<void> {
+    await this.provider({ environmentId, agent, logicalSessionKey: "runtime-restart" });
   }
 
   /**

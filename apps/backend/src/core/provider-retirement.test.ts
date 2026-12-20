@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import type { BuildPipelineProvider } from "./build-pipeline/provider.js";
-import { managedProvider, retainProvider, retireProvider } from "./provider-retirement.js";
+import {
+  managedProvider,
+  retainProvider,
+  retireProvider,
+  workflowProvider,
+  resetWorkflowProviders,
+} from "./provider-retirement.js";
 
 test("retirement waits for compound users and asynchronous readers and disposes once", async () => {
   const reading = Promise.withResolvers<unknown[]>();
@@ -68,4 +74,31 @@ test("a reader acquiring a lease before queued cleanup runs keeps the instance a
   release();
   await provider.dispose?.();
   expect(disposals).toBe(1);
+});
+
+test("restart drops workflow clients and rejects an old connection that resolves after its replacement", async () => {
+  const providers = new Map<string, BuildPipelineProvider>();
+  const creations = new Map<string, Promise<BuildPipelineProvider>>();
+  const connect = (key: string, create: () => Promise<BuildPipelineProvider>) =>
+    workflowProvider(providers, creations, key, create);
+  const late = Promise.withResolvers<BuildPipelineProvider>();
+  let disposals = 0;
+  const create = async () =>
+    ({
+      dispose: async () => {
+        disposals++;
+      },
+    }) as unknown as BuildPipelineProvider;
+  const old = connect("env:claude", () => late.promise);
+  const live = await connect("env:codex", create);
+  const sibling = await connect("env:other:codex", create);
+  resetWorkflowProviders("env", providers, creations);
+  const replacement = await connect("env:claude", create);
+  late.resolve(await create());
+  await expect(old).rejects.toThrow("replaced");
+  expect(providers.has("env:codex")).toBe(false);
+  expect(providers.get("env:claude")).toBe(replacement);
+  expect(providers.get("env:other:codex")).toBe(sibling);
+  await live.dispose?.();
+  expect(disposals).toBe(2);
 });

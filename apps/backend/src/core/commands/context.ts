@@ -95,6 +95,7 @@ export type CommandContext = {
   push?: import("../push/index.js").BackendPush;
   suborks?: NativeAgentSuborkService;
   multiReviews?: MultiReviewService;
+  resetWorkflowProviders?: (environmentId: string) => void;
   /** Auto-merge of ready pull requests (`git/pr-auto-merge.ts`); absent in fixtures. */
   prAutoMerge?: import("../git/pr-auto-merge.js").PrAutoMergeController;
   featurePlanning?: FeaturePlanningService;

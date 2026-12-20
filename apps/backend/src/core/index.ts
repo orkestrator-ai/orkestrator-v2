@@ -2242,6 +2242,14 @@ export class OrkestratorBackend {
         openCodeWorkflow,
       },
     });
+    context.resetWorkflowProviders = (environmentId) => {
+      this.buildPipelines.resetProviders(environmentId);
+      this.multiReviews.resetProviders(environmentId);
+      this.graphAgents.providers.resetProviders(environmentId);
+      this.graphDescribeProviders.resetProviders(environmentId);
+      this.goalVerifierProviders.resetProviders(environmentId);
+      this.suborkProviders.resetProviders(environmentId);
+    };
     this.suborks = new NativeAgentSuborkService({
       storage,
       providers: this.suborkProviders,

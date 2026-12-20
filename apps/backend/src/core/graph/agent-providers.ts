@@ -15,7 +15,11 @@ import {
   type ProviderDependencies,
 } from "../build-pipeline/provider.js";
 import type { Environment } from "../models.js";
-import { managedProvider, retireProvider } from "../provider-retirement.js";
+import {
+  workflowProvider,
+  resetWorkflowProviders,
+  retireProvider,
+} from "../provider-retirement.js";
 
 export type GraphAgentCommandInvoker = <T>(
   command: string,
@@ -86,28 +90,19 @@ export class GraphAgentProviders {
       this.users.set(key, users);
     }
     users.add(user);
-    const cached = this.providers.get(key);
-    if (cached) return cached;
-    const pending = this.creations.get(key);
-    if (pending) return pending;
-    const creation = (async () => {
-      const provider = this.options.create
+    return workflowProvider(this.providers, this.creations, key, async () => {
+      return this.options.create
         ? await this.options.create(environment, agent)
         : createBuildPipelineProvider(await this.requireConnection(environment, agent), {
             ...this.options.dependencies,
             bridgeEnvironmentId: environment.id,
             refreshConnection: () => this.requireConnection(environment, agent),
           });
-      const managed = managedProvider(provider);
-      this.providers.set(key, managed);
-      return managed;
-    })();
-    this.creations.set(key, creation);
-    try {
-      return await creation;
-    } finally {
-      if (this.creations.get(key) === creation) this.creations.delete(key);
-    }
+    });
+  }
+
+  resetProviders(environmentId: string): void {
+    resetWorkflowProviders(environmentId, this.providers, this.creations);
   }
 
   private requireConnection(environment: Environment, agent: AgentPlatform) {

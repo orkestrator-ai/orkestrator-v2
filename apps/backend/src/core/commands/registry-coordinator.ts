@@ -1,3 +1,4 @@
+import { restartCoordinatorBackend } from "../restart-backend.js";
 import { coordinateLaunch } from "../ticket-admission.js";
 import { isNotStarted } from "../ticket-admission-copies.js";
 import {
@@ -22,6 +23,7 @@ import {
   pauseProjectCoordinatorCommand,
   prepareProjectGitBranchSwitchCommand,
   resumeProjectCoordinatorCommand,
+  restartCoordinatorBackendCommand,
   retryCoordinatorConversationCommand,
   selectCoordinatorConversationCommand,
   startCoordinatorBuildPipelineCommand,
@@ -186,6 +188,13 @@ export function registerCoordinatorCommands(
       if (!context.coordinators) throw new Error("Coordinator service is unavailable");
       return context.coordinators.ensure(asNonBlankString(projectId, "projectId"));
     },
+  );
+  register(restartCoordinatorBackendCommand, ({ projectId, conversationId }, context) =>
+    restartCoordinatorBackend(
+      asNonBlankString(projectId, "projectId"),
+      asNonBlankString(conversationId, "conversationId"),
+      context,
+    ),
   );
   register(retryCoordinatorConversationCommand, ({ projectId, conversationId }, context) => {
     if (!context.coordinators) throw new Error("Coordinator service is unavailable");

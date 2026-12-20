@@ -14,6 +14,7 @@ import { phaseStart, phaseEnd } from "@orkestrator/protocol/node/open-timing";
  */
 import {
   ABSENT_BRIDGE_RECHECK_MS,
+  BUILD_PIPELINE_AGENTS,
   PROVIDER_RETIREMENT_GRACE_MS,
   createHash,
   type BridgeConnection,
@@ -120,6 +121,22 @@ export class ProviderRegistry {
   private readonly retiring = new Map<NativeAgentRuntimeProvider, unknown>();
   private readonly disposed = new WeakSet<NativeAgentRuntimeProvider>();
 
+  // Only outstanding lookups need a fence. A late peek or start from the old
+  // runtime must never reinstall its provider over the replacement.
+  private readonly lookups = new Set<{ environmentId: string }>();
+
+  resetEnvironment(environmentId: string): void {
+    for (const lookup of Array.from(this.lookups)) {
+      if (lookup.environmentId === environmentId) this.lookups.delete(lookup);
+    }
+    for (const agent of BUILD_PIPELINE_AGENTS) {
+      const key = providerCacheKey(environmentId, agent);
+      this.clearBridgeAbsent(key);
+      const provider = this.cached(key);
+      if (provider) this.evict({ environmentId, agent }, provider);
+    }
+  }
+
   private readonly timers: TimeoutTimers;
 
   constructor(private readonly deps: ProviderRegistryDependencies) {
@@ -132,10 +149,13 @@ export class ProviderRegistry {
     purpose: ProviderResolution = "full",
   ): Promise<NativeAgentRuntimeProvider> {
     const started = phaseStart();
+    const lookup = { environmentId: input.environmentId };
+    this.lookups.add(lookup);
     try {
       this.deps.assertAcceptingWork();
       const cacheKey = providerCacheKey(input.environmentId, input.agent);
       const environment = await this.deps.assertEnvironmentLive(input.environmentId);
+      this.assertCurrent(lookup);
       const cached = this.providers.get(cacheKey);
 
       const injected = this.deps.options.provider;
@@ -144,6 +164,7 @@ export class ProviderRegistry {
         const provider = await injected(input, environment);
         await this.deps.assertEnvironmentLive(input.environmentId);
         this.deps.assertAcceptingWork();
+        this.assertCurrent(lookup);
         this.cache(cacheKey, provider);
         return provider;
       }
@@ -158,14 +179,17 @@ export class ProviderRegistry {
         input.reasoningEffort,
         purpose,
       );
+      this.assertCurrent(lookup);
       const connectionIdentity = bridgeConnectionIdentity(connection);
       if (cached && this.connections.get(cacheKey) === connectionIdentity) return cached;
       await this.deps.assertEnvironmentLive(input.environmentId);
       this.deps.assertAcceptingWork();
+      this.assertCurrent(lookup);
       const provider = this.deps.createProvider(connection, input.environmentId, cacheKey);
       this.cache(cacheKey, provider, connectionIdentity);
       return provider;
     } finally {
+      this.lookups.delete(lookup);
       phaseEnd("providerMs", started);
     }
   }
@@ -184,6 +208,8 @@ export class ProviderRegistry {
     input: EnsureNativeAgentSessionInput,
   ): Promise<NativeAgentRuntimeProvider | undefined> {
     const started = phaseStart();
+    const lookup = { environmentId: input.environmentId };
+    this.lookups.add(lookup);
     try {
       this.deps.assertAcceptingWork();
       const cacheKey = providerCacheKey(input.environmentId, input.agent);
@@ -191,6 +217,7 @@ export class ProviderRegistry {
         return undefined;
       }
       const environment = await this.deps.assertEnvironmentLive(input.environmentId);
+      if (!this.lookups.has(lookup)) return undefined;
       const cached = this.providers.get(cacheKey);
       if (cached) return cached;
 
@@ -199,23 +226,31 @@ export class ProviderRegistry {
         const provider = await injected(input, environment);
         await this.deps.assertEnvironmentLive(input.environmentId);
         this.deps.assertAcceptingWork();
+        if (!this.lookups.has(lookup)) return undefined;
         this.install(cacheKey, provider);
         this.connections.delete(cacheKey);
         return provider;
       }
       const connection = await this.deps.observeBridgeConnection(input.agent, environment);
+      if (!this.lookups.has(lookup)) return undefined;
       if (!connection) {
         this.markBridgeAbsent(cacheKey);
         return undefined;
       }
       await this.deps.assertEnvironmentLive(input.environmentId);
       this.deps.assertAcceptingWork();
+      if (!this.lookups.has(lookup)) return undefined;
       const provider = this.deps.createProvider(connection, input.environmentId, cacheKey);
       this.cache(cacheKey, provider, bridgeConnectionIdentity(connection));
       return provider;
     } finally {
+      this.lookups.delete(lookup);
       phaseEnd("providerMs", started);
     }
+  }
+
+  private assertCurrent(lookup: { environmentId: string }): void {
+    if (!this.lookups.has(lookup)) throw new Error("The agent backend restarted. Try again.");
   }
 
   cached(cacheKey: string): NativeAgentRuntimeProvider | undefined {

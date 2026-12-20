@@ -55,3 +55,24 @@ test("exclusive reset refuses in-flight writes and releases after failure", asyn
   ).rejects.toThrow("save failed");
   fence.beginMutation("env")();
 });
+
+test("recovery allows only its own replacement start and releases admission even on failure", async () => {
+  const fence = new EnvironmentMutationFence();
+  const gate = Promise.withResolvers<void>();
+  const restart = fence.withBackendRestart("env", async () => {
+    await gate.promise;
+    fence.assertNotMoving("env");
+    throw new Error("start failed");
+  });
+  try {
+    expect(() => fence.assertNotMoving("env")).toThrow("restarting");
+    expect(() => fence.beginAgentWork("env")).toThrow("restarting");
+    await expect(fence.withBackendRestart("env", async () => {})).rejects.toThrow("restarting");
+    fence.assertNotMoving("sibling");
+  } finally {
+    gate.resolve();
+    await expect(restart).rejects.toThrow("start failed");
+  }
+  fence.assertNotMoving("env");
+  fence.beginAgentWork("env")();
+});

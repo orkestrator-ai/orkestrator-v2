@@ -57,7 +57,12 @@ import {
   REVIEW_VALIDATION_PLAN_SCHEMA,
 } from "./validation-prompts.js";
 import { validationPreparation } from "./validation-service.js";
-import { managedProvider, retainProvider, retireProvider } from "../provider-retirement.js";
+import {
+  workflowProvider,
+  resetWorkflowProviders,
+  retainProvider,
+  retireProvider,
+} from "../provider-retirement.js";
 import { pendingUsageLimitStop } from "../usage-limit-pending.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -6125,12 +6130,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     selection: MultiReviewModelSelection,
   ): Promise<BuildPipelineProvider> {
     const key = this.providerKey(workflow, selection);
-    const cached = this.providers.get(key);
-    if (cached) return cached;
-    const pending = this.providerCreations.get(key);
-    if (pending) return pending;
-    const creation = (async () => {
-      const provider = this.options.provider
+    return workflowProvider(this.providers, this.providerCreations, key, async () => {
+      return this.options.provider
         ? await this.options.provider(workflow, selection)
         : await (async () => {
             const environment = await this.storage.getEnvironment(workflow.environmentId);
@@ -6163,16 +6164,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
               refreshConnection: () => this.bridgeConnection(selection.agent, environment),
             });
           })();
-      const managed = managedProvider(provider);
-      this.providers.set(key, managed);
-      return managed;
-    })();
-    this.providerCreations.set(key, creation);
-    try {
-      return await creation;
-    } finally {
-      if (this.providerCreations.get(key) === creation) this.providerCreations.delete(key);
-    }
+    });
+  }
+
+  resetProviders(environmentId: string): void {
+    resetWorkflowProviders(environmentId, this.providers, this.providerCreations);
   }
 
   /**

@@ -49,6 +49,24 @@ export class EnvironmentMutationFence {
    * not run and can simply be sent again.
    */
   private readonly replacing = new Map<string, number>();
+  private readonly restarting = new Map<string, symbol>();
+  private readonly restartOwner = new AsyncLocalStorage<symbol>();
+
+  /**
+   * Unlike a move, recovery must be possible during an unacknowledged send.
+   * Only this operation can launch the replacement while teardown is in flight.
+   * A task inherited from an earlier restart cannot bypass a later one.
+   */
+  async withBackendRestart<T>(environmentId: string, run: () => Promise<T>): Promise<T> {
+    this.assertAcceptsAgentWork(environmentId);
+    const owner = Symbol();
+    this.restarting.set(environmentId, owner);
+    try {
+      return await this.restartOwner.run(owner, () => this.withReplacement(environmentId, run));
+    } finally {
+      this.restarting.delete(environmentId);
+    }
+  }
 
   /** Reserve file writes and submissions while a journaled Git reset commits. */
   async withExclusiveMutation<T>(
@@ -190,6 +208,9 @@ export class EnvironmentMutationFence {
   }
 
   assertNotMoving(environmentId: string | undefined): void {
+    const restart = environmentId && this.restarting.get(environmentId);
+    if (restart && this.restartOwner.getStore() !== restart)
+      throw new Error("The backend is restarting. Try again when it finishes.");
     if (environmentId && this.recoveryPending.has(environmentId))
       throw new Error(
         "Move recovery is pending. Restart Orkestrator before editing or starting work in this environment.",
@@ -200,6 +221,10 @@ export class EnvironmentMutationFence {
   }
 
   assertAcceptsAgentWork(environmentId: string): void {
+    if (this.restarting.has(environmentId))
+      throw new Error(
+        "The backend is restarting. The prompt was not sent. Try again when it finishes.",
+      );
     if (this.closingTabs.has(environmentId))
       throw new Error("A worker tab is being closed; retry the prompt when closing finishes");
     if (this.convertingCoordinators.has(environmentId))

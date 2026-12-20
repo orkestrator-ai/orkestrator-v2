@@ -1,3 +1,5 @@
+import { getWindowScope } from "@/lib/node-scope/app-window-scope";
+import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import type { WorkspaceWorkTarget } from "@/lib/federation/workspace-request";
@@ -93,7 +95,20 @@ export async function runFederatedEnvironmentPower(
   const ref = environment.ref;
   if (!claimSidebarAction(environment.key)) return;
   try {
-    await run(portal, ref);
+    const scope =
+      action === "restart"
+        ? getWindowScope()
+            .nodeScopes.get()
+            .find((node) => node.nodeId === ref.backendId && !node.disposed)
+        : undefined;
+    if (scope) {
+      await scope
+        .store(nativeAgentProjectionStore)
+        .getState()
+        .withBackendRestart(ref.environmentId, () => run(portal, ref));
+    } else {
+      await run(portal, ref);
+    }
   } catch (error) {
     reportFederatedActionError(label, machine, error);
   } finally {

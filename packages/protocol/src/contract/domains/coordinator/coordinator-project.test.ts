@@ -82,6 +82,7 @@ const NAMES = [
   "request_coordinator_worker_answer",
   "resolve_coordinator_conflicts",
   "restart_controller_build_pipeline_step",
+  "restart_coordinator_backend",
   "restart_coordinator_build_pipeline_step",
   "resume_project_coordinator",
   "retry_coordinator_conversation",

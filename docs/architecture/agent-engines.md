@@ -454,6 +454,15 @@ Rules the renderer and backend keep:
 
 ## What survives a restart
 
+**Restart backend…** in an environment's menu applies the bridge restart
+column below to that environment. Orkestrator stays up. The owning backend
+stops managed terminals, commands and agent processes, restarts the local
+environment or its container, and starts fresh providers for the agents it
+had connected. Workflow clients reconnect on demand. The restart keeps
+session mappings and does not resubmit interrupted prompts or terminal input.
+For a [coordinator conversation](coordinator.md#restarting-one-conversation),
+the command targets just its own runtime.
+
 "Bridge restart" means the bridge process dies and a successor starts on the
 same state directory; "backend restart" means the backend restarts while
 bridges keep running. Backend stores are rows in `orkestrator.sqlite`

@@ -98,6 +98,9 @@ export interface NativeAgentProgressiveCacheEntry {
 }
 
 export interface NativeAgentProjectionState {
+  /** Hold mounted readers during a requested restart, then re-establish from storage. */
+  restarting: ReadonlyMap<string, number>;
+  withBackendRestart: <T>(environmentId: string, restart: () => Promise<T>) => Promise<T>;
   projections: ReadonlyMap<string, NativeAgentSessionProjection>;
   projectionBytes: ReadonlyMap<string, number>;
   /**
@@ -325,6 +328,23 @@ function createNativeAgentProjectionState(
   touchHistory: (sessionKey: string) => void,
 ): NativeAgentProjectionState {
   return {
+    restarting: new Map(),
+    withBackendRestart: async (id, restart) => {
+      set((state) => ({
+        restarting: new Map(state.restarting).set(id, (state.restarting.get(id) ?? 0) + 1),
+      }));
+      try {
+        return await restart();
+      } finally {
+        set((state) => {
+          const restarting = new Map(state.restarting);
+          const remaining = (restarting.get(id) ?? 1) - 1;
+          if (remaining) restarting.set(id, remaining);
+          else restarting.delete(id);
+          return { restarting };
+        });
+      }
+    },
     projections: new Map(),
     projectionBytes: new Map(),
     projectionBytesTotal: 0,

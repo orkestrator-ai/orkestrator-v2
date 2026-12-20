@@ -975,7 +975,7 @@ describe("EnvironmentItem menu actions and selection", () => {
     );
 
     const startItem = findMenuItem(container, "Start");
-    const restartItem = findMenuItem(container, "Restart");
+    const restartItem = findMenuItem(container, "Restart backend…");
     expect(startItem?.getAttribute("aria-disabled")).toBe("true");
     expect(restartItem?.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(startItem!);
@@ -1041,7 +1041,7 @@ describe("EnvironmentItem menu actions and selection", () => {
     const env = makeEnvironment({ status: "stopped" });
     const { container } = renderItem(env, { onRestart });
 
-    const restartItem = findMenuItem(container, "Restart");
+    const restartItem = findMenuItem(container, "Restart backend…");
     expect(restartItem).not.toBeUndefined();
     expect(restartItem!.getAttribute("aria-disabled")).toBe("true");
 
@@ -1274,7 +1274,7 @@ describe("EnvironmentItem mobile actions menu", () => {
       "Fork local",
       "Fork container",
       "Stop",
-      "Restart",
+      "Restart backend…",
       "Delete",
     ]);
     expect(actionsMenuLabels(menu)).toEqual(contextMenuLabels(container));
@@ -1295,6 +1295,7 @@ describe("EnvironmentItem mobile actions menu", () => {
       "Copy environment ID",
       "Fork local",
       "Fork container",
+      "Restart backend…",
       "Delete",
     ]);
     expect(actionsMenuLabels(menu)).toEqual(contextMenuLabels(container));
@@ -1316,11 +1317,11 @@ describe("EnvironmentItem mobile actions menu", () => {
       "Fork local",
       "Fork container",
       "Start",
-      "Restart",
+      "Restart backend…",
       "Delete",
     ]);
 
-    const restart = findActionsMenuItem(menu, "Restart");
+    const restart = findActionsMenuItem(menu, "Restart backend…");
     expect(restart.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(restart);
     expect(onRestart).not.toHaveBeenCalled();
@@ -1339,7 +1340,7 @@ describe("EnvironmentItem mobile actions menu", () => {
 
     // A "stopping" container still reports isRunning === false, so the power
     // action offers Start; both lifecycle actions must be inert either way.
-    for (const label of ["Start", "Restart"]) {
+    for (const label of ["Start", "Restart backend…"]) {
       const item = findActionsMenuItem(menu, label);
       expect(item.getAttribute("aria-disabled")).toBe("true");
       fireEvent.click(item);
@@ -1493,7 +1494,7 @@ describe("EnvironmentItem on a desktop viewport", () => {
       "Fork local",
       "Fork container",
       "Stop",
-      "Restart",
+      "Restart backend…",
       "Delete",
     ]);
   });

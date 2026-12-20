@@ -1,3 +1,4 @@
+import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
 import type { BuildPipelineProvider } from "./build-pipeline/provider.js";
 
 interface ProviderLifetime {
@@ -106,4 +107,47 @@ export function retireProvider(provider: BuildPipelineProvider): void {
   void Promise.resolve()
     .then(() => provider.dispose?.())
     .catch(() => undefined);
+}
+
+/** Share one connection attempt. A late result cannot repopulate a restarted runtime. */
+export async function workflowProvider(
+  providers: Map<string, BuildPipelineProvider>,
+  creations: Map<string, Promise<BuildPipelineProvider>>,
+  key: string,
+  create: () => Promise<BuildPipelineProvider>,
+): Promise<BuildPipelineProvider> {
+  const cached = providers.get(key);
+  if (cached) return cached;
+  const pending = creations.get(key);
+  if (pending) return pending;
+  const creation = create().then((raw) => {
+    const provider = managedProvider(raw);
+    if (creations.get(key) !== creation) {
+      retireProvider(provider);
+      throw new Error("The agent backend was replaced during connection.");
+    }
+    providers.set(key, provider);
+    return provider;
+  });
+  creations.set(key, creation);
+  try {
+    return await creation;
+  } finally {
+    if (creations.get(key) === creation) creations.delete(key);
+  }
+}
+
+export function resetWorkflowProviders(
+  environmentId: string,
+  providers: Map<string, BuildPipelineProvider>,
+  creations: Map<string, Promise<BuildPipelineProvider>>,
+): void {
+  for (const agent of BUILD_PIPELINE_AGENTS) {
+    const key = `${environmentId}:${agent}`;
+    creations.delete(key);
+    const provider = providers.get(key);
+    if (!provider) continue;
+    providers.delete(key);
+    retireProvider(provider);
+  }
 }

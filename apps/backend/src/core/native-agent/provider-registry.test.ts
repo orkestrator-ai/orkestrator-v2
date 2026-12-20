@@ -95,6 +95,41 @@ function harness(
 }
 
 describe("ProviderRegistry", () => {
+  test("restart fences a late peek and a late start without disposing another runtime", async () => {
+    const { registry, bridgeConnection, observeBridgeConnection, settleTimers } = harness();
+    const start = Promise.withResolvers<BridgeConnection>();
+    const peek = Promise.withResolvers<BridgeConnection>();
+    bridgeConnection.mockImplementationOnce(() => start.promise);
+    observeBridgeConnection.mockImplementationOnce(() => peek.promise);
+    const sibling = fakeProvider("sibling");
+    const other = providerCacheKey("env-10", "codex");
+    registry.cache(other, sibling.provider);
+    const resolving = registry.resolve(INPUT);
+    const observing = registry.observe(INPUT);
+    await Promise.resolve();
+    expect(bridgeConnection).toHaveBeenCalled();
+    expect(observeBridgeConnection).toHaveBeenCalled();
+    const old = fakeProvider("old");
+    registry.cache(KEY, old.provider);
+    registry.beginDispatch(old.provider);
+    registry.resetEnvironment(INPUT.environmentId);
+    expect(registry.cached(KEY)).toBeUndefined();
+    const current = await registry.resolve(INPUT);
+    start.resolve(connection(4010));
+    peek.resolve(connection(4011));
+    await expect(resolving).rejects.toThrow("restarted");
+    expect(await observing).toBeUndefined();
+    expect(registry.cached(KEY)).toBe(current);
+    expect(registry.cached(other)).toBe(sibling.provider);
+    await settleTimers();
+    expect(old.dispose).not.toHaveBeenCalled();
+    registry.endDispatch(old.provider);
+    await settleTimers();
+    expect(old.dispose).toHaveBeenCalledTimes(1);
+    expect(sibling.dispose).not.toHaveBeenCalled();
+    await registry.shutdown();
+  });
+
   test("keys provider groups by environment and agent", () => {
     expect(providerCacheKey("env-1", "codex" as BuildPipelineAgent)).toBe("env-1\0codex");
   });

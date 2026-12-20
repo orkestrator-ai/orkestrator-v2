@@ -47,6 +47,7 @@ interface CoordinatorConversationTabProps {
   onClose: () => void;
   /** Close the main and start the next one on a platform the user picks. Main only. */
   onChangeAgent?: () => void;
+  onRestartBackend?: () => void;
   /** A tab group change; the page keeps the backend's selection on the focused group. */
   onLayoutChange: (change: (layout: CoordinatorPaneLayout) => CoordinatorPaneLayout) => void;
 }
@@ -68,6 +69,7 @@ export function CoordinatorConversationTab({
   onSelect,
   onClose,
   onChangeAgent,
+  onRestartBackend,
   onLayoutChange,
 }: CoordinatorConversationTabProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -217,6 +219,14 @@ export function CoordinatorConversationTab({
             }
           }}
         >
+          {item.agent && (
+            <DropdownMenuItem
+              disabled={!onRestartBackend || conversationBusy}
+              onSelect={onRestartBackend}
+            >
+              Restart backend…
+            </DropdownMenuItem>
+          )}
           {isMain ? (
             <>
               <DropdownMenuItem

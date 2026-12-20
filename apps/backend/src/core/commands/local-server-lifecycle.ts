@@ -226,7 +226,9 @@ export async function stopLocalServerUnlocked(
     if (conversationId) {
       context.controlMcp?.revokeCoordinatorCredentials(coordinatorId, conversationId);
     }
-    if (workspace && kind === "codex") {
+    if (
+      workspace?.conversations.some((item) => item.id === conversationId && item.agent === kind)
+    ) {
       await context.storage.coordinators.mutateCoordinatorWorkspace(
         workspace.projectId,
         (current) =>

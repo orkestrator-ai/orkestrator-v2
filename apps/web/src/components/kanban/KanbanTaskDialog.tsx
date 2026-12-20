@@ -1,3 +1,9 @@
+import {
+  DEFAULT_TICKET_PRIORITY,
+  isTicketPriority,
+  type TicketPriority,
+} from "@orkestrator/protocol/ticket-priority";
+import { TicketPriorityBadge } from "./TicketPriority";
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";
 import { createLaunchesApi } from "@/lib/backend/launches";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
@@ -152,6 +158,7 @@ interface TicketSubmission {
   destination?: { installationId: string; namespace: string };
 }
 interface KanbanCreateDraft {
+  priority?: TicketPriority;
   submission?: TicketSubmission;
   title: string;
   description: string;
@@ -163,6 +170,7 @@ function isKanbanCreateDraft(value: unknown): value is KanbanCreateDraft {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Partial<KanbanCreateDraft>;
   return (
+    (candidate.priority === undefined || isTicketPriority(candidate.priority)) &&
     typeof candidate.title === "string" &&
     typeof candidate.description === "string" &&
     typeof candidate.acceptanceCriteria === "string" &&
@@ -328,6 +336,7 @@ export function KanbanTaskDialog({
   const [editAC, setEditAC] = useState("");
   /** The whole ticket as markdown while an existing ticket is being edited. */
   const [editMarkdown, setEditMarkdown] = useState("");
+  const [editPriority, setEditPriority] = useState<TicketPriority>();
   const [editKind, setEditKind] = useState<TicketKind>("feature");
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const commentText = task ? (commentDrafts[task.id] ?? "") : "";
@@ -361,12 +370,14 @@ export function KanbanTaskDialog({
   const createDraftClosingRef = useRef(false);
   const createDraftValuesRef = useRef<KanbanCreateDraft>({
     title: editTitle,
+    priority: editPriority,
     description: editDescription,
     acceptanceCriteria: editAC,
     images: pendingImages,
   });
   createDraftValuesRef.current = {
     title: editTitle,
+    priority: editPriority,
     description: editDescription,
     acceptanceCriteria: editAC,
     images: pendingImages,
@@ -438,6 +449,7 @@ export function KanbanTaskDialog({
         return;
       rememberSubmission(undefined);
       setEditTitle("");
+      setEditPriority(undefined);
       setEditDescription("");
       setEditAC("");
       setPendingImages([]);
@@ -487,6 +499,7 @@ export function KanbanTaskDialog({
         }
         if (createDraftEditRevisionRef.current === revisionAtRequest) {
           setEditTitle(stored.title);
+          setEditPriority(stored.priority);
           setEditDescription(stored.description);
           setEditAC(stored.acceptanceCriteria);
           setPendingImages(stored.images);
@@ -502,6 +515,7 @@ export function KanbanTaskDialog({
               createDraftEditRevisionRef.current === revisionAtRequest
                 ? {
                     title: stored.title,
+                    priority: stored.priority,
                     description: stored.description,
                     acceptanceCriteria: stored.acceptanceCriteria,
                     images: stored.images,
@@ -539,6 +553,7 @@ export function KanbanTaskDialog({
         const empty =
           !pending &&
           !latest.title &&
+          !latest.priority &&
           !latest.description &&
           !latest.acceptanceCriteria &&
           latest.images.length === 0;
@@ -578,6 +593,7 @@ export function KanbanTaskDialog({
       const draft: KanbanCreateDraft = {
         ...(pending ? { submission: pending } : {}),
         title: editTitle,
+        priority: editPriority,
         description: editDescription,
         acceptanceCriteria: editAC,
         images: pendingImages,
@@ -585,6 +601,7 @@ export function KanbanTaskDialog({
       const empty =
         !pending &&
         !draft.title &&
+        !draft.priority &&
         !draft.description &&
         !draft.acceptanceCriteria &&
         draft.images.length === 0;
@@ -605,6 +622,7 @@ export function KanbanTaskDialog({
     editAC,
     editDescription,
     editTitle,
+    editPriority,
     hydrationEdits,
     open,
     pendingImages,
@@ -655,6 +673,7 @@ export function KanbanTaskDialog({
         });
       }
       setEditTitle("");
+      setEditPriority(undefined);
       setEditDescription("");
       setEditAC("");
       setIsEditing(false);
@@ -873,6 +892,7 @@ export function KanbanTaskDialog({
     if (task && content) {
       setEditTitle(task.title);
       setEditKind(content.kind);
+      setEditPriority(undefined);
       setEditMarkdown(originalMarkdown || ticketMarkdownTemplate(content.kind));
     }
     // The editor and its Save and Cancel live on the Ticket tab; editing from
@@ -893,6 +913,9 @@ export function KanbanTaskDialog({
         : editMarkdown;
     const changes = {
       ...(title !== task.title ? { title } : {}),
+      ...(editPriority && editPriority !== (task.priority ?? DEFAULT_TICKET_PRIORITY)
+        ? { priority: editPriority }
+        : {}),
       ...(editKind !== content.kind ? { kind: editKind } : {}),
       ...(markdown !== undefined ? { markdown } : {}),
     };
@@ -1058,6 +1081,7 @@ export function KanbanTaskDialog({
           namespace: pending.namespace,
           installationId: pending.installationId,
           title,
+          ...(draft.priority ? { priority: draft.priority } : {}),
           description: draft.description.trim(),
           acceptanceCriteria: draft.acceptanceCriteria.trim(),
           images: draft.images.map(({ filename, data }) => ({ filename, data })),
@@ -1366,10 +1390,19 @@ export function KanbanTaskDialog({
                   <DialogDescription className="sr-only">
                     Create a Kanban task with optional acceptance criteria and images.
                   </DialogDescription>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
                       Backlog
                     </span>
+                    <TicketPriorityBadge
+                      priority={editPriority}
+                      onChange={(priority) => {
+                        createDraftEditRevisionRef.current += 1;
+                        setEditPriority(
+                          priority === DEFAULT_TICKET_PRIORITY ? undefined : priority,
+                        );
+                      }}
+                    />
                   </div>
                   <div className="space-y-2 pt-1">
                     <DialogTitle className="sr-only">New task</DialogTitle>
@@ -1672,6 +1705,14 @@ export function KanbanTaskDialog({
                   )}
                   <TicketStatus status={task.status} />
                   {content ? <TicketKindBadge kind={content.kind} /> : null}
+                  {isEditing ? (
+                    <TicketPriorityBadge
+                      priority={editPriority ?? task.priority}
+                      onChange={setEditPriority}
+                    />
+                  ) : (
+                    <TicketPriorityBadge priority={task.priority} />
+                  )}
                 </div>
                 <Button
                   variant="ghost"

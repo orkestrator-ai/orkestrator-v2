@@ -1,3 +1,7 @@
+import {
+  DEFAULT_TICKET_PRIORITY,
+  type TicketPriority,
+} from "@orkestrator/protocol/ticket-priority";
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { allPublicPages as allPages } from "./pages.js";
 import { randomUUID } from "node:crypto";
@@ -265,6 +269,7 @@ function legacyTicketSummary(ticket: PublicTicketSummary): JsonRecord {
     prUrl: ticket.pr.url ?? undefined,
     prState: ticket.pr.state ?? undefined,
     labels: ticket.labels ?? [],
+    priority: ticket.priority ?? DEFAULT_TICKET_PRIORITY,
   };
 }
 
@@ -356,6 +361,7 @@ export async function operatorCreateTicket(
     acceptanceCriteria: string;
     status: string;
     kind?: string;
+    priority?: TicketPriority;
     sections?: JsonRecord;
     labels?: string[];
   },

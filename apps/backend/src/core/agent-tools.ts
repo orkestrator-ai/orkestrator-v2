@@ -1,3 +1,4 @@
+import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import {
   GOAL_REPORT_STATUSES,
   NATIVE_AGENT_GOAL_LIMITS,
@@ -33,6 +34,8 @@ import {
 import { parseTicketSectionsPatch } from "@orkestrator/protocol/ticket-sections";
 import {
   ticketKindField,
+  ticketPriorityField,
+  ticketPriorityUpdateField,
   ticketKindUpdatePublished,
   ticketLabelsField,
   ticketSectionsField,
@@ -281,6 +284,7 @@ function ticketSummary(task: KanbanTask): Record<string, unknown> {
     ticketNumber: task.ticketNumber,
     title: title.value,
     status: task.status,
+    priority: task.priority ?? DEFAULT_TICKET_PRIORITY,
     order: task.order,
     createdAt: task.createdAt,
     commentCount: task.comments.length,
@@ -403,6 +407,7 @@ function updateTicketFields<K extends Schema.Top, S extends Schema.Top>(kind: K,
     ticketId: str({ trim: true, min: 1, max: 200 }),
     title: Schema.optionalKey(str({ trim: true, min: 1, max: MAX_TITLE_LENGTH })),
     kind,
+    priority: ticketPriorityUpdateField,
     sections,
     description: Schema.optionalKey(str({ max: MAX_DESCRIPTION_LENGTH })),
     acceptanceCriteria: Schema.optionalKey(str({ max: MAX_DESCRIPTION_LENGTH })),
@@ -429,8 +434,7 @@ function registerKanbanTicketTools(
       "list_tickets",
       {
         title: "List Kanban tickets",
-        description:
-          "List summaries of Kanban tickets in the current project, optionally filtered by status.",
+        description: "List project tickets by status.",
         inputSchema: toolInput(
           Schema.Struct({
             status: Schema.optionalKey(
@@ -465,8 +469,7 @@ function registerKanbanTicketTools(
       "get_ticket",
       {
         title: "Read a Kanban ticket",
-        description:
-          "Read one Kanban ticket in the current project, including acceptance criteria and a paginated comment page.",
+        description: "Read a project ticket with criteria and paged comments.",
         inputSchema: toolInput(
           Schema.Struct({
             ticketId: str({ trim: true, min: 1, max: 200 }),
@@ -496,12 +499,13 @@ function registerKanbanTicketTools(
       {
         title: "Create a Kanban ticket",
         description:
-          "Create a Kanban ticket in the current project. New tickets default to backlog. Give either sections (structured) or description and acceptanceCriteria (plain text); both forms are kept in step.",
+          "Create a project ticket in backlog by default. Give sections or description and acceptanceCriteria.",
         inputSchema: toolInput(
           Schema.Struct({
             requestId: Schema.optionalKey(str({ trim: true, min: 1, max: 256 })),
             title: str({ trim: true, min: 1, max: MAX_TITLE_LENGTH }),
             kind: ticketKindField,
+            priority: ticketPriorityField,
             sections: ticketSectionsField,
             description: withDefault(str({ max: MAX_DESCRIPTION_LENGTH }), ""),
             acceptanceCriteria: withDefault(str({ max: MAX_DESCRIPTION_LENGTH }), ""),
@@ -522,6 +526,7 @@ function registerKanbanTicketTools(
       async ({
         title,
         kind,
+        priority,
         sections,
         description,
         acceptanceCriteria,
@@ -534,6 +539,7 @@ function registerKanbanTicketTools(
           status,
           requestId,
           ...(labels ? { labels } : {}),
+          ...(priority ? { priority } : {}),
           ...(kind ? { kind } : {}),
           ...(sections ? { sections: parseTicketSectionsPatch(sections) } : {}),
         });
@@ -545,8 +551,7 @@ function registerKanbanTicketTools(
       "update_ticket",
       {
         title: "Update a Kanban ticket",
-        description:
-          "Update editable fields on a Kanban ticket in the current project. Omitted fields are unchanged; sections replaces only the sections it names.",
+        description: "Update only the project ticket fields and sections supplied.",
         inputSchema: toolInput(
           Schema.Struct(updateTicketFields(ticketKindField, ticketSectionsField)),
           {
@@ -566,6 +571,7 @@ function registerKanbanTicketTools(
         ticketId,
         title,
         kind,
+        priority,
         sections,
         description,
         acceptanceCriteria,
@@ -575,6 +581,7 @@ function registerKanbanTicketTools(
         await scopedTicket(storage, scope.projectId, ticketId);
         const updates: Parameters<typeof storage.kanban.updateKanbanTask>[1] = {
           ...(title !== undefined ? { title } : {}),
+          ...(priority !== undefined ? { priority } : {}),
           ...(kind !== undefined ? { kind } : {}),
           ...(sections !== undefined ? { sections: parseTicketSectionsPatch(sections) } : {}),
           ...(description !== undefined ? { description } : {}),

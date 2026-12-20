@@ -3,7 +3,7 @@ import type { AcceptanceCriterion, TicketSections } from "./ticket-sections.js";
 /**
  * A Kanban board row without the ticket's body (network-bytes 2002).
  *
- * The board shows each card's title, a two-line blurb, its labels, its
+ * The board shows each card's priority, title, two-line blurb, labels,
  * criteria tally and its comment count; the body (the text mirrors, every
  * section in full, the comments) is read per ticket when it is opened
  * (`get_kanban_task`). A board read with `omitBodies` answers these rows,

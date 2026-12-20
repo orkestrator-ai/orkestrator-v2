@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:d9ac054661b3f0628f78c6d0787c2f57c37d875d98237e46fab7dac6a199e741",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "acceptanceCriteria": {},
+        "description": {},
+        "kind": {},
+        "labels": {},
+        "markdown": {},
+        "priority": {
+          "enum": ["critical", "very-high", "high", "medium", "low", "very-low"],
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestId": {},
+        "sections": {},
+        "status": {},
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": ["projectId", "title"],
+      "type": "object"
+    }
+  }
+}

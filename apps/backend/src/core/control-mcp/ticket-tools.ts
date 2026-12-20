@@ -1,4 +1,5 @@
 /** The shared ticket tools, on this node's board or, for a coordinator, another node's. */
+import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import { normalizeTicketLabelName, ticketLabelKey } from "@orkestrator/protocol/ticket-labels";
@@ -6,6 +7,8 @@ import { criteriaEnvironmentHead } from "../ticket-criteria-head.js";
 import { describe, refine, str, toolInput, withDefault } from "../tool-schema.js";
 import {
   ticketKindField,
+  ticketPriorityField,
+  ticketPriorityUpdateField,
   ticketKindUpdatePublished,
   ticketLabelColorField,
   ticketLabelDescriptionField,
@@ -48,6 +51,7 @@ function updateTicketFields<K extends Schema.Top, S extends Schema.Top>(kind: K,
     ticketId: str({ trim: true, min: 1, max: 200 }),
     title: Schema.optionalKey(str({ trim: true, min: 1, max: 500 })),
     kind,
+    priority: ticketPriorityUpdateField,
     sections,
     description: Schema.optionalKey(str({ max: 100_000 })),
     acceptanceCriteria: Schema.optionalKey(str({ max: 100_000 })),
@@ -64,6 +68,7 @@ function ticketSummary(task: JsonRecord): JsonRecord {
     ticketNumber: task.ticketNumber,
     title: task.title,
     status: task.status,
+    priority: task.priority ?? DEFAULT_TICKET_PRIORITY,
     order: task.order,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt ?? task.createdAt,
@@ -136,7 +141,7 @@ export function registerTicketTools(
     {
       title: "List Kanban tickets",
       description:
-        "List Kanban tickets for one configured project. With nodeId, list that machine's board: this board's tickets synced there plus any made only there (syncedFromCommandNode marks synced copies). runsOn names the machine a ticket's build or environment runs on.",
+        "List project tickets. nodeId selects a machine's board including syncedFromCommandNode copies. runsOn identifies the build or environment host.",
       inputSchema: toolInput(
         Schema.Struct({
           projectId: str({ trim: true, min: 1, max: 200 }),
@@ -176,7 +181,7 @@ export function registerTicketTools(
     {
       title: "Read a Kanban ticket",
       description:
-        "Read one ticket after verifying it belongs to the selected project. Ticket ids are the same on every machine that syncs this board; with nodeId, read that machine's copy. A criterion Verify checked says in judged which commit it was judged on and whether the branch has moved since.",
+        "Read a project ticket. nodeId selects a synced copy by the same id. A criterion's judged reports the verified commit and whether the branch moved.",
       inputSchema: toolInput(
         Schema.Struct({
           projectId: str({ trim: true, min: 1, max: 200 }),
@@ -209,14 +214,15 @@ export function registerTicketTools(
     {
       title: "Create a Kanban ticket",
       description:
-        "Create a ticket in one configured project. Give either sections (structured) or description and acceptanceCriteria (plain text); both forms are kept in step. " +
-        "With nodeId, the ticket is created on this board and synced to that machine (now, or when it reconnects: sync.state says which), so start_build_pipeline with the same nodeId can build it by this id.",
+        "Create a project ticket from sections or description and acceptanceCriteria. " +
+        "With nodeId, sync from here to that machine on connection (see sync.state). Reuse both ids for start_build_pipeline.",
       inputSchema: toolInput(
         Schema.Struct({
           requestId: str({ trim: true, min: 1, max: 256 }),
           projectId: str({ trim: true, min: 1, max: 200 }),
           title: str({ trim: true, min: 1, max: 500 }),
           kind: ticketKindField,
+          priority: ticketPriorityField,
           sections: ticketSectionsField,
           description: withDefault(str({ max: 100_000 }), ""),
           acceptanceCriteria: withDefault(str({ max: 100_000 }), ""),
@@ -240,6 +246,7 @@ export function registerTicketTools(
       projectId,
       title,
       kind,
+      priority,
       sections,
       description,
       acceptanceCriteria,
@@ -248,6 +255,7 @@ export function registerTicketTools(
       nodeId,
     }) => {
       const structured = {
+        ...(priority ? { priority } : {}),
         ...(kind ? { kind } : {}),
         ...(sections ? { sections } : {}),
         ...(labels ? { labels: [...labels] } : {}),
@@ -296,13 +304,23 @@ export function registerTicketTools(
     {
       title: "Update a Kanban ticket",
       description:
-        "Update specified editable fields of a ticket in one project; sections replaces only the sections it names. Changes to a synced ticket reach every machine with this project; with nodeId the answer also says whether that machine has it yet.",
+        "Update only supplied ticket fields and sections across synced boards. nodeId reports sync to that machine.",
       inputSchema: toolInput(
         Schema.Struct(updateTicketFields(ticketKindField, ticketSectionsField)).check(
           refine(
-            ({ title, kind, sections, description, acceptanceCriteria, status, labels }) =>
+            ({
+              title,
+              kind,
+              priority,
+              sections,
+              description,
+              acceptanceCriteria,
+              status,
+              labels,
+            }) =>
               title !== undefined ||
               kind !== undefined ||
+              priority !== undefined ||
               sections !== undefined ||
               description !== undefined ||
               acceptanceCriteria !== undefined ||

@@ -18,6 +18,7 @@
  *
  * Browser-safe.
  */
+import { TICKET_PRIORITIES } from "../../../ticket-priority.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { kanbanDomain } from "./domain.js";
@@ -50,6 +51,7 @@ const conditionalReadFields = {
 
 /** Ticket content (`asTicketContentInput`): checked with their own messages. */
 const ticketContentFields = {
+  priority: Schema.optionalKey(Schema.Literals(TICKET_PRIORITIES)),
   kind: optionalUnknown,
   markdown: optionalUnknown,
   sections: optionalUnknown,
@@ -118,7 +120,7 @@ export const addKanbanTaskCommand = defineCommand({
     labels: optionalUnknown,
   }),
   result: KanbanTaskSchema,
-  critical: ["requestId", "markdown", "sections", "labels"],
+  critical: ["requestId", "markdown", "sections", "labels", "priority"],
 });
 
 /** Updates a ticket's fields and content; a field left out is unchanged. */
@@ -144,7 +146,7 @@ export const updateKanbanTaskCommand = defineCommand({
     preserveDoneStatus: optionalUnknown,
   }),
   result: KanbanTaskSchema,
-  critical: ["markdown", "sections", "labels", "preserveDoneStatus"],
+  critical: ["markdown", "sections", "labels", "priority", "preserveDoneStatus"],
 });
 
 /** Writes Verify results onto the ticket's criteria; `null` when the ticket is gone. */

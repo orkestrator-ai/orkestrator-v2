@@ -189,6 +189,28 @@ read these.
   and the sections are rebuilt from the text, keeping the results of criteria
   whose text did not change.
 
+## Priority
+
+A ticket has one priority, independent of its column, manual order and build
+schedule. New tickets default to **Medium**. Older tickets without a value
+also read as Medium. Omitting priority from an edit keeps the current value.
+
+| Priority | Tool and CLI value | When to use it |
+| --- | --- | --- |
+| Critical | `critical` | Active outage, data loss or security breach. |
+| Very high | `very-high` | Core work blocked with no workaround. |
+| High | `high` | Major disruption with a costly workaround. |
+| Medium | `medium` | Routine fix or planned improvement. |
+| Low | `low` | Minor friction with an easy workaround. |
+| Very low | `very-low` | Optional polish with no impact on work. |
+
+Hover over the priority on a card or in the ticket header for its meaning.
+The new ticket form and Edit show all six explanations in the priority
+picker. The picker, hover text, CLI and tool guidance share
+[`ticket-priority.ts`](../../packages/protocol/src/ticket-priority.ts).
+Priority syncs with ticket content. A change from an older peer that omits
+priority preserves the receiving ticket's value.
+
 ## Labels
 
 A ticket carries label names (`labels`), in the order they were added; a
@@ -222,15 +244,18 @@ optional colour (`#rrggbb`) and description. Code:
 
 `create_ticket` and `update_ticket` (worker agent tools and the coordinator's
 Control MCP), the public `ticket.create`/`ticket.update` actions, the CLI
-(`--kind`, `--sections-file`) and the `add_kanban_task`/`update_kanban_task`
-commands accept `kind` and `sections`. A `sections` update replaces only the
+(`--priority`, `--kind`, `--sections-file`) and the `add_kanban_task`/`update_kanban_task`
+commands accept `priority`, `kind` and `sections`. A `sections` update replaces only the
 sections it names; an empty value clears one. `update_ticket` publishes
 `kind` and `sections` as pointers to `create_ticket`'s shapes rather than a
 second copy of them, and checks a call against the full schemas all the same
 (network-bytes 2031). `description` and
-`acceptanceCriteria` are still accepted. Reads return `kind`, the text
+`acceptanceCriteria` are still accepted. Reads return `priority`, `kind`, the text
 mirrors, `criteria` (id, text start, status, evidence; bounded),
 `deliveryPolicy` and `labels`.
+
+The `create_ticket` schema describes each priority. `update_ticket` lists the
+same values and points to those criteria. Both tools validate the choice.
 
 Labels: `create_ticket` and `update_ticket` take `labels` (update replaces the
 list; `[]` clears it), `list_tickets` and `ticket.list` filter by `label`, and

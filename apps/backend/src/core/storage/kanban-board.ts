@@ -1,3 +1,4 @@
+import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import { createHash } from "node:crypto";
 
 import { normalizeTicketContent } from "@orkestrator/protocol/ticket-sections";
@@ -55,7 +56,12 @@ function ticketFacts(
  */
 export function normalizeKanbanTask(task: KanbanTask): KanbanTask {
   const content = normalizeTicketContent(task, { now: task.createdAt });
-  return { ...task, ...content, updatedAt: ticketUpdatedAt(task) };
+  return {
+    ...task,
+    ...content,
+    priority: task.priority ?? DEFAULT_TICKET_PRIORITY,
+    updatedAt: ticketUpdatedAt(task),
+  };
 }
 
 /**

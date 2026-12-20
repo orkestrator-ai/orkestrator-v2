@@ -431,6 +431,21 @@ describe("conflicts and tombstones", () => {
   });
 });
 
+test("priority-only edits sync in both directions, including a reset to Medium", async () => {
+  const f = await fleet();
+  const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Shared", "", {
+    priority: "high",
+  });
+  await f.sync.sync(LEAF_ID);
+  expect((await f.leafTicket(ticket.id))?.priority).toBe("high");
+  await f.leaf.kanban.updateKanbanTask(ticket.id, { priority: "critical" });
+  expect((await f.sync.sync(LEAF_ID)).conflicts).toBe(0);
+  expect((await f.commandTicket(ticket.id))?.priority).toBe("critical");
+  await f.command.kanban.updateKanbanTask(ticket.id, { priority: "medium" });
+  await f.sync.sync(LEAF_ID);
+  expect((await f.leafTicket(ticket.id))?.priority).toBe("medium");
+});
+
 describe("labels", () => {
   test("labels sync both ways with the content", async () => {
     const f = await fleet();
@@ -451,9 +466,10 @@ describe("labels", () => {
     expect((await f.leafTicket(ticket.id))?.labels).toBeUndefined();
   });
 
-  test("an older command snapshot without labels preserves labels already on a replica", async () => {
+  test("an older command snapshot preserves labels and priority on a replica", async () => {
     const f = await fleet();
     const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Kept", "Old", {
+      priority: "low",
       labels: ["bug"],
     });
     await f.sync.sync(LEAF_ID);
@@ -465,7 +481,7 @@ describe("labels", () => {
     );
     const items = batch.items.map((item) => {
       if ("deleted" in item) return item;
-      const { labels: _labels, ...older } = item;
+      const { labels: _labels, priority: _priority, ...older } = item;
       return older;
     });
     await f.leaf.ticketSync.applyTicketSync({
@@ -476,7 +492,11 @@ describe("labels", () => {
       items,
       cursor: batch.cursor,
     });
-    expect(await f.leafTicket(ticket.id)).toMatchObject({ description: "New", labels: ["bug"] });
+    expect(await f.leafTicket(ticket.id)).toMatchObject({
+      description: "New",
+      priority: "low",
+      labels: ["bug"],
+    });
     expect((await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0)).items).toEqual([]);
   });
 
@@ -521,9 +541,10 @@ describe("labels", () => {
     },
   );
 
-  test("content from a node that predates labels leaves the labels alone", async () => {
+  test("content from an older leaf leaves labels and priority alone", async () => {
     const f = await fleet();
     const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Kept", "Old", {
+      priority: "low",
       labels: ["bug"],
     });
     const result = await f.command.ticketSync.applyTicketSyncOps({
@@ -548,6 +569,7 @@ describe("labels", () => {
     expect(result.conflicts).toEqual([]);
     expect(await f.commandTicket(ticket.id)).toMatchObject({
       description: "New",
+      priority: "low",
       labels: ["bug"],
     });
   });

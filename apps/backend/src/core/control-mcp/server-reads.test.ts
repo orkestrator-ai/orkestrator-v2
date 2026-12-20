@@ -760,7 +760,7 @@ describe("Orkestrator control MCP server", () => {
       arguments: { projectId: "project-1", ticketId: "ticket-1" },
     });
     expect(fetched.body.result?.structuredContent).toMatchObject({
-      ticket: { id: "ticket-1", description: "Details" },
+      ticket: { id: "ticket-1", description: "Details", priority: "medium" },
     });
 
     await rpc(descriptor.url, descriptor.token, "tools/call", {
@@ -769,11 +769,13 @@ describe("Orkestrator control MCP server", () => {
         requestId: "ticket-request-1",
         projectId: "project-1",
         title: "Investigate",
+        priority: "high",
       },
     });
     expect(invocations.find(({ command }) => command === "add_kanban_task")?.args).toMatchObject({
       requestId: "ticket-request-1",
       projectId: "project-1",
+      priority: "high",
     });
 
     await rpc(descriptor.url, descriptor.token, "tools/call", {
@@ -801,6 +803,16 @@ describe("Orkestrator control MCP server", () => {
       requestId: "comment-request-1",
     });
 
+    await rpc(descriptor.url, descriptor.token, "tools/call", {
+      name: "update_ticket",
+      arguments: { projectId: "project-1", ticketId: "ticket-1", priority: "very-low" },
+    });
+    expect(
+      invocations.filter(({ command }) => command === "update_kanban_task").at(-1)?.args,
+    ).toEqual({
+      taskId: "ticket-1",
+      priority: "very-low",
+    });
     overrides.set("get_kanban_tasks", () => []);
     const rejected = await rpc(descriptor.url, descriptor.token, "tools/call", {
       name: "update_ticket",

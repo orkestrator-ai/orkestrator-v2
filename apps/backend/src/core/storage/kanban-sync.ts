@@ -1,3 +1,4 @@
+import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
@@ -166,6 +167,7 @@ export function ticketContentValue(task: KanbanTask): TicketContentValue {
     description: task.description,
     acceptanceCriteria: task.acceptanceCriteria,
     ...(task.kind !== undefined ? { kind: task.kind } : {}),
+    priority: task.priority ?? DEFAULT_TICKET_PRIORITY,
     ...(task.sections !== undefined ? { sections: task.sections } : {}),
     ...(task.sectionsBasis !== undefined ? { sectionsBasis: task.sectionsBasis } : {}),
     labels: task.labels ?? [],
@@ -179,8 +181,8 @@ export function storedTicketContent(content: TicketContentValue): TicketContentV
 }
 
 /**
- * Writes synced content onto a stored row. Content from a node that predates
- * labels carries none, and the row keeps its own; an empty list clears them.
+ * Older peers can omit priority or labels. Keep either field when omitted.
+ * An explicit empty list clears labels.
  */
 export function assignTicketContent(row: KanbanTask, content: TicketContentValue): void {
   delete row.kind;
@@ -212,6 +214,7 @@ function contentKey(task: KanbanTask): string {
     task.description,
     task.acceptanceCriteria,
     task.kind ?? null,
+    task.priority ?? DEFAULT_TICKET_PRIORITY,
     sections,
     task.labels ?? [],
   ]);

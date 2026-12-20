@@ -1,3 +1,8 @@
+import {
+  DEFAULT_TICKET_PRIORITY,
+  TICKET_PRIORITIES,
+  type TicketPriority,
+} from "@orkestrator/protocol/ticket-priority";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import type {
   PublicTicketDetail,
@@ -68,6 +73,7 @@ export function publicTicketSummary(task: KanbanTask): PublicTicketSummary {
     environmentId: task.environmentId ?? null,
     pr: { url: task.prUrl ?? null, state: task.prState ?? null },
     labels: task.labels ?? [],
+    priority: task.priority ?? DEFAULT_TICKET_PRIORITY,
   };
 }
 
@@ -131,10 +137,12 @@ function ticketLabels(input: Record<string, unknown>): { labels?: string[] } {
 
 /** The structured content fields shared by `ticket.create` and `ticket.update`. */
 function ticketStructure(input: Record<string, unknown>): {
+  priority?: TicketPriority;
   kind?: TicketKind;
   sections?: TicketSectionsPatch;
 } {
   const { kind, sections } = input;
+  const priority = oneOf(input, "priority", TICKET_PRIORITIES);
   if (kind !== undefined && !isTicketKind(kind)) {
     throw invalid(`kind must be one of ${TICKET_KINDS.join(", ")}`);
   }
@@ -149,7 +157,11 @@ function ticketStructure(input: Record<string, unknown>): {
       throw new PublicActionError("input-too-large", "sections must be at most 400000 characters");
     }
   }
-  return { ...(kind !== undefined ? { kind } : {}), ...(patch ? { sections: patch } : {}) };
+  return {
+    ...(priority ? { priority } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(patch ? { sections: patch } : {}),
+  };
 }
 
 const ticketList: ReadActionHandler<{
@@ -205,6 +217,7 @@ interface CreateInput {
   description: string;
   acceptanceCriteria: string;
   status: TicketStatus;
+  priority?: TicketPriority;
   kind?: TicketKind;
   sections?: TicketSectionsPatch;
   labels?: string[];
@@ -239,6 +252,7 @@ const ticketCreate: MutationActionHandler<CreateInput> = {
             acceptanceCriteria: input.acceptanceCriteria,
             status: input.status,
             requestId: operation.operationId,
+            ...(input.priority ? { priority: input.priority } : {}),
             ...(input.kind ? { kind: input.kind } : {}),
             ...(input.sections ? { sections: input.sections } : {}),
             ...(input.labels ? { labels: input.labels } : {}),
@@ -261,6 +275,7 @@ interface UpdateInput {
     description?: string;
     acceptanceCriteria?: string;
     status?: TicketStatus;
+    priority?: TicketPriority;
     kind?: TicketKind;
     sections?: TicketSectionsPatch;
     labels?: string[];

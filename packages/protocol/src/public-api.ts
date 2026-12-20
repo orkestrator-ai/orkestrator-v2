@@ -853,7 +853,8 @@ export const PUBLIC_ACTIONS = {
     effects: ["metadata"],
     observation: "receipt",
     milestone: "D",
-    summary: "Change a Kanban ticket's title, description, criteria, labels or column.",
+    summary:
+      "Change a Kanban ticket's title, priority, kind, sections, description, criteria, labels or column.",
   },
   "ticket.comment": {
     version: 1,

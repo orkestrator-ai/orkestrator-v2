@@ -180,7 +180,7 @@ export interface KanbanState {
       >
     >,
   ) => Promise<boolean>;
-  /** Save an edit of the ticket's title, kind and markdown. Resolves false when it failed. */
+  /** Save an edit of the ticket's title, priority, kind and markdown. Resolves false when it failed. */
   updateTaskContent: (
     taskId: string,
     content: Parameters<typeof backend.updateKanbanTaskContent>[1],

@@ -17,6 +17,21 @@ const ticket = {
 };
 const snapshot = { ...ticket, id: "ticket-1", seq: 1, revs: { status: 1 } };
 
+test("priority travels with content without inventing a value for an older peer", () => {
+  expect(parseTicketSyncItem(snapshot)).not.toHaveProperty("priority");
+  expect(parseTicketSyncItem({ ...snapshot, priority: "low" })).toMatchObject({ priority: "low" });
+  expect(
+    parseTicketSyncOp({ kind: "create", ticket: { ...ticket, priority: "critical" } }),
+  ).toMatchObject({ ticket: { priority: "critical" } });
+  expect(() =>
+    parseTicketSyncOp({
+      kind: "set-content",
+      value: { ...ticket, priority: "urgent" },
+      baseRev: 0,
+    }),
+  ).toThrow("priority");
+});
+
 describe("merge identity travels with status", () => {
   test("preserves the marker in snapshots, creation and status operations", () => {
     expect(parseTicketSyncItem({ ...snapshot, prMergeDoneUrl })).toMatchObject({

@@ -1,3 +1,4 @@
+import { isTicketPriority } from "@orkestrator/protocol/ticket-priority";
 import { isBackendId } from "@orkestrator/protocol/federation";
 import {
   normalizeTicketLabels,
@@ -111,20 +112,21 @@ async function syncState(
 }
 
 /** Older commands can accept an unknown field and silently ignore it. Check the answer. */
-function labelUpdateWarning(node: TicketNode, input: JsonRecord, ticket: KanbanTask): JsonRecord {
-  if (input.labels === undefined) return {};
-  const requested = normalizeTicketLabels(input.labels).map(ticketLabelKey);
+function ticketUpdateWarning(node: TicketNode, input: JsonRecord, ticket: KanbanTask): JsonRecord {
+  const missingPriority = input.priority !== undefined && input.priority !== ticket.priority;
+  if (!missingPriority && input.labels === undefined) return {};
+  const requested = normalizeTicketLabels(input.labels ?? []).map(ticketLabelKey);
   const actual = ticket.labels ?? [];
   const matches =
     isTicketLabelList(actual) &&
     actual.length === requested.length &&
     requested.every((key) => actual.some((name) => ticketLabelKey(name) === key));
-  if (matches) return {};
+  if (matches && !missingPriority) return {};
   return {
     synced: false,
     sync: {
       state: "update-required",
-      message: `${node.nodeName} returned a ticket without the requested labels. Update that machine and read the ticket before retrying; other requested changes may have been applied.`,
+      message: `${node.nodeName} returned a ticket without the requested ${missingPriority ? "priority" : "labels"}. Update that machine and read the ticket before retrying; other requested changes may have been applied.`,
     },
   };
 }
@@ -151,6 +153,7 @@ function contentInput(input: JsonRecord): JsonRecord {
     "acceptanceCriteria",
     "status",
     "kind",
+    "priority",
     "sections",
     "labels",
   ]) {
@@ -177,6 +180,12 @@ export function registerCoordinatorNodeTicketCommands(register: CommandRegistrar
       const kanban = context.storage.kanban;
       if (!node) return { self: true };
 
+      if (
+        (action === "create" || action === "update") &&
+        args.priority !== undefined &&
+        !isTicketPriority(args.priority)
+      )
+        throw new Error("Invalid ticket priority");
       switch (action) {
         case "create": {
           const requestId = asNonBlankString(args.requestId, "requestId");
@@ -191,6 +200,7 @@ export function registerCoordinatorNodeTicketCommands(register: CommandRegistrar
                 ? { acceptanceCriteria: args.acceptanceCriteria }
                 : {}),
               ...(typeof args.status === "string" ? { status: args.status as never } : {}),
+              ...(isTicketPriority(args.priority) ? { priority: args.priority } : {}),
               ...(typeof args.kind === "string" ? { kind: args.kind as never } : {}),
               ...(record(args.sections) ? { sections: args.sections as never } : {}),
               ...(Array.isArray(args.labels) ? { labels: args.labels as string[] } : {}),
@@ -275,7 +285,7 @@ export function registerCoordinatorNodeTicketCommands(register: CommandRegistrar
             ...where(node),
             synced: false,
             note: `This ticket exists only on ${node.nodeName}; it is not on this board.`,
-            ...(action === "update" ? labelUpdateWarning(node, args, ticket) : {}),
+            ...(action === "update" ? ticketUpdateWarning(node, args, ticket) : {}),
           };
         }
         default:

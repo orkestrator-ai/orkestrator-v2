@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { PublicPage, PublicTicketDetail } from "@orkestrator/protocol/public-api-resources";
+import type {
+  PublicPage,
+  PublicTicketDetail,
+  PublicTicketSummary,
+} from "@orkestrator/protocol/public-api-resources";
 import { cleanupSessionHarnesses, setup } from "./test-provider.js";
 
 /**
@@ -11,6 +15,37 @@ import { cleanupSessionHarnesses, setup } from "./test-provider.js";
 afterEach(cleanupSessionHarnesses);
 
 describe("ticket actions", () => {
+  test("priority is writable on its own, validated and present in lists and details", async () => {
+    const { harness, projectId } = await setup();
+    const result = await harness.call<{ ticketId: string }>(
+      "ticket.create",
+      { projectId, title: "Fix", priority: "high" },
+      { requestId: "create" },
+    );
+    if (!result.ok) throw new Error(result.error.message);
+    const ticketId = result.result.ticketId;
+    const listed = await harness.call<PublicPage<PublicTicketSummary>>("ticket.list", {
+      projectId,
+    });
+    expect(listed.ok && listed.result.items).toContainEqual(
+      expect.objectContaining({ priority: "high" }),
+    );
+    const updated = await harness.call(
+      "ticket.update",
+      { projectId, ticketId, priority: "very-low" },
+      { requestId: "update" },
+    );
+    expect(updated.ok).toBe(true);
+    const bad = await harness.call(
+      "ticket.update",
+      { projectId, ticketId, priority: "urgent" },
+      { requestId: "bad" },
+    );
+    expect(!bad.ok && bad.error.code).toBe("invalid-input");
+    const ticket = await harness.call<PublicTicketDetail>("ticket.get", { projectId, ticketId });
+    expect(ticket.ok && ticket.result.priority).toBe("very-low");
+  });
+
   test("create, update, comment, list and get under request keys", async () => {
     const { harness, projectId } = await setup();
     const created = await harness.call<{ ticketId: string; status: string }>(

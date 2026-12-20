@@ -32,7 +32,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function setup(options: { ignoresLabels?: boolean; secondController?: boolean } = {}) {
+async function setup(options: { olderTicketFields?: boolean; secondController?: boolean } = {}) {
   const world = await MailWorld.create({ statusWakes: { coalesceMs: 0 } });
   cleanups.push(() => world.close());
   await world.storage.updateProject(world.projectId, { gitUrl: REPO });
@@ -108,8 +108,13 @@ async function setup(options: { ignoresLabels?: boolean; secondController?: bool
     const handler = leafCommands.get(name);
     if (!handler) throw new Error(`Unknown command: ${name}`);
     const input = structuredClone(args);
-    if (options.ignoresLabels && (name === "update_kanban_task" || name === "add_kanban_task"))
+    if (
+      options.olderTicketFields &&
+      (name === "update_kanban_task" || name === "add_kanban_task")
+    ) {
       delete input.labels;
+      delete input.priority;
+    }
     return structuredClone(await handler(input, leafContext));
   };
 
@@ -351,6 +356,31 @@ test("a coordinator build on a leaf attached to two command nodes is refused bef
   expect(admissions.map((row) => [row.state, row.stage])).toEqual([["failed", "rejected"]]);
 });
 
+test("a coordinator creates and reprioritises a shared ticket by nodeId", async () => {
+  const f = await setup();
+  const created = await f.ticketOnNode("create", {
+    requestId: "rank",
+    title: "Shared",
+    priority: "low",
+  });
+  const ticketId = (created.ticket as { id: string }).id;
+  expect((await f.leaf.kanban.getKanbanTask(ticketId))?.priority).toBe("low");
+  await f.ticketOnNode("update", { ticketId, priority: "very-high" });
+  expect((await f.leaf.kanban.getKanbanTask(ticketId))?.priority).toBe("very-high");
+});
+
+test("reports an older leaf ignoring priority on a leaf-only ticket", async () => {
+  const f = await setup({ olderTicketFields: true });
+  const ticket = await f.leaf.kanban.addKanbanTask(f.leafProject.id, "Leaf only", "");
+  const result = await f.ticketOnNode("update", { ticketId: ticket.id, priority: "high" });
+  expect(result).toMatchObject({
+    sync: {
+      state: "update-required",
+      message: expect.stringContaining("without the requested priority"),
+    },
+  });
+});
+
 describe("labels with nodeId", () => {
   test("creates and updates labels on the shared board and its syncing leaf", async () => {
     const f = await setup();
@@ -389,7 +419,7 @@ describe("labels with nodeId", () => {
   });
 
   test("warns when a leaf ignores update labels", async () => {
-    const f = await setup({ ignoresLabels: true });
+    const f = await setup({ olderTicketFields: true });
     const ticket = await f.leaf.kanban.addKanbanTask(f.leafProject.id, "Leaf only", "");
     const updated = await f.ticketOnNode("update", {
       ticketId: ticket.id,

@@ -1,3 +1,4 @@
+import { TICKET_PRIORITIES, TICKET_PRIORITY_GUIDANCE } from "@orkestrator/protocol/ticket-priority";
 import { Schema } from "effect";
 import { describe, list, str, strictObject, type Infer } from "./tool-schema.js";
 import {
@@ -22,6 +23,17 @@ import {
 
 const MAX_SECTION_TEXT = 100_000;
 const sectionText = Schema.optionalKey(str({ max: MAX_SECTION_TEXT }));
+
+export const ticketPriorityField = Schema.optionalKey(
+  describe(Schema.Literals(TICKET_PRIORITIES), TICKET_PRIORITY_GUIDANCE),
+);
+
+export const ticketPriorityUpdateField = Schema.optionalKey(
+  describe(
+    Schema.Literals(TICKET_PRIORITIES),
+    "Use create_ticket's priority criteria. Omit to keep.",
+  ),
+);
 
 export const ticketKindField = Schema.optionalKey(
   describe(Schema.Literals(TICKET_KINDS), TICKET_KIND_GUIDANCE),
@@ -90,7 +102,7 @@ export const ticketKindUpdatePublished = Schema.optionalKey(
 export const ticketSectionsUpdatePublished = Schema.optionalKey(
   describe(
     Schema.Record(Schema.String, Schema.Unknown),
-    "Only the sections to replace, each in create_ticket's sections shape; the others are unchanged.",
+    "Replace named sections only, as in create_ticket.",
   ),
 );
 
@@ -103,7 +115,7 @@ export const ticketLabelNameField = describe(
 export const ticketLabelsField = Schema.optionalKey(
   describe(
     list(ticketLabelNameField, { max: TICKET_LABEL_LIMITS.maxPerTicket }),
-    "Label names (list_ticket_labels has the project's). Replaces every label; [] removes them all.",
+    "Replace labels (list_ticket_labels). [] clears.",
   ),
 );
 

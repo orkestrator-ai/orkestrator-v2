@@ -223,6 +223,7 @@ export class KanbanSyncRepository {
           description: item.description,
           acceptanceCriteria: item.acceptanceCriteria,
           ...(item.kind !== undefined ? { kind: item.kind } : {}),
+          ...(item.priority !== undefined ? { priority: item.priority } : {}),
           ...(item.sections !== undefined ? { sections: item.sections } : {}),
           ...(item.sectionsBasis !== undefined ? { sectionsBasis: item.sectionsBasis } : {}),
           ...(item.labels !== undefined ? { labels: item.labels } : {}),
@@ -670,9 +671,10 @@ export class KanbanSyncRepository {
                   ? row.status
                   : ticketContentValue(normalizeKanbanTask(row));
             const incoming = op.value;
-            // A leaf that predates labels sends none; its change leaves them alone.
-            if (op.kind === "set-content" && op.value.labels === undefined) {
-              delete (current as { labels?: string[] }).labels;
+            // An older leaf omits fields it cannot edit. Ignore them for equality too.
+            if (op.kind === "set-content" && typeof current === "object") {
+              if (op.value.priority === undefined) delete current.priority;
+              if (op.value.labels === undefined) delete current.labels;
             }
             const statusRev = row.sync?.revs.status ?? 0;
             const confirmedMerge =

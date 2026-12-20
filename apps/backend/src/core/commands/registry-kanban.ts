@@ -121,6 +121,7 @@ export function registerKanbanCommands(
     const initial = {
       ...asTicketContentInput(args),
       ...asTicketLabelsInput(args),
+      ...(args.priority !== undefined ? { priority: args.priority } : {}),
       ...(typeof acceptanceCriteria === "string" ? { acceptanceCriteria } : {}),
       ...(typeof status === "string" ? { status: status as never } : {}),
       ...(parsedRequestId ? { requestId: parsedRequestId } : {}),
@@ -156,6 +157,7 @@ export function registerKanbanCommands(
       {
         ...asTicketContentInput(args),
         ...asTicketLabelsInput(args),
+        ...(args.priority !== undefined ? { priority: args.priority } : {}),
         ...(typeof title === "string" ? { title } : {}),
         ...(typeof description === "string" ? { description } : {}),
         ...(typeof acceptanceCriteria === "string" ? { acceptanceCriteria } : {}),

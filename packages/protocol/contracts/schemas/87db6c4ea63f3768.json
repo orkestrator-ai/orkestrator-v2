@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:87db6c4ea63f376820e5605c29f9f7291a89be6d0d85430818545882e25d3975",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "acceptanceCriteria": {},
+        "buildPipelineId": {},
+        "description": {},
+        "environmentId": {},
+        "kind": {},
+        "labels": {},
+        "markdown": {},
+        "prMergeCommented": {},
+        "prState": {},
+        "prUrl": {},
+        "preserveDoneStatus": {},
+        "priority": {
+          "enum": ["critical", "very-high", "high", "medium", "low", "very-low"],
+          "type": "string"
+        },
+        "sections": {},
+        "status": {},
+        "taskId": {
+          "type": "string"
+        },
+        "title": {}
+      },
+      "required": ["taskId"],
+      "type": "object"
+    }
+  }
+}

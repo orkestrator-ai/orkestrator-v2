@@ -3120,7 +3120,11 @@ export class AppServerEngine implements CodexEngine {
     }
   }
 
-  /** No attachment, rendering or turn-sized response for a cold receipt check. */
+  /**
+   * A cold receipt check: no attachment or rendering. Item pages avoid
+   * turn-sized responses where the server offers them; the fallback reads
+   * whole turns (one at a time when a page is oversized).
+   */
   async hasSteerReceipt(threadId: string, requestId: string): Promise<boolean> {
     try {
       return await hasSteerReceipt(this.supervisor, threadId, requestId);

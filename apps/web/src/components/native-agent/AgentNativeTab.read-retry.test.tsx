@@ -95,6 +95,7 @@ let fallbackStateRead: (() => Promise<NativeAgentSessionStateUpdate>) | undefine
 let transcriptInputs: ReadInput[] = [];
 let stateInputs: ReadInput[] = [];
 let dispatched: string[] = [];
+let recoveryFailure: Error | undefined;
 let adoptionFailure: Error | undefined;
 const adoptions = mock((input: { providerSessionId: string }) => input);
 
@@ -155,12 +156,14 @@ mock.module("@/lib/backend", () => ({
     value: { identity, sections: {} },
   }),
   getAgentHandoff: async () => null,
-  retryNativeAgentDispatch: async () => ({
-    outcome: "unknown",
-    requestId: "steer-1",
-    error: "Delivery still unknown",
-  }),
-  discardNativeAgentDispatch: async () => ({ discarded: true }),
+  retryNativeAgentDispatch: async () => {
+    if (recoveryFailure) throw recoveryFailure;
+    return { outcome: "unknown", requestId: "steer-1", error: "Delivery still unknown" };
+  },
+  discardNativeAgentDispatch: async () => {
+    if (recoveryFailure) throw recoveryFailure;
+    return { discarded: true };
+  },
   dispatchNativeAgentIntent: async (input: { prompt?: string }) => {
     dispatched.push(input.prompt ?? "");
     return { outcome: "accepted" as const, requestId: "request-1" };
@@ -236,10 +239,11 @@ function stateSnapshot(
 function parkedSteer(
   requestId: string,
   status?: "reconciling",
+  phase: "running" | "idle" = "running",
 ): () => Promise<NativeAgentSessionStateUpdate> {
   return async () =>
     stateSnapshot(`parked-${requestId}-${status ?? "actionable"}`, {
-      turn: { phase: "running" },
+      turn: { phase },
       recoverableDispatch: {
         kind: "steer",
         requestId,
@@ -270,6 +274,7 @@ beforeEach(() => {
   transcriptInputs = [];
   stateInputs = [];
   dispatched = [];
+  recoveryFailure = undefined;
   adoptionFailure = undefined;
   adoptions.mockClear();
   appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
@@ -336,6 +341,60 @@ function refreshStatuses() {
 }
 
 describe("AgentNativeTab read Retry", () => {
+  test.each(["Retry steer", "Discard"])(
+    "%s rechecks delivery after a lost response without submitting the next draft",
+    async (action) => {
+      installFakeReadCoordinator();
+      transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Completed")])];
+      fallbackStateRead = parkedSteer("steer-1", undefined, "idle");
+      renderTab();
+      const button = await screen.findByRole("button", { name: action });
+      fireEvent.input(screen.getByRole("textbox"), { target: { textContent: "Next request" } });
+      expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+      expect(screen.getByText(/Send is paused/)).toBeTruthy();
+      recoveryFailure = new TypeError("Load failed");
+      fallbackStateRead = async () => stateSnapshot("released");
+      const before = stateInputs.length;
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(stateInputs.slice(before)).toContainEqual({
+          freshSource: true,
+          forceSnapshot: true,
+        }),
+      );
+      const send = await screen.findByRole("button", { name: "Send" });
+      await waitFor(() => expect(send.hasAttribute("disabled")).toBe(false));
+      expect(screen.queryByRole("button", { name: "Discard" }) === null).toBe(true);
+      expect(screen.queryByText(/Could not confirm the (retry|discard)/) === null).toBe(true);
+      expect(currentDraft().text).toBe("Next request");
+      expect(dispatched).toEqual([]);
+      fireEvent.click(send);
+      await waitFor(() => expect(dispatched).toEqual(["Next request"]));
+    },
+  );
+
+  test("a failed recovery stays actionable and its error follows only that request", async () => {
+    const { clock } = installFakeReadCoordinator();
+    transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Completed")])];
+    fallbackStateRead = parkedSteer("steer-1", undefined, "idle");
+    renderTab();
+    const retry = await screen.findByRole("button", { name: "Retry steer" });
+    const composer = screen.getByRole("textbox");
+    fireEvent.input(composer, { target: { textContent: "Next request" } });
+    recoveryFailure = new TypeError("Load failed");
+    fireEvent.click(retry);
+    await screen.findByText("Could not confirm the retry. Check your connection and try again.");
+    expect(retry.hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Discard" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+    fallbackStateRead = parkedSteer("steer-2", "reconciling");
+    await pollUntil(clock, () => expect(screen.getByText(/Confirming delivery/)).toBeTruthy());
+    expect(screen.queryByText(/Could not confirm the retry/) === null).toBe(true);
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(dispatched).toEqual([]);
+    expect(currentDraft().text).toBe("Next request");
+  });
+
   test("Retry refreshes a parked steer without re-adopting or sending the draft", async () => {
     const { clock } = installFakeReadCoordinator();
     const deadline = installSessionWaitClock();

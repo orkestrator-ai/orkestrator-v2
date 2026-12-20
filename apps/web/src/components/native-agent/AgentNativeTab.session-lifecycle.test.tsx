@@ -561,7 +561,7 @@ describe("AgentNativeTab", () => {
 
     // The retry raises the same dispatch flag an ordinary send does. Hiding the
     // card on that flag would leave the click with no visible effect at all,
-    // because a parked record also hides the send button.
+    // because a parked record also disables the send button.
     await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(true));
     expect(screen.getByRole("button", { name: "Discard" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByText(/could not confirm delivery of your last message/i)).toBeTruthy();

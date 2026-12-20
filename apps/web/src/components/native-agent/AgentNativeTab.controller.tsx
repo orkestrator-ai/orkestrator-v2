@@ -337,6 +337,17 @@ function presentCarrierRow(message: NativeMessage): NativeMessage {
   return createGoalTurnNativeMessage(message) ?? withSuborkRequestText(message);
 }
 const EMPTY_DISMISSED_NOTICE_IDS: string[] = [];
+
+function recoveryFailureMessage(action: "retry" | "discard", error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  // Safari and Chromium give a bare fetch failure with no indication of which
+  // message it concerns. Preserve more specific errors returned by the backend.
+  const hint = /^(load failed|failed to fetch|fetch failed)$/i.test(detail)
+    ? "Check your connection and try again."
+    : detail;
+  return `Could not confirm the ${action}. ${hint}`;
+}
+
 /** How long a send made before the first session-state read may wait for it. */
 const HELD_SUBMIT_TIMEOUT_MS = 15_000;
 /** How long a prompt waits for the composer to unlock after a Claude sign-in. */
@@ -567,7 +578,11 @@ export function SharedNativeAgentController({
   // instant the user acts on it.
   const [resolvingDispatch, setResolvingDispatch] = useState<"retry" | "discard" | null>(null);
   const isResolvingDispatch = resolvingDispatch !== null;
-  const [blockedByDispatch, setBlockedByDispatch] = useState<string | null>(null);
+  // A recovery error belongs to the earlier message, never to the next draft.
+  const [dispatchFeedback, setDispatchFeedback] = useState<{
+    requestId: string;
+    error?: string;
+  } | null>(null);
   const [retryingRead, setRetryingRead] = useState<Promise<unknown> | null>(null);
   const showReadProgress = useDelayedFlag(retryingRead !== null, { delayMs: 200 });
   const showDispatchProgress = useDelayedFlag(isResolvingDispatch, {
@@ -2858,7 +2873,7 @@ export function SharedNativeAgentController({
       if (recoverableDispatch) {
         // This refusal belongs to the parked request, not the new draft.
         reportSendError(null);
-        setBlockedByDispatch(recoverableDispatch.requestId);
+        setDispatchFeedback({ requestId: recoverableDispatch.requestId });
         return false;
       }
       /*
@@ -3879,12 +3894,15 @@ export function SharedNativeAgentController({
   ]);
 
   const blockedMessage =
-    blockedByDispatch === recoverableDispatch?.requestId && !isResolvingDispatch
-      ? actionableDispatch
-        ? "Resolve the unconfirmed message above — retry or discard it — before sending another."
-        : `Waiting for ${label} to confirm your last message before sending another.`
+    dispatchFeedback &&
+    dispatchFeedback.requestId === recoverableDispatch?.requestId &&
+    !isResolvingDispatch
+      ? (dispatchFeedback.error ??
+        (actionableDispatch
+          ? "Resolve the unconfirmed message above — retry or discard it — before sending another."
+          : `Waiting for ${label} to confirm your last message before sending another.`))
       : undefined;
-  const submissionError = sendError ?? draft.submissionError ?? blockedMessage;
+  const submissionError = blockedMessage ?? sendError ?? draft.submissionError;
   // While sending is held the owner's own notice explains the pane, so a saved
   // view's error is not a second failure. A failed read still is one: the
   // backend answers a held conversation's reads from saved data.
@@ -4653,6 +4671,7 @@ export function SharedNativeAgentController({
     sendingHeldReason,
     authenticationRequired,
     sendLocked: sendLockedByState,
+    deliveryPending: Boolean(recoverableDispatch),
     canQueue,
     isRunning,
     capabilities: projection?.capabilities,
@@ -4830,8 +4849,9 @@ export function SharedNativeAgentController({
       >
         <span>
           {actionableDispatch.kind === "steer"
-            ? `${label} could not confirm delivery of the steering instruction. Retry to resend it under the same request id, or discard it if it already ran.`
-            : `${label} could not confirm delivery of your last message. Retry to resend it under the same request id, or discard it if it already ran.`}
+            ? `${label} could not confirm delivery of the steering instruction.`
+            : `${label} could not confirm delivery of your last message.`}{" "}
+          Send is paused. Retry may resend it. Choose Discard to resume with your draft.
         </span>
         <div className="flex shrink-0 items-center gap-2">
           <Button
@@ -4841,9 +4861,9 @@ export function SharedNativeAgentController({
             disabled={isResolvingDispatch}
             onClick={() => {
               if (isResolvingDispatch) return;
-              setBlockedByDispatch(null);
+              setDispatchFeedback(null);
               setResolvingDispatch("retry");
-              void retryRecoverableDispatch()
+              void retryRecoverableDispatch(actionableDispatch.requestId)
                 .then((outcome) => {
                   if (outcome.outcome === "accepted") {
                     if (actionableDispatch.kind !== "steer") {
@@ -4860,11 +4880,17 @@ export function SharedNativeAgentController({
                     }
                     setSendError(outcome.error);
                   } else {
-                    setSendError(outcome.error ?? "The dispatch is still being reconciled.");
+                    setDispatchFeedback({
+                      requestId: actionableDispatch.requestId,
+                      error: outcome.error ?? "Delivery is still unconfirmed.",
+                    });
                   }
                 })
                 .catch((error: unknown) => {
-                  setSendError(error instanceof Error ? error.message : String(error));
+                  setDispatchFeedback({
+                    requestId: actionableDispatch.requestId,
+                    error: recoveryFailureMessage("retry", error),
+                  });
                 })
                 .finally(() => setResolvingDispatch(null));
             }}
@@ -4882,15 +4908,18 @@ export function SharedNativeAgentController({
             disabled={isResolvingDispatch}
             onClick={() => {
               if (isResolvingDispatch) return;
-              setBlockedByDispatch(null);
+              setDispatchFeedback(null);
               setResolvingDispatch("discard");
-              void discardRecoverableDispatch()
+              void discardRecoverableDispatch(actionableDispatch.requestId)
                 .then(() => {
                   setSendError(null);
                   removeOptimisticRequest(actionableDispatch.requestId);
                 })
                 .catch((error: unknown) => {
-                  setSendError(error instanceof Error ? error.message : String(error));
+                  setDispatchFeedback({
+                    requestId: actionableDispatch.requestId,
+                    error: recoveryFailureMessage("discard", error),
+                  });
                 })
                 .finally(() => setResolvingDispatch(null));
             }}

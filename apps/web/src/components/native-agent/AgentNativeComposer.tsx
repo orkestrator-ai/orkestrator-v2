@@ -71,6 +71,7 @@ export interface AgentNativeComposerSendState {
   authenticationRequired: boolean;
   /** Everything that locks sending except this tab's own submission. */
   sendLocked: boolean;
+  deliveryPending: boolean;
   canQueue: boolean;
   isRunning: boolean;
   capabilities: NativeAgentCapabilities | undefined;
@@ -479,6 +480,7 @@ export function AgentNativeComposer({
       showSendButton={
         sendingHeld ||
         authenticationRequired ||
+        send.deliveryPending ||
         !sendLocked ||
         canQueue ||
         Boolean(draftSessionAction) ||
@@ -490,7 +492,7 @@ export function AgentNativeComposer({
         queueEditPending ||
         launchOwnsDraft ||
         lockedForSubmission ||
-        (sendLocked && !draftSessionAction && !draftRunsGoal) ||
+        (sendLocked && (!draftSessionAction || send.deliveryPending) && !draftRunsGoal) ||
         nothingToSend
       }
       sendTitle={sendTitle}

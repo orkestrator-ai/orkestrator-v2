@@ -4297,18 +4297,30 @@ export function useNativeAgentSession<TMessage = unknown>({
     await backendForScope(scope).retryPromptQueueDispatch(queueKey);
     return refresh();
   }, [scope, queueKey, refresh]);
-  // Only session state says whether the parked request still needs a decision.
-  // Let transcript hydration finish independently. The whole refresh also
-  // settles the wait on early exits (no state request was made).
-  // The record was just settled or cleared: a state read in flight may have
-  // loaded it before that, so this one must come from the provider.
-  const refreshAfterRecovery = useCallback(async () => {
-    const state = Promise.withResolvers<void>();
-    await Promise.race([
-      state.promise,
-      refresh({ manual: true, freshState: true, onStateSettled: state.resolve }),
-    ]);
-  }, [refresh]);
+  // A lost recovery response can mean the backend already cleared the request.
+  // Always read fresh state, even on failure. Never replay a mutation here or
+  // infer delivery from the record disappearing. Transcript hydration can finish
+  // independently of the state that releases the composer.
+  const recoverDispatch = useCallback(
+    async <T>(requestId: string, action: () => Promise<T>): Promise<T> => {
+      beginProjectionMutation();
+      beginDispatching();
+      try {
+        // Only act on the request shown when the user made their choice.
+        if (projectionRef.current?.recoverableDispatch?.requestId !== requestId) {
+          throw new Error("The unconfirmed message changed. Check the current message.");
+        }
+        return await action();
+      } finally {
+        const state = Promise.withResolvers<void>();
+        await Promise.race([
+          state.promise,
+          refresh({ manual: true, freshState: true, onStateSettled: state.resolve }),
+        ]).finally(endDispatching);
+      }
+    },
+    [beginDispatching, beginProjectionMutation, endDispatching, refresh],
+  );
   /**
    * Whether this tab's provider session was established (adopted or created)
    * and nothing has since failed it, so a failed read can be retried as a read.
@@ -4321,62 +4333,31 @@ export function useNativeAgentSession<TMessage = unknown>({
     [],
   );
 
-  const retryRecoverableDispatch = useCallback(async () => {
-    const requestId = projectionRef.current?.recoverableDispatch?.requestId;
-    if (!requestId) {
-      return { outcome: "rejected" as const, error: "There is no recoverable dispatch" };
-    }
-    beginProjectionMutation();
-    beginDispatching();
-    try {
-      const outcome = await backendForScope(scope).retryNativeAgentDispatch({
-        ...identity,
-        requestId,
-      });
-      if (outcome.outcome !== "unknown") pendingDispatchRef.current = null;
-      await refreshAfterRecovery();
-      return outcome;
-    } finally {
-      endDispatching();
-    }
-  }, [
-    scope,
-    beginDispatching,
-    beginProjectionMutation,
-    endDispatching,
-    identity,
-    refreshAfterRecovery,
-  ]);
-  /**
-   * Stop a parked dispatch from blocking the session without re-sending it.
-   *
-   * The prompt may still have run at the provider, which is exactly why it was
-   * parked; discarding says the user accepts that and wants the composer back.
-   */
-  const discardRecoverableDispatch = useCallback(async () => {
-    const requestId = projectionRef.current?.recoverableDispatch?.requestId;
-    if (!requestId) return { discarded: false };
-    beginProjectionMutation();
-    beginDispatching();
-    try {
-      const outcome = await backendForScope(scope).discardNativeAgentDispatch({
-        ...identity,
-        requestId,
-      });
-      pendingDispatchRef.current = null;
-      await refreshAfterRecovery();
-      return outcome;
-    } finally {
-      endDispatching();
-    }
-  }, [
-    scope,
-    beginDispatching,
-    beginProjectionMutation,
-    endDispatching,
-    identity,
-    refreshAfterRecovery,
-  ]);
+  const retryRecoverableDispatch = useCallback(
+    (requestId: string) =>
+      recoverDispatch(requestId, async () => {
+        const outcome = await backendForScope(scope).retryNativeAgentDispatch({
+          ...identity,
+          requestId,
+        });
+        if (outcome.outcome !== "unknown") pendingDispatchRef.current = null;
+        return outcome;
+      }),
+    [scope, identity, recoverDispatch],
+  );
+  // Discard releases the session without re-sending a prompt that may have run.
+  const discardRecoverableDispatch = useCallback(
+    (requestId: string) =>
+      recoverDispatch(requestId, async () => {
+        const outcome = await backendForScope(scope).discardNativeAgentDispatch({
+          ...identity,
+          requestId,
+        });
+        pendingDispatchRef.current = null;
+        return outcome;
+      }),
+    [scope, identity, recoverDispatch],
+  );
   const listResumable = useCallback(
     (options?: { includeArchived?: boolean }) =>
       backendForScope(scope).listNativeAgentResumableSessions({ ...identity, ...options }),

@@ -4867,9 +4867,8 @@ describe("AgentNativeTab", () => {
 
       expect(await screen.findByRole("button", { name: "Retry send" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
-      // Drafting remains available, but there is no action that can submit a
-      // second request id while the recovered one is parked.
-      expect(screen.queryByTitle("Send") === null).toBe(true);
+      // Send stays visible but cannot submit another request while one is parked.
+      expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
       expect(sessionProjectionMock).toHaveBeenCalled();
     });
 

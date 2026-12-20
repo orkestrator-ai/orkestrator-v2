@@ -496,7 +496,12 @@ export class PublicOperationsRepository {
       // Check after replay, under the same cross-process lease as publication.
       // A different authority cannot bypass a conflicting resource reservation.
       // The owner holds the runtime through both halves of restart. Once setup
-      // is handed off, an explicit stop/delete must still be able to interrupt it.
+      // is handed off, an explicit stop/delete/restart must still be able to
+      // interrupt it: a stalled opening agent is exactly what restart recovers.
+      const interruptsSetup =
+        ["environment.stop", "environment.delete"].includes(input.action) ||
+        (input.action === "environment.start" &&
+          input.resolved?.workspaceLifecycle === "restart");
       let busy = false;
       const environmentId = input.resources?.environmentId;
       if (environmentId && REMOVAL_CONFLICTS.has(input.action)) {
@@ -509,10 +514,7 @@ export class PublicOperationsRepository {
                 isActiveRecord(row) &&
                 (row.resolved?.workspaceLifecycle ||
                   (input.resolved?.workspaceLifecycle && REMOVAL_CONFLICTS.has(row.action))) &&
-                !(
-                  ["setup", "opening-agent"].includes(row.stage) &&
-                  ["environment.stop", "environment.delete"].includes(input.action)
-                ),
+                !(["setup", "opening-agent"].includes(row.stage) && interruptsSetup),
             )
           ) {
             if (!input.resolved?.workspaceLifecycle)

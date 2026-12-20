@@ -235,6 +235,10 @@ test("local worktree launch, fork and restart are owner tasks even with no obser
     await entered.promise;
     expect((await h.storage.getEnvironment(id))?.status).toBe("stopped");
     expect((await read("restart", id)).operation?.stage).toBe("reconciling-sessions");
+    // The real stop/start runs under the restart fence: other work is refused.
+    const { fence } = h.context.runtime.environments;
+    expect(() => fence.assertAcceptsAgentWork(id)).toThrow("The backend is restarting");
+    expect(() => fence.beginMutation(id)).toThrow("The backend is restarting");
     await invoke("run_environment_lifecycle", args);
     expect(
       await invoke("run_environment_lifecycle", { ...args, kind: "stop", requestId: "conflict" }),
@@ -244,6 +248,7 @@ test("local worktree launch, fork and restart are owner tasks even with no obser
   }
   expect((await settled("restart", id)).state).toBe("succeeded");
   expect((await h.storage.getEnvironment(id))?.status).toBe("running");
+  expect(() => h.context.runtime.environments.fence.assertAcceptsAgentWork(id)).not.toThrow();
   await invoke("run_environment_lifecycle", args);
   expect(calls).toBe(1);
   for (const environmentId of [child.id, id]) await invoke("delete_environment", { environmentId });
@@ -307,12 +312,8 @@ test("a stop ends a pending public setup so a later workspace start is admitted"
       environmentIds: [id],
       background: kind !== "stop",
     }) as Promise<{ operation: EnvironmentWork | null }[]>;
-  // Start and restart wait for setup; stop may interrupt it.
+  // Start waits for setup; stop may interrupt it.
   expect((await run("start", "early-start"))[0]?.operation).toMatchObject({
-    state: "failed",
-    stage: "busy",
-  });
-  expect((await run("restart", "early-restart"))[0]?.operation).toMatchObject({
     state: "failed",
     stage: "busy",
   });
@@ -324,6 +325,61 @@ test("a stop ends a pending public setup so a later workspace start is admitted"
   const after = (await run("start", "after-stop"))[0]?.operation;
   expect(after?.state).toBe("running");
   expect(after?.stage).not.toBe("busy");
+});
+
+test("a restart interrupts a stalled setup or opening agent instead of being refused as busy", async () => {
+  const { id } = (await invoke("launch_environment", launch("stalled-opening", true))) as {
+    id: string;
+  };
+  expect((await settled("create", projectId)).state).toBe("succeeded");
+  // A later launch reached its opening agent, whose first prompt never answers.
+  const { requestKey, intentFingerprint } = await import("./operation-ledger.js");
+  const scope = `workspace:create:${projectId}`;
+  const { record: opening } = await h.storage.publicOperations.admitPublicOperation({
+    authority: "operator",
+    generation: h.storage.getResourceGeneration(),
+    scope,
+    requestId: "stalled",
+    action: "environment.create",
+    requestKey: requestKey("operator", "environment.create", scope, "stalled"),
+    fingerprint: intentFingerprint("environment.create", { requestId: "stalled" }),
+    resolved: { workspaceLifecycle: "create", start: true, agent: true },
+    resources: { environmentId: id, projectId },
+    namespace: owner.namespace,
+  });
+  await h.storage.publicOperations.updatePublicOperation(opening.operationId, (row) => ({
+    ...row,
+    state: "running",
+    stage: "opening-agent",
+  }));
+  await h.storage.updateEnvironment(id, {
+    status: "running",
+    setupPhase: "ready",
+    startupAgentSession: {
+      tabId: "startup-agent",
+      agent: "codex",
+      style: "native",
+      status: "starting",
+    },
+  } as never);
+  const restart = (await invoke("run_environment_lifecycle", {
+    ...owner,
+    kind: "restart",
+    requestId: "recover",
+    environmentIds: [id],
+    background: false,
+  })) as { operation: EnvironmentWork | null }[];
+  expect(restart[0]?.operation?.stage).not.toBe("busy");
+  expect(restart[0]?.operation?.state).not.toBe("failed");
+  expect((await settled("restart", id)).state).toBe("succeeded");
+  const rows = await h.storage.publicOperations.listActivePublicOperations();
+  expect(rows.some((row) => row.operationId === opening.operationId)).toBe(false);
+  const settledOpening = await h.storage.publicOperations.findPublicOperationsByRequest("stalled", {
+    authority: "operator",
+  });
+  expect(settledOpening.records[0]?.state).toBe("failed");
+  expect(settledOpening.records[0]?.error?.message).toContain("stopped before startup finished");
+  await invoke("delete_environment", { environmentId: id });
 });
 
 test("a retried opening agent keeps its receipt active and settles from the final outcome", async () => {

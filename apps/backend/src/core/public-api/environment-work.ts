@@ -210,20 +210,29 @@ function failedWork(
 }
 
 /**
- * An explicit stop ends any earlier start's setup on that environment. Settle
- * those receipts now, so a start right after the stop is not refused as busy
- * behind a setup that can no longer finish.
+ * An explicit stop or restart ends any earlier start's setup on that
+ * environment. Settle those receipts now, while the runtime is stopped, so a
+ * start right after the stop is not refused as busy behind a setup that can no
+ * longer finish. A restart also ends a launch whose opening agent stalled: that
+ * receipt fails as stopped here rather than following the replacement runtime,
+ * and the opening prompt keeps its own at-most-once launch record.
  */
-async function settleStoppedSetup(environmentId: string, context: PublicActionContext) {
+async function settleStoppedSetup(
+  environmentId: string,
+  context: PublicActionContext,
+  currentOperationId?: string,
+) {
   try {
     for (const row of await context.command.storage.publicOperations.listActivePublicOperations()) {
-      if (
-        row.resources.environmentId === environmentId &&
+      if (row.resources.environmentId !== environmentId || row.operationId === currentOperationId)
+        continue;
+      const handedOffSetup =
         !row.resolved?.workspaceLifecycle &&
         (row.action === "environment.start" || row.action === "environment.recreate") &&
-        row.stage === "setup"
-      )
-        await reconcileOperation(row, context);
+        row.stage === "setup";
+      const stalledOpening =
+        currentOperationId !== undefined && ["setup", "opening-agent"].includes(row.stage);
+      if (handedOffSetup || stalledOpening) await reconcileOperation(row, context);
     }
   } catch (error) {
     log.warn("environment-work.settle-failed", { error: formatLogError(error) });
@@ -403,7 +412,11 @@ export function registerEnvironmentWork(
                 await stopEnvironmentOnce(id, command, (key) =>
                   dependencies.extensionDiscoveryCache.invalidate(key),
                 );
-                await settleStoppedSetup(id, context);
+                await settleStoppedSetup(
+                  id,
+                  context,
+                  kind === "restart" ? operation.operationId : undefined,
+                );
                 await operation.update({ stage: "reconciling-sessions" });
                 await command.storage.disconnectEnvironmentSessions(id);
                 if (kind === "stop") return;

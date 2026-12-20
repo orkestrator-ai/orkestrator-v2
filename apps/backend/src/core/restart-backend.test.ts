@@ -248,3 +248,46 @@ test("the coordinator restart keeps the session and only retires the named conve
   expect((await storage.getNativeAgentSession(key))?.providerSessionId).toBe("thread");
   runtime.environments.fence.beginAgentWork(id)();
 });
+
+test("a coordinator close and restart of one conversation exclude each other", async () => {
+  const { storage, coordinators, runtime } = context;
+  const { workspace } = await coordinators!.ensure(projectId);
+  const conversation = workspace.conversations[0]!;
+  const id = coordinatorRuntimeId(workspace.id, conversation.id);
+  await coordinators!.assignConversationAgent(projectId, conversation.id, "claude");
+  const restart = () =>
+    harness.commands.get("restart_coordinator_backend")!(
+      { projectId, conversationId: conversation.id },
+      context,
+    );
+  // A close in progress holds the runtime: no fresh child or credential.
+  const releaseClose = runtime.environments.fence.beginRuntimeClose(id);
+  await expect(restart()).rejects.toThrow("being closed");
+  releaseClose();
+  expect(started).not.toHaveBeenCalled();
+  // A close that became durable after the restart validated it is honoured
+  // inside the fence, before anything is stopped or started.
+  const open = await storage.coordinators.getCoordinatorWorkspace(projectId);
+  await coordinators!.closeConversation(projectId, conversation.id).catch(() => undefined);
+  const closed = await storage.coordinators.getCoordinatorWorkspace(projectId);
+  const read = spyOn(storage.coordinators, "getCoordinatorWorkspace")
+    .mockResolvedValueOnce(open)
+    .mockResolvedValue(closed);
+  const child = own("claude:" + id, 1);
+  try {
+    await expect(restart()).rejects.toThrow("closed or reassigned");
+  } finally {
+    read.mockRestore();
+  }
+  expect(started).not.toHaveBeenCalled();
+  expect(terminate).not.toHaveBeenCalled();
+  expect(runtime.localServers.process("claude:" + id)).toBe(child);
+  // And a close is refused while the restart holds the runtime.
+  const gate = Promise.withResolvers<void>();
+  const held = runtime.environments.fence.withBackendRestart(id, () => gate.promise);
+  await Bun.sleep(0);
+  expect(() => runtime.environments.fence.beginRuntimeClose(id)).toThrow("restarting");
+  gate.resolve();
+  await held;
+  runtime.environments.fence.beginRuntimeClose(id)();
+});

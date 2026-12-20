@@ -390,8 +390,11 @@ export function registerCoordinatorCommands(
     const item = current?.workspace.conversations.find((entry) => entry.id === conversation);
     if (!item) throw new Error("Coordinator conversation was not found");
     const runtimeId = coordinatorRuntimeId(current.workspace.id, item.id);
-    const releaseOwner = context.userCommands?.beginOwnerClose?.(runtimeId);
+    // Excludes a restart of this conversation until the close is durable.
+    const releaseRuntime = context.runtime.environments.fence.beginRuntimeClose(runtimeId);
+    let releaseOwner: (() => void) | undefined;
     try {
+      releaseOwner = context.userCommands?.beginOwnerClose?.(runtimeId);
       // Retire queued prompts before anything stops the turn. A drain already
       // in progress dispatches as soon as it reads the stopped turn as idle,
       // and only a queue that is gone by then refuses it the reservation.
@@ -448,6 +451,7 @@ export function registerCoordinatorCommands(
       return snapshot;
     } finally {
       releaseOwner?.();
+      releaseRuntime();
     }
   });
   register(pauseProjectCoordinatorCommand, ({ projectId }, context) => {

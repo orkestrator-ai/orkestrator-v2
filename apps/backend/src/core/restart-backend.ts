@@ -37,9 +37,12 @@ async function restartRuntime(
   agents: readonly BuildPipelineAgent[],
   replace: () => Promise<void>,
   extraCleanup: () => Promise<void> = async () => {},
+  assertStillOwned: () => Promise<void> = async () => {},
 ) {
   const { fence } = context.runtime.environments;
   await fence.withBackendRestart(id, async () => {
+    // Validation ran before the fence; a close that finished since then wins.
+    await assertStillOwned();
     const release = context.userCommands?.beginOwnerClose(id);
     try {
       await context.nativeAgents?.runtimeStopRequested(id);
@@ -141,13 +144,25 @@ export async function restartCoordinatorBackend(
     throw new Error("The assigned Coordinator platform is unavailable.");
   const id = coordinatorRuntimeId(workspace.id, item.id);
   const agent = item.agent;
-  await restartRuntime(id, context, [agent], async () => {
-    await context.runtime.localServers.enqueueEnvironmentOperation(id, () =>
-      stopLocalServerUnlocked(id, context, agent),
-    );
-    await nativeAgents.environmentRuntimeStopped(id);
-    if (item.startupError) await coordinators.retryConversation(projectId, conversationId);
-  });
+  await restartRuntime(
+    id,
+    context,
+    [agent],
+    async () => {
+      await context.runtime.localServers.enqueueEnvironmentOperation(id, () =>
+        stopLocalServerUnlocked(id, context, agent),
+      );
+      await nativeAgents.environmentRuntimeStopped(id);
+      if (item.startupError) await coordinators.retryConversation(projectId, conversationId);
+    },
+    undefined,
+    async () => {
+      const current = await context.storage.coordinators.getCoordinatorWorkspace(projectId);
+      const live = current?.conversations.find((entry) => entry.id === conversationId);
+      if (!live || live.closedAt || live.agent !== agent)
+        throw new Error("The conversation was closed or reassigned. It was not restarted.");
+    },
+  );
   const snapshot = await coordinators.get(projectId);
   if (!snapshot) throw new Error("Coordinator workspace was not found");
   return snapshot;

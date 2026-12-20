@@ -85,6 +85,8 @@ export class EnvironmentMutationFence {
     drainMs = RESTART_MUTATION_DRAIN_MS,
   ): Promise<T> {
     this.assertAcceptsAgentWork(environmentId);
+    if (this.closingRuntimes.has(environmentId))
+      throw new Error("This conversation is being closed. It was not restarted.");
     const owner = Symbol();
     this.restarting.set(environmentId, owner);
     try {
@@ -182,6 +184,22 @@ export class EnvironmentMutationFence {
     } finally {
       release();
     }
+  }
+
+  private readonly closingRuntimes = new Map<string, number>();
+
+  /**
+   * Held by a permanent close of a runtime (a coordinator conversation) from
+   * its first stop until the close is durable. A restart and a close of the
+   * same runtime exclude each other, so a restart can never launch a fresh
+   * child and credential for a conversation that a close has already stopped.
+   */
+  beginRuntimeClose(environmentId: string): () => void {
+    if (this.restarting.has(environmentId))
+      throw new BackendRestartingError(
+        "This conversation's backend is restarting. Close it again when the restart finishes.",
+      );
+    return hold(this.closingRuntimes, environmentId);
   }
 
   /** Refuse new submissions throughout a coordinator close's safety read and durable removal. */

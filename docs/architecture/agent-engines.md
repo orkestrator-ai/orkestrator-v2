@@ -461,7 +461,28 @@ environment or its container, and starts fresh providers for the agents it
 had connected. Workflow clients reconnect on demand. The restart keeps
 session mappings and does not resubmit interrupted prompts or terminal input.
 For a [coordinator conversation](coordinator.md#restarting-one-conversation),
-the command targets just its own runtime.
+the command targets just its own runtime. **Restart selected** in the sidebar
+confirms the captured targets, by machine, before it sends anything.
+
+The restart is one generation boundary for the runtime
+(`EnvironmentMutationFence.withBackendRestart`):
+
+- It waits (bounded) for file writes and command-worker starts already
+  admitted, then refuses new ones until it ends, so no late spawn escapes the
+  drain. A local command worker whose stop cannot be confirmed fails the
+  restart after the replacement is still attempted.
+- A prompt admitted before the restart is refused unsent if it reaches its
+  send after the restart began. A send already on the wire that is
+  acknowledged afterwards stays recorded as dispatched but is never shown as
+  working.
+- Workflow and native provider caches, and the shared workflow transport, are
+  retired before teardown and again once the old runtime is down. A lookup the
+  restart supersedes fails with a retryable `BackendRestartingError`, so a
+  reviewer observing a turn reconnects rather than failing.
+- A container restart brings back every bridge kind a start brought up in that
+  container, not only those checked in the last two seconds.
+- A restart may interrupt a launch whose setup or opening agent stalled; that
+  receipt is settled as stopped.
 
 "Bridge restart" means the bridge process dies and a successor starts on the
 same state directory; "backend restart" means the backend restarts while

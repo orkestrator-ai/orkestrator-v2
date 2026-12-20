@@ -2318,7 +2318,7 @@ describe("HierarchicalSidebar", () => {
         .map((item) => item.textContent),
     ).toEqual(["Running"]);
     fireEvent.click(within(restartDialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
     expect(restartEnvironmentMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTitle("Restart selected"));
     fireEvent.click(await screen.findByRole("button", { name: "Restart backend" }));

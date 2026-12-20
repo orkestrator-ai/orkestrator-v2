@@ -1,6 +1,6 @@
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
 import type { BuildPipelineProvider } from "./build-pipeline/provider.js";
-import { BackendRestartingError } from "./environments/replacement-fence.js";
+import { BackendRestartingError } from "./environments/index.js";
 
 interface ProviderLifetime {
   retain(): () => void;

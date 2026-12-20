@@ -387,7 +387,7 @@ describe("bulk actions", () => {
     );
     // Cancel writes nothing anywhere.
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
     expect(writesTo(fake, "a")).toEqual([]);
     expect(writesTo(fake, "b")).toEqual([]);
     expect(fake.invoke.mock.calls.map(([command]) => command)).not.toContain(

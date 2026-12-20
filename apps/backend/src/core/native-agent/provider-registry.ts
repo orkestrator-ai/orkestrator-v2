@@ -25,7 +25,7 @@ import {
   type NativeAgentServiceOptions,
 } from "./service-shared.js";
 import type { NativeAgentObservationBroker } from "./observation.js";
-import { BackendRestartingError } from "../environments/replacement-fence.js";
+import { BackendRestartingError } from "../environments/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 

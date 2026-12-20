@@ -263,7 +263,10 @@ uses that conversation's runtime ID to stop its bridge, revoke its control
 credential and replace its provider. The tab, provider session mapping and
 delegations survive. The other tabs and worker environments keep running.
 The workspace must be ready and the assigned platform allowed. A conversation
-with a startup error can also restart this way.
+with a startup error can also restart this way. A restart and a close of the
+same conversation exclude each other (`beginRuntimeClose`), and a restart
+re-reads the conversation inside its fence, so a closed conversation never gets
+a fresh bridge or credential.
 
 ### Reading while paused, after a failed start, or with its platform unavailable
 

@@ -86,7 +86,9 @@ test("a restart waits for an admitted worker start before draining, then retires
   const restart = fence.withBackendRestart("env", async () => {
     order.push("drain");
   });
-  await Bun.sleep(5);
+  // The restart is parked on the admitted start, not on time: flushing
+  // microtasks would let it run if it were not waiting.
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
   // New starts are refused while the restart waits; the admitted one finishes first.
   expect(() => fence.beginMutation("env")).toThrow("restarting");
   expect(order).toEqual([]);

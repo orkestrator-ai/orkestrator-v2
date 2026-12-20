@@ -500,8 +500,7 @@ export class PublicOperationsRepository {
       // interrupt it: a stalled opening agent is exactly what restart recovers.
       const interruptsSetup =
         ["environment.stop", "environment.delete"].includes(input.action) ||
-        (input.action === "environment.start" &&
-          input.resolved?.workspaceLifecycle === "restart");
+        (input.action === "environment.start" && input.resolved?.workspaceLifecycle === "restart");
       let busy = false;
       const environmentId = input.resources?.environmentId;
       if (environmentId && REMOVAL_CONFLICTS.has(input.action)) {

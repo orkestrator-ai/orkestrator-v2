@@ -826,7 +826,8 @@ Re-check the placeholder wording on every Claude bump
 
 The bridge supervises exactly one persistent `codex app-server --stdio` child
 per environment and speaks JSON-RPC to it — `thread/start`, `thread/resume`,
-`thread/read`, `thread/fork`, `thread/list`, `thread/unsubscribe`, `turn/start`,
+`thread/read`, `thread/turns/list`, `thread/items/list`, `thread/fork`,
+`thread/list`, `thread/unsubscribe`, `turn/start`,
 `turn/steer`, `turn/interrupt`. One child serves every Codex tab and build phase
 in that environment, which makes it a shared failure domain, so most of the
 bridge exists to make that survivable:
@@ -838,7 +839,20 @@ bridge exists to make that survivable:
   rather than being replayed. Only an explicit `-32001` overload proves a turn
   did not run; anything else reconciles against persisted turns via
   `sessions/dispatch-journal.ts`, which is what makes prompt dispatch
-  at-most-once.
+  at-most-once. The bridge searches full turns newest first on one generation.
+  Only a missing pagination method on the first page permits a legacy
+  `thread/read`. A partial scan cannot prove absence. Fork, revert, interrupt
+  and review checks ask for turn metadata with `itemsView: "notLoaded"`.
+- **Coordinator recovery runs in the background.** A parked steer or interrupted
+  mail delivery can need a cold bridge. The backend tracks that work without
+  holding up gateway startup. A cold steer receipt lookup pages through items
+  until it finds the exact user message client ID. A miss stays unknown.
+  Queue and projection recovery share one automatic Codex lookup per request
+  per backend process during the first five minutes. Older requests remain
+  available for explicit Retry or Discard without starting Codex on each boot.
+  History scans are bounded to 512 page requests and 20 seconds after engine
+  startup. When a page exceeds 64 MiB, the bridge retries the read at the same
+  cursor with one entry. If that fails, the delivery remains unresolved.
 - **A circuit breaker,** rather than restarting forever: five start failures
   within 60 s open it. After a quiet 5-minute cooldown the next demand gets
   one probe start (half-open, no retries behind it); success closes the
@@ -977,8 +991,8 @@ The bridge keeps only its title index (`session-title-index.ts`), which survives
 a container rebuild that drops Codex's own `session_index.jsonl`.
 
 A rewind made by another client arrives as `thread/reverted`, which names no
-turn: the bridge reads the surviving turns with `thread/read` and trims the
-transcript it serves to them (`sessions/external-revert.ts`). Its own
+turn. The bridge pages through surviving turn IDs with `thread/turns/list`
+and trims the transcript to them (`sessions/external-revert.ts`). Its own
 `thread/revert` echoes the same notification and finds nothing more to cut.
 A rollout replay follows paginated history's `history_base` retained-prefix
 references (the format qualified against pinned 0.164) and supports legacy

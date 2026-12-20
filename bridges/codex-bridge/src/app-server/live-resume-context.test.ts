@@ -221,6 +221,7 @@ describeLive("live resumed transcript", () => {
       await engine.revertThread(threadId!, removedAgain.turnId);
       const finalTurn = await engine.startTurn({
         handle: thread.handle,
+        requestId: "fixture-delivery",
         input: [{ type: "text", text: "after nested revert fixture turn" }],
         config,
       });
@@ -245,6 +246,19 @@ describeLive("live resumed transcript", () => {
       expect(
         (await engine.readThread(threadId!, { includeTurns: true }))?.turns?.map((turn) => turn.id),
       ).toEqual([ids[0]!, continued.turnId, finalTurn.turnId]);
+      await engine.unsubscribeThread(thread.handle);
+      expect((await engine.readTurnIndex(threadId!)).map((turn) => turn.id)).toEqual([
+        ids[0]!,
+        continued.turnId,
+        finalTurn.turnId,
+      ]);
+      expect(await engine.hasSteerReceipt(threadId!, "fixture-delivery")).toBe(true);
+      expect(await engine.hasSteerReceipt(threadId!, "unseen")).toBe(false);
+      expect(await engine.reconcileRequest(threadId!, "fixture-delivery")).toMatchObject({
+        result: "terminal",
+        turnId: finalTurn.turnId,
+      });
+      expect(await engine.reconcileRequest(threadId!, "unseen")).toEqual({ result: "absent" });
       process.env.CODEX_HOME = codexHome;
       await engine.stop();
       const paths = await readdir(join(codexHome, "sessions"), { recursive: true });

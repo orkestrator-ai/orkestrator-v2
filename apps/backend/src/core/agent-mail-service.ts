@@ -101,6 +101,7 @@ export class AgentMailService {
   private drainIncludeDeferred = false;
   private injectorMutating = false;
   private recovered = false;
+  private recovery: Promise<void> | null = null;
   private readonly presence = new Map<string, { presence: MailboxPresence; at: number }>();
   private unsubscribe: (() => void) | null = null;
   private readonly syncTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -239,7 +240,16 @@ export class AgentMailService {
     return this.dispatchesInFlight.has(mailboxId) || this.dispatchMarks.get(mailboxId) !== mark;
   }
 
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    // The first drain and the startup pass must share the same recovery.
+    // In particular, neither may replay a claim the other is still checking.
+    this.recovery ??= this.recover().finally(() => {
+      this.recovery = null;
+    });
+    return this.recovery;
+  }
+
+  private async recover(): Promise<void> {
     await this.storage.synchronizeAgentMailboxes();
     this.unsubscribe ??= this.storage.addResourceChangeListener((change) => {
       if (change.resource === "agent-mail") {
@@ -373,11 +383,12 @@ export class AgentMailService {
     await this.storage.recoverInterruptedAgentMailInjects();
     // Presence recovery may clear a proven-unsent dispatch row. Reconcile the
     // interrupted mail first, while that durable refusal evidence still exists.
-    await this.refreshPresence();
+    await this.readPresence();
     this.recovered = true;
   }
 
   async shutdown(): Promise<void> {
+    await this.recovery?.catch(() => undefined);
     for (const timer of this.syncTimers.values()) clearTimeout(timer);
     this.syncTimers.clear();
     this.refusedAtRest.clear();
@@ -419,6 +430,12 @@ export class AgentMailService {
   }
 
   refreshPresence(): Promise<void> {
+    // Interrupted mail needs the original dispatch evidence before any
+    // presence refresh can clear a proven-unsent row.
+    return this.recovery ?? this.readPresence();
+  }
+
+  private readPresence(): Promise<void> {
     recurringWorkMetrics.requested("mail-presence");
     if (this.presenceTask) {
       recurringWorkMetrics.coalesced("mail-presence");
@@ -654,6 +671,9 @@ export class AgentMailService {
     tabId: string,
     requestId: string,
   ): Promise<{ text: string; messageIds: string[] } | null> {
+    // The final interrupted-claim sweep visits every submitting message.
+    // A new worker claim must not look like a pre-restart submission.
+    if (this.recovery) await this.recovery;
     const config = await this.storage.loadConfig();
     if (!config.global.agentMessaging?.enabled || config.global.agentMessaging.paused) return null;
     const settings = normalizeAgentMessagingSettings(config.global.agentMessaging);

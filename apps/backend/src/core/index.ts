@@ -2990,7 +2990,9 @@ export class OrkestratorBackend {
         error: formatLogError(error),
       });
     });
-    await this.agentMail.init().catch((error) => {
+    // An interrupted Deliver now may need a remote steer receipt. Drains
+    // and presence join this recovery, but the gateway need not wait for it.
+    void this.agentMail.init().catch((error) => {
       log.warn("startup.step-failed", { step: "agent-mail", error: formatLogError(error) });
     });
     const reconcileOrphanedTabResources = this.commands.get("reconcile_orphaned_tab_resources");

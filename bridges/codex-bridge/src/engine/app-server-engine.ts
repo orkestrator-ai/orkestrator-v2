@@ -91,6 +91,12 @@ import {
 } from "../app-server/errors.js";
 import { allowlistSpendControl } from "../app-server/spend-control.js";
 import {
+  findRequestTurn,
+  hasSteerReceipt,
+  historyMethodMissing,
+  readTurnMetadata,
+} from "./history-reconciliation.js";
+import {
   reconcileFromThreadTurns,
   type ReconciliationOutcome,
 } from "../sessions/dispatch-journal.js";
@@ -486,6 +492,7 @@ export interface AppServerEngineOptions {
       | "pidFileEnabled"
       | "backoffScheduleMs"
       | "shutdownGraceMs"
+      | "maxInboundLineBytes"
       | "circuitBreakerThreshold"
       | "circuitWindowMs"
     >
@@ -2139,7 +2146,7 @@ export class AppServerEngine implements CodexEngine {
         instructions,
       ),
       // No caller reads the resumed history: transcripts hydrate from the
-      // rollout, and turn ids come from `thread/read`. Without this flag
+      // rollout, and turn ids come from paged history. Without this flag
       // app-server serialises every turn of the thread into the response.
       excludeTurns: true,
     });
@@ -2687,7 +2694,12 @@ export class AppServerEngine implements CodexEngine {
         { threadId, ...(options.includeTurns ? { includeTurns: true } : {}) },
       );
       const thread = this.toEngineThread(response.thread);
-      if (options.includeTurns) thread.turns = this.extractTurns(response.thread);
+      if (options.includeTurns) {
+        // extractTurns tolerates missing data for display. A legacy recovery
+        // read must not interpret an omitted turn list as proof of absence.
+        if (!Array.isArray(response.thread.turns)) throw new Error("Incomplete Codex history");
+        thread.turns = this.extractTurns(response.thread);
+      }
       return thread;
     } catch (error) {
       /**
@@ -3047,6 +3059,17 @@ export class AppServerEngine implements CodexEngine {
     });
   }
 
+  async readTurnIndex(threadId: string, targetId?: string) {
+    try {
+      return await readTurnMetadata(this.supervisor, threadId, targetId);
+    } catch (error) {
+      if (!historyMethodMissing(error)) throw error;
+      const thread = await this.readThread(threadId, { includeTurns: true });
+      if (!thread?.turns) throw new Error("Incomplete Codex history");
+      return thread.turns.map(({ id, status }) => ({ id, status }));
+    }
+  }
+
   /** Reads persisted turn status when live events cannot answer. */
   async reconcileTurnById(
     threadId: string,
@@ -3058,14 +3081,19 @@ export class AppServerEngine implements CodexEngine {
     | { result: "unknown" }
   > {
     try {
-      const thread = await this.readThread(threadId, { includeTurns: true });
-      const turn = thread?.turns?.find((entry) => entry.id === turnId);
+      const turns = await this.readTurnIndex(threadId, turnId);
+      const turn = turns.find((entry) => entry.id === turnId);
       if (!turn) return { result: "absent" };
       if (turn.status === "inProgress") return { result: "running" };
       return { result: "terminal", status: turn.status };
     } catch {
       return { result: "unknown" };
     }
+  }
+
+  /** No attachment, rendering or turn-sized response for a cold receipt check. */
+  async hasSteerReceipt(threadId: string, requestId: string): Promise<boolean> {
+    return hasSteerReceipt(this.supervisor, threadId, requestId);
   }
 
   /**
@@ -3076,8 +3104,20 @@ export class AppServerEngine implements CodexEngine {
    * request id is a legitimately different turn.
    */
   async reconcileRequest(threadId: string, requestId: string): Promise<ReconciliationOutcome> {
-    const thread = await this.readThread(threadId, { includeTurns: true });
-    const turns = (thread?.turns ?? []).map((turn) => ({
+    let history: EngineThreadTurn[];
+    try {
+      const match = await findRequestTurn(this.supervisor, threadId, requestId);
+      if (!match) return { result: "absent" };
+      history = this.extractTurns({ turns: [match] });
+    } catch (error) {
+      // Only a server lacking pagination may use the legacy read. Never
+      // turn a failed or partial scan into permission to dispatch again.
+      if (!historyMethodMissing(error)) throw error;
+      const thread = await this.readThread(threadId, { includeTurns: true });
+      if (!thread?.turns) throw new Error("Incomplete Codex history");
+      history = thread.turns;
+    }
+    const turns = history.map((turn) => ({
       id: turn.id,
       status: turn.status,
       items:
@@ -3088,7 +3128,15 @@ export class AppServerEngine implements CodexEngine {
         })),
     }));
     const outcome = reconcileFromThreadTurns(turns, requestId);
-    const matched = thread?.turns?.find((turn) => turn.id === outcome.turnId);
+    // Even a partial legacy view can confirm an exact client id and its
+    // following items, but a missing id there cannot justify replay.
+    if (
+      outcome.result === "absent" &&
+      history.some((turn) => turn.itemsView && turn.itemsView !== "full")
+    ) {
+      throw new Error("Incomplete Codex history");
+    }
+    const matched = history.find((turn) => turn.id === outcome.turnId);
     return {
       ...outcome,
       ...(matched?.items.length ? { items: matched.items } : {}),

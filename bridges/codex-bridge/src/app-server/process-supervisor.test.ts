@@ -260,6 +260,22 @@ function harness(
 }
 
 describe("notification queue overflow", () => {
+  test("an oversized notification fences later events and replaces the child", async () => {
+    const h = harness({ supervisor: { maxInboundLineBytes: 512 } });
+    try {
+      await h.supervisor.ensureReady();
+      h.children[0]!.stdout.push(
+        JSON.stringify({ method: "item/completed", params: { text: "x".repeat(600) } }) +
+          '\n{"method":"turn/completed","params":{}}\n',
+      );
+      await h.supervisor.ensureReady();
+      expect(h.notifications).toEqual([]);
+      expect(h.generationReady).toEqual([{ generation: 2, previous: 1 }]);
+    } finally {
+      await h.supervisor.stop();
+    }
+  });
+
   test("replaces the child and reports the new generation", async () => {
     const h = harness({ supervisor: { notificationQueueMaxDepth: 1 } });
     await h.supervisor.ensureReady();

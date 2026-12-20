@@ -94,6 +94,45 @@ function harness(overrides: Partial<NativeAgentPromptQueueDispatcherHost> = {}) 
 }
 
 describe("NativeAgentPromptQueueDispatcher session work fences", () => {
+  test("startup completes with a parked steer while its delivery check stays tracked", async () => {
+    const gate = deferred();
+    const started = deferred();
+    const queue = {
+      queueKey: "codex\0env-env-1:tab-1",
+      environmentId: "env-1",
+      messages: [],
+      inFlight: { steer: true, requestId: "r" },
+    };
+    const { dispatcher, tracked, host } = harness({
+      storage: {
+        listAllPromptQueues: async () => [queue],
+        getPromptQueue: async () => queue,
+        recoverPromptQueueSteer: async () => {},
+        getNativeAgentSession: async () => ({ pendingSteer: { requestId: "r" } }),
+      } as unknown as StorageService,
+      settleAmbiguousSteer: mock(async () => {
+        started.resolve();
+        await gate.promise;
+        return "dispatched" as const;
+      }),
+      dispatchPrompt: mock(async () => {
+        throw new Error("unexpected dispatch");
+      }),
+    });
+    try {
+      await dispatcher.queueScan();
+      await started.promise;
+      expect(dispatcher.pendingDrains()).toHaveLength(1);
+      expect(tracked).toHaveLength(1);
+      expect(host.settleAmbiguousSteer).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve();
+      await Promise.all(tracked);
+    }
+    expect(dispatcher.pendingDrains()).toHaveLength(0);
+    expect(host.dispatchPrompt).not.toHaveBeenCalled();
+  });
+
   test("work for one session runs in admission order; other sessions are not held", async () => {
     const { dispatcher } = harness();
     const order: string[] = [];

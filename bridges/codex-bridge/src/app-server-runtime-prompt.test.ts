@@ -2470,6 +2470,29 @@ describe("interactive approvals", () => {
 });
 
 describe("steering", () => {
+  test("an uncached delivery check only confirms exact receipts and never sends or attaches", async () => {
+    let looping = false;
+    const h = await harness({
+      "thread/items/list": () => ({
+        data: [{ turnId: "turn-1", item: { type: "userMessage", clientId: "received" } }],
+        nextCursor: looping ? "loop" : null,
+      }),
+    });
+    const { sessionId } = h.runtime.createSession({ mode: "build" });
+    await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
+    const start = h.child().requests.length;
+    expect(await h.runtime.steerDispatchStatus(sessionId, "received")).toBe("dispatched");
+    expect(await h.runtime.steerDispatchStatus(sessionId, "missing")).toBe("unknown");
+    looping = true;
+    expect(await h.runtime.steerDispatchStatus(sessionId, "missing")).toBe("unknown");
+    expect(
+      h
+        .child()
+        .requests.slice(start)
+        .map((r) => r.method),
+    ).toEqual(Array(4).fill("thread/items/list"));
+  });
+
   test("reports not-found without a session or a thread", async () => {
     const h = await harness();
     expect(await h.runtime.steerSession("session-nope", "more", "turn-1", "req-steer")).toBe(
@@ -2622,7 +2645,9 @@ describe("steering", () => {
               status: "inProgress",
               itemsView: "full",
               items: items(accepted),
-              ...extra,
+              // A partial view is useful for ordering an accepted steer,
+              // but cannot prove the id absent before dispatch.
+              ...(accepted.length ? extra : {}),
             },
           ],
         }),

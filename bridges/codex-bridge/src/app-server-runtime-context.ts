@@ -219,7 +219,7 @@ export class CodexRuntimeContext {
    * Bounded, process-local steering idempotency state.
    *
    * app-server persists `clientUserMessageId` on every steered userMessage, so
-   * an ambiguous response can be reconciled through thread/read. Remembering the
+   * an ambiguous response can be reconciled through turn history. Remembering the
    * request here prevents a confirmed response from being dispatched twice and
    * tells an ambiguous retry that it must reconcile before doing anything.
    */

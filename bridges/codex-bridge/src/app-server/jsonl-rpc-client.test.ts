@@ -150,6 +150,39 @@ describe("JSONL framing", () => {
     expect(await promise).toBe("alive");
   });
 
+  test("rejects just the oversized response immediately and ignores even a valid RPC suffix", async () => {
+    const h = harness({ maxInboundLineBytes: 128 });
+    const lost = h.client.request("thread/read").catch((error) => error);
+    const other = h.client.request("other");
+    h.stdout.push('{"id":1,"result":{"text":"' + "x".repeat(130));
+    expect(h.client.getMetrics().pendingRequests).toBe(1);
+    expect(await lost).toBeInstanceOf(AppServerProtocolError);
+    h.stdout.push("x".repeat(300));
+    h.stdout.push('{"id":2,"result":"fake"}\n{"id":2,"result":"real"}\n');
+    expect(await other).toBe("real");
+    expect(h.violations).toHaveLength(1);
+    expect(h.client.getMetrics().oversizedInboundLines).toBe(1);
+    expect(h.client.getMetrics().timeouts).toBe(0);
+  });
+
+  test("enforces the same byte bound on complete lines and signals unidentified stream gaps", async () => {
+    let gaps = 0;
+    const h = harness({
+      maxInboundLineBytes: 128,
+      onStreamGap: () => {
+        gaps++;
+      },
+    });
+    const lost = h.client.request("turn/start").catch((error) => error);
+    h.stdout.pushMessage({ jsonrpc: "2.0", id: 1, result: "→".repeat(50) });
+    expect(classifyDispatchFailure(await lost)).toBe("ambiguous");
+    expect(gaps).toBe(0);
+    h.stdout.pushMessage({ method: "item/completed", params: { id: 1, result: "x".repeat(150) } });
+    expect(gaps).toBe(1);
+    expect(h.notifications).toHaveLength(0);
+    expect(h.violations).toHaveLength(2);
+  });
+
   test("discards an oversized partial line that follows a consumed one", async () => {
     // The overflow path after partial consumption: `lineStart > 0`, so the buffer
     // has already been sliced and the scan offset reset before the size check

@@ -423,10 +423,7 @@ export class CodexRuntimeSessions {
   ): Promise<string | undefined> {
     let turns: { id: string }[] | undefined;
     try {
-      const thread = await this.ctx.options.engine.readThread(context.threadId, {
-        includeTurns: true,
-      });
-      turns = thread?.turns;
+      turns = await this.ctx.options.engine.readTurnIndex(context.threadId);
     } catch (error) {
       log.warn("thread.turns-read-failed", {
         threadId: context.threadId,
@@ -833,6 +830,13 @@ export class CodexRuntimeSessions {
       return "dispatched";
     }
     try {
+      // After restart there is no live question ordering to repair. A
+      // matching user item is sufficient, and a miss can only be unknown.
+      if (!previous) {
+        return (await this.ctx.options.engine.hasSteerReceipt(session.threadId, requestId))
+          ? "dispatched"
+          : "unknown";
+      }
       const reconciled = await this.ctx.options.engine.reconcileRequest(
         session.threadId,
         requestId,
@@ -1289,8 +1293,7 @@ export class CodexRuntimeSessions {
     });
     let turns: { id: string }[] | undefined;
     try {
-      turns = (await this.ctx.options.engine.readThread(context.threadId, { includeTurns: true }))
-        ?.turns;
+      turns = await this.ctx.options.engine.readTurnIndex(context.threadId);
     } catch (error) {
       log.warn("thread.turns-read-after-revert-failed", {
         threadId: context.threadId,

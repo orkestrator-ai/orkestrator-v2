@@ -91,8 +91,14 @@ describe("StorageService prompt queues", () => {
         second.reservePromptQueueHeadForDispatch(KEY),
       ]);
 
-      expect(first).toEqual(other);
-      expect(first).toMatchObject({
+      // One process reserves the head; the other finds that same reservation
+      // and is told it is resumed, since the first attempt may have reached
+      // the provider (`reservePromptQueueHeadForDispatch`).
+      const { resumed: firstResumed, ...firstReservation } = first!;
+      const { resumed: otherResumed, ...otherReservation } = other!;
+      expect(firstReservation).toEqual(otherReservation);
+      expect([firstResumed, otherResumed].filter(Boolean)).toEqual([true]);
+      expect(firstReservation).toMatchObject({
         requestId: "request-1",
         message: { id: "row-1", text: "first" },
       });

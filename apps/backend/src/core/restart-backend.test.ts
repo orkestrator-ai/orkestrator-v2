@@ -20,6 +20,7 @@ import { createEnvironment, createProject } from "./storage/service.js";
 import type { CommandContext } from "./commands/index.js";
 import { stopEnvironmentOnce } from "./commands/environment.js";
 import { restartEnvironmentBackend } from "./restart-backend.js";
+import { BackendRestartingError } from "./environments/replacement-fence.js";
 
 let harness: PublicApiHarness;
 let context: CommandContext;
@@ -290,4 +291,76 @@ test("a coordinator close and restart of one conversation exclude each other", a
   gate.resolve();
   await held;
   runtime.environments.fence.beginRuntimeClose(id)();
+});
+
+test("an ordinary stop rejects a provider lookup still in flight with a retryable restart error", async () => {
+  const { storage } = context;
+  const { id } = await storage.addEnvironment({
+    ...createEnvironment(projectId, { environmentType: "local" }),
+    worktreePath: harness.root,
+    status: "running",
+  });
+  const gate = Promise.withResolvers<void>();
+  const service = new NativeAgentService(storage, refusingInvoke, {
+    environmentFence: context.runtime.environments.fence,
+    provider: async ({ agent }) => {
+      await gate.promise;
+      return createProviderStub(agent).provider;
+    },
+  });
+  try {
+    const lookup = service.startRuntimeProvider(id, "codex").catch((error: unknown) => error);
+    await Bun.sleep(0);
+    await service.environmentRuntimeStopped(id);
+    gate.resolve();
+    const error = await lookup;
+    expect(error).toBeInstanceOf(BackendRestartingError);
+    expect(service.cachedAgents(id)).toEqual([]);
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("a coordinator restart whose fresh provider fails still stopped the old bridge and releases the fence", async () => {
+  const { coordinators, runtime } = context;
+  const { workspace } = await coordinators!.ensure(projectId);
+  const conversation = workspace.conversations[0]!;
+  const id = coordinatorRuntimeId(workspace.id, conversation.id);
+  await coordinators!.assignConversationAgent(projectId, conversation.id, "claude");
+  const child = own("claude:" + id, 1);
+  started.mockImplementationOnce(() => {
+    throw new Error("bridge did not start");
+  });
+  await expect(
+    harness.commands.get("restart_coordinator_backend")!(
+      { projectId, conversationId: conversation.id },
+      context,
+    ),
+  ).rejects.toThrow("bridge did not start");
+  expect(terminate.mock.calls.map(([owned]) => owned)).toEqual([child]);
+  expect(runtime.localServers.process("claude:" + id)).toBeUndefined();
+  runtime.environments.fence.beginAgentWork(id)();
+  runtime.environments.fence.beginRuntimeClose(id)();
+});
+
+test("a coordinator restart clears an earlier startup error through the production retry path", async () => {
+  const { storage, coordinators } = context;
+  const { workspace } = await coordinators!.ensure(projectId);
+  const conversation = workspace.conversations[0]!;
+  const id = coordinatorRuntimeId(workspace.id, conversation.id);
+  await coordinators!.assignConversationAgent(projectId, conversation.id, "claude");
+  await storage.coordinators.mutateCoordinatorWorkspace(projectId, (current) => ({
+    ...current!,
+    conversations: current!.conversations.map((item) =>
+      item.id === conversation.id ? { ...item, startupError: "bridge failed" } : item,
+    ),
+  }));
+  const snapshot = (await harness.commands.get("restart_coordinator_backend")!(
+    { projectId, conversationId: conversation.id },
+    context,
+  )) as { workspace: { conversations: { id: string; startupError?: string }[] } };
+  expect(
+    snapshot.workspace.conversations.find((item) => item.id === conversation.id)?.startupError,
+  ).toBeUndefined();
+  expect(started.mock.calls).toEqual([[id, "claude"]]);
 });

@@ -1,3 +1,4 @@
+import { BackendRestartingError } from "../environments/replacement-fence.js";
 import { describe, expect, mock, test } from "bun:test";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import {
@@ -117,7 +118,10 @@ describe("ProviderRegistry", () => {
     const current = await registry.resolve(INPUT);
     start.resolve(connection(4010));
     peek.resolve(connection(4011));
-    await expect(resolving).rejects.toThrow("restarted");
+    // Retryable: a workflow observing an existing turn reconnects instead of failing.
+    const superseded = await resolving.catch((error: unknown) => error);
+    expect(superseded).toBeInstanceOf(BackendRestartingError);
+    expect((superseded as Error).message).toContain("restarted");
     expect(await observing).toBeUndefined();
     expect(registry.cached(KEY)).toBe(current);
     expect(registry.cached(other)).toBe(sibling.provider);

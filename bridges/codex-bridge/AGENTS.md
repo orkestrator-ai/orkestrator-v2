@@ -197,8 +197,10 @@ replay shows it as the card, never as a message the user typed. See
   applies at `revision - 1`, so absent means unchanged, never empty.
 - Never auto-retry an ambiguous dispatch. Only an explicit `-32001` overload means
   the turn definitely did not run. Otherwise reconcile against paged history
-  (`thread/turns/list`, or `thread/read` on older servers). A cold steer receipt
-  uses `thread/items/list` and can only confirm delivery.
+  (`thread/turns/list`, or `thread/read` when the first page is refused as
+  unsupported or not yet materialized). A cold steer receipt tries
+  `thread/items/list` (pinned 0.177.1 refuses it) and then the turn lookup; it
+  can only confirm delivery.
 - `/dispatch` answers `absent` only from the journal, never from history:
   the journal must be *tracked* (kept by this version since its file was
   created; an older bridge's rewrite drops the `completeness` block and

@@ -2493,6 +2493,50 @@ describe("steering", () => {
     ).toEqual(Array(4).fill("thread/items/list"));
   });
 
+  test("an uncached delivery check on a server without paged history confirms from thread/read", async () => {
+    // A bridge restart lost the steer cache, and the steer's acknowledgement
+    // was lost with it. Pinned 0.177.1 refuses thread/items/list; an older
+    // server also lacks thread/turns/list. The completed turn still carries
+    // the original client id, which must settle the receipt so an explicit
+    // Retry does not queue the instruction again.
+    const methodMissing = (method: string) => () => {
+      throw Object.assign(new Error(`${method} is not supported yet`), { rpcCode: -32601 });
+    };
+    const h = await harness({
+      "thread/items/list": methodMissing("thread/items/list"),
+      "thread/turns/list": methodMissing("thread/turns/list"),
+      "thread/read": (params: Record<string, unknown>) => ({
+        thread: threadPayload("thread-1", {
+          turns: params.includeTurns
+            ? [
+                {
+                  id: "turn-1",
+                  status: "completed",
+                  items: [
+                    { type: "userMessage", id: "u1", clientId: "req-1", content: [] },
+                    { type: "userMessage", id: "u2", clientId: "lost-ack", content: [] },
+                  ],
+                },
+              ]
+            : [],
+        }),
+      }),
+    });
+    const { sessionId } = h.runtime.createSession({ mode: "build" });
+    await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
+    const start = h.child().requests.length;
+    expect(await h.runtime.steerDispatchStatus(sessionId, "lost-ack")).toBe("dispatched");
+    expect(await h.runtime.steerDispatchStatus(sessionId, "never-sent")).toBe("unknown");
+    const methods = h
+      .child()
+      .requests.slice(start)
+      .map((r) => r.method);
+    expect(methods).toContain("thread/read");
+    expect(methods.some((method) => method === "turn/steer" || method === "turn/start")).toBe(
+      false,
+    );
+  });
+
   test("reports not-found without a session or a thread", async () => {
     const h = await harness();
     expect(await h.runtime.steerSession("session-nope", "more", "turn-1", "req-steer")).toBe(

@@ -384,7 +384,9 @@ describe("compaction completion", () => {
       {},
       {
         "thread/read": () => ({
-          thread: threadPayload("thread-1", { turns: [{ id: "turn-1", items: [] }] }),
+          thread: threadPayload("thread-1", {
+            turns: [{ id: "turn-1", status: "completed", items: [] }],
+          }),
         }),
       },
     );

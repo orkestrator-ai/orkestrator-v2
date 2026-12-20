@@ -284,7 +284,11 @@ export class JsonlRpcClient {
       this.draining = false;
     }
 
-    if (this.discardingLine || this.bufferBytes > this.maxInboundLineBytes) {
+    // A trailing `\r` may be the first half of a CRLF split across chunks.
+    // A complete line drops it before measuring, so let one provisional CR
+    // wait for the next chunk rather than rejecting a frame at the limit.
+    const provisionalCr = this.buffer.endsWith("\r") ? 1 : 0;
+    if (this.discardingLine || this.bufferBytes - provisionalCr > this.maxInboundLineBytes) {
       // A suffix of the same frame must never become another RPC, even when
       // it happens to parse. Drop chunks until the actual line terminator.
       const partial = this.buffer;

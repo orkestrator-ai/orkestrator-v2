@@ -183,6 +183,60 @@ describe("JSONL framing", () => {
     expect(h.violations).toHaveLength(2);
   });
 
+  /** A response body of exactly `bytes` UTF-8 bytes. */
+  function responseOfBytes(id: number, bytes: number): string {
+    const empty = JSON.stringify({ jsonrpc: "2.0", id, result: "" });
+    return JSON.stringify({ jsonrpc: "2.0", id, result: "x".repeat(bytes - empty.length) });
+  }
+
+  test.each([
+    ["split", ["\r", "\n"]],
+    ["together", ["\r\n"]],
+  ])("a response at the byte limit settles with CRLF delivered %s", async (_label, endings) => {
+    const h = harness({ maxInboundLineBytes: 128 });
+    const promise = h.client.request("a");
+    const body = responseOfBytes(1, 128);
+    expect(Buffer.byteLength(body)).toBe(128);
+    h.stdout.push(body);
+    for (const ending of endings) h.stdout.push(ending);
+    expect(await promise).toBe(JSON.parse(body).result);
+    expect(h.client.getMetrics().oversizedInboundLines).toBe(0);
+    expect(h.violations).toHaveLength(0);
+  });
+
+  test.each([
+    ["split", ["\r", "\n"]],
+    ["together", ["\r\n"]],
+  ])(
+    "a response one byte over the limit is rejected once with CRLF %s",
+    async (_label, endings) => {
+      const h = harness({ maxInboundLineBytes: 128 });
+      const lost = h.client.request("a").catch((error) => error);
+      const body = responseOfBytes(1, 129);
+      expect(Buffer.byteLength(body)).toBe(129);
+      h.stdout.push(body);
+      for (const ending of endings) h.stdout.push(ending);
+      expect(await lost).toBeInstanceOf(AppServerProtocolError);
+      expect(h.client.getMetrics().oversizedInboundLines).toBe(1);
+      expect(h.violations).toHaveLength(1);
+      // Framing is intact after the rejected line.
+      const next = h.client.request("b");
+      h.stdout.push(`${JSON.stringify({ jsonrpc: "2.0", id: 2, result: "alive" })}\r\n`);
+      expect(await next).toBe("alive");
+    },
+  );
+
+  test("a provisional CR followed by more payload is still rejected at the limit", async () => {
+    const h = harness({ maxInboundLineBytes: 128 });
+    const lost = h.client.request("a").catch((error) => error);
+    // 128 bytes of payload plus a CR that turns out not to start a CRLF.
+    h.stdout.push(`{"id":1,"result":"${"x".repeat(128 - 18)}\r`);
+    expect(h.client.getMetrics().oversizedInboundLines).toBe(0);
+    h.stdout.push("y");
+    expect(await lost).toBeInstanceOf(AppServerProtocolError);
+    expect(h.client.getMetrics().oversizedInboundLines).toBe(1);
+  });
+
   test("discards an oversized partial line that follows a consumed one", async () => {
     // The overflow path after partial consumption: `lineStart > 0`, so the buffer
     // has already been sliced and the scan offset reset before the size check

@@ -8,6 +8,7 @@ import type {
   CursorSdkAuthStatus,
   CursorSdkLoginProgress,
 } from "@orkestrator/protocol/contract/domains/accounts";
+import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -121,11 +122,20 @@ export async function cursorSdkStoredApiKey(context: CommandContext): Promise<st
   return (await readStoredCredentials(cursorSdkCredentialPath(context)))?.apiKey;
 }
 
+/**
+ * Tell every view of this machine's sign-in state (the window's Alerts among
+ * them, through the command node's relay for a leaf) to re-read Cursor's.
+ */
+export function announceCursorCredentialChanged(context: CommandContext): void {
+  context.emit?.(agentAccountsChangedEvent, { platform: "cursor" });
+}
+
 export async function cursorSdkLogout(context: CommandContext): Promise<void> {
   // Local only: the minted key stays valid until its expiry unless revoked
   // from Cursor's dashboard. Say that where the user can see it rather than
   // implying this revokes anything.
   await rm(cursorSdkCredentialPath(context), { force: true });
+  announceCursorCredentialChanged(context);
 }
 
 export interface CursorSdkLoginHandle {
@@ -306,7 +316,12 @@ export async function startCursorSdkLogin(
         ? await options.bridgeEntrypoint()
         : options.bridgeEntrypoint;
     signal.throwIfAborted();
-    return beginCursorSdkLogin(context, { ...options, bridgeEntrypoint, signal });
+    const handle = await beginCursorSdkLogin(context, { ...options, bridgeEntrypoint, signal });
+    void handle.completion.then(
+      () => announceCursorCredentialChanged(context),
+      () => undefined,
+    );
+    return handle;
   });
 }
 

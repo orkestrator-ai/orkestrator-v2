@@ -118,15 +118,19 @@ export class TmuxRuntime {
     context: CommandContext,
     environmentId: string,
     completionKey: string,
+    tabId?: string,
   ): Promise<void> {
     const storage = context.storage as unknown as {
       recordEnvironmentSessionCompletion?: CommandContext["storage"]["recordEnvironmentSessionCompletion"];
     };
+    // Attributed to the tab's logical session, so the failure names the tab
+    // that failed and viewing that tab acknowledges it.
     await storage.recordEnvironmentSessionCompletion?.(
       environmentId,
       new Date().toISOString(),
       "agent_failed",
       completionKey,
+      tabId ? `env-${environmentId}:${tabId}` : undefined,
     );
     await this.persistEnvironmentActivity(context, environmentId);
     this.unexplainedEnds.delete(environmentId);
@@ -137,6 +141,7 @@ export class TmuxRuntime {
     const storage = context.storage as unknown as {
       getEnvironment?: CommandContext["storage"]["getEnvironment"];
       setEnvironmentAgentActivity?: CommandContext["storage"]["setEnvironmentAgentActivity"];
+      setEnvironmentWaitingTmuxTabs?: CommandContext["storage"]["setEnvironmentWaitingTmuxTabs"];
       recordEnvironmentSessionCompletion?: CommandContext["storage"]["recordEnvironmentSessionCompletion"];
     };
     // Several command-unit harnesses intentionally provide only the storage
@@ -150,6 +155,16 @@ export class TmuxRuntime {
       .then(async () => {
         const state = this.sessions.activityState(environmentId);
         const environment = await storage.getEnvironment!(environmentId);
+        // Which tabs wait is kept apart from the aggregate: a sibling's work,
+        // or a second prompt beside the first, leaves the aggregate unchanged.
+        const waitingTabs = this.sessions.waitingTabs(environmentId);
+        if (
+          environment &&
+          storage.setEnvironmentWaitingTmuxTabs &&
+          JSON.stringify(environment.waitingTmuxTabs ?? []) !== JSON.stringify(waitingTabs)
+        ) {
+          await storage.setEnvironmentWaitingTmuxTabs(environmentId, waitingTabs);
+        }
         const persisted = environment?.agentActivitySources?.["claude-tmux"];
         const finished = this.finishedTurns.delete(environmentId);
         // Another tab can keep this source working after a proven Stop. Its

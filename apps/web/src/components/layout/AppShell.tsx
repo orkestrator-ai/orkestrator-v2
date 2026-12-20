@@ -6,7 +6,7 @@ import { Sidebar } from "./Sidebar";
 import { ActionBar } from "./ActionBar";
 import { OpenFileDialog } from "./OpenFileDialog";
 import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
-import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
+import { AlertsButton, LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -307,6 +307,7 @@ export function AppShell({ children }: AppShellProps) {
                 className="mx-2 h-3 w-px self-center bg-border/50"
               />
               <div className="flex items-center gap-1">
+                <AlertsButton shown={shownInTree?.scope} />
                 {shownInTree ? (
                   <NodeTitleBarAgentInfo scope={shownInTree.scope} />
                 ) : (

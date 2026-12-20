@@ -58,6 +58,12 @@ export interface PortalState {
    */
   commandRelease: MachineRelease | null;
   loaded: boolean;
+  /**
+   * A node list has been read at least once. `loaded` is also set by a read
+   * that failed, so only this says `nodes` is the command node's roster and a
+   * machine missing from it was removed rather than not yet read.
+   */
+  rosterKnown?: boolean;
   /** The connected backend runs without the command-node portal. */
   unsupported: boolean;
   /** Bumped when a routed write's outcome became unknown (the notices re-read). */
@@ -435,6 +441,7 @@ export class PortalStore {
           ? state.commandRelease
           : commandRelease,
         loaded: true,
+        ...(summariesValue && !state.rosterKnown ? { rosterKnown: true } : {}),
         // A backend without the portal; any other failure is a passing one.
         unsupported: /not available in this backend/i.test(message),
       };

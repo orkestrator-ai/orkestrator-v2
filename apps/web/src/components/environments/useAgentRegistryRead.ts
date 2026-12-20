@@ -51,7 +51,7 @@ function isPending(value: unknown): value is AgentPendingInteractionSummary {
 }
 
 /** The legacy route returns untyped data. Decode only fields the sidebar consumes. */
-function decodeRegistryRead(value: unknown): RegistryRead | null {
+function decodeRegistryRead(value: unknown, includeTmux: boolean): RegistryRead | null {
   if (!isRecord(value) || !Array.isArray(value.entries) || !Array.isArray(value.environments)) {
     return null;
   }
@@ -63,7 +63,7 @@ function decodeRegistryRead(value: unknown): RegistryRead | null {
       typeof entry.tabId !== "string" ||
       !isCount(entry.tabOrdinal) ||
       entry.ownerKind !== "environment" ||
-      entry.kind !== "native" ||
+      (entry.kind !== "native" && !(includeTmux && entry.kind === "tmux")) ||
       entry.state !== "waiting"
     )
       continue;
@@ -114,14 +114,19 @@ function sameRead(left: RegistryRead | null, right: RegistryRead | null): boolea
  * request is re-read on the 30 s recovery poll instead of every 15 s (the
  * backend's observer re-reads it for every view). While it is not healthy the
  * view keeps its events and its 15 s cadence.
+ *
+ * The window's Alerts observer also needs waiting tmux tab ids. It reads on
+ * subscription, invalidation, reconnect and the push frames above, and never
+ * polls: a replaced pending request reaches it as an `attention` frame.
  */
 export function useAgentRegistryRead(
   environmentId: string,
   open: boolean,
   source: AgentSummarySource,
-  options: { includePending?: boolean } = {},
+  options: { includePending?: boolean; mode?: "alerts" } = {},
 ): RegistryRead | null {
   const includePending = options.includePending === true;
+  const alerts = options.mode === "alerts";
   const [result, setResult] = useState<{
     environmentId: string;
     source: AgentSummarySource;
@@ -169,7 +174,10 @@ export function useAgentRegistryRead(
       const request = ++latest;
       const snapshot = await Promise.resolve()
         .then(() => source.read(environmentId, includePending ? { includePending } : undefined))
-        .then(decodeRegistryRead, () => null);
+        .then(
+          (value) => decodeRegistryRead(value, alerts),
+          () => null,
+        );
       if (cancelled || request !== latest) return;
       // A recovery-poll read under a healthy subscription that finds a change
       // found one no frame announced (design D8).
@@ -190,7 +198,7 @@ export function useAgentRegistryRead(
       // A backend deadline may have returned a partial snapshot while its
       // cached provider read is still in progress.
       const missing = !snapshot || snapshot.entries.some((entry) => !entry.pending);
-      if (!includePending) return;
+      if (!includePending || alerts) return;
       const hasPending = snapshot?.entries.some((entry) => entry.pending);
       const retry = missing ? RETRY_DELAYS_MS[attempt++] : undefined;
       const healthy = pushHealthyRef.current;
@@ -224,7 +232,7 @@ export function useAgentRegistryRead(
       if (timer) clearTimeout(timer);
       stop();
     };
-  }, [environmentId, open, source, includePending, pushScope]);
+  }, [environmentId, open, source, includePending, pushScope, alerts]);
 
   return open &&
     result?.environmentId === environmentId &&

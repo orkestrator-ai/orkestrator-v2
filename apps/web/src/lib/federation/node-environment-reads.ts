@@ -19,6 +19,7 @@ import type { Environment } from "@/types";
 import { subscribeNodeEvents } from "./node-events";
 import { routedBackendClient } from "@/lib/portal/routed-backend-client";
 import { domainApi } from "@/lib/node-scope/domains/domain-api";
+import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 
 /** Coalesces a burst of changes into one read. */
 const REFRESH_DEBOUNCE_MS = 250;
@@ -37,6 +38,13 @@ export function nodeAgentSummarySource(nodeId: BackendId): AgentSummarySource {
   if (!source) {
     source = {
       resyncOnSubscribe: true,
+      // While the node's scope is open in this window its `environment` push
+      // topic rides the command node's stream (design D10). It announces a
+      // replaced pending request that no relayed event names.
+      pushScope: () => {
+        const scope = getWindowScope().get(nodeId);
+        return scope && !scope.disposed && scope.role === "leaf" ? scope : null;
+      },
       // Routed through the command node, so the `agent-mail` client's version 0 (today's call).
       // A node that predates `includePending` drops it and sends no summaries.
       read: (environmentId, options) =>

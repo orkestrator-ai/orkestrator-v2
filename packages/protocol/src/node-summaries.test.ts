@@ -413,3 +413,81 @@ test("an environment summary is the same with or without the opening prompt", ()
   expect(withMarker).toEqual(bare);
   expect(JSON.stringify(withPrompt)).not.toContain("Build the whole thing");
 });
+
+test("alerts project only bounded tab references, including a failure behind another bell", () => {
+  const raw = {
+    id: "e",
+    projectId: "p",
+    status: "running",
+    hasUnreadWork: true,
+    lifecycleError: "private error text",
+    unreadReason: "agent_question",
+    unreadSessionEntries: [
+      { sessionKey: "env-e:agent:one", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
+      { sessionKey: "env-e:two", reason: "agent_question" },
+      { sessionKey: "env-e:three", reason: "agent_finished" },
+      { sessionKey: "env-other:four", reason: "agent_failed" },
+      { sessionKey: "env-e:" + "x".repeat(2048), reason: "agent_failed" },
+      null,
+    ],
+  };
+  const summary = toNodeEnvironmentSummary("bk_test" as BackendId, raw);
+  expect(summary?.alertTabs).toEqual([
+    { tabId: "agent:one", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
+    { tabId: "two", reason: "agent_question" },
+  ]);
+  expect(summary?.lifecycleFailed).toBe(true);
+  expect(JSON.stringify(summary)).not.toContain("private error text");
+  expect(
+    toNodeEnvironmentSummary("bk_test" as BackendId, { ...raw, hasUnreadWork: false })?.alertTabs,
+  ).toBeUndefined();
+});
+
+test("an owner without per-session entries gives every unread key the environment's reason and time", () => {
+  const summary = toNodeEnvironmentSummary("bk_test" as BackendId, {
+    id: "e",
+    projectId: "p",
+    status: "running",
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    lastActivityAt: "2026-12-17T10:00:00Z",
+    unreadSessionKeys: ["env-e:one", "env-other:two", 7, "env-e:three"],
+  });
+  expect(summary?.alertTabs).toEqual([
+    { tabId: "one", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
+    { tabId: "three", reason: "agent_failed", activityAt: "2026-12-17T10:00:00Z" },
+  ]);
+});
+
+test("waiting tmux tabs and an environment-wide failure time are projected, bounded and validated", () => {
+  const raw = {
+    id: "e",
+    projectId: "p",
+    status: "running",
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    unreadEnvironmentReason: "agent_failed",
+    unreadEnvironmentFailureAt: "2026-12-17T11:00:00Z",
+    waitingTmuxTabs: [
+      { tabId: "a", since: "2026-12-17T10:00:00Z" },
+      { tabId: "b", since: "not a time" },
+      { tabId: "", since: "2026-12-17T10:00:00Z" },
+      null,
+      ...Array.from({ length: 40 }, (_, index) => ({
+        tabId: `t${index}`,
+        since: "2026-12-17T10:00:00Z",
+      })),
+    ],
+  };
+  const summary = toNodeEnvironmentSummary("bk_test" as BackendId, raw);
+  expect(summary?.waitingTmuxTabs?.[0]).toEqual({ tabId: "a", since: "2026-12-17T10:00:00Z" });
+  expect(summary?.waitingTmuxTabs?.length).toBeLessThanOrEqual(32);
+  expect(summary?.environmentFailureAt).toBe("2026-12-17T11:00:00Z");
+  const cleared = toNodeEnvironmentSummary("bk_test" as BackendId, {
+    ...raw,
+    unreadEnvironmentReason: undefined,
+    waitingTmuxTabs: [],
+  });
+  expect(cleared?.environmentFailureAt).toBeUndefined();
+  expect(cleared?.waitingTmuxTabs).toBeUndefined();
+});

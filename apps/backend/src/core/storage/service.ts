@@ -687,6 +687,13 @@ export class StorageService {
     return this.repos.projects.recordEnvironmentCompletion(environmentId, occurredAt);
   }
 
+  setEnvironmentWaitingTmuxTabs(
+    environmentId: string,
+    tabs: readonly { tabId: string; since: string }[],
+  ): Promise<Environment | undefined> {
+    return this.repos.projects.setEnvironmentWaitingTmuxTabs(environmentId, tabs);
+  }
+
   recordEnvironmentSessionCompletion(
     environmentId: string,
     occurredAt: string,

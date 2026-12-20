@@ -389,6 +389,7 @@ export function uninstallDesktopFake(): void {
     status: null,
     nodes: [],
     loaded: false,
+    rosterKnown: false,
     unsupported: false,
     outcomesRevision: 0,
   });

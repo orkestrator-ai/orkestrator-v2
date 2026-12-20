@@ -1190,7 +1190,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   unknown keys; the lenient mail,
   MCP and Linear handlers read every argument as `optionalKey(Unknown)` and
   keep their own messages. Critical keys: `requestId` on `add_kanban_task`,
-  `add_kanban_comment` and both mail sends; `markdown`/`sections`/`labels` on
+  `add_kanban_comment` and both mail sends; `markdown`/`sections`/`labels`/`priority` on
   `add_kanban_task` and `update_kanban_task`; `preserveDoneStatus` on
   `update_kanban_task`; `projectId` on `add_kanban_comment` and
   `set_kanban_task_label`; `operationId` on `start_feature_planning` and both
@@ -1216,6 +1216,7 @@ export const nodeMailClient = domainClient(nodeMail, {
   and the internal admission commands between nodes (`execute_ticket_build`,
   `get_ticket_build_outcome`, `fence_ticket_build`,
   `collect_ticket_launch_requests` and `answer_ticket_launch_request`).
+  The optional `priority` on `create_complete_ticket` is critical when supplied.
   The v2 adapter keeps existing calls and refuses the new commands before
   dispatch. `graphs` is at version 2 and `multi-review` at version 1 (all min 1). Model records are `modelRecord`s typed as the protocol's own
   interfaces. **The graph guards are reused, not duplicated:** a graph

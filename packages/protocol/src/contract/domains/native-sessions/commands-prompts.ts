@@ -245,14 +245,24 @@ export const finishPromptQueueMessageEditCommand = defineCommand({
   critical: ["text", "attachments"],
 });
 
-/** Clears a queue's dispatch error so its head is sent again. */
+/**
+ * Clears a queue's dispatch error so its head is sent again. `expected` names
+ * the failure the caller saw (its `requestId` and `messageFingerprint`); when
+ * the queue now holds a different failure, nothing changes and the current
+ * queue is returned for the caller to show.
+ */
 export const retryPromptQueueDispatchCommand = defineCommand({
   domain: nativeSessionsDomain,
   name: "retry_prompt_queue_dispatch",
   since: 1,
   access: "workspace",
   read: false,
-  args: Schema.Struct({ queueKey: Schema.String }),
+  args: Schema.Struct({
+    queueKey: Schema.String,
+    expected: Schema.optionalKey(
+      Schema.Struct({ requestId: Schema.String, messageFingerprint: Schema.String }),
+    ),
+  }),
   result: NullablePromptQueue,
   critical: [],
 });

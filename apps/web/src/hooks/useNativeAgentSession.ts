@@ -4304,10 +4304,22 @@ export function useNativeAgentSession<TMessage = unknown>({
     },
     [scope, environmentId, queueKey, refresh],
   );
-  const retryQueue = useCallback(async () => {
-    await backendForScope(scope).retryPromptQueueDispatch(queueKey);
-    return refresh();
-  }, [scope, queueKey, refresh]);
+  /**
+   * `blocked` is the failure the user is looking at. Its identity goes with the
+   * Retry so the backend ignores it if another failure has replaced that one.
+   */
+  const retryQueue = useCallback(
+    async (blocked?: { requestId?: string; messageFingerprint?: string }) => {
+      await backendForScope(scope).retryPromptQueueDispatch(
+        queueKey,
+        blocked?.requestId && blocked.messageFingerprint
+          ? { requestId: blocked.requestId, messageFingerprint: blocked.messageFingerprint }
+          : undefined,
+      );
+      return refresh();
+    },
+    [scope, queueKey, refresh],
+  );
   // A lost recovery response can mean the backend already cleared the request.
   // Always read fresh state, even on failure. Never replay a mutation here or
   // infer delivery from the record disappearing. Transcript hydration can finish

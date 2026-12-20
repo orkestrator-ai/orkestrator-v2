@@ -42,7 +42,7 @@ afterEach(() => {
   for (const time of controlled.splice(0)) time.restore();
 });
 
-function waitingEntry(label: string): AgentRegistryEntry {
+function waitingEntry(label: string, interactionId = "request-1"): AgentRegistryEntry {
   return {
     projectId: "p1",
     environmentId: "env-1",
@@ -55,7 +55,7 @@ function waitingEntry(label: string): AgentRegistryEntry {
     tabOrdinal: 1,
     state: "waiting",
     pending: {
-      interactionId: "request-1",
+      interactionId,
       kind: "command-approval",
       label,
       since: 1_000,
@@ -64,7 +64,7 @@ function waitingEntry(label: string): AgentRegistryEntry {
   };
 }
 
-function setup() {
+function setup(mode?: "alerts") {
   const pending = installControlledTimeout(PENDING_REFRESH_MS, { label: "pending refresh" });
   const recovery = installControlledTimeout(PUSH_RECOVERY_POLL_MS, { label: "recovery poll" });
   controlled.push(pending, recovery);
@@ -86,10 +86,10 @@ function setup() {
   });
   const windowScope = new WindowScope();
   const scope: NodeScope = windowScope.open({ role: "command", client });
-  const model = { label: "Needs approval" };
+  const model = { label: "Needs approval", interactionId: "request-1" };
   const read = mock(async (): Promise<AgentRegistrySnapshot> => ({
     generatedAt: "now",
-    entries: [waitingEntry(model.label)],
+    entries: [waitingEntry(model.label, model.interactionId)],
     environments: [],
   }));
   const events: Array<(immediate?: boolean) => void> = [];
@@ -105,7 +105,7 @@ function setup() {
   };
   const latest: { value: RegistryRead | null } = { value: null };
   function Probe() {
-    const value = useAgentRegistryRead("env-1", true, source, { includePending: true });
+    const value = useAgentRegistryRead("env-1", true, source, { includePending: true, mode });
     useLayoutEffect(() => {
       latest.value = value;
     }, [value]);
@@ -151,6 +151,41 @@ function setup() {
 }
 
 describe("useAgentRegistryRead over push", () => {
+  test("Alerts responds to invalidations without scheduling a pending or recovery poll", async () => {
+    const h = setup("alerts");
+    await waitFor(() => expect(h.latest.value?.entries[0]?.pending?.label).toBe("Needs approval"));
+    h.model.label = "Needs input";
+    act(() => h.events[0]!(true));
+    await waitFor(() => expect(h.latest.value?.entries[0]?.pending?.label).toBe("Needs input"));
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(h.pending.pendingCount()).toBe(0);
+    expect(h.recovery.pendingCount()).toBe(0);
+    h.hide();
+    expect(h.events).toHaveLength(0);
+  });
+
+  test("Alerts reads a replaced request from an attention frame alone, still without polling", async () => {
+    const h = setup("alerts");
+    await waitFor(() =>
+      expect(h.latest.value?.entries[0]?.pending?.interactionId).toBe("request-1"),
+    );
+    await h.connect();
+    await waitFor(() => expect(h.healthy()).toBe(true));
+    await h.settle();
+    // The provider swaps the request on a tab that stays waiting: no raw
+    // event fires, only the owner's attention frame.
+    h.model.interactionId = "request-2";
+    const before = h.read.mock.calls.length;
+    await h.frame(["attention"]);
+    await waitFor(() => expect(h.read.mock.calls.length).toBe(before + 1));
+    await waitFor(() =>
+      expect(h.latest.value?.entries[0]?.pending?.interactionId).toBe("request-2"),
+    );
+    await h.settle();
+    expect(h.pending.pendingCount()).toBe(0);
+    expect(h.recovery.pendingCount()).toBe(0);
+  });
+
   test("remount reads the current prompt after missing a change while away", async () => {
     const h = setup();
     await h.connect();

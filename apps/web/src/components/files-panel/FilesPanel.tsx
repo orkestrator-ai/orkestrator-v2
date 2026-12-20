@@ -9,6 +9,7 @@ import { DiffBaseDialog } from "./DiffBaseDialog";
 import { DiffBaseNotice } from "./DiffBaseNotice";
 import { uiStore } from "@/stores/uiStore";
 import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { AlertsView } from "./AlertsView";
 import { filesPanelStore, isFilesPanelFileTab } from "@/stores/filesPanelStore";
 import { useFilesPanel, FileBatchActionError } from "@/hooks/useFilesPanel";
 import { ensureProjectHomeInStore } from "@/hooks/useFilesPanel";
@@ -174,7 +175,9 @@ export function FilesPanel() {
         targetId={environmentId}
         onChooseDiffBase={() => setDiffBaseDialogOpen(true)}
       />
-      {!isFilesPanelFileTab(activeTab) ? (
+      {activeTab === "alerts" ? (
+        <AlertsView />
+      ) : !isFilesPanelFileTab(activeTab) ? (
         <FilesPanelPullRequests targetId={environmentId} />
       ) : (
         <>

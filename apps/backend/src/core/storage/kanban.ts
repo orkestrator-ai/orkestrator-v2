@@ -1,3 +1,8 @@
+import {
+  DEFAULT_TICKET_PRIORITY,
+  isTicketPriority,
+  type TicketPriority,
+} from "@orkestrator/protocol/ticket-priority";
 import { TICKET_SYNC_LIMITS, parseTicketSyncImageRef } from "@orkestrator/protocol/ticket-sync";
 import * as shared from "./shared.js";
 import { createHash } from "node:crypto";
@@ -230,6 +235,7 @@ export class KanbanRepository {
       /** Complete create only. The caller validates the aggregate attachment budget. */
       images?: readonly { filename: string; data: string }[];
       labels?: readonly string[];
+      priority?: TicketPriority;
       /**
        * Comments written in the same commit as the ticket, each under its own
        * request key (the ids `addKanbanComment` would give them), so a ticket
@@ -238,6 +244,8 @@ export class KanbanRepository {
       comments?: ReadonlyArray<{ requestId: string; text: string }>;
     } & KanbanTaskContentInput = {},
   ): Promise<KanbanTask> {
+    const priority = initial.priority === undefined ? DEFAULT_TICKET_PRIORITY : initial.priority;
+    if (!isTicketPriority(priority)) throw new Error("Invalid ticket priority");
     const status = initial.status ?? "backlog";
     if (!isOneOf(status, ["backlog", "in-progress", "review", "done"])) {
       throw new Error("Kanban task status is invalid");
@@ -281,6 +289,7 @@ export class KanbanRepository {
           existing.acceptanceCriteria !== content.acceptanceCriteria ||
           normalizeKanbanTask(existing).kind !== content.kind ||
           existing.status !== status ||
+          (existing.priority ?? DEFAULT_TICKET_PRIORITY) !== priority ||
           existing.featureBuildRequestHash !== initial.featureBuildRequestHash ||
           (initial.labels !== undefined && !sameLabels(existing.labels, labels))
         ) {
@@ -296,6 +305,7 @@ export class KanbanRepository {
         projectId,
         title,
         ...content,
+        priority,
         ...(labels.length ? { labels } : {}),
         status,
         comments: (initial.comments ?? []).map((comment) => ({
@@ -476,8 +486,16 @@ export class KanbanRepository {
       const before = normalizeKanbanTask(structuredClone(task));
       const oldStatus = task.status;
       const oldDeliveryPolicy = before.sections?.delivery?.policy;
-      const { kind, markdown, sections, description, acceptanceCriteria, labels, ...rest } =
-        updates;
+      const {
+        kind,
+        markdown,
+        sections,
+        description,
+        acceptanceCriteria,
+        labels,
+        priority,
+        ...rest
+      } = updates;
       // Sync bookkeeping is the stamp's alone, whatever a caller sends.
       const { sync: _sync, ...plain } = rest as typeof rest & { sync?: unknown };
       // The project's board is read only for what is decided against it: a
@@ -485,6 +503,10 @@ export class KanbanRepository {
       // writes this ticket's row alone.
       let board: KanbanTicketFacts[] | undefined;
       const projectBoard = () => (board ??= this.board.projectTicketFacts(task.projectId));
+      if (priority !== undefined) {
+        if (!isTicketPriority(priority)) throw new Error("Invalid ticket priority");
+        task.priority = priority;
+      }
       if (labels !== undefined) {
         const next = boardLabels(
           labels,
@@ -507,6 +529,9 @@ export class KanbanRepository {
         // Normalized as a read would, so a legacy hand tick an edit keeps
         // stays dated at the ticket's creation rather than at this save.
         Object.assign(task, applyTicketContentUpdate(normalizeKanbanTask(task), contentUpdate));
+        // Sections are written out with the edit; so is the Medium a read
+        // reports for a legacy row, so the stored row matches what is returned.
+        task.priority ??= DEFAULT_TICKET_PRIORITY;
       }
       if (updates.status && updates.status !== oldStatus) {
         task.order =

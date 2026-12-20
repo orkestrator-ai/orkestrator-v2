@@ -277,7 +277,11 @@ describe("retryPromptQueueDispatch", () => {
     const retry = mock(async () => persisted(key, [{ id: "m1" }], 3));
     await retryPromptQueueDispatch(source, SESSION, retry);
 
-    expect(retry).toHaveBeenCalledWith(key);
+    // The failure the user saw goes with the Retry, so a stale one is ignored.
+    expect(retry).toHaveBeenCalledWith(key, {
+      requestId: dispatchError.requestId,
+      messageFingerprint: dispatchError.messageFingerprint,
+    });
     expect(getPromptQueueDispatchError(key)).toBeUndefined();
     expect(source.read(SESSION)).toEqual([{ id: "m1" }]);
   });

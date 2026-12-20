@@ -8,7 +8,9 @@ import {
   addEnvironment,
   createStorage,
   refusingInvoke,
+  waitForCondition,
 } from "./service-projection-test-support.js";
+import { queueInternals } from "./service-test-collaborators.js";
 import { FakeOpenCode2Server } from "../opencode2/fake-server.test-support.js";
 import { OpenCode2Provider } from "../opencode2/provider.js";
 
@@ -161,11 +163,14 @@ describe("OpenCode stop with a pending-request reject the server refuses", () =>
 /**
  * A user steer whose acknowledgement was lost stays a pending steer in storage.
  * When it is still held behind a card, the stop withdraws it (#2250
- * (retired)), and OpenCode's answer for it becomes `absent`: the pending steer
- * clears and the next prompt runs alone, without the stopped redirect.
+ * (retired)), and OpenCode's answer for it becomes `absent`. Only an explicit
+ * Retry should send the withdrawn redirect as a new turn.
  */
 describe("OpenCode stop with an unconfirmed user steer held behind a card", () => {
-  test("the view names the parked run, and the withdrawn steer clears so the next prompt runs alone", async () => {
+  async function afterWithdrawal(
+    action: "send" | "retry",
+    options: { refreshBeforeStop?: boolean } = {},
+  ) {
     const root = await mkdtemp(join(tmpdir(), "ork-opencode-stop-unknown-"));
     const storage = await createStorage(root);
     await addEnvironment(storage);
@@ -215,6 +220,24 @@ describe("OpenCode stop with an unconfirmed user steer held behind a card", () =
       expect(pending).toMatchObject({ requestId: steerRequestId, origin: "user" });
       expect(server.sessions.get(providerSessionId)!.inbox).toHaveLength(1);
 
+      if (options.refreshBeforeStop) {
+        // A refresh while the steer still waits in the inbox reconciles it in
+        // the background. It is withdrawable there, so it must not settle as
+        // delivered: that would leave Stop nothing for Retry to recover.
+        await service.getProjection(identity);
+        await service.promptReadiness(identity);
+        await waitForCondition(() => queueInternals(service).settlingDispatches.size === 0);
+        expect(await provider.steerStatus!(providerSessionId, steerRequestId)).toBe("unknown");
+        expect((await storage.getNativeAgentSession(key))?.pendingSteer?.requestId).toBe(
+          steerRequestId,
+        );
+        // Retrying now must not post the held steer a second time.
+        await expect(
+          service.retryRecoverableDispatch({ ...identity, requestId: steerRequestId }),
+        ).resolves.toMatchObject({ outcome: "unknown", requestId: steerRequestId });
+        expect(server.sessions.get(providerSessionId)!.inbox).toHaveLength(1);
+      }
+
       await service.stopProjectionSession(identity);
       expect(server.withdrawals).toEqual([
         { sessionId: providerSessionId, inputId: expect.any(String) },
@@ -222,20 +245,107 @@ describe("OpenCode stop with an unconfirmed user steer held behind a card", () =
       expect(server.sessions.get(providerSessionId)!.inbox).toEqual([]);
       expect(await provider.steerStatus!(providerSessionId, steerRequestId)).toBe("absent");
 
-      // The next prompt settles the pending steer as never delivered and runs.
-      await expect(
-        service.dispatchIntent({ ...identity, prompt: "the next prompt", requestId: "after-stop" }),
-      ).resolves.toEqual({ outcome: "accepted", requestId: "after-stop" });
+      let nextRequestId = "after-stop";
+      if (action === "retry") {
+        // Let the stop projection's background reconciliation finish before
+        // pressing Retry. A passive read cannot consume this decision.
+        await waitForCondition(() => queueInternals(service).settlingDispatches.size === 0);
+        expect((await service.getProjection(identity))?.recoverableDispatch?.requestId).toBe(
+          steerRequestId,
+        );
+        const retry = await service.retryRecoverableDispatch({
+          ...identity,
+          requestId: steerRequestId,
+        });
+        expect(retry).toMatchObject({ outcome: "accepted", deliveredAs: "new-turn" });
+        if (retry.outcome !== "accepted") throw new Error("expected acceptance");
+        nextRequestId = retry.requestId;
+      } else {
+        await expect(
+          service.dispatchIntent({
+            ...identity,
+            prompt: "the next prompt",
+            requestId: nextRequestId,
+          }),
+        ).resolves.toEqual({ outcome: "accepted", requestId: nextRequestId });
+      }
       const settled = await storage.getNativeAgentSession(key);
       expect(settled?.pendingSteer).toBeUndefined();
       expect(settled?.dispatchedRequestIds ?? []).not.toContain(steerRequestId);
-      expect(settled?.dispatchedRequestIds).toContain("after-stop");
+      expect(settled?.dispatchedRequestIds).toContain(nextRequestId);
       server.finishRun(providerSessionId);
       const texts = server.sessions
         .get(providerSessionId)!
         .rows.filter((row) => row.type === "user")
         .map((row) => String(row.text));
-      expect(texts).toEqual(["run a command", "the next prompt"]);
+      expect(texts).toEqual([
+        "run a command",
+        action === "retry" ? "held redirect" : "the next prompt",
+      ]);
+    } finally {
+      await service.shutdown();
+      await provider.dispose?.();
+      server.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  test("the view names the parked run, and the withdrawn steer clears so the next prompt runs alone", () =>
+    afterWithdrawal("send"));
+  test("after withdrawal, retry the steer as a new turn exactly once", () =>
+    afterWithdrawal("retry"));
+  test("a refresh before the stop keeps the held steer recoverable for Retry", () =>
+    afterWithdrawal("retry", { refreshBeforeStop: true }));
+
+  test("a held steer a run takes before the stop is delivered and leaves nothing to retry", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ork-opencode-stop-taken-"));
+    const storage = await createStorage(root);
+    await addEnvironment(storage);
+    const server = new FakeOpenCode2Server();
+    const provider = openCodeProvider(server);
+    const service = new NativeAgentService(storage, refusingInvoke, {
+      provider: async () => provider,
+      abortGraceMs: 20,
+    });
+    const key = nativeAgentSessionStorageKey(
+      identity.environmentId,
+      identity.agent,
+      identity.logicalSessionKey,
+    );
+    try {
+      const session = await service.ensureSession(identity);
+      const providerSessionId = session.providerSessionId;
+      await service.dispatchIntent({ ...identity, prompt: "run a command", requestId: "turn" });
+      const fake = server.sessions.get(providerSessionId)!;
+      fake.permissions.push({
+        id: "per_1",
+        sessionID: providerSessionId,
+        action: "shell",
+        resources: ["echo parked"],
+      });
+      const runId = (await provider.activeSteerRun!(providerSessionId)) as { runId: string };
+      server.loseNextPromptAck = true;
+      const steered = await service.performProjectionAction({
+        ...identity,
+        action: { kind: "steer", text: "held redirect", expectedRunId: runId.runId },
+      });
+      expect(steered.outcome).toBe("unknown");
+      const steerRequestId = steered.requestId!;
+
+      // The card clears and the run takes the steer at its next step.
+      fake.permissions = [];
+      server.stepBoundary(providerSessionId);
+      expect(fake.inbox).toEqual([]);
+      await expect(
+        service.retryRecoverableDispatch({ ...identity, requestId: steerRequestId }),
+      ).resolves.toEqual({ outcome: "accepted", requestId: steerRequestId });
+      expect((await storage.getNativeAgentSession(key))?.pendingSteer).toBeUndefined();
+
+      await service.stopProjectionSession(identity);
+      expect(server.withdrawals).toEqual([]);
+      expect((await service.getProjection(identity))?.recoverableDispatch).toBeUndefined();
+      const texts = fake.rows.filter((row) => row.type === "user").map((row) => String(row.text));
+      expect(texts).toEqual(["run a command", "held redirect"]);
     } finally {
       await service.shutdown();
       await provider.dispose?.();

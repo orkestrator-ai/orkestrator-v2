@@ -204,3 +204,45 @@ test("dragging a wrapped card with actions keeps its place and opens nothing", a
   // Neither the card's Open nor its Build fired on the drop.
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+test("priority defaults to Medium and offers the same guidance on the card and in the picker", async ({
+  page,
+}) => {
+  await page.goto("/ticket-views?view=kanban");
+  const list = page.getByRole("list", { name: "Backlog tickets" });
+  const badge = list.getByTestId("ticket-priority");
+  await expect(badge).toContainText("Medium");
+  await badge.hover();
+  await expect(page.getByRole("tooltip")).toContainText("Routine fix or planned improvement.");
+  await page.getByRole("button", { name: "Add task to Backlog" }).click();
+  const picker = page.getByRole("combobox", { name: "Ticket priority" });
+  await expect(picker).toContainText("Medium");
+  await picker.press("Enter");
+  const options = page.getByRole("option");
+  await expect(options).toHaveCount(6);
+  await expect(options).toContainText([
+    "Critical",
+    "Very high",
+    "High",
+    "Medium",
+    "Low",
+    "Very low",
+  ]);
+  await expect(options.nth(3)).toContainText("Routine fix or planned improvement.");
+  await expect(options.nth(3)).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(options.last()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(picker).toContainText("Very low");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await list.getByRole("button", { name: "Open", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(picker).toContainText("Medium");
+  await picker.click();
+  await page.getByRole("option", { name: /Critical/ }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog.getByTestId("ticket-priority")).toContainText("Critical");
+  await page.keyboard.press("Escape");
+  await expect(badge).toContainText("Critical");
+});

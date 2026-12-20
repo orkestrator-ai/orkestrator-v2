@@ -1490,6 +1490,9 @@ export interface NativeAgentQueueSnapshot<TItem = unknown> {
   inFlightRequestId?: string;
   blocked?: {
     messageId?: string;
+    /** The parked failure's identity; a Retry sends these back so a stale one changes nothing. */
+    requestId?: string;
+    messageFingerprint?: string;
     error: string;
     attempts?: number;
   };

@@ -177,6 +177,10 @@ export function isPersistedNativeAgentSession(
           (value.pendingSteer.sourceQueue === true &&
             typeof value.pendingSteer.queueSettlement === "string" &&
             ["applied", "restore", "discard"].includes(value.pendingSteer.queueSettlement))) &&
+        (value.pendingSteer.replacementRequestId === undefined ||
+          (value.pendingSteer.sourceQueue === undefined &&
+            isNonBlankString(value.pendingSteer.replacementRequestId) &&
+            Buffer.byteLength(value.pendingSteer.replacementRequestId, "utf8") <= 512)) &&
         typeof value.pendingSteer.createdAt === "string" &&
         Number.isFinite(Date.parse(value.pendingSteer.createdAt)) &&
         (() => {

@@ -175,4 +175,106 @@ describe("tmux completion attention across tabs and restart", () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  test("a failed turn names its tab, and a tab-less failure keeps its own time", async () => {
+    const { storage, runtime, context, root, fs } = await fixture();
+    const activity = spyOn(runtime.tmux.sessions, "activityState").mockReturnValue("idle");
+    try {
+      await runtime.tmux.noteTurnFailed(context, "e1", "claude-tmux:s:1", "tab-a");
+      const failed = await storage.getEnvironment("e1");
+      expect(failed).toMatchObject({
+        hasUnreadWork: true,
+        unreadReason: "agent_failed",
+        unreadSessionKeys: ["env-e1:tab-a"],
+      });
+      expect(failed).not.toHaveProperty("unreadEnvironmentReason");
+      // Viewing that tab acknowledges it, as a session result.
+      await storage.setEnvironmentUnread("e1", false, failed!.lastActivityAt!, ["env-e1:tab-a"]);
+      expect((await storage.getEnvironment("e1"))!.hasUnreadWork).toBe(false);
+
+      await runtime.tmux.noteTurnFailed(context, "e1", "claude-tmux:s:2");
+      const first = (await storage.getEnvironment("e1"))!;
+      expect(first.unreadEnvironmentReason).toBe("agent_failed");
+      expect(first.unreadEnvironmentFailureAt).toBe(first.lastActivityAt);
+      // A later success keeps the failure and its time; a later failure moves it.
+      await storage.recordEnvironmentSessionCompletion("e1", new Date().toISOString());
+      expect((await storage.getEnvironment("e1"))!.unreadEnvironmentFailureAt).toBe(
+        first.unreadEnvironmentFailureAt,
+      );
+      await runtime.tmux.noteTurnFailed(context, "e1", "claude-tmux:s:3");
+      const second = (await storage.getEnvironment("e1"))!;
+      expect(second.unreadEnvironmentFailureAt).not.toBe(first.unreadEnvironmentFailureAt);
+      await storage.setEnvironmentUnread("e1", false);
+      expect(await storage.getEnvironment("e1")).not.toHaveProperty("unreadEnvironmentFailureAt");
+    } finally {
+      activity.mockRestore();
+      runtime.shutdown();
+      storage.close();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("waiting tabs are recorded beside a working sibling and on every prompt change", async () => {
+    const { storage, runtime, context, root, fs } = await fixture();
+    const activity = spyOn(runtime.tmux.sessions, "activityState").mockReturnValue("working");
+    const waiting = spyOn(runtime.tmux.sessions, "waitingTabs").mockReturnValue([
+      { tabId: "a", since: "2026-12-18T10:00:00.000Z" },
+    ]);
+    const changes: unknown[] = [];
+    const announce = spyOn(
+      (storage as unknown as { context: { changes: { announce: (...args: unknown[]) => void } } })
+        .context.changes,
+      "announce",
+    ).mockImplementation((...args: unknown[]) => void changes.push(args));
+    try {
+      await runtime.tmux.persistEnvironmentActivity(context, "e1");
+      expect(await storage.getEnvironment("e1")).toMatchObject({
+        agentActivityState: "working",
+        waitingTmuxTabs: [{ tabId: "a", since: "2026-12-18T10:00:00.000Z" }],
+      });
+      // A second prompt beside the first leaves the aggregate unchanged.
+      activity.mockReturnValue("waiting");
+      await runtime.tmux.persistEnvironmentActivity(context, "e1");
+      changes.length = 0;
+      waiting.mockReturnValue([
+        { tabId: "a", since: "2026-12-18T10:00:00.000Z" },
+        { tabId: "b", since: "2026-12-18T10:01:00.000Z" },
+      ]);
+      await runtime.tmux.persistEnvironmentActivity(context, "e1");
+      expect((await storage.getEnvironment("e1"))!.waitingTmuxTabs).toHaveLength(2);
+      expect(changes).toContainEqual(["environment", "e1", expect.anything()]);
+      // Unchanged tabs write and announce nothing.
+      changes.length = 0;
+      await runtime.tmux.persistEnvironmentActivity(context, "e1");
+      expect(changes).toEqual([]);
+      waiting.mockReturnValue([]);
+      activity.mockReturnValue("idle");
+      await runtime.tmux.persistEnvironmentActivity(context, "e1");
+      expect(await storage.getEnvironment("e1")).not.toHaveProperty("waitingTmuxTabs");
+    } finally {
+      announce.mockRestore();
+      waiting.mockRestore();
+      activity.mockRestore();
+      runtime.shutdown();
+      storage.close();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("tmux waiting prompts", () => {
+  test("a tab waits from when its prompt appeared, and a replaced prompt waits anew", () => {
+    const session = new TmuxSession("env", "tab", TmuxBackend.local("/tmp"), "/tmp");
+    const internals = session as unknown as {
+      observation: { prompt: unknown; observedAt: string };
+      promptSince: string | undefined;
+      busy: boolean;
+    };
+    expect(session.waitingPrompt()).toBeUndefined();
+    internals.observation = { ...internals.observation, prompt: { kind: "x" } };
+    internals.promptSince = "2026-12-18T10:00:00.000Z";
+    expect(session.waitingPrompt()).toEqual({ tabId: "tab", since: "2026-12-18T10:00:00.000Z" });
+    internals.busy = true;
+    expect(session.waitingPrompt()).toBeUndefined();
+  });
 });

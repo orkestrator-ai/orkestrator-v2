@@ -237,6 +237,7 @@ describe("KanbanTaskDialog submission recovery", () => {
     getComposeDraftMock.mockResolvedValueOnce(
       stored({
         title: "Interrupted task",
+        priority: "high",
         description: "Kept description",
         acceptanceCriteria: "Kept criteria",
         images: [
@@ -277,6 +278,7 @@ describe("KanbanTaskDialog submission recovery", () => {
     );
     const released = saveComposeDraftMock.mock.calls.at(-1)![3] as Record<string, unknown>;
     expect(released.submission).toBeUndefined();
+    expect(released.priority).toBe("high");
     // Plain comparisons: Bun's toMatchObject with a nested asymmetric matcher
     // rewrites the received object, which is the component's own image state.
     expect([released.title, released.description, released.acceptanceCriteria]).toEqual([
@@ -296,6 +298,7 @@ describe("KanbanTaskDialog submission recovery", () => {
     expect(input.requestId).not.toBe("req-original");
     expect(input).toMatchObject({
       title: "Interrupted task, edited",
+      priority: "high",
       description: "Kept description",
       acceptanceCriteria: "Kept criteria",
       images: [{ filename: "kept.png", data: "aW1hZ2U=" }],

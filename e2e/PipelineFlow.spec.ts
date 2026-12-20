@@ -305,6 +305,54 @@ test("selects the running step on arrival and a node on a click", async ({ page 
   await expect(page.getByRole("textbox", { name: "Send a message to the agent" })).toHaveCount(0);
 });
 
+test("a long press on the Build title lets a single tap open its session", async ({
+  page,
+  context,
+  browserName,
+}, testInfo) => {
+  test.skip(
+    browserName !== "chromium" || testInfo.project.name !== "mobile-chromium",
+    "Requires Chromium touch input",
+  );
+  await page.goto("/pipeline-flow?scenario=fanout");
+  const title = node(page, "Build").locator("[data-flow-node-title]");
+  await expect(node(page, "Build")).toHaveCSS("user-select", "none");
+  // The report came from an iPhone, and no WebKit engine runs here. Chromium
+  // drops the WebKit-only declarations from computed style, so check that the
+  // stylesheet still ships the ones Safari reads.
+  const css = await page.evaluate(async () => {
+    const texts = await Promise.all(
+      Array.from(document.styleSheets, async (sheet) =>
+        sheet.href ? (await fetch(sheet.href)).text() : (sheet.ownerNode?.textContent ?? ""),
+      ),
+    );
+    return texts.join("\n");
+  });
+  expect(css).toMatch(/\.select-none\s*\{[^}]*-webkit-user-select:\s*none/);
+  expect(css).toMatch(/-webkit-touch-callout\\:none\\\]\s*\{[^}]*-webkit-touch-callout:\s*none/);
+  await expect(node(page, "Build")).toHaveClass(/\[-webkit-touch-callout:none\]/);
+  await title.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  const box = (await title.boundingBox())!;
+  const cdp = await context.newCDPSession(page);
+  const open = page.getByRole("menuitem", { name: "Open session" });
+  try {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    });
+    await expect(open).toBeVisible();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
+    await open.tap();
+    await expect(page.getByRole("menu")).toBeHidden();
+    expect(await page.evaluate(() => window.__openedTabs)).toMatchObject([
+      { options: { resumeSessionId: "build-session", requireExistingResumeSession: true } },
+    ]);
+  } finally {
+    await cdp.detach();
+  }
+});
+
 test("double-clicking a step opens its session in a tab of its own", async ({ page }) => {
   await page.goto("/pipeline-flow?scenario=fanout");
   await node(page, "Build").dblclick();

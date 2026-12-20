@@ -1,3 +1,4 @@
+import { promptQueueMessageMatches } from "./prompt-queue-store.js";
 import { promptQueueEditLease } from "@orkestrator/protocol/prompt-queue-edit";
 import { sameCoordinatorMachineFilter } from "@orkestrator/protocol/coordinator";
 import {
@@ -35,6 +36,7 @@ import {
   MAX_PROMPT_QUEUE_SOURCE_MESSAGE_ID_BYTES,
   PendingNativeAgentDispatchError,
   PendingNativeAgentSteerError,
+  RecoverableDispatchChangedError,
   deliveredAgentHandoffIds,
   isNonBlankString,
   isRecord,
@@ -218,7 +220,9 @@ export class NativeAgentDeliveries {
     return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
       let session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
       if (!session) throw new Error("Native agent session was not found");
-      if (session.pendingSteer) {
+      // A withdrawn steer handed to a new turn stays parked until that turn is
+      // journaled, so the turn that carries its text is the one prompt it admits.
+      if (session.pendingSteer && session.pendingSteer.replacementRequestId !== requestId) {
         throw new PendingNativeAgentSteerError(session.pendingSteer.requestId);
       }
       if (session.pendingDispatch && session.pendingDispatch.requestId !== requestId) {
@@ -774,6 +778,12 @@ export class NativeAgentDeliveries {
         )
           return { result: undefined };
         const { inFlight, ...rest } = queue;
+        if (settlement !== "restore") {
+          if (promptQueueMessageMatches(inFlight.message, queue.dispatchError))
+            delete rest.dispatchError;
+          if (promptQueueMessageMatches(inFlight.message, queue.retryMessage))
+            delete rest.retryMessage;
+        }
         return {
           result: undefined,
           value: {
@@ -883,8 +893,18 @@ export class NativeAgentDeliveries {
     key: string,
     pendingSteer: PersistedNativeAgentPendingSteer,
     dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentSessionActionOutcome>,
-    stillEligible?: () => boolean,
+    options: {
+      stillEligible?: () => boolean;
+      requirePending?: boolean;
+      /**
+       * An explicit Retry of a user steer: a miss (`idle`, `mismatch`) keeps
+       * the record and names this id for the turn that will carry its text,
+       * instead of clearing it before that turn exists.
+       */
+      handOffMiss?: string;
+    } = {},
   ): Promise<NativeAgentSessionActionOutcome> {
+    const { stillEligible, requirePending, handOffMiss } = options;
     if (
       !isNonBlankString(key) ||
       !isNonBlankString(pendingSteer.requestId) ||
@@ -916,6 +936,11 @@ export class NativeAgentDeliveries {
       }
       if (session.dispatchedRequestIds?.includes(pendingSteer.requestId) && !session.pendingSteer) {
         return { outcome: "applied" };
+      }
+      // Recovery can race another client's Retry or Discard after its
+      // journal read. Only the original submission may create a receipt.
+      if (requirePending && session.pendingSteer?.requestId !== pendingSteer.requestId) {
+        throw new RecoverableDispatchChangedError();
       }
       if (pendingSteer.sourceQueue && session.pendingSteer?.requestId !== pendingSteer.requestId)
         return { outcome: "mismatch" };
@@ -975,11 +1000,112 @@ export class NativeAgentDeliveries {
         return { ...outcome, requestId: pendingSteer.requestId };
       }
 
+      if (
+        handOffMiss &&
+        !pendingSteer.sourceQueue &&
+        (outcome.outcome === "idle" || outcome.outcome === "mismatch")
+      ) {
+        await this.saveSteerHandoff(session, pendingSteer, handOffMiss);
+        return outcome;
+      }
       await this.completePendingSteer(
         session,
         outcome.outcome === "applied" ? "applied" : "restore",
       );
       return outcome;
+    });
+  }
+
+  /** Called with the session lock. The text stays recoverable until its turn exists. */
+  private async saveSteerHandoff(
+    session: PersistedNativeAgentSession,
+    pending: PersistedNativeAgentPendingSteer,
+    replacementRequestId: string,
+  ): Promise<PersistedNativeAgentPendingSteer> {
+    const handedOff: PersistedNativeAgentPendingSteer = {
+      ...pending,
+      state: "unknown",
+      replacementRequestId: pending.replacementRequestId ?? replacementRequestId,
+    };
+    const saved: PersistedNativeAgentSession = {
+      ...session,
+      pendingSteer: handedOff,
+      updatedAt: nowIso(),
+    };
+    await this.repos.nativeAgentSessions.saveNativeAgentSession(session.key, saved);
+    this.repos.nativeAgentSessions.announceNativeAgentRecord(saved, "record-dispatch");
+    return handedOff;
+  }
+
+  /**
+   * An explicit Retry of a user steer the provider may have withdrawn. Under
+   * the session lease, ask the provider once: delivered settles it, proven
+   * absence keeps the record and names the turn that will carry its text
+   * (`handoff`). A record already handed off is not asked about again: the
+   * provider no longer holds it. Unknown leaves it exactly as it was.
+   */
+  async handOffWithdrawnNativeAgentSteer(
+    key: string,
+    requestId: string,
+    replacementRequestId: string,
+    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+  ): Promise<
+    | { status: "dispatched" }
+    | { status: "handoff"; pendingSteer: PersistedNativeAgentPendingSteer }
+    | { status: "changed" }
+    | { status: "unknown" }
+  > {
+    if (!isNonBlankString(replacementRequestId)) {
+      throw new Error("Replacement request ID must not be blank");
+    }
+    return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
+      const pending = session?.pendingSteer;
+      if (!session || pending?.requestId !== requestId) {
+        return session?.dispatchedRequestIds?.includes(requestId)
+          ? { status: "dispatched" as const }
+          : { status: "changed" as const };
+      }
+      if (pending.sourceQueue) return { status: "unknown" as const };
+      if (pending.replacementRequestId)
+        return { status: "handoff" as const, pendingSteer: pending };
+      const status = await readStatus();
+      if (status === "unknown") return { status: "unknown" as const };
+      if (status === "dispatched") {
+        await this.completePendingSteer(session, "applied");
+        return { status: "dispatched" as const };
+      }
+      return {
+        status: "handoff" as const,
+        pendingSteer: await this.saveSteerHandoff(session, pending, replacementRequestId),
+      };
+    });
+  }
+
+  /**
+   * Release a handed-off steer once the turn carrying its text is journaled
+   * (sent, or parked as its own recoverable dispatch) or queued. Returns
+   * whether the record was released; a replacement not yet held anywhere
+   * keeps it.
+   */
+  async finishNativeAgentSteerHandoff(key: string, requestId: string): Promise<boolean> {
+    return this.repos.nativeAgentSessions.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.repos.nativeAgentSessions.readNativeAgentSessionUnderLease(key);
+      const pending = session?.pendingSteer;
+      const replacement = pending?.replacementRequestId;
+      if (!session || pending?.requestId !== requestId || !replacement) return false;
+      const queue = this.repos.promptQueues.loadPromptQueue(
+        `${session.agent}\0${session.logicalSessionKey}`,
+      );
+      const held =
+        session.dispatchedRequestIds?.includes(replacement) ||
+        session.pendingDispatch?.requestId === replacement ||
+        (queue?.environmentId === session.environmentId &&
+          (queue.inFlight?.requestId === replacement ||
+            queue.messages.some((message) => isRecord(message) && message.id === replacement)));
+      if (!held) return false;
+      await this.completePendingSteer(session, "restore");
+      return true;
     });
   }
 

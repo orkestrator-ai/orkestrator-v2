@@ -191,13 +191,12 @@ export function isPreferredIdentity(
 }
 
 /**
- * Announced by a node whenever its Claude or Codex accounts change: a switch,
- * an added, renamed or removed account, or a renewed login. It only says that
- * something changed; a view re-reads `list_agent_accounts` (on another machine,
- * through the command node's relay). A sign-in made outside Orkestrator, such
- * as `claude auth login` in a terminal, is never announced.
+ * Announced by a node when an account changes or a provider login finishes.
+ * Views re-read `list_agent_accounts` or the platform's sign-in status
+ * through the command node's relay for another machine. A sign-in made
+ * outside Orkestrator, such as `claude auth login`, is never announced.
  */
-export const AGENT_ACCOUNTS_CHANGED_EVENT = "agent-accounts-changed";
+export { AGENT_ACCOUNTS_CHANGED_EVENT } from "./agent-platforms.js";
 
 export interface AgentAccountsChangedEvent {
   platform: AgentAccountPlatform;

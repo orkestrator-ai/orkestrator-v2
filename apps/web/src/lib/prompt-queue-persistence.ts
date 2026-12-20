@@ -29,8 +29,14 @@ export type PromptQueueLoader = (
 export type PromptQueueListLoader = (
   environmentId: string,
 ) => Promise<Array<PersistedPromptQueue<QueuedItem>>>;
+/** The parked failure the user chose to retry; a queue holding another failure is left alone. */
+export interface PromptQueueRetryExpectation {
+  requestId: string;
+  messageFingerprint: string;
+}
 export type PromptQueueRetrier = (
   queueKey: string,
+  expected?: PromptQueueRetryExpectation,
 ) => Promise<PersistedPromptQueue<QueuedItem> | null>;
 export type PromptQueueDispatchError = NonNullable<PersistedPromptQueue["dispatchError"]>;
 
@@ -132,7 +138,13 @@ export async function retryPromptQueueDispatch<TItem extends QueuedItem>(
   retry: PromptQueueRetrier,
 ): Promise<void> {
   const queueKey = promptQueueKey(source.agent, sessionKey);
-  const persisted = await retry(queueKey);
+  const observed = cache(source.scope).dispatchErrors.get(queueKey);
+  const persisted = await retry(
+    queueKey,
+    observed
+      ? { requestId: observed.requestId, messageFingerprint: observed.messageFingerprint }
+      : undefined,
+  );
   if (!persisted) {
     cache(source.scope).queueRevisions.delete(queueKey);
     observeDispatchError(source.scope, queueKey, undefined);

@@ -5,6 +5,7 @@ import {
   autoSteerNotice,
   queuedPromptSteerable,
   directSteerNotice,
+  recoveredSteerNotice,
   queuedSteerNote,
   shouldAutoSteer,
   steerRefusalNote,
@@ -292,6 +293,25 @@ test("refusal history evicts the oldest and clears a successful retry without mu
   history = updateSteerRefusals(history, "0", steerRefusalNote({ outcome: "applied" }, "Claude"));
   expect(history.has("0")).toBe(false);
   expect(updateSteerRefusals(history, "absent", undefined)).toBe(history);
+});
+
+describe("recoveredSteerNotice", () => {
+  test("says when a Retry sent a steer that never arrived as a new turn or queued it", () => {
+    expect(recoveredSteerNotice({ deliveredAs: "new-turn" }, "Codex")).toEqual({
+      tone: "info",
+      message:
+        "The steering instruction never reached its turn, so Codex received it as a new turn.",
+    });
+    expect(recoveredSteerNotice({ deliveredAs: "queued" }, "Codex")).toEqual({
+      tone: "info",
+      message:
+        "The steering instruction never reached its turn, so it was queued as the next turn.",
+    });
+  });
+
+  test("adds nothing when the steer reached its own turn", () => {
+    expect(recoveredSteerNotice({}, "Codex")).toBeNull();
+  });
 });
 
 describe("directSteerNotice", () => {

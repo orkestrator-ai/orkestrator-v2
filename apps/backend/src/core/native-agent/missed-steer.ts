@@ -103,7 +103,10 @@ export async function deliverMissedSteer(
         held = true;
         return { dispatch: false };
       }
-      if ((await readProviderStatus(provider, session.providerSessionId)).status !== "idle") {
+      // A terminal error belongs to the last turn. Like a direct message,
+      // the user's new turn can clear it without waiting on its own queue.
+      const { status } = await readProviderStatus(provider, session.providerSessionId);
+      if (status !== "idle" && status !== "error") {
         held = true;
         return { dispatch: false };
       }

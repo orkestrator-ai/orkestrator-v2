@@ -30,6 +30,7 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   add_kanban_task: [
     "requestId",
     "kind",
+    "priority",
     "markdown",
     "sections",
     "acceptanceCriteria",
@@ -42,6 +43,7 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   update_kanban_task: [
     "taskId",
     "kind",
+    "priority",
     "markdown",
     "sections",
     "title",
@@ -229,8 +231,8 @@ describe("kanban definitions", () => {
     expect(critical).toEqual({
       commit_project_notes: ["expectedRevision"],
       delete_idle_kanban_task: ["projectId"],
-      add_kanban_task: ["requestId", "markdown", "sections", "labels"],
-      update_kanban_task: ["markdown", "sections", "labels", "preserveDoneStatus"],
+      add_kanban_task: ["requestId", "markdown", "sections", "labels", "priority"],
+      update_kanban_task: ["markdown", "sections", "labels", "priority", "preserveDoneStatus"],
       set_kanban_task_label: ["projectId"],
       add_kanban_comment: ["requestId", "projectId"],
       start_feature_planning: ["operationId"],

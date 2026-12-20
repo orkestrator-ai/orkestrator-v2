@@ -1,3 +1,4 @@
+import { type TicketPriority } from "@orkestrator/protocol/ticket-priority";
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { slugify, sanitizeEnvironmentName } from "@orkestrator/protocol/environment-name";
 import { promises as fs } from "node:fs";
@@ -154,6 +155,8 @@ export type KanbanStatus = "backlog" | "in-progress" | "review" | "done";
 
 export type KanbanTask = {
   ticketNumber?: string;
+  /** Absent on older tickets, which have Medium priority. */
+  priority?: TicketPriority;
   id: string;
   projectId: string;
   title: string;

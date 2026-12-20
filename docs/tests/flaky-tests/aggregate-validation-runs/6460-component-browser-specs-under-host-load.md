@@ -238,3 +238,26 @@ skipped, one failure in 10326).
   (exit 0, 17.9 s).
 - **Status:** stays `open`; the branch changed only pull request viewer
   code, and no CloseRetention code or test changed.
+
+## Recurrence (2026-12-20): flow node long-press review preparation
+
+- **Base:** `2164996f4bc1b995cf8645118deab11deaa4d9cd`;
+  `mise run flaky:recurrence -- 6460 --base 2164996f4bc1b995cf8645118deab11deaa4d9cd`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's `mise run test:browser` at `2874bef86`
+  (review package `review-validation-81ef9905-c532-4416-aa23-aae001d9abc4`,
+  `validation-07`), Linux host. The run was interrupted after suite and
+  teardown timeouts (exit 130 after 59 min), so it printed no totals line.
+- **Failure:** `[desktop-chromium] closing a OpenCode tab keeps the conversation; resume restores it and the next prompt continues it`
+  (`e2e/CloseRetention.spec.ts:327`) failed after 22.0 s at
+  `CloseRetention.spec.ts:400`: after the reload,
+  `getByText('Answer to: What did I ask before …')` hit a strict mode
+  violation, resolving to two elements, a `p.sr-only` copy and the visible
+  answer `<p>`. This is a different symptom from the earlier `:377` entries.
+  The desktop Grok case in the same run failed the same way and was not
+  retried to a pass.
+- **Reruns:** Playwright's retry passed (22.1 s). No isolated rerun was made
+  by this stage.
+- **Status:** stays `open`; the branch changed only the flow graph node
+  button's classes and the PipelineFlow spec, and no CloseRetention code or
+  test changed.

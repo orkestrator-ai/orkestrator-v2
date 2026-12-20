@@ -77,6 +77,11 @@ export function isPersistedPromptQueue(
             Number.isFinite(Date.parse(value.inFlight.submittedAt)) &&
             typeof value.inFlight.submittingAt === "string" &&
             Date.parse(value.inFlight.submittedAt) >= Date.parse(value.inFlight.submittingAt))))) &&
+    (value.retryMessage === undefined ||
+      (isRecord(value.retryMessage) &&
+        isNonBlankString(value.retryMessage.messageId) &&
+        typeof value.retryMessage.messageFingerprint === "string" &&
+        /^[a-f0-9]{64}$/.test(value.retryMessage.messageFingerprint))) &&
     (value.dispatchError === undefined ||
       (isRecord(value.dispatchError) &&
         isNonBlankString(value.dispatchError.requestId) &&

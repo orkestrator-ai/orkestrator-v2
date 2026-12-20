@@ -3168,8 +3168,10 @@ describe("NativeAgentService", () => {
     });
 
     test("backs off a terminal session error as provider status data", async () => {
+      let busyStatus: "running" | "blocked" | undefined;
       const stub = createProviderStub("codex", {
         status: async () => {
+          if (busyStatus) return busyStatus;
           throw new ProviderSessionFailedError("codex", "usage limit reached");
         },
       });
@@ -3225,6 +3227,27 @@ describe("NativeAgentService", () => {
 
           await storage.retryPromptQueueDispatch(queueKey);
           expect((await storage.getPromptQueue(queueKey))?.dispatchError).toBeUndefined();
+          // The last error stays visible until another turn actually starts.
+          // An append must neither cancel the retry nor retry the whole queue.
+          await storage.enqueuePromptQueueMessage(queueKey, "env-1", {
+            id: "row-2",
+            text: "Later",
+          });
+          for (const busy of ["running", "blocked"] as const) {
+            busyStatus = busy;
+            await queueInternals(service).drainPromptQueues();
+            expect(stub.send).not.toHaveBeenCalled();
+          }
+          busyStatus = undefined;
+          await queueInternals(service).drainPromptQueues();
+          expect(stub.send).toHaveBeenCalledTimes(1);
+          expect(stub.send.mock.calls[0]?.[2]?.requestId).toBe("row-1");
+          expect((await storage.getPromptQueue(queueKey))?.retryMessage).toBeUndefined();
+          await queueInternals(service).drainPromptQueues();
+          expect(stub.send).toHaveBeenCalledTimes(1);
+          expect((await storage.getPromptQueue(queueKey))?.messages).toEqual([
+            { id: "row-2", text: "Later" },
+          ]);
         },
       );
     });

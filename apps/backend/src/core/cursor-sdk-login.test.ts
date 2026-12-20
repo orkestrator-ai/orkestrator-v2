@@ -6,8 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 
+import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+
 import type { CommandContext } from "./commands/context.js";
-import { beginCursorSdkLogin } from "./cursor-sdk-bridge.js";
+import {
+  beginCursorSdkLogin,
+  cursorSdkCredentialPath,
+  cursorSdkLogout,
+} from "./cursor-sdk-bridge.js";
 
 let root: string;
 let context: CommandContext;
@@ -172,3 +178,19 @@ test("the pinned SDK completes approval from another client and stores the key o
     service.stop(true);
   }
 }, 15_000);
+
+test("signing out of Cursor removes the stored login and announces the account change", async () => {
+  const emitted: Array<{ event: unknown; payload: unknown }> = [];
+  const emitting = {
+    ...context,
+    emit: (event: unknown, payload: unknown) => emitted.push({ event, payload }),
+  } as unknown as CommandContext;
+  const credential = cursorSdkCredentialPath(emitting);
+  await fs.mkdir(path.dirname(credential), { recursive: true });
+  await fs.writeFile(credential, "{}");
+
+  await cursorSdkLogout(emitting);
+
+  await expect(fs.stat(credential)).rejects.toThrow();
+  expect(emitted).toEqual([{ event: agentAccountsChangedEvent, payload: { platform: "cursor" } }]);
+});

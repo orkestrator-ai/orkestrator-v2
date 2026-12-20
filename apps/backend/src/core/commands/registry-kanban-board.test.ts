@@ -62,7 +62,9 @@ type BoardAnswer = {
 describe("get_kanban_tasks for the renderer's board", () => {
   test("rows leave the body out, and an unchanged store answers without rows", async () => {
     await withCommands(async (invoke, storage) => {
-      const added = await storage.kanban.addKanbanTask("p1", "Ticket", body);
+      const added = await storage.kanban.addKanbanTask("p1", "Ticket", body, {
+        priority: "very-high",
+      });
       await storage.kanban.addKanbanComment(added.id, "a comment");
       const first = (await invoke("get_kanban_tasks", {
         projectId: "p1",
@@ -74,6 +76,7 @@ describe("get_kanban_tasks for the renderer's board", () => {
       expect(row).toMatchObject({
         id: added.id,
         title: "Ticket",
+        priority: "very-high",
         description: "",
         acceptanceCriteria: "",
         comments: [],
@@ -92,6 +95,7 @@ describe("get_kanban_tasks for the renderer's board", () => {
         projectId: "p1",
         taskId: added.id,
       })) as Record<string, unknown>;
+      expect(ticket.priority).toBe("very-high");
       expect(String(ticket.description)).toContain("c".repeat(4_000));
       expect(ticket).not.toHaveProperty("bodyOmitted");
 

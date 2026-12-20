@@ -3610,6 +3610,7 @@ Running 1 Explore agent...
     await waitFor(() => {
       expect(retryPromptQueueDispatchMock).toHaveBeenCalledWith(
         promptQueueKey("claude-tmux", stateKey),
+        { requestId: "request-1", messageFingerprint: "a".repeat(64) },
       );
       expect(
         screen.getByText("+1 queued").closest("button")?.getAttribute("aria-label") === null,

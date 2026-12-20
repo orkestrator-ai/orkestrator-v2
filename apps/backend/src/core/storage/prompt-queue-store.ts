@@ -1,11 +1,26 @@
 import { promptQueueEditLeases } from "@orkestrator/protocol/prompt-queue-edit";
 import { promptQueueKeyMatchesEnvironment } from "./shared-records.js";
-import { restoreLegacyPromptQueueClaims } from "./record-upgrades.js";
+import {
+  promptQueueMessageFingerprint,
+  restoreLegacyPromptQueueClaims,
+} from "./record-upgrades.js";
 import type { PersistedPromptQueue } from "../models.js";
 import type { StorageContext } from "./context.js";
 import type { StorageFiles } from "./files.js";
-import type { StorageRepositories } from "./repositories.js";
 import { isNonBlankString, isPersistedPromptQueue, isRecord, nowIso } from "./shared.js";
+
+/** A retry and a failure both belong to the unchanged message, including its send options. */
+export function promptQueueMessageMatches(
+  message: unknown,
+  target: PersistedPromptQueue["retryMessage"],
+): boolean {
+  return (
+    !!target &&
+    isRecord(message) &&
+    message.id === target.messageId &&
+    promptQueueMessageFingerprint(message) === target.messageFingerprint
+  );
+}
 
 /** What a queue mutation does with its row: leave it, or replace it with `value`. */
 export type PromptQueueUpdate<T> = { result: T; value?: PersistedPromptQueue };
@@ -30,7 +45,6 @@ export class PromptQueueStore {
   constructor(
     private readonly context: StorageContext,
     private readonly files: StorageFiles,
-    private readonly repos: StorageRepositories,
   ) {}
 
   enqueuePromptQueueMutation<T>(operation: () => Promise<T>): Promise<T> {
@@ -103,15 +117,12 @@ export class PromptQueueStore {
     previous?: PersistedPromptQueue,
   ): PersistedPromptQueue {
     this.validatePromptQueueMessages(messages);
-    const failedMessageStillUnchanged =
-      previous?.dispatchError !== undefined &&
-      messages.some(
-        (candidate) =>
-          isRecord(candidate) &&
-          candidate.id === previous.dispatchError?.messageId &&
-          this.repos.prompts.promptQueueMessageFingerprint(candidate) ===
-            previous.dispatchError?.messageFingerprint,
-      );
+    // A steer can temporarily own the failed item while the user appends
+    // another message. Its settlement decides whether the item leaves.
+    const stillPresent = (target: PersistedPromptQueue["retryMessage"]) =>
+      target &&
+      (promptQueueMessageMatches(previous?.inFlight?.message, target) ||
+        messages.some((candidate) => promptQueueMessageMatches(candidate, target)));
     const removedOrigins = this.promptQueueRemovedOrigins(previous, messages);
     // An edit lease follows its item wherever it moves, and leaves with it.
     const queuedIds = new Set(messages.map((candidate) => isRecord(candidate) && candidate.id));
@@ -124,7 +135,8 @@ export class PromptQueueStore {
       messages,
       ...(previous?.jobReceipts ? { jobReceipts: previous.jobReceipts } : {}),
       ...(previous?.inFlight ? { inFlight: previous.inFlight } : {}),
-      ...(failedMessageStillUnchanged ? { dispatchError: previous!.dispatchError } : {}),
+      ...(stillPresent(previous?.dispatchError) ? { dispatchError: previous?.dispatchError } : {}),
+      ...(stillPresent(previous?.retryMessage) ? { retryMessage: previous?.retryMessage } : {}),
       ...(removedOrigins.length > 0 ? { removedOrigins } : {}),
       ...(editLeases.length > 0 ? { editLeases } : {}),
       updatedAt: nowIso(),

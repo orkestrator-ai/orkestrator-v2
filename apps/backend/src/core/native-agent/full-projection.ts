@@ -839,6 +839,8 @@ export class NativeAgentFullProjection {
                   ? {
                       blocked: {
                         messageId: queue.dispatchError.messageId,
+                        requestId: queue.dispatchError.requestId,
+                        messageFingerprint: queue.dispatchError.messageFingerprint,
                         error: queue.dispatchError.message,
                       },
                     }

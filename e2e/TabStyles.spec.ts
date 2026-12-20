@@ -171,7 +171,9 @@ test("selected Files tabs have 8px corners and keep their controls legible", asy
     .toBeGreaterThanOrEqual(4.5);
 
   await changes.focus();
-  for (const name of ["All files", "PRs"]) {
+  // The panel's tabs are icon-only: their names come from screen-reader text,
+  // and a tooltip repeats each name for pointer users.
+  for (const name of ["All files", "Pull requests", "Alerts"]) {
     await page.keyboard.press("ArrowRight");
     const tab = tabs.getByRole("tab", { name, exact: true });
     await expect(tab).toBeFocused();
@@ -180,6 +182,8 @@ test("selected Files tabs have 8px corners and keep their controls legible", asy
     await expect(tab).toHaveCSS("outline-style", "solid");
     await expect(tab).toHaveCSS("outline-width", "1px");
   }
+  await tabs.getByRole("tab", { name: "Pull requests", exact: true }).hover();
+  await expect(page.getByRole("tooltip", { name: "Pull requests", exact: true })).toBeVisible();
 
   for (const [number, state] of [
     [1, "Draft"],

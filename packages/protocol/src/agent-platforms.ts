@@ -48,3 +48,6 @@ export function firstEnabledAgentPlatform(
   if (preferred && enabled.includes(preferred)) return preferred;
   return enabled[0] ?? "claude";
 }
+
+/** Also used by the window's account watcher before the account settings load. */
+export const AGENT_ACCOUNTS_CHANGED_EVENT = "agent-accounts-changed";

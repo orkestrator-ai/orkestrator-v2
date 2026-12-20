@@ -45,8 +45,8 @@ import { StorageContext } from "./context.js";
 import { StorageRepositories } from "./repositories.js";
 import type { AgentAccountsStorage } from "./agent-accounts.js";
 import type { AgentHandoffsStorage } from "./drafts.js";
-import type { PromptQueueReservation } from "./prompts.js";
-import type { NativeAgentDispatchOutcome } from "./native-deliveries.js";
+import type { PromptQueueReservation, PromptQueueRetryExpectation } from "./prompts.js";
+import type { NativeAgentDeliveries, NativeAgentDispatchOutcome } from "./native-deliveries.js";
 import type { CoordinatorsStorage } from "./coordinators.js";
 import type { BugReportsStorage } from "./bug-reports.js";
 import type { GraphTemplatesStorage } from "./graph-templates.js";
@@ -685,6 +685,13 @@ export class StorageService {
 
   recordEnvironmentCompletion(environmentId: string, occurredAt: string): Promise<Environment> {
     return this.repos.projects.recordEnvironmentCompletion(environmentId, occurredAt);
+  }
+
+  setEnvironmentWaitingTmuxTabs(
+    environmentId: string,
+    tabs: readonly { tabId: string; since: string }[],
+  ): Promise<Environment | undefined> {
+    return this.repos.projects.setEnvironmentWaitingTmuxTabs(environmentId, tabs);
   }
 
   recordEnvironmentSessionCompletion(
@@ -1498,14 +1505,32 @@ export class StorageService {
     key: string,
     pendingSteer: PersistedNativeAgentPendingSteer,
     dispatch: (session: PersistedNativeAgentSession) => Promise<NativeAgentSessionActionOutcome>,
-    stillEligible?: () => boolean,
+    options: { stillEligible?: () => boolean; requirePending?: boolean; handOffMiss?: string } = {},
   ): Promise<NativeAgentSessionActionOutcome> {
     return this.repos.nativeAgentDeliveries.dispatchNativeAgentSteerOnce(
       key,
       pendingSteer,
       dispatch,
-      stillEligible,
+      options,
     );
+  }
+
+  handOffWithdrawnNativeAgentSteer(
+    key: string,
+    requestId: string,
+    replacementRequestId: string,
+    readStatus: () => Promise<"dispatched" | "absent" | "unknown">,
+  ): ReturnType<NativeAgentDeliveries["handOffWithdrawnNativeAgentSteer"]> {
+    return this.repos.nativeAgentDeliveries.handOffWithdrawnNativeAgentSteer(
+      key,
+      requestId,
+      replacementRequestId,
+      readStatus,
+    );
+  }
+
+  finishNativeAgentSteerHandoff(key: string, requestId: string): Promise<boolean> {
+    return this.repos.nativeAgentDeliveries.finishNativeAgentSteerHandoff(key, requestId);
   }
 
   confirmNativeAgentSteer(key: string, requestId: string): Promise<boolean> {
@@ -1709,8 +1734,11 @@ export class StorageService {
     return this.repos.prompts.failPromptQueueDispatch(queueKey, requestId, message, options);
   }
 
-  retryPromptQueueDispatch(queueKey: string): Promise<PersistedPromptQueue | null> {
-    return this.repos.prompts.retryPromptQueueDispatch(queueKey);
+  retryPromptQueueDispatch(
+    queueKey: string,
+    expected?: PromptQueueRetryExpectation,
+  ): Promise<PersistedPromptQueue | null> {
+    return this.repos.prompts.retryPromptQueueDispatch(queueKey, expected);
   }
 
   async deletePromptQueuesByEnvironment(environmentId: string): Promise<string[]> {

@@ -4,6 +4,7 @@
  * `PUBLIC_ACTION_INPUTS`; the same portable JSON Schema subset applies.
  */
 
+import { TICKET_PRIORITIES, TICKET_PRIORITY_GUIDANCE } from "./ticket-priority.js";
 import { PUBLIC_API_LIMITS } from "./public-api.js";
 import type {
   PublicActionInputContract,
@@ -81,6 +82,11 @@ const ticketTitle: PublicJsonSchema = {
 function ticketText(description: string): PublicJsonSchema {
   return { type: "string", maxLength: 100_000, description };
 }
+const ticketPriority: PublicJsonSchema = {
+  type: "string",
+  enum: TICKET_PRIORITIES,
+  description: TICKET_PRIORITY_GUIDANCE,
+};
 const ticketKind: PublicJsonSchema = {
   type: "string",
   enum: TICKET_KINDS,
@@ -177,6 +183,7 @@ export const TICKET_ACTION_INPUTS: Readonly<Record<TicketActionName, PublicActio
           projectId,
           title: ticketTitle,
           kind: ticketKind,
+          priority: ticketPriority,
           sections: ticketSections,
           description: ticketText("Ticket description."),
           acceptanceCriteria: ticketText(
@@ -201,6 +208,10 @@ export const TICKET_ACTION_INPUTS: Readonly<Record<TicketActionName, PublicActio
           ticketId,
           title: ticketTitle,
           kind: ticketKind,
+          priority: {
+            ...ticketPriority,
+            description: `${TICKET_PRIORITY_GUIDANCE} Omit to keep the current priority.`,
+          },
           sections: {
             ...ticketSections,
             description: `${TICKET_SECTIONS_GUIDANCE} Sections not named are unchanged.`,

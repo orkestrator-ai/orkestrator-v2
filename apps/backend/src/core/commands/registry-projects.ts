@@ -107,6 +107,7 @@ import { localServerStopCommandName } from "../local-server-runtime.js";
 import { prepareBridgePath } from "./servers.js";
 import { resolveBunBinary } from "./agent-support.js";
 import {
+  announceCursorCredentialChanged,
   cancelCursorSdkLogin,
   cursorSdkAuthStatus,
   cursorSdkLoginProgress,
@@ -1192,12 +1193,14 @@ export function registerProjectCommands(
       ),
     );
   });
-  register(setCursorApiKeyCommand, async ({ apiKey }, { storage }) => {
+  register(setCursorApiKeyCommand, async ({ apiKey }, context) => {
     const nextApiKey = apiKey === null ? null : asString(apiKey, "apiKey").trim();
     if (nextApiKey !== null && !nextApiKey) {
       throw new Error("Cursor API key cannot be empty. Use null to clear it.");
     }
-    return redactAppConfig(await storage.setCursorApiKey(nextApiKey));
+    const config = redactAppConfig(await context.storage.setCursorApiKey(nextApiKey));
+    announceCursorCredentialChanged(context);
+    return config;
   });
   /**
    * Experimental Cursor SDK sign-in.

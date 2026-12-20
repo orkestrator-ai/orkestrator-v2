@@ -19,6 +19,7 @@
  *
  * Browser-safe.
  */
+import { TICKET_PRIORITIES } from "../../../ticket-priority.js";
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { OperationStatusSchema } from "../../operation-status.js";
@@ -286,11 +287,20 @@ export const createCompleteTicketCommand = defineCommand({
     title: Schema.String,
     description: Schema.String,
     acceptanceCriteria: Schema.String,
+    priority: Schema.optionalKey(Schema.Literals(TICKET_PRIORITIES)),
     images: Schema.Array(Schema.Struct({ filename: Schema.String, data: Schema.String })),
     build: Schema.NullOr(Schema.Struct(ticketChoices)),
   }),
   result: ticketOperation,
-  critical: ["requestId", "namespace", "installationId", "images", "acceptanceCriteria", "build"],
+  critical: [
+    "requestId",
+    "namespace",
+    "installationId",
+    "images",
+    "acceptanceCriteria",
+    "priority",
+    "build",
+  ],
 });
 /**
  * The Build button. On a command node a Kanban or Linear launch is admitted

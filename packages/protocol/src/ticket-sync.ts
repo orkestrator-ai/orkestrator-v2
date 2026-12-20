@@ -13,8 +13,8 @@
  *   outbox for that command node. The command node collects it (it dials
  *   out; a leaf never reaches it), applies it in order and exactly once (the
  *   outbox `epoch` and `seq`), acknowledges it, and fans the result out.
- * - Conflicts are per field: `title`, `content` (text, sections and labels) and
- *   `status` carry the revision of their last change. A leaf change made
+ * - Conflicts are per field: `title`, `content` (text, sections and labels),
+ *   `priority` and `status` carry the revision of their last change. A leaf change made
  *   against an older revision than the board's is not applied; the board's
  *   value is kept and the conflict is recorded on the board and as a comment
  *   on the ticket. Comments merge by id; criteria results merge like Verify's.
@@ -33,6 +33,7 @@
  * none; the receiver then keeps or derives its own (`ticketUpdatedAt`).
  */
 
+import { TICKET_PRIORITY, isTicketPriority, type TicketPriority } from "./ticket-priority.js";
 import { isTicketLabelList } from "./ticket-labels.js";
 import {
   isAcceptanceCriterionCheck,
@@ -53,6 +54,12 @@ export const TICKET_SYNC_STATUS_EVENT = "ticket-sync-status-changed";
 export const TICKET_SYNC_FEATURES = {
   /** Image references (`add-image`, `delete-image`, `images` on a creation). */
   images: "images",
+  /**
+   * Ticket priority (`set-priority`, `priority` on a creation). A leaf refuses
+   * a priority change for a command node without it rather than queue one it
+   * would drop, and refreshes its copies when a command node first declares it.
+   */
+  priority: "priority",
 } as const;
 
 export const TICKET_SYNC_LIMITS = {
@@ -80,7 +87,7 @@ export const TICKET_SYNC_LIMITS = {
   maxWantedImages: 20,
 } as const;
 
-export const TICKET_SYNC_FIELDS = ["title", "content", "status"] as const;
+export const TICKET_SYNC_FIELDS = ["title", "content", "status", "priority"] as const;
 export type TicketSyncField = (typeof TICKET_SYNC_FIELDS)[number];
 export type TicketFieldRevisions = Partial<Record<TicketSyncField, number>>;
 
@@ -164,6 +171,8 @@ export interface TicketSnapshot extends TicketContentValue {
   revs: TicketFieldRevisions;
   title: string;
   status: TicketSyncStatus;
+  /** Absent from command nodes that predate priority; a receiver then keeps its own. */
+  priority?: TicketPriority;
   /** An active build on the command node takes precedence over leaf holds. */
   commandBuildHolds?: true;
   /** The base revision of a leaf's accepted hold correction. */
@@ -202,6 +211,8 @@ export type TicketSyncOp =
       ticket: TicketContentValue & {
         title: string;
         status: TicketSyncStatus;
+        /** Sent only to a command node with the `priority` feature. */
+        priority?: TicketPriority;
         prMergeDoneUrl?: string;
         comments: TicketSyncComment[];
         /** The leaf's own images; sent only to a command node with the `images` feature. */
@@ -213,6 +224,8 @@ export type TicketSyncOp =
     }
   | { kind: "set-title"; value: string; baseRev: number }
   | { kind: "set-content"; value: TicketContentValue; baseRev: number }
+  /** Sent only to a command node with the `priority` feature. */
+  | { kind: "set-priority"; value: TicketPriority; baseRev: number }
   | {
       kind: "set-status";
       value: TicketSyncStatus;
@@ -259,6 +272,8 @@ export interface TicketSyncConflict {
   reason: "stale-revision" | "ticket-deleted";
   /** The value that was not applied, bounded. */
   value: string;
+  /** For a priority conflict, the board's priority that was kept. */
+  boardValue?: string;
 }
 
 /** The command node's sync with one leaf for one project, for the board and tools. */
@@ -432,6 +447,12 @@ function parseContent(value: Record<string, unknown>): TicketContentValue {
   };
 }
 
+function parsePriority(value: Record<string, unknown>): { priority?: TicketPriority } {
+  if (value.priority === undefined) return {};
+  if (!isTicketPriority(value.priority)) throw new Error("Invalid ticket priority.");
+  return { priority: value.priority };
+}
+
 export function parseTicketSyncImageRef(value: unknown): TicketSyncImageRef {
   if (
     !isRecord(value) ||
@@ -531,6 +552,7 @@ export function parseTicketSyncItem(value: unknown): TicketSyncItem {
     createdAt: value.createdAt,
     ...parseUpdatedAt(value),
     ...parseContent(value),
+    ...parsePriority(value),
     ...(value.work !== undefined ? { work: parseWork(value.work) } : {}),
   };
 }
@@ -561,6 +583,7 @@ export function parseTicketSyncOp(value: unknown): TicketSyncOp {
           createdAt: ticket.createdAt,
           ...parseUpdatedAt(ticket),
           ...parseContent(ticket),
+          ...parsePriority(ticket),
         },
       };
     }
@@ -570,6 +593,9 @@ export function parseTicketSyncOp(value: unknown): TicketSyncOp {
     case "set-content":
       if (!isRecord(value.value) || !isSeq(value.baseRev)) break;
       return { kind: "set-content", value: parseContent(value.value), baseRev: value.baseRev };
+    case "set-priority":
+      if (!isTicketPriority(value.value) || !isSeq(value.baseRev)) break;
+      return { kind: "set-priority", value: value.value, baseRev: value.baseRev };
     case "set-status":
       if (!isTicketSyncStatus(value.value) || !isSeq(value.baseRev)) break;
       return {
@@ -662,6 +688,13 @@ export function ticketSyncConflictComment(conflict: TicketSyncConflict): string 
     return `⚠️ Sync conflict: a change from ${who} reached the command node after this ticket was deleted there, so it was not applied.`;
   }
   const field = conflict.field === "content" ? "description" : conflict.field;
+  // A priority is short, so the comment can name both sides.
+  if (conflict.field === "priority" && isTicketPriority(conflict.boardValue)) {
+    return (
+      `⚠️ Sync conflict: ${who} changed the priority of this ticket while it was also changed on the command node. ` +
+      `The command node's priority, ${TICKET_PRIORITY[conflict.boardValue].label}, was kept. ${who}'s priority was: ${conflict.value}`
+    );
+  }
   return (
     `⚠️ Sync conflict: ${who} changed the ${field} of this ticket while it was also changed on the command node. ` +
     `The command node's version was kept. ${who}'s version was: ${conflict.value}`

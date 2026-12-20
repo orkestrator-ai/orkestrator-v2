@@ -1,3 +1,4 @@
+import { type TicketPriority } from "@orkestrator/protocol/ticket-priority";
 import type {
   FeaturePlanningKind,
   FeaturePlanningRecord,
@@ -46,6 +47,8 @@ export type KanbanStatus = "backlog" | "in-progress" | "review" | "done";
 
 export interface KanbanTask {
   ticketNumber?: string;
+  /** Absent on older tickets, which have Medium priority. */
+  priority?: TicketPriority;
   id: string;
   projectId: string;
   title: string;
@@ -332,6 +335,7 @@ export function createKanbanApi(client: BackendClient) {
     content: {
       title?: string;
       kind?: TicketKind;
+      priority?: TicketPriority;
       markdown?: string;
       sections?: TicketSectionsPatch;
     },

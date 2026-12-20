@@ -3,6 +3,8 @@ import { hasErrorCode } from "@orkestrator/protocol/contract/ipc-error";
 import { sessionGoal } from "@orkestrator/protocol/native-agent-goal";
 import { promptQueueEditLease } from "@orkestrator/protocol/prompt-queue-edit";
 import { nativeAgentJobReceiptIsActive } from "../models.js";
+import { CLAUDE_TMUX_QUEUE_PREFIX } from "./shared-records.js";
+import { promptQueueMessageMatches } from "./prompt-queue-store.js";
 import { promptQueueMessageFingerprint } from "./record-upgrades.js";
 import * as shared from "./shared.js";
 import {
@@ -217,6 +219,12 @@ export function canonicalPromptQueueMessageFingerprint(message: unknown): string
  */
 export function isFrozenPromptQueueMessage(message: unknown): boolean {
   return isRecord(message) && isRecord(message.origin) && isNonBlankString(message.origin.kind);
+}
+
+/** The parked failure a Retry was chosen for (`PersistedPromptQueue.dispatchError`). */
+export interface PromptQueueRetryExpectation {
+  requestId: string;
+  messageFingerprint: string;
 }
 
 export class PromptsRepository {
@@ -820,7 +828,10 @@ export class PromptsRepository {
           if (!previous?.inFlight || previous.inFlight.requestId !== requestId) {
             return { result: previous ?? null };
           }
-          const { inFlight: _inFlight, ...withoutInFlight } = previous;
+          const { inFlight, ...withoutInFlight } = previous;
+          if (promptQueueMessageMatches(inFlight.message, previous.retryMessage)) {
+            delete withoutInFlight.retryMessage;
+          }
           const saved: PersistedPromptQueue = {
             ...withoutInFlight,
             updatedAt: nowIso(),
@@ -943,7 +954,7 @@ export class PromptsRepository {
           if (!previous?.inFlight || previous.inFlight.requestId !== requestId) {
             return { result: previous ?? null };
           }
-          const { inFlight, ...withoutInFlight } = previous;
+          const { inFlight, retryMessage: _retry, ...withoutInFlight } = previous;
           if (!isRecord(inFlight.message) || !isNonBlankString(inFlight.message.id)) {
             return { result: previous };
           }
@@ -976,18 +987,49 @@ export class PromptsRepository {
     });
   }
 
-  async retryPromptQueueDispatch(queueKey: string): Promise<PersistedPromptQueue | null> {
+  /**
+   * The user's Retry of a parked queue. `expected` is the failure the caller
+   * saw: a queue that now holds another failure (another message, or an edited
+   * copy of the same one) is returned unchanged, so a stale Retry never grants
+   * a message the user did not choose the right to run past an error.
+   */
+  async retryPromptQueueDispatch(
+    queueKey: string,
+    expected?: PromptQueueRetryExpectation,
+  ): Promise<PersistedPromptQueue | null> {
     if (!isNonBlankString(queueKey)) {
       throw new Error("Prompt queue key must not be blank");
+    }
+    if (
+      expected !== undefined &&
+      (!isNonBlankString(expected.requestId) || !isNonBlankString(expected.messageFingerprint))
+    ) {
+      throw new Error("Expected prompt queue failure must name its request and fingerprint");
     }
     return this.repos.promptQueues.enqueuePromptQueueMutation(async () => {
       return this.repos.promptQueues.updatePromptQueue<PersistedPromptQueue | null>(
         queueKey,
         (previous) => {
           if (!previous?.dispatchError) return { result: previous ?? null };
-          const { dispatchError: _dispatchError, ...withoutError } = previous;
+          if (
+            expected &&
+            (previous.dispatchError.requestId !== expected.requestId ||
+              previous.dispatchError.messageFingerprint !== expected.messageFingerprint)
+          )
+            return { result: previous };
+          const { dispatchError, ...withoutError } = previous;
+          const { messageId, messageFingerprint } = dispatchError;
+          // Only the backend can grant this exception to the terminal-error
+          // hold. It must survive a restart, a busy refusal or a focused draft.
+          const retry =
+            !queueKey.startsWith(CLAUDE_TMUX_QUEUE_PREFIX) &&
+            (promptQueueMessageMatches(previous.inFlight?.message, dispatchError) ||
+              previous.messages.some((message) =>
+                promptQueueMessageMatches(message, dispatchError),
+              ));
           const saved: PersistedPromptQueue = {
             ...withoutError,
+            ...(retry ? { retryMessage: { messageId, messageFingerprint } } : {}),
             updatedAt: nowIso(),
             revision: previous.revision + 1,
           };

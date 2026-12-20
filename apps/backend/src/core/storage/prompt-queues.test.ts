@@ -165,6 +165,97 @@ describe("StorageService prompt queues", () => {
     });
   });
 
+  test("a retry follows its unchanged message through a busy refusal and expires on edit or removal", async () => {
+    await withStorage(async (storage) => {
+      const queueKey = "codex\0env-e1:tab-1";
+      const item = { id: "row-1", requestId: "send-1", text: "Try again" };
+      for (const replacement of [[], [{ ...item, text: "Different" }]]) {
+        await storage.savePromptQueue(queueKey, "e1", [item]);
+        await storage.reservePromptQueueHeadForDispatch(queueKey);
+        await storage.failPromptQueueDispatch(queueKey, item.requestId);
+        await storage.retryPromptQueueDispatch(queueKey);
+        await storage.reservePromptQueueHeadForDispatch(queueKey);
+        await storage.returnUnsentPromptQueueHead(queueKey, item.requestId);
+        expect((await storage.getPromptQueue(queueKey))?.retryMessage?.messageId).toBe(item.id);
+        await storage.savePromptQueue(queueKey, "e1", replacement);
+        expect((await storage.getPromptQueue(queueKey))?.retryMessage).toBeUndefined();
+      }
+    });
+  });
+
+  test("a stale Retry leaves a different failure parked and grants it nothing", async () => {
+    await withStorage(async (storage) => {
+      const queueKey = "codex\0env-e1:tab-1";
+      const first = { id: "row-a", requestId: "send-a", text: "First" };
+      const second = { id: "row-b", requestId: "send-b", text: "Second" };
+      await storage.savePromptQueue(queueKey, "e1", [first]);
+      await storage.reservePromptQueueHeadForDispatch(queueKey);
+      await storage.failPromptQueueDispatch(queueKey, first.requestId);
+      const seen = (await storage.getPromptQueue(queueKey))!.dispatchError!;
+      const stale = { requestId: seen.requestId, messageFingerprint: seen.messageFingerprint };
+
+      // Another client removes the failed message, and the next one fails.
+      await storage.savePromptQueue(queueKey, "e1", [second]);
+      await storage.reservePromptQueueHeadForDispatch(queueKey);
+      await storage.failPromptQueueDispatch(queueKey, second.requestId);
+      const parked = await storage.getPromptQueue(queueKey);
+      const replayed = await storage.retryPromptQueueDispatch(queueKey, stale);
+      expect(replayed).toEqual(parked);
+      expect((await storage.getPromptQueue(queueKey))?.dispatchError?.messageId).toBe(second.id);
+      expect((await storage.getPromptQueue(queueKey))?.retryMessage).toBeUndefined();
+
+      // The same row, edited and failed again, is a different failure too.
+      const edited = { ...second, text: "Second, edited" };
+      await storage.savePromptQueue(queueKey, "e1", [edited]);
+      await storage.reservePromptQueueHeadForDispatch(queueKey);
+      await storage.failPromptQueueDispatch(queueKey, edited.requestId);
+      const old = parked!.dispatchError!;
+      await storage.retryPromptQueueDispatch(queueKey, {
+        requestId: old.requestId,
+        messageFingerprint: old.messageFingerprint,
+      });
+      const latest = (await storage.getPromptQueue(queueKey))!;
+      expect(latest.dispatchError?.messageId).toBe(second.id);
+      expect(latest.dispatchError?.messageFingerprint).not.toBe(old.messageFingerprint);
+      expect(latest.retryMessage).toBeUndefined();
+
+      // The failure the caller did see is retried.
+      const current = latest.dispatchError!;
+      await storage.retryPromptQueueDispatch(queueKey, {
+        requestId: current.requestId,
+        messageFingerprint: current.messageFingerprint,
+      });
+      expect((await storage.getPromptQueue(queueKey))?.dispatchError).toBeUndefined();
+      expect((await storage.getPromptQueue(queueKey))?.retryMessage?.messageId).toBe(second.id);
+    });
+  });
+
+  test("a retry permission survives a reopen and a second failure consumes it", async () => {
+    await withStorage(async (storage) => {
+      const queueKey = "codex\0env-e1:tab-1";
+      const item = { id: "row-1", requestId: "send-1", text: "Try again" };
+      await storage.savePromptQueue(queueKey, "e1", [item]);
+      await storage.reservePromptQueueHeadForDispatch(queueKey);
+      await storage.failPromptQueueDispatch(queueKey, item.requestId);
+      await storage.retryPromptQueueDispatch(queueKey);
+      const granted = (await storage.getPromptQueue(queueKey))?.retryMessage;
+      expect(granted?.messageId).toBe(item.id);
+
+      const reopened = new StorageService(storage.getDataDir());
+      await reopened.init();
+      try {
+        expect((await reopened.getPromptQueue(queueKey))?.retryMessage).toEqual(granted);
+        await reopened.reservePromptQueueHeadForDispatch(queueKey);
+        await reopened.failPromptQueueDispatch(queueKey, item.requestId, "failed again");
+        const queue = await reopened.getPromptQueue(queueKey);
+        expect(queue?.retryMessage).toBeUndefined();
+        expect(queue?.dispatchError).toMatchObject({ messageId: item.id, message: "failed again" });
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
   test("clears a rejection when the failed prompt is edited or removed", async () => {
     await withStorage(async (storage) => {
       await storage.savePromptQueue(KEY, "e1", [

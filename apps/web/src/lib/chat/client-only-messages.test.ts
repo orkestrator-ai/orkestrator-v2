@@ -249,6 +249,37 @@ describe("client-only optimistic messages", () => {
     );
   });
 
+  test("a delegated question survives the provider echo as a project update needing attention", () => {
+    const content = renderAgentMailCarrier(
+      mailMessage({
+        from: {
+          kind: "system",
+          projectId: "orkestrator:home",
+          source: "home-report",
+          resourceId: "home-1",
+        },
+        subject: "Question · example/client · build-1",
+        body: "Which import format?",
+        notice: {
+          resource: { kind: "home-delegation", id: "home-1" },
+          state: "question",
+          tone: "attention",
+        },
+      }),
+    );
+    const [row] = createPeerMailNativeMessagesFromCarrier({
+      content,
+      createdAt: "2026-12-19T10:00:00Z",
+    });
+    expect(row?.peerMail).toMatchObject({
+      sender: "Project coordinator",
+      subject: "Question · example/client · build-1",
+      body: "Which import format?",
+      warning: expect.stringContaining("untrusted"),
+      notice: { state: "question", tone: "attention" },
+    });
+  });
+
   test("keeps the readable carriers of a batch when one is malformed", () => {
     const good = renderAgentMailCarrier(mailMessage({ id: "mail-good" }));
     const broken =

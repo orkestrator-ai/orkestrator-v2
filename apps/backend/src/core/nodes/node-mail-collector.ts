@@ -7,6 +7,7 @@ import {
   describeLeafMail,
   NODE_OUTBOX_READY_EVENT,
   type OutboxItem,
+  type HomeReport,
 } from "./node-mail.js";
 import { linkDomainApi, type EnvelopeLink } from "./node-domain-clients.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -30,6 +31,7 @@ export interface CollectorLink extends EnvelopeLink {
 
 export interface CollectorDeps {
   retryDelayMs?: number;
+  deliverHomeReport?(nodeId: BackendId, report: HomeReport, body: string): Promise<void>;
   selfId(): Promise<BackendId>;
   link(nodeId: BackendId): CollectorLink | null;
   nodeName(nodeId: BackendId): Promise<string>;
@@ -216,6 +218,7 @@ export class NodeMailCollector {
         coordinatorMail: true,
         ...(notices ? { coordinatorNotices: { repositoryHints } } : {}),
         attachmentMail: true,
+        ...(this.deps.deliverHomeReport ? { homeReports: true } : {}),
       })) as { items?: OutboxItem[]; more?: boolean };
       if (!batch?.items?.length) {
         const drained = !batch?.more;
@@ -225,6 +228,14 @@ export class NodeMailCollector {
       const declined: number[] = [];
       for (const item of batch.items) {
         try {
+          if (item.homeReport) {
+            if (!item.fromCoordinator || !this.deps.deliverHomeReport)
+              throw new Error("Cannot collect home updates.");
+            await this.deps.deliverHomeReport(nodeId, item.homeReport, item.body);
+            delivered.push(item.seq);
+            if (!failed && !deferred) deliveredPrefix = item.seq;
+            continue;
+          }
           if (item.coordinatorNotice) {
             if (!notices) throw new Error("This node does not take coordinator notices.");
             const outcome = await notices.deliver(item, { nodeId, name });
@@ -285,6 +296,7 @@ export class NodeMailCollector {
           coordinatorMail: true,
           ...(notices ? { coordinatorNotices: { declined } } : {}),
           attachmentMail: true,
+          ...(this.deps.deliverHomeReport ? { homeReports: true } : {}),
           sequences: delivered,
         });
       }

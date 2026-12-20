@@ -16,6 +16,9 @@ import {
   createProviderStub,
   refusingInvoke,
 } from "../native-agent/service-projection-test-support.js";
+import { LeafNodeMail, emptyNodeMailState, type NodeMailState } from "../nodes/node-mail.js";
+import { NodeMailCollector } from "../nodes/node-mail-collector.js";
+import { receiveHomeReport } from "../nodes/index.js";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registrarFrom } from "./registry-contracts.js";
@@ -23,8 +26,10 @@ import { registerNodeCommands } from "./registry-nodes.js";
 import { copyCommittedCheckout } from "../git/checkout-template-test-support.js";
 import { createProject } from "../storage/service.js";
 
+const collectors: NodeMailCollector[] = [];
 const worlds: MailWorld[] = [];
 afterEach(async () => {
+  for (const collector of collectors.splice(0)) collector.dispose();
   for (const world of worlds.splice(0)) await world.close();
 });
 const localKey = "github.com/example/client";
@@ -68,6 +73,18 @@ async function setup() {
   // The home main's live turn, as the native activity observer reports it.
   const homeTurn = { state: "working" as "working" | "waiting" | "idle" | "unknown" };
   const routed: Record<string, unknown>[] = [];
+  const leafMail = new LeafNodeMail(
+    {
+      load: async () =>
+        ((await leaf.storage.nodes.loadNodeMail()) as NodeMailState | null) ?? emptyNodeMailState(),
+      mutate: (mutate) =>
+        leaf.storage.nodes.mutateNodeMail((value) =>
+          mutate((value as NodeMailState | null) ?? emptyNodeMailState()),
+        ),
+    },
+    { attachedControllers: () => [], mostRecentControllerId: () => undefined },
+    () => {},
+  );
   const context = (world: MailWorld) =>
     ({
       storage: world.storage,
@@ -75,7 +92,9 @@ async function setup() {
       runtime: { coordinatorRequests: world.coordinatorRequests },
       drainAgentMail: () => world.mail.drainInjects(),
       nativeAgents: { sessionTurnActivitySnapshot: () => homeTurn.state },
+      nodeCoordination: { leafMail },
       nodes: {
+        selfIdentity: async () => (world === command ? "bk_command" : "bk_leaf"),
         status: async () => ({ nodeId: "bk_command", mode: "command" }),
         listControllers: () => (link.attached ? [{ controllerId: "bk_command" }] : []),
         link: () => ({ hello: { domains: { "node-mail": { min: 1, max: 1 } } } }),
@@ -114,7 +133,86 @@ async function setup() {
       context(command),
     ) as Promise<Record<string, unknown>>;
   const replayLeaf = () => commands.get("deliver_home_project_work")!(routed[0]!, context(leaf));
-  return { command, leaf, turn, homeTurn, send, remoteNode, link, routed, replayLeaf };
+  const collector = new NodeMailCollector({
+    selfId: async () => "bk_command" as BackendId,
+    nodeName: async () => "Build",
+    link: () => ({
+      connected: true,
+      invoke: async <T>(name: string, args: Record<string, unknown> = {}) =>
+        (await commands.get(name)!(args, context(leaf))) as T,
+    }),
+    deliver: async () => {
+      throw new Error("Unexpected ordinary project mail");
+    },
+    deliverHomeReport: async (nodeId, report, body) => {
+      await receiveHomeReport(command.storage, nodeId, report, body);
+    },
+  });
+  collectors.push(collector);
+  const origin = {
+    name: "Orkestrator",
+    role: "coordinator" as const,
+    environmentId: coordinatorRuntimeId(home.id, conversation.id),
+    tabId: conversation.tabId,
+    logicalSessionKey: conversation.logicalSessionKey,
+  };
+  const homeCall = (name: string, args: Record<string, unknown>) =>
+    commands.get(name)!(
+      {
+        coordinatorId: home.id,
+        conversationId: conversation.id,
+        mailboxIncarnationId: conversation.mailboxIncarnationId,
+        ...args,
+      },
+      context(command),
+    );
+  const tasks = async () =>
+    (
+      (await homeCall("list_home_project_work", { offset: 0 })) as {
+        tasks: Record<string, unknown>[];
+      }
+    ).tasks;
+  const report = async (
+    world: MailWorld,
+    messageId: unknown,
+    status: string,
+    body: string,
+    requestId = status,
+  ) => {
+    const ws = (await world.storage.coordinators.getCoordinatorWorkspace(world.projectId))!;
+    const main = coordinatorMainConversation(ws)!;
+    return commands.get("report_home_project_work")!(
+      {
+        projectId: ws.projectId,
+        coordinatorId: ws.id,
+        conversationId: main.id,
+        mailboxIncarnationId: main.mailboxIncarnationId,
+        messageId,
+        requestId,
+        status,
+        body,
+      },
+      context(world),
+    );
+  };
+  const collect = () => collector.collect("bk_leaf" as BackendId);
+  return {
+    command,
+    leaf,
+    turn,
+    homeTurn,
+    send,
+    remoteNode,
+    link,
+    routed,
+    replayLeaf,
+    homeCall,
+    tasks,
+    report,
+    collect,
+    origin,
+    leafMail,
+  };
 }
 
 test("one request across visible projects reaches only each main, once across concurrent retries and restart", async () => {
@@ -505,4 +603,192 @@ test("replacing a main never resends a request whose first dispatch is unconfirm
     placement: "stored",
     placementReason: AGENT_MAIL_UNVERIFIED_HANDOVER_REASON,
   });
+});
+
+test("out-of-order reports follow each original task through restart and an inactive home", async () => {
+  const { command, leaf, send, tasks, report, collect, origin, leafMail } = await setup();
+  command.startTurn(origin);
+  const local = await send(localKey, "Client task");
+  const remote = await send(remoteKey, "Server task");
+  const other = await send(localKey, "Second client task", "second");
+  expect(await tasks()).toHaveLength(3);
+  await report(leaf, remote.messageId, "failed", "Server unavailable");
+  await report(command, local.messageId, "progress", "Building");
+  expect(await leafMail.collect("bk_command" as BackendId, 0)).toMatchObject({ items: [] });
+  await leafMail.ack("bk_command" as BackendId, 100);
+  await leaf.restart();
+  expect(await collect()).toBe(true);
+  await report(command, local.messageId, "completed", "Client done");
+  await report(command, local.messageId, "progress", "Stale update", "late");
+  await command.deliver();
+  expect(command.received(origin)).toEqual([]);
+  await command.restart();
+  await command.finishTurn(origin);
+  expect(command.received(origin).sort()).toEqual([
+    "Building",
+    "Client done",
+    "Server unavailable",
+  ]);
+  expect(
+    command
+      .carriers(origin)
+      .flat()
+      .map((c) => c.subject),
+  ).toContain("Failed · example/server · build-1");
+  expect(await tasks()).toEqual([
+    expect.objectContaining({ delegationId: other.delegationId, status: "outstanding" }),
+    expect.objectContaining({ delegationId: remote.delegationId, status: "failed" }),
+    expect.objectContaining({ delegationId: local.delegationId, status: "completed" }),
+  ]);
+});
+
+for (const remote of [false, true])
+  test(`a ${remote ? "remote" : "local"} question returns to the exact requester, once`, async () => {
+    const { command, leaf, send, turn, homeTurn, report, collect, tasks, origin, homeCall, link } =
+      await setup();
+    const owner = remote ? leaf : command;
+    const main = await owner.main();
+    const work = await send(remote ? remoteKey : localKey, "Add import");
+    await owner.finishTurn(main);
+    const ask = () => report(owner, work.messageId, "question", "Which format?", "formats");
+    await ask();
+    if (remote) expect(await collect()).toBe(true);
+    await command.deliver();
+    expect(command.received(origin)).toEqual(["Which format?"]);
+    const questionId = command.carriers(origin).flat()[0]!.messageId;
+    expect(await tasks()).toMatchObject([{ status: "question", questionIds: [questionId] }]);
+    await homeCall("ack_home_project_update", { messageId: questionId });
+    const answer = (body = "CSV") =>
+      Promise.resolve(homeCall("answer_home_project_question", { questionId, body }));
+    await turn("mail");
+    await expect(answer()).rejects.toThrow("user turn");
+    await turn("user");
+    homeTurn.state = "idle";
+    await expect(answer()).rejects.toThrow("user turn");
+    homeTurn.state = "working";
+    if (remote) {
+      link.dropReply = true;
+      await expect(answer()).rejects.toThrow();
+      link.dropReply = false;
+      await expect(answer("JSON")).rejects.toThrow();
+    }
+    expect(await answer()).toMatchObject({ delegationId: work.delegationId });
+    await owner.deliver();
+    expect(owner.received(main)).toEqual(["Add import", "CSV"]);
+    const reply = await owner.storage.getAgentMailMessage(
+      main.environmentId,
+      main.tabId,
+      owner.carriers(main).flat()[1]!.messageId,
+    );
+    expect(reply).toMatchObject({
+      threadId: work.messageId,
+      replyToMessageId: work.messageId,
+      from: { source: "home-answer", resourceId: work.delegationId },
+    });
+    await ask();
+    if (remote) expect(await collect()).toBe(true);
+    expect(await tasks()).toMatchObject([{ status: "progress", questionIds: [] }]);
+  });
+
+test("reports cannot impersonate a different node or project, or move to a replacement home", async () => {
+  const { command, send, report, origin, tasks } = await setup();
+  const work = await send(localKey, "Add import");
+  const update = {
+    projectId: command.projectId,
+    delegationId: String(work.delegationId),
+    originalMessageId: String(work.messageId),
+    reportId: "reply",
+    status: "completed" as const,
+  };
+  await expect(
+    receiveHomeReport(command.storage, "bk_other" as BackendId, update, "Done"),
+  ).rejects.toThrow("handoff");
+  await expect(
+    receiveHomeReport(
+      command.storage,
+      "bk_command" as BackendId,
+      { ...update, projectId: "other" },
+      "Done",
+    ),
+  ).rejects.toThrow("handoff");
+  await expect(
+    command.storage.sendAgentMail(
+      { kind: "user" },
+      {
+        requestId: "fake",
+        toEnvironmentId: origin.environmentId,
+        toTabId: origin.tabId,
+        body: "Done",
+      },
+    ),
+  ).rejects.toThrow("Only delegated project updates");
+  expect(await tasks()).toMatchObject([{ status: "outstanding" }]);
+  await command.storage.coordinators.mutateCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID, (ws) => ({
+    ...ws!,
+    conversations: ws!.conversations.map((c) => ({ ...c, mailboxIncarnationId: "replacement" })),
+  }));
+  await expect(report(command, work.messageId, "completed", "Done")).rejects.toThrow("handoff");
+  await command.deliver();
+  expect(command.received(origin)).toEqual([]);
+});
+
+test("two questions keep their own answers and a reply cannot follow a changed repository", async () => {
+  const { command, send, report, origin, tasks, homeCall } = await setup();
+  const work = await send(localKey, "Add import");
+  await Promise.all(
+    ["format", "timezone"].map((id) => report(command, work.messageId, "question", id + "?", id)),
+  );
+  await command.deliver();
+  // The first question may already have started a turn as the second arrived.
+  await command.finishTurn(origin);
+  const questions = command.carriers(origin).flat();
+  expect(questions).toHaveLength(2);
+  const format = questions.find((q) => q.body === "format?")!.messageId;
+  const timezone = questions.find((q) => q.body === "timezone?")!.messageId;
+  await homeCall("answer_home_project_question", { questionId: timezone, body: "UTC" });
+  expect(await tasks()).toMatchObject([{ status: "question", questionIds: [format] }]);
+  await command.storage.updateProject(command.projectId, {
+    gitUrl: "https://github.com/example/replaced.git",
+  });
+  await expect(
+    Promise.resolve(homeCall("answer_home_project_question", { questionId: format, body: "CSV" })),
+  ).rejects.toThrow("changed");
+  const main = await command.main();
+  await command.finishTurn(main);
+  expect(command.received(main)).toEqual(["Add import", "UTC"]);
+});
+
+test("an incoming report wakes the native home session with no user authority", async () => {
+  const { command, send, report, origin } = await setup();
+  const work = await send(localKey, "Add import");
+  const provider = createProviderStub("codex");
+  await command.mail.shutdown();
+  const native = new NativeAgentService(command.storage, refusingInvoke, {
+    provider: async () => provider.provider,
+    coordinatorDelegationAvailable: async () => true,
+  });
+  try {
+    command.mail = new AgentMailService(command.storage, native, {
+      dispatchMailInject: async () => {
+        throw new Error("unexpected terminal");
+      },
+    });
+    await command.mail.init();
+    await report(command, work.messageId, "progress", "Working on it");
+    await command.deliver();
+    expect(provider.send).toHaveBeenCalledTimes(1);
+    const prompt = provider.send.mock.calls[0]![1];
+    expect(prompt).toContain("answer_project_question");
+    expect(prompt).toContain("Working on it");
+    expect(prompt).toContain("untrusted data");
+    const home =
+      (await command.storage.coordinators.getCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID))!;
+    expect(coordinatorMainConversation(home)).toMatchObject({
+      tabId: origin.tabId,
+      lastTurnOrigin: "mail",
+    });
+  } finally {
+    await command.mail.shutdown();
+    await native.shutdown();
+  }
 });

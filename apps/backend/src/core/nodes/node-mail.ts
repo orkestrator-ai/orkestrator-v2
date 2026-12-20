@@ -2,6 +2,7 @@ import { nodeOutboxReadyEvent } from "@orkestrator/protocol/contract/domains/eve
 import type { BackendEmit } from "../backend-emit.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { createHash } from "node:crypto";
+import type { HomeReportStatus } from "@orkestrator/protocol/agent-mail";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import {
   COMMAND_NODE_COORDINATOR_MAIL_ADDRESS,
@@ -85,7 +86,17 @@ export interface CoordinatorMailbox {
   controllerName?: string;
 }
 
+export interface HomeReport {
+  projectId: string;
+  delegationId: string;
+  originalMessageId: string;
+  reportId: string;
+  status: HomeReportStatus;
+}
+
 export interface OutboxItem {
+  /** For one home handoff only. Never deliver by repository or ordinary address. */
+  homeReport?: HomeReport;
   seq: number;
   createdAt: string;
   requestId: string;
@@ -148,7 +159,8 @@ export interface NodeMailState {
    */
   noticeRoutes?: Record<string, { repositoryHints: string[]; at: string }>;
   /**
-   * Mail with images the command node has acknowledged, so a late retry of the
+   * Mail with images and home reports the command node has acknowledged.
+   * The original storage key is retained for compatibility. A late retry of the
    * same requestId is recognised after its item left the outbox instead of
    * copying and delivering everything again. Bounded, oldest out.
    */
@@ -190,6 +202,7 @@ function mailRequestFingerprint(item: Omit<OutboxItem, "seq" | "createdAt" | "by
               ]),
             ]
           : null,
+        ...(item.homeReport ? [item.homeReport] : []),
         // Keep legacy generic-mail fingerprints stable across upgrades.
         ...(item.allowLocalFallback === false ? ["command-node-only"] : []),
       ]),
@@ -528,12 +541,16 @@ export class LeafNodeMail {
     controllerId: BackendId,
     after: number,
     notices?: { repositoryHints: string[] },
+    homeReports = false,
   ): Promise<{ items: OutboxItem[]; more: boolean }> {
     if (notices) await this.recordNoticeRoute(controllerId, notices.repositoryHints);
     return this.store.mutate((state) => {
       const current = state.outbox[controllerId];
       const eligible = (current?.items ?? []).filter(
-        (entry) => entry.seq > after && (!entry.coordinatorNotice || !entry.handedBack),
+        (entry) =>
+          entry.seq > after &&
+          (!entry.homeReport || homeReports) &&
+          (!entry.coordinatorNotice || !entry.handedBack),
       );
       const items = eligible.slice(0, MAX_COLLECT);
       const claimed = new Set(
@@ -666,6 +683,7 @@ export class LeafNodeMail {
     upTo: number,
     sequences?: number[],
     notices?: { declined?: number[] },
+    homeReports = false,
   ): Promise<{ remaining: number }> {
     const declined = new Set(notices?.declined ?? []);
     const answer = await this.store.mutate((state) => {
@@ -686,7 +704,9 @@ export class LeafNodeMail {
         })
         .filter(
           (entry) =>
-            entry.handedBack || (sequences ? !sequences.includes(entry.seq) : entry.seq > upTo),
+            (entry.homeReport && !homeReports) ||
+            entry.handedBack ||
+            (sequences ? !sequences.includes(entry.seq) : entry.seq > upTo),
         );
       if (!handedBack && items.length === current.items.length) {
         return {
@@ -698,12 +718,12 @@ export class LeafNodeMail {
       const removed = current.items.filter((entry) => !retained.has(entry.seq));
       const acknowledged = { ...state.acknowledgedAttachmentMail };
       for (const entry of removed) {
-        if (!entry.attachments) continue;
+        if (!entry.attachments && !entry.homeReport) continue;
         acknowledged[attachmentMailKey(controllerId, entry)] = {
           seq: entry.seq,
           createdAt: entry.createdAt,
           bytes: entry.bytes,
-          sha256: entry.attachments.files.map((file) => file.sha256),
+          sha256: entry.attachments?.files.map((file) => file.sha256) ?? [],
           fingerprint: mailRequestFingerprint(entry),
         };
       }

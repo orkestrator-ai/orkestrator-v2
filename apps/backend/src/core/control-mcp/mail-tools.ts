@@ -4,6 +4,7 @@ import { nodeMailReplyTarget } from "../node-mail-reply-target.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   AGENT_MAIL_MAX_ATTACHMENT_BYTES,
+  HOME_REPORT_STATUSES,
   AGENT_MAIL_MAX_ATTACHMENTS,
 } from "@orkestrator/protocol/agent-mail";
 import {
@@ -83,6 +84,39 @@ export function registerMailTools(
   }: ControlMcpToolContext,
 ): void {
   if (messagingEnabled) {
+    if (coordinatorScope) {
+      server.registerTool(
+        "report_project_work",
+        {
+          description:
+            "Report to Orkestrator on a home-delegation implementation request. Use the original messageId, even after a clarification. Send each progress update, reply, question for the user, and final completed or failed outcome with a fresh requestId. Reuse it only for an identical retry. Queued reports wait for the command node.",
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: true,
+          },
+          inputSchema: toolInput(
+            Schema.Struct({
+              messageId: str({ min: 1, max: 256 }),
+              requestId: str({ trim: true, min: 1, max: 128 }),
+              status: Schema.Literals(HOME_REPORT_STATUSES),
+              body: str({ min: 1, max: 32768 }),
+            }),
+          ),
+        },
+        async (input) =>
+          toolResult(
+            await invoke<JsonRecord>("report_home_project_work", {
+              ...input,
+              projectId: coordinatorScope.projectId,
+              coordinatorId: coordinatorScope.coordinatorId,
+              conversationId: coordinatorScope.conversationId,
+              mailboxIncarnationId: coordinatorScope.mailboxIncarnationId,
+            }),
+          ),
+      );
+    }
     server.registerTool(
       "list_mailboxes",
       {

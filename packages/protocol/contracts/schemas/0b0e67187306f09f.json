@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:0b0e67187306f09fe9342c490e126bc85f590380d8bf4d9289690c70c6f1e36f",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "conversationId": {
+          "type": "string"
+        },
+        "coordinatorId": {
+          "type": "string"
+        },
+        "mailboxIncarnationId": {
+          "type": "string"
+        },
+        "questionId": {
+          "type": "string"
+        }
+      },
+      "required": ["body", "conversationId", "coordinatorId", "mailboxIncarnationId", "questionId"],
+      "type": "object"
+    }
+  }
+}

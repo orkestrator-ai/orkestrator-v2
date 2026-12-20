@@ -78,7 +78,7 @@ environment. Its delivery, identity and expiry are the pipeline's
 | `tab` | An agent mailbox | Agent Tools MCP |
 | `coordinator` | A project coordinator conversation | Control MCP with a coordinator credential |
 | `user` | The human in the Orkestrator UI | `send_agent_mail` |
-| `system` | The backend | Workflow notices, self-reminders and Orkestrator implementation requests |
+| `system` | The backend | Workflow notices, self-reminders and Orkestrator requests, updates and answers |
 | `external` | A Control MCP operator credential, or `orkestrator mail send` | `send_external_agent_mail` (public action `mail.send`) — inbox only |
 
 **Trust.** Derived at send time from sender and recipient project/environment:
@@ -99,6 +99,25 @@ delegation ID as both the resource and mail request ID. This lets a repeated
 delivery find the original message even after the main conversation changes.
 The carrier tells the main to organise implementation under its existing rules.
 Ordinary mail cannot select this source through its subject, body or address.
+
+### Delegated work in Orkestrator
+
+The original request records the controller and repository key. Only its
+project main can use `report_project_work` to return an update. A leaf queues
+it in that controller's durable outbox. Only a collector advertising
+`homeReports` can take or acknowledge it. The authenticated node, project,
+delegation and original mail ID must match the handoff on the command node
+(a lost delivery response can leave the mail ID unknown).
+
+The main home mailbox accepts only these `home-report` messages and stays
+out of the address directory. They carry the recorded project and request,
+an explicit status and the coordinator's untrusted text. Like other Agent
+Mail, they wait for an idle session. The transcript reads the status from
+the notice even after a reload. A `home-answer` goes to the original project
+mailbox as a reply on the implementation thread, keyed by the project's
+question request ID. Neither pending reports nor answers transfer to a
+successor conversation. The exchange relies on retained handoff receipts
+and mail. A missing original message or changed repository prevents a reply.
 
 **Placements.**
 
@@ -673,7 +692,8 @@ The same HTTP endpoint, a different bearer token, bound to one project,
 workspace, conversation, and mailbox incarnation.
 
 Coordinator mail tools: `list_mailboxes`, `send_message`, `read_messages`,
-`get_message`, `get_message_status`, `ack_message`. There is no
+`get_message`, `get_message_status`, `ack_message`, and
+`report_project_work` for a delegated request. There is no
 `reply_message`; replies go out as `send_message` to the worker. Reads are
 restricted to the conversation’s own mailbox.
 

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:b468f5d8c14b4fd6085c7f04b9792ac13b19643fb0b382791ac818d9be1e4bf0",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "attachmentMail": {
+          "type": "boolean"
+        },
+        "controllerId": {},
+        "coordinatorMail": {
+          "type": "boolean"
+        },
+        "coordinatorNotices": {},
+        "homeReports": {
+          "type": "boolean"
+        },
+        "sequences": {},
+        "upTo": {}
+      },
+      "type": "object"
+    }
+  }
+}

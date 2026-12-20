@@ -442,6 +442,76 @@ export class CoordinatorsRepository {
     return (await this.loadCoordinatorStore()).workspaces[projectId] ?? null;
   }
 
+  /** Keep a report's admission, inbox placement and progress write in order
+   * with other reports on the same task, including a terminal update. */
+  withHomeReport<T>(delegationId: string, run: () => Promise<T>) {
+    return this.context.serialize(
+      `${this.files.coordinatorsFile()}:report:${delegationId}`,
+      "home report",
+      run,
+    );
+  }
+
+  async homeHandoffs(coordinatorId: string, conversationId: string) {
+    return (await this.loadCoordinatorStore()).actionReceipts.filter(
+      (r) =>
+        r.coordinatorId === coordinatorId &&
+        r.conversationId === conversationId &&
+        r.action === "delegate-project-work" &&
+        r.state === "completed",
+    );
+  }
+
+  /** Record only mail identities and outcome. Replaying a delivered question
+   * must not reopen it, and late progress cannot undo a terminal result. */
+  async recordHomeWork(
+    coordinatorId: string,
+    delegationId: string,
+    messageId: string,
+    status: "progress" | "question" | "completed" | "failed" | "answered",
+    replayed = false,
+  ) {
+    await this.enqueueCoordinatorMutation(async () => {
+      const store = await this.loadCoordinatorStore();
+      const receipt = store.actionReceipts.find(
+        (r) =>
+          r.coordinatorId === coordinatorId &&
+          r.requestId === delegationId &&
+          r.action === "delegate-project-work" &&
+          r.state === "completed",
+      );
+      if (!receipt) throw new Error("Delegation unavailable");
+      const previous = receipt.homeWork;
+      if (previous?.status === "completed" || previous?.status === "failed") return;
+      if (status === "answered") {
+        if (!previous?.questions.includes(messageId)) return;
+        previous.questions = previous.questions.filter((id) => id !== messageId);
+      } else {
+        // Agent Mail IDs are ordered at admission. A repeated or delayed
+        // write must not restore a question already answered.
+        if (
+          replayed &&
+          previous &&
+          previous.latestMessageId >= messageId &&
+          (status === "question" || status === "progress")
+        )
+          return;
+        const questions = previous?.questions ?? [];
+        if (status === "question" && !questions.includes(messageId)) {
+          if (questions.length >= 200) throw new Error("Too many open questions");
+          questions.push(messageId);
+        }
+        receipt.homeWork = {
+          status: status === "question" ? "progress" : status,
+          latestMessageId: messageId,
+          questions: status === "completed" || status === "failed" ? [] : questions,
+        };
+      }
+      store.revision += 1;
+      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+    });
+  }
+
   /** A completed action's stored receipt, read without admitting anything. */
   async getCompletedCoordinatorActionReceipt(
     coordinatorId: string,
@@ -1714,6 +1784,9 @@ export type CoordinatorsStorage = Pick<
   | "writeCoordinatorAttachment"
   | "deleteCoordinatorByProject"
   | "admitCoordinatorActionReceipt"
+  | "withHomeReport"
+  | "homeHandoffs"
+  | "recordHomeWork"
   | "getCompletedCoordinatorActionReceipt"
   | "completeCoordinatorActionReceipt"
   | "releaseCoordinatorActionReceipt"

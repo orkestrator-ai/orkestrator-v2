@@ -31,6 +31,7 @@ import {
   collectNodeOutboxCommand,
   deliverNodeMailCommand,
   deliverHomeProjectWorkCommand,
+  deliverHomeProjectAnswerCommand,
   getNodeProjectCoordinatorCommand,
   listNodeActionRequestsCommand,
   prepareNodeMailAttachmentsCommand,
@@ -42,6 +43,7 @@ import { nodeMailDomain } from "./domain.js";
 type Call<C extends AnyCommandDef> = (args: ArgsOf<C>) => Promise<ResultOf<C>>;
 
 export interface NodeMailApi {
+  deliverHomeAnswer: Call<typeof deliverHomeProjectAnswerCommand>;
   deliverHomeWork: Call<typeof deliverHomeProjectWorkCommand>;
   deliver: Call<typeof deliverNodeMailCommand>;
   projectCoordinator: Call<typeof getNodeProjectCoordinatorCommand>;
@@ -58,6 +60,7 @@ export interface NodeMailApi {
 
 function currentApi(call: CommandCall): NodeMailApi {
   return {
+    deliverHomeAnswer: (args) => call(deliverHomeProjectAnswerCommand, args),
     deliverHomeWork: (args) => call(deliverHomeProjectWorkCommand, args),
     deliver: (args) => call(deliverNodeMailCommand, args),
     projectCoordinator: (args) => call(getNodeProjectCoordinatorCommand, args),

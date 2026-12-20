@@ -45,6 +45,7 @@ import {
 } from "./node-action-requests.js";
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
+import { receiveHomeReport } from "./home-reports.js";
 import { NodeMailCollector } from "./node-mail-collector.js";
 import { NodePollSchedule } from "./node-poll-schedule.js";
 import { LeafTicketImageWants } from "./node-ticket-images.js";
@@ -467,6 +468,9 @@ export class NodeCoordination {
       nodeName: async (nodeId) =>
         (await nodes.getNode(nodeId).catch(() => null))?.displayName ?? nodeId,
       deliver: (input) => this.deliverToCoordinator(input),
+      deliverHomeReport: async (nodeId, report, body) => {
+        await receiveHomeReport(storage, nodeId, report, body);
+      },
       notices: {
         repositoryHints: () => this.repositoryHints(),
         deliver: (item, node) => {

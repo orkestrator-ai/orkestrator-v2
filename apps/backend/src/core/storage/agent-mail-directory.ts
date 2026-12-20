@@ -32,6 +32,7 @@ import {
 import { paneLayoutLeaves } from "./shared.js";
 import {
   coordinatorConversationRunnable,
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorMainConversation,
   coordinatorRuntimeId,
   type CoordinatorWorkflowAssociation,
@@ -606,10 +607,14 @@ export class AgentMailboxDirectory {
       }
     }
     for (const workspace of coordinators) {
-      const project = projectById.get(workspace.projectId);
+      // Home has no project row. Only the originating main can receive delegation reports.
+      const home = workspace.projectId === ORKESTRATOR_WORKSPACE_ID;
+      const project = home
+        ? { id: workspace.projectId, name: "Orkestrator" }
+        : projectById.get(workspace.projectId);
       if (!project) continue;
       for (const conversation of workspace.conversations) {
-        if (conversation.closedAt) continue;
+        if (conversation.closedAt || (home && conversation.role !== "main")) continue;
         const environmentId = coordinatorRuntimeId(workspace.id, conversation.id);
         const mailboxId = agentMailboxId(environmentId, conversation.tabId);
         observed.set(mailboxId, {
@@ -913,6 +918,7 @@ export class AgentMailboxDirectory {
     );
     const select = (persisted: PersistedMailbox[]) =>
       persisted
+        .filter((mailbox) => mailbox.projectId !== ORKESTRATOR_WORKSPACE_ID)
         .filter((mailbox) => options.includeTombstoned || !mailbox.tombstonedAt)
         .filter(
           (mailbox) => !options.environmentId || mailbox.environmentId === options.environmentId,

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:5374ec3a47e39aab97b14caef8444b405f4c52d383f48d5546a8b830575d3c1c",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "coordinatorId": {
+          "type": "string"
+        },
+        "mailboxIncarnationId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        }
+      },
+      "required": ["conversationId", "coordinatorId", "mailboxIncarnationId", "messageId"],
+      "type": "object"
+    }
+  }
+}

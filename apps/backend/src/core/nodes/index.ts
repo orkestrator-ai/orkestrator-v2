@@ -16,6 +16,7 @@ export {
 export { coordinatorNodeContext } from "./node-context.js";
 export { NodeCoordination, type NodeCoordinatorNotices } from "./node-coordination.js";
 export type { OutboxItem } from "./node-mail.js";
+export { receiveHomeReport, validMailBody } from "./home-reports.js";
 export { bridgeRemoteCoordinatorEvents, NodeCoordinatorRemote } from "./node-coordinator-remote.js";
 export type { NodeFileTransfer } from "./node-file-transfer.js";
 export { parseNodeFileScope, seedFilesDir } from "./node-files.js";

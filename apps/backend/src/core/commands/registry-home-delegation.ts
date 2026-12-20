@@ -1,7 +1,4 @@
-import {
-  AGENT_MAIL_MAX_BODY_BYTES,
-  normalizeAgentMessagingSettings,
-} from "@orkestrator/protocol/agent-mail";
+import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import {
   COORDINATOR_MAIL_ADDRESS,
   COORDINATOR_REQUEST_ID_REUSED_ERROR,
@@ -22,7 +19,7 @@ import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { NodeUnavailableError, routedDomainApi } from "../nodes/index.js";
+import { NodeUnavailableError, routedDomainApi, validMailBody } from "../nodes/index.js";
 import {
   actionHash,
   coordinatorReceiptPayloadHash,
@@ -76,10 +73,6 @@ class NoSendRefusal extends Error {
   }
 }
 
-function validInstructions(body: string) {
-  return body.trim().length > 0 && Buffer.byteLength(body, "utf8") <= AGENT_MAIL_MAX_BODY_BYTES;
-}
-
 /** Runs on the owning backend. The mail injector owns the only prompt dispatch,
  * including the cold start. Never send a separate startup prompt. */
 async function deliver(context: CommandContext, input: Delivery): Promise<Outcome> {
@@ -89,12 +82,14 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
   const project =
     projectId === ORKESTRATOR_WORKSPACE_ID ? null : await storage.getProject(projectId);
   if (!coordinators || !project) return failed("unavailable");
-  if (!validInstructions(instructions) || !/^home-[a-f0-9]{64}$/.test(delegationId))
+  if (!validMailBody(instructions) || !/^home-[a-f0-9]{64}$/.test(delegationId))
     throw new Error("Invalid delegation");
 
   const sender = {
     kind: "system",
     source: "home-delegation",
+    controllerId: input.controllerId,
+    repositoryKey,
     projectId,
     resourceId: delegationId,
   } as const;
@@ -175,7 +170,7 @@ async function startupBlocked(
  * authority. Background work alone counts as idle, and so does a session the
  * backend has not observed: delegation fails closed.
  */
-function userTurnActive(
+export function userTurnActive(
   context: CommandContext,
   home: CoordinatorWorkspace,
   main: CoordinatorWorkspace["conversations"][number],
@@ -229,6 +224,7 @@ async function dispatch(
     return {
       status: outcome.outcome === "delivered" ? "delivered" : "unconfirmed",
       message: messages[outcome.outcome],
+      ...(outcome.outcome === "rejected" ? { rejected: true } : {}),
       messageId: outcome.messageId,
       noSend: NO_SEND.has(outcome.outcome),
     };
@@ -270,7 +266,7 @@ async function delegate(
     key.length > 4096 ||
     !requestId ||
     requestId.length > 128 ||
-    !validInstructions(instructions)
+    !validMailBody(instructions)
   )
     return unavailable(
       "A project key, request ID and instructions of at most 32 KiB are required.",
@@ -331,6 +327,7 @@ async function delegate(
   const caller = { projectId: ORKESTRATOR_WORKSPACE_ID, coordinatorId, conversationId };
   const target = {
     ...identity,
+    mailboxIncarnationId: main.mailboxIncarnationId,
     label: project.label,
     machine: project.coordinator.machine,
     nodeId,

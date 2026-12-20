@@ -139,6 +139,40 @@ describe("Orkestrator's project directory", () => {
       ).toBe(403);
     }
   });
+  test("only the home delegation capability can follow, acknowledge and answer work in its own conversation", async () => {
+    const { call } = setup();
+    for (const [name, command, args] of [
+      ["list_delegated_work", "list_home_project_work", { offset: 0 }],
+      ["ack_project_update", "ack_home_project_update", { messageId: "question-1" }],
+      [
+        "answer_project_question",
+        "answer_home_project_question",
+        { questionId: "question-1", body: "Use CSV" },
+      ],
+    ] as const) {
+      harness.overrides.set(command, () => ({ ok: true }));
+      expect(await call(name, args)).toEqual({ ok: true });
+      expect(harness.invocations.at(-1)).toEqual({
+        command,
+        args: {
+          ...args,
+          coordinatorId: "home",
+          conversationId: "main",
+          mailboxIncarnationId: "box",
+        },
+      });
+    }
+    const { url, token } = setup(["home-projects"]);
+    for (const name of [
+      "list_delegated_work",
+      "ack_project_update",
+      "answer_project_question",
+      "report_project_work",
+    ])
+      expect((await rpc(url, token, "tools/call", { name, arguments: {} })).response.status).toBe(
+        403,
+      );
+  });
   test("a former main cannot keep using the directory after conversion", async () => {
     const { url, token } = setup();
     harness.overrides.set("get_project_coordinator", () => ({

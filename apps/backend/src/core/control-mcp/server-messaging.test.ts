@@ -27,6 +27,32 @@ describe("Orkestrator control MCP server", () => {
     expect(names).not.toContain("send_message");
   });
 
+  test("project updates bind the coordinator credential and accept no destination", async () => {
+    const { url, token } = coordinatorCredential(["mail"]);
+    overrides.set("report_home_project_work", () => ({ placement: "queued" }));
+    const args = {
+      messageId: "original",
+      status: "completed",
+      requestId: "done",
+      body: "Finished",
+    };
+    const result = await rpc(url, token, "tools/call", {
+      name: "report_project_work",
+      arguments: args,
+    });
+    expect(result.body.result?.structuredContent).toEqual({ placement: "queued" });
+    expect(invocations.at(-1)).toEqual({
+      command: "report_home_project_work",
+      args: {
+        ...args,
+        projectId: "project-1",
+        coordinatorId: "coordinator-1",
+        conversationId: "conversation-1",
+        mailboxIncarnationId: "incarnation-1",
+      },
+    });
+  });
+
   test("a coordinator reads and acknowledges only its own conversation's mailbox", async () => {
     const credential = coordinatorCredential(["discovery", "mail"]);
     overrides.set("get_project_coordinator", () => ({

@@ -89,6 +89,7 @@ import {
   returnNodeOutboxMailCommand,
 } from "@orkestrator/protocol/contract/domains/node-mail";
 
+import { registerHomeUpdates } from "./registry-home-updates.js";
 import { registerHomeDelegation } from "./registry-home-delegation.js";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
@@ -151,6 +152,7 @@ function nodes(context: CommandContext): NodeService {
 
 export function registerNodeCommands(register: CommandRegistrar): void {
   registerHomeDelegation(register);
+  registerHomeUpdates(register);
   register(getNodeStatusCommand, async (_args, context) => {
     return nodes(context).status();
   });
@@ -404,6 +406,7 @@ export function registerNodeCommands(register: CommandRegistrar): void {
               : [],
           }
         : undefined,
+      args.homeReports === true,
     );
   });
 
@@ -429,6 +432,7 @@ export function registerNodeCommands(register: CommandRegistrar): void {
       args.upTo,
       sequences as number[] | undefined,
       { declined },
+      args.homeReports === true,
     );
   });
 

@@ -715,11 +715,18 @@ export function sameCoordinatorMachineFilter(value: unknown, current: readonly s
   return given.size === wanted.size && [...given].every((id) => wanted.has(id));
 }
 
+export const HOME_DELEGATION_TOOL_NAMES = Object.freeze([
+  "delegate_project_work",
+  "list_delegated_work",
+  "answer_project_question",
+  "ack_project_update",
+] as const);
+
 export const HOME_PROJECT_TOOL_NAMES = Object.freeze([
   "list_visible_projects",
   "resolve_project_coordinator",
   "get_project_status",
-  "delegate_project_work",
+  ...HOME_DELEGATION_TOOL_NAMES,
 ] as const);
 
 /**
@@ -816,6 +823,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "resume_build_pipeline",
   "resume_schedule",
   "run_worker_command",
+  "report_project_work",
   "send_message",
   "send_prompt_to_tab",
   "set_ticket_label",

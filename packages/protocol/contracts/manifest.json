@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1176,
-    "defined": 1176,
+    "commands": 1181,
+    "defined": 1181,
     "untyped": 0,
     "events": 49
   },
@@ -162,13 +162,22 @@
       "argsDigest": "sha256:c6258be441341c6b6c0c46fb5f0a5e63d7d804786b4b6250782755a106a60070",
       "resultDigest": "sha256:5a45d3f6ad300754c1c195b5a23e0850fc73ac128ef2f193d98089bc877bd6de"
     },
+    "ack_home_project_update": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["messageId"],
+      "argsDigest": "sha256:5374ec3a47e39aab97b14caef8444b405f4c52d383f48d5546a8b830575d3c1c",
+      "resultDigest": "sha256:03e00fa87effe214169552e74365e27cdb14b2b7e6a84b3dd508754abd9225fc"
+    },
     "ack_node_outbox": {
       "domain": "node-mail",
       "since": 1,
       "access": "internal",
       "read": false,
       "critical": [],
-      "argsDigest": "sha256:c52b127a7fd63ea05e0f62976bf39601f84e0d9590f19050b02fc8f6260c2961",
+      "argsDigest": "sha256:b468f5d8c14b4fd6085c7f04b9792ac13b19643fb0b382791ac818d9be1e4bf0",
       "resultDigest": "sha256:6a3ef05aa407237fd680e097e8035b004f08af83af86a298f1185dc400666c7f"
     },
     "ack_ticket_sync_outbox": {
@@ -350,6 +359,15 @@
       "critical": ["revision"],
       "argsDigest": "sha256:1b32230ccf0cd6143e8a2713916b66323f2e52c6cfe36123f6ef2ee71dc6584f",
       "resultDigest": "sha256:32387efd83d7dc41aa1d55fe86b8a32289fab5546c00e4f5d51a6b852c1da774"
+    },
+    "answer_home_project_question": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["questionId"],
+      "argsDigest": "sha256:0b0e67187306f09fe9342c490e126bc85f590380d8bf4d9289690c70c6f1e36f",
+      "resultDigest": "sha256:8457e1fc99633f7b6b88ea26a2b0a09d5b0ded86c0caeecfdc85b12bc93ec9a6"
     },
     "answer_node_ssh_prompt": {
       "domain": "nodes",
@@ -1518,7 +1536,7 @@
       "access": "internal",
       "read": false,
       "critical": [],
-      "argsDigest": "sha256:3abc33044de8f3d2b68f8dc7920928edaddb1372213db50ebb5538ab375b3fc3",
+      "argsDigest": "sha256:22c501619040d66978e0d1887aca5bfe5f671f4521b36827cb4a7fa12e6d79d0",
       "resultDigest": "sha256:72a502e0700129e7d8f6c1d0b43e23b54f6b60c87ff633f2910efb8165e04479"
     },
     "collect_self_improvement_conversations": {
@@ -2217,6 +2235,15 @@
       "critical": [],
       "argsDigest": "sha256:a3638ecb0be67a4a6e7a8e598863384d9a730da4a8c542c7b326c3b494624f4e",
       "resultDigest": "sha256:05ce9d45d7de7105d0fbbcf6dc4dbe09c0ac171c505be8a032a15aae988e4f87"
+    },
+    "deliver_home_project_answer": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["delegationId", "messageId", "questionId"],
+      "argsDigest": "sha256:1124916731be74e4215d31ddf55bd0b4d98e9fec68fef0a51692936d3461fcb8",
+      "resultDigest": "sha256:8a4736713b47c88fed4263258a6217873e466ba371c60458145cf790b10260f6"
     },
     "deliver_home_project_work": {
       "domain": "node-mail",
@@ -6189,6 +6216,15 @@
       "argsDigest": "sha256:a1dcff9b6812a5889ce3dd314c55ed8c296a7422b4ad3cfc2231f7ca73381938",
       "resultDigest": "sha256:f1a1896f8ad27fbff07ebdb955746f1f688addb34fd24b83680c2d9450239ab3"
     },
+    "list_home_project_work": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:670ca74c772de385094960029f068b7205b4eedf56bc6628d4031b963abe6cd6",
+      "resultDigest": "sha256:506d08428090498d92f224501645c2db4cca58b1175f8dbdb6a389d5b790c2fb"
+    },
     "list_host_directory": {
       "domain": "projects",
       "since": 1,
@@ -7708,6 +7744,15 @@
       "critical": [],
       "argsDigest": "sha256:d85c9c5181e042ce505a030d9b94b2ae5135bf5c4021da384b1e16a9682105e8",
       "resultDigest": "sha256:dc02753006b6860f3571a510136c8ceece90baea28ac0674446f104021ef96bc"
+    },
+    "report_home_project_work": {
+      "domain": "node-mail",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": ["messageId", "requestId", "status"],
+      "argsDigest": "sha256:bd0588fd1fdf01500e8f2e9c8f52e47801a6797ad9a6c46dddaf406a030ea60b",
+      "resultDigest": "sha256:60b65bbbd1f1777a8a5f9c506b7479c14a296e54dd867dd28f803a37ad805578"
     },
     "report_mail_draft_focus": {
       "domain": "native-sessions",

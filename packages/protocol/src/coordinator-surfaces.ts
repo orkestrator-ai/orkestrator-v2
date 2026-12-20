@@ -31,6 +31,12 @@ export interface CoordinatorActionReceipt {
   claimPid?: number;
   /** Bounded, content-free result replayed to an identical retry. */
   result?: Record<string, unknown>;
+  /** Separate from the immutable handoff result. Bodies stay in Agent Mail. */
+  homeWork?: {
+    status: "progress" | "completed" | "failed";
+    latestMessageId: string;
+    questions: string[];
+  };
   createdAt: string;
   completedAt?: string;
 }

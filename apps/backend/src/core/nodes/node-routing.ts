@@ -112,6 +112,10 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "note_coordinator_node_unavailable",
   "open_coordinator_node_delegation",
   "delegate_home_project_work",
+  "answer_home_project_question",
+  "ack_home_project_update",
+  "list_home_project_work",
+  "report_home_project_work",
   "send_coordinator_node_mail",
   "get_coordinator_node_mailbox",
   // A leaf coordinator's mail to its command node's coordinator is its own.

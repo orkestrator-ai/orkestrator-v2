@@ -44,6 +44,33 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "requestId",
     "instructions",
   ],
+  report_home_project_work: [
+    "coordinatorId",
+    "conversationId",
+    "mailboxIncarnationId",
+    "projectId",
+    "messageId",
+    "requestId",
+    "status",
+    "body",
+  ],
+  list_home_project_work: ["coordinatorId", "conversationId", "mailboxIncarnationId", "offset"],
+  ack_home_project_update: ["coordinatorId", "conversationId", "mailboxIncarnationId", "messageId"],
+  answer_home_project_question: [
+    "coordinatorId",
+    "conversationId",
+    "mailboxIncarnationId",
+    "questionId",
+    "body",
+  ],
+  deliver_home_project_answer: [
+    "controllerId",
+    "projectId",
+    "delegationId",
+    "messageId",
+    "questionId",
+    "body",
+  ],
   deliver_home_project_work: [
     "controllerId",
     "projectId",
@@ -65,6 +92,7 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "coordinatorMail",
     "coordinatorNotices",
     "attachmentMail",
+    "homeReports",
   ],
   ack_node_outbox: [
     "controllerId",
@@ -73,6 +101,7 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "coordinatorMail",
     "coordinatorNotices",
     "attachmentMail",
+    "homeReports",
   ],
   return_node_outbox_mail: ["controllerId", "seq"],
   create_node_action_request: [
@@ -187,6 +216,10 @@ describe("pilot definitions", () => {
       ALL.filter((def) => def.critical.length > 0).map((def) => [def.name, def.critical]),
     );
     expect(critical).toEqual({
+      report_home_project_work: ["messageId", "requestId", "status"],
+      ack_home_project_update: ["messageId"],
+      answer_home_project_question: ["questionId"],
+      deliver_home_project_answer: ["delegationId", "messageId", "questionId"],
       delegate_home_project_work: ["requestId"],
       deliver_home_project_work: ["delegationId"],
       deliver_node_mail: ["steer", "requestId", "nodeParent", "attachments"],
@@ -211,10 +244,14 @@ describe("pilot definitions", () => {
 
   it("decode tolerantly: an unknown key is dropped, never refused (§11.4)", () => {
     for (const def of ALL) {
-      const required =
-        def.name === "delegate_home_project_work" || def.name === "deliver_home_project_work"
-          ? Object.fromEntries(FORMER_KEYS[def.name]!.map((key) => [key, "value"]))
-          : {};
+      const required = def.name.includes("_home_project_")
+        ? Object.fromEntries(
+            FORMER_KEYS[def.name]!.map((key) => [
+              key,
+              key === "offset" ? 0 : key === "status" ? "progress" : "value",
+            ]),
+          )
+        : {};
       const decoded = decodeCommandArgs(def, { ...required, fromANewerPeer: true });
       expect(decoded._tag).toBe("Success");
       // An empty `Schema.Struct({})` (list_node_transfers) passes its input

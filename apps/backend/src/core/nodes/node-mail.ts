@@ -3,6 +3,7 @@ import type { BackendEmit } from "../backend-emit.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { createHash } from "node:crypto";
 import type { HomeReportStatus } from "@orkestrator/protocol/agent-mail";
+import type { HomeQuestionAsker } from "@orkestrator/protocol/coordinator-surfaces";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import {
   COMMAND_NODE_COORDINATOR_MAIL_ADDRESS,
@@ -92,6 +93,8 @@ export interface HomeReport {
   originalMessageId: string;
   reportId: string;
   status: HomeReportStatus;
+  /** The reporting conversation. An answer to its question reaches only it. */
+  reporter: HomeQuestionAsker;
 }
 
 export interface OutboxItem {

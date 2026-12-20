@@ -31,7 +31,16 @@ export interface CollectorLink extends EnvelopeLink {
 
 export interface CollectorDeps {
   retryDelayMs?: number;
-  deliverHomeReport?(nodeId: BackendId, report: HomeReport, body: string): Promise<void>;
+  /**
+   * File a leaf's project update in Orkestrator's conversation. `refused`
+   * means it never will be (its handoff is gone or belongs to a replaced
+   * conversation), so the item leaves the outbox; a throw is retried.
+   */
+  deliverHomeReport?(
+    nodeId: BackendId,
+    report: HomeReport,
+    body: string,
+  ): Promise<"delivered" | "refused">;
   selfId(): Promise<BackendId>;
   link(nodeId: BackendId): CollectorLink | null;
   nodeName(nodeId: BackendId): Promise<string>;
@@ -231,7 +240,8 @@ export class NodeMailCollector {
           if (item.homeReport) {
             if (!item.fromCoordinator || !this.deps.deliverHomeReport)
               throw new Error("Cannot collect home updates.");
-            await this.deps.deliverHomeReport(nodeId, item.homeReport, item.body);
+            const outcome = await this.deps.deliverHomeReport(nodeId, item.homeReport, item.body);
+            if (outcome === "refused") log.warn("mail.home-report-refused", { seq: item.seq });
             delivered.push(item.seq);
             if (!failed && !deferred) deliveredPrefix = item.seq;
             continue;

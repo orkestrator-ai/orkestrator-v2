@@ -512,3 +512,49 @@ test("outbox dedupe is scoped to sender and rejects conflicting request reuse", 
     first.seq,
   ]);
 });
+
+test("an older command node neither collects nor drops home reports, and an acknowledged report is recognised on retry", async () => {
+  const { mail, store } = leaf(["bk_cmd"]);
+  const homeReport = {
+    projectId: "p1",
+    delegationId: "home-" + "a".repeat(64),
+    originalMessageId: "m1",
+    reportId: "done",
+    status: "completed" as const,
+    reporter: { coordinatorId: "c1", conversationId: "main", mailboxIncarnationId: "i1" },
+  };
+  const report = {
+    requestId: "report-1",
+    fromEnvironmentId: "coordinator:c1:main",
+    fromTabId: "tab",
+    fromCoordinator: true as const,
+    allowLocalFallback: false as const,
+    homeReport,
+    body: "Finished",
+  };
+  const queued = await mail.enqueue("bk_cmd" as BackendId, report);
+  const plain = await mail.enqueue("bk_cmd" as BackendId, {
+    requestId: "plain",
+    fromEnvironmentId: "e1",
+    fromTabId: "t1",
+    body: "hello",
+  });
+  // A collector that does not advertise homeReports sees only ordinary mail.
+  expect((await mail.collect("bk_cmd" as BackendId, 0)).items.map((i) => i.seq)).toEqual([
+    plain.seq,
+  ]);
+  // Its contiguous acknowledgement past the report must not remove it.
+  await mail.ack("bk_cmd" as BackendId, plain.seq);
+  expect(await mail.pending("bk_cmd" as BackendId)).toBe(1);
+  const upgraded = await mail.collect("bk_cmd" as BackendId, 0, undefined, true);
+  expect(upgraded.items).toMatchObject([{ seq: queued.seq, homeReport }]);
+  await mail.ack("bk_cmd" as BackendId, queued.seq, [queued.seq], undefined, true);
+  expect(await mail.pending("bk_cmd" as BackendId)).toBe(0);
+  expect(Object.keys(store.state.acknowledgedAttachmentMail ?? {})).toHaveLength(1);
+  // The coordinator's identical retry after the item left is not queued again.
+  expect((await mail.enqueue("bk_cmd" as BackendId, report)).seq).toBe(queued.seq);
+  expect(await mail.pending("bk_cmd" as BackendId)).toBe(0);
+  await expect(
+    mail.enqueue("bk_cmd" as BackendId, { ...report, body: "Different" }),
+  ).rejects.toThrow("Conflicting");
+});

@@ -198,12 +198,15 @@ The project main calls `report_project_work` with the original implementation
 message ID and a distinct request ID per progress update, question or outcome.
 Only the originating Orkestrator conversation receives it. Its
 `list_delegated_work` reads the retained handoff receipts, including outstanding
-requests, open question IDs and explicit completed or failed outcomes. Reports
-cannot reopen a terminal task. Acknowledging an update with `ack_project_update`
-leaves its question open. During a user turn, `answer_project_question` takes
-that question's home message ID and the user's answer. The recipient comes
-from the original handoff, even when the directory now selects a different
-machine. See [Agent Mail](agent-messaging.md#delegated-work-in-orkestrator) for delivery and retention.
+requests, open question IDs, explicit completed or failed outcomes, and
+`untracked` requests sent to a machine too old to report. Reports cannot
+reopen a terminal task. Acknowledging an update with `ack_project_update`
+leaves its question open and answerable. During a user turn,
+`answer_project_question` takes that question's home message ID and the
+user's answer. The recipient comes from the original handoff, even when the
+directory now selects a different machine, and must still be the conversation
+that asked: an answer for a replaced coordinator is `superseded` and sends
+nothing. See [Agent Mail](agent-messaging.md#delegated-work-in-orkestrator) for delivery and retention.
 
 Home conversations have no project coordinator directives or general mail
 or project action tools. A side conversation

@@ -70,6 +70,9 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "messageId",
     "questionId",
     "body",
+    "askerCoordinatorId",
+    "askerConversationId",
+    "askerIncarnationId",
   ],
   deliver_home_project_work: [
     "controllerId",
@@ -77,6 +80,7 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "repositoryKey",
     "delegationId",
     "instructions",
+    "homeReports",
   ],
   get_node_project_coordinator: ["projectId"],
   get_worker_request_state: ["environmentId", "tabId"],
@@ -248,7 +252,13 @@ describe("pilot definitions", () => {
         ? Object.fromEntries(
             FORMER_KEYS[def.name]!.map((key) => [
               key,
-              key === "offset" ? 0 : key === "status" ? "progress" : "value",
+              key === "offset"
+                ? 0
+                : key === "status"
+                  ? "progress"
+                  : key === "homeReports"
+                    ? true
+                    : "value",
             ]),
           )
         : {};

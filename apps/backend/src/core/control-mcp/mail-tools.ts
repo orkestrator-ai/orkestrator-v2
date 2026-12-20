@@ -89,7 +89,7 @@ export function registerMailTools(
         "report_project_work",
         {
           description:
-            "Report to Orkestrator on a home-delegation implementation request. Use the original messageId, even after a clarification. Send each progress update, reply, question for the user, and final completed or failed outcome with a fresh requestId. Reuse it only for an identical retry. Queued reports wait for the command node.",
+            "Report to Orkestrator on its implementation request: progress, a question for the user, or the final completed or failed outcome. Use the original messageId, a fresh requestId per report, reused only for an identical retry.",
           annotations: {
             readOnlyHint: false,
             destructiveHint: false,

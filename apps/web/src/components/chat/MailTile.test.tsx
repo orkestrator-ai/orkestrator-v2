@@ -394,6 +394,36 @@ describe("MailTile", () => {
     expect(tile(container).firstElementChild!.className).toContain("min-w-0");
   });
 
+  test("a delegated project update wraps its subject so the request and its tag stay readable", () => {
+    const subject =
+      "Question · a-very-long-organisation/an-equally-long-repository-name · build-1 · #a1b2c3";
+    const { container } = renderInAppCommandScope(
+      <MailTile
+        mail={mail({
+          kind: "notice",
+          sender: "Project a-very-long-organisation/an-equally-long-repository-name on Build",
+          subject,
+          notice: {
+            resource: { kind: "home-delegation", id: "home-1" },
+            state: "question",
+            tone: "attention",
+          },
+        })}
+        expansionKey="home-update"
+      />,
+    );
+    const subjectText = screen.getByText(subject);
+    expect(subjectText.className).toContain("wrap-anywhere");
+    expect(subjectText.className).not.toContain("truncate");
+    // A truncated sender still carries the whole project and machine.
+    expect(
+      screen.getByTitle(
+        "Project a-very-long-organisation/an-equally-long-repository-name on Build",
+      ),
+    ).toBeTruthy();
+    expect(tile(container).dataset.mailTone).toBe("attention");
+  });
+
   test("draws mail this agent sent with its delivery state", () => {
     const { container } = renderInAppCommandScope(
       <MailTile

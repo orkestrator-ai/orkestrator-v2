@@ -203,7 +203,11 @@ export function agentMailSenderLabel(from: MailActor, environmentName?: string):
     case "external":
       return "External client";
     case "system":
-      if (from.source === "home-report") return "Project coordinator";
+      // Project labels can repeat across machines, so the card names both.
+      if (from.source === "home-report")
+        return from.report
+          ? `Project ${from.report.project} on ${from.report.machine}`
+          : "Project coordinator";
       if (from.source === "home-answer") return "Orkestrator";
       return from.source === "self-reminder" ? "Reminder you set" : "Orkestrator workflow";
     case "coordinator":

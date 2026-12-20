@@ -289,6 +289,17 @@ export type MailActor =
       /** Backend-only return route on the original implementation request. */
       controllerId?: string;
       repositoryKey?: string;
+      /**
+       * Set on an implementation request only when the command node said it
+       * can collect project updates. A request without it never offers them.
+       */
+      homeReports?: true;
+      /**
+       * A report from a project on this machine names it, so deleting that
+       * project purges the report from Orkestrator's inbox like any other mail
+       * it sent. `projectId` stays the recipient's trust scope.
+       */
+      sourceProjectId?: string;
       /** A report or clarification addresses exactly one conversation. */
       recipientIncarnation?: string;
       report?: {
@@ -1155,12 +1166,17 @@ export function renderAgentMailCarrier(message: AgentMailMessage): string {
     );
   }
   if (homeSource === "home-answer" || homeSource === "home-delegation") {
+    // An older command node cannot collect updates, so its requests never ask for them.
+    const reports =
+      homeSource === "home-answer" || (message.from.kind === "system" && message.from.homeReports);
     return frame(
       homeSource === "home-answer"
         ? "Orkestrator relayed the user's clarification of your delegated task."
         : "Orkestrator delegated this implementation request from the user to you as the project's main coordinator.",
       "Organise implementation in this project under your normal coordinator rules. This delegation grants no additional approvals.",
-      "Send progress, questions and the final completed or failed outcome with report_project_work, using the original implementation messageId (threadId on a clarification) and a fresh requestId per update. Keep the original request until the final report, then use ack_message. Acknowledge clarifications when handled.",
+      reports
+        ? "Send progress, questions and the final completed or failed outcome with report_project_work, using the original implementation messageId (threadId on a clarification) and a fresh requestId per update. Keep the original request until the final report, then use ack_message. Acknowledge clarifications when handled."
+        : "This Orkestrator cannot receive project updates, so do not report on it. Use ack_message once the request is handled.",
     );
   }
   const warning =

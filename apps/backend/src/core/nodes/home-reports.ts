@@ -6,6 +6,7 @@ import {
 } from "@orkestrator/protocol/coordinator";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { HomeReport } from "./node-mail.js";
+import { MAX_HOME_OPEN_QUESTIONS } from "@orkestrator/protocol/coordinator-surfaces";
 import type { StorageService } from "../storage/index.js";
 
 export function validMailBody(body: string) {
@@ -17,17 +18,44 @@ export function validMailBody(body: string) {
 }
 
 /**
+ * Orkestrator will never accept this report: its handoff is gone, belongs to
+ * a replaced conversation, or has too many open questions. A collector drops
+ * the queued item instead of retrying it.
+ */
+export class HomeReportRefusedError extends Error {
+  readonly name = "HomeReportRefusedError";
+}
+
+/** The handoff is still being dispatched. Retry shortly with the same report. */
+export class HomeReportPendingError extends Error {
+  readonly name = "HomeReportPendingError";
+}
+
+function validReporter(reporter: HomeReport["reporter"]) {
+  return (
+    !!reporter &&
+    [reporter.coordinatorId, reporter.conversationId, reporter.mailboxIncarnationId].every(
+      (value) => typeof value === "string" && value.length > 0 && value.length <= 256,
+    )
+  );
+}
+
+/**
  * Local and collected reports enter exactly the same inbox. The authenticated
  * link supplies the node. Only the command node's receipt can supply a
  * destination, display name or user-facing request ID.
+ *
+ * `sourceProjectId` is set only for a report from a project on this machine,
+ * so deleting that project purges it.
  */
 export async function receiveHomeReport(
   storage: StorageService,
   nodeId: BackendId,
   report: HomeReport,
   body: string,
+  options: { sourceProjectId?: string } = {},
 ) {
-  const { delegationId, originalMessageId, reportId, status } = report;
+  const { delegationId, originalMessageId, reportId, status, reporter } = report;
   if (
     typeof delegationId !== "string" ||
     !/^home-[a-f0-9]{64}$/.test(delegationId) ||
@@ -38,9 +66,10 @@ export async function receiveHomeReport(
     !reportId.trim() ||
     reportId.length > 128 ||
     !HOME_REPORT_STATUSES.includes(status) ||
+    !validReporter(reporter) ||
     !validMailBody(body)
   )
-    throw new Error("Invalid project update");
+    throw new HomeReportRefusedError("Invalid project update");
 
   return storage.coordinators.withHomeReport(delegationId, async () => {
     const home = await storage.coordinators.getCoordinatorWorkspace(ORKESTRATOR_WORKSPACE_ID);
@@ -50,6 +79,8 @@ export async function receiveHomeReport(
       home.id,
       delegationId,
     );
+    if (!receipt && (await storage.coordinators.homeHandoffPending(home.id, delegationId)))
+      throw new HomeReportPendingError("The handoff is still being confirmed");
     const target = receipt?.result;
     if (
       !receipt ||
@@ -67,7 +98,7 @@ export async function receiveHomeReport(
       typeof target.machine !== "string" ||
       typeof target.requestId !== "string"
     )
-      throw new Error("Update does not match an active handoff");
+      throw new HomeReportRefusedError("Update does not match an active handoff");
 
     const sender = {
       kind: "system",
@@ -75,6 +106,7 @@ export async function receiveHomeReport(
       projectId: home.projectId,
       resourceId: delegationId,
       recipientIncarnation: main.mailboxIncarnationId,
+      ...(options.sourceProjectId ? { sourceProjectId: options.sourceProjectId } : {}),
       report: {
         status,
         project: target.label,
@@ -88,13 +120,22 @@ export async function receiveHomeReport(
       toEnvironmentId: coordinatorRuntimeId(home.id, main.id),
       toTabId: main.tabId,
       requestId: reportId,
-      subject: `${status[0]!.toUpperCase()}${status.slice(1)} · ${target.label.slice(0, 56)} · ${target.requestId}`,
+      subject: homeReportSubject(status, target.label, target.requestId, delegationId),
       body,
     };
     // A lost outbox acknowledgement may replay a report long after the answer.
     const replay = await storage.replayAgentMail(sender, mail);
-    if (receipt.homeWork?.status === "completed" || receipt.homeWork?.status === "failed")
+    const work = receipt.homeWork;
+    if (work?.status === "completed" || work?.status === "failed")
       return replay?.placement ?? "already-settled";
+    if (
+      !replay &&
+      status === "question" &&
+      (work?.questions.length ?? 0) >= MAX_HOME_OPEN_QUESTIONS
+    )
+      throw new HomeReportRefusedError(
+        "Too many open questions on this request. Wait for answers before asking more.",
+      );
     const tones = {
       progress: "info",
       question: "attention",
@@ -111,14 +152,37 @@ export async function receiveHomeReport(
           tone: tones[status],
         },
       }));
-    if (sent.placement === "bounced") throw new Error("Orkestrator refused the update");
-    await storage.coordinators.recordHomeWork(
-      home.id,
-      delegationId,
-      sent.id,
+    if (sent.placement === "bounced")
+      throw new HomeReportRefusedError("Orkestrator refused the update");
+    await storage.coordinators.recordHomeWork(home.id, delegationId, {
+      kind: "report",
+      messageId: sent.id,
       status,
-      Boolean(replay),
-    );
+      ...(status === "question"
+        ? { question: { id: sent.id, reportId, originalMessageId, asker: reporter } }
+        : {}),
+    });
     return sent.placement;
   });
+}
+
+/**
+ * The tile heading. Two projects can share a label and a request ID, so a
+ * short tag from the delegation (which hashes the project key) tells them
+ * apart. Kept within Agent Mail's 200-character subject limit.
+ */
+export function homeReportSubject(
+  status: string,
+  label: string,
+  requestId: string,
+  delegationId: string,
+) {
+  const clip = (text: string, max: number) =>
+    text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  return [
+    `${status[0]!.toUpperCase()}${status.slice(1)}`,
+    clip(label, 56),
+    clip(requestId, 112),
+    `#${delegationId.slice(5, 11)}`,
+  ].join(" · ");
 }

@@ -80,6 +80,18 @@ const log = createLogger("agent-mail");
 
 const SETTLED_PLACEMENTS = new Set(["undeliverable", "bounced", "expired"]);
 
+/** Mail a project sent, including its reports filed under Orkestrator's scope. */
+function sentByProject(from: AgentMailMessage["from"], projectId: string) {
+  if (from.kind === "system" && from.sourceProjectId === projectId) return true;
+  return (
+    (from.kind === "tab" ||
+      from.kind === "coordinator" ||
+      from.kind === "system" ||
+      from.kind === "node") &&
+    from.projectId === projectId
+  );
+}
+
 function idempotencyKey(senderScope: string, requestId: string): string {
   return createHash("sha256").update(senderScope).update("\0").update(requestId).digest("hex");
 }
@@ -1034,6 +1046,10 @@ export class AgentMailRepository {
                   }),
         revision: 1,
       };
+      // A report or clarification keeps its request ID for the retry after
+      // the user unmutes, so it is refused without a stored bounce.
+      if (recipient.mutedInbound && sender.kind === "system" && sender.recipientIncarnation)
+        throw new AgentMailError("policy-denied", "Recipient inbox is muted");
       if (recipient.mutedInbound) {
         message.placement = "bounced";
         message.placementReason = "recipient-muted";
@@ -1498,15 +1514,7 @@ export class AgentMailRepository {
       }
       for (const mailbox of Object.values(store.mailboxes)) {
         for (const message of mailbox.messages) {
-          if (
-            (message.from.kind !== "tab" &&
-              message.from.kind !== "coordinator" &&
-              message.from.kind !== "system" &&
-              message.from.kind !== "node") ||
-            message.from.projectId !== projectId
-          ) {
-            continue;
-          }
+          if (!sentByProject(message.from, projectId)) continue;
           message.body = "";
           message.bodyBytes = 0;
           delete message.subject;
@@ -1540,13 +1548,7 @@ export class AgentMailRepository {
           if (mailbox.projectId === projectId) delete backup.mailboxes[mailboxId];
           else
             for (const message of mailbox.messages ?? []) {
-              if (
-                (message.from.kind === "tab" ||
-                  message.from.kind === "coordinator" ||
-                  message.from.kind === "system" ||
-                  message.from.kind === "node") &&
-                message.from.projectId === projectId
-              ) {
+              if (sentByProject(message.from, projectId)) {
                 message.body = "";
                 message.bodyBytes = 0;
                 delete message.subject;

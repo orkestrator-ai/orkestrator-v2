@@ -102,22 +102,51 @@ Ordinary mail cannot select this source through its subject, body or address.
 
 ### Delegated work in Orkestrator
 
-The original request records the controller and repository key. Only its
-project main can use `report_project_work` to return an update. A leaf queues
-it in that controller's durable outbox. Only a collector advertising
-`homeReports` can take or acknowledge it. The authenticated node, project,
-delegation and original mail ID must match the handoff on the command node
-(a lost delivery response can leave the mail ID unknown).
+The original request records the controller and repository key. A command
+node that can collect updates asks for them (`homeReports` on
+`deliver_home_project_work`); only then does the request carry the flag, offer
+reporting in its carrier and accept `report_project_work`. A request from an
+older command node refuses an update before anything is queued, and
+`list_delegated_work` shows it as `untracked`. Only the project main can
+report. A leaf queues the update in that controller's durable outbox. Only a
+collector advertising `homeReports` can take or acknowledge it. The
+authenticated node, project, delegation and original mail ID must match the
+handoff on the command node (a lost delivery response can leave the mail ID
+unknown). A report the command node will never accept (its handoff is gone or
+belongs to a replaced home conversation, or the task already has 200 open
+questions) is a `HomeReportRefusedError`: the collector acknowledges it so it
+leaves the outbox. A pending handoff, a muted inbox or a storage failure stays
+queued and is retried. A local report that arrives while its handoff is still
+being confirmed waits up to 30 seconds for it.
 
 The main home mailbox accepts only these `home-report` messages and stays
-out of the address directory. They carry the recorded project and request,
-an explicit status and the coordinator's untrusted text. Like other Agent
-Mail, they wait for an idle session. The transcript reads the status from
-the notice even after a reload. A `home-answer` goes to the original project
-mailbox as a reply on the implementation thread, keyed by the project's
-question request ID. Neither pending reports nor answers transfer to a
-successor conversation. The exchange relies on retained handoff receipts
-and mail. A missing original message or changed repository prevents a reply.
+out of the address directory. They carry the recorded project, machine and
+request, an explicit status and the coordinator's untrusted text. The subject
+ends with a short tag from the delegation ID, so two projects with the same
+label and request ID stay distinguishable, and the card names the project and
+machine. Like other Agent Mail, they wait for an idle session. The transcript
+reads the status from the notice even after a reload. A report from a project
+on the same machine records `sourceProjectId`, so deleting that project purges
+it from Orkestrator's inbox and backups like any other mail the project sent.
+
+An open question is kept on the handoff receipt with its route: the project's
+question request ID, the original message ID and the conversation and mailbox
+incarnation that asked. Acknowledging or evicting the home mail therefore
+cannot strand it, and the receipt tracks questions by identity, so a replay
+after a failed write still opens one while an answered one stays answered.
+Receipts of unfinished delegated tasks are evicted only after every other
+completed receipt. A `home-answer` goes to the original project mailbox as a
+reply on the implementation thread, keyed by the project's question request
+ID, and only while the asking conversation is still the project's main. Once
+it has been replaced the answer is `superseded`: nothing is sent and the
+question closes. Answers are serialized with the task's reports, so a final
+report and an answer cannot both act on one question. Each answered question
+records a hash of its answer: an identical retry returns the recorded
+placement, and different text is refused. A muted recipient refuses a report
+or answer without recording a bounce, so the same request succeeds once the
+user unmutes it. Neither pending reports nor answers transfer to a successor
+conversation. A missing original message or changed repository prevents a
+reply.
 
 **Placements.**
 

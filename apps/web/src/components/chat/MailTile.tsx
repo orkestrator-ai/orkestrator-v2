@@ -158,7 +158,12 @@ function MailTileSender({
   const address = mail.address;
   // Another node's environment is not in this window's stores.
   const liveName = useAgentMailEnvironmentName(address?.node ? undefined : address?.environmentId);
-  if (!address) return <span className={cn("truncate", className)}>{mail.sender}</span>;
+  if (!address)
+    return (
+      <span title={mail.sender} className={cn("truncate", className)}>
+        {mail.sender}
+      </span>
+    );
   const environmentName = liveName ?? address.environmentName;
   const label = agentMailAddressLabel({ ...address, environmentName });
   const prefix = mail.direction === "out" ? "To " : "";

@@ -280,6 +280,46 @@ describe("client-only optimistic messages", () => {
     });
   });
 
+  test("two projects' reports with the same label and request ID stay distinguishable after reload", () => {
+    const rows = ["Build", "Laptop"].map((machine, index) => {
+      const content = renderAgentMailCarrier(
+        mailMessage({
+          id: `mail-${index}`,
+          from: {
+            kind: "system",
+            projectId: "orkestrator:home",
+            source: "home-report",
+            resourceId: `home-${index}`,
+            report: {
+              status: "question",
+              project: "example/client",
+              machine,
+              requestId: "build-1",
+              originalMessageId: "original",
+              reportId: "formats",
+            },
+          },
+          subject: `Question · example/client · build-1 · #${index}aaaaa`,
+          body: "Which import format?",
+          notice: {
+            resource: { kind: "home-delegation", id: `home-${index}` },
+            state: "question",
+            tone: "attention",
+          },
+        }),
+      );
+      return createPeerMailNativeMessagesFromCarrier({
+        content,
+        createdAt: "2026-12-19T10:00:00Z",
+      })[0]!.peerMail!;
+    });
+    expect(rows.map((row) => row.sender)).toEqual([
+      "Project example/client on Build",
+      "Project example/client on Laptop",
+    ]);
+    expect(new Set(rows.map((row) => `${row.sender}|${row.subject}`)).size).toBe(2);
+  });
+
   test("keeps the readable carriers of a batch when one is malformed", () => {
     const good = renderAgentMailCarrier(mailMessage({ id: "mail-good" }));
     const broken =

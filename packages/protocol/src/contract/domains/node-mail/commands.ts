@@ -368,11 +368,15 @@ export const deliverHomeProjectWorkCommand = defineCommand({
     repositoryKey: Schema.String,
     delegationId: Schema.String,
     instructions: Schema.String,
+    /** The command node collects project updates for this request. Absent from older command nodes. */
+    homeReports: optionalBoolean,
   }),
   result: Schema.Struct({
     delegationId: Schema.String,
     projectId: Schema.String,
     messageId: optionalString,
+    /** The owner will accept project updates for this request. Older owners omit it. */
+    homeReports: optionalBoolean,
     outcome: Schema.Literals([
       "delivered",
       "queued",
@@ -466,6 +470,10 @@ export const deliverHomeProjectAnswerCommand = defineCommand({
     messageId: Schema.String,
     questionId: Schema.String,
     body: Schema.String,
+    /** The conversation that asked. A successor is answered "superseded" and receives nothing. */
+    askerCoordinatorId: Schema.String,
+    askerConversationId: Schema.String,
+    askerIncarnationId: Schema.String,
   }),
   result: Schema.Struct({
     placement: Schema.String,

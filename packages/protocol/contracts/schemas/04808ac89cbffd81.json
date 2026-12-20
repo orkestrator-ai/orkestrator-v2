@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:80bce9b96795f27670256d541b7696dfa58e33590abdf3df40d30dd1f33f709d",
+  "digest": "sha256:04808ac89cbffd810dfc93850384b770e9a9535cd6a5b834b80f59873ee99808",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -12,6 +12,9 @@
         },
         "delegationId": {
           "type": "string"
+        },
+        "homeReports": {
+          "type": "boolean"
         },
         "instructions": {
           "type": "string"

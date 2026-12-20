@@ -85,6 +85,9 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
   if (!validMailBody(instructions) || !/^home-[a-f0-9]{64}$/.test(delegationId))
     throw new Error("Invalid delegation");
 
+  // Only a command node that collects updates is offered them; an older one
+  // would leave them in this machine's outbox for good.
+  const homeReports = input.homeReports === true;
   const sender = {
     kind: "system",
     source: "home-delegation",
@@ -92,6 +95,7 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
     repositoryKey,
     projectId,
     resourceId: delegationId,
+    ...(homeReports ? { homeReports } : {}),
   } as const;
   const mail = {
     requestId: delegationId,
@@ -123,7 +127,12 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
     }
     sent = await storage.sendAgentMail(sender, mail);
   }
-  const receipt = { projectId, delegationId, messageId: sent.id };
+  const receipt = {
+    projectId,
+    delegationId,
+    messageId: sent.id,
+    ...(sent.from.kind === "system" && sent.from.homeReports ? { homeReports: true } : {}),
+  };
   if (sent.placement === "pending-inject") {
     try {
       await context.drainAgentMail?.();
@@ -225,6 +234,7 @@ async function dispatch(
       status: outcome.outcome === "delivered" ? "delivered" : "unconfirmed",
       message: messages[outcome.outcome],
       ...(outcome.outcome === "rejected" ? { rejected: true } : {}),
+      ...(outcome.homeReports === true ? { homeReports: true } : {}),
       messageId: outcome.messageId,
       noSend: NO_SEND.has(outcome.outcome),
     };
@@ -344,7 +354,11 @@ async function delegate(
         payload: { nodeId, ...delivery },
       },
       async () => {
-        const { noSend, ...answer } = await dispatch(context, nodes, nodePortal, nodeId, delivery);
+        // Outside the receipt's payload, so a retry from before this flag still matches.
+        const { noSend, ...answer } = await dispatch(context, nodes, nodePortal, nodeId, {
+          ...delivery,
+          homeReports: true,
+        });
         if (noSend) throw new NoSendRefusal({ ...target, ...answer });
         return { ...target, ...answer };
       },

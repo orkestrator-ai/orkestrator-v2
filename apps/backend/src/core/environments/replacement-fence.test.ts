@@ -76,3 +76,43 @@ test("recovery allows only its own replacement start and releases admission even
   fence.assertNotMoving("env");
   fence.beginAgentWork("env")();
 });
+
+test("a restart waits for an admitted worker start before draining, then retires the generation", async () => {
+  const fence = new EnvironmentMutationFence();
+  const before = fence.runtimeGeneration("env");
+  // A worker start admitted before the restart, whose state file is not written yet.
+  const releaseStart = fence.beginMutation("env");
+  const order: string[] = [];
+  const restart = fence.withBackendRestart("env", async () => {
+    order.push("drain");
+  });
+  await Bun.sleep(5);
+  // New starts are refused while the restart waits; the admitted one finishes first.
+  expect(() => fence.beginMutation("env")).toThrow("restarting");
+  expect(order).toEqual([]);
+  order.push("start-landed");
+  releaseStart();
+  await restart;
+  expect(order).toEqual(["start-landed", "drain"]);
+  expect(fence.runtimeGeneration("env")).toBe(before + 1);
+  expect(fence.runtimeGeneration("sibling")).toBe(0);
+});
+
+test("a restart gives up on a mutation that never settles and releases its fence", async () => {
+  const fence = new EnvironmentMutationFence();
+  const stuck = fence.beginMutation("env");
+  let ran = false;
+  await expect(
+    fence.withBackendRestart(
+      "env",
+      async () => {
+        ran = true;
+      },
+      10,
+    ),
+  ).rejects.toThrow("still in progress");
+  expect(ran).toBe(false);
+  stuck();
+  fence.beginAgentWork("env")();
+  fence.beginMutation("env")();
+});

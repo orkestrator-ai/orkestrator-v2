@@ -238,6 +238,71 @@ describe("NativeAgentPromptDispatch", () => {
     ]);
   });
 
+  test("a prompt admitted before a restart is refused unsent, even after waiting behind the session fence", async () => {
+    let generation = 0;
+    const gate = Promise.withResolvers<void>();
+    const { dispatch, events } = harness({
+      host: {
+        environmentFence: {
+          beginAgentWork: () => () => undefined,
+          assertAcceptsAgentWork: () => undefined,
+          runtimeGeneration: () => generation,
+        } as unknown as NativeAgentPromptDispatchHost["environmentFence"],
+        promptQueues: {
+          withSessionMutationFence: async <T>(_input: unknown, run: () => Promise<T>) => {
+            await gate.promise;
+            return run();
+          },
+          withSessionMutationIntent: async <T>(_input: unknown, run: () => Promise<T>) => run(),
+          withSessionWorkFence: async <T>(_input: unknown, run: () => Promise<T>) => run(),
+          scheduleAmbiguousSteerSettle: () => undefined,
+        } as unknown as NativeAgentPromptDispatchHost["promptQueues"],
+      },
+    });
+    const sent = dispatch.dispatchPrompt({ ...identity, prompt: "hello", requestId: "held" });
+    // A complete restart runs while the prompt waits behind earlier work.
+    generation += 1;
+    gate.resolve();
+    await expect(sent).rejects.toThrow("The prompt was not sent");
+    expect(events).not.toContain("send:held");
+  });
+
+  test("a send acknowledged after its runtime restarted is never published as working", async () => {
+    let generation = 0;
+    const activity: string[] = [];
+    const { dispatch, events } = harness({
+      provider: {
+        send: async (_id: string, _prompt: string, options: { requestId: string }) => {
+          events.push(`send:${options.requestId}`);
+          // The restart settles stopped sessions while this send is on the wire.
+          generation += 1;
+        },
+      },
+      host: {
+        environmentFence: {
+          beginAgentWork: () => () => undefined,
+          assertAcceptsAgentWork: () => undefined,
+          runtimeGeneration: () => generation,
+        } as unknown as NativeAgentPromptDispatchHost["environmentFence"],
+        launches: {
+          recordObservedActivity: (_key: string, value: { state: string }) =>
+            activity.push(value.state),
+        } as unknown as NativeAgentPromptDispatchHost["launches"],
+      },
+    });
+    const session = await dispatch.dispatchPrompt({
+      ...identity,
+      prompt: "hello",
+      requestId: "late",
+    });
+    // Recorded once as dispatched, so it is never sent again ...
+    expect(session.dispatchedRequestIds).toContain("late");
+    expect(events.filter((event) => event === "send:late")).toHaveLength(1);
+    // ... but the retired runtime's acceptance is not live activity.
+    expect(activity).toEqual([]);
+    expect(events).not.toContain("accepted");
+  });
+
   test.each(["queued", "sign-in resend", "changed sign-in session"] as const)(
     "handles a legacy brief goal carrier on %s",
     async (kind) => {

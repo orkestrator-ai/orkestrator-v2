@@ -15,7 +15,7 @@ function overlaps(a: string, b: string): boolean {
 }
 
 /** Counts one hold on `key` and returns its idempotent release. */
-function hold<K>(counts: Map<K, number>, key: K): () => void {
+function hold<K>(counts: Map<K, number>, key: K, onIdle?: (key: K) => void): () => void {
   counts.set(key, (counts.get(key) ?? 0) + 1);
   let released = false;
   return () => {
@@ -23,9 +23,18 @@ function hold<K>(counts: Map<K, number>, key: K): () => void {
     released = true;
     const remaining = (counts.get(key) ?? 1) - 1;
     if (remaining) counts.set(key, remaining);
-    else counts.delete(key);
+    else {
+      counts.delete(key);
+      onIdle?.(key);
+    }
   };
 }
+
+/**
+ * Longer than any admitted worker start or file write may hold its mutation:
+ * the exec control process is bounded at 30 seconds.
+ */
+export const RESTART_MUTATION_DRAIN_MS = 35_000;
 
 /**
  * One backend's admission fence for environments whose runtime is being
@@ -57,16 +66,64 @@ export class EnvironmentMutationFence {
    * Only this operation can launch the replacement while teardown is in flight.
    * A task inherited from an earlier restart cannot bypass a later one.
    */
-  async withBackendRestart<T>(environmentId: string, run: () => Promise<T>): Promise<T> {
+  async withBackendRestart<T>(
+    environmentId: string,
+    run: () => Promise<T>,
+    drainMs = RESTART_MUTATION_DRAIN_MS,
+  ): Promise<T> {
     this.assertAcceptsAgentWork(environmentId);
     const owner = Symbol();
     this.restarting.set(environmentId, owner);
     try {
+      // A worker start or file write admitted before the fence closed must
+      // land before the drain runs, or its late spawn would escape it.
+      await this.mutationsSettled(environmentId, drainMs);
       return await this.restartOwner.run(owner, () => this.withReplacement(environmentId, run));
     } finally {
       this.restarting.delete(environmentId);
     }
   }
+
+  /**
+   * The restart generation an admission belongs to; changes when a restart
+   * begins. A prompt compares it before sending and when its send is
+   * acknowledged, so neither crosses into the replacement runtime.
+   */
+  runtimeGeneration(environmentId: string): number {
+    return this.generations.get(environmentId) ?? 0;
+  }
+
+  private readonly generations = new Map<string, number>();
+  private readonly mutationWaiters = new Map<string, Set<() => void>>();
+
+  private mutationsSettled(environmentId: string, timeoutMs: number): Promise<void> {
+    this.generations.set(environmentId, this.runtimeGeneration(environmentId) + 1);
+    if (!this.pendingMutations.has(environmentId)) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const waiters = this.mutationWaiters.get(environmentId) ?? new Set();
+      this.mutationWaiters.set(environmentId, waiters);
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        if (!waiters.size) this.mutationWaiters.delete(environmentId);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        waiters.delete(done);
+        if (!waiters.size) this.mutationWaiters.delete(environmentId);
+        reject(
+          new Error(
+            "A file write or command start is still in progress. Retry the restart when it finishes.",
+          ),
+        );
+      }, timeoutMs);
+      waiters.add(done);
+    });
+  }
+
+  private readonly notifyMutationsIdle = (environmentId: string) => {
+    for (const waiter of Array.from(this.mutationWaiters.get(environmentId) ?? [])) waiter();
+  };
 
   /** Reserve file writes and submissions while a journaled Git reset commits. */
   async withExclusiveMutation<T>(
@@ -171,7 +228,7 @@ export class EnvironmentMutationFence {
   beginMutation(environmentId: string): () => void {
     if (this.exclusiveOwner.getStore() === environmentId) return () => {};
     this.assertNotMoving(environmentId);
-    return hold(this.pendingMutations, environmentId);
+    return hold(this.pendingMutations, environmentId, this.notifyMutationsIdle);
   }
 
   /** Synchronous admission, held through setup and dispatch acknowledgement. */

@@ -327,15 +327,28 @@ export class UserCommandService {
     const key = tabKey(environmentId, tabId);
     if (this.admissions.has(key)) this.generations.set(key, (this.generations.get(key) ?? 0) + 1);
     this.blockedTabs.add(key);
-    const entries = this.tabs.get(tabKey(environmentId, tabId)) ?? [];
-    await Promise.all(
+    try {
+      await this.terminateEntries(Array.from(this.tabs.get(key) ?? []));
+      this.host.prompts.clearTab(environmentId, tabId);
+    } finally {
+      this.blockedTabs.delete(key);
+    }
+  }
+
+  /**
+   * Cancel every running entry, then forget the ones that ended. A process
+   * whose exit could not be confirmed stays tracked, so it can still be
+   * cancelled and observed; admission is the caller's to release either way.
+   */
+  private async terminateEntries(entries: readonly Running[]): Promise<void> {
+    const results = await Promise.allSettled(
       entries.map(async (entry) => {
         if (entry.record.status === "running") await this.cancel(entry.record.id);
       }),
     );
-    for (const entry of Array.from(entries)) this.remove(entry);
-    this.host.prompts.clearTab(environmentId, tabId);
-    this.blockedTabs.delete(key);
+    for (const entry of entries) if (entry.record.status !== "running") this.remove(entry);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   /** Stop every command of an environment, waiting for each process tree. */
@@ -343,16 +356,17 @@ export class UserCommandService {
     if (Array.from(this.admissions.keys()).some((key) => key.startsWith(`${environmentId}\u0000`)))
       this.generations.set(environmentId, (this.generations.get(environmentId) ?? 0) + 1);
     this.blockedEnvironments.add(environmentId);
-    const entries = Array.from(this.byId.values()).filter(
-      (entry) => entry.record.environmentId === environmentId,
-    );
-    await Promise.all(
-      entries.map(async (entry) => {
-        if (entry.record.status === "running") await this.cancel(entry.record.id);
-      }),
-    );
-    for (const entry of entries) this.remove(entry);
-    this.blockedEnvironments.delete(environmentId);
+    try {
+      await this.terminateEntries(
+        Array.from(this.byId.values()).filter(
+          (entry) => entry.record.environmentId === environmentId,
+        ),
+      );
+    } finally {
+      // A failed cancellation must not leave the environment refusing every
+      // later command: the survivor stays tracked for an explicit retry.
+      this.blockedEnvironments.delete(environmentId);
+    }
   }
 
   async shutdown(): Promise<void> {

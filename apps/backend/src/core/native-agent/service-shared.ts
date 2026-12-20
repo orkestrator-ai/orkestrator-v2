@@ -617,7 +617,8 @@ export interface NativeAgentServiceOptions {
    * which admits each prompt. A service built without one gets a private fence
    * that nothing else closes.
    */
-  environmentFence?: Pick<EnvironmentMutationFence, "beginAgentWork" | "assertAcceptsAgentWork">;
+  environmentFence?: Pick<EnvironmentMutationFence, "beginAgentWork" | "assertAcceptsAgentWork"> &
+    Partial<Pick<EnvironmentMutationFence, "runtimeGeneration">>;
   /** Reports newly persisted, content-free background questions to the shell. */
   onAsyncQuestionAttention?: (event: {
     environmentId: string;

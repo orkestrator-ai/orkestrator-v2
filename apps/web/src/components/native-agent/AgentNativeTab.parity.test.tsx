@@ -2788,6 +2788,43 @@ describe("AgentNativeTab", () => {
       expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
     });
 
+    test("keeps a running-turn /steer paused while an earlier request is parked", async () => {
+      seedProjection({
+        phase: "running",
+        actions: { steer: true },
+        recoverableDispatch: {
+          kind: "steer",
+          requestId: "parked-steer-1",
+          createdAt: "2026-08-14T10:00:00.000Z",
+          status: "action-required",
+        },
+      });
+      renderInAppCommandScope(
+        <AgentNativeTab tabId="tab-steer-parked" data={identity("codex")} isActive />,
+      );
+
+      await screen.findByRole("button", { name: "Retry steer" });
+      const input = await screen.findByRole("textbox");
+      fireEvent.input(input, { target: { textContent: "/steer keep the diff small" } });
+      await waitFor(() =>
+        expect(
+          appCommandStore(nativeComposeStore)
+            .getState()
+            .drafts.get(createSessionKey("env-1", "tab-steer-parked"))?.text,
+        ).toBe("/steer keep the diff small"),
+      );
+      // A session action would otherwise unlock Send during a running turn; the
+      // backend refuses a second request id while this one is parked.
+      expect(
+        screen
+          .getByRole("button", { name: "Send to the current Codex turn" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(performNativeAgentSessionActionMock).not.toHaveBeenCalled();
+      expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+    });
+
     for (const [deliveredAs, message] of [
       ["new-turn", "Codex finished the turn first, so your message was sent as a new turn."],
       ["queued", "Your message missed the active turn, so it was queued as the next turn."],
@@ -4867,9 +4904,8 @@ describe("AgentNativeTab", () => {
 
       expect(await screen.findByRole("button", { name: "Retry send" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
-      // Drafting remains available, but there is no action that can submit a
-      // second request id while the recovered one is parked.
-      expect(screen.queryByTitle("Send") === null).toBe(true);
+      // Send stays visible but cannot submit another request while one is parked.
+      expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
       expect(sessionProjectionMock).toHaveBeenCalled();
     });
 

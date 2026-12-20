@@ -9,6 +9,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { NativeAgentSessionActionOutcome } from "@orkestrator/protocol/native-agent";
 import type { ProviderStatus } from "../agent-provider-contract.js";
 import type { NativeAgentRuntimeProvider } from "./provider.js";
+import { PromptRejectedError } from "./provider.js";
 import { nativeAgentSessionStorageKey } from "./service.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
 
@@ -363,6 +364,48 @@ describe("a steer that misses its turn", () => {
         expect(session?.pendingSteer).toBeUndefined();
         expect(session?.dispatchedRequestIds).toContain(retried.requestId);
         expect(session?.dispatchedRequestIds ?? []).not.toContain(parked.requestId);
+      },
+    );
+  });
+
+  test("a refused new turn answers the retry as rejected instead of throwing", async () => {
+    let lose = true;
+    const stub = steerProvider({
+      active: "running",
+      steer: async () => {
+        if (lose) throw new Error("socket hang up");
+        return { outcome: "idle" };
+      },
+    });
+    stub.send.mockImplementation(async () => {
+      throw new PromptRejectedError("bad request");
+    });
+    await withService(
+      { prefix: "orkestrator-native-missed-steer-refused-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        const identity = identityFor("tab-missed-refused");
+        await service.ensureSession(identity);
+        const parked = await service.performProjectionAction({
+          ...identity,
+          action: { kind: "steer", text: "Keep the change narrow" },
+        });
+        expect(parked.outcome).toBe("unknown");
+
+        lose = false;
+        // A thrown retry reads as a lost response in the renderer, which hides
+        // it once the parked record is gone. The refusal is the retry's answer.
+        const retried = await service.retryRecoverableDispatch({
+          ...identity,
+          requestId: parked.requestId!,
+        });
+
+        expect(retried.outcome).toBe("rejected");
+        if (retried.outcome !== "rejected") throw new Error("expected a refusal");
+        expect(retried.error).toContain("The steering instruction is kept");
+        expect(retried.stale).toBeUndefined();
+        // A user's redirect stays parked until its replacement turn exists.
+        const session = await storage.getNativeAgentSession(keyFor(identity));
+        expect(session?.pendingSteer?.requestId).toBe(parked.requestId);
       },
     );
   });

@@ -57,6 +57,17 @@ export interface MissedSteer {
 }
 
 /**
+ * The new turn for a missed steer was refused, so nothing was sent. A caller
+ * that answers a user's Retry reports it as a refusal, not as a lost response.
+ */
+export class MissedSteerRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MissedSteerRefusedError";
+  }
+}
+
+/**
  * The outcome reported for a delivered miss is `applied`, so a renderer or
  * peer that predates `deliveredAs` still reads success. A dispatch refusal
  * (nothing sent) throws its reason; an ambiguous one is `unknown` and parked
@@ -112,7 +123,7 @@ export async function deliverMissedSteer(
     };
   }
   if (outcome.outcome === "unknown") return { outcome: "unknown", requestId: steer.requestId };
-  throw new Error(outcome.error);
+  throw new MissedSteerRefusedError(outcome.error);
 }
 
 async function enqueueMissedSteer(

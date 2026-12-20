@@ -370,6 +370,7 @@ describe("NativeAgentService", () => {
         ).resolves.toEqual({
           outcome: "rejected",
           error: "The recoverable dispatch changed; refresh before retrying",
+          stale: true,
         });
         expect(stub.send).toHaveBeenCalledTimes(sendsBeforeStaleRetry);
         await expect(

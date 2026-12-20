@@ -716,6 +716,8 @@ export const DispatchOutcomeSchema = openRecord({
   requestIdRetired: optionalBoolean,
   /** A temporary refusal with nothing sent: a new request id may succeed. */
   transient: optionalBoolean,
+  /** A Retry for a parked request the session no longer holds. */
+  stale: optionalBoolean,
   origin: optionalString,
   /** A busy composer send (`queued`) or a missed steer (`new-turn` or `queued`). */
   deliveredAs: optionalString,

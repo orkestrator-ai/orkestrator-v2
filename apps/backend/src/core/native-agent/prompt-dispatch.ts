@@ -75,7 +75,7 @@ import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { takesCapabilitySessionPlugins } from "@orkestrator/protocol/capability-resources";
 import { nativeAgentObservationGroupKey } from "./observation.js";
 import { pipelineReviewTurn } from "./pipeline-review-turn.js";
-import { deliverMissedSteer } from "./missed-steer.js";
+import { deliverMissedSteer, MissedSteerRefusedError } from "./missed-steer.js";
 import { busyPromptMessage } from "./queue-message.js";
 import { randomUUID } from "node:crypto";
 import { PromptRejectedError, type ProviderSendOptions } from "../agent-provider-contract.js";
@@ -927,12 +927,23 @@ export class NativeAgentPromptDispatch {
     if (!missedOnDispatch) {
       return { outcome: "rejected", error: "The steering instruction was not delivered." };
     }
-    const delivered = await this.deliverMissedSteer(
-      resolved,
-      pendingSteer.text,
-      missed,
-      pendingSteer.turnRequestId,
-    );
+    let delivered: NativeAgentSessionActionOutcome;
+    try {
+      delivered = await this.deliverMissedSteer(
+        resolved,
+        pendingSteer.text,
+        missed,
+        pendingSteer.turnRequestId,
+      );
+    } catch (error) {
+      // The steer is already settled. Report the refusal as this retry's
+      // answer, so it is not mistaken for a response lost in transit.
+      if (!(error instanceof MissedSteerRefusedError)) throw error;
+      return {
+        outcome: "rejected",
+        error: `The steering instruction missed its turn and could not be sent as a new turn: ${error.message}`,
+      };
+    }
     if (delivered.outcome === "applied") {
       return {
         outcome: "accepted",
@@ -1044,12 +1055,14 @@ export class NativeAgentPromptDispatch {
       return {
         outcome: "rejected",
         error: "There is no recoverable dispatch for this session",
+        stale: true,
       };
     }
     if ((pending?.requestId ?? pendingSteer?.requestId) !== input.requestId) {
       return {
         outcome: "rejected",
         error: "The recoverable dispatch changed; refresh before retrying",
+        stale: true,
       };
     }
     if (pendingSteer) return this.retryRecoverableSteer(input, key, pendingSteer);

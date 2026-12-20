@@ -863,6 +863,12 @@ export type NativeAgentDispatchOutcome =
        * a parked conflict or a refusal that will not change on its own.
        */
       transient?: true;
+      /**
+       * A Retry named a parked request the session no longer holds (another
+       * client resolved or replaced it first). Nothing was sent; the error is
+       * about that request, not about the session's current state.
+       */
+      stale?: true;
     }
   | {
       outcome: "unknown";

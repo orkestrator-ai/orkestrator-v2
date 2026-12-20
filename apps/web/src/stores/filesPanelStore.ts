@@ -15,7 +15,8 @@ import {
 } from "@orkestrator/protocol/github-pull-requests";
 
 /** `pull-request:<key>` selects one open pull request tab (see `gitHubPullRequestKey`). */
-export type FilesPanelTab = "changes" | "all-files" | "pull-requests" | `pull-request:${string}`;
+export type FilesPanelTab =
+  "alerts" | "changes" | "all-files" | "pull-requests" | `pull-request:${string}`;
 
 /** The two tabs that read the target's files; pull request tabs read GitHub. */
 export function isFilesPanelFileTab(tab: FilesPanelTab): tab is "changes" | "all-files" {

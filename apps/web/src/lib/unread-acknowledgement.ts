@@ -11,7 +11,17 @@ export type UnreadAcknowledgement =
   | { kind: "none" }
   | { kind: "pending" };
 
-function onScreenTabIds(layout: EnvironmentPaneState, mobile: boolean): Set<string> {
+/**
+ * Tabs that report no render receipt: a Claude tmux tab is a terminal, so
+ * showing it shows its result (a failed turn attributed to that tab).
+ */
+const RECEIPTLESS_TAB_TYPES = new Set(["claude-tmux"]);
+
+function onScreenTabIds(
+  layout: EnvironmentPaneState,
+  mobile: boolean,
+  receiptless?: Set<string>,
+): Set<string> {
   const visible = new Set<string>();
   const leaves = getAllLeaves(layout.root);
   const mobilePaneId = mobile ? selectMobilePaneId(leaves, layout.activePaneId) : undefined;
@@ -20,6 +30,7 @@ function onScreenTabIds(layout: EnvironmentPaneState, mobile: boolean): Set<stri
     const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
     if (!active) continue;
     visible.add(active.id);
+    if (RECEIPTLESS_TAB_TYPES.has(active.type)) receiptless?.add(active.id);
     if (active.designCanvasData?.agentPanel?.open === false) continue;
     for (const tab of leaf.tabs) {
       if (tab.embeddedIn === active.id) visible.add(tab.id);
@@ -47,10 +58,17 @@ export function unreadAcknowledgement(
   const keys = environment.unreadSessionKeys ?? [];
   if (keys.length === 0 && !environment.unreadSessionOverflow) return { kind: "environment" };
   if (keys.length > 0 && layout && hydration === "done") {
+    const receiptlessIds = new Set<string>();
     const visible = new Set(
-      Array.from(onScreenTabIds(layout, mobile), (id) => createSessionKey(environment.id, id)),
+      Array.from(onScreenTabIds(layout, mobile, receiptlessIds), (id) =>
+        createSessionKey(environment.id, id),
+      ),
+    );
+    const receiptless = new Set(
+      Array.from(receiptlessIds, (id) => createSessionKey(environment.id, id)),
     );
     const sessionKeys = keys.filter((key) => {
+      if (receiptless.has(key)) return true;
       const read = rendered.get(key);
       return (
         read && visible.has(key) && read.activityAt === unreadResultActivityAt(environment, key)

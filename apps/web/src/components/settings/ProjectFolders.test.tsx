@@ -297,6 +297,9 @@ test("a start whose reply was lost shows only the outcome of the job it started"
   );
   await screen.findByText("Folder moved.");
   await chooseAndConfirm("This machine");
+  // The "Move to" preview also reads /work/site until the backend's answer
+  // clears the choice, so wait for that answer before reading the folder.
+  await waitFor(() => expect(screen.queryByLabelText("Folder name") === null).toBe(true));
   await screen.findByText("/work/site");
   expect(screen.getByText("Folder moved.")).toBeTruthy();
   expect(screen.queryByRole("alert") === null).toBe(true);

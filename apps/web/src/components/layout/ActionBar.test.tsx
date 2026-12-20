@@ -26,6 +26,7 @@ import { NodeScopeProvider } from "@/lib/node-scope/providers";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
+import { useAlertsStore } from "@/stores/alertsStore";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { createContext, useContext, useState } from "react";
 import * as realAlertDialog from "@/components/ui/alert-dialog";
@@ -911,9 +912,12 @@ mock.module("@/lib/pane-layout-authoritative", () => ({
 // rules in AGENTS.md so a non-isolated run does not leave it faked.
 mock.module("@/stores/filesPanelChromeStore", () => ({
   ...realFilesPanelChromeSnapshot,
-  useFilesPanelChromeStore: <T,>(
-    selector?: (state: { isOpen: boolean; togglePanel: () => void }) => T,
-  ) => selectState({ isOpen: currentFilesPanelOpen, togglePanel: toggleFilesPanelMock }, selector),
+  // The mobile Alerts tool opens the real panel through `getState`.
+  useFilesPanelChromeStore: Object.assign(
+    <T,>(selector?: (state: { isOpen: boolean; togglePanel: () => void }) => T) =>
+      selectState({ isOpen: currentFilesPanelOpen, togglePanel: toggleFilesPanelMock }, selector),
+    { getState: realFilesPanelChromeSnapshot.useFilesPanelChromeStore.getState },
+  ),
 }));
 
 mock.module("@/stores/uiChromeStore", () => ({
@@ -1508,6 +1512,40 @@ describe("ActionBar grid presentation", () => {
     expect(linear.hasAttribute("aria-pressed")).toBe(false);
     expect(linear.className).toContain("bg-primary");
     expect(kanban.getAttribute("aria-selected")).toBe("false");
+  });
+
+  test("opens the Alerts tab from the mobile tools with its unread count", () => {
+    const chrome = realFilesPanelChromeSnapshot.useFilesPanelChromeStore;
+    act(() => {
+      useAlertsStore.getState().reconcile(
+        () => false,
+        [
+          {
+            nodeId: null,
+            title: "Environment error",
+            subtitle: "app · main",
+            target: { kind: "error", projectId: "p", environmentId: "e", cause: "environment" },
+          },
+        ],
+      );
+      chrome.getState().closePanel();
+    });
+    try {
+      const { scope } = renderInAppCommandScope(<ActionBar presentation="grid" />);
+      const alerts = screen.getByRole("button", { name: "Alerts, 1 unread" });
+      expect(alerts.textContent).toBe("Alerts1");
+      fireEvent.click(alerts);
+      expect(chrome.getState().isOpen).toBe(true);
+      expect(scope.store(realStoresSnapshot.filesPanelStore).getState().activeTab).toBe("alerts");
+      // Opening the list reads nothing.
+      expect(useAlertsStore.getState().unread).toBe(1);
+    } finally {
+      act(() => {
+        chrome.getState().closePanel();
+        useAlertsStore.setState({ rows: [], unread: 0, ready: false });
+      });
+      useAlertsStore.persist.clearStorage();
+    }
   });
 
   test("toggles the file panel from the mobile grid", () => {

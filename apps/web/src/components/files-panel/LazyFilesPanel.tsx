@@ -1,3 +1,10 @@
+import { TriangleAlert } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { useAlertsStore } from "@/stores/alertsStore";
+import { filesPanelStore } from "@/stores/filesPanelStore";
+import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -54,5 +61,38 @@ export function LazyFilesPanel() {
         <FilesPanelComponent />
       </LazyLoadBoundary>
     </div>
+  );
+}
+
+/** The title bar supplies the shown scope. The phone toolbar already runs inside it. */
+export function AlertsButton({
+  shown,
+  mobile = false,
+}: {
+  shown?: NodeScope | null;
+  mobile?: boolean;
+}) {
+  const { scope } = useScopesWithCommandFallback();
+  const target = shown === undefined ? scope : shown;
+  const count = useAlertsStore((state) => state.unread);
+  const label = count ? `Alerts, ${count} unread` : "Alerts";
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-label={label}
+      title={label}
+      className="h-8 min-w-8 gap-1 px-2 text-amber-400 hover:text-amber-400"
+      disabled={!target}
+      onClick={() => {
+        if (!target || target.disposed) return;
+        target.store(filesPanelStore).getState().setActiveTab("alerts");
+        useFilesPanelChromeStore.getState().openPanel();
+      }}
+    >
+      <TriangleAlert aria-hidden className="size-4 fill-amber-400/20 text-amber-400" />
+      {mobile && <span className="text-xs">Alerts</span>}
+      {count > 0 && <span className="text-xs font-semibold tabular-nums">{count}</span>}
+    </Button>
   );
 }

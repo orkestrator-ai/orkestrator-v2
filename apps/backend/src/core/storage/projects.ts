@@ -425,6 +425,7 @@ function writeUnreadWork(
   }
   if (environmentReason) environment.unreadEnvironmentReason = environmentReason;
   else delete environment.unreadEnvironmentReason;
+  if (environmentReason !== "agent_failed") delete environment.unreadEnvironmentFailureAt;
   if (overflow) environment.unreadSessionOverflow = true;
   else delete environment.unreadSessionOverflow;
   const reason = preferredUnreadReason(environmentReason, sessions, overflow);
@@ -448,6 +449,11 @@ function attributeUnreadWork(
         ? environmentReason
         : reason;
     writeUnreadWork(environment, sessions, next, overflow);
+    // Each recorded failure is its own occurrence; a retained one keeps its time.
+    if (reason === "agent_failed") {
+      environment.unreadEnvironmentFailureAt =
+        environment.lastActivityAt ?? new Date().toISOString();
+    }
     return;
   }
   const remaining = sessions.filter((entry) => entry.sessionKey !== sessionKey);
@@ -2484,6 +2490,42 @@ export class ProjectsRepository {
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       if (!unreadBefore) this.notifyAttention(environment);
+      return environment;
+    });
+  }
+
+  /**
+   * Record which Claude tmux tabs show a prompt waiting on the user. The
+   * aggregate `claude-tmux` activity reports working while any tab works, and
+   * stays waiting while a second prompt appears or the first one clears, so
+   * readers that list waiting tabs need this record to change (and announce)
+   * on each of those edges. At most 32 tabs, sorted by tab id.
+   */
+  async setEnvironmentWaitingTmuxTabs(
+    environmentId: string,
+    tabs: readonly { tabId: string; since: string }[],
+  ): Promise<Environment | undefined> {
+    const next = tabs
+      .filter(
+        (tab) =>
+          typeof tab.tabId === "string" &&
+          tab.tabId.length > 0 &&
+          tab.tabId.length <= 2048 &&
+          isAgentActivityTimestamp(tab.since),
+      )
+      .map(({ tabId, since }) => ({ tabId, since }))
+      .sort((a, b) => (a.tabId < b.tabId ? -1 : a.tabId > b.tabId ? 1 : 0))
+      .slice(0, 32);
+    return this.enqueueEnvironmentMutation(async () => {
+      const environment = await this.getEnvironment(environmentId);
+      if (!environment) return undefined;
+      if (JSON.stringify(environment.waitingTmuxTabs ?? []) === JSON.stringify(next)) {
+        return environment;
+      }
+      if (next.length) environment.waitingTmuxTabs = next;
+      else delete environment.waitingTmuxTabs;
+      this.saveEnvironment(environment);
+      this.context.changes.announce("environment", environmentId, environment.projectId);
       return environment;
     });
   }

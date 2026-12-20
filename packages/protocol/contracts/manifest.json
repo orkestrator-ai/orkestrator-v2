@@ -2748,7 +2748,7 @@
         "schema"
       ],
       "argsDigest": "sha256:b6a438f2f9ab0fb1c897e0d11511950e7a293a03df24cc42b6626c63d6cfbfd9",
-      "resultDigest": "sha256:2444c7f4d3af73f85993beaeb7e1a2e78894cc8d0c97bc2f45d0d2097cce1c14"
+      "resultDigest": "sha256:a583e1fdfe5bc1089f8276f011c50da6b7b6fd436e170f4d38eb298e80812f88"
     },
     "dispatch_native_agent_prompt": {
       "domain": "native-sessions",
@@ -8148,7 +8148,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:640c354dcc96ba7e32ecaccec3dcf015e19a8aeb7e7dd24d0cbed8aed5bf2352",
-      "resultDigest": "sha256:2444c7f4d3af73f85993beaeb7e1a2e78894cc8d0c97bc2f45d0d2097cce1c14"
+      "resultDigest": "sha256:a583e1fdfe5bc1089f8276f011c50da6b7b6fd436e170f4d38eb298e80812f88"
     },
     "retry_prompt_queue_dispatch": {
       "domain": "native-sessions",

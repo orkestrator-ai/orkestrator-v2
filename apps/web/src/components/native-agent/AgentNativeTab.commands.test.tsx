@@ -95,6 +95,7 @@ interface ProjectionOptions {
   messages?: NativeMessage[];
   twoModels?: boolean;
   steer?: boolean;
+  recoverableDispatch?: NativeAgentSessionProjection["recoverableDispatch"];
 }
 let projectionOptions: ProjectionOptions = {};
 
@@ -135,6 +136,9 @@ function projectionFor(agent: AgentPlatform): NativeAgentSessionProjection<Nativ
     },
     ...(commands.length > 0 ? { slashCommands: commands } : {}),
     ...(catalogue ? { slashCommandCatalogue: catalogue } : {}),
+    ...(projectionOptions.recoverableDispatch
+      ? { recoverableDispatch: projectionOptions.recoverableDispatch }
+      : {}),
     revision: 1,
     generation: "generation-1",
   } as NativeAgentSessionProjection<NativeMessage>;
@@ -371,6 +375,35 @@ describe("AgentNativeTab ! commands", () => {
         ).length,
       ).toBeGreaterThanOrEqual(2),
     );
+  });
+
+  test("a failing ! command shows its own error over a parked request's notice", async () => {
+    projectionOptions = {
+      recoverableDispatch: {
+        kind: "prompt",
+        requestId: "parked-1",
+        createdAt: "2026-12-01T00:00:00Z",
+        status: "action-required",
+      },
+    };
+    const tabId = "tab-bang-parked";
+    const { input } = await renderTab(tabId);
+    await type(input, tabId, "Next request");
+    fireEvent.keyDown(input, { key: "Enter" });
+    const blocked =
+      "Resolve the unconfirmed message above — retry or discard it — before sending another.";
+    await screen.findByText(blocked);
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+
+    // A ! command still runs while the request is parked; its failure is news.
+    runUserCommandMock.mockImplementationOnce(async () => {
+      throw new Error("The workspace is not reachable");
+    });
+    await type(input, tabId, "!git status");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByText("The workspace is not reachable");
+    expect(screen.queryByText(blocked) === null).toBe(true);
+    expect(screen.getByRole("button", { name: "Retry send" })).toBeTruthy();
   });
 
   test("! alone, or a literal send, is ordinary text", async () => {

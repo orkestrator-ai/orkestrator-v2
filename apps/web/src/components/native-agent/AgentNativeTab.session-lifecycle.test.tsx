@@ -62,6 +62,7 @@ import {
   enqueuePromptQueueMessageMock,
   dispatchNativeAgentIntentMock,
   retryNativeAgentDispatchMock,
+  discardNativeAgentDispatchMock,
   resumeNativeAgentSessionMock,
   defaultProjection,
   sessionProjectionMock,
@@ -569,6 +570,52 @@ describe("AgentNativeTab", () => {
 
     releaseRetry();
     await waitFor(() => expect(retryNativeAgentDispatchMock).toHaveBeenCalledTimes(1));
+  });
+
+  test("a lost Discard response still removes the discarded prompt's provisional row", async () => {
+    fixtureState.renderVirtualizedMessages = true;
+    const tabId = "tab-lost-discard-row";
+    let parkedRequestId = "";
+    dispatchNativeAgentIntentMock.mockImplementationOnce(async (input) => {
+      parkedRequestId = input.requestId ?? "";
+      // Parked with no provider echo: the provider may never have seen it.
+      sessionProjectionMock.mockImplementation(async (projectionInput) => ({
+        ...(await defaultProjection(projectionInput)),
+        recoverableDispatch: {
+          kind: "prompt" as const,
+          requestId: parkedRequestId,
+          createdAt: "2026-08-26T14:00:00.000Z",
+          status: "action-required" as const,
+        },
+      }));
+      return {
+        outcome: "unknown" as const,
+        requestId: parkedRequestId,
+        error: "The response was lost",
+      };
+    });
+
+    renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("opencode")} isActive />);
+    const input = await screen.findByRole("textbox");
+    fireEvent.input(input, { target: { textContent: "Make it narrower" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const discard = await screen.findByRole("button", { name: "Discard" });
+    const list = await screen.findByTestId("native-agent-transcript-test-list");
+    expect(list.textContent).toContain("Make it narrower");
+
+    // The backend discards the request, but the reply never arrives.
+    discardNativeAgentDispatchMock.mockImplementationOnce(async () => {
+      sessionProjectionMock.mockImplementation(defaultProjection);
+      throw new TypeError("Load failed");
+    });
+    fireEvent.click(discard);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Discard" }) === null).toBe(true),
+    );
+    await waitFor(() => expect(list.textContent).not.toContain("Make it narrower"));
+    expect(screen.queryByText(/Could not confirm the discard/) === null).toBe(true);
+    expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1);
   });
 
   test("clears a submitted draft when the transcript confirms a dispatch whose response was lost", async () => {

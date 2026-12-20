@@ -577,6 +577,17 @@ interface UseNativeAgentSessionOptions {
   sendingHeld?: boolean;
 }
 
+/**
+ * What a Retry or Discard of a parked dispatch came to. `answered` carries the
+ * backend's reply; `failed` is a thrown call, whose effect is unknown; `changed`
+ * means the parked request was no longer the one the user chose, so nothing was
+ * sent. `released` is true only when a fresh, authoritative state read after
+ * the attempt no longer holds that request.
+ */
+export type NativeAgentDispatchRecovery<T> = (
+  { status: "answered"; value: T } | { status: "failed"; error: unknown } | { status: "changed" }
+) & { released: boolean };
+
 export interface NativeAgentSendOptions {
   asyncQuestionSelections?: NativeAsyncQuestionSelections;
   /** Opaque token of the question card's submission, kept with the selections. */
@@ -4302,22 +4313,42 @@ export function useNativeAgentSession<TMessage = unknown>({
   // infer delivery from the record disappearing. Transcript hydration can finish
   // independently of the state that releases the composer.
   const recoverDispatch = useCallback(
-    async <T>(requestId: string, action: () => Promise<T>): Promise<T> => {
+    async <T>(
+      requestId: string,
+      action: () => Promise<T>,
+    ): Promise<NativeAgentDispatchRecovery<T>> => {
       beginProjectionMutation();
       beginDispatching();
+      let result:
+        | { status: "answered"; value: T }
+        | { status: "failed"; error: unknown }
+        | { status: "changed" };
       try {
         // Only act on the request shown when the user made their choice.
-        if (projectionRef.current?.recoverableDispatch?.requestId !== requestId) {
-          throw new Error("The unconfirmed message changed. Check the current message.");
-        }
-        return await action();
-      } finally {
+        result =
+          projectionRef.current?.recoverableDispatch?.requestId === requestId
+            ? { status: "answered", value: await action() }
+            : { status: "changed" };
+      } catch (error) {
+        result = { status: "failed", error };
+      }
+      try {
         const state = Promise.withResolvers<void>();
         await Promise.race([
           state.promise,
           refresh({ manual: true, freshState: true, onStateSettled: state.resolve }),
-        ]).finally(endDispatching);
+        ]);
+      } catch {
+        // A failed read reports itself through session state availability.
+      } finally {
+        endDispatching();
       }
+      // Only an authoritative read can say the request no longer blocks the
+      // session. A failed read leaves it pending, whatever the transcript shows.
+      const released =
+        sessionStateAvailabilityRef.current === "current" &&
+        projectionRef.current?.recoverableDispatch?.requestId !== requestId;
+      return { ...result, released };
     },
     [beginDispatching, beginProjectionMutation, endDispatching, refresh],
   );

@@ -96,6 +96,8 @@ let transcriptInputs: ReadInput[] = [];
 let stateInputs: ReadInput[] = [];
 let dispatched: string[] = [];
 let recoveryFailure: Error | undefined;
+/** The backend's answer to Retry, when a test scripts one. */
+let retryAnswer: (() => Promise<unknown>) | undefined;
 let adoptionFailure: Error | undefined;
 const adoptions = mock((input: { providerSessionId: string }) => input);
 
@@ -158,6 +160,7 @@ mock.module("@/lib/backend", () => ({
   getAgentHandoff: async () => null,
   retryNativeAgentDispatch: async () => {
     if (recoveryFailure) throw recoveryFailure;
+    if (retryAnswer) return retryAnswer();
     return { outcome: "unknown", requestId: "steer-1", error: "Delivery still unknown" };
   },
   discardNativeAgentDispatch: async () => {
@@ -275,6 +278,7 @@ beforeEach(() => {
   stateInputs = [];
   dispatched = [];
   recoveryFailure = undefined;
+  retryAnswer = undefined;
   adoptionFailure = undefined;
   adoptions.mockClear();
   appCommandStore(nativeComposeStore).setState({ drafts: new Map() });
@@ -393,6 +397,129 @@ describe("AgentNativeTab read Retry", () => {
     fireEvent.keyDown(composer, { key: "Enter" });
     expect(dispatched).toEqual([]);
     expect(currentDraft().text).toBe("Next request");
+  });
+
+  test.each(["state failure first", "transcript first"])(
+    "a failed recheck after a lost retry keeps Send paused (%s)",
+    async (order) => {
+      installFakeReadCoordinator();
+      transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Completed")])];
+      fallbackStateRead = parkedSteer("steer-1", undefined, "idle");
+      renderTab();
+      const retry = await screen.findByRole("button", { name: "Retry steer" });
+      fireEvent.input(screen.getByRole("textbox"), { target: { textContent: "Next request" } });
+      recoveryFailure = new TypeError("Load failed");
+      const state = Promise.withResolvers<NativeAgentSessionStateUpdate>();
+      const transcript = Promise.withResolvers<NativeAgentTranscriptUpdate<TestMessage>>();
+      stateUpdates = [() => state.promise];
+      transcriptUpdates = [() => transcript.promise];
+      fallbackStateRead = failedRead;
+      const stateBefore = stateInputs.length;
+      const transcriptBefore = transcriptInputs.length;
+      fireEvent.click(retry);
+      await waitFor(() => {
+        expect(stateInputs.length).toBeGreaterThan(stateBefore);
+        expect(transcriptInputs.length).toBeGreaterThan(transcriptBefore);
+      });
+      const failure = failedRead();
+      const snapshot = transcriptSnapshot("t2", [message("m", "Completed")]);
+      await act(async () => {
+        if (order === "state failure first") {
+          state.resolve(await failure);
+          await Promise.resolve();
+          transcript.resolve(snapshot);
+        } else {
+          transcript.resolve(snapshot);
+          await Promise.resolve();
+          state.resolve(await failure);
+        }
+      });
+      // Nothing authoritative said the steer was released: Send stays visible
+      // and paused, and the failed read can be retried.
+      const readRetry = await screen.findByRole("button", { name: "Retry" });
+      expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
+      if (order === "state failure first") {
+        // The transcript snapshot carries no record, and a transcript grants
+        // no Retry or Discard. Only the pause survives it.
+        expect(screen.queryByRole("button", { name: "Retry steer" }) === null).toBe(true);
+      }
+      expect(dispatched).toEqual([]);
+      fallbackStateRead = async () => stateSnapshot("released");
+      fireEvent.click(readRetry);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(false),
+      );
+      expect(currentDraft().text).toBe("Next request");
+      expect(dispatched).toEqual([]);
+    },
+  );
+
+  test("an unconfirmed new turn for a missed steer keeps its explanation", async () => {
+    const { clock } = installFakeReadCoordinator();
+    transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Completed")])];
+    fallbackStateRead = parkedSteer("steer-1", undefined, "idle");
+    renderTab();
+    const retry = await screen.findByRole("button", { name: "Retry steer" });
+    const explanation =
+      "The steering instruction was sent as a new turn and is still being reconciled.";
+    retryAnswer = async () => ({ outcome: "unknown", requestId: "turn-b", error: explanation });
+    // The steer settled and its replacement turn is the request parked now.
+    fallbackStateRead = async () =>
+      stateSnapshot("parked-turn-b", {
+        turn: { phase: "running" },
+        recoverableDispatch: {
+          kind: "prompt",
+          requestId: "turn-b",
+          createdAt: "2026-12-01T00:00:01Z",
+        },
+      });
+    fireEvent.click(retry);
+    await screen.findByText(explanation);
+    expect(screen.getByRole("button", { name: "Retry send" })).toBeTruthy();
+    fallbackStateRead = async () => stateSnapshot("released", { turn: { phase: "running" } });
+    await pollUntil(clock, () => expect(screen.queryByText(explanation) === null).toBe(true));
+  });
+
+  test("a refused new turn for a missed steer stays visible once the steer clears", async () => {
+    installFakeReadCoordinator();
+    transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Completed")])];
+    fallbackStateRead = parkedSteer("steer-1", undefined, "idle");
+    renderTab();
+    const retry = await screen.findByRole("button", { name: "Retry steer" });
+    fireEvent.input(screen.getByRole("textbox"), { target: { textContent: "Next request" } });
+    const refusal =
+      "The steering instruction missed its turn and could not be sent as a new turn: bad request";
+    retryAnswer = async () => ({ outcome: "rejected", error: refusal });
+    fallbackStateRead = async () => stateSnapshot("released");
+    fireEvent.click(retry);
+    await screen.findByText(refusal);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(false),
+    );
+    expect(currentDraft().text).toBe("Next request");
+    expect(dispatched).toEqual([]);
+  });
+
+  test("a stale retry answer is dropped once another client resolved the request", async () => {
+    installFakeReadCoordinator();
+    transcriptUpdates = [async () => transcriptSnapshot("t", [message("m", "Completed")])];
+    fallbackStateRead = parkedSteer("steer-1", undefined, "idle");
+    renderTab();
+    const retry = await screen.findByRole("button", { name: "Retry steer" });
+    fireEvent.input(screen.getByRole("textbox"), { target: { textContent: "Next request" } });
+    const stale = "There is no recoverable dispatch for this session";
+    retryAnswer = async () => {
+      // Another client discarded the steer before the backend read it.
+      fallbackStateRead = async () => stateSnapshot("released");
+      return { outcome: "rejected", error: stale, stale: true };
+    };
+    fireEvent.click(retry);
+    const send = await screen.findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send.hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByText(stale) === null).toBe(true);
+    expect(currentDraft().text).toBe("Next request");
+    expect(currentDraft().submissionError).toBeUndefined();
+    expect(dispatched).toEqual([]);
   });
 
   test("Retry refreshes a parked steer without re-adopting or sending the draft", async () => {

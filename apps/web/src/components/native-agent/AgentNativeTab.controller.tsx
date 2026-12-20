@@ -338,13 +338,19 @@ function presentCarrierRow(message: NativeMessage): NativeMessage {
 }
 const EMPTY_DISMISSED_NOTICE_IDS: string[] = [];
 
-function recoveryFailureMessage(action: "retry" | "discard", error: unknown): string {
+/** Safari and Chromium report a lost fetch with no detail about the request. */
+function isTransportFailure(error: unknown): boolean {
   const detail = error instanceof Error ? error.message : String(error);
-  // Safari and Chromium give a bare fetch failure with no indication of which
-  // message it concerns. Preserve more specific errors returned by the backend.
-  const hint = /^(load failed|failed to fetch|fetch failed)$/i.test(detail)
+  return /^(load failed|failed to fetch|fetch failed)$/i.test(detail);
+}
+
+function recoveryFailureMessage(action: "retry" | "discard", error: unknown): string {
+  // Preserve more specific errors returned by the backend.
+  const hint = isTransportFailure(error)
     ? "Check your connection and try again."
-    : detail;
+    : error instanceof Error
+      ? error.message
+      : String(error);
   return `Could not confirm the ${action}. ${hint}`;
 }
 
@@ -583,6 +589,12 @@ export function SharedNativeAgentController({
     requestId: string;
     error?: string;
   } | null>(null);
+  // A newer composer error replaces older recovery feedback: a command allowed
+  // while a request is parked must still show why it failed.
+  const showComposerError = useCallback((error: string) => {
+    setDispatchFeedback(null);
+    setSendError(error);
+  }, []);
   const [retryingRead, setRetryingRead] = useState<Promise<unknown> | null>(null);
   const showReadProgress = useDelayedFlag(retryingRead !== null, { delayMs: 200 });
   const showDispatchProgress = useDelayedFlag(isResolvingDispatch, {
@@ -1918,6 +1930,33 @@ export function SharedNativeAgentController({
    */
   const recoverableDispatch = projection?.recoverableDispatch;
   /*
+   * The last parked request an authoritative read reported for this
+   * conversation. A failed state read revokes the authority to act on it, and a
+   * transcript snapshot meanwhile carries no record at all, but neither shows
+   * the request was released. Keep sending visibly paused until a fresh read
+   * resolves it. This grants no Retry or Discard: those need current state.
+   */
+  const [heldDispatch, setHeldDispatch] = useState<{
+    sessionId: string | undefined;
+    requestId: string;
+  } | null>(null);
+  const dispatchSessionId = projection?.sessionId;
+  if (sessionStateAuthoritative) {
+    const requestId = recoverableDispatch?.requestId;
+    if (requestId === undefined) {
+      if (heldDispatch !== null) setHeldDispatch(null);
+    } else if (
+      heldDispatch?.requestId !== requestId ||
+      heldDispatch.sessionId !== dispatchSessionId
+    ) {
+      setHeldDispatch({ sessionId: dispatchSessionId, requestId });
+    }
+  } else if (heldDispatch !== null && heldDispatch.sessionId !== dispatchSessionId) {
+    setHeldDispatch(null);
+  }
+  const deliveryPending =
+    Boolean(recoverableDispatch) || (!sessionStateAuthoritative && heldDispatch !== null);
+  /*
    * A parked dispatch whose acknowledgement was lost is usually resolved by the
    * backend confirming it against the provider's own journal moments later.
    * Until that window elapses the record only keeps the composer locked; it is
@@ -2503,20 +2542,20 @@ export function SharedNativeAgentController({
         const latestSubmit = latestSubmitRef.current;
         if (!mounted || !latestSubmit || lifetime !== composerLifetimeRef.current) return false;
         if (committedTranscriptRef.current.sessionId !== projectedSessionId) {
-          setSendError(
+          showComposerError(
             "The conversation changed while updating settings. Review the draft and send again.",
           );
           return false;
         }
         if (!sameSubmittedDraft(pendingDraft, currentDraft())) {
-          setSendError("The draft changed while updating settings. Review it and send again.");
+          showComposerError("The draft changed while updating settings. Review it and send again.");
           return false;
         }
         return latestSubmit(text, requestId, preparedPrompt, modeOverride, submitOptions);
       }
       // The draft stays: this says why Enter did nothing, and nothing is sent.
       if (sendingHeldReason !== undefined) {
-        setSendError(sendingHeldReason);
+        showComposerError(sendingHeldReason);
         return false;
       }
       // A prompt with a stable id must not be queued: the queue carries no id,
@@ -2536,7 +2575,8 @@ export function SharedNativeAgentController({
         if (!clearSentDraft(sessionKey)) discardProvisionalDraft();
       };
       const reportSendError = (error: string | null) => {
-        setSendError(error);
+        if (error === null) setSendError(null);
+        else showComposerError(error);
         if (launchRequestId === undefined || currentDraft().requestId === launchRequestId)
           updateDraft(sessionKey, { submissionError: error ?? undefined });
       };
@@ -3305,6 +3345,7 @@ export function SharedNativeAgentController({
       sendingHeldReason,
       controlsPending,
       controlsSettled,
+      showComposerError,
     ],
   );
   useEffect(() => {
@@ -4671,7 +4712,7 @@ export function SharedNativeAgentController({
     sendingHeldReason,
     authenticationRequired,
     sendLocked: sendLockedByState,
-    deliveryPending: Boolean(recoverableDispatch),
+    deliveryPending,
     canQueue,
     isRunning,
     capabilities: projection?.capabilities,
@@ -4863,34 +4904,59 @@ export function SharedNativeAgentController({
               if (isResolvingDispatch) return;
               setDispatchFeedback(null);
               setResolvingDispatch("retry");
-              void retryRecoverableDispatch(actionableDispatch.requestId)
-                .then((outcome) => {
+              const clicked = actionableDispatch;
+              void retryRecoverableDispatch(clicked.requestId)
+                .then((result) => {
+                  if (result.status === "changed") return;
+                  if (result.status === "failed") {
+                    // The retry may have run. Only a backend answer, not a
+                    // lost response, is worth showing once the request is gone.
+                    if (!result.released) {
+                      setDispatchFeedback({
+                        requestId: clicked.requestId,
+                        error: recoveryFailureMessage("retry", result.error),
+                      });
+                    } else if (!isTransportFailure(result.error)) {
+                      showComposerError(recoveryFailureMessage("retry", result.error));
+                    }
+                    return;
+                  }
+                  const outcome = result.value;
                   if (outcome.outcome === "accepted") {
-                    if (actionableDispatch.kind !== "steer") {
-                      clearConfirmedDraft(actionableDispatch.requestId);
+                    if (clicked.kind !== "steer") {
+                      clearConfirmedDraft(clicked.requestId);
                     }
                     setSendError(null);
-                    removeOptimisticRequest(actionableDispatch.requestId);
+                    removeOptimisticRequest(clicked.requestId);
                   } else if (outcome.outcome === "rejected") {
                     if (outcome.requestIdRetired) {
                       // The backend resolved the card. Keep the text, but under
                       // a new id, so sending it again can actually run it.
-                      releaseRetiredRequestId(actionableDispatch.requestId, outcome.error);
-                      removeOptimisticRequest(actionableDispatch.requestId);
+                      releaseRetiredRequestId(clicked.requestId, outcome.error);
+                      removeOptimisticRequest(clicked.requestId);
+                      setSendError(outcome.error);
+                    } else if (outcome.stale) {
+                      // Another client resolved or replaced this request first.
+                      // Say so only while it still shows; never on the draft.
+                      if (!result.released) {
+                        setDispatchFeedback({ requestId: clicked.requestId, error: outcome.error });
+                      }
+                    } else {
+                      // A definitive answer to this retry: it stays visible
+                      // even once the request no longer blocks the session.
+                      showComposerError(outcome.error);
                     }
-                    setSendError(outcome.error);
                   } else {
+                    // A missed steer retried as a new turn is parked under the
+                    // new turn's id; the explanation belongs to that request.
                     setDispatchFeedback({
-                      requestId: actionableDispatch.requestId,
+                      requestId: outcome.requestId || clicked.requestId,
                       error: outcome.error ?? "Delivery is still unconfirmed.",
                     });
                   }
                 })
                 .catch((error: unknown) => {
-                  setDispatchFeedback({
-                    requestId: actionableDispatch.requestId,
-                    error: recoveryFailureMessage("retry", error),
-                  });
+                  showComposerError(recoveryFailureMessage("retry", error));
                 })
                 .finally(() => setResolvingDispatch(null));
             }}
@@ -4910,16 +4976,26 @@ export function SharedNativeAgentController({
               if (isResolvingDispatch) return;
               setDispatchFeedback(null);
               setResolvingDispatch("discard");
-              void discardRecoverableDispatch(actionableDispatch.requestId)
-                .then(() => {
-                  setSendError(null);
-                  removeOptimisticRequest(actionableDispatch.requestId);
+              const clicked = actionableDispatch;
+              void discardRecoverableDispatch(clicked.requestId)
+                .then((result) => {
+                  if (result.status === "changed") return;
+                  if (result.status === "answered" || result.released) {
+                    // Discarded, even if the reply was lost: a fresh read no
+                    // longer holds the request. Its provisional row goes, so a
+                    // later prompt's echo cannot be matched to it. A provider
+                    // echo of the prompt itself stays in the transcript.
+                    setSendError(null);
+                    removeOptimisticRequest(clicked.requestId);
+                    return;
+                  }
+                  setDispatchFeedback({
+                    requestId: clicked.requestId,
+                    error: recoveryFailureMessage("discard", result.error),
+                  });
                 })
                 .catch((error: unknown) => {
-                  setDispatchFeedback({
-                    requestId: actionableDispatch.requestId,
-                    error: recoveryFailureMessage("discard", error),
-                  });
+                  showComposerError(recoveryFailureMessage("discard", error));
                 })
                 .finally(() => setResolvingDispatch(null));
             }}

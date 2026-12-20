@@ -1,3 +1,4 @@
+import { TICKET_PRIORITY, TICKET_PRIORITIES } from "@orkestrator/protocol/ticket-priority";
 import { LeafNodeMail, emptyNodeMailState } from "./nodes/node-mail.js";
 import {
   COORDINATOR_WORKSPACE_VERSION,
@@ -1848,6 +1849,7 @@ describe("agent Kanban tools", () => {
       name: "create_ticket",
       arguments: {
         title: "  Agent tools  ",
+        priority: "critical",
         description: "Let agents maintain the board.",
         acceptanceCriteria: "Reads and writes are project scoped.",
         status: "in-progress",
@@ -1860,13 +1862,15 @@ describe("agent Kanban tools", () => {
     };
     expect(ticket).toMatchObject({
       title: "Agent tools",
+      priority: "critical",
       status: "in-progress",
     });
 
     const updated = await rpc(connection.url, connection.token, "tools/call", {
       name: "update_ticket",
-      arguments: { ticketId: ticket.id, status: "review" },
+      arguments: { ticketId: ticket.id, status: "review", priority: "low" },
     });
+    expect(updated.body.result?.structuredContent?.ticket).toMatchObject({ priority: "low" });
     expect((updated.body.result!.structuredContent!.ticket as { status: string }).status).toBe(
       "review",
     );
@@ -2046,6 +2050,11 @@ describe("agent Kanban tools", () => {
     const tools = listed.body.result?.tools as Array<{ name: string; inputSchema: any }>;
     const create = tools.find((tool) => tool.name === "create_ticket")!.inputSchema;
     const update = tools.find((tool) => tool.name === "update_ticket")!.inputSchema;
+    expect(create.properties.priority.enum).toEqual(TICKET_PRIORITIES);
+    for (const { criteria } of Object.values(TICKET_PRIORITY))
+      expect(create.properties.priority.description).toContain(criteria);
+    expect(update.properties.priority.enum).toEqual(TICKET_PRIORITIES);
+    expect(update.properties.priority.description).toContain("create_ticket");
     expect(create.properties.sections.properties.acceptanceCriteria).toBeDefined();
     expect(update.properties.sections.properties).toBeUndefined();
     expect(update.properties.sections.description).toContain("create_ticket");
@@ -2083,6 +2092,8 @@ describe("agent Kanban tools", () => {
     const ticket = await storage.kanban.addKanbanTask("project-1", "Valid", "");
     const invalidCalls = [
       { name: "create_ticket", arguments: { title: "" } },
+      { name: "create_ticket", arguments: { title: "Test", priority: "urgent" } },
+      { name: "update_ticket", arguments: { ticketId: ticket.id, priority: "urgent" } },
       { name: "create_ticket", arguments: { title: "x".repeat(501) } },
       {
         name: "create_ticket",

@@ -20,6 +20,7 @@ const examples: [KanbanTask["status"], string, string][] = [
 const tasks: KanbanTask[] = examples.map(([status, title, summary], order) => ({
   projectId,
   id: String(order),
+  priority: ([undefined, "very-high", "high", "low"] as const)[order],
   ticketNumber: `ork-${1245 + order}`,
   order,
   status,
@@ -84,10 +85,16 @@ export function installTicketViewsFixture() {
   }
   window.orkestrator = {
     invoke: async (command: string, args: Record<string, unknown> = {}) => {
-      // A card dragged to another column: answer the move with the ticket in it.
+      // Reflect board moves and priority changes on the returned ticket.
       if (command === "update_kanban_task") {
         const task = tasks.find((candidate) => candidate.id === args.taskId);
-        return task && { ...task, status: (args.status as KanbanTask["status"]) ?? task.status };
+        return (
+          task && {
+            ...task,
+            priority: args.priority ?? task.priority,
+            status: (args.status as KanbanTask["status"]) ?? task.status,
+          }
+        );
       }
       if (command === "list_feature_agents") return [{ agent: "codex", tier: "enforced" }];
       const plans = command === "get_feature_plans";

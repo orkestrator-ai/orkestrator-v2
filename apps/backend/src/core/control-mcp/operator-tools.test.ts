@@ -453,26 +453,39 @@ describe("operator tools over public actions", () => {
       requestId: "ticket-1",
       projectId: harness.projectId,
       title: "Investigate",
+      priority: "very-high",
       description: "Details",
     });
     const ticket = (created.structuredContent as { ticket: { id: string } }).ticket;
     expect(created.structuredContent).toMatchObject({
-      ticket: { title: "Investigate", description: "Details", status: "backlog", commentCount: 0 },
+      ticket: {
+        title: "Investigate",
+        priority: "very-high",
+        description: "Details",
+        status: "backlog",
+        commentCount: 0,
+      },
       receipt: { action: "ticket.create", requestId: "ticket-1" },
     });
     const replay = await harness.call(harness.defaultToken, "create_ticket", {
       requestId: "ticket-1",
       projectId: harness.projectId,
       title: "Investigate",
+      priority: "very-high",
       description: "Details",
     });
     expect((replay.structuredContent as { ticket: { id: string } }).ticket.id).toBe(ticket.id);
     expect(await harness.harness.storage.kanban.getKanbanTasks(harness.projectId)).toHaveLength(1);
 
-    const update = { projectId: harness.projectId, ticketId: ticket.id, status: "done" };
+    const update = {
+      projectId: harness.projectId,
+      ticketId: ticket.id,
+      priority: "low",
+      status: "done",
+    };
     const updated = await harness.call(harness.defaultToken, "update_ticket", update);
     expect(updated.structuredContent).toMatchObject({
-      ticket: { id: ticket.id, status: "done" },
+      ticket: { id: ticket.id, priority: "low", status: "done" },
       receipt: { action: "ticket.update", requestId: expect.stringMatching(/^update-ticket-/) },
     });
 

@@ -1,3 +1,4 @@
+import { normalizeKanbanTask } from "../storage/kanban-board.js";
 import { registrarFrom } from "./registry-contracts.js";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -23,6 +24,52 @@ const check = {
 const entry = { id: "ac-1", text: "Criterion", check };
 
 describe("Kanban content commands", () => {
+  test("priority defaults to Medium and survives unrelated changes without rewriting the body", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const context = { storage } as never;
+      const create = commands.get("add_kanban_task")!;
+      const update = commands.get("update_kanban_task")!;
+      const input = {
+        projectId: "project-1",
+        title: "Report",
+        description: "Keep this",
+        requestId: "priority",
+      };
+      const task = (await create(input, context)) as Awaited<
+        ReturnType<typeof storage.kanban.addKanbanTask>
+      >;
+      expect(task.priority).toBe("medium");
+      const { priority: _priority, ...legacy } = task;
+      expect(normalizeKanbanTask(legacy).priority).toBe("medium");
+      await expect(
+        Promise.resolve().then(() => create({ ...input, priority: "high" }, context)),
+      ).rejects.toThrow("different arguments");
+      const { id: taskId } = task;
+      for (const priority of ["critical", "very-high", "high", "medium", "low", "very-low"]) {
+        expect(await update({ taskId, priority }, context)).toMatchObject({
+          priority,
+          sections: task.sections,
+          order: task.order,
+        });
+      }
+      expect(await update({ taskId, title: "Revised" }, context)).toMatchObject({
+        priority: "very-low",
+      });
+      for (const priority of [null, "urgent", 1, ""]) {
+        await expect(
+          Promise.resolve().then(() => update({ taskId, priority }, context)),
+        ).rejects.toThrow();
+      }
+      expect(await storage.kanban.getKanbanTask(taskId)).toMatchObject({
+        priority: "very-low",
+        description: "Keep this",
+      });
+      expect(
+        await create({ ...input, requestId: "another", priority: "critical" }, context),
+      ).toMatchObject({ priority: "critical" });
+    });
+  });
+
   test.each([
     ["oversized array", { taskId: "task", checks: Array(101).fill(entry) }],
     ["missing array", { taskId: "task" }],

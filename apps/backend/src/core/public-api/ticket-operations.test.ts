@@ -30,6 +30,7 @@ async function draft() {
     namespace,
     requestId: "create-once",
     title: "Complete",
+    priority: "very-high" as const,
     description: "Text",
     acceptanceCriteria: "- check",
     images: [image],
@@ -46,11 +47,15 @@ test("two clients, a discarded acknowledgement, reload and restart recover one c
   expect(tasks).toHaveLength(2);
   const task = tasks.find((t) => t.id === latest.operation?.ticketId)!;
   expect(task.description).toBe(input.description);
+  expect(task.priority).toBe(input.priority);
   expect(task.acceptanceCriteria).toBe(input.acceptanceCriteria);
   expect(task.images).toHaveLength(1);
   expect(await build.harness.storage.kanban.getKanbanImageData(task.images[0]!.id)).toBeTruthy();
   build = await build.restart();
   expect(await call("create_complete_ticket", input)).toEqual(latest);
+  await expect(call("create_complete_ticket", { ...input, priority: "low" })).rejects.toThrow(
+    "different",
+  );
   await expect(call("create_complete_ticket", { ...input, title: "Different" })).rejects.toThrow(
     "different",
   );

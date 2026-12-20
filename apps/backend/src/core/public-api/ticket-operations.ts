@@ -413,7 +413,12 @@ const create: MutationActionHandler<Create> = {
             projectId,
             title.trim(),
             description,
-            { acceptanceCriteria, images, requestId: operation.operationId },
+            {
+              acceptanceCriteria,
+              images,
+              requestId: operation.operationId,
+              ...(input.priority ? { priority: input.priority } : {}),
+            },
           );
           ticketId = task.id;
           if (!build)

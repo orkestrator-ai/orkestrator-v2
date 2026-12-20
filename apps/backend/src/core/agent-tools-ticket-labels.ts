@@ -34,8 +34,7 @@ export function registerAgentTicketLabelTools(
       "list_ticket_labels",
       {
         title: "List Kanban ticket labels",
-        description:
-          "List the labels tickets in the current project can carry: its label catalogue and every label in use, with ticketCount.",
+        description: "List project and in-use labels with ticketCount.",
         inputSchema: toolInput(Schema.Struct({})),
         annotations: {
           readOnlyHint: true,
@@ -55,8 +54,7 @@ export function registerAgentTicketLabelTools(
     "create_ticket_label",
     {
       title: "Create a Kanban ticket label",
-      description:
-        "Add a label to the current project's catalogue so tickets can use it. An existing name (any case) is kept, taking a color or description given here.",
+      description: "Create a project label or update its color or description.",
       inputSchema: toolInput(
         Schema.Struct({
           name: ticketLabelNameField,
@@ -88,8 +86,7 @@ export function registerAgentTicketLabelTools(
     "set_ticket_label",
     {
       title: "Add or remove a ticket label",
-      description:
-        "Add one label to a Kanban ticket in the current project, or remove it with present false. A name the project already uses keeps its spelling; a new name starts a label.",
+      description: "Add or remove one ticket label. Reuse existing spelling.",
       inputSchema: toolInput(
         Schema.Struct({
           ticketId: str({ trim: true, min: 1, max: 200 }),

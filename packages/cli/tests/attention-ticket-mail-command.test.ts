@@ -156,6 +156,8 @@ describe("orkestrator ticket and mail", () => {
       "Fix login",
       "--criteria",
       "Redirects home",
+      "--priority",
+      "very-high",
       "--status",
       "backlog",
       "--request-id",
@@ -170,6 +172,7 @@ describe("orkestrator ticket and mail", () => {
       projectId: "project-1",
       title: "Fix login",
       acceptanceCriteria: "Redirects home",
+      priority: "very-high",
       status: "backlog",
     });
     expect((sent.request as { requestId: string }).requestId).toBe("ticket-key");
@@ -178,6 +181,9 @@ describe("orkestrator ticket and mail", () => {
     expect(missing.code).toBe(2);
     const badStatus = await box.run(["ticket", "update", "t-1", "--project", "p", "--status", "x"]);
     expect(badStatus.code).toBe(2);
+    expect(
+      (await box.run(["ticket", "update", "t-1", "--project", "p", "--priority", "urgent"])).code,
+    ).toBe(2);
   });
 
   test("ticket labels: --label on create and update, label, label-create and labels", async () => {

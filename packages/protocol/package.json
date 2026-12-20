@@ -26,6 +26,7 @@
     "./agent-activity": "./src/agent-activity.ts",
     "./auto-pipeline-tool": "./src/auto-pipeline-tool.ts",
     "./suborks": "./src/suborks.ts",
+    "./ticket-priority": "./src/ticket-priority.ts",
     "./ticket-labels": "./src/ticket-labels.ts",
     "./kanban-list-row": "./src/kanban-list-row.ts",
     "./ticket-sections": "./src/ticket-sections.ts",

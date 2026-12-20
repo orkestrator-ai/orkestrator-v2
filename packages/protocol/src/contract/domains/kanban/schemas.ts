@@ -21,6 +21,7 @@
  *
  * Browser-safe.
  */
+import { TICKET_PRIORITIES } from "../../../ticket-priority.js";
 import * as Schema from "effect/Schema";
 import type { FeaturePlanningRecord } from "../../../feature-planning.js";
 import type { TicketLabelDefinition, TicketLabelSummary } from "../../../ticket-labels.js";
@@ -81,6 +82,7 @@ export const KanbanTaskSchema = openRecord({
   acceptanceCriteria: Schema.optional(Schema.String),
   // `TicketKind`; the backend always sends it (optional here for the contract ratchet).
   kind: optionalString,
+  priority: Schema.optionalKey(Schema.Literals(TICKET_PRIORITIES)),
   // `TicketSections`; the backend always sends them (optional here for the contract ratchet).
   sections: Schema.optional(OpenObject),
   sectionsBasis: optionalString,

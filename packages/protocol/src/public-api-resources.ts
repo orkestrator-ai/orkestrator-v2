@@ -834,6 +834,7 @@ export interface PublicAggregateAttentionPage {
 // Tickets
 
 export interface PublicTicketSummary {
+  priority?: import("./ticket-priority.js").TicketPriority;
   /** Board-local display number. Use id for operations and cross-node references. */
   ticketNumber?: string;
   updatedAt?: string;

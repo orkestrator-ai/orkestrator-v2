@@ -1,3 +1,4 @@
+import { TicketPriorityBadge } from "./TicketPriority";
 import { memo, useRef, useEffect } from "react";
 import { useDraggable } from "@dnd-kit/core";
 import {
@@ -344,9 +345,14 @@ export const KanbanCard = memo(function KanbanCard({
     <>
       {" "}
       <div className="min-w-0">
-        {task.ticketNumber && (
-          <div className="mb-1 font-mono text-xs text-muted-foreground">{task.ticketNumber}</div>
-        )}
+        <div className="mb-1 flex items-center justify-between gap-2">
+          {task.ticketNumber && (
+            <span className="truncate font-mono text-xs text-muted-foreground">
+              {task.ticketNumber}
+            </span>
+          )}
+          <TicketPriorityBadge priority={task.priority} />
+        </div>
         <div className="flex items-start justify-between gap-2">
           <h4
             title={task.title}

@@ -1,3 +1,8 @@
+import {
+  DEFAULT_TICKET_PRIORITY,
+  TICKET_PRIORITIES,
+  TICKET_PRIORITY_GUIDANCE,
+} from "@orkestrator/protocol/ticket-priority";
 import type {
   PublicPage,
   PublicTicketDetail,
@@ -58,6 +63,12 @@ const TEXT_FIELD_OPTIONS: OptionSpec[] = [
     description: "Acceptance criteria.",
   },
   {
+    name: "priority",
+    kind: "string",
+    valueName: "LEVEL",
+    description: TICKET_PRIORITY_GUIDANCE,
+  },
+  {
     name: "kind",
     kind: "string",
     valueName: "KIND",
@@ -106,6 +117,9 @@ async function ticketFields(
   }
   return {
     ...(stringOption(options, "title") !== undefined ? { title: options.title } : {}),
+    ...(options.priority !== undefined
+      ? { priority: oneOf(options.priority, TICKET_PRIORITIES, "--priority") }
+      : {}),
     ...(options.kind !== undefined ? { kind: oneOf(options.kind, KINDS, "--kind") } : {}),
     ...(sections !== undefined ? { sections } : {}),
     ...(description !== undefined ? { description } : {}),
@@ -132,10 +146,11 @@ function ticketLabelsField(options: Record<string, unknown>): { labels?: string[
 
 function ticketRows(tickets: PublicTicketSummary[]): string[] {
   return table(
-    ["ID", "STATUS", "TITLE", "COMMENTS", "LABELS"],
+    ["ID", "STATUS", "PRIORITY", "TITLE", "COMMENTS", "LABELS"],
     tickets.map((ticket) => [
       ticket.id,
       ticket.status,
+      ticket.priority ?? DEFAULT_TICKET_PRIORITY,
       ticket.title,
       String(ticket.commentCount),
       (ticket.labels ?? []).join(", "),
@@ -169,6 +184,7 @@ function ticketLines(ticket: PublicTicketDetail): string[] {
       ["project", ticket.projectId],
       ["status", ticket.status],
       ["title", ticket.title],
+      ["priority", ticket.priority ?? DEFAULT_TICKET_PRIORITY],
       ["kind", ticket.kind ?? "feature"],
       ["environment", ticket.environmentId],
       ["pr", ticket.pr.url],
@@ -305,7 +321,8 @@ export const ticketCommands: CommandSpec[] = [
   {
     path: ["ticket", "update"],
     action: "ticket.update",
-    summary: "Change a ticket's title, kind, sections, description, criteria, labels or column.",
+    summary:
+      "Change a ticket's title, priority, kind, sections, description, criteria, labels or column.",
     positionals: [{ name: "ticket", required: true }],
     options: [
       PROJECT_OPTION,

@@ -14,6 +14,19 @@ function overlaps(a: string, b: string): boolean {
   return inside(a, b) || inside(b, a);
 }
 
+/**
+ * A runtime restart refused or superseded this work. Nothing was dispatched,
+ * so it is retryable: a workflow observing an existing turn backs off and
+ * reconnects instead of failing the branch.
+ */
+export class BackendRestartingError extends Error {
+  readonly retryable = true;
+  constructor(message = "The agent backend is restarting. Try again when it finishes.") {
+    super(message);
+    this.name = "BackendRestartingError";
+  }
+}
+
 /** Counts one hold on `key` and returns its idempotent release. */
 function hold<K>(counts: Map<K, number>, key: K, onIdle?: (key: K) => void): () => void {
   counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -267,7 +280,7 @@ export class EnvironmentMutationFence {
   assertNotMoving(environmentId: string | undefined): void {
     const restart = environmentId && this.restarting.get(environmentId);
     if (restart && this.restartOwner.getStore() !== restart)
-      throw new Error("The backend is restarting. Try again when it finishes.");
+      throw new BackendRestartingError("The backend is restarting. Try again when it finishes.");
     if (environmentId && this.recoveryPending.has(environmentId))
       throw new Error(
         "Move recovery is pending. Restart Orkestrator before editing or starting work in this environment.",
@@ -279,7 +292,7 @@ export class EnvironmentMutationFence {
 
   assertAcceptsAgentWork(environmentId: string): void {
     if (this.restarting.has(environmentId))
-      throw new Error(
+      throw new BackendRestartingError(
         "The backend is restarting. The prompt was not sent. Try again when it finishes.",
       );
     if (this.closingTabs.has(environmentId))

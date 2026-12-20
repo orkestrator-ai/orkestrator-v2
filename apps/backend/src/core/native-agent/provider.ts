@@ -228,6 +228,18 @@ const workflowBridges = new Map<
   }
 >();
 
+/**
+ * A runtime restart retires every shared workflow transport for the
+ * environment. A provider still leased from the old generation keeps its own
+ * entry (and the dead address with it); a provider created afterwards starts a
+ * fresh entry from its own, newly resolved connection.
+ */
+export function detachWorkflowBridges(environmentId: string): void {
+  for (const key of Array.from(workflowBridges.keys())) {
+    if (key.slice(key.indexOf(":") + 1) === environmentId) workflowBridges.delete(key);
+  }
+}
+
 export function workflowBridgeRunning(environmentId: string, agent: string): boolean {
   return [...(workflowBridges.get(`${agent}:${environmentId}`)?.observers ?? [])].some((running) =>
     running(),
@@ -287,13 +299,16 @@ export function createNativeAgentProvider(
     const dispose = provider.dispose?.bind(provider);
     provider.dispose = () => {
       observers.delete(siblingTurnRunning);
-      if (!observers.size) workflowBridges.delete(bridgeKey);
+      // A late disposal of a retired generation never removes its successor.
+      if (!observers.size && workflowBridges.get(bridgeKey) === shared)
+        workflowBridges.delete(bridgeKey);
       dispose?.();
     };
     if (dependencies.refreshConnection) {
       const refresh = async () => {
         if (shared.refreshing) await shared.refreshing;
         if (!bridgeRunning()) {
+          // A detached (retired) entry only ever updates itself, never its successor.
           shared.refreshing = (async () => {
             shared.connection = await dependencies.refreshConnection!();
           })();

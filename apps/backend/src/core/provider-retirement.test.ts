@@ -1,3 +1,4 @@
+import { BackendRestartingError } from "./environments/replacement-fence.js";
 import { expect, test } from "bun:test";
 import type { BuildPipelineProvider } from "./build-pipeline/provider.js";
 import {
@@ -95,7 +96,11 @@ test("restart drops workflow clients and rejects an old connection that resolves
   resetWorkflowProviders("env", providers, creations);
   const replacement = await connect("env:claude", create);
   late.resolve(await create());
-  await expect(old).rejects.toThrow("replaced");
+  // Retryable, so an observing reviewer backs off and reconnects instead of failing.
+  const superseded = await old.catch((error: unknown) => error);
+  expect(superseded).toBeInstanceOf(BackendRestartingError);
+  expect((superseded as BackendRestartingError).retryable).toBe(true);
+  expect((superseded as Error).message).toContain("replaced");
   expect(providers.has("env:codex")).toBe(false);
   expect(providers.get("env:claude")).toBe(replacement);
   expect(providers.get("env:other:codex")).toBe(sibling);

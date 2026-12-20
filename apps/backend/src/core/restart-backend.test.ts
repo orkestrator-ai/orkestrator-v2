@@ -97,7 +97,9 @@ test("a local restart replaces all owned trees and cached providers, leaving a s
   } finally {
     end();
   }
-  expect(resetProviders.mock.calls).toEqual([[id]]);
+  // Once before teardown and again after the old runtime is down, so a lookup
+  // in between cannot keep the retired bridge.
+  expect(resetProviders.mock.calls).toEqual([[id], [id]]);
   expect(terminals.mock.calls).toEqual([[id]]);
   expect(terminate.mock.calls.map(([child]) => child)).toEqual([first, second]);
   expect(runtime.localServers.process("codex:" + id + "-other")).toBe(sibling);
@@ -126,6 +128,30 @@ test("an auxiliary shutdown failure is reported without leaving the stuck bridge
   runtime.environments.fence.beginAgentWork(id)();
 });
 
+test("an unverified local command worker fails the restart after the bridge is still replaced", async () => {
+  const { storage, runtime } = context;
+  const { id } = await storage.addEnvironment({
+    ...createEnvironment(projectId, { environmentType: "local" }),
+    worktreePath: harness.root,
+    status: "running",
+  });
+  own("codex:" + id, 1);
+  spyOn(storage.publicOperations, "listActivePublicOperations").mockRejectedValue(
+    new Error("store unavailable"),
+  );
+  let replaced = false;
+  await expect(
+    restartEnvironmentBackend(id, context, async () => {
+      replaced = true;
+      await storage.updateEnvironment(id, { status: "running" });
+    }),
+  ).rejects.toThrow("Exec workers could not be verified stopped");
+  expect(replaced).toBe(true);
+  expect(started.mock.calls).toEqual([[id, "codex"]]);
+  // The fence is released, so the user can retry.
+  runtime.environments.fence.beginAgentWork(id)();
+});
+
 test("the container restart drops checked addresses only for its owner before bringing providers up", async () => {
   const containerId = "0123456789abcdef";
   const { id } = await context.storage.addEnvironment({
@@ -148,6 +174,29 @@ test("the container restart drops checked addresses only for its owner before br
     expect(started).not.toHaveBeenCalled();
   });
   expect(started.mock.calls).toEqual([[id, "claude"]]);
+});
+
+test("a container restart brings back a bridge whose checked address expired or whose provider was evicted", async () => {
+  const containerId = "00112233aabbccdd";
+  const { id } = await context.storage.addEnvironment({
+    ...createEnvironment(projectId),
+    containerId,
+    status: "running",
+  });
+  const owner = dockerOwnerNamespace(context.storage.getDataDir());
+  await resolveContainerOwnership(containerId, context, {
+    run: async () => ({ stdout: owner + "\trunning", stderr: "" }),
+  });
+  const memo = context.runtime.localServers.containerConnections;
+  // A workflow-only bridge started long ago: its reuse entry is gone, and no
+  // native provider is cached for it.
+  memo.rememberStart("codex", containerId, { authToken: "t", hostPort: 4232 });
+  memo.forget("codex", containerId);
+  expect(memo.checked("codex", containerId)).toBeUndefined();
+  // A sibling container's bridge, and an agent never used here, stay untouched.
+  memo.rememberStart("pi", "ffeeddccbbaa9988", { authToken: "t", hostPort: 4233 });
+  await restartEnvironmentBackend(id, context, async () => {});
+  expect(started.mock.calls).toEqual([[id, "codex"]]);
 });
 
 test("the coordinator restart keeps the session and only retires the named conversation", async () => {

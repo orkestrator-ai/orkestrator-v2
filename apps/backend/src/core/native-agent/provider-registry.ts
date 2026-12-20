@@ -25,6 +25,7 @@ import {
   type NativeAgentServiceOptions,
 } from "./service-shared.js";
 import type { NativeAgentObservationBroker } from "./observation.js";
+import { BackendRestartingError } from "../environments/replacement-fence.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 
@@ -250,7 +251,8 @@ export class ProviderRegistry {
   }
 
   private assertCurrent(lookup: { environmentId: string }): void {
-    if (!this.lookups.has(lookup)) throw new Error("The agent backend restarted. Try again.");
+    if (!this.lookups.has(lookup))
+      throw new BackendRestartingError("The agent backend restarted. Try again.");
   }
 
   cached(cacheKey: string): NativeAgentRuntimeProvider | undefined {

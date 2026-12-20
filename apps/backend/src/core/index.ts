@@ -284,6 +284,7 @@ import {
 import { openCode2EnvironmentServer } from "./opencode2/container-server-lifecycle.js";
 import { openCode2WorkerMailbox } from "./opencode2/index.js";
 import { nativeRegistryPending, openCodeWorkflowDependencies } from "./native-agent/index.js";
+import { detachWorkflowBridges } from "./native-agent/provider.js";
 import {
   authenticatePipelineWorkerMailCapability,
   BuildPipelineActivity,
@@ -2243,6 +2244,7 @@ export class OrkestratorBackend {
       },
     });
     context.resetWorkflowProviders = (environmentId) => {
+      detachWorkflowBridges(environmentId);
       this.buildPipelines.resetProviders(environmentId);
       this.multiReviews.resetProviders(environmentId);
       this.graphAgents.providers.resetProviders(environmentId);

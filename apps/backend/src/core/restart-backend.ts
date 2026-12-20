@@ -8,6 +8,7 @@ import { cleanupEnvironmentTmux } from "./tmux/index.js";
 import { assertEnvironmentDeletionNotRequested, type CommandContext } from "./commands/index.js";
 import { assertDockerContainerOwned } from "./commands/environment.js";
 import { stopLocalServerUnlocked } from "./commands/local-server-lifecycle.js";
+import { stopEnvironmentExecWorkers } from "./public-api/exec-control.js";
 
 async function stopManagedTmux(id: string, context: CommandContext): Promise<void> {
   // A detached tmux session can outlive the backend that tracked it. Avoid
@@ -35,6 +36,7 @@ async function restartRuntime(
   context: CommandContext,
   agents: readonly BuildPipelineAgent[],
   replace: () => Promise<void>,
+  extraCleanup: () => Promise<void> = async () => {},
 ) {
   const { fence } = context.runtime.environments;
   await fence.withBackendRestart(id, async () => {
@@ -53,10 +55,15 @@ async function restartRuntime(
             throw new Error("A terminal process did not stop. Retry the restart.");
         }),
         stopManagedTmux(id, context),
+        extraCleanup(),
       ]);
       // A stuck auxiliary command must not prevent the bridge stop itself.
       context.resetWorkflowProviders?.(id);
       await replace();
+      // A workflow lookup that began between the reset above and the old
+      // runtime going down may have connected to it. Retire those too; their
+      // callers get a retryable error and reconnect to the replacement.
+      context.resetWorkflowProviders?.(id);
       const results = await Promise.allSettled(
         agents.map((agent) => context.nativeAgents?.startRuntimeProvider(id, agent)),
       );
@@ -84,9 +91,10 @@ export async function restartEnvironmentBackend(
   const agents = new Set(context.nativeAgents?.cachedAgents(id));
   if (environment.containerId) {
     await assertDockerContainerOwned(environment.containerId, context);
-    for (const agent of LOCAL_SERVER_KINDS) {
-      if (servers.containerConnections.checked(agent, environment.containerId)) agents.add(agent);
-    }
+    // Not the 2-second reuse memo or the evictable provider cache: every
+    // bridge kind a start brought up here dies with the container stop.
+    const started = new Set(servers.containerConnections.startedAgents(environment.containerId));
+    for (const agent of LOCAL_SERVER_KINDS) if (started.has(agent)) agents.add(agent);
   } else if (environment.environmentType === "local") {
     if (!environment.worktreePath || !(await pathExists(environment.worktreePath)))
       throw new Error("The local workspace is unavailable. Restore it before restarting.");
@@ -94,11 +102,22 @@ export async function restartEnvironmentBackend(
       if (servers.process(`${agent}:${id}`)) agents.add(agent);
     }
   }
-  await restartRuntime(id, context, Array.from(agents), async () => {
-    if (environment.containerId)
-      servers.containerConnections.forget(undefined, environment.containerId);
-    await stopAndStart();
-  });
+  await restartRuntime(
+    id,
+    context,
+    Array.from(agents),
+    async () => {
+      if (environment.containerId)
+        servers.containerConnections.forget(undefined, environment.containerId);
+      await stopAndStart();
+    },
+    // Local command workers are detached host processes the bridge stop cannot
+    // reach. A survivor is reported as a failed restart (after the replacement
+    // is still attempted) instead of writing to the worktree unseen.
+    environment.environmentType === "local" && !environment.containerId
+      ? () => stopEnvironmentExecWorkers(id, context, { requireStopped: true })
+      : undefined,
+  );
 }
 
 /** Coordinator tabs have independent process trees, credentials and session mappings. */

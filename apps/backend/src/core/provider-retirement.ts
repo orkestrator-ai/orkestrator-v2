@@ -1,5 +1,6 @@
 import { BUILD_PIPELINE_AGENTS } from "@orkestrator/protocol/build-pipeline";
 import type { BuildPipelineProvider } from "./build-pipeline/provider.js";
+import { BackendRestartingError } from "./environments/replacement-fence.js";
 
 interface ProviderLifetime {
   retain(): () => void;
@@ -124,7 +125,7 @@ export async function workflowProvider(
     const provider = managedProvider(raw);
     if (creations.get(key) !== creation) {
       retireProvider(provider);
-      throw new Error("The agent backend was replaced during connection.");
+      throw new BackendRestartingError("The agent backend was replaced during connection.");
     }
     providers.set(key, provider);
     return provider;

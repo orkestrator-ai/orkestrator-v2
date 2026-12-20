@@ -143,3 +143,56 @@ test("cached siblings and new providers adopt the replacement while its turn is 
     third?.dispose?.();
   }
 });
+
+test("a restart detaches the shared transport, so a held old provider never lends its retired address", async () => {
+  const { detachWorkflowBridges, workflowBridgeRunning } = await import("./provider.js");
+  const urls: string[] = [];
+  const fetchFor = (calls: string[]) =>
+    (async (url: unknown) => {
+      calls.push(String(url));
+      return Response.json({ status: "idle", sessionId: "session" });
+    }) as typeof fetch;
+  const old = createNativeAgentProvider(
+    { agent: "claude", baseUrl: "http://retired", authToken: "old" },
+    {
+      bridgeEnvironmentId: "restart-env",
+      refreshConnection: async () => ({
+        agent: "claude",
+        baseUrl: "http://retired",
+        authToken: "old",
+      }),
+      fetch: fetchFor([]),
+    },
+  );
+  let replacement: NativeAgentRuntimeProvider | undefined;
+  try {
+    // The old generation still has a turn running and a lease held.
+    await old.send("held", "work", { requestId: "held" });
+    expect(workflowBridgeRunning("restart-env", "claude")).toBe(true);
+    detachWorkflowBridges("restart-env");
+    replacement = createNativeAgentProvider(
+      { agent: "claude", baseUrl: "http://fresh", authToken: "new" },
+      {
+        bridgeEnvironmentId: "restart-env",
+        refreshConnection: async () => ({
+          agent: "claude",
+          baseUrl: "http://fresh",
+          authToken: "new",
+        }),
+        fetch: fetchFor(urls),
+      },
+    );
+    await replacement.status("next");
+    expect(urls[0]).toStartWith("http://fresh/");
+    // Releasing the old lease late leaves the replacement's entry in place.
+    old.dispose?.();
+    expect(workflowBridgeRunning("restart-env", "claude")).toBe(false);
+    await replacement.prepareDispatch!("next");
+    await replacement.send("next", "work", { requestId: "next" });
+    expect(workflowBridgeRunning("restart-env", "claude")).toBe(true);
+    expect(urls.every((url) => url.startsWith("http://fresh/"))).toBe(true);
+  } finally {
+    old.dispose?.();
+    replacement?.dispose?.();
+  }
+});

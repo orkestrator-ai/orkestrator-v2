@@ -101,6 +101,11 @@ export interface NativeAgentProjectionState {
   /** Hold mounted readers during a requested restart, then re-establish from storage. */
   restarting: ReadonlyMap<string, number>;
   withBackendRestart: <T>(environmentId: string, restart: () => Promise<T>) => Promise<T>;
+  /** One hold per target for a batch request, released together however it ends. */
+  withBackendRestarts: <T>(
+    environmentIds: readonly string[],
+    restart: () => Promise<T>,
+  ) => Promise<T>;
   projections: ReadonlyMap<string, NativeAgentSessionProjection>;
   projectionBytes: ReadonlyMap<string, number>;
   /**
@@ -327,24 +332,37 @@ function createNativeAgentProjectionState(
   set: StoreApi<NativeAgentProjectionState>["setState"],
   touchHistory: (sessionKey: string) => void,
 ): NativeAgentProjectionState {
-  return {
-    restarting: new Map(),
-    withBackendRestart: async (id, restart) => {
-      set((state) => ({
-        restarting: new Map(state.restarting).set(id, (state.restarting.get(id) ?? 0) + 1),
-      }));
-      try {
-        return await restart();
-      } finally {
-        set((state) => {
-          const restarting = new Map(state.restarting);
+  // Hold every target for the whole request. Mounted tabs pause their reads
+  // and re-adopt their saved sessions when the hold is released, whether the
+  // request succeeded or failed.
+  const withBackendRestarts = async <T>(
+    ids: readonly string[],
+    restart: () => Promise<T>,
+  ): Promise<T> => {
+    const targets = Array.from(new Set(ids));
+    set((state) => {
+      const restarting = new Map(state.restarting);
+      for (const id of targets) restarting.set(id, (restarting.get(id) ?? 0) + 1);
+      return { restarting };
+    });
+    try {
+      return await restart();
+    } finally {
+      set((state) => {
+        const restarting = new Map(state.restarting);
+        for (const id of targets) {
           const remaining = (restarting.get(id) ?? 1) - 1;
           if (remaining) restarting.set(id, remaining);
           else restarting.delete(id);
-          return { restarting };
-        });
-      }
-    },
+        }
+        return { restarting };
+      });
+    }
+  };
+  return {
+    restarting: new Map(),
+    withBackendRestart: (id, restart) => withBackendRestarts([id], restart),
+    withBackendRestarts: (ids, restart) => withBackendRestarts(ids, restart),
     projections: new Map(),
     projectionBytes: new Map(),
     projectionBytesTotal: 0,

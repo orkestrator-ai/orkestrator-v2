@@ -619,3 +619,23 @@ describe("native agent projection writes copy only what they change", () => {
     expect(appCommandStore(nativeAgentProjectionStore).getState()).toBe(state);
   });
 });
+
+describe("backend restart holds", () => {
+  test("a batch holds every target and releases them together when it fails", async () => {
+    const store = appCommandStore(nativeAgentProjectionStore);
+    const gate = Promise.withResolvers<void>();
+    const batch = store.getState().withBackendRestarts(["env-a", "env-b", "env-a"], async () => {
+      await gate.promise;
+      throw new Error("rejected");
+    });
+    const single = store.getState().withBackendRestart("env-b", async () => "done");
+    expect(store.getState().restarting.get("env-a")).toBe(1);
+    await expect(single).resolves.toBe("done");
+    // The batch still holds env-b after an overlapping single restart ends.
+    expect(store.getState().restarting.get("env-b")).toBe(1);
+    expect(store.getState().restarting.has("sibling")).toBe(false);
+    gate.resolve();
+    await expect(batch).rejects.toThrow("rejected");
+    expect(store.getState().restarting.size).toBe(0);
+  });
+});

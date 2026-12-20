@@ -367,12 +367,56 @@ describe("bulk actions", () => {
     expect(selected().length).toBe(4);
   });
 
+  test("Restart confirms the captured selection by machine, then stops and starts on the owner", async () => {
+    const { fake } = setup();
+    await selectAcrossMachines();
+
+    fireEvent.click(screen.getByTitle("Restart selected"));
+    let dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(
+      expect.arrayContaining([
+        "Own b1 on This computer",
+        "On A on Machine A",
+        "On B on Machine B",
+        "On Down on Machine Down (unavailable, skipped)",
+      ]),
+    );
+    // Cancel writes nothing anywhere.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(writesTo(fake, "a")).toEqual([]);
+    expect(writesTo(fake, "b")).toEqual([]);
+    expect(fake.invoke.mock.calls.map(([command]) => command)).not.toContain(
+      "run_environment_lifecycle",
+    );
+
+    // Only the targets on screen are submitted, even if the selection changes.
+    fireEvent.click(screen.getByTitle("Restart selected"));
+    dialog = await screen.findByRole("alertdialog");
+    act(() => appCommandStore(uiStore).getState().setMultiSelection([]));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restart backend" }));
+    await waitFor(() => {
+      expect(fake.callsTo("a", "run_environment_lifecycle").map((call) => call.args)).toEqual([
+        expect.objectContaining({ kind: "restart", environmentIds: ["shared"] }),
+      ]);
+      expect(fake.callsTo("b", "run_environment_lifecycle").map((call) => call.args)).toEqual([
+        expect.objectContaining({ kind: "restart", environmentIds: ["shared"] }),
+      ]);
+    });
+    expect(writesTo(fake, "down")).toEqual([]);
+  });
+
   test("Restart stops then starts on the owner", async () => {
     const { fake } = setup();
     await everyRowDrawn();
     fireEvent.click(await row("On A"), { metaKey: true });
 
     fireEvent.click(screen.getByTitle("Restart selected"));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart backend" }));
 
     await waitFor(() =>
       expect(writesTo(fake, "a").map((call) => call.command)).toEqual([
@@ -481,13 +525,17 @@ describe("bulk action admission", () => {
       });
       await everyRowDrawn();
       fireEvent.click(await row("On A"), { metaKey: true });
-      const restart = screen.getByTitle("Restart selected");
+      fireEvent.click(screen.getByTitle("Restart selected"));
+      const confirm = await screen.findByRole("button", { name: "Restart backend" });
       // Same batch, before React has rendered disabled controls: the claim must be synchronous.
       act(() => {
-        fireEvent.click(restart);
-        fireEvent.click(restart);
+        fireEvent.click(confirm);
+        fireEvent.click(confirm);
         fireEvent.click(screen.getByTitle(title));
       });
+      // A second Restart opens a new confirmation; confirming it is refused by the claim.
+      const again = screen.queryByRole("button", { name: "Restart backend" });
+      if (again) fireEvent.click(again);
       await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
       expect((screen.getByTitle(title) as HTMLButtonElement).disabled).toBe(true);
       expect((screen.getByTitle("Delete selected") as HTMLButtonElement).disabled).toBe(true);
@@ -527,6 +575,7 @@ describe("bulk action admission", () => {
     fireEvent.click(await row("On A"), { metaKey: true });
     fireEvent.click(await row("On B"), { metaKey: true });
     fireEvent.click(screen.getByTitle("Restart selected"));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart backend" }));
     await waitFor(() => expect(fake.callsTo("b", "run_environment_lifecycle")).toHaveLength(1));
     fireEvent.click(screen.getByTitle("Stop selected"));
     await waitFor(() => expect(fake.callsTo("b", "run_environment_lifecycle")).toHaveLength(2));

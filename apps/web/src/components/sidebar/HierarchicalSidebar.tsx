@@ -96,7 +96,11 @@ import { useBoundCollapseSync } from "@/components/federation/useBoundCollapseSy
 import { useMachineViews } from "@/components/federation/useMachineViews";
 import { filterMachines, type MachineView } from "@/lib/federation/aggregate";
 import { isMachineShown } from "@/lib/federation/sidebar-layout";
-import { isSelectedEnvironmentReachable } from "@/lib/federation/selected-environments";
+import {
+  isSelectedEnvironmentReachable,
+  type SelectedEnvironment,
+} from "@/lib/federation/selected-environments";
+import { BulkRestartDialog } from "./BulkRestartDialog";
 import { applySidebarModifierSelection } from "@/lib/sidebar-selection";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import {
@@ -292,6 +296,10 @@ export function HierarchicalSidebar() {
   const [activeType, setActiveType] = useState<SidebarDragType | null>(null);
   const [folderDialogProjectId, setFolderDialogProjectId] = useState<string | null>(null);
   const [showBulkDeleteDialog, setShowBulkDeleteDialog] = useState(false);
+  // The selection captured when Restart selected was clicked; null when closed.
+  const [bulkRestartTargets, setBulkRestartTargets] = useState<
+    readonly SelectedEnvironment[] | null
+  >(null);
   const [showSettingsDialog, setShowSettingsDialog] = useState(false);
   const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
   const isMobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
@@ -1422,7 +1430,7 @@ export function HierarchicalSidebar() {
                 variant="ghost"
                 size="icon"
                 className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                onClick={() => void selection.restartSelected()}
+                onClick={() => setBulkRestartTargets(selection.restartTargets)}
                 title="Restart selected"
                 disabled={!selection.canStopOrRestart}
               >
@@ -1620,6 +1628,19 @@ export function HierarchicalSidebar() {
         projectId={createEnvProjectId}
         projectName={projects.find((project) => project.id === createEnvProjectId)?.name}
       />
+
+      {bulkRestartTargets && (
+        <BulkRestartDialog
+          targets={bulkRestartTargets}
+          showMachines={bulkRestartTargets.some((entry) => entry.remote)}
+          thisMachineName={boundMachineView?.name}
+          onCancel={() => setBulkRestartTargets(null)}
+          onConfirm={(targets) => {
+            setBulkRestartTargets(null);
+            void selection.restartSelected(targets);
+          }}
+        />
+      )}
 
       {/* Bulk Delete Confirmation Dialog */}
       <AlertDialog open={showBulkDeleteDialog} onOpenChange={setShowBulkDeleteDialog}>

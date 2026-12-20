@@ -25,6 +25,8 @@ import {
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { uiStore } from "@/stores/uiStore";
 import { useEnvironmentStore } from "@/stores/environmentStore";
+import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
+import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import type { Environment } from "@/types";
 
 const log = createLogger("web.sidebar");
@@ -112,7 +114,13 @@ export function useSelectedEnvironmentActions({
       for (let offset = 0; offset < group.length; offset += 128) {
         const chunk = group.slice(offset, offset + 128);
         const ids = chunk.map((row) => row.remote?.ref.environmentId ?? row.selectionId);
-        const batch = runOnOwner(domainApi(client, environmentsClient), action.kind, ids);
+        const submit = () => runOnOwner(domainApi(client, environmentsClient), action.kind, ids);
+        // A batched restart holds every target's mounted tabs on its owner, as
+        // a single row's restart does, so failed tabs re-adopt afterwards.
+        const projections = action.kind === "restart" ? ownerProjections(owner) : undefined;
+        const batch = projections
+          ? projections.getState().withBackendRestarts(ids, submit)
+          : submit();
         for (const row of chunk) batches.set(row.selectionId, batch);
       }
     }
@@ -145,6 +153,15 @@ export function useSelectedEnvironmentActions({
 
   const running = selected.filter((entry) => isSelectedEnvironmentRunning(entry, dockerAvailable));
 
+  /** The projection store of the node that owns a batch: this window's or a remote's. */
+  function ownerProjections(owner: BackendId | "") {
+    if (!owner) return scope.store(nativeAgentProjectionStore);
+    return getWindowScope()
+      .nodeScopes.get()
+      .find((node) => node.nodeId === owner && !node.disposed)
+      ?.store(nativeAgentProjectionStore);
+  }
+
   return {
     selected,
     canStopOrRestart: running.some(
@@ -163,7 +180,10 @@ export function useSelectedEnvironmentActions({
         },
         running,
       ),
-    restartSelected: () =>
+    /** The running targets a restart confirmation captures and shows. */
+    restartTargets: running,
+    /** Restarts exactly the targets the confirmation displayed. */
+    restartSelected: (targets: readonly SelectedEnvironment[] = running) =>
       run(
         {
           label: "Restart",
@@ -171,7 +191,7 @@ export function useSelectedEnvironmentActions({
           local: restartEnvironment,
           kind: "restart",
         },
-        running,
+        targets,
       ),
     deleteSelected: () =>
       run(

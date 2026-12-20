@@ -96,33 +96,61 @@ describe("OrkestratorBackend startup background work (efficiency L-3, D-5)", () 
   test("gateway startup proceeds while mail recovery holds presence and delivery", async () => {
     const { backend } = await backendWith({ sweep: async () => undefined, realMail: true });
     const gate = deferred<void>();
+    const entered = deferred<void>();
     const storage = backend["context"].storage;
     const interrupted = spyOn(storage, "listInterruptedAgentMailInjects").mockImplementation(
       async () => {
+        entered.resolve();
         await gate.promise;
         return [];
       },
     );
+    // Recovery finishes before anything lists deliverable mail: a claim or
+    // drain listing first could take a message the sweep is still checking.
+    // Ordered, not counted, so unrelated startup reads cannot disturb it.
+    const order: string[] = [];
     const finish = spyOn(storage, "recoverInterruptedAgentMailInjects");
-    const config = spyOn(storage, "loadConfig");
+    const realFinish = finish.getMockImplementation() ?? storage.recoverInterruptedAgentMailInjects;
+    finish.mockImplementation(async (...args) => {
+      const recovered = await realFinish.apply(storage, args);
+      order.push("recovered");
+      return recovered;
+    });
+    const listed = spyOn(storage, "listPendingAgentMailInjects");
+    const realList = listed.getMockImplementation() ?? storage.listPendingAgentMailInjects;
+    listed.mockImplementation(async (...args) => {
+      order.push("listed");
+      return realList.apply(storage, args);
+    });
     const mail = backend["agentMail"];
     try {
       await backend.init();
       const recovery = mail.init();
       expect(mail.refreshPresence()).toBe(recovery);
       const drain = mail.drainInjects();
+      // Recovery synchronizes mailboxes first; it may reach the held step
+      // only after backend.init resolved, which no longer waits for it.
+      await entered.promise;
       expect(interrupted).toHaveBeenCalledTimes(1);
       expect(finish).not.toHaveBeenCalled();
-      config.mockClear();
-      const claim = mail.claimPipelineWorkerMail("environment", "worker", "request");
-      expect(config).not.toHaveBeenCalled();
+      let claimed = false;
+      const claim = mail
+        .claimPipelineWorkerMail("environment", "worker", "request")
+        .finally(() => (claimed = true));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(claimed).toBe(false);
+      expect(order).toEqual([]);
       gate.resolve();
       await Promise.all([drain, recovery, claim]);
       expect(finish).toHaveBeenCalledTimes(1);
-      expect(config).toHaveBeenCalled();
+      expect(order[0]).toBe("recovered");
+      // Completed recovery never sweeps again, even when startup asks.
+      await mail.init();
+      expect(interrupted).toHaveBeenCalledTimes(1);
+      expect(finish).toHaveBeenCalledTimes(1);
     } finally {
       gate.resolve();
-      config.mockRestore();
+      listed.mockRestore();
       interrupted.mockRestore();
       finish.mockRestore();
     }

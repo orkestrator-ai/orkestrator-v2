@@ -252,6 +252,22 @@ export class NativeAgentPromptDispatch {
   /** Tail of each in-progress same-request dispatch chain; see `serializeSameRequest`. */
   private readonly sameRequestDispatches = new Map<string, Promise<void>>();
   private readonly codexSteerChecks = new Map<string, number>();
+  private passiveSteerHold: { promise: Promise<void>; resolve: () => void } | null = null;
+
+  /**
+   * Holds background receipt checks until released. A check holds its
+   * session's lease across a provider read that can need a cold bridge, and
+   * startup's awaited activity sweep needs the same lease for a session whose
+   * turn state changed. Interactive Retry and Discard are never held.
+   */
+  holdPassiveSteerChecks(): void {
+    this.passiveSteerHold ??= Promise.withResolvers<void>();
+  }
+
+  releasePassiveSteerChecks(): void {
+    this.passiveSteerHold?.resolve();
+    this.passiveSteerHold = null;
+  }
 
   /** Codex can confirm delivery but never proves a steer absent. A miss can
    * cost a scan of the entire rollout. Share one passive attempt across queue
@@ -767,6 +783,8 @@ export class NativeAgentPromptDispatch {
     mode: "background" | "interactive" = "interactive",
   ): Promise<"dispatched" | "absent" | undefined> {
     try {
+      // Before any read, so a released check sees the state it acts on.
+      if (mode === "background" && this.passiveSteerHold) await this.passiveSteerHold.promise;
       await this.host.storage.recoverPromptQueueSteer(key, requestId);
       const session = await this.host.storage.getNativeAgentSession(key);
       if (session?.pendingSteer?.requestId !== requestId) {

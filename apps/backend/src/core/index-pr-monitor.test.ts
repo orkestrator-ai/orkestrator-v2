@@ -90,6 +90,7 @@ test.each([false, true])("startup restores PR and diff monitors (%s)", async (au
     context: CommandContext;
     commands: Map<string, () => Promise<unknown>>;
     containerHostReachability?: { check: () => Promise<unknown> };
+    startupCleanupPass: Promise<void> | null;
   };
   const context = internals.context;
   const service = context.runtime.prMonitor.service;
@@ -158,6 +159,10 @@ test.each([false, true])("startup restores PR and diff monitors (%s)", async (au
       await mergeCompleted;
       expect((await context.storage.getEnvironment("auto-env"))?.autoMergePrUrl).toBe(url);
     } else {
+      // The startup cleanup sweep lists every environment by design and runs
+      // in the background. Let its first pass finish so the spies below see
+      // only what the two commands read.
+      await internals.startupCleanupPass;
       const loadAll = spyOn(context.storage, "loadEnvironments");
       const ownerReads = spyOn(storageDatabase(context.storage), "readStoreRowsByOwner");
       const syncPr = spyOn(context.runtime.prMonitor, "sync");

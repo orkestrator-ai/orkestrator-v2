@@ -840,13 +840,26 @@ bridge exists to make that survivable:
   did not run; anything else reconciles against persisted turns via
   `sessions/dispatch-journal.ts`, which is what makes prompt dispatch
   at-most-once. The bridge searches full turns newest first on one generation.
-  Only a missing pagination method on the first page permits a legacy
-  `thread/read`. A partial scan cannot prove absence. Fork, revert, interrupt
-  and review checks ask for turn metadata with `itemsView: "notLoaded"`.
+  Only a first-page refusal permits a legacy `thread/read`: a missing
+  pagination method, or (0.177.1) `thread/turns/list` refusing a thread whose
+  first user message has not materialized, which `thread/read` answers with
+  no turns. The legacy read is validated before display defaults apply:
+  invalid turn ids or statuses answer unknown, and a missing item list, an
+  unreadable client ID or a partial view can confirm a receipt but never
+  prove absence. A partial scan cannot prove absence either, nor can a scan
+  that repeats a turn or finishes its last page after the deadline. Fork,
+  revert, interrupt and review checks ask for turn metadata with
+  `itemsView: "notLoaded"`.
 - **Coordinator recovery runs in the background.** A parked steer or interrupted
   mail delivery can need a cold bridge. The backend tracks that work without
-  holding up gateway startup. A cold steer receipt lookup pages through items
-  until it finds the exact user message client ID. A miss stays unknown.
+  holding up gateway startup, and holds those receipt checks until the
+  startup activity sweep has finished: both need the session's lease. A cold
+  steer receipt lookup pages through items until it finds the exact user
+  message client ID. Pinned 0.177.1 refuses `thread/items/list`, so the lookup
+  falls back to the turn search above. A miss stays unknown. Agent mail
+  recovery runs once per process: the startup pass, the first drain and the
+  first pipeline worker claim share it, and nothing is handed out before it
+  completes.
   Queue and projection recovery share one automatic Codex lookup per request
   per backend process during the first five minutes. Older requests remain
   available for explicit Retry or Discard without starting Codex on each boot.

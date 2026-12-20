@@ -241,8 +241,11 @@ export class AgentMailService {
   }
 
   init(): Promise<void> {
-    // The first drain and the startup pass must share the same recovery.
-    // In particular, neither may replay a claim the other is still checking.
+    // The first drain, the first worker claim and the startup pass share one
+    // recovery. Neither may replay a claim the other is still checking, and a
+    // completed recovery never runs again: its sweep would take live claims
+    // for interrupted ones. A failed recovery is retried by the next caller.
+    if (this.recovered) return Promise.resolve();
     this.recovery ??= this.recover().finally(() => {
       this.recovery = null;
     });
@@ -431,8 +434,9 @@ export class AgentMailService {
 
   refreshPresence(): Promise<void> {
     // Interrupted mail needs the original dispatch evidence before any
-    // presence refresh can clear a proven-unsent row.
-    return this.recovery ?? this.readPresence();
+    // presence refresh can clear a proven-unsent row. Recovery ends with a
+    // presence read of its own.
+    return this.recovered ? this.readPresence() : this.init();
   }
 
   private readPresence(): Promise<void> {
@@ -672,8 +676,17 @@ export class AgentMailService {
     requestId: string,
   ): Promise<{ text: string; messageIds: string[] } | null> {
     // The final interrupted-claim sweep visits every submitting message.
-    // A new worker claim must not look like a pre-restart submission.
-    if (this.recovery) await this.recovery;
+    // A new worker claim must not look like a pre-restart submission, so a
+    // claim that arrives before startup recovery starts it and waits. Until
+    // recovery succeeds there is no mail to hand out; it stays pending.
+    if (!this.recovered) {
+      try {
+        await this.init();
+      } catch {
+        return null;
+      }
+      if (!this.recovered) return null;
+    }
     const config = await this.storage.loadConfig();
     if (!config.global.agentMessaging?.enabled || config.global.agentMessaging.paused) return null;
     const settings = normalizeAgentMessagingSettings(config.global.agentMessaging);

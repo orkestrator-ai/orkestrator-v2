@@ -158,7 +158,12 @@ function MailTileSender({
   const address = mail.address;
   // Another node's environment is not in this window's stores.
   const liveName = useAgentMailEnvironmentName(address?.node ? undefined : address?.environmentId);
-  if (!address) return <span className={cn("truncate", className)}>{mail.sender}</span>;
+  if (!address)
+    return (
+      <span title={mail.sender} className={cn("truncate", className)}>
+        {mail.sender}
+      </span>
+    );
   const environmentName = liveName ?? address.environmentName;
   const label = agentMailAddressLabel({ ...address, environmentName });
   const prefix = mail.direction === "out" ? "To " : "";
@@ -331,7 +336,16 @@ export const MailTile = memo(function MailTile({
             <span className="flex min-w-0 flex-1 flex-col gap-0.5 @sm:flex-row @sm:items-baseline @sm:gap-1.5">
               <MailTileSender mail={mail} className={cn("text-xs font-medium", style.accent)} />
               {mail.subject ? (
-                <span className="min-w-0 truncate text-xs text-foreground/85">{mail.subject}</span>
+                <span
+                  className={cn(
+                    "min-w-0 text-xs text-foreground/85",
+                    mail.notice?.resource.kind === "home-delegation"
+                      ? "wrap-anywhere text-balance"
+                      : "truncate",
+                  )}
+                >
+                  {mail.subject}
+                </span>
               ) : null}
             </span>
             {mail.status ? (

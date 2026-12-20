@@ -45,6 +45,7 @@ import {
 } from "./node-action-requests.js";
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
+import { HomeReportRefusedError, receiveHomeReport } from "./home-reports.js";
 import { NodeMailCollector } from "./node-mail-collector.js";
 import { NodePollSchedule } from "./node-poll-schedule.js";
 import { LeafTicketImageWants } from "./node-ticket-images.js";
@@ -467,6 +468,17 @@ export class NodeCoordination {
       nodeName: async (nodeId) =>
         (await nodes.getNode(nodeId).catch(() => null))?.displayName ?? nodeId,
       deliver: (input) => this.deliverToCoordinator(input),
+      deliverHomeReport: async (nodeId, report, body) => {
+        try {
+          await receiveHomeReport(storage, nodeId, report, body);
+          return "delivered";
+        } catch (error) {
+          // Only a definitive refusal is dropped. A pending handoff, a muted
+          // inbox or a storage failure stays queued and is retried.
+          if (error instanceof HomeReportRefusedError) return "refused";
+          throw error;
+        }
+      },
       notices: {
         repositoryHints: () => this.repositoryHints(),
         deliver: (item, node) => {

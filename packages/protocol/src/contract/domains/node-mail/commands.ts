@@ -144,6 +144,7 @@ const outboxFlags = {
   coordinatorMail: optionalBoolean,
   coordinatorNotices: optionalUnknown,
   attachmentMail: optionalBoolean,
+  homeReports: optionalBoolean,
 };
 
 /** The leaf's queued mail for one command node, after a sequence number. */
@@ -367,11 +368,15 @@ export const deliverHomeProjectWorkCommand = defineCommand({
     repositoryKey: Schema.String,
     delegationId: Schema.String,
     instructions: Schema.String,
+    /** The command node collects project updates for this request. Absent from older command nodes. */
+    homeReports: optionalBoolean,
   }),
   result: Schema.Struct({
     delegationId: Schema.String,
     projectId: Schema.String,
     messageId: optionalString,
+    /** The owner will accept project updates for this request. Older owners omit it. */
+    homeReports: optionalBoolean,
     outcome: Schema.Literals([
       "delivered",
       "queued",
@@ -391,6 +396,93 @@ export const deliverHomeProjectWorkCommand = defineCommand({
   critical: ["delegationId"],
 });
 
+const conversation = {
+  coordinatorId: Schema.String,
+  conversationId: Schema.String,
+  mailboxIncarnationId: Schema.String,
+};
+
+export const reportHomeProjectWorkCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "report_home_project_work",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    ...conversation,
+    projectId: Schema.String,
+    messageId: Schema.String,
+    requestId: Schema.String,
+    status: Schema.Literals(["progress", "question", "completed", "failed"]),
+    body: Schema.String,
+  }),
+  result: Schema.Struct({ placement: Schema.String }),
+  critical: ["messageId", "requestId", "status"],
+});
+
+export const listHomeProjectWorkCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "list_home_project_work",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({ ...conversation, offset: Sequence }),
+  result: Schema.Struct({
+    tasks: mutableArray(Schema.Unknown),
+    nextOffset: Schema.NullOr(Sequence),
+  }),
+  critical: [],
+});
+
+export const ackHomeProjectUpdateCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "ack_home_project_update",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ ...conversation, messageId: Schema.String }),
+  result: Schema.Struct({ acknowledged: Schema.Boolean }),
+  critical: ["messageId"],
+});
+
+export const answerHomeProjectQuestionCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "answer_home_project_question",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ ...conversation, questionId: Schema.String, body: Schema.String }),
+  result: Schema.Struct({ placement: Schema.String, delegationId: Schema.String }),
+  critical: ["questionId"],
+});
+
+/** The owner must verify the original request before accepting a clarification. */
+export const deliverHomeProjectAnswerCommand = defineCommand({
+  domain: nodeMailDomain,
+  name: "deliver_home_project_answer",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    controllerId: Schema.String,
+    projectId: Schema.String,
+    delegationId: Schema.String,
+    messageId: Schema.String,
+    questionId: Schema.String,
+    body: Schema.String,
+    /** The conversation that asked. A successor is answered "superseded" and receives nothing. */
+    askerCoordinatorId: Schema.String,
+    askerConversationId: Schema.String,
+    askerIncarnationId: Schema.String,
+  }),
+  result: Schema.Struct({
+    placement: Schema.String,
+    delegationId: Schema.String,
+    questionId: Schema.String,
+  }),
+  critical: ["delegationId", "messageId", "questionId"],
+});
+
 /** Every `node-mail` command definition, in registration order. */
 export const NODE_MAIL_COMMANDS = [
   deliverNodeMailCommand,
@@ -408,4 +500,9 @@ export const NODE_MAIL_COMMANDS = [
   sendCoordinatorCommandNodeMailCommand,
   delegateHomeProjectWorkCommand,
   deliverHomeProjectWorkCommand,
+  reportHomeProjectWorkCommand,
+  listHomeProjectWorkCommand,
+  ackHomeProjectUpdateCommand,
+  answerHomeProjectQuestionCommand,
+  deliverHomeProjectAnswerCommand,
 ] as const;

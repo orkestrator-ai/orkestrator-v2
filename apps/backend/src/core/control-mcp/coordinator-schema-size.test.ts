@@ -45,8 +45,12 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // (docs/architecture/command-nodes.md, "Read a machine's logs and
 // diagnostics"), a machine-wide read no existing node tool carries; its
 // description and argument notes were trimmed to pay for part of it.
-const MAX_TOOLS = 97;
-const MAX_SCHEMA_BYTES = 106_300;
+// 2026-12-20: 98 tools and 106,659 bytes with report_project_work
+// (docs/architecture/agent-messaging.md, "Delegated work in Orkestrator"), the only
+// return path a project's main has to the Orkestrator conversation that
+// delegated to it; its description was trimmed to about 400 bytes.
+const MAX_TOOLS = 98;
+const MAX_SCHEMA_BYTES = 106_700;
 
 const harness = useControlMcpServerHarness();
 

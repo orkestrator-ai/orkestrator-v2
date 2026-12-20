@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import {
   HOME_CONTROL_TOOL_NAMES,
   ORKESTRATOR_WORKSPACE_ID,
+  HOME_DELEGATION_TOOL_NAMES,
   COORDINATOR_ASYNC_CONTRACT,
   COORDINATOR_MESSAGING_OFF_NOTE,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
@@ -123,6 +124,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["cancel_graph_run", "graphs"],
   ["list_mailboxes", "mail"],
   ["send_message", "mail"],
+  ["report_project_work", "mail"],
   ["read_messages", "mail"],
   ["get_message", "mail"],
   ["get_message_status", "mail"],
@@ -206,7 +208,8 @@ export function coordinatorToolGranted(
         HOME_CONTROL_TOOL_NAMES.some((name) => name === tool)) ||
       (scope.capabilities.includes("home-projects") &&
         HOME_TOOLS.has(tool) &&
-        (tool !== "delegate_project_work" || scope.capabilities.includes("home-delegation")))
+        (!HOME_DELEGATION_TOOL_NAMES.some((name) => name === tool) ||
+          scope.capabilities.includes("home-delegation")))
     );
   }
   const required = COORDINATOR_TOOL_CAPABILITY.get(tool);

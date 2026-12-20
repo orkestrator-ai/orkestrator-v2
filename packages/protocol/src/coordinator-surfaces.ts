@@ -31,8 +31,50 @@ export interface CoordinatorActionReceipt {
   claimPid?: number;
   /** Bounded, content-free result replayed to an identical retry. */
   result?: Record<string, unknown>;
+  /** Separate from the immutable handoff result. Bodies stay in Agent Mail. */
+  homeWork?: HomeWork;
   createdAt: string;
   completedAt?: string;
+}
+
+/** The coordinator conversation that asked a question; only it may receive the answer. */
+export interface HomeQuestionAsker {
+  coordinatorId: string;
+  conversationId: string;
+  mailboxIncarnationId: string;
+}
+
+/**
+ * An open question with everything its answer needs. Kept on the receipt so
+ * acknowledging or evicting the home mail cannot strand it.
+ */
+export interface HomeQuestion {
+  /** The home mail ID the user and the home agent see. */
+  id: string;
+  /** The project's own request ID, the answer's idempotency key. */
+  reportId: string;
+  originalMessageId: string;
+  asker: HomeQuestionAsker;
+}
+
+/** A settled question. An identical retry replays it; a different answer is refused. */
+export interface HomeAnswered {
+  id: string;
+  /** SHA-256 of the answer body, or empty when the asker had been replaced. */
+  fingerprint: string;
+  placement: string;
+}
+
+/** Open questions per delegated task; a further question is refused before it is sent. */
+export const MAX_HOME_OPEN_QUESTIONS = 200;
+
+/** Content-free progress of one delegated task. Bodies stay in Agent Mail. */
+export interface HomeWork {
+  status: "progress" | "completed" | "failed";
+  latestMessageId: string;
+  questions: HomeQuestion[];
+  /** Newest last, bounded. Recognises a replayed question that was already answered. */
+  answered?: HomeAnswered[];
 }
 
 export const COORDINATOR_SURFACE_ACTIONS = Object.freeze([

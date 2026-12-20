@@ -24,6 +24,8 @@ import {
   MAX_COORDINATOR_ACTION_RESULT_BYTES,
   type CoordinatorActionReceipt,
   type CoordinatorSurfaceAction,
+  type HomeAnswered,
+  type HomeQuestion,
 } from "@orkestrator/protocol/coordinator-surfaces";
 
 import {
@@ -48,6 +50,20 @@ import type { DraftsRepository } from "./drafts.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("coordinator");
+
+/** Answered questions remembered per task, so a replay or identical retry is recognised. */
+const MAX_HOME_ANSWERED = 200;
+
+/** A delegation that can still report and has not reported finishing. */
+function openHomeHandoff(receipt: CoordinatorActionReceipt) {
+  return (
+    receipt.action === "delegate-project-work" &&
+    receipt.result?.rejected !== true &&
+    receipt.homeWork?.status !== "completed" &&
+    receipt.homeWork?.status !== "failed" &&
+    (receipt.result?.homeReports === true || receipt.homeWork !== undefined)
+  );
+}
 
 const MAX_COORDINATOR_WORKFLOW_REQUEST_ALIASES = 256;
 /** The payload hash of a request that joined a live pull-request follow. */
@@ -373,8 +389,19 @@ export class CoordinatorsRepository {
         return { receipt: existing, claimed: true };
       }
       if (store.actionReceipts.length >= MAX_COORDINATOR_ACTION_RECEIPTS) {
-        // Drop the oldest completed receipt; a pending one is still owed.
-        const oldest = store.actionReceipts.findIndex((item) => item.state === "completed");
+        // Drop the oldest completed receipt; a pending one is still owed. A
+        // delegated task still being worked on is the user's to follow and
+        // answer, so it goes only when nothing else completed is left.
+        let oldest = store.actionReceipts.findIndex(
+          (item) => item.state === "completed" && !openHomeHandoff(item),
+        );
+        if (oldest === -1) {
+          oldest = store.actionReceipts.findIndex((item) => item.state === "completed");
+          if (oldest !== -1)
+            log.warn("home-handoff.evicted", {
+              requestId: store.actionReceipts[oldest]!.requestId,
+            });
+        }
         if (oldest === -1) throw new Error("Coordinator action receipt store is full");
         store.actionReceipts.splice(oldest, 1);
       }
@@ -440,6 +467,115 @@ export class CoordinatorsRepository {
 
   async getCoordinatorWorkspace(projectId: string): Promise<CoordinatorWorkspace | null> {
     return (await this.loadCoordinatorStore()).workspaces[projectId] ?? null;
+  }
+
+  /** Keep a report's admission, inbox placement and progress write in order
+   * with other reports on the same task, including a terminal update. */
+  withHomeReport<T>(delegationId: string, run: () => Promise<T>) {
+    return this.context.serialize(
+      `${this.files.coordinatorsFile()}:report:${delegationId}`,
+      "home report",
+      run,
+    );
+  }
+
+  async homeHandoffs(coordinatorId: string, conversationId: string) {
+    return (await this.loadCoordinatorStore()).actionReceipts.filter(
+      (r) =>
+        r.coordinatorId === coordinatorId &&
+        r.conversationId === conversationId &&
+        r.action === "delegate-project-work" &&
+        r.state === "completed",
+    );
+  }
+
+  /** Whether a handoff is still being dispatched, so a fast report can wait for it. */
+  async homeHandoffPending(coordinatorId: string, delegationId: string) {
+    return (await this.loadCoordinatorStore()).actionReceipts.some(
+      (r) =>
+        r.coordinatorId === coordinatorId &&
+        r.requestId === delegationId &&
+        r.action === "delegate-project-work" &&
+        r.state === "pending",
+    );
+  }
+
+  /**
+   * The handoff holding an open or recently answered question, found from the
+   * receipt alone so an acknowledged or evicted home mail cannot strand it.
+   */
+  async findHomeQuestion(coordinatorId: string, conversationId: string, questionId: string) {
+    return (
+      (await this.homeHandoffs(coordinatorId, conversationId)).find(
+        (r) =>
+          r.homeWork?.questions.some((q) => q.id === questionId) ||
+          r.homeWork?.answered?.some((a) => a.id === questionId),
+      ) ?? null
+    );
+  }
+
+  /**
+   * Record only mail identities and outcome. Questions are tracked by
+   * identity, not by order, so a replay after a failed write still opens its
+   * question while one already answered stays answered. Late progress cannot
+   * undo a terminal result.
+   */
+  async recordHomeWork(
+    coordinatorId: string,
+    delegationId: string,
+    update:
+      | {
+          kind: "report";
+          messageId: string;
+          status: "progress" | "question" | "completed" | "failed";
+          question?: HomeQuestion;
+        }
+      | { kind: "answered"; answered: HomeAnswered },
+  ) {
+    await this.enqueueCoordinatorMutation(async () => {
+      const store = await this.loadCoordinatorStore();
+      const receipt = store.actionReceipts.find(
+        (r) =>
+          r.coordinatorId === coordinatorId &&
+          r.requestId === delegationId &&
+          r.action === "delegate-project-work" &&
+          r.state === "completed",
+      );
+      if (!receipt) throw new Error("Delegation unavailable");
+      const previous = receipt.homeWork;
+      if (previous?.status === "completed" || previous?.status === "failed") return;
+      const questions = previous?.questions ?? [];
+      const answered = previous?.answered ?? [];
+      if (update.kind === "answered") {
+        const { id } = update.answered;
+        if (!questions.some((q) => q.id === id)) return;
+        receipt.homeWork = {
+          status: previous!.status,
+          latestMessageId: previous!.latestMessageId,
+          questions: questions.filter((q) => q.id !== id),
+          answered: [...answered, update.answered].slice(-MAX_HOME_ANSWERED),
+        };
+      } else {
+        const { messageId, status, question } = update;
+        const terminal = status === "completed" || status === "failed";
+        const newer = !previous || previous.latestMessageId < messageId;
+        if (
+          question &&
+          !terminal &&
+          !questions.some((q) => q.id === question.id) &&
+          !answered.some((a) => a.id === question.id)
+        )
+          questions.push(question);
+        receipt.homeWork = {
+          status: terminal ? status : (previous?.status ?? "progress"),
+          latestMessageId: terminal || newer ? messageId : previous!.latestMessageId,
+          questions: terminal ? [] : questions,
+          ...(answered.length ? { answered } : {}),
+        };
+      }
+      store.revision += 1;
+      await this.context.saveSensitiveJson(this.files.coordinatorsFile(), store);
+    });
   }
 
   /** A completed action's stored receipt, read without admitting anything. */
@@ -1714,6 +1850,11 @@ export type CoordinatorsStorage = Pick<
   | "writeCoordinatorAttachment"
   | "deleteCoordinatorByProject"
   | "admitCoordinatorActionReceipt"
+  | "withHomeReport"
+  | "homeHandoffs"
+  | "homeHandoffPending"
+  | "findHomeQuestion"
+  | "recordHomeWork"
   | "getCompletedCoordinatorActionReceipt"
   | "completeCoordinatorActionReceipt"
   | "releaseCoordinatorActionReceipt"

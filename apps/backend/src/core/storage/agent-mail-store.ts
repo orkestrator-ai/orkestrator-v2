@@ -8,7 +8,7 @@ import {
   isAgentMailBudgetHeld,
   type AgentMailMessage,
   type AgentMailMessageSummary,
-  type AgentMailSystemSource,
+  type MailActor,
   type AgentMessagingSettings,
   type MailboxKind,
   type MailboxPipelineWorker,
@@ -138,7 +138,7 @@ export type AgentMailSender =
       turnOrigin?: "mail";
     }
   | { kind: "user" }
-  | { kind: "system"; projectId: string; source: AgentMailSystemSource; resourceId: string }
+  | Extract<MailActor, { kind: "system" }>
   | { kind: "external" }
   /** Mail across the node link; see `NodeMailActor`. */
   | NodeMailActor;

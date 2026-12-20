@@ -458,6 +458,7 @@ export class AgentMailInjects {
                 message.placementReason === AGENT_MAIL_UNVERIFIED_HANDOVER_REASON));
           if (
             !waiting ||
+            (message.from.kind === "system" && message.from.recipientIncarnation) ||
             // Keep later mail addressed to the side agent in its own inbox.
             (inherited && !inherited.has(message.id)) ||
             message.ackedAt ||

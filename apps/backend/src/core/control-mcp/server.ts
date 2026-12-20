@@ -60,7 +60,7 @@ const MAX_COORDINATOR_CREDENTIALS = 512;
  * The only backend commands an Orkestrator home credential reaches, per
  * capability: the home-folder tools (`home-tools.ts`) and the visible project
  * directory with its status reads (`home-projects.ts`, `home-status.ts`).
- * Nothing mutating except the main's delegation, which the backend checks
+ * Writes are confined to the main's delegations, which the backend checks
  * against the credential's own conversation and mailbox incarnation
  * (`registry-home-delegation.ts`). The status reads take other projects' ids,
  * which the status tool supplies only from the freshly filtered directory.
@@ -75,7 +75,12 @@ const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
     "get_backend_profile",
     ...HOME_STATUS_READS,
   ],
-  "home-delegation": ["delegate_home_project_work"],
+  "home-delegation": [
+    "delegate_home_project_work",
+    "list_home_project_work",
+    "answer_home_project_question",
+    "ack_home_project_update",
+  ],
 };
 /** What the status tool asks a connected node for, through `invoke_on_node`. */
 const HOME_ROUTED_READS: ReadonlySet<string> = new Set(["get_projects", ...HOME_STATUS_READS]);
@@ -650,6 +655,10 @@ export class ControlMcpServer {
         // Home delegation is Orkestrator's main's alone (HOME_CAPABILITY_COMMANDS).
         "delegate_home_project_work",
         "deliver_home_project_work",
+        "deliver_home_project_answer",
+        "answer_home_project_question",
+        "list_home_project_work",
+        "ack_home_project_update",
         "read_orkestrator_home",
         "update_config",
         // The project's settings are the user's, the origin check's above all.

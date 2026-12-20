@@ -37,6 +37,7 @@ import {
   COORDINATOR_DELEGATION_HOLD_REASON,
   COORDINATOR_MAIL_ADDRESS,
   coordinatorConversationIdFromRuntimeId,
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorIdFromRuntimeId,
   coordinatorMainConversation,
   coordinatorRuntimeId,
@@ -78,6 +79,18 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 const log = createLogger("agent-mail");
 
 const SETTLED_PLACEMENTS = new Set(["undeliverable", "bounced", "expired"]);
+
+/** Mail a project sent, including its reports filed under Orkestrator's scope. */
+function sentByProject(from: AgentMailMessage["from"], projectId: string) {
+  if (from.kind === "system" && from.sourceProjectId === projectId) return true;
+  return (
+    (from.kind === "tab" ||
+      from.kind === "coordinator" ||
+      from.kind === "system" ||
+      from.kind === "node") &&
+    from.projectId === projectId
+  );
+}
 
 function idempotencyKey(senderScope: string, requestId: string): string {
   return createHash("sha256").update(senderScope).update("\0").update(requestId).digest("hex");
@@ -182,6 +195,8 @@ export class AgentMailRepository {
     sender: AgentMailSender,
     input: AgentMailSendInput,
   ): Promise<AgentMailSendInput> {
+    // A clarification or report must never open or redirect to a successor.
+    if (sender.kind === "system" && sender.recipientIncarnation) return input;
     const alias = input.toEnvironmentId === COORDINATOR_MAIL_ADDRESS;
     const coordinatorId = alias ? null : coordinatorIdFromRuntimeId(input.toEnvironmentId);
     if (!alias && !coordinatorId) {
@@ -293,6 +308,22 @@ export class AgentMailRepository {
       );
     if (!recipient || recipient.tombstonedAt)
       throw new AgentMailError("recipient-not-found", "Recipient mailbox is not active");
+    if (
+      recipient.projectId === ORKESTRATOR_WORKSPACE_ID &&
+      !(sender.kind === "system" && sender.source === "home-report" && sender.recipientIncarnation)
+    )
+      throw new AgentMailError(
+        "policy-denied",
+        "Only delegated project updates can reach Orkestrator",
+      );
+    if (
+      sender.kind === "system" &&
+      sender.recipientIncarnation &&
+      (recipient.incarnationId !== sender.recipientIncarnation ||
+        recipient.projectId !== sender.projectId ||
+        recipient.coordinatorRole !== "main")
+    )
+      throw new AgentMailError("recipient-superseded", "The original coordinator is unavailable");
     // A mailbox is a tab, so a subagent or background task inside that tab
     // shares its address. Mail it sends "to the parent" would land back in
     // its own inbox and only surface when the whole tab next goes idle —
@@ -441,6 +472,7 @@ export class AgentMailRepository {
       if (
         !senderMailbox ||
         senderMailbox.tombstonedAt ||
+        senderMailbox.projectId === ORKESTRATOR_WORKSPACE_ID ||
         senderMailbox.projectId !== sender.projectId
       ) {
         throw new AgentMailError("sender-not-found", "Sender tab is not an active mailbox");
@@ -1014,6 +1046,10 @@ export class AgentMailRepository {
                   }),
         revision: 1,
       };
+      // A report or clarification keeps its request ID for the retry after
+      // the user unmutes, so it is refused without a stored bounce.
+      if (recipient.mutedInbound && sender.kind === "system" && sender.recipientIncarnation)
+        throw new AgentMailError("policy-denied", "Recipient inbox is muted");
       if (recipient.mutedInbound) {
         message.placement = "bounced";
         message.placementReason = "recipient-muted";
@@ -1478,15 +1514,7 @@ export class AgentMailRepository {
       }
       for (const mailbox of Object.values(store.mailboxes)) {
         for (const message of mailbox.messages) {
-          if (
-            (message.from.kind !== "tab" &&
-              message.from.kind !== "coordinator" &&
-              message.from.kind !== "system" &&
-              message.from.kind !== "node") ||
-            message.from.projectId !== projectId
-          ) {
-            continue;
-          }
+          if (!sentByProject(message.from, projectId)) continue;
           message.body = "";
           message.bodyBytes = 0;
           delete message.subject;
@@ -1520,13 +1548,7 @@ export class AgentMailRepository {
           if (mailbox.projectId === projectId) delete backup.mailboxes[mailboxId];
           else
             for (const message of mailbox.messages ?? []) {
-              if (
-                (message.from.kind === "tab" ||
-                  message.from.kind === "coordinator" ||
-                  message.from.kind === "system" ||
-                  message.from.kind === "node") &&
-                message.from.projectId === projectId
-              ) {
+              if (sentByProject(message.from, projectId)) {
                 message.body = "";
                 message.bodyBytes = 0;
                 delete message.subject;

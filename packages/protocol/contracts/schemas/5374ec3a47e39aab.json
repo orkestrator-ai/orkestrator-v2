@@ -1,29 +1,26 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:80bce9b96795f27670256d541b7696dfa58e33590abdf3df40d30dd1f33f709d",
+  "digest": "sha256:5374ec3a47e39aab97b14caef8444b405f4c52d383f48d5546a8b830575d3c1c",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
     "schema": {
       "additionalProperties": true,
       "properties": {
-        "controllerId": {
+        "conversationId": {
           "type": "string"
         },
-        "delegationId": {
+        "coordinatorId": {
           "type": "string"
         },
-        "instructions": {
+        "mailboxIncarnationId": {
           "type": "string"
         },
-        "projectId": {
-          "type": "string"
-        },
-        "repositoryKey": {
+        "messageId": {
           "type": "string"
         }
       },
-      "required": ["controllerId", "delegationId", "instructions", "projectId", "repositoryKey"],
+      "required": ["conversationId", "coordinatorId", "mailboxIncarnationId", "messageId"],
       "type": "object"
     }
   }

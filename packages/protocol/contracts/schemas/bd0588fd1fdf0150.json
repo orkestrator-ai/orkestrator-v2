@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:bd0588fd1fdf01500e8f2e9c8f52e47801a6797ad9a6c46dddaf406a030ea60b",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "conversationId": {
+          "type": "string"
+        },
+        "coordinatorId": {
+          "type": "string"
+        },
+        "mailboxIncarnationId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": ["progress", "question", "completed", "failed"],
+          "type": "string"
+        }
+      },
+      "required": [
+        "body",
+        "conversationId",
+        "coordinatorId",
+        "mailboxIncarnationId",
+        "messageId",
+        "projectId",
+        "requestId",
+        "status"
+      ],
+      "type": "object"
+    }
+  }
+}

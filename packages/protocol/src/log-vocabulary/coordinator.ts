@@ -33,6 +33,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
       "deliver-now.drain-failed":
         "The mail delivery pass after deliverNow failed; the next sweep delivers.",
       "mail.move-failed": "Mail could not move to the new main coordinator.",
+      "home-handoff.evicted":
+        "The receipt store was full of unfinished delegated tasks, so the oldest one was dropped and can no longer be followed or answered.",
       "convert.retire-deferred":
         "A converted main's bridge was not stopped (`reason`: `busy` or `stop-failed`); its launch no longer matches the conversation's role, so the next idle start replaces it.",
       "work.move-failed": "Work could not move to the main coordinator.",

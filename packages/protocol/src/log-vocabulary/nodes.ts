@@ -12,6 +12,8 @@ export const NODES_LOG_AREAS = defineLogAreas({
       "notice.collected-retired":
         "A detached controller owned a notice with ambiguous delivery; retired without redelivery.",
       "mail.delivery-deferred": "Leaf mail could not reach a coordinator yet.",
+      "mail.home-report-refused":
+        "Orkestrator will never accept a leaf's project update (its handoff ended or its conversation was replaced); the item left the outbox.",
       "command.post-step-failed": "A step after a routed command failed.",
       "seed-files.incomplete": "Seed files for a leaf environment were not all copied.",
       "file-sync.finished":

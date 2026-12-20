@@ -154,6 +154,10 @@ const pause = mock(async (): Promise<CoordinatorSnapshot> => {
   throw new Error("pause failed");
 });
 const resume = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
+const restartBackend = mock(
+  async (_projectId: string, _conversationId: string): Promise<CoordinatorSnapshot> =>
+    ensuredSnapshot,
+);
 const convert = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
 const closeConversation = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
 const createConversation = mock(async (): Promise<CoordinatorSnapshot> => ensuredSnapshot);
@@ -223,6 +227,7 @@ mock.module("@/lib/backend", () => ({
   resumeProjectCoordinator: resume,
   selectCoordinatorConversation: select,
   closeCoordinatorConversation: closeConversation,
+  restartCoordinatorBackend: restartBackend,
   convertCoordinatorToSideAgent: convert,
   createCoordinatorConversation: createConversation,
   assignCoordinatorConversationAgent: assignAgent,
@@ -266,6 +271,7 @@ describe("CoordinatorPanel tab strip", () => {
     select.mockImplementation(async () => ensuredSnapshot);
     pause.mockClear();
     resume.mockClear();
+    restartBackend.mockClear();
     convert.mockClear();
     closeConversation.mockClear();
     closeConversation.mockImplementation(async () => ensuredSnapshot);
@@ -617,6 +623,20 @@ describe("CoordinatorPanel tab strip", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog.textContent).toContain("open delegations move to it");
     expect(dialog.textContent).not.toContain("Change agent");
+  });
+
+  test("the keyboard menu restarts only the named side agent after confirmation", async () => {
+    ensuredSnapshot = withWorkspace({ conversations: [mainConversation, sideConversation] });
+    renderInAppCommandScope(<CoordinatorPanel projectId="project-1" />);
+    const side = await screen.findByRole("tab", { name: "Side 1, Codex" });
+    fireEvent.keyDown(side, { key: "ContextMenu" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restart backend…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Restart backend?" });
+    expect(dialog.textContent).toContain("Side 1");
+    expect(restartBackend).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restart backend" }));
+    await waitFor(() => expect(restartBackend.mock.calls).toEqual([["project-1", "side-1"]]));
+    expect(closeConversation).not.toHaveBeenCalled();
   });
 
   test("the tab menu opens from the keyboard and moves a tab to a new group and back", async () => {

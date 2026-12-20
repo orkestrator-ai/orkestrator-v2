@@ -78,6 +78,6 @@ export {
   type EnvironmentSetupStartResult,
 } from "./operations.js";
 export { environmentPortBlockAvailable } from "./port-probe.js";
-export { EnvironmentMutationFence } from "./replacement-fence.js";
+export { BackendRestartingError, EnvironmentMutationFence } from "./replacement-fence.js";
 export { startFailureRemedy } from "./start-remedy.js";
 export { environmentStateDirectory } from "./state-paths.js";

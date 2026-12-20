@@ -62,6 +62,14 @@ function connectionOf(value: unknown): CheckedContainerBridge | undefined {
 export class ContainerBridgeConnectionMemo {
   private readonly entries = new Map<string, Entry>();
 
+  /**
+   * Bridge kinds a start has brought up in each container, kept apart from the
+   * reuse window and its invalidations: a backend restart must bring back
+   * every bridge the container stop kills, including one only a workflow used
+   * and one whose connection expired long ago. Bounded like the entries.
+   */
+  private readonly started = new Map<string, Set<string>>();
+
   // Keep fences only while work can still publish a result. Invalidation
   // matches the same scopes and Docker ID prefixes as the memo itself.
   private readonly checking = new Set<{ agent: string; containerId: string }>();
@@ -99,6 +107,7 @@ export class ContainerBridgeConnectionMemo {
     const connection = connectionOf(answer);
     const id = containerId.trim();
     if (!connection || !id) return;
+    this.recordStarted(agent, id);
     this.forget(agent, id);
     while (this.entries.size >= this.maxEntries) {
       const oldest = this.entries.keys().next().value;
@@ -106,6 +115,37 @@ export class ContainerBridgeConnectionMemo {
       this.entries.delete(oldest);
     }
     this.entries.set(`${agent}\0${id}`, { ...connection, agent, containerId: id, at: this.now() });
+  }
+
+  private recordStarted(agent: string, id: string): void {
+    for (const [known, agents] of this.started) {
+      if (!sameContainer(known, id)) continue;
+      agents.add(agent);
+      return;
+    }
+    while (this.started.size >= this.maxEntries) {
+      const oldest = this.started.keys().next().value;
+      if (oldest === undefined) break;
+      this.started.delete(oldest);
+    }
+    this.started.set(id, new Set([agent]));
+  }
+
+  /** Every bridge kind a start brought up in `containerId`, however long ago. */
+  startedAgents(containerId: string): string[] {
+    const id = containerId.trim();
+    const agents = new Set<string>();
+    for (const [known, kinds] of this.started) {
+      if (sameContainer(known, id)) for (const agent of kinds) agents.add(agent);
+    }
+    return Array.from(agents);
+  }
+
+  /** The container is gone; none of its bridges can come back. */
+  forgetStarted(containerId: string): void {
+    const id = containerId.trim();
+    for (const known of Array.from(this.started.keys()))
+      if (sameContainer(known, id)) this.started.delete(known);
   }
 
   /** A connection checked within the reuse window, or `undefined`. */

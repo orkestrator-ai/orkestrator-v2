@@ -469,8 +469,10 @@ export async function deleteEnvironment(
       if (environment?.worktreePath)
         context.runtime.diffStats.gitFetchScheduler.forget(environment.worktreePath);
       // Its clone is gone; a fetch still running for it can no longer stamp.
-      if (environment?.containerId)
+      if (environment?.containerId) {
         context.runtime.diffStats.containerGitFetchPolicy.forgetContainer(environment.containerId);
+        context.runtime.localServers.containerConnections.forgetStarted(environment.containerId);
+      }
     });
     // Other deletions may have left steps pending; a successful one is a cheap
     // moment to retry them without waiting for the next startup.

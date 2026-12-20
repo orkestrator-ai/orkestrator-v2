@@ -128,6 +128,16 @@ test("pending restart disables bulk controls and marks its row busy", async ({
     };
   });
   await page.getByTitle("Restart selected").click();
+  // Restart asks first, naming each target and its machine.
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm.getByRole("listitem").filter({ hasText: "remote-feature" })).toContainText(
+    "on Remote",
+  );
+  await page.screenshot({
+    path: `output/visual-previews/bulk-restart-confirm-${testInfo.project.name}.png`,
+  });
+  await confirm.getByRole("button", { name: "Restart backend" }).click();
+  await expect(confirm).toHaveCount(0);
   await expect(target).toHaveAttribute("aria-busy", "true");
   await expect(target.locator(".animate-spin")).toBeVisible();
   await expect(page.getByTitle("Stop selected")).toBeDisabled();

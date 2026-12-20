@@ -2309,7 +2309,19 @@ describe("HierarchicalSidebar", () => {
     await waitFor(() => expect(stopEnvironmentMock).toHaveBeenCalledWith("env-running"));
     expect(stopEnvironmentMock).not.toHaveBeenCalledWith("env-stopped");
 
+    // Restart confirms the captured targets first; cancelling sends nothing.
     fireEvent.click(screen.getByTitle("Restart selected"));
+    const restartDialog = await screen.findByRole("alertdialog");
+    expect(
+      within(restartDialog)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Running"]);
+    fireEvent.click(within(restartDialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
+    expect(restartEnvironmentMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTitle("Restart selected"));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart backend" }));
     await waitFor(() => expect(restartEnvironmentMock).toHaveBeenCalledWith("env-running"));
     expect(restartEnvironmentMock).not.toHaveBeenCalledWith("env-stopped");
 
@@ -2447,6 +2459,7 @@ describe("HierarchicalSidebar", () => {
     expect(stopEnvironmentMock).not.toHaveBeenCalledWith(containerEnvironment.id);
 
     fireEvent.click(screen.getByTitle("Restart selected"));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart backend" }));
     await waitFor(() => {
       expect(restartEnvironmentMock).toHaveBeenCalledWith(localEnvironment.id);
     });
@@ -2486,6 +2499,7 @@ describe("HierarchicalSidebar", () => {
       );
 
       fireEvent.click(screen.getByTitle("Restart selected"));
+      fireEvent.click(await screen.findByRole("button", { name: "Restart backend" }));
       await waitFor(() =>
         expect(logs.records()).toContainEqual(
           expect.objectContaining({

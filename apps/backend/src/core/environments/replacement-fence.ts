@@ -14,8 +14,21 @@ function overlaps(a: string, b: string): boolean {
   return inside(a, b) || inside(b, a);
 }
 
+/**
+ * A runtime restart refused or superseded this work. Nothing was dispatched,
+ * so it is retryable: a workflow observing an existing turn backs off and
+ * reconnects instead of failing the branch.
+ */
+export class BackendRestartingError extends Error {
+  readonly retryable = true;
+  constructor(message = "The agent backend is restarting. Try again when it finishes.") {
+    super(message);
+    this.name = "BackendRestartingError";
+  }
+}
+
 /** Counts one hold on `key` and returns its idempotent release. */
-function hold<K>(counts: Map<K, number>, key: K): () => void {
+function hold<K>(counts: Map<K, number>, key: K, onIdle?: (key: K) => void): () => void {
   counts.set(key, (counts.get(key) ?? 0) + 1);
   let released = false;
   return () => {
@@ -23,9 +36,18 @@ function hold<K>(counts: Map<K, number>, key: K): () => void {
     released = true;
     const remaining = (counts.get(key) ?? 1) - 1;
     if (remaining) counts.set(key, remaining);
-    else counts.delete(key);
+    else {
+      counts.delete(key);
+      onIdle?.(key);
+    }
   };
 }
+
+/**
+ * Longer than any admitted worker start or file write may hold its mutation:
+ * the exec control process is bounded at 30 seconds.
+ */
+export const RESTART_MUTATION_DRAIN_MS = 35_000;
 
 /**
  * One backend's admission fence for environments whose runtime is being
@@ -49,6 +71,74 @@ export class EnvironmentMutationFence {
    * not run and can simply be sent again.
    */
   private readonly replacing = new Map<string, number>();
+  private readonly restarting = new Map<string, symbol>();
+  private readonly restartOwner = new AsyncLocalStorage<symbol>();
+
+  /**
+   * Unlike a move, recovery must be possible during an unacknowledged send.
+   * Only this operation can launch the replacement while teardown is in flight.
+   * A task inherited from an earlier restart cannot bypass a later one.
+   */
+  async withBackendRestart<T>(
+    environmentId: string,
+    run: () => Promise<T>,
+    drainMs = RESTART_MUTATION_DRAIN_MS,
+  ): Promise<T> {
+    this.assertAcceptsAgentWork(environmentId);
+    if (this.closingRuntimes.has(environmentId))
+      throw new Error("This conversation is being closed. It was not restarted.");
+    const owner = Symbol();
+    this.restarting.set(environmentId, owner);
+    try {
+      // A worker start or file write admitted before the fence closed must
+      // land before the drain runs, or its late spawn would escape it.
+      await this.mutationsSettled(environmentId, drainMs);
+      return await this.restartOwner.run(owner, () => this.withReplacement(environmentId, run));
+    } finally {
+      this.restarting.delete(environmentId);
+    }
+  }
+
+  /**
+   * The restart generation an admission belongs to; changes when a restart
+   * begins. A prompt compares it before sending and when its send is
+   * acknowledged, so neither crosses into the replacement runtime.
+   */
+  runtimeGeneration(environmentId: string): number {
+    return this.generations.get(environmentId) ?? 0;
+  }
+
+  private readonly generations = new Map<string, number>();
+  private readonly mutationWaiters = new Map<string, Set<() => void>>();
+
+  private mutationsSettled(environmentId: string, timeoutMs: number): Promise<void> {
+    this.generations.set(environmentId, this.runtimeGeneration(environmentId) + 1);
+    if (!this.pendingMutations.has(environmentId)) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const waiters = this.mutationWaiters.get(environmentId) ?? new Set();
+      this.mutationWaiters.set(environmentId, waiters);
+      const done = () => {
+        clearTimeout(timer);
+        waiters.delete(done);
+        if (!waiters.size) this.mutationWaiters.delete(environmentId);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        waiters.delete(done);
+        if (!waiters.size) this.mutationWaiters.delete(environmentId);
+        reject(
+          new Error(
+            "A file write or command start is still in progress. Retry the restart when it finishes.",
+          ),
+        );
+      }, timeoutMs);
+      waiters.add(done);
+    });
+  }
+
+  private readonly notifyMutationsIdle = (environmentId: string) => {
+    for (const waiter of Array.from(this.mutationWaiters.get(environmentId) ?? [])) waiter();
+  };
 
   /** Reserve file writes and submissions while a journaled Git reset commits. */
   async withExclusiveMutation<T>(
@@ -94,6 +184,22 @@ export class EnvironmentMutationFence {
     } finally {
       release();
     }
+  }
+
+  private readonly closingRuntimes = new Map<string, number>();
+
+  /**
+   * Held by a permanent close of a runtime (a coordinator conversation) from
+   * its first stop until the close is durable. A restart and a close of the
+   * same runtime exclude each other, so a restart can never launch a fresh
+   * child and credential for a conversation that a close has already stopped.
+   */
+  beginRuntimeClose(environmentId: string): () => void {
+    if (this.restarting.has(environmentId))
+      throw new BackendRestartingError(
+        "This conversation's backend is restarting. Close it again when the restart finishes.",
+      );
+    return hold(this.closingRuntimes, environmentId);
   }
 
   /** Refuse new submissions throughout a coordinator close's safety read and durable removal. */
@@ -153,7 +259,7 @@ export class EnvironmentMutationFence {
   beginMutation(environmentId: string): () => void {
     if (this.exclusiveOwner.getStore() === environmentId) return () => {};
     this.assertNotMoving(environmentId);
-    return hold(this.pendingMutations, environmentId);
+    return hold(this.pendingMutations, environmentId, this.notifyMutationsIdle);
   }
 
   /** Synchronous admission, held through setup and dispatch acknowledgement. */
@@ -190,6 +296,9 @@ export class EnvironmentMutationFence {
   }
 
   assertNotMoving(environmentId: string | undefined): void {
+    const restart = environmentId && this.restarting.get(environmentId);
+    if (restart && this.restartOwner.getStore() !== restart)
+      throw new BackendRestartingError("The backend is restarting. Try again when it finishes.");
     if (environmentId && this.recoveryPending.has(environmentId))
       throw new Error(
         "Move recovery is pending. Restart Orkestrator before editing or starting work in this environment.",
@@ -200,6 +309,10 @@ export class EnvironmentMutationFence {
   }
 
   assertAcceptsAgentWork(environmentId: string): void {
+    if (this.restarting.has(environmentId))
+      throw new BackendRestartingError(
+        "The backend is restarting. The prompt was not sent. Try again when it finishes.",
+      );
     if (this.closingTabs.has(environmentId))
       throw new Error("A worker tab is being closed; retry the prompt when closing finishes");
     if (this.convertingCoordinators.has(environmentId))

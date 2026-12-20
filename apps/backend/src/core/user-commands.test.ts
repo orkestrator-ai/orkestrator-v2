@@ -356,6 +356,11 @@ describe("command lifecycle interleavings", () => {
       expect(world.prompts.list()).toHaveLength(1);
       await expect(world.service.terminateForEnvironment("env")).rejects.toThrow();
       expect(world.service.get(record.id).status).toBe("running");
+      // The failed cleanup released its temporary admission block: later
+      // commands still start without a second restart.
+      const next = await world.run("echo after");
+      expect(next.status).toBe("running");
+      world.processes[1]!.exit(0);
       world.processes[0]!.termination = true;
       await world.service.terminateForEnvironment("env");
       expect(world.prompts.list()).toEqual([]);

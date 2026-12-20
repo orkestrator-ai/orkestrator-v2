@@ -31,6 +31,26 @@ describe("container bridge connection memo", () => {
     expect(memo.size).toBe(0);
   });
 
+  test("remembers every started bridge kind past the reuse window and its invalidations", () => {
+    let now = 1_000;
+    const memo = new ContainerBridgeConnectionMemo(() => now, 2_000, 2);
+    memo.rememberStart("codex", CONTAINER, { hostPort: 5123, authToken: "tok" });
+    memo.rememberStart("claude", CONTAINER.slice(0, 12), { hostPort: 5124, authToken: "tok" });
+    memo.rememberStart("pi", CONTAINER, { error: "no connection" });
+    now += CONTAINER_BRIDGE_CONNECTION_REUSE_MS * 10;
+    memo.forget(undefined, CONTAINER);
+    expect(memo.checked("codex", CONTAINER)).toBeUndefined();
+    expect(memo.startedAgents(CONTAINER).sort()).toEqual(["claude", "codex"]);
+    expect(memo.startedAgents("ffffffffffff")).toEqual([]);
+    // Bounded by container count.
+    memo.rememberStart("codex", "aaaaaaaaaaaa", { hostPort: 1, authToken: "a" });
+    memo.rememberStart("codex", "bbbbbbbbbbbb", { hostPort: 2, authToken: "b" });
+    expect(memo.startedAgents(CONTAINER)).toEqual([]);
+    memo.forgetStarted("bbbbbbbbbbbb");
+    expect(memo.startedAgents("bbbbbbbbbbbb")).toEqual([]);
+    expect(memo.startedAgents("aaaaaaaaaaaa")).toEqual(["codex"]);
+  });
+
   test("a clock that went backwards is not trusted", () => {
     let now = 10_000;
     const memo = new ContainerBridgeConnectionMemo(() => now);

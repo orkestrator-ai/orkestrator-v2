@@ -82,6 +82,63 @@ import {
 await installAgentNativeTabFixture();
 
 describe("AgentNativeTab", () => {
+  test("a failed tab reconnects to its saved session after its own backend restarts", async () => {
+    adoptNativeAgentSessionMock.mockRejectedValueOnce(new Error("bridge unavailable"));
+    renderInAppCommandScope(
+      <AgentNativeTab tabId="tab-restart" data={identity("codex")} isActive />,
+    );
+    await screen.findByText("Connection failed");
+    const { withBackendRestart } = appCommandStore(nativeAgentProjectionStore).getState();
+    await act(async () => {
+      await withBackendRestart("other", async () => {});
+    });
+    expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(1);
+    const gate = Promise.withResolvers<void>();
+    let restart!: Promise<void>;
+    await act(async () => {
+      restart = withBackendRestart("env-1", () => gate.promise);
+    });
+    expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      gate.resolve();
+      await restart;
+    });
+    await waitFor(() => expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(2));
+    expect(adoptNativeAgentSessionMock.mock.calls[1]?.[0]).toMatchObject({
+      providerSessionId: "codex-session",
+      environmentId: "env-1",
+    });
+    expect(screen.queryByText("Connection failed") === null).toBe(true);
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+  });
+
+  test("an adoption left pending through a restart neither blocks nor overwrites its successor", async () => {
+    const stale = Promise.withResolvers<never>();
+    adoptNativeAgentSessionMock.mockImplementationOnce(() => stale.promise);
+    renderInAppCommandScope(
+      <AgentNativeTab tabId="tab-restart-pending" data={identity("codex")} isActive />,
+    );
+    await waitFor(() => expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(1));
+    const readsBefore = sessionProjectionMock.mock.calls.length;
+    const { withBackendRestart } = appCommandStore(nativeAgentProjectionStore).getState();
+    await act(async () => {
+      await withBackendRestart("env-1", async () => {});
+    });
+    // The replacement adoption succeeds and its reads are not held back by the
+    // abandoned attempt that is still pending.
+    await waitFor(() => expect(adoptNativeAgentSessionMock).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(sessionProjectionMock.mock.calls.length).toBeGreaterThan(readsBefore),
+    );
+    await act(async () => {
+      stale.reject(new Error("old bridge never answered"));
+      await stale.promise.catch(() => undefined);
+    });
+    expect(screen.queryByText("Connection failed") === null).toBe(true);
+    expect(screen.queryByText(/old bridge never answered/) === null).toBe(true);
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+  });
+
   test("returns to connecting after Retry on an empty session read", async () => {
     sessionProjectionMock.mockImplementation(async () => null as never);
     renderInAppCommandScope(

@@ -56,6 +56,12 @@ export function createCoordinatorApi(client: BackendClient) {
   ): Promise<CoordinatorSnapshot> =>
     domain().retry_coordinator_conversation({ projectId, conversationId });
 
+  const restartCoordinatorBackend = (
+    projectId: string,
+    conversationId: string,
+  ): Promise<CoordinatorSnapshot> =>
+    domain().restart_coordinator_backend({ projectId, conversationId });
+
   /**
    * Conditional coordinator read. With `known` (the stamp of the body this
    * client holds) the backend answers `unchanged` without a body while that body
@@ -235,6 +241,7 @@ export function createCoordinatorApi(client: BackendClient) {
     getCoordinatorActionMarks,
     setCoordinatorActionMark,
     ensureProjectCoordinator,
+    restartCoordinatorBackend,
     retryCoordinatorConversation,
     getProjectCoordinatorView,
     listCoordinatorActivity,
@@ -265,6 +272,7 @@ export const {
   getCoordinatorActionMarks,
   setCoordinatorActionMark,
   ensureProjectCoordinator,
+  restartCoordinatorBackend,
   retryCoordinatorConversation,
   getProjectCoordinatorView,
   listCoordinatorActivity,

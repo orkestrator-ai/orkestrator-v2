@@ -33,3 +33,28 @@ the next reproduction.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Desktop row stability passed 4/4, including cancellation.
 
 Still open. The original macOS run needs a profiler trace identifying which component scheduled the nested commit. Linux produced no extra commit to attribute.
+
+## Recurrence (2026-12-20)
+
+On macOS, branch base `2164996f4bc1b995cf8645118deab11deaa4d9cd` (backend
+restart Address Findings; the branch changes the native tab's session
+establishment, not the transcript list), desktop Chromium again saw one
+nested update instead of zero at line 60 from line 166. It failed in a
+desktop-only run of the 107 spec files from `MachinesSettings.spec.ts` onward
+(705 passed, 26 skipped, six failed; the other five were StartupShape and
+TranscriptPaging cases that also fail on the unchanged base), with default
+workers:
+
+```sh
+mise run test:logged -- --name browser-desktop-tail -- env -u NODE_ENV bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts <spec files> --project=desktop-chromium
+```
+
+The complete owner then passed alone on both projects with one worker in
+96.0 seconds:
+
+```sh
+mise run test:logged -- --name transcript-list-renders -- env -u NODE_ENV bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptListRenders.spec.ts --workers=1
+```
+
+No profiler trace was captured, so the scheduling component is still
+unidentified.

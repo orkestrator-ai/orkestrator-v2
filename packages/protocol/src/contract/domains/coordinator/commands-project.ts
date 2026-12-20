@@ -96,6 +96,21 @@ export const ensureProjectCoordinatorCommand = defineCommand({
   critical: [],
 });
 
+/** Restart one conversation's backend, retaining its provider session. */
+export const restartCoordinatorBackendCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "restart_coordinator_backend",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    conversationId: Schema.String,
+  }),
+  result: CoordinatorSnapshotSchema,
+  critical: [],
+});
+
 /** Clears one conversation's startup failure so it can connect again. */
 export const retryCoordinatorConversationCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1186,6 +1201,7 @@ export const sendApprovedProjectHomeMessageCommand = defineCommand({
 /** The project part of `COORDINATOR_COMMANDS`. */
 export const COORDINATOR_PROJECT_COMMANDS = [
   ensureProjectCoordinatorCommand,
+  restartCoordinatorBackendCommand,
   retryCoordinatorConversationCommand,
   getProjectCoordinatorCommand,
   watchCoordinatorPullRequestCommand,

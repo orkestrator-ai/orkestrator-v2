@@ -4,6 +4,7 @@ import {
   type ReviewerRecord,
 } from "@orkestrator/protocol/review-fanout";
 import { ProviderUnreachableError } from "../agent-provider-contract.js";
+import { BackendRestartingError } from "../environments/replacement-fence.js";
 import {
   ProviderUnavailableError,
   type BuildPipelineProvider,
@@ -224,6 +225,25 @@ test.each(["sent", "dispatching"] as const)(
     expect(sent).toEqual([]);
   },
 );
+
+test("a connection superseded by a backend restart is observed again, not failed", async () => {
+  const { reviewer, runner, bridge, time, abandoned, sent } = harness();
+  await runner.advanceReviewers([reviewer]);
+  bridge.resolutionFailure = new BackendRestartingError(
+    "The agent backend was replaced during connection.",
+  );
+  time.jump(1_000);
+  await runner.advanceReviewers([reviewer]);
+  expect(reviewer).toMatchObject({ status: "running", dispatchState: "sent" });
+  expect(abandoned).toEqual([]);
+  bridge.resolutionFailure = undefined;
+  bridge.down = false;
+  time.jump(1_000);
+  await runner.advanceReviewers([reviewer]);
+  expect(reviewer.status).toBe("running");
+  expect(reviewer.requestId).toBe("review-request");
+  expect(sent).toEqual([]);
+});
 
 test("permanent reconnect configuration failures are terminal", async () => {
   const { reviewer, runner, bridge, unavailable } = harness();

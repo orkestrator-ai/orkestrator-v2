@@ -417,7 +417,7 @@ test("Docker unavailable blocks container actions while local worktree actions r
   const model = environmentRowModel(facts);
   expect(model.menu.forkContainerDisabled).toBe(true);
   expect(model.menu.powerDisabled).toBe(true);
-  expect(model.menu.restartDisabled).toBe(true);
+  expect(model.menu.restartDisabled).toBe(false);
   expect(model.menu.forkLocalDisabled).toBe(false);
   expect(model.menu.deleteDisabled).toBe(false);
 });

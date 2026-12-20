@@ -1,3 +1,4 @@
+import { resetWorkflowProviders } from "../provider-retirement.js";
 import type { ReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { assertDetachedLongCheckPolicy } from "../native-agent/index.js";
 /**
@@ -153,6 +154,10 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     policy: DeliveryPolicy | undefined,
   ): Promise<void> {
     return this.recovery.noteTicketDeliveryChange(taskId, projectId, policy);
+  }
+
+  resetProviders(environmentId: string): void {
+    resetWorkflowProviders(environmentId, this.context.providers, this.context.providerCreations);
   }
 
   shutdown(): Promise<void> {

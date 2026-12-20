@@ -325,7 +325,14 @@ export function environmentRowModel(facts: EnvironmentRowFacts): EnvironmentRowM
         facts.deleting ||
         !facts.dockerAvailable,
       powerDisabled: blocked || isTransitioning || !facts.dockerAvailable,
-      restartDisabled: blocked || isTransitioning || !facts.dockerAvailable || !facts.running,
+      restartDisabled:
+        blocked ||
+        isCreating ||
+        isStopping ||
+        facts.deleting ||
+        facts.deletionPending === true ||
+        (!isLocal && !facts.dockerAvailable) ||
+        !facts.running,
       // A deletion that failed keeps its marker; deleting again retries it.
       deleteDisabled: blocked,
     },

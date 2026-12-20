@@ -435,8 +435,12 @@ export function SharedNativeAgentController({
   beforeSend,
   composerPlaceholder,
   composerHint,
-  sendingHeldReason,
+  sendingHeldReason: ownerHeldReason,
 }: AgentNativeTabProps) {
+  const restarting = useNativeAgentProjectionStore((state) =>
+    state.restarting.has(data.environmentId),
+  );
+  const sendingHeldReason = restarting ? "Restarting the backend…" : ownerHeldReason;
   const isReadOnlyCoordinator = executionPolicy === "coordinator-read-only";
   // Pipeline reviewers can be backed by plan-mode sessions for read-only
   // execution. The pipeline owns mode changes and dispatches fixes separately.
@@ -733,7 +737,7 @@ export function SharedNativeAgentController({
     defaultFastMode: configuredFastMode,
     defaultParameterValues: configuredParameterValues,
     isActive,
-    enabled: !setupPending && !draft.submissionPending && !awaitingResumeChoice,
+    enabled: !restarting && !setupPending && !draft.submissionPending && !awaitingResumeChoice,
     sendingHeld,
   });
   const isDispatching = runtimeIsDispatching || draft.submissionPending;

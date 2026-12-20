@@ -158,6 +158,14 @@ function rowOf(connectionId: string): HTMLElement {
   return row;
 }
 
+async function confirmBackendRestart(menu: HTMLElement) {
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart backend…" }));
+  const dialog = await screen.findByRole("alertdialog", { name: "Restart backend?" });
+  expect(dialog.textContent).toContain("Machine A");
+  expect(dialog.textContent).toContain("restarts the container");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Restart backend" }));
+}
+
 async function openRowActions(machineName: string) {
   const row = screen.getByRole("button", {
     name: new RegExp(`^feature, on ${machineName},`),
@@ -1036,7 +1044,7 @@ describe("another machine's menus offer what this machine's do", () => {
       start: true,
     });
     menu = await openRowActions("Machine A");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart" }));
+    await confirmBackendRestart(menu);
     await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
     expect(fake.callsTo("a", "run_environment_lifecycle")[0]!.args).toMatchObject({
       kind: "restart",
@@ -1822,7 +1830,7 @@ test("a stop failure prevents restart admission", async () => {
   renderWithFederation(<RepositoryList />);
   await waitForRows(2);
   const menu = await openRowActions("Machine A");
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart" }));
+  await confirmBackendRestart(menu);
   await waitFor(() => expect(mockToastError).toHaveBeenCalled());
   expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1);
   expect(fake.callsTo("a", "start_environment_background")).toHaveLength(0);
@@ -1835,7 +1843,7 @@ test("background restart admission followed by lifecycle failure never reports r
   renderWithFederation(<RepositoryList />);
   await waitForRows(1);
   const menu = await openRowActions("Machine A");
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "Restart" }));
+  await confirmBackendRestart(menu);
   await waitFor(() => expect(fake.callsTo("a", "run_environment_lifecycle")).toHaveLength(1));
   expect(mockToastSuccess).not.toHaveBeenCalled();
   dataset.environments["project-1"]![0]!.status = "error";

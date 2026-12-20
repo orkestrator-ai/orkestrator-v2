@@ -47,7 +47,7 @@ const callbacks = {
   onDelete: mock(() => undefined),
   onStart: mock(() => undefined),
   onStop: mock(() => undefined),
-  onRestart: mock(() => undefined),
+  onRestart: mock((_environmentId: string) => undefined),
 };
 
 function environmentIcon(name = /Pulsing icon/): HTMLElement {
@@ -120,6 +120,24 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+test("restarting a local backend asks before interrupting the selected environment", async () => {
+  callbacks.onRestart.mockClear();
+  renderItem();
+  const request = async () => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restart backend…" }));
+    return screen.findByRole("alertdialog", { name: "Restart backend?" });
+  };
+  const dialog = await request();
+  expect(dialog.textContent).toContain("Pulsing icon");
+  expect(dialog.textContent).toContain("terminal processes");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(callbacks.onRestart).not.toHaveBeenCalled();
+  await request();
+  fireEvent.click(screen.getByRole("button", { name: "Restart backend" }));
+  expect(callbacks.onRestart.mock.calls).toEqual([["env-1"]]);
+});
 
 describe("EnvironmentItem build pipeline activity", () => {
   test("shows a pulsing blue computer while a pipeline step is in progress", () => {

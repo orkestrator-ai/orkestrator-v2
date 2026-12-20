@@ -1452,13 +1452,35 @@ export class NativeAgentPromptDispatch {
     let releaseAgentWork: (() => void) | undefined;
     try {
       releaseAgentWork = this.host.environmentFence.beginAgentWork(input.environmentId);
+      // A restart that begins after admission retires this generation: the
+      // prompt must not wait it out and reach the replacement on its own.
+      const runtimeGeneration = this.runtimeGeneration(input.environmentId);
       return await this.host.promptQueues.withSessionMutationFence(input, () =>
-        this.dispatchAdmittedPrompt(input, prepare, persistAmbiguousDispatch, mailInject, recovery),
+        this.dispatchAdmittedPrompt(
+          input,
+          prepare,
+          persistAmbiguousDispatch,
+          mailInject,
+          recovery,
+          runtimeGeneration,
+        ),
       );
     } finally {
       releaseAgentWork?.();
       releaseBridge();
     }
+  }
+
+  private runtimeGeneration(environmentId: string): number {
+    return this.host.environmentFence.runtimeGeneration?.(environmentId) ?? 0;
+  }
+
+  /** A restart since admission means the prompt was not sent, and must not be. */
+  private assertRuntimeGeneration(environmentId: string, generation: number): void {
+    if (this.runtimeGeneration(environmentId) !== generation)
+      throw new PromptRejectedError(
+        "The agent backend restarted before this prompt was sent. The prompt was not sent; send it again.",
+      );
   }
 
   private async dispatchAdmittedPrompt(
@@ -1472,6 +1494,7 @@ export class NativeAgentPromptDispatch {
     persistAmbiguousDispatch: boolean,
     mailInject: boolean,
     recovery = false,
+    runtimeGeneration = this.runtimeGeneration(input.environmentId),
   ): Promise<PersistedNativeAgentSession> {
     const queuedText = input.prompt;
     // Older sign-in holds may contain a brief carrier surrounded by the
@@ -1514,6 +1537,7 @@ export class NativeAgentPromptDispatch {
       this.host.assertAcceptingWork();
       // A rebuild or reset of this environment's runtime is in progress.
       this.host.environmentFence.assertAcceptsAgentWork(input.environmentId);
+      this.assertRuntimeGeneration(input.environmentId, runtimeGeneration);
       if (hasPendingTabTeardown(home, input.logicalSessionKey))
         throw new PromptRejectedError(
           "This tab has pending teardown; finish closing it before sending more work",
@@ -1898,6 +1922,8 @@ export class NativeAgentPromptDispatch {
               if (preparation.dispatch && preparation.stillEligible?.() === false) {
                 throw new DispatchNoLongerEligible();
               }
+              // Rechecked here, after every await: nothing was sent yet.
+              this.assertRuntimeGeneration(durable.environmentId, runtimeGeneration);
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
                 // Set only by the coordinator trust boundary (network-bytes 3007).
@@ -1964,20 +1990,32 @@ export class NativeAgentPromptDispatch {
                 ...(artifactGrant ? { artifactGrant } : {}),
                 ...(tabMail ? { tabMail } : {}),
               });
-              // Provider acceptance is the authoritative working edge. Record it
-              // before the durable dispatch bookkeeping completes so a newer
-              // idle activity snapshot cannot be overwritten by a late return
-              // from storage.
-              this.host.launches.recordObservedActivity(durable.key, {
-                providerSessionId: durable.providerSessionId,
-                state: "working",
-                activeRequestId: input.requestId,
-              });
-              this.host.observations.recordDispatchAccepted({
-                sessionKey: durable.key,
-                groupKey,
-                providerSessionId: durable.providerSessionId,
-              });
+              // A send that was on the wire when its runtime restarted is still
+              // recorded as dispatched (at most once), but the process that
+              // accepted it is gone: never publish it as working.
+              const runtimeReplaced =
+                this.runtimeGeneration(durable.environmentId) !== runtimeGeneration;
+              if (runtimeReplaced) {
+                log.info("dispatch.accepted-by-retired-runtime", {
+                  environmentId: durable.environmentId,
+                  agent: durable.agent,
+                });
+              } else {
+                // Provider acceptance is the authoritative working edge. Record it
+                // before the durable dispatch bookkeeping completes so a newer
+                // idle activity snapshot cannot be overwritten by a late return
+                // from storage.
+                this.host.launches.recordObservedActivity(durable.key, {
+                  providerSessionId: durable.providerSessionId,
+                  state: "working",
+                  activeRequestId: input.requestId,
+                });
+                this.host.observations.recordDispatchAccepted({
+                  sessionKey: durable.key,
+                  groupKey,
+                  providerSessionId: durable.providerSessionId,
+                });
+              }
               settleChangeTurn("accepted");
               this.host.signInResends.remember(durable, input, providerPrompt, {
                 literalPrompt: commandPlan.command === undefined && !mailInject && !recovery,

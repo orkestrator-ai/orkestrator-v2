@@ -1,4 +1,6 @@
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { toast } from "sonner";
+import { RestartBackendDialog } from "@/components/RestartBackendDialog";
 import { flushSync } from "react-dom";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Loader2, Pause, Play, Plus, RotateCcw } from "lucide-react";
@@ -97,6 +99,8 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
   } = useCoordinatorActions();
   // Closing the main conversation is confirmed; side agents close at once.
   // Change agent can also keep the previous conversation as a side agent.
+  const withBackendRestart = useNativeAgentProjectionStore((state) => state.withBackendRestart);
+  const [restartId, setRestartId] = useState<string | null>(null);
   const [pendingMainClose, setPendingMainClose] = useState<{
     id: string;
     title: string;
@@ -581,6 +585,13 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
                         item.role === "main" ? requestMainClose(false) : closeConversation(item.id)
                       }
                       onChangeAgent={() => requestMainClose(true)}
+                      onRestartBackend={
+                        snapshot.workspace.lifecycleState === "ready" &&
+                        item.agent &&
+                        availablePlatforms.includes(item.agent)
+                          ? () => setRestartId(item.id)
+                          : undefined
+                      }
                       onLayoutChange={changeLayout}
                     />
                   );
@@ -651,6 +662,30 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
           </div>
         </FloatingNoticeLayer>
 
+        {restartId && conversationById.has(restartId) && (
+          <RestartBackendDialog
+            name={conversationById.get(restartId)!.title}
+            target="conversation"
+            disabled={conversationBusy || snapshot.workspace.lifecycleState !== "ready"}
+            onCancel={() => setRestartId(null)}
+            onConfirm={() => {
+              setRestartId(null);
+              void runAction(
+                "conversation",
+                async () => {
+                  const runtimeId = coordinatorRuntimeId(snapshot.workspace.id, restartId);
+                  setSnapshot(
+                    await withBackendRestart(runtimeId, () =>
+                      nodeBackend.restartCoordinatorBackend(projectId, restartId),
+                    ),
+                  );
+                  toast.success("Conversation backend restarted");
+                },
+                { failureMessage: "Could not restart the conversation backend" },
+              );
+            }}
+          />
+        )}
         <AlertDialog
           open={pendingMainClose !== null}
           onOpenChange={(open) => {

@@ -1,3 +1,4 @@
+import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { GITHUB_WORKSPACE_ACCESS_ERROR } from "@orkestrator/protocol/github-repository";
 import { AGENT_PLATFORM_LABELS, isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
@@ -1592,7 +1593,12 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       const attempt = beginLifecycleAttempt(node, environmentId);
       try {
         updateStatusInStore(environmentId, "stopping");
-        const environment = await environmentsApi(scope).restartEnvironment(environmentId);
+        const environment = await scope
+          .store(nativeAgentProjectionStore)
+          .getState()
+          .withBackendRestart(environmentId, () =>
+            environmentsApi(scope).restartEnvironment(environmentId),
+          );
 
         if (environment) {
           updateEnvironmentInStore(environmentId, environment);

@@ -1111,6 +1111,13 @@ export function useNativeAgentSession<TMessage = unknown>({
    * connect supersedes it.
    */
   const establishmentFailureRef = useRef(false);
+  /**
+   * Which connection attempt owns the establishment state above. Disabling the
+   * tab (a backend restart, an inactive tab) abandons the attempt in flight:
+   * its later settlement neither releases the successor's hold nor overwrites
+   * its state with a stale error.
+   */
+  const connectionGenerationRef = useRef(0);
   const backgroundRefreshEnabledRef = useRef(enabled && isActive);
   // Published at commit, before the effects that schedule background reads.
   useLayoutEffect(() => {
@@ -3133,11 +3140,15 @@ export function useNativeAgentSession<TMessage = unknown>({
     // Held only for as long as the provider mapping is genuinely missing, so
     // the reads that follow the adopt/ensure below still settle normally and a
     // session that really is gone is still reported as one.
+    const generation = connectionGenerationRef.current;
+    const current = () => generation === connectionGenerationRef.current;
     establishingSessionRef.current += 1;
     let establishing = true;
     const settleEstablishing = () => {
       if (!establishing) return;
       establishing = false;
+      // An abandoned attempt's hold was already dropped when it was abandoned.
+      if (!current()) return;
       establishingSessionRef.current = Math.max(0, establishingSessionRef.current - 1);
     };
     const cached = projectionRef.current;
@@ -3456,6 +3467,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       // so the reads that follow — the trailing reconcile below, then the poll
       // loop — report the same failure rather than overwriting it.
       settleEstablishing();
+      // A late failure of an abandoned attempt says nothing about its successor.
+      if (!current()) return null;
       establishmentFailureRef.current = true;
       // A coded error from desktop IPC leads with `[code] `; show its own text.
       setRuntimeError(ipcErrorText(error instanceof Error ? error.message : String(error)));
@@ -3468,7 +3481,8 @@ export function useNativeAgentSession<TMessage = unknown>({
     } finally {
       if (keepPreview) closeEarlyTranscript();
       else discardPreview();
-      if (capturedSeed && !projectionRef.current) seededEstablishmentRef.current = null;
+      if (capturedSeed && !projectionRef.current && current())
+        seededEstablishmentRef.current = null;
       // Backstop for a path that returned before the settle above, and the
       // point where a reconciliation coalesced during establishment is run.
       settleEstablishing();
@@ -3647,6 +3661,10 @@ export function useNativeAgentSession<TMessage = unknown>({
   useEffect(() => {
     if (!enabled || !isActive) {
       seededEstablishmentRef.current = null;
+      // Abandon any attempt in flight; the next connect starts clean.
+      connectionGenerationRef.current += 1;
+      establishingSessionRef.current = 0;
+      establishmentFailureRef.current = false;
       // Connecting is the external system this effect owns, and its indicators
       // start and stop with it: `connect()` raises them synchronously, so going
       // inactive clears them here rather than in a separate render-time path.

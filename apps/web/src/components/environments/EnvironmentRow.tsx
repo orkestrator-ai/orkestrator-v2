@@ -8,6 +8,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
+import { RestartBackendDialog } from "@/components/RestartBackendDialog";
 import { toast } from "sonner";
 import {
   Container,
@@ -349,6 +350,7 @@ export function environmentRowMenuItems(
   model: EnvironmentRowModel,
   actions: EnvironmentRowActions,
   requestDelete: () => void,
+  requestRestart: () => void,
 ): EnvironmentMenuItem[] {
   const icon = "h-4 w-4 mr-2";
   return [
@@ -432,10 +434,9 @@ export function environmentRowMenuItems(
       onSelect: () => actions.fork("containerized"),
       disabled: model.menu.forkContainerDisabled,
     },
-    // Start/Stop/Restart only apply to containerized environments.
+    { key: "backend-actions", separator: true },
     ...(!model.isLocal
-      ? ([
-          { key: "container-actions", separator: true },
+      ? [
           {
             key: "power",
             label: model.isRunning ? "Stop" : "Start",
@@ -443,15 +444,15 @@ export function environmentRowMenuItems(
             onSelect: model.isRunning ? actions.stop : actions.start,
             disabled: model.menu.powerDisabled,
           },
-          {
-            key: "restart",
-            label: "Restart",
-            icon: <RotateCw className={icon} />,
-            onSelect: actions.restart,
-            disabled: model.menu.restartDisabled,
-          },
-        ] satisfies EnvironmentMenuItem[])
+        ]
       : []),
+    {
+      key: "restart",
+      label: "Restart backend…",
+      icon: <RotateCw className={icon} />,
+      onSelect: requestRestart,
+      disabled: model.menu.restartDisabled,
+    },
     { key: "delete-separator", separator: true },
     {
       key: "delete",
@@ -536,6 +537,7 @@ export function EnvironmentRow({
   const model = environmentRowModel({ ...facts, busy: facts.busy || pending });
   // A warning from this window's create, e.g. no GitHub access (ui-performance 2006, FB-6).
   const createNotice = useEnvironmentCreateStore((state) => state.notices.get(facts.environmentId));
+  const [restartOpen, setRestartOpen] = useState(false);
   const [deleteOpen, setDeleteOpenState] = useState(false);
   const setDeleteOpen = (open: boolean) => {
     setDeleteOpenState(open);
@@ -573,6 +575,7 @@ export function EnvironmentRow({
         }
       : actions,
     () => setDeleteOpen(true),
+    () => setRestartOpen(true),
   );
 
   // A multi-selection has its own bulk delete, so the chord never deletes just this row.
@@ -902,6 +905,19 @@ export function EnvironmentRow({
           />
         </ContextMenuContent>
       </ContextMenu>
+      {restartOpen && (
+        <RestartBackendDialog
+          name={model.displayName}
+          machine={facts.machine?.name}
+          target={model.isLocal ? "local" : "container"}
+          disabled={model.menu.restartDisabled}
+          onCancel={() => setRestartOpen(false)}
+          onConfirm={() => {
+            setRestartOpen(false);
+            actions.restart();
+          }}
+        />
+      )}
       <EnvironmentDeleteDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}

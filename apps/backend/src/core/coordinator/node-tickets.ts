@@ -121,12 +121,16 @@ function ticketUpdateWarning(node: TicketNode, input: JsonRecord, ticket: Kanban
     isTicketLabelList(actual) &&
     actual.length === requested.length &&
     requested.every((key) => actual.some((name) => ticketLabelKey(name) === key));
-  if (matches && !missingPriority) return {};
+  const missing = [
+    ...(missingPriority ? ["priority"] : []),
+    ...(input.labels !== undefined && !matches ? ["labels"] : []),
+  ];
+  if (!missing.length) return {};
   return {
     synced: false,
     sync: {
       state: "update-required",
-      message: `${node.nodeName} returned a ticket without the requested ${missingPriority ? "priority" : "labels"}. Update that machine and read the ticket before retrying; other requested changes may have been applied.`,
+      message: `${node.nodeName} returned a ticket without the requested ${missing.join(" and ")}. Update that machine and read the ticket before retrying; other requested changes may have been applied.`,
     },
   };
 }

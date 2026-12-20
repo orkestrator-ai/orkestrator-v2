@@ -3,6 +3,7 @@ import {
   parseTicketSyncItem,
   parseTicketSyncOp,
   TICKET_SYNC_LIMITS,
+  ticketSyncConflictComment,
   ticketUpdatedAt,
 } from "./ticket-sync.js";
 
@@ -17,19 +18,44 @@ const ticket = {
 };
 const snapshot = { ...ticket, id: "ticket-1", seq: 1, revs: { status: 1 } };
 
-test("priority travels with content without inventing a value for an older peer", () => {
+test("priority is its own field and never invented for an older peer", () => {
   expect(parseTicketSyncItem(snapshot)).not.toHaveProperty("priority");
   expect(parseTicketSyncItem({ ...snapshot, priority: "low" })).toMatchObject({ priority: "low" });
+  expect(parseTicketSyncItem({ ...snapshot, revs: { priority: 4 } })).toMatchObject({
+    revs: { priority: 4 },
+  });
+  expect(() => parseTicketSyncItem({ ...snapshot, priority: "urgent" })).toThrow("priority");
   expect(
     parseTicketSyncOp({ kind: "create", ticket: { ...ticket, priority: "critical" } }),
   ).toMatchObject({ ticket: { priority: "critical" } });
-  expect(() =>
-    parseTicketSyncOp({
-      kind: "set-content",
-      value: { ...ticket, priority: "urgent" },
-      baseRev: 0,
-    }),
-  ).toThrow("priority");
+  expect(parseTicketSyncOp({ kind: "set-priority", value: "high", baseRev: 2 })).toEqual({
+    kind: "set-priority",
+    value: "high",
+    baseRev: 2,
+  });
+  expect(() => parseTicketSyncOp({ kind: "set-priority", value: "urgent", baseRev: 0 })).toThrow();
+  // Content no longer carries priority, so a content change cannot move it.
+  expect(
+    parseTicketSyncOp({ kind: "set-content", value: { ...ticket, priority: "low" }, baseRev: 0 }),
+  ).not.toHaveProperty("value.priority");
+});
+
+test("a priority conflict comment names the kept and the lost priority", () => {
+  const comment = ticketSyncConflictComment({
+    at: "2026-11-07T00:00:00Z",
+    ticketId: "ticket-1",
+    projectId: "project-1",
+    fromNodeId: "leaf",
+    fromNodeName: "Laptop",
+    field: "priority",
+    reason: "stale-revision",
+    value: "Critical",
+    boardValue: "high",
+  });
+  expect(comment).toContain("changed the priority");
+  expect(comment).toContain("High, was kept");
+  expect(comment).toContain("Laptop's priority was: Critical");
+  expect(comment).not.toContain("description");
 });
 
 describe("merge identity travels with status", () => {

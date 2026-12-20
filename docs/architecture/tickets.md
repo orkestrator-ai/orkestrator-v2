@@ -208,8 +208,14 @@ Hover over the priority on a card or in the ticket header for its meaning.
 The new ticket form and Edit show all six explanations in the priority
 picker. The picker, hover text, CLI and tool guidance share
 [`ticket-priority.ts`](../../packages/protocol/src/ticket-priority.ts).
-Priority syncs with ticket content. A change from an older peer that omits
-priority preserves the receiving ticket's value.
+Edit saves only the fields it changed, so a title or text change that
+arrives from elsewhere while the editor is open is kept, and the picker is
+disabled while a save is in flight.
+
+Priority syncs across machines as its own field (`set-priority`, with its own
+revision), not inside ticket content, so a priority change never carries a
+copy's older text or criteria results. See **Priority** under
+[Sync across machines](#sync-across-machines).
 
 ## Labels
 
@@ -770,7 +776,7 @@ Sharing queues the same creation a new leaf ticket does. Nothing is adopted
 on first sync: that could copy tickets a user had already duplicated by hand,
 and could not be undone.
 
-**Conflicts.** A leaf change to `title`, `content` or `status` made against
+**Conflicts.** A leaf change to `title`, `content`, `priority` or `status` made against
 the revision the board still has is applied. Against an older one (the field
 changed on the command node meanwhile) the board's value is kept, and the
 conflict is recorded: in the board's conflict list (the last 200, each with an
@@ -788,6 +794,20 @@ conflict and not applied; the deletion wins.
 tombstone stops a reconnecting leaf from bringing it back, and a leaf keeps
 its own so that a snapshot sent before its deletion was collected does not
 revive it.
+
+**Priority.** Priority is a synced field of its own: a leaf sends
+`set-priority` (and the priority on a creation) only to a command node that
+declared the `priority` feature when it collected. For a command node that has
+not, a leaf refuses a priority change, and a new ticket at any priority but
+Medium, with a message to update that command node, instead of queuing a
+change it would drop and acknowledge. A snapshot without `priority` (an older
+command node) leaves a copy's priority alone. When a command node first
+declares the feature, the leaf resets its cursor for that command node's
+projects, so every copy is sent again with its priority; a copy that took
+snapshots while one side was older would otherwise show Medium until its
+ticket next changed. A competing priority change is a conflict like any other
+field's; its record keeps both the lost priority and the board's
+(`boardValue`), and the ticket comment names both.
 
 **Images.** Images sync as references (`id`, `filename`, `createdAt` and the
 machine holding the bytes, `nodeId`); each machine keeps the bytes of images

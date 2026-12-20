@@ -46,9 +46,12 @@ function PriorityLabel({ value }: { value: TicketPriority }) {
 export function TicketPriorityBadge({
   priority,
   onChange,
+  disabled,
 }: {
   priority?: TicketPriority;
   onChange?: (priority: TicketPriority) => void;
+  /** While a save is in flight, so a newer choice cannot be lost when it lands. */
+  disabled?: boolean;
 }) {
   const value = priority ?? DEFAULT_TICKET_PRIORITY;
   const { label, criteria } = TICKET_PRIORITY[value];
@@ -79,6 +82,7 @@ export function TicketPriorityBadge({
   return (
     <Select
       value={value}
+      disabled={disabled}
       onValueChange={(next) => {
         if (isTicketPriority(next)) onChange(next);
       }}

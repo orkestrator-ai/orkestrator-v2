@@ -1,4 +1,7 @@
-import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
+import {
+  DEFAULT_TICKET_PRIORITY,
+  type TicketPriority,
+} from "@orkestrator/protocol/ticket-priority";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
@@ -158,6 +161,22 @@ export class TicketSyncOutboxFullError extends Error {
   readonly code = "ticket-sync-outbox-full";
 }
 
+/** A priority change for a command node that cannot apply one (`TICKET_SYNC_FEATURES.priority`). */
+export class TicketSyncPriorityUnsupportedError extends Error {
+  readonly code = "ticket-sync-priority-unsupported";
+}
+
+function priorityUnsupported(): TicketSyncPriorityUnsupportedError {
+  return new TicketSyncPriorityUnsupportedError(
+    "This ticket belongs to a command node that cannot sync ticket priority yet. Update Orkestrator on the command node and let it reconnect, then set the priority again.",
+  );
+}
+
+/** The priority a ticket has: Medium when the row records none. */
+export function ticketPriority(task: Pick<KanbanTask, "priority">): TicketPriority {
+  return task.priority ?? DEFAULT_TICKET_PRIORITY;
+}
+
 /*
  * What a ticket change is, field by field.
  */
@@ -167,7 +186,6 @@ export function ticketContentValue(task: KanbanTask): TicketContentValue {
     description: task.description,
     acceptanceCriteria: task.acceptanceCriteria,
     ...(task.kind !== undefined ? { kind: task.kind } : {}),
-    priority: task.priority ?? DEFAULT_TICKET_PRIORITY,
     ...(task.sections !== undefined ? { sections: task.sections } : {}),
     ...(task.sectionsBasis !== undefined ? { sectionsBasis: task.sectionsBasis } : {}),
     labels: task.labels ?? [],
@@ -181,8 +199,9 @@ export function storedTicketContent(content: TicketContentValue): TicketContentV
 }
 
 /**
- * Older peers can omit priority or labels. Keep either field when omitted.
- * An explicit empty list clears labels.
+ * Writes synced content onto a stored row. Content from a node that predates
+ * labels carries none, and the row keeps its own; an empty list clears them.
+ * Priority is its own field (`set-priority`) and is left alone.
  */
 export function assignTicketContent(row: KanbanTask, content: TicketContentValue): void {
   delete row.kind;
@@ -214,7 +233,6 @@ function contentKey(task: KanbanTask): string {
     task.description,
     task.acceptanceCriteria,
     task.kind ?? null,
-    task.priority ?? DEFAULT_TICKET_PRIORITY,
     sections,
     task.labels ?? [],
   ]);
@@ -240,6 +258,7 @@ function localWork(task: KanbanTask): LocalWork {
 interface TicketDiff {
   title: boolean;
   content: boolean;
+  priority: boolean;
   checks: boolean;
   status: boolean;
   addedComments: KanbanTask["comments"];
@@ -258,6 +277,8 @@ export function diffTickets(before: KanbanTask, after: KanbanTask): TicketDiff {
   return {
     title: before.title !== after.title,
     content: contentKey(before) !== contentKey(after),
+    priority:
+      (before.priority ?? DEFAULT_TICKET_PRIORITY) !== (after.priority ?? DEFAULT_TICKET_PRIORITY),
     checks: !isDeepStrictEqual(criteriaChecks(before), criteriaChecks(after)),
     status: before.status !== after.status || before.prMergeDoneUrl !== after.prMergeDoneUrl,
     addedComments: after.comments.filter((comment) => !beforeComments.has(comment.id)),
@@ -332,6 +353,7 @@ function syncedChange(diff: TicketDiff): boolean {
   return (
     diff.title ||
     diff.content ||
+    diff.priority ||
     diff.checks ||
     diff.status ||
     diff.addedComments.length > 0 ||
@@ -451,6 +473,7 @@ export function pendingTicketFields(
     const op = item.op;
     if (op.kind === "set-title") fields.add("title");
     else if (op.kind === "set-content") fields.add("content");
+    else if (op.kind === "set-priority") fields.add("priority");
     else if (op.kind === "set-status") fields.add("status");
     else if (op.kind === "add-comment") addedComments.add(op.comment.id);
     else if (op.kind === "delete-comment") removedComments.add(op.commentId);
@@ -519,7 +542,7 @@ export function stampTicketChange(
     const seq = nextSeq(store);
     const meta: TicketSyncMeta = {
       seq,
-      revs: { title: seq, content: seq, status: seq },
+      revs: { title: seq, content: seq, status: seq, priority: seq },
     };
     stored.sync = meta;
     const link = replicaLinkForProject(store, after.projectId);
@@ -529,6 +552,15 @@ export function stampTicketChange(
   const diff = diffTickets(before, after);
   const replica = stored.sync?.replica;
   if (!syncedChange(diff) && !diff.work) return [];
+  // Queued, the change would be dropped by a command node that cannot read
+  // it, and acknowledged; the two boards would then disagree. Refuse it.
+  if (
+    diff.priority &&
+    replica &&
+    !controllerHasFeature(store, replica.controllerId, TICKET_SYNC_FEATURES.priority)
+  ) {
+    throw priorityUnsupported();
+  }
   const meta: TicketSyncMeta = stored.sync
     ? { ...stored.sync, revs: { ...stored.sync.revs } }
     : { seq: 0, revs: {} };
@@ -541,7 +573,7 @@ export function stampTicketChange(
     const seq = nextSeq(store);
     meta.seq = seq;
     const revBy = { ...meta.revBy };
-    for (const field of ["title", "content", "status"] as const) {
+    for (const field of ["title", "content", "status", "priority"] as const) {
       if (!diff[field]) continue;
       meta.revs[field] = seq;
       if (field === "status") delete meta.rejectedStatusRevision;
@@ -565,6 +597,13 @@ export function stampTicketChange(
     });
   } else if (diff.checks) {
     queue({ kind: "checks", checks: criteriaChecks(after) });
+  }
+  if (diff.priority) {
+    queue({
+      kind: "set-priority",
+      value: ticketPriority(after),
+      baseRev: replica.revs.priority ?? 0,
+    });
   }
   if (diff.status) {
     queue({
@@ -612,6 +651,9 @@ export function shareTicket(
   const images = controllerHasFeature(store, link.controllerId, TICKET_SYNC_FEATURES.images)
     ? ownImages(after).map((image) => imageRef(image))
     : [];
+  const priority = controllerHasFeature(store, link.controllerId, TICKET_SYNC_FEATURES.priority);
+  // Created there as Medium, a ticket set otherwise here would disagree.
+  if (!priority && ticketPriority(after) !== DEFAULT_TICKET_PRIORITY) throw priorityUnsupported();
   journalTicketOp(
     store,
     link.controllerId,
@@ -623,6 +665,7 @@ export function shareTicket(
         ...ticketContentValue(after),
         title: after.title,
         status: after.status,
+        ...(priority ? { priority: ticketPriority(after) } : {}),
         ...(after.prMergeDoneUrl ? { prMergeDoneUrl: after.prMergeDoneUrl } : {}),
         comments: after.comments.map(({ id, text, createdAt }) => ({ id, text, createdAt })),
         ...(images.length ? { images } : {}),
@@ -737,6 +780,7 @@ export function ticketSnapshot(task: KanbanTask, selfId?: string): TicketSnapsho
     createdAt: task.createdAt,
     updatedAt: ticketUpdatedAt(task),
     ...ticketContentValue(task),
+    priority: ticketPriority(task),
     ...(task.sync?.work ? { work: task.sync.work } : {}),
   };
 }

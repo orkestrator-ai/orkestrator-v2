@@ -1,4 +1,5 @@
 import { effectiveDeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
+import { TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import {
   TICKET_SYNC_FEATURES,
   isTicketTombstone,
@@ -22,6 +23,7 @@ import {
   acceptsFieldChange,
   assignTicketContent,
   attributeFields,
+  controllerHasFeature,
   journalTicketOp,
   mergeSnapshotImages,
   pendingTicketFields,
@@ -33,6 +35,7 @@ import {
   stampTicketChange,
   storedTicketContent,
   ticketContentValue,
+  ticketPriority,
   ticketSnapshot,
   ticketSyncConflictId,
   ticketTombstone,
@@ -92,7 +95,7 @@ export class KanbanSyncRepository {
       for (const task of unstamped) {
         const seq = store.nextSeq;
         store.nextSeq += 1;
-        task.sync = { seq, revs: { title: seq, content: seq, status: seq } };
+        task.sync = { seq, revs: { title: seq, content: seq, status: seq, priority: seq } };
       }
       if (unstamped.length || loaded.fresh) {
         await this.context.atomically(async () => {
@@ -223,7 +226,6 @@ export class KanbanSyncRepository {
           description: item.description,
           acceptanceCriteria: item.acceptanceCriteria,
           ...(item.kind !== undefined ? { kind: item.kind } : {}),
-          ...(item.priority !== undefined ? { priority: item.priority } : {}),
           ...(item.sections !== undefined ? { sections: item.sections } : {}),
           ...(item.sectionsBasis !== undefined ? { sectionsBasis: item.sectionsBasis } : {}),
           ...(item.labels !== undefined ? { labels: item.labels } : {}),
@@ -236,6 +238,7 @@ export class KanbanSyncRepository {
               projectId: input.projectId,
               title: item.title,
               ...storedTicketContent(content),
+              ...(item.priority !== undefined ? { priority: item.priority } : {}),
               status: item.status,
               ...(item.prMergeDoneUrl ? { prMergeDoneUrl: item.prMergeDoneUrl } : {}),
               comments: item.comments,
@@ -259,6 +262,10 @@ export class KanbanSyncRepository {
         if (!pending.fields.has("title")) updated.title = item.title;
         if (!pending.fields.has("content")) {
           assignTicketContent(updated, content);
+        }
+        // A command node that predates priority sends none; the copy keeps its own.
+        if (!pending.fields.has("priority") && item.priority !== undefined) {
+          updated.priority = item.priority;
         }
         const confirmedMerge =
           item.status === "done" &&
@@ -393,6 +400,12 @@ export class KanbanSyncRepository {
     };
   }
 
+  /**
+   * When a command node first declares priority, its copies here are read
+   * again from the start: snapshots it sent before carried no priority this
+   * node kept (it was older, or the command node was), so those copies show
+   * Medium whatever the board says until each ticket is sent again.
+   */
   private async recordControllerFeatures(
     controllerId: string,
     features: readonly string[],
@@ -403,8 +416,14 @@ export class KanbanSyncRepository {
     if (JSON.stringify(current.features[controllerId] ?? []) === JSON.stringify(declared)) return;
     await this.board.enqueue(async () => {
       const { store } = await this.board.loadSyncStore();
+      const hadPriority = controllerHasFeature(store, controllerId, TICKET_SYNC_FEATURES.priority);
       if (declared.length) store.features[controllerId] = declared;
       else delete store.features[controllerId];
+      if (!hadPriority && declared.includes(TICKET_SYNC_FEATURES.priority)) {
+        for (const link of Object.values(store.replicas)) {
+          if (link.controllerId === controllerId) link.cursor = 0;
+        }
+      }
       await this.context.saveJson(this.files.kanbanSyncFile(), store);
     });
   }
@@ -579,6 +598,7 @@ export class KanbanSyncRepository {
         reason: TicketSyncConflict["reason"],
         value: unknown,
         row?: KanbanTask,
+        boardValue?: string,
       ) => {
         const recorded = recordConflict(store, {
           at: now,
@@ -589,6 +609,7 @@ export class KanbanSyncRepository {
           field,
           reason,
           value,
+          ...(boardValue !== undefined ? { boardValue } : {}),
         });
         conflicts.push(recorded);
         if (row) {
@@ -639,6 +660,7 @@ export class KanbanSyncRepository {
             projectId: item.sourceProjectId,
             title: op.ticket.title,
             ...storedTicketContent(ticketContentValue({ ...op.ticket } as KanbanTask)),
+            ...(op.ticket.priority !== undefined ? { priority: op.ticket.priority } : {}),
             status: op.ticket.status,
             ...(op.ticket.prMergeDoneUrl ? { prMergeDoneUrl: op.ticket.prMergeDoneUrl } : {}),
             comments: op.ticket.comments,
@@ -651,7 +673,9 @@ export class KanbanSyncRepository {
           tasks = [...tasks, created];
           changes.set(created.id, { before: null, stored: created });
           createdAs.set(created.id, normalizeKanbanTask(structuredClone(created)));
-          for (const field of ["title", "content", "status"] as const) attribute(created.id, field);
+          for (const field of ["title", "content", "status", "priority"] as const) {
+            attribute(created.id, field);
+          }
           continue;
         }
         if (!row) {
@@ -659,6 +683,24 @@ export class KanbanSyncRepository {
           continue;
         }
         switch (op.kind) {
+          case "set-priority": {
+            if (ticketPriority(row) === op.value) break;
+            if (!acceptsFieldChange(row.sync, "priority", op.baseRev, input.nodeId)) {
+              conflict(
+                item,
+                "priority",
+                "stale-revision",
+                TICKET_PRIORITY[op.value].label,
+                row,
+                ticketPriority(row),
+              );
+              break;
+            }
+            track(row);
+            row.priority = op.value;
+            attribute(row.id, "priority");
+            break;
+          }
           case "set-title":
           case "set-content":
           case "set-status": {
@@ -671,10 +713,9 @@ export class KanbanSyncRepository {
                   ? row.status
                   : ticketContentValue(normalizeKanbanTask(row));
             const incoming = op.value;
-            // An older leaf omits fields it cannot edit. Ignore them for equality too.
-            if (op.kind === "set-content" && typeof current === "object") {
-              if (op.value.priority === undefined) delete current.priority;
-              if (op.value.labels === undefined) delete current.labels;
+            // A leaf that predates labels sends none; its change leaves them alone.
+            if (op.kind === "set-content" && op.value.labels === undefined) {
+              delete (current as { labels?: string[] }).labels;
             }
             const statusRev = row.sync?.revs.status ?? 0;
             const confirmedMerge =

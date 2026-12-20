@@ -446,6 +446,176 @@ test("priority-only edits sync in both directions, including a reset to Medium",
   expect((await f.leafTicket(ticket.id))?.priority).toBe("medium");
 });
 
+describe("priority", () => {
+  test("a leaf priority edit keeps a criteria result recorded on the command node meanwhile", async () => {
+    const f = await fleet();
+    const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Checked", "", {
+      acceptanceCriteria: "- It works",
+    });
+    await f.sync.sync(LEAF_ID);
+    f.link.connected = false;
+    const criterion = (await f.commandTicket(ticket.id))!.sections!.acceptanceCriteria![0]!;
+    await f.command.kanban.recordKanbanCriteriaChecks(ticket.id, [
+      {
+        id: criterion.id,
+        text: criterion.text,
+        check: {
+          status: "passed",
+          evidence: "verified on the command node",
+          checkedAt: new Date().toISOString(),
+          source: "verify",
+        },
+      },
+    ]);
+    await f.leaf.kanban.updateKanbanTask(ticket.id, { priority: "high" });
+    const queued = await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0);
+    expect(queued.items.map((item) => item.op.kind)).toEqual(["set-priority"]);
+    f.link.connected = true;
+    expect((await f.sync.sync(LEAF_ID)).conflicts).toBe(0);
+    for (const copy of [await f.commandTicket(ticket.id), await f.leafTicket(ticket.id)]) {
+      expect(copy?.priority).toBe("high");
+      expect(copy?.sections?.acceptanceCriteria?.[0]?.check).toMatchObject({
+        status: "passed",
+        evidence: "verified on the command node",
+      });
+    }
+  });
+
+  test("competing priority edits record the lost priority and the kept one", async () => {
+    const f = await fleet();
+    const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Contested", "");
+    await f.sync.sync(LEAF_ID);
+    f.link.connected = false;
+    await f.command.kanban.updateKanbanTask(ticket.id, { priority: "high" });
+    await f.leaf.kanban.updateKanbanTask(ticket.id, { priority: "critical" });
+    f.link.connected = true;
+    expect((await f.sync.sync(LEAF_ID)).conflicts).toBe(1);
+    expect((await f.sync.status(f.commandProject.id)).conflicts).toEqual([
+      expect.objectContaining({
+        ticketId: ticket.id,
+        field: "priority",
+        reason: "stale-revision",
+        value: "Critical",
+        boardValue: "high",
+      }),
+    ]);
+    const board = (await f.commandTicket(ticket.id))!;
+    expect(board.priority).toBe("high");
+    const comment = board.comments.at(-1)!.text;
+    expect(comment).toContain("changed the priority");
+    expect(comment).toContain("High, was kept");
+    expect(comment).toContain("priority was: Critical");
+    expect(comment).not.toContain("description");
+    expect((await f.leafTicket(ticket.id))?.priority).toBe("high");
+  });
+
+  test("a leaf refuses a priority change for a command node that cannot sync it", async () => {
+    const f = await fleet();
+    const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Older", "");
+    await f.sync.sync(LEAF_ID);
+    // What an older command node declares when it collects.
+    await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0, undefined, ["images"]);
+    await expect(
+      f.leaf.kanban.updateKanbanTask(ticket.id, { priority: "critical" }),
+    ).rejects.toThrow("cannot sync ticket priority");
+    expect((await f.leafTicket(ticket.id))?.priority).toBe("medium");
+    expect((await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0)).items).toEqual([]);
+    // Other edits still go up, without a priority the older node would drop.
+    await f.leaf.kanban.updateKanbanTask(ticket.id, { description: "Still syncs" });
+    const queued = await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0);
+    expect(queued.items.map((item) => item.op.kind)).toEqual(["set-content"]);
+    expect(queued.items[0]!.op).not.toHaveProperty("value.priority");
+    // A new ticket at Medium still shares; another priority is refused.
+    await expect(
+      f.leaf.kanban.addKanbanTask(f.leafProject.id, "Urgent", "", { priority: "high" }),
+    ).rejects.toThrow("cannot sync ticket priority");
+    await f.leaf.kanban.addKanbanTask(f.leafProject.id, "Routine", "");
+    const creates = (await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0)).items.filter(
+      (item) => item.op.kind === "create",
+    );
+    expect(creates).toHaveLength(1);
+    expect(creates[0]!.op).not.toHaveProperty("ticket.priority");
+  });
+
+  test("a command node that first declares priority sends its board again", async () => {
+    const f = await fleet();
+    const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Urgent", "", {
+      priority: "critical",
+    });
+    await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0, undefined, ["images"]);
+    const batch = await f.command.ticketSync.ticketSyncChangesSince(
+      f.commandProject.id,
+      0,
+      undefined,
+    );
+    await f.leaf.ticketSync.applyTicketSync({
+      controllerId: COMMAND_ID,
+      projectId: f.leafProject.id,
+      sourceProjectId: f.commandProject.id,
+      epoch: batch.epoch,
+      items: batch.items.map((item) => {
+        if ("deleted" in item) return item;
+        const { priority: _priority, ...older } = item;
+        return older;
+      }),
+      cursor: batch.cursor,
+    });
+    expect((await f.leaf.ticketSync.getTicketSyncCursor(COMMAND_ID, f.leafProject.id)).cursor).toBe(
+      batch.cursor,
+    );
+    // Nothing changed on the board since, yet the copy is brought up to date.
+    await f.sync.sync(LEAF_ID);
+    expect((await f.leafTicket(ticket.id))?.priority).toBe("critical");
+    expect((await f.leaf.ticketSync.getTicketSyncCursor(COMMAND_ID, f.leafProject.id)).cursor).toBe(
+      batch.cursor,
+    );
+  });
+
+  test("a replica that consumed snapshots without priority is refreshed and never resets the board", async () => {
+    const f = await fleet();
+    const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Urgent", "Old", {
+      priority: "critical",
+    });
+    // The leaf took the board's snapshots while one of the two was older:
+    // the copy and its cursor are current, but it holds no priority.
+    await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0, undefined, ["images"]);
+    const batch = await f.command.ticketSync.ticketSyncChangesSince(
+      f.commandProject.id,
+      0,
+      undefined,
+    );
+    await f.leaf.ticketSync.applyTicketSync({
+      controllerId: COMMAND_ID,
+      projectId: f.leafProject.id,
+      sourceProjectId: f.commandProject.id,
+      epoch: batch.epoch,
+      items: batch.items.map((item) => {
+        if ("deleted" in item) return item;
+        const { priority: _priority, ...older } = item;
+        return { ...older, revs: { title: older.revs.title, content: older.revs.content } };
+      }),
+      cursor: batch.cursor,
+    });
+    // It reads as Medium although the board says Critical.
+    expect((await f.leafTicket(ticket.id))?.priority).toBe("medium");
+    // After upgrading, an unrelated edit on the copy carries no priority.
+    await f.leaf.kanban.updateKanbanTask(ticket.id, { description: "Edited on the leaf" });
+    const queued = await f.leaf.ticketSync.collectTicketSyncOutbox(COMMAND_ID, 0);
+    expect(queued.items.map((item) => item.op.kind)).toEqual(["set-content"]);
+    expect((await f.sync.sync(LEAF_ID)).conflicts).toBe(0);
+    expect(await f.commandTicket(ticket.id)).toMatchObject({
+      description: "Edited on the leaf",
+      priority: "critical",
+    });
+    // The command node now declares priority, so the copy is read again.
+    expect((await f.leafTicket(ticket.id))?.priority).toBe("critical");
+    // A deliberate reset to Medium still reaches the board.
+    await f.leaf.kanban.updateKanbanTask(ticket.id, { priority: "medium" });
+    expect((await f.sync.sync(LEAF_ID)).conflicts).toBe(0);
+    expect((await f.commandTicket(ticket.id))?.priority).toBe("medium");
+  });
+});
+
 describe("labels", () => {
   test("labels sync both ways with the content", async () => {
     const f = await fleet();
@@ -591,12 +761,12 @@ describe("ticket-sync domain client (plan item 1010)", () => {
     });
   });
 
-  test("a current leaf is asked for image operations when collecting", async () => {
+  test("a current leaf is asked for image and priority operations when collecting", async () => {
     const f = await fleet();
     await f.sync.sync(LEAF_ID);
     const collects = f.requests.filter(({ command }) => command === "collect_ticket_sync_outbox");
     expect(collects.length).toBeGreaterThan(0);
-    for (const { args } of collects) expect(args.features).toEqual(["images"]);
+    for (const { args } of collects) expect(args.features).toEqual(["images", "priority"]);
   });
 
   test("a leaf with a domain-less hello receives no ticket-sync requests", async () => {

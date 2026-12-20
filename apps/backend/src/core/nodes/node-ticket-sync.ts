@@ -371,7 +371,7 @@ export class NodeTicketSync {
       const batch = await sync.collectOutbox({
         controllerId,
         after,
-        features: [TICKET_SYNC_FEATURES.images],
+        features: [TICKET_SYNC_FEATURES.images, TICKET_SYNC_FEATURES.priority],
       });
       for (const imageId of Array.isArray(batch?.wantedImages) ? batch.wantedImages : []) {
         if (wanted.size < TICKET_SYNC_LIMITS.maxWantedImages) wanted.add(imageId);

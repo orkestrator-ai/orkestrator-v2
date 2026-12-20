@@ -529,6 +529,9 @@ export class KanbanRepository {
         // Normalized as a read would, so a legacy hand tick an edit keeps
         // stays dated at the ticket's creation rather than at this save.
         Object.assign(task, applyTicketContentUpdate(normalizeKanbanTask(task), contentUpdate));
+        // Sections are written out with the edit; so is the Medium a read
+        // reports for a legacy row, so the stored row matches what is returned.
+        task.priority ??= DEFAULT_TICKET_PRIORITY;
       }
       if (updates.status && updates.status !== oldStatus) {
         task.order =

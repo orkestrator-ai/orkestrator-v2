@@ -337,6 +337,16 @@ export function KanbanTaskDialog({
   /** The whole ticket as markdown while an existing ticket is being edited. */
   const [editMarkdown, setEditMarkdown] = useState("");
   const [editPriority, setEditPriority] = useState<TicketPriority>();
+  /**
+   * The ticket as the editor opened it. A save sends only the fields changed
+   * since then, so an edit that arrived from elsewhere meanwhile is kept.
+   */
+  const [editBaseline, setEditBaseline] = useState<{
+    taskId: string;
+    title: string;
+    kind: TicketKind;
+    markdown: string;
+  } | null>(null);
   const [editKind, setEditKind] = useState<TicketKind>("feature");
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const commentText = task ? (commentDrafts[task.id] ?? "") : "";
@@ -890,10 +900,12 @@ export function KanbanTaskDialog({
   const handleStartEdit = () => {
     if (bodyLoading) return;
     if (task && content) {
+      const markdown = originalMarkdown || ticketMarkdownTemplate(content.kind);
       setEditTitle(task.title);
       setEditKind(content.kind);
       setEditPriority(undefined);
-      setEditMarkdown(originalMarkdown || ticketMarkdownTemplate(content.kind));
+      setEditMarkdown(markdown);
+      setEditBaseline({ taskId: task.id, title: task.title, kind: content.kind, markdown });
     }
     // The editor and its Save and Cancel live on the Ticket tab; editing from
     // the shared header (the title) on Notes switches there with it.
@@ -904,19 +916,28 @@ export function KanbanTaskDialog({
   const handleSaveEdit = async () => {
     if (!editTitle.trim() || !task || !content) return;
     const title = editTitle.trim();
-    // Only what changed is sent: a title fix must not re-render a legacy
-    // ticket's text, and an untouched template is not content.
+    // Only what this editor changed is sent: a title fix must not re-render a
+    // legacy ticket's text, an untouched template is not content, and a field
+    // left alone keeps whatever another writer saved since editing began.
+    const baseline =
+      editBaseline?.taskId === task.id
+        ? editBaseline
+        : {
+            title: task.title,
+            kind: content.kind,
+            markdown: originalMarkdown || ticketMarkdownTemplate(content.kind),
+          };
     const markdown =
-      editMarkdown.trim() === originalMarkdown.trim() ||
-      (!originalMarkdown && editMarkdown.trim() === ticketMarkdownTemplate(content.kind))
+      editMarkdown.trim() === baseline.markdown.trim() ||
+      editMarkdown.trim() === originalMarkdown.trim()
         ? undefined
         : editMarkdown;
     const changes = {
-      ...(title !== task.title ? { title } : {}),
+      ...(title !== baseline.title.trim() && title !== task.title ? { title } : {}),
       ...(editPriority && editPriority !== (task.priority ?? DEFAULT_TICKET_PRIORITY)
         ? { priority: editPriority }
         : {}),
-      ...(editKind !== content.kind ? { kind: editKind } : {}),
+      ...(editKind !== baseline.kind && editKind !== content.kind ? { kind: editKind } : {}),
       ...(markdown !== undefined ? { markdown } : {}),
     };
     if (Object.keys(changes).length === 0) {
@@ -1709,6 +1730,7 @@ export function KanbanTaskDialog({
                     <TicketPriorityBadge
                       priority={editPriority ?? task.priority}
                       onChange={setEditPriority}
+                      disabled={isSavingEdit}
                     />
                   ) : (
                     <TicketPriorityBadge priority={task.priority} />

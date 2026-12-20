@@ -381,6 +381,23 @@ test("reports an older leaf ignoring priority on a leaf-only ticket", async () =
   });
 });
 
+test("reports both fields when an older leaf ignores priority and labels together", async () => {
+  const f = await setup({ olderTicketFields: true });
+  const ticket = await f.leaf.kanban.addKanbanTask(f.leafProject.id, "Leaf only", "");
+  const result = await f.ticketOnNode("update", {
+    ticketId: ticket.id,
+    priority: "high",
+    labels: ["bug"],
+  });
+  expect(result).toMatchObject({
+    synced: false,
+    sync: {
+      state: "update-required",
+      message: expect.stringContaining("without the requested priority and labels"),
+    },
+  });
+});
+
 describe("labels with nodeId", () => {
   test("creates and updates labels on the shared board and its syncing leaf", async () => {
     const f = await setup();

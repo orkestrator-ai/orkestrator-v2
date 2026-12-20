@@ -155,7 +155,7 @@ export interface OrderedRuntimeEvent {
   coalesceKey?: "status";
 }
 
-/** Where a steer landed, as reported by an authoritative `thread/read`. */
+/** Where a steer landed, as reported by authoritative turn history. */
 export interface SteerOrdering {
   precedingItemIds?: readonly string[];
   followingItemIds?: readonly string[];

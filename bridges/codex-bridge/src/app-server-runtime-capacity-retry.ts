@@ -288,7 +288,7 @@ export class CodexCapacityRetry {
       const failure = engine.classifyFailure(error);
       // A start cut short by shutdown has nobody left to reconcile it.
       if (!this.ctx.stopping && failure.class !== "rejected" && !failure.retryImmediately) {
-        // The write may have landed. Only `thread/read` can say.
+        // The write may have landed. Check persisted history.
         const outcome = await engine
           .reconcileRequest(context.threadId, clientId)
           .catch(() => undefined);

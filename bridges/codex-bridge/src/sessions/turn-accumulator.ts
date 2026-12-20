@@ -808,11 +808,11 @@ export class TurnAccumulator {
   }
 
   /**
-   * Maps an authoritative `thread/read` ordering onto the live accumulator.
+   * Maps authoritative turn ordering onto the live accumulator.
    *
    * The boundary is driven by `followingItemIds` — the items app-server placed
    * *after* the steering user message — and never by the absence of an id from
-   * `precedingItemIds`. Absence is not evidence: `thread/read` projects what
+   * `precedingItemIds`. Absence is not evidence: turn history projects what
    * app-server has persisted, so an item that is still streaming, or one elided
    * by a partial `itemsView`, is missing from the prefix while genuinely
    * belonging above the steer. Demoting on absence emptied the pre-steer row and

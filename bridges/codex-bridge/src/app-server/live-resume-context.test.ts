@@ -177,7 +177,70 @@ async function startLiveCodex() {
   return { codexHome, skillPath, responses, engine, completedTurns, completion, config };
 }
 
+/**
+ * The live suite's only model is this fixture, so the default suite keeps it
+ * honest: a sample is answered and completed, and a `HANG` prompt stays open
+ * for the interrupt case.
+ */
+describe("loopback Responses fixture", () => {
+  test("answers a sample and leaves the hang prompt open", async () => {
+    const responses = startScriptedResponses();
+    const socket = new WebSocket(responses.baseUrl.replace(/^http/, "ws"));
+    const frames: Array<{ type?: string }> = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.addEventListener("open", () => resolve(), { once: true });
+        socket.addEventListener("error", () => reject(new Error("fixture socket failed")), {
+          once: true,
+        });
+      });
+      const completed = new Promise<void>((resolve) => {
+        socket.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as { type?: string };
+          frames.push(frame);
+          if (frame.type === "response.completed") resolve();
+        });
+      });
+      socket.send(JSON.stringify({ type: "response.create", input: [{ text: HANG }] }));
+      socket.send(JSON.stringify({ type: "response.create", input: [{ text: "hello" }] }));
+      await withTimeout(completed, 5_000, "fixture response");
+      expect(frames.map((frame) => frame.type)).toEqual([
+        "response.created",
+        "response.created",
+        "response.output_item.done",
+        "response.completed",
+      ]);
+    } finally {
+      socket.close();
+      await responses.stop();
+    }
+  });
+});
+
 describeLive("live resumed transcript", () => {
+  test("history recovery on a thread whose first turn has not materialized", async () => {
+    const { codexHome, responses, engine, config } = await startLiveCodex();
+    try {
+      await engine.start();
+      const thread = await engine.startThread({ config });
+      expect(thread.id).toBeString();
+      // 0.177.1 refuses thread/items/list (-32601) and refuses
+      // thread/turns/list before the first user message (-32600), while
+      // thread/read answers with no turns. A lost first prompt must still
+      // reconcile as absent, and nothing may confirm a receipt never sent.
+      expect(await engine.hasSteerReceipt(thread.id!, "unseen")).toBe(false);
+      expect(await engine.reconcileRequest(thread.id!, "unseen")).toEqual({ result: "absent" });
+      expect(await engine.readTurnIndex(thread.id!)).toEqual([]);
+    } finally {
+      await engine.stop();
+      await responses.stop();
+      await Promise.all([
+        rm(codexHome, { recursive: true, force: true }),
+        rm(config.cwd!, { recursive: true, force: true }),
+      ]);
+    }
+  }, 60_000);
+
   test("the pinned provider persists reverted history and retains archived conversations", async () => {
     const { codexHome, responses, engine, completion, config } = await startLiveCodex();
     const events: EngineEvent[] = [];
@@ -221,6 +284,7 @@ describeLive("live resumed transcript", () => {
       await engine.revertThread(threadId!, removedAgain.turnId);
       const finalTurn = await engine.startTurn({
         handle: thread.handle,
+        requestId: "fixture-delivery",
         input: [{ type: "text", text: "after nested revert fixture turn" }],
         config,
       });
@@ -245,6 +309,19 @@ describeLive("live resumed transcript", () => {
       expect(
         (await engine.readThread(threadId!, { includeTurns: true }))?.turns?.map((turn) => turn.id),
       ).toEqual([ids[0]!, continued.turnId, finalTurn.turnId]);
+      await engine.unsubscribeThread(thread.handle);
+      expect((await engine.readTurnIndex(threadId!)).map((turn) => turn.id)).toEqual([
+        ids[0]!,
+        continued.turnId,
+        finalTurn.turnId,
+      ]);
+      expect(await engine.hasSteerReceipt(threadId!, "fixture-delivery")).toBe(true);
+      expect(await engine.hasSteerReceipt(threadId!, "unseen")).toBe(false);
+      expect(await engine.reconcileRequest(threadId!, "fixture-delivery")).toMatchObject({
+        result: "terminal",
+        turnId: finalTurn.turnId,
+      });
+      expect(await engine.reconcileRequest(threadId!, "unseen")).toEqual({ result: "absent" });
       process.env.CODEX_HOME = codexHome;
       await engine.stop();
       const paths = await readdir(join(codexHome, "sessions"), { recursive: true });

@@ -245,12 +245,54 @@ interface CoordinatorTurnWrite {
  * `dispatchPromptInternal`, `dispatchPersistedSteer` and the settles, so it
  * never takes a fence or lease of its own.
  *
- * It owns no state.
+ * In-memory state only coordinates concurrent requests and limits passive checks.
  */
 
 export class NativeAgentPromptDispatch {
   /** Tail of each in-progress same-request dispatch chain; see `serializeSameRequest`. */
   private readonly sameRequestDispatches = new Map<string, Promise<void>>();
+  private readonly codexSteerChecks = new Map<string, number>();
+  private passiveSteerHold: { promise: Promise<void>; resolve: () => void } | null = null;
+
+  /**
+   * Holds background receipt checks until released. A check holds its
+   * session's lease across a provider read that can need a cold bridge, and
+   * startup's awaited activity sweep needs the same lease for a session whose
+   * turn state changed. Interactive Retry and Discard are never held.
+   */
+  holdPassiveSteerChecks(): void {
+    this.passiveSteerHold ??= Promise.withResolvers<void>();
+  }
+
+  releasePassiveSteerChecks(): void {
+    this.passiveSteerHold?.resolve();
+    this.passiveSteerHold = null;
+  }
+
+  /** Codex can confirm delivery but never proves a steer absent. A miss can
+   * cost a scan of the entire rollout. Share one passive attempt across queue
+   * and projection reads, and stop even across restarts once the steer is old.
+   * Explicit Retry and Discard remain available from the first unknown answer. */
+  private claimCodexSteerCheck(key: string, pending: PersistedNativeAgentPendingSteer): boolean {
+    const now = this.host.now();
+    const created = Date.parse(pending.createdAt);
+    const expires = created + 5 * 60_000;
+    if (!Number.isFinite(created) || created > now || expires <= now) return false;
+    const id = createHash("sha256")
+      .update(key)
+      .update("\0")
+      .update(pending.requestId)
+      .digest("hex");
+    if (this.codexSteerChecks.has(id)) return false;
+    if (this.codexSteerChecks.size >= 1024) {
+      for (const [entry, until] of Array.from(this.codexSteerChecks)) {
+        if (until <= now) this.codexSteerChecks.delete(entry);
+      }
+      if (this.codexSteerChecks.size >= 1024) return false;
+    }
+    this.codexSteerChecks.set(id, expires);
+    return true;
+  }
 
   constructor(private readonly host: NativeAgentPromptDispatchHost) {}
 
@@ -741,6 +783,8 @@ export class NativeAgentPromptDispatch {
     mode: "background" | "interactive" = "interactive",
   ): Promise<"dispatched" | "absent" | undefined> {
     try {
+      // Before any read, so a released check sees the state it acts on.
+      if (mode === "background" && this.passiveSteerHold) await this.passiveSteerHold.promise;
       await this.host.storage.recoverPromptQueueSteer(key, requestId);
       const session = await this.host.storage.getNativeAgentSession(key);
       if (session?.pendingSteer?.requestId !== requestId) {
@@ -750,6 +794,12 @@ export class NativeAgentPromptDispatch {
       // Already proven absent and kept for its replacement turn: there is
       // nothing for a passive read to learn from the provider.
       if (mode === "background" && pending.replacementRequestId) return undefined;
+      if (
+        mode === "background" &&
+        input.agent === "codex" &&
+        !this.claimCodexSteerCheck(key, pending)
+      )
+        return undefined;
       const provider = resolved ?? (await this.host.provider(input));
       if (!provider.steerStatus) return undefined;
       const status = await this.host.storage.reconcileNativeAgentSteer(key, requestId, async () => {

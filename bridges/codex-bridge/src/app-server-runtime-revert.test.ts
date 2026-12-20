@@ -9,6 +9,8 @@ async function twoTurns(surviving: {
   turns: string[];
   failRead?: boolean;
   pendingRead?: Promise<void>;
+  /** Omits each turn's status, as a malformed legacy read would. */
+  omitStatus?: boolean;
 }) {
   let started = 0;
   const h = await harness({
@@ -19,7 +21,11 @@ async function twoTurns(surviving: {
       if (surviving.failRead) throw new Error("app-server restarting");
       return {
         thread: threadPayload("thread-1", {
-          turns: turns.map((id) => ({ id, items: [] })),
+          turns: turns.map((id) => ({
+            id,
+            ...(surviving.omitStatus ? {} : { status: "completed" }),
+            items: [],
+          })),
         }),
       };
     },
@@ -103,6 +109,22 @@ describe("Codex rewinds", () => {
     expect(h.runtime.getActivitySnapshot(sessionId).asyncQuestionItemIds).toEqual([
       "question-kept",
     ]);
+  });
+
+  test("a legacy turn index with an unreadable status trims nothing", async () => {
+    const surviving = { turns: ["turn-1", "turn-2"], omitStatus: false };
+    const { h, sessionId } = await twoTurns(surviving);
+    const before = await h.runtime.getMessages(sessionId);
+    surviving.turns = ["turn-1"];
+    surviving.omitStatus = true;
+    h.child().notify("thread/reverted", { threadId: "thread-1" });
+    await waitUntil(
+      () => h.child().requests.some((request) => request.method === "thread/read"),
+      "the revert read never started",
+    );
+    await h.drain();
+    await Bun.sleep(10);
+    expect(await h.runtime.getMessages(sessionId)).toEqual(before);
   });
 
   test("discards a read predating a turn that starts and finishes while the read waits", async () => {

@@ -481,6 +481,15 @@ export class NativeAgentService {
    * sweep that started earlier may already have read the group, so every such
    * caller shares one follow-up sweep instead.
    */
+  /** See `NativeAgentPromptDispatch.holdPassiveSteerChecks`. */
+  holdPassiveSteerChecks(): void {
+    this.promptDispatch.holdPassiveSteerChecks();
+  }
+
+  releasePassiveSteerChecks(): void {
+    this.promptDispatch.releasePassiveSteerChecks();
+  }
+
   reconcileAgentActivity(options: { startedAfter?: number } = {}): Promise<void> {
     if (!this.stopped) this.signInResends.resumeAfterDraftRelease();
     return this.launches.reconcileAgentActivity(options);
@@ -3119,6 +3128,8 @@ export class NativeAgentService {
 
   async shutdown(): Promise<void> {
     this.stopped = true;
+    // Held checks are tracked work; shutdown waits for them below.
+    this.promptDispatch.releasePassiveSteerChecks();
     this.goals.stop();
     // Before settling projections: a title run in flight is what they wait on.
     await this.options.sessionTitles?.shutdown().catch(() => undefined);

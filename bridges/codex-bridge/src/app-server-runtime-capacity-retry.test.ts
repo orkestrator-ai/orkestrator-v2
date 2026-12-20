@@ -277,7 +277,7 @@ describe("capacity retry", () => {
       // loaded runner): a real app-server reports the interrupted turn there, so
       // the fake must too, or the escalation restarts the child and its
       // recovery forgets the request (flake 10138).
-      const persisted: Array<{ id: string; status: string; items: [] }> = [];
+      const persisted = new Map<string, { id: string; status: string }>();
       const h = await harness(
         {
           "turn/start": () => {
@@ -286,10 +286,11 @@ describe("capacity retry", () => {
             return turns === 1 ? turn : gate.then(() => turn);
           },
           "turn/interrupt": (params) => {
-            persisted.push({ id: String(params.turnId), status: "interrupted", items: [] });
+            const id = String(params.turnId);
+            persisted.set(id, { id, status: "interrupted" });
             return {};
           },
-          "thread/read": () => ({ thread: threadPayload("thread-1", { turns: persisted }) }),
+          "thread/turns/list": () => ({ data: Array.from(persisted.values()), nextCursor: null }),
         },
         { capacityRetry: FAST, capacityRetryRandom: () => 1 },
       );
@@ -315,16 +316,21 @@ describe("capacity retry", () => {
         // Withhold the event until Stop settles. Both terminal waits must
         // expire and the original child must answer the reconciliation read.
         const child = h.child();
-        await child.waitForRequest("thread/read");
+        await child.waitForRequest("thread/turns/list");
         expect(
           child.requests.filter((request) => request.method === "turn/interrupt"),
         ).toHaveLength(2);
         expect(
-          child.requests.find((request) => request.method === "thread/read")?.params,
+          child.requests.find((request) => request.method === "thread/turns/list")?.params,
         ).toMatchObject({
           threadId: "thread-1",
-          includeTurns: true,
+          itemsView: "notLoaded",
         });
+        // Seeing the outgoing read does not mean its response has settled Stop.
+        await waitUntil(
+          () => h.runtime.getStatus(sessionId)?.status === "idle",
+          "Stop did not settle",
+        );
       }
       await h.drain();
 

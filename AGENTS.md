@@ -697,7 +697,11 @@ When touching the app-server engine:
 - Never let the stdout read loop await a render, an SSE write, or the browser —
   app-server's outbound queue is bounded, so that stalls **every** thread.
 - Never auto-retry an ambiguous dispatch. Only an explicit `-32001` overload means
-  the turn definitely did not run; anything else must reconcile via `thread/read`.
+  the turn definitely did not run. Otherwise reconcile against paged history
+  (`thread/turns/list`, or `thread/read` when the first page is refused as
+  unsupported or not yet materialized). A cold steer receipt tries
+  `thread/items/list` (pinned 0.177.1 refuses it) and then the turn lookup; it
+  can only confirm delivery.
 - Never report `idle` for `cancelling`/`recovering`. Both map to `running`, which
   is what stops the build pipeline advancing on a turn that may still be executing.
 - Never call `thread/delete`. Closing a session unsubscribes; deleting would

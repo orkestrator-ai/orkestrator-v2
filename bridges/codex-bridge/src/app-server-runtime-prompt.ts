@@ -1053,7 +1053,7 @@ export class CodexRuntimePrompt {
           { suppressAsyncQuestions },
         );
         // `absent` is a *proven* non-dispatch, exactly like an explicit
-        // rejection: `thread/read` is the one authority that can say the write
+        // rejection: persisted history is the one authority that can say the write
         // never landed, and it said no turn ever carried this request. Withdraw
         // the exchange announced before the write, or the renderer keeps a
         // prompt bubble and a blank reply for a turn that never existed — its
@@ -1205,7 +1205,7 @@ export class CodexRuntimePrompt {
    * The dispatch is **never** re-sent — only an explicit overload proves a turn
    * did not run — but leaving the thread in `recovering` is not neutral either:
    * it reports `running`, so `assertNoActiveTurn` rejects every later prompt with
-   * a 409 and the session is bricked. `thread/read` is the one authority that can
+   * a 409 and the session is bricked. persisted history is the one authority that can
    * say whether the write landed, so ask it and settle from the answer.
    */
   async settleAmbiguousDispatch(

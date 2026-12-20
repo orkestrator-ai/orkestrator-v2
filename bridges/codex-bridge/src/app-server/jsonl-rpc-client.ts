@@ -89,6 +89,8 @@ export interface JsonlRpcClientOptions {
   /** Fire-and-forget. The router owns responding within its own timeout. */
   onServerRequest: (request: InboundServerRequest) => void;
   onProtocolViolation?: (detail: string, preview: string) => void;
+  /** An oversized frame could have been an authoritative event or request. */
+  onStreamGap?: () => void;
   /**
    * Optional verbatim capture of every inbound line, for replay fixtures.
    *
@@ -166,6 +168,7 @@ export class JsonlRpcClient {
    * response) re-scans the whole accumulated buffer on every chunk — O(n²).
    */
   private bufferScannedTo = 0;
+  private discardingLine = false;
   /**
    * True while the scan loop below is running.
    *
@@ -258,7 +261,13 @@ export class JsonlRpcClient {
         const raw = this.buffer.slice(lineStart, newlineIndex).replace(/\r$/, "");
         lineStart = newlineIndex + 1;
         this.bufferScannedTo = lineStart;
-        this.dispatchLine(raw);
+        if (this.discardingLine) {
+          this.discardingLine = false;
+        } else if (Buffer.byteLength(raw, "utf8") > this.maxInboundLineBytes) {
+          this.rejectOversizedLine(raw);
+        } else {
+          this.dispatchLine(raw);
+        }
       }
       scanExhausted = true;
     } finally {
@@ -275,18 +284,45 @@ export class JsonlRpcClient {
       this.draining = false;
     }
 
-    if (this.bufferBytes > this.maxInboundLineBytes) {
-      // Dropping the partial line keeps the reader alive; resyncing at the next
-      // newline is better than growing without bound or killing every thread.
-      this.metrics.oversizedInboundLines += 1;
-      this.reportViolation(
-        `inbound line exceeded ${this.maxInboundLineBytes} bytes; discarding partial line`,
-        "",
-      );
+    // A trailing `\r` may be the first half of a CRLF split across chunks.
+    // A complete line drops it before measuring, so let one provisional CR
+    // wait for the next chunk rather than rejecting a frame at the limit.
+    const provisionalCr = this.buffer.endsWith("\r") ? 1 : 0;
+    if (this.discardingLine || this.bufferBytes - provisionalCr > this.maxInboundLineBytes) {
+      // A suffix of the same frame must never become another RPC, even when
+      // it happens to parse. Drop chunks until the actual line terminator.
+      const partial = this.buffer;
       this.buffer = "";
       this.bufferBytes = 0;
       this.bufferScannedTo = 0;
+      if (!this.discardingLine) {
+        this.discardingLine = true;
+        this.rejectOversizedLine(partial);
+      }
     }
+  }
+
+  private rejectOversizedLine(line: string): void {
+    this.metrics.oversizedInboundLines += 1;
+    const detail = `inbound line exceeded ${this.maxInboundLineBytes} bytes`;
+    // Only trust the app-server response prefix. Never search the payload
+    // for an id: tool output may itself contain arbitrary JSON-RPC messages.
+    const response =
+      /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s*"(?:result|error)"\s*:/.exec(
+        line.slice(0, 256),
+      );
+    if (response) {
+      const id = Number(response[1]);
+      const pending = this.pending.get(id);
+      if (pending) {
+        this.pending.delete(id);
+        clearTimeout(pending.timer);
+        pending.reject(new AppServerProtocolError(detail, true));
+      }
+    } else {
+      this.options.onStreamGap?.();
+    }
+    this.reportViolation(detail, "");
   }
 
   private dispatchLine(line: string): void {

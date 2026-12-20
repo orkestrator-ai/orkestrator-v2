@@ -500,6 +500,13 @@ export class OrkestratorBackend {
   private readonly activityJobClock:
     { now: () => number; timers: import("./recurring/index.js").RecurringTimerFactory } | undefined;
   private setupStartupReconciled = false;
+  /**
+   * The first pass of the startup cleanup sweeps, which read every
+   * environment. Never awaited by startup; held so tests that measure
+   * owner-scoped reads can wait it out instead of racing it. Not private:
+   * nothing in this class reads it.
+   */
+  startupCleanupPass: Promise<void> | null = null;
   private terminalStartupReconciled = false;
   private readonly reapPidServers: typeof reapOrphanedLocalServers;
   private readonly reapTmuxRuntimes: typeof reapOrphanedClaudeTmuxRuntimes;
@@ -2882,7 +2889,7 @@ export class OrkestratorBackend {
     // Finishes cleanup that earlier deletions could not, and removes bridge
     // state and design canvases whose environment is gone. Background work: it never blocks the
     // gateway and never rejects.
-    void runStartupEnvironmentCleanup(this.context);
+    this.startupCleanupPass = runStartupEnvironmentCleanup(this.context);
     this.startupProgress("durable-work");
     // Rows that projects removed before removal deleted their content left
     // behind (#2328); background, never rejects.
@@ -2984,13 +2991,18 @@ export class OrkestratorBackend {
         },
       );
     }
+    // Parked steers' receipt checks wait for the activity sweep below: both
+    // need the session's lease, and only the sweep holds up the gateway.
+    this.nativeAgents.holdPassiveSteerChecks();
     await this.nativeAgents.init().catch((error) => {
       log.warn("startup.step-failed", {
         step: "native-agent-launches",
         error: formatLogError(error),
       });
     });
-    await this.agentMail.init().catch((error) => {
+    // An interrupted Deliver now may need a remote steer receipt. Drains
+    // and presence join this recovery, but the gateway need not wait for it.
+    void this.agentMail.init().catch((error) => {
       log.warn("startup.step-failed", { step: "agent-mail", error: formatLogError(error) });
     });
     const reconcileOrphanedTabResources = this.commands.get("reconcile_orphaned_tab_resources");
@@ -3090,6 +3102,7 @@ export class OrkestratorBackend {
         error: formatLogError(error),
       });
     });
+    this.nativeAgents.releasePassiveSteerChecks();
     // Annotation requests reconcile against native dispatch state, so start
     // only once native sessions are restored. Runs with no renderer mounted.
     this.webAnnotations.startReconciler();

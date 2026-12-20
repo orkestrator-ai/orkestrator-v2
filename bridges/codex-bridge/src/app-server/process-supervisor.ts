@@ -108,6 +108,8 @@ export interface AppServerSupervisorOptions {
   /** Overrides the notification queue's bounds. Injected in tests. */
   notificationQueueMaxDepth?: number;
   notificationQueueMaxBytes?: number;
+  /** Smaller wire budget for testing frame recovery. */
+  maxInboundLineBytes?: number;
   onServerRequest: (request: InboundServerRequest, generation: EngineGeneration) => void;
   onStateChange?: (state: EngineState, detail?: string) => void;
   /** Called after a successful restart so callers can resume their threads. */
@@ -334,7 +336,7 @@ export class AppServerSupervisor {
     this.notificationQueue = new SerialQueue({
       maxDepth: options.notificationQueueMaxDepth,
       maxBytes: options.notificationQueueMaxBytes,
-      onOverflow: () => this.handleNotificationQueueOverflow(),
+      onOverflow: () => this.handleStreamGap("notification queue overflowed"),
     });
   }
 
@@ -700,9 +702,14 @@ export class AppServerSupervisor {
       generation: generationId,
       stdin: child.stdin,
       stdout: child.stdout,
+      maxInboundLineBytes: this.options.maxInboundLineBytes,
       onNotification: (notification, threadId, lineBytes) =>
         this.options.onNotification(notification, threadId, generationId, lineBytes),
       onServerRequest: (request) => this.options.onServerRequest(request, generationId),
+      onStreamGap: () => {
+        if (this.current?.id === generationId) this.handleStreamGap("oversized app-server frame");
+        else client.close();
+      },
       onProtocolViolation: (detail) => {
         this.unknownNotifications += 1;
         log.warn("app-server.protocol-violation", { generation: generationId, detail });
@@ -838,9 +845,8 @@ export class AppServerSupervisor {
    * and let generation recovery re-read every thread's authoritative state.
    * Called from the read loop, so the restart is never awaited here.
    */
-  private handleNotificationQueueOverflow(): void {
+  private handleStreamGap(reason: string): void {
     if (this.stopping) return;
-    const reason = "notification queue overflowed";
     this.lastError = reason;
     void this.restartNow(reason).catch((error: unknown) => {
       // The next `ensureReady()` tries again; the state already says restarting.

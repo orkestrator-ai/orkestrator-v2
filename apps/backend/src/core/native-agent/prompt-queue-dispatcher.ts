@@ -472,7 +472,14 @@ export class NativeAgentPromptQueueDispatcher {
             (this.queueRetryAt.get(queue.queueKey) ?? 0) <= now
           );
         })
-        .map((queue) => this.drainPromptQueue(queue.queueKey)),
+        .map((queue) => {
+          const drain = this.drainPromptQueue(queue.queueKey);
+          if (!queue.inFlight?.steer) return drain;
+          // A parked steer already owns its queue slot. Looking for its receipt
+          // can require a cold bridge and a long history scan. Keep the usual
+          // per-queue exclusion and shutdown tracking, but let startup proceed.
+          void this.host.trackScan(drain).catch(() => undefined);
+        }),
     );
   }
 

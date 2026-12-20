@@ -164,12 +164,14 @@ export function harness(
     interruptTimeoutMs: 30,
     toolHistoryVerdict: async () => "clean",
     readConfiguredDeveloperInstructions: async () => undefined,
+    ...engineOptions,
     // The engine always owns its own supervisor wiring; only the process spawn
     // and timings are overridden here.
     supervisorOverrides: {
       pidFileEnabled: false,
       shutdownGraceMs: 10,
       backoffScheduleMs: [1],
+      ...engineOptions.supervisorOverrides,
       refreshEnvironment: async () => undefined,
       spawnProcess: (() => {
         index += 1;
@@ -179,7 +181,6 @@ export function harness(
         return child;
       }) as unknown as AppServerSupervisorOptions["spawnProcess"],
     },
-    ...engineOptions,
   });
 
   const events: EngineEvent[] = [];

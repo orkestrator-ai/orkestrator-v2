@@ -4,7 +4,7 @@
  * The distinction that matters most is **"definitely not executed"** versus
  * **"unknown"**. A prompt may only be auto-retried when the server explicitly
  * says it rejected the request; a transport failure is ambiguous and must be
- * reconciled against `thread/read` first, or the same turn can run twice and
+ * reconciled against persisted history first, or the same turn can run twice and
  * duplicate command executions and file edits.
  */
 import type { ProviderFailureReason } from "@orkestrator/protocol/provider-failures";
@@ -100,7 +100,10 @@ export class AppServerProcessExitError extends Error {
 export class AppServerProtocolError extends Error {
   readonly detail: string;
 
-  constructor(detail: string) {
+  constructor(
+    detail: string,
+    readonly oversizedInbound = false,
+  ) {
     super(`app-server protocol violation: ${detail}`);
     this.name = "AppServerProtocolError";
     this.detail = detail;
@@ -138,7 +141,7 @@ export class AppServerCircuitOpenError extends Error {
  * How a failed dispatch may be handled.
  *
  * - `rejected`  — the server said no; the turn definitely did not start.
- * - `ambiguous` — we do not know; reconcile via `thread/read` before retrying.
+ * - `ambiguous` — we do not know; reconcile via persisted history before retrying.
  */
 export type DispatchFailureClass = "rejected" | "ambiguous";
 
@@ -146,7 +149,7 @@ export function classifyDispatchFailure(error: unknown): DispatchFailureClass {
   // Only the explicit overload response promises that the request was not
   // enqueued. Other structured RPC errors can still be returned after the
   // server accepted enough of the request to start work, so they require the
-  // same thread/read reconciliation as transport failures.
+  // same history reconciliation as transport failures.
   if (error instanceof AppServerRpcError && error.isOverload()) return "rejected";
   // Timeouts, process exits, write failures and protocol violations all leave
   // open the possibility that the server acted on the request.

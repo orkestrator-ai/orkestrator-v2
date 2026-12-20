@@ -47,7 +47,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function backendWith(stubs: { sweep: () => Promise<unknown>; prune?: () => Promise<void> }) {
+async function backendWith(stubs: {
+  sweep: () => Promise<unknown>;
+  prune?: () => Promise<void>;
+  realMail?: boolean;
+}) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-backend-startup-background-"));
   // A manual clock keeps the 2 s and 60 s jobs from running on their own, so
   // every call counted below is the one startup made.
@@ -75,8 +79,10 @@ async function backendWith(stubs: { sweep: () => Promise<unknown>; prune?: () =>
   internals.nativeAgents.init = mock(async () => undefined);
   internals.nativeAgents.reconcileAgentActivity = mock(async () => undefined);
   internals.promptQueues.drainAll = mock(async () => undefined);
-  internals.agentMail.refreshPresence = mock(async () => undefined);
-  internals.agentMail.drainInjects = mock(async () => undefined);
+  if (!stubs.realMail) {
+    internals.agentMail.refreshPresence = mock(async () => undefined);
+    internals.agentMail.drainInjects = mock(async () => undefined);
+  }
   return { backend, sweep, prune, time, dataDir };
 }
 
@@ -87,6 +93,69 @@ function logs(): LogCapture {
 }
 
 describe("OrkestratorBackend startup background work (efficiency L-3, D-5)", () => {
+  test("gateway startup proceeds while mail recovery holds presence and delivery", async () => {
+    const { backend } = await backendWith({ sweep: async () => undefined, realMail: true });
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const storage = backend["context"].storage;
+    const interrupted = spyOn(storage, "listInterruptedAgentMailInjects").mockImplementation(
+      async () => {
+        entered.resolve();
+        await gate.promise;
+        return [];
+      },
+    );
+    // Recovery finishes before anything lists deliverable mail: a claim or
+    // drain listing first could take a message the sweep is still checking.
+    // Ordered, not counted, so unrelated startup reads cannot disturb it.
+    const order: string[] = [];
+    const finish = spyOn(storage, "recoverInterruptedAgentMailInjects");
+    const realFinish = finish.getMockImplementation() ?? storage.recoverInterruptedAgentMailInjects;
+    finish.mockImplementation(async (...args) => {
+      const recovered = await realFinish.apply(storage, args);
+      order.push("recovered");
+      return recovered;
+    });
+    const listed = spyOn(storage, "listPendingAgentMailInjects");
+    const realList = listed.getMockImplementation() ?? storage.listPendingAgentMailInjects;
+    listed.mockImplementation(async (...args) => {
+      order.push("listed");
+      return realList.apply(storage, args);
+    });
+    const mail = backend["agentMail"];
+    try {
+      await backend.init();
+      const recovery = mail.init();
+      expect(mail.refreshPresence()).toBe(recovery);
+      const drain = mail.drainInjects();
+      // Recovery synchronizes mailboxes first; it may reach the held step
+      // only after backend.init resolved, which no longer waits for it.
+      await entered.promise;
+      expect(interrupted).toHaveBeenCalledTimes(1);
+      expect(finish).not.toHaveBeenCalled();
+      let claimed = false;
+      const claim = mail
+        .claimPipelineWorkerMail("environment", "worker", "request")
+        .finally(() => (claimed = true));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(claimed).toBe(false);
+      expect(order).toEqual([]);
+      gate.resolve();
+      await Promise.all([drain, recovery, claim]);
+      expect(finish).toHaveBeenCalledTimes(1);
+      expect(order[0]).toBe("recovered");
+      // Completed recovery never sweeps again, even when startup asks.
+      await mail.init();
+      expect(interrupted).toHaveBeenCalledTimes(1);
+      expect(finish).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve();
+      listed.mockRestore();
+      interrupted.mockRestore();
+      finish.mockRestore();
+    }
+  });
+
   test("init() resolves while the tmux sweep and the history prune are still pending, and both finish", async () => {
     const sweepGate = deferred<unknown>();
     const pruneGate = deferred<void>();

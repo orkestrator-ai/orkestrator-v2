@@ -245,6 +245,126 @@ describe("durable queue-to-steer handoff", () => {
     });
   });
 
+  test.each([false, true])(
+    "Codex startup leaves an unconfirmed steer actionable without polling or replay (stale=%s)",
+    async (stale) => {
+      const target = { ...identity, agent: "codex" as const };
+      const sessionKey = nativeAgentSessionStorageKey(
+        target.environmentId,
+        target.agent,
+        target.logicalSessionKey,
+      );
+      const queue = target.agent + "\0" + target.logicalSessionKey;
+      const stub = createProviderStub("codex");
+      const receipt = Promise.withResolvers<"unknown">();
+      const entered = Promise.withResolvers<void>();
+      const steerStatus = mock(async () => {
+        entered.resolve();
+        return receipt.promise;
+      });
+      const perform = mock(async () => ({ outcome: "unknown" }));
+      Object.assign(stub.provider, { steerStatus, performSessionAction: perform });
+      await withService(
+        {
+          prefix: "codex-parked-",
+          provider: async () => stub.provider,
+          now: () => Date.now() + (stale ? 3 * 60 * 60_000 : 0),
+        },
+        async ({ service, storage }) => {
+          await service.ensureSession(target);
+          await storage.enqueuePromptQueueMessage(queue, target.environmentId, item);
+          const pending = await storage.reservePromptQueueSteer(sessionKey, item.id, "run-1");
+          await storage.dispatchNativeAgentSteerOnce(sessionKey, pending!, async () => ({
+            outcome: "unknown",
+          }));
+          try {
+            await service.init();
+            if (!stale) await entered.promise;
+          } finally {
+            receipt.resolve("unknown");
+          }
+          await service.drainPromptQueueForSession(target);
+          expect((await service.getProjection(target))?.recoverableDispatch).toMatchObject({
+            requestId: item.requestId,
+            kind: "steer",
+            status: "action-required",
+          });
+          await service.drainPromptQueueForSession(target);
+          expect(steerStatus).toHaveBeenCalledTimes(stale ? 0 : 1);
+          expect(perform).not.toHaveBeenCalled();
+          expect(stub.send).not.toHaveBeenCalled();
+          expect(
+            await service.retryRecoverableDispatch({ ...target, requestId: item.requestId }),
+          ).toMatchObject({ outcome: "unknown" });
+          expect(perform).toHaveBeenCalledTimes(1);
+          expect(perform.mock.calls[0]).toContainEqual(
+            expect.objectContaining({ requestId: item.requestId }),
+          );
+          await service.discardRecoverableDispatch({ ...target, requestId: item.requestId });
+          expect((await storage.getPromptQueue(queue))?.inFlight).toBeUndefined();
+          expect((await storage.getNativeAgentSession(sessionKey))?.pendingSteer).toBeUndefined();
+          expect(stub.send).not.toHaveBeenCalled();
+        },
+      );
+    },
+  );
+
+  test("a held startup receipt check leaves the session lease to the activity sweep", async () => {
+    const target = { ...identity, agent: "codex" as const };
+    const sessionKey = nativeAgentSessionStorageKey(
+      target.environmentId,
+      target.agent,
+      target.logicalSessionKey,
+    );
+    const queue = target.agent + "\0" + target.logicalSessionKey;
+    const stub = createProviderStub("codex");
+    const receipt = Promise.withResolvers<"dispatched">();
+    const entered = Promise.withResolvers<void>();
+    const steerStatus = mock(async () => {
+      entered.resolve();
+      return receipt.promise;
+    });
+    Object.assign(stub.provider, { steerStatus });
+    await withService(
+      { prefix: "codex-held-receipt-", provider: async () => stub.provider },
+      async ({ service, storage }) => {
+        await service.ensureSession(target);
+        await storage.enqueuePromptQueueMessage(queue, target.environmentId, item);
+        const pending = await storage.reservePromptQueueSteer(sessionKey, item.id, "run-1");
+        await storage.dispatchNativeAgentSteerOnce(sessionKey, pending!, async () => ({
+          outcome: "unknown",
+        }));
+        try {
+          service.holdPassiveSteerChecks();
+          await service.init();
+          // The tracked startup drain runs after init resolves. Unheld, it
+          // would enter the provider read here, holding the session lease.
+          await Promise.race([entered.promise, new Promise((resolve) => setTimeout(resolve, 250))]);
+          // The startup sweep records a changed turn state under the same
+          // session lease a receipt check holds across its provider read.
+          const session = await storage.getNativeAgentSession(sessionKey);
+          const recorded = storage.recordNativeAgentActivityTurn(session!, "settled");
+          const outcome = await Promise.race([
+            recorded.then(() => "recorded" as const),
+            new Promise<"blocked">((resolve) => setTimeout(() => resolve("blocked"), 500)),
+          ]);
+          expect(outcome).toBe("recorded");
+          expect(steerStatus).not.toHaveBeenCalled();
+          service.releasePassiveSteerChecks();
+          await entered.promise;
+          expect(steerStatus).toHaveBeenCalledTimes(1);
+          receipt.resolve("dispatched");
+        } finally {
+          receipt.resolve("dispatched");
+          service.releasePassiveSteerChecks();
+        }
+        await service.drainPromptQueueForSession(target);
+        expect(steerStatus).toHaveBeenCalledTimes(1);
+        expect((await storage.getNativeAgentSession(sessionKey))?.pendingSteer).toBeUndefined();
+      },
+    );
+  });
+
   test("absent reconciliation restores the reserved item with no mounted renderer", async () => {
     await fixture(async ({ service, storage, setResponse, setStatus, perform }) => {
       setResponse({ outcome: "unknown" });

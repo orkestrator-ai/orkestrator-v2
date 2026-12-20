@@ -1527,7 +1527,7 @@ app.get("/session/:id/steer/dispatch", async (c) => {
   const requestId = c.req.query("requestId")?.trim();
   if (!requestId) return c.json({ dispatch: "unknown" });
   // Route qualification must remain O(1): it proves this bridge version owns
-  // the no-touch surface without paying a thread/read for a deliberately
+  // the no-touch surface without scanning history for a deliberately
   // nonexistent request id.
   if (requestId === "orkestrator-steer-qualification") {
     return c.json({ dispatch: "unknown" });

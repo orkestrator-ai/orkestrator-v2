@@ -18,7 +18,7 @@
  *
  * Reconciliation itself uses `clientUserMessageId`: the browser's request id is
  * passed to `turn/start` and echoed back on the persisted `userMessage` item as
- * `clientId`, so `thread/read` can answer "did this exact request run?" without
+ * `clientId`, so persisted history can answer "did this exact request run?" without
  * guessing. Matching on prompt *text* would be wrong — the same text sent twice
  * is two legitimate turns.
  *
@@ -120,7 +120,7 @@ export interface DuplicateDecision {
    *  - `dispatch`    — never seen; send it
    *  - `attach`      — already running; return the existing turn
    *  - `already-done`— already finished; do not re-run
-   *  - `reconcile`   — ambiguous; check thread/read before deciding
+   *  - `reconcile`   — ambiguous; check persisted history before deciding
    *  - `blocked`     — journal integrity was lost; fail closed
    */
   action: "dispatch" | "attach" | "already-done" | "reconcile" | "blocked";
@@ -914,7 +914,7 @@ export class DispatchJournal {
   }
 }
 
-/** A `userMessage` item as returned inside `thread/read` turns. */
+/** A `userMessage` item as returned in persisted turns. */
 interface UserMessageLike {
   type?: string;
   id?: string;
@@ -934,7 +934,7 @@ export interface ReconciliationOutcome {
    * - `absent`   — no user message with this id was ever persisted
    */
   result: "attach" | "terminal" | "absent";
-  /** Authoritative renderable state from the same thread/read. */
+  /** Authoritative renderable state from the matched turn. */
   items?: import("../engine/types.js").EngineItem[];
   error?: import("../engine/types.js").EngineError;
   turnId?: string;

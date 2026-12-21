@@ -389,7 +389,7 @@ test("Orkestrator withholds fleet totals until the machine roster is read", asyn
     // Nothing is known yet: the local environments wait for the first portal read.
     expect(await screen.findByText("local-app")).toBeTruthy();
     expect(orkestrator.getAttribute("aria-description")).toBeNull();
-    expect(within(orkestrator).queryByText(/machine|environment/)).toBeNull();
+    expect(within(orkestrator).queryByText(/machine|environment/) === null).toBe(true);
 
     // A failed first read: the local list loads, but other machines may exist.
     await act(async () => {
@@ -398,7 +398,7 @@ test("Orkestrator withholds fleet totals until the machine roster is read", asyn
     });
     expect(await within(orkestrator).findByText("1+ environments")).toBeTruthy();
     expect(portalStore.store.getState()).toMatchObject({ loaded: true, rosterKnown: false });
-    expect(within(orkestrator).queryByText(/machine/)).toBeNull();
+    expect(within(orkestrator).queryByText(/machine/) === null).toBe(true);
 
     // The roster arrives: both machines and an exact total.
     rosterReady = true;

@@ -77,6 +77,7 @@ import { MachinesSettingsFixture } from "./MachinesSettingsFixture";
 import { DesignCanvasFixture, installDesignCanvasFixture } from "./DesignCanvasFixture";
 import { DesignAgentLinksFixture, installDesignAgentLinksFixture } from "./DesignAgentLinksFixture";
 import { MenuPlacementFixture } from "./MenuPlacementFixture";
+import { HomeMentionDockFixture } from "./HomeMentionDockFixture";
 import { KeyboardShortcutsDialog } from "@/components/layout/KeyboardShortcutsDialog";
 import { ComposerIconPickersFixture } from "./ComposerIconPickersFixture";
 import { AcknowledgeActionsFixture } from "./AcknowledgeActionsFixture";
@@ -2374,6 +2375,7 @@ function fixtureForPath() {
   }
   if (window.location.pathname === "/native-compose") return <NativeComposeFixture />;
   if (window.location.pathname === "/menu-placement") return <MenuPlacementFixture />;
+  if (window.location.pathname === "/home-mention-dock") return <HomeMentionDockFixture />;
   if (window.location.pathname === "/keyboard-shortcuts")
     return (
       <Suspense fallback={null}>

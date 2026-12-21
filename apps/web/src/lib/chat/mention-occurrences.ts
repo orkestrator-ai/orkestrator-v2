@@ -1,5 +1,5 @@
 import type { FileMention } from "@/types";
-import { isEnvironmentMention } from "./environment-mentions";
+import { isEnvironmentMention, isProjectMention } from "./environment-mentions";
 
 interface MentionOccurrence {
   start: number;
@@ -32,14 +32,15 @@ export function mentionOccurrences(
   }
 
   // Old drafts stored targets without occurrences. Keep legacy file links,
-  // and recover an environment only when it has one standalone, unambiguous token.
+  // and recover a directory entry only for one standalone, unambiguous token.
   if (legacy.size > 0) {
     const tokens = Array.from(legacy.keys()).sort((a, b) => b.length - a.length);
     const matcher = new RegExp(
       tokens
         .map((token) => {
           const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          return isEnvironmentMention(legacy.get(token)!)
+          const candidate = legacy.get(token)!;
+          return isEnvironmentMention(candidate) || isProjectMention(candidate)
             ? `(?<!\\S)${escaped}(?!\\S)`
             : escaped + legacyFileSuffix;
         })
@@ -57,7 +58,11 @@ export function mentionOccurrences(
       const token = match[0];
       const mention = legacy.get(token)!;
       const start = match.index;
-      if (isEnvironmentMention(mention) && (ambiguous.has(token) || repeated.has(token))) continue;
+      if (
+        (isEnvironmentMention(mention) || isProjectMention(mention)) &&
+        (ambiguous.has(token) || repeated.has(token))
+      )
+        continue;
       if (
         occurrences.some(
           (span) =>

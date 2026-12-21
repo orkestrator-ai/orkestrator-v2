@@ -26,6 +26,12 @@ const ON_DEMAND_MODULES = [
   "components/bug-report/BugReportSheet.tsx",
   "components/debug-build/DebugBuildDialog.tsx",
   "components/federation/ProjectCopyDialog.tsx",
+  // Sidebar and row dialogs shown only once their action is chosen.
+  "components/projects/AddToFolderDialog.tsx",
+  "components/sidebar/BulkRestartDialog.tsx",
+  "components/RestartBackendDialog.tsx",
+  // Classifies a failed design-file open; the open loads it only on failure.
+  "lib/design-failure.ts",
   // Node action review dialogs show only while such a request is pending.
   "components/federation/AgentsMdApprovalDialog.tsx",
   "components/federation/RootChangesApprovalDialog.tsx",
@@ -92,6 +98,7 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
+  "../../../packages/protocol/src/contract/domains/ticket-sync/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
   // The design client and its domain load when a design surface is first used;
@@ -180,14 +187,21 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-account-platforms.ts` took the accounts module off the startup path
  * (measured with the home-delegation branch it was repaired on, on main at
  * 319aa7682: 888 modules and 7,609,902 bytes).
- * Main at 689ae27c2 was over both figures at 892 modules and about 7,656,400
- * bytes (the batch deletion branch's 7,660,864 less the 4,471 bytes it added;
- * window alerts, restart dialogs and ticket priority arrived since). Loading the action request watcher and its row parsers after first
- * paint (about 28 KB in four modules, for one 0.6 KB key module) left 889
- * modules and 7,633,868 bytes with the batch deletion review, under the
- * unchanged budget.
+ * Main at 689ae27c2 measured 892 modules and 7,658,724 bytes, over both: the
+ * alert observer and its store, the action-request watcher and the bulk and
+ * backend restart dialogs had joined the graph. Loading the Add to folder,
+ * Restart selected and Restart backend dialogs when first chosen, and the
+ * design failure classifier only when a design-file open fails, left 887
+ * modules and 7,644,410 bytes with the Orkestrator row totals branch it was
+ * repaired on; the budget is that figure plus one module, the bytes rounded
+ * up to the next 10,000.
+ * The batch deletion branch separately loaded the action request watcher and its
+ * row parsers after first paint (about 28 KB in four modules, for one 0.6 KB
+ * key module), measuring 889 modules and 7,633,868 bytes on main at
+ * 689ae27c2. Merged with main at 0c4e608fa (both repairs), the graph measures
+ * 879 modules and 7,605,976 bytes, under the unchanged budget.
  */
-const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
+const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

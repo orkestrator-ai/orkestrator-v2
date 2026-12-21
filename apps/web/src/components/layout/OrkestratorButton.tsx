@@ -9,10 +9,12 @@ import { cn } from "@/lib/utils";
 export function OrkestratorButton({
   sidebar = false,
   compact = false,
+  subtitle,
   nativeTitle = compact && sidebar,
 }: {
   sidebar?: boolean;
   compact?: boolean;
+  subtitle?: string;
   /**
    * Show the name as a native title. An icon-only instance needs a visible
    * label: the compact sidebar row and the phone header have no tooltip of
@@ -24,6 +26,7 @@ export function OrkestratorButton({
   // the command node. Its selection also clears the previous environment.
   const ui = useWindowScope().commandScope().store(uiStore);
   const active = useStore(ui, (state) => state.selectedProjectId === ORKESTRATOR_WORKSPACE_ID);
+  const fullRow = sidebar && !compact;
   return (
     <Button
       variant="ghost"
@@ -31,10 +34,13 @@ export function OrkestratorButton({
       className={cn(
         "h-8 shrink-0 gap-2",
         compact && "w-8",
-        sidebar && (compact ? "mx-auto my-1" : "mx-2 my-1 justify-start"),
+        sidebar && compact && "mx-auto my-1",
+        fullRow &&
+          "mx-1 mt-1 mb-0.5 h-auto justify-start gap-2.5 border border-transparent py-1.5 pl-4 text-left text-foreground",
         active && "bg-accent text-accent-foreground",
       )}
       aria-label="Orkestrator"
+      aria-description={fullRow ? subtitle : undefined}
       aria-pressed={active}
       title={nativeTitle ? "Orkestrator" : undefined}
       onClick={() => {
@@ -45,8 +51,24 @@ export function OrkestratorButton({
         noteDrawerNavigation();
       }}
     >
-      <img src="./orkestrator.webp" alt="" className="size-5 object-contain" />
-      {!compact && "Orkestrator"}
+      {/* The full row's 32px icon slot crops the logo's transparent border. */}
+      <span className={cn("shrink-0 overflow-hidden", fullRow ? "size-8" : "size-5")}>
+        <img
+          src="./orkestrator.webp"
+          alt=""
+          className={cn("size-full object-contain", fullRow && "scale-[1.375]")}
+        />
+      </span>
+      {!compact && (
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate">Orkestrator</span>
+          {fullRow && subtitle && (
+            <span className="truncate text-[11px] leading-4 font-normal text-muted-foreground">
+              {subtitle}
+            </span>
+          )}
+        </span>
+      )}
     </Button>
   );
 }

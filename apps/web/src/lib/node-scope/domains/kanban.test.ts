@@ -71,4 +71,44 @@ describe("kanban over a lib/backend client", () => {
       ["get_kanban_image_data", { imageId: "img-1" }],
     ] as never);
   });
+
+  test("ticket sync loads on its first call, for reads and mutations alike", async () => {
+    const status = { projectId: "p-1", nodes: [], conflicts: [] };
+    const client = fakeClient(null, (command) =>
+      command === "get_ticket_sync_status" ? status : { shared: 2 },
+    );
+    const api = createKanbanApi(client);
+    await expect(api.getTicketSyncStatus("p-1")).resolves.toBe(status as never);
+    expect(client.invokeRaw.mock.calls.at(-1)).toEqual([
+      "get_ticket_sync_status",
+      { projectId: "p-1" },
+    ]);
+    await expect(api.shareTicketsWithCommandNode("p-1", ["t-1"])).resolves.toEqual({ shared: 2 });
+    expect(client.invokeRaw.mock.calls.at(-1)).toEqual([
+      "share_tickets_with_command_node",
+      { projectId: "p-1", taskIds: ["t-1"] },
+    ]);
+  });
+
+  test("a ticket-sync chunk that fails to load fails that call and is retried by the next", async () => {
+    const client = fakeClient(null, () => ({ dismissed: 1, remaining: 0 }));
+    const { ticketSyncClient } = await import("@orkestrator/protocol/contract/domains/ticket-sync");
+    const chunk = new Error("Chunk unavailable");
+    let attempts = 0;
+    const api = createKanbanApi(client, async () => {
+      attempts += 1;
+      if (attempts === 1) throw chunk;
+      return ticketSyncClient;
+    });
+    await expect(api.dismissTicketSyncConflicts("p-1")).rejects.toBe(chunk);
+    expect(client.invokeRaw).not.toHaveBeenCalled();
+    await expect(api.dismissTicketSyncConflicts("p-1")).resolves.toEqual({
+      dismissed: 1,
+      remaining: 0,
+    });
+    expect(attempts).toBe(2);
+    expect(client.invokeRaw.mock.calls).toEqual([
+      ["dismiss_ticket_sync_conflicts", { projectId: "p-1" }],
+    ] as never);
+  });
 });

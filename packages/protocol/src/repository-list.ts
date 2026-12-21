@@ -1,6 +1,10 @@
 /** Pure repository ordering and selection shared by the sidebar and Orkestrator. */
 import type { PortalLayout } from "./portal-layout.js";
-import type { NodeProjectSummary } from "./node-summaries.js";
+import {
+  toNodeProjectSummary,
+  type NodeSummariesResult,
+  type NodeProjectSummary,
+} from "./node-summaries.js";
 import {
   buildProjectTree,
   flattenProjectTree,
@@ -225,4 +229,69 @@ export function repositoryOpenTarget<M extends RepositoryMachine>(
   commandNodeId: string | null,
 ): MergedProject<M> | null {
   return group.find((member) => member.machine.backendId === commandNodeId) ?? group[0] ?? null;
+}
+
+/** Mention suggestions, discovery and delivery use the same visibility and main selection rules. */
+export function homeDirectory(
+  layout: PortalLayout,
+  { selfId, nodes }: NodeSummariesResult,
+  local: readonly Record<string, unknown>[],
+  profile: { displayName: string },
+  filter: readonly string[],
+  /** Whether `local` rows carry coordinator activity (`get_projects` with it). */
+  activityKnown = false,
+) {
+  const machines = orderMachines(
+    [
+      {
+        backendId: selfId,
+        connectionId: selfId,
+        name: profile.displayName,
+        projects: local.flatMap((row, index) => toNodeProjectSummary(selfId, row, index) ?? []),
+        loaded: true,
+      },
+      ...nodes.map((node) => ({
+        backendId: node.nodeId,
+        connectionId: node.nodeId,
+        name: node.view.displayName,
+        projects: node.projects,
+        // Only a summary from the node's latest read. One kept after a failed
+        // refresh ("stale") or awaiting its reconnect read ("catching-up")
+        // can still list a project the node, and a window's live scope of
+        // it, already removed. Such a copy answers unavailable (no contact)
+        // rather than being resolved; "degraded" missed only environments.
+        loaded:
+          node.available &&
+          node.loadedAt !== null &&
+          (node.freshness === "current" || node.freshness === "degraded"),
+      })),
+    ],
+    layout,
+    selfId,
+  );
+  const shown = shownMachineIds(machines, filter);
+  for (const machine of machines) if (!machine.loaded) shown.delete(machine.connectionId);
+  const list = repositoryProjectList(machines, shown, layout, selfId);
+  return buildRepositoryTree(list.shown).map((entry) => {
+    const members = entry.kind === "folder" ? entry.projects : [entry.project];
+    const target = repositoryOpenTarget(members, selfId)!;
+    return {
+      copies: members.map(({ machine, project }) => ({
+        machine: machine.name,
+        local: machine.backendId === selfId,
+        activityKnown: machine.backendId === selfId && activityKnown,
+        project,
+      })),
+      project: {
+        key: entry.kind === "folder" ? entry.name : entry.project.id,
+        label: entry.kind === "folder" ? repositoryLabel(entry.name) : entry.project.name,
+        coordinator: {
+          nodeId: target.machine.backendId,
+          machine: target.machine.name,
+          projectId: target.project.ref.projectId,
+          role: "main" as const,
+        },
+      },
+    };
+  });
 }

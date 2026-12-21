@@ -38,6 +38,61 @@ describe("MentionableInput", () => {
     expect(onKeyDown).toHaveBeenCalledTimes(1);
   });
 
+  test("a replaced directory mention with new machines or branch updates the chip title", () => {
+    const project = (machines: string[]): FileMention => ({
+      id: "p",
+      filename: "org/app",
+      relativePath: "",
+      start: 4,
+      project: {
+        key: "github.com/org/app",
+        name: "org/app",
+        machines: machines.map((name) => ({ nodeId: `bk_${name}`, name })),
+      },
+    });
+    const worker = (branch: string): FileMention => ({
+      id: "w",
+      filename: "build",
+      relativePath: "",
+      start: 17,
+      environment: {
+        id: "worker",
+        name: "build",
+        nodeId: "bk_a",
+        nodeName: "Alpha",
+        branch,
+        project: { key: "github.com/org/app", name: "org/app" },
+      },
+    });
+    const value = "Ask @org/app and @build";
+    const { container, rerender } = render(
+      <MentionableInput
+        value={value}
+        mentions={[project(["Alpha"]), worker("fix/a")]}
+        onChange={() => {}}
+      />,
+    );
+    const titles = () =>
+      Array.from(container.querySelectorAll("[data-mention]")).map((chip) =>
+        chip.getAttribute("title"),
+      );
+    expect(titles()).toEqual([
+      "Project org/app on Alpha",
+      "Environment build in org/app on Alpha (branch fix/a)",
+    ]);
+    rerender(
+      <MentionableInput
+        value={value}
+        mentions={[project(["Alpha", "Beta"]), worker("fix/b")]}
+        onChange={() => {}}
+      />,
+    );
+    expect(titles()).toEqual([
+      "Project org/app on Alpha, Beta",
+      "Environment build in org/app on Alpha (branch fix/b)",
+    ]);
+  });
+
   test("restores draft text into the DOM on first render", () => {
     const draftText = "Hello, this is my draft";
     const { container } = render(

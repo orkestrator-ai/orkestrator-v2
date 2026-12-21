@@ -193,6 +193,17 @@ test("rehydrating an earlier build's view migrates its filter and grouping", asy
   }
 });
 
+test("the machine tile layout defaults to scrolling and remembers wrapping across a reload", async () => {
+  expect(useMachineViewStore.getState().machineTileLayout).toBe("scroll");
+  expect(sanitizePersisted({ machineTileLayout: "unknown" }).machineTileLayout).toBe("scroll");
+  useMachineViewStore.getState().setMachineTileLayout("wrap");
+  const persisted = localStorage.getItem(storageKey)!;
+  useMachineViewStore.setState(original, true);
+  localStorage.setItem(storageKey, persisted);
+  await useMachineViewStore.persist.rehydrate();
+  expect(useMachineViewStore.getState().machineTileLayout).toBe("wrap");
+});
+
 test("the filter and environment ordering persist across a reload", async () => {
   useMachineViewStore.getState().setMachineFilter(["bk_a", "bk_b"]);
   useMachineViewStore.getState().setEnvironmentOrdering("manual");

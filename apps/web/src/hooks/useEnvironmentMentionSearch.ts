@@ -8,18 +8,18 @@ import {
 } from "@/lib/chat/environment-mentions";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { repositoryHint, type NodeSummary } from "@orkestrator/protocol/node-summaries";
+import { homeMentionSearch } from "@/lib/chat/home-mentions";
 import { usePortalState } from "@/components/federation/FederationProvider";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useProjectStore } from "@/stores/projectStore";
 import type { FileCandidate } from "@/types";
+import { useHomeMentionDirectory } from "./useHomeMentionDirectory";
 
-const NO_REMOTE_NODES: readonly NodeSummary[] = [];
+const NO_REMOTE_NODES: NodeSummary[] = [];
 
 /**
- * The `@` menu's search: the project's environments (other than this tab's
- * own) ahead of the workspace files. Stable while neither the files' search
- * nor the mentionable environments change, so the menu does not recompute on
- * an unrelated environment update.
+ * Project composers match their own environments ahead of files. Only the open
+ * home menu observes the full project and environment lists and machine filter.
  */
 export function useEnvironmentMentionSearch(
   searchFiles: (query: string, limit?: number) => FileCandidate[],
@@ -27,6 +27,7 @@ export function useEnvironmentMentionSearch(
 ): (query: string, limit?: number) => FileCandidate[] {
   const { projectId, excludeEnvironmentId, includeRemote } = scope;
   const { nodeId, role } = useNodeScope();
+  const directory = useHomeMentionDirectory(scope.homeDirectory === true);
   const repository = useProjectStore((state) =>
     includeRemote && role === "command"
       ? repositoryHint(state.projects.find((project) => project.id === projectId)?.gitUrl)
@@ -48,6 +49,7 @@ export function useEnvironmentMentionSearch(
     ),
   );
   return useMemo(() => {
+    if (directory) return homeMentionSearch(searchFiles, directory);
     const unpacked = [];
     for (let index = 0; index + 2 < targets.length; index += 3) {
       const branch = targets[index + 2]!;
@@ -58,5 +60,5 @@ export function useEnvironmentMentionSearch(
       });
     }
     return withEnvironmentMentions(searchFiles, [...unpacked, ...remoteTargets]);
-  }, [searchFiles, targets, remoteTargets]);
+  }, [searchFiles, targets, remoteTargets, directory]);
 }

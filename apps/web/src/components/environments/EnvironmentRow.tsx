@@ -8,8 +8,8 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
+import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { toast } from "sonner";
 import {
   Container,
@@ -90,14 +90,14 @@ import {
   type EnvironmentRowModel,
 } from "./environment-row-model";
 
-/** Below this width the row shows an explicit actions button; a right-click
- *  context menu is not reachable on touch. Matches Tailwind's `md` breakpoint. */
-export const MOBILE_MEDIA_QUERY = "(max-width: 767px)";
-
-// Loaded on the first restart request, so it stays out of the startup bundle.
+// Shown only once Restart is chosen, so it loads then (startup closure, WEB-9).
 const LazyRestartBackendDialog = lazyWithPreload(
   async () => (await import("@/components/RestartBackendDialog")).RestartBackendDialog,
 );
+
+/** Below this width the row shows an explicit actions button; a right-click
+ *  context menu is not reachable on touch. Matches Tailwind's `md` breakpoint. */
+export const MOBILE_MEDIA_QUERY = "(max-width: 767px)";
 
 /**
  * One entry in the environment action list. The same list drives both the
@@ -911,13 +911,15 @@ export function EnvironmentRow({
           />
         </ContextMenuContent>
       </ContextMenu>
-      <LazyDialogSlot
-        open={restartOpen}
-        label="Loading restart…"
-        isLoading={LazyRestartBackendDialog.isLoading}
-        onCancel={() => setRestartOpen(false)}
-      >
-        {restartOpen && (
+      {restartOpen && (
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              isLoading={LazyRestartBackendDialog.isLoading}
+              onCancel={() => setRestartOpen(false)}
+            />
+          }
+        >
           <LazyRestartBackendDialog
             name={model.displayName}
             machine={facts.machine?.name}
@@ -929,8 +931,8 @@ export function EnvironmentRow({
               actions.restart();
             }}
           />
-        )}
-      </LazyDialogSlot>
+        </LazyLoadBoundary>
+      )}
       <EnvironmentDeleteDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}

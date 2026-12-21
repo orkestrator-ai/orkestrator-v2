@@ -49,6 +49,10 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // (docs/architecture/agent-messaging.md, "Delegated work in Orkestrator"), the only
 // return path a project's main has to the Orkestrator conversation that
 // delegated to it; its description was trimmed to about 400 bytes.
+// 2026-12-21: 106,699 bytes once request_environment_deletion took targets
+// and requestId (docs/architecture/coordinator.md, one confirmation for
+// several deletions); its description and the single nodeId note were
+// trimmed to pay for them.
 const MAX_TOOLS = 98;
 const MAX_SCHEMA_BYTES = 106_700;
 

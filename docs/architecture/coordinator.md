@@ -124,9 +124,9 @@ also carries the project directory (`home-projects`) and delegation
 conversation's credential carries neither, and Control MCP refuses one that
 does with 401. Each directory read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
-portal layout. The sidebar and these tools share the grouping and selection
-functions in `packages/protocol/src/repository-list.ts`. The sending window's
-machine filter travels with the prompt, including queued messages, and takes
+portal layout. The main home composer's `@` menu and these tools share
+`homeDirectory` in `packages/protocol/src/repository-list.ts`, which uses the sidebar's grouping
+and selection functions. The sending window's machine filter travels with the prompt, including queued messages, and takes
 effect when its user turn starts. An older client sends no filter (all machines).
 A queued follow-up sent under a different selection is never steered into the
 running turn, which would leave that turn on the old selection: it stays queued
@@ -519,9 +519,28 @@ works across the nodes that node controls:
   [Tickets on other machines](#tickets-on-other-machines).
 - A node without a copy needs one first: `request_project_on_node` asks the
   user, who settles the location and files in the copy dialog.
-- `request_environment_deletion` only asks: the user confirms in a dialog
-  that names the node and the environment. A coordinator never deletes on
-  its own initiative, here or on its own node.
+- Only when the user asks, call `request_environment_deletion` with their
+  request in `reason`. For one worker pass `nodeId` and `environmentId`.
+  For several, make **one call** with `targets`, an array of 2–64 distinct
+  `{nodeId, environmentId}` pairs. Use `self.nodeId` from `list_nodes` for this
+  machine. Local and remote workers of this project can share a request.
+  Project checkouts are excluded.
+- The user reviews one list of names, projects and machines. Running workers,
+  uncommitted changes and open PRs are marked as of the request. An unreadable
+  worktree shows unknown Git status. Cancel rejects the entire request.
+  Confirmation checks each worker again and deletes the verified ones. A
+  worker that has since started, gained uncommitted changes or an open PR the
+  review did not show is not deleted; its row fails with that reason. A
+  machine that was unavailable at review or is unreachable at execution fails
+  independently. One message returns the results in input order, including
+  failure reasons. If a machine lost the reply to a deletion, check its state
+  before retrying. See
+  [node approvals](command-nodes.md#projects-on-leaf-nodes).
+- A batch call returns a `requestId`. Repeating the identical call with it
+  returns the same request and, once decided, its outcome and every row,
+  never a second approval; an identical batch still pending is also reused
+  without one. With agent messaging off no result message arrives, and the
+  tool says so: read the outcome this way.
 - `propose_agents_md_update` with `nodeId` saves decisions to that node's
   copy: the user reviews it here, and the pull request is opened there (see
   [Saving decisions to AGENTS.md](#saving-decisions-to-agentsmd)).
@@ -1172,7 +1191,7 @@ places the user acts:
   launch workers. A side composer has its own placeholder ("Ask a question
   about this project. …") rather than the main's "What would you like to get
   done? …", and no starter prompts.
-- **`@` and `!`.** Every coordinator composer's placeholder ends with "Type
+- **`@` and `!`.** Every project coordinator composer's placeholder ends with "Type
   @ to mention a file or environment, or start with ! to run a command
   yourself.", so the guidance shows in the empty box and is out of the way
   once the user types. The `@` menu lists the project's environments above
@@ -1968,7 +1987,44 @@ answer.
 
 ## Environment mentions
 
-Typing `@` in a coordinator or agent composer, including Claude Tmux chat,
+In the main Orkestrator conversation, `@` searches visible projects and their
+environments across machines, followed by files and folders. The menu uses
+the window's machine filter, local stores and existing portal summaries
+(`useHomeMentionDirectory`, `lib/chat/home-mentions.ts`). Projects show their
+machines. Workers show their project, machine and branch, and a project name
+also matches its workers. Names, machines, copy names and repository hints
+match by substring; a directory key matches only exactly, because an
+ungrouped project's key contains the word "project". Each section lists at
+most 20 rows (`MAX_HOME_PROJECT_RESULTS`, `MAX_HOME_ENVIRONMENT_RESULTS`):
+a project's exact name ranks first, then a name prefix, a name substring and
+other matches, so a narrower query reaches the rest. Two rows that would
+read the same get a short hint (the repository and project id, or the
+environment id), in the row and its accessible name. The menu omits project
+homes and environments being deleted. A machine whose environment refresh
+failed (a `degraded` summary) still offers its last known workers, marked
+"last known". A highlighted row stays highlighted when a live update moves
+it; if it disappears, Enter or Tab asks for a fresh choice instead of taking
+whatever row moved into its place.
+
+The first message and subsequent messages carry the selected project's exact
+directory key and machines, or the worker's project key, environment ID,
+node ID and branch when known. Project and machine names come from other
+nodes, so the reference keeps them in one JSON value, apart from the
+identity the coordinator resolves by:
+
+```text
+@build (Orkestrator environment reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","environmentId":"<id>","nodeId":"<node>","branch":"<branch>"},"display":{"name":"build","project":"<project>","machine":"<machine>"}})
+@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: {"identity":{"projectKey":"<key>","nodeIds":["<node>"]},"display":{"name":"org/app","machines":["<machine>"]}})
+```
+
+A chip records what was true when it was picked. Sending refreshes each
+directory chip against the current directory and machine filter
+(`useHomeMentionSerializer`): a project names the machines now in view, and a
+target the view no longer shows adds `"status":"not in the current machine
+view"`, as a last-known worker adds its own status. A home side conversation
+has no project directory and offers files only.
+
+Typing `@` in a project coordinator or agent composer, including Claude Tmux chat,
 lists the current project's environments above its files and folders. The menu
 excludes the tab's own environment and environments being deleted. It ranks an
 exact name ahead of a name prefix, a name substring and a branch match, with a

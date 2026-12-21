@@ -204,9 +204,9 @@ export function useManualOrderAvailability(): ManualOrderAvailability {
   });
 }
 
-export function usePortalLayout(): PortalLayout {
-  useEffect(() => startPortalLayout(), []);
-  return useStore(store, (state) => state.layout);
+export function usePortalLayout(enabled = true): PortalLayout {
+  useEffect(() => (enabled ? startPortalLayout() : undefined), [enabled]);
+  return useStore(store, (state) => (enabled ? state.layout : store.getInitialState().layout));
 }
 
 export function usePortalMachineOrder(): PortalLayout["machineOrder"] {

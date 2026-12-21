@@ -15,16 +15,16 @@ import { Label } from "@/components/ui/label";
 import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLoadBoundary";
 import { lazyWithPreload, type PreloadableLazy } from "@/components/lazy-with-preload";
 import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
-import {
-  actionKey,
-  watchActionRequests,
-  type ActionQueueSnapshot,
-  type ActionRequestNotice,
+import { actionKey } from "@/lib/portal/action-request-key";
+import type {
+  ActionQueueSnapshot,
+  ActionRequestNotice,
+  ActionRequestWatcher,
 } from "@/lib/portal/action-requests";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 
-export { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "@/lib/portal/action-requests";
+export { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "@/lib/portal/action-request-key";
 
 type EditorProps = { request: NodeActionRequestView; onSettled: () => void };
 type EditorKind =
@@ -72,7 +72,58 @@ export function resetActionRequestEditorsForTests(loaders: Partial<typeof EDITOR
   loaderOverrides = loaders;
 }
 
+function isDeletion(kind: NodeActionRequestView["kind"] | undefined) {
+  return kind === "delete-environment" || kind === "delete-environments";
+}
+
+function DeletionList({ targets }: Pick<NodeActionRequestView, "targets">) {
+  return (
+    <ul
+      aria-label="Environments to delete"
+      className="max-h-[48dvh] min-w-0 divide-y divide-divider overflow-y-auto rounded-lg border border-divider text-sm"
+    >
+      {targets.map((target) => {
+        const { running, openPr, uncommitted, unavailable } = target.deletion!;
+        const warnings = [
+          running && "Running",
+          uncommitted === null ? "Git status unknown" : uncommitted && "Uncommitted changes",
+          openPr && "Open PR",
+        ].filter(Boolean);
+        return (
+          <li
+            key={JSON.stringify([target.nodeId, target.environmentId])}
+            className="flex flex-col items-start gap-2 px-3 py-2.5 [overflow-wrap:anywhere] sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0">
+              <div className="font-medium">{target.environmentName}</div>
+              <div className="text-xs text-muted-foreground">
+                {target.projectName} · {target.nodeName}
+              </div>
+              {unavailable && (
+                <div className="mt-1 text-xs text-destructive">Will be skipped. {unavailable}</div>
+              )}
+            </div>
+            {warnings.length > 0 && (
+              <div className="flex flex-wrap gap-1 sm:max-w-[55%] sm:justify-end">
+                {warnings.map((label) => (
+                  <span
+                    key={String(label)}
+                    className="rounded bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    {label}
+                  </span>
+                ))}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function targetLabel(request: NodeActionRequestView): string {
+  if (request.kind === "delete-environments") return `${request.targets.length} environments`;
   return request.targets
     .map((target) =>
       request.kind === "delete-environment"
@@ -96,6 +147,7 @@ function targetLabel(request: NodeActionRequestView): string {
 
 const TITLES: Record<NodeActionRequestView["kind"], string> = {
   "delete-environment": "Delete",
+  "delete-environments": "Delete",
   "create-project": "Copy",
   "update-project-files": "Update project files",
   "reveal-env-value": "Show a value in plain text",
@@ -125,7 +177,7 @@ function updatePending(queue: RequestQueue, snapshot: ActionQueueSnapshot): Requ
     pending,
     deletionConfirmation: current
       ? queue.deletionConfirmation
-      : next?.kind === "delete-environment" && (previous || queue.answering.size > 0)
+      : isDeletion(next?.kind) && (previous || queue.answering.size > 0)
         ? "required"
         : null,
   };
@@ -207,16 +259,34 @@ export function NodeActionRequestsDialog() {
   }));
   const [, setEditorGeneration] = useState(0);
 
-  const watcher = useRef<ReturnType<typeof watchActionRequests> | null>(null);
+  const watcher = useRef<ActionRequestWatcher | null>(null);
   useEffect(() => {
     if (kind === "none") return;
-    const subscription = watchActionRequests((snapshot) => {
-      setQueue((current) => updatePending(current, snapshot));
-    });
-    watcher.current = subscription;
+    let stopped = false;
+    let subscription: ActionRequestWatcher | null = null;
+    // The watcher and its row parsers load after first paint
+    // (startup-closure.test.ts); pending requests are read when it starts.
+    void import("@/lib/portal/action-requests").then(
+      ({ watchActionRequests }) => {
+        if (stopped) return;
+        subscription = watchActionRequests((snapshot) => {
+          setQueue((current) => updatePending(current, snapshot));
+        });
+        watcher.current = subscription;
+      },
+      () => {
+        if (stopped) return;
+        toast.error("Approval requests could not load", {
+          id: "node-action-requests-unavailable",
+          description: "Reload Orkestrator to review requests from coordinators.",
+          duration: Infinity,
+        });
+      },
+    );
     return () => {
+      stopped = true;
       watcher.current = null;
-      subscription.stop();
+      subscription?.stop();
     };
   }, [kind]);
 
@@ -271,6 +341,7 @@ export function NodeActionRequestsDialog() {
   };
   // The owner cannot carry out an approval (it no longer reaches a target):
   // only a rejection is offered, and the request stays pending until then.
+  const batch = request.kind === "delete-environments";
   const blocked = request.approvalUnavailable;
   const label = targetLabel(request);
   const canReviewCopy =
@@ -296,9 +367,7 @@ export function NodeActionRequestsDialog() {
     const progress =
       decision === "approve"
         ? toast.loading(
-            settled.kind === "delete-environment"
-              ? `Deleting ${label}…`
-              : `${TITLES[settled.kind]} ${label}…`,
+            isDeletion(settled.kind) ? `Deleting ${label}…` : `${TITLES[settled.kind]} ${label}…`,
           )
         : undefined;
     const options = progress === undefined ? undefined : { id: progress };
@@ -312,6 +381,7 @@ export function NodeActionRequestsDialog() {
       if (decision === "approve") {
         if (resolved.state === "executed")
           toast.success(resolved.result?.message ?? "Done.", options);
+        else if (batch && resolved.result?.message) toast.warning(resolved.result.message, options);
         else
           toast.warning(`${TITLES[settled.kind]}: ${resolved.state}`, {
             ...options,
@@ -352,24 +422,38 @@ export function NodeActionRequestsDialog() {
 
   return (
     <AlertDialog key={key} open>
-      <AlertDialogContent data-testid="node-action-request">
+      <AlertDialogContent data-testid="node-action-request" size={batch ? "2xl" : undefined}>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {TITLES[request.kind]} {label}?
           </AlertDialogTitle>
-          <AlertDialogDescription>
-            The project Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} asked for
-            this. Nothing happens unless you approve it.
-            {request.reason ? ` Its reason: “${request.reason}”` : ""}
-            {request.askedBecause ? ` You are asked because: ${request.askedBecause}` : ""}
-            {request.kind === "delete-environment"
-              ? " Deleting removes the environment, its container, storage and recovery copies on that node. It cannot be undone."
-              : request.kind === "switch-agent-account"
-                ? " New turns of every session of that provider on that machine run on, and are billed to, this account; a turn already running finishes on the current one. You can switch back in Settings."
-                : ""}
-            {blocked ? ` It cannot be approved here: ${blocked}` : ""}
-          </AlertDialogDescription>
+          {batch ? (
+            <AlertDialogDescription className="[overflow-wrap:anywhere]">
+              The coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} requested
+              deletion.
+              {request.reason && ` “${request.reason}”`}
+              <span className="mt-2 block">
+                This permanently removes the environments, containers, storage and recovery copies.
+                Status is shown as of the request.
+              </span>
+              {blocked && ` It cannot be approved here: ${blocked}`}
+            </AlertDialogDescription>
+          ) : (
+            <AlertDialogDescription>
+              The project Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} asked for
+              this. Nothing happens unless you approve it.
+              {request.reason ? ` Its reason: “${request.reason}”` : ""}
+              {request.askedBecause ? ` You are asked because: ${request.askedBecause}` : ""}
+              {request.kind === "delete-environment"
+                ? " Deleting removes the environment, its container, storage and recovery copies on that node. It cannot be undone."
+                : request.kind === "switch-agent-account"
+                  ? " New turns of every session of that provider on that machine run on, and are billed to, this account; a turn already running finishes on the current one. You can switch back in Settings."
+                  : ""}
+              {blocked ? ` It cannot be approved here: ${blocked}` : ""}
+            </AlertDialogDescription>
+          )}
         </AlertDialogHeader>
+        {batch && <DeletionList targets={request.targets} />}
         {queue.deletionConfirmation !== null && (
           <div className="flex items-center gap-2">
             <Checkbox
@@ -389,7 +473,9 @@ export function NodeActionRequestsDialog() {
           </div>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={() => void decide("reject")}>Reject</AlertDialogCancel>
+          <AlertDialogCancel onClick={() => void decide("reject")}>
+            {batch ? "Cancel" : "Reject"}
+          </AlertDialogCancel>
           {canReviewCopy ? (
             <Button type="button" onClick={reviewCopy}>
               Review and copy…
@@ -397,13 +483,15 @@ export function NodeActionRequestsDialog() {
           ) : (
             <Button
               type="button"
-              variant={request.kind === "delete-environment" ? "destructive" : "default"}
+              variant={isDeletion(request.kind) ? "destructive" : "default"}
               disabled={!!blocked || queue.deletionConfirmation === "required"}
               onClick={() => void decide("approve")}
             >
-              {request.kind === "delete-environment"
-                ? `Delete on ${request.targets.map((target) => target.nodeName).join(", ")}`
-                : "Approve"}
+              {batch
+                ? "Confirm deletion"
+                : request.kind === "delete-environment"
+                  ? `Delete on ${request.targets.map((target) => target.nodeName).join(", ")}`
+                  : "Approve"}
             </Button>
           )}
         </AlertDialogFooter>

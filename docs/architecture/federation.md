@@ -1020,6 +1020,16 @@ button):
   Keyboard users can reorder in Settings > Machines.
 - Changing the filter is presentation only. It never closes a transport or
   a node scope.
+- The fixed **Orkestrator** row in the full sidebar counts all machines and
+  their known environments, including those hidden by the filter. It uses the
+  latest available rows for offline machines and excludes project homes, as
+  repository headings do. A total is stated exactly only when every source is
+  complete: while the local list is still loading, a machine has never been
+  read (whatever its connection state) or a machine's summary was capped, the
+  environment count is a lower bound (`16+ environments`), or is left out
+  while nothing is known. Until the portal's roster has been read
+  (`rosterKnown`) the machine count is left out too; a backend without the
+  portal counts only this machine. The compact sidebar keeps just the icon.
 - **The full list** (`RepositoryEnvironmentList`, design EL01) has one heading
   per repository and every environment listed flat beneath it, whichever
   machine it is on; each row's status marker carries its machine's colour.

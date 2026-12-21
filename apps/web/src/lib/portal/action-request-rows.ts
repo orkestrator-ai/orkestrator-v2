@@ -1,3 +1,4 @@
+import { MAX_ENVIRONMENT_DELETIONS } from "@orkestrator/protocol/coordinator";
 import { parseProjectHomeMessage } from "@orkestrator/protocol/project-home-message";
 import { parseWorkerQuestionRelay } from "@orkestrator/protocol/worker-question-relay";
 import type { NodeActionRequestView } from "./portal-store";
@@ -8,6 +9,7 @@ import type { NodeActionRequestView } from "./portal-store";
  */
 export const SUPPORTED_ACTION_KINDS: ReadonlySet<string> = new Set<NodeActionRequestView["kind"]>([
   "delete-environment",
+  "delete-environments",
   "create-project",
   "update-project-files",
   "reveal-env-value",
@@ -65,6 +67,25 @@ function validTarget(value: unknown): boolean {
 /** The data each kind's review renders, checked before it can reach a dialog. */
 function validKindData(row: Record<string, unknown>, kind: string): boolean {
   switch (kind) {
+    case "delete-environments":
+      return (
+        Array.isArray(row.targets) &&
+        row.targets.length >= 2 &&
+        row.targets.length <= MAX_ENVIRONMENT_DELETIONS &&
+        row.targets.every((target: unknown) => {
+          if (!isRecord(target) || !isRecord(target.deletion)) return false;
+          const { running, openPr, uncommitted, unavailable } = target.deletion;
+          return (
+            ["nodeId", "nodeName", "environmentId", "environmentName", "projectName"].every(
+              (key) => typeof target[key] === "string" && target[key].trim().length > 0,
+            ) &&
+            typeof running === "boolean" &&
+            typeof openPr === "boolean" &&
+            (uncommitted === null || typeof uncommitted === "boolean") &&
+            optionalText(unavailable)
+          );
+        })
+      );
     case "update-agents-md":
       return (
         isRecord(row.agentsMd) &&

@@ -1336,3 +1336,24 @@ f4f3297a4` returned open.
 ```bash
 NODE_ENV= ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name annotations-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/NativeTranscriptAnnotations.spec.ts --workers=1 --retries=0 --output=output/rerun/annotations-owner --reporter=line
 ```
+
+### Recurrence 2026-12-21 (home-composer mentions, address findings)
+
+Rerunning the recorded browser validation of branch
+`project-environment-mentions-3c50ac94ca5e-r1` (base `689ae27c2`, tested
+at `cbdad1925`) on free ports, with host load around 26–37 on 18 cores,
+`[mobile-chromium] e2e/MultiReviewFlow.spec.ts:1099`, “findings and
+reviewer actions share one row at the wrap threshold”, failed its row
+assertion: the badge's vertical offset from the actions was 28.5 px where
+the test allows at most 1. The branch changes the home composer's mention
+menu, not the Multi Review layout. The complete owner then passed alone
+(mobile project, with `e2e/TranscriptPaging.spec.ts` in the same
+invocation; the two failures in that run were TranscriptPaging cases that
+also fail with every branch source change reverted to the base, so they
+are not part of this flake). The same aggregate run hit its 30-minute
+group deadline before finishing. `mise run flaky:recurrence -- 0382
+--base 689ae27c2` returned open.
+
+```bash
+ORKESTRATOR_E2E_PORT=<free> ORKESTRATOR_PUBLIC_E2E_PORT=<free> mise run test:logged -- --name browser -- mise run test:browser
+```

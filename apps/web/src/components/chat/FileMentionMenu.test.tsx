@@ -42,6 +42,53 @@ describe("FileMentionMenu", () => {
     expect(status.textContent).toBe("");
   });
 
+  test("keeps home directory entries selectable across file loading, failure and recovery", () => {
+    const identity = { name: "org/app", key: "github.com/org/app" };
+    const project = {
+      filename: identity.name,
+      relativePath: "",
+      project: { ...identity, machines: [{ name: "Mini", nodeId: "bk_mini" }] },
+    };
+    const worker = {
+      filename: "build",
+      relativePath: "",
+      environment: {
+        id: "env",
+        name: "build",
+        project: identity,
+        nodeName: "Mini",
+        nodeId: "bk_mini",
+      },
+    };
+    const onSelect = mock(() => {});
+    const props = {
+      homeDirectory: true,
+      files: [project, worker],
+      selectedIndex: 0,
+      onSelect,
+      onClose: () => {},
+    };
+    const { rerender } = render(<FileMentionMenu {...props} loading />);
+    expect(screen.getByText("Projects")).toBeTruthy();
+    expect(screen.getByText("Environments")).toBeTruthy();
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Mini");
+    fireEvent.mouseDown(screen.getByRole("option", { name: "Project org/app on Mini" }), {
+      button: 0,
+    });
+    expect(onSelect).toHaveBeenCalledWith(project);
+
+    rerender(<FileMentionMenu {...props} onRetry={() => {}} selectedIndex={1} />);
+    expect(screen.getByRole("button", { name: "Retry" }).title).toBe("Retry");
+    const selected = screen.getByRole("option", { selected: true });
+    expect(selected.textContent).toContain("org/app · Mini");
+    fireEvent.click(selected);
+    expect(onSelect).toHaveBeenCalledWith(worker);
+
+    rerender(<FileMentionMenu {...props} files={[project, worker, ...files]} selectedIndex={2} />);
+    expect(screen.getByText("Files & Folders")).toBeTruthy();
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Button.tsx");
+  });
+
   test("selects a file on left mouse down without waiting for blur-prone click", () => {
     const onSelect = mock(() => {});
 

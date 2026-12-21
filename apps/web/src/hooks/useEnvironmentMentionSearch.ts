@@ -8,18 +8,19 @@ import {
 } from "@/lib/chat/environment-mentions";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { repositoryHint, type NodeSummary } from "@orkestrator/protocol/node-summaries";
-import { usePortalState } from "@/components/federation/FederationProvider";
+import { useMachineViewStore } from "@/stores/machineViewStore";
+import { usePortalLayout } from "@/lib/portal/portal-layout";
+import { homeMentionSearch } from "@/lib/chat/home-mentions";
+import { useFederationScope, usePortalState } from "@/components/federation/FederationProvider";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useProjectStore } from "@/stores/projectStore";
 import type { FileCandidate } from "@/types";
 
-const NO_REMOTE_NODES: readonly NodeSummary[] = [];
+const NO_REMOTE_NODES: NodeSummary[] = [];
 
 /**
- * The `@` menu's search: the project's environments (other than this tab's
- * own) ahead of the workspace files. Stable while neither the files' search
- * nor the mentionable environments change, so the menu does not recompute on
- * an unrelated environment update.
+ * Project composers match their own environments ahead of files. Only the open
+ * home menu observes the full project and environment lists and machine filter.
  */
 export function useEnvironmentMentionSearch(
   searchFiles: (query: string, limit?: number) => FileCandidate[],
@@ -27,12 +28,20 @@ export function useEnvironmentMentionSearch(
 ): (query: string, limit?: number) => FileCandidate[] {
   const { projectId, excludeEnvironmentId, includeRemote } = scope;
   const { nodeId, role } = useNodeScope();
+  const home = scope.homeDirectory === true && role === "command";
+  const federation = useFederationScope();
+  const bound = home ? federation.bound : null;
+  const layout = usePortalLayout(home);
+  const filter = useMachineViewStore((state) => (home ? state.machineFilter : undefined));
+  const projects = useProjectStore((state) => (home ? state.projects : undefined));
+  const environments = useEnvironmentStore((state) => (home ? state.environments : undefined));
+  const deleting = useEnvironmentStore((state) => (home ? state.deletingEnvironments : undefined));
   const repository = useProjectStore((state) =>
     includeRemote && role === "command"
       ? repositoryHint(state.projects.find((project) => project.id === projectId)?.gitUrl)
       : undefined,
   );
-  const nodes = usePortalState((state) => (repository ? state.nodes : NO_REMOTE_NODES));
+  const nodes = usePortalState((state) => (home || repository ? state.nodes : NO_REMOTE_NODES));
   const remoteTargets = useMemo(
     () => remoteEnvironmentMentions(nodes, nodeId, repository),
     [nodes, nodeId, repository],
@@ -48,6 +57,19 @@ export function useEnvironmentMentionSearch(
     ),
   );
   return useMemo(() => {
+    if (bound && projects && environments && deleting && filter) {
+      return homeMentionSearch(
+        searchFiles,
+        layout,
+        bound.backendId,
+        bound.name,
+        nodes,
+        filter,
+        projects,
+        environments,
+        deleting,
+      );
+    }
     const unpacked = [];
     for (let index = 0; index + 2 < targets.length; index += 3) {
       const branch = targets[index + 2]!;
@@ -58,5 +80,16 @@ export function useEnvironmentMentionSearch(
       });
     }
     return withEnvironmentMentions(searchFiles, [...unpacked, ...remoteTargets]);
-  }, [searchFiles, targets, remoteTargets]);
+  }, [
+    searchFiles,
+    targets,
+    remoteTargets,
+    bound,
+    layout,
+    nodes,
+    filter,
+    projects,
+    environments,
+    deleting,
+  ]);
 }

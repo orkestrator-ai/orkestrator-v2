@@ -1,5 +1,5 @@
 /**
- * `@` mentions of the current project's environments.
+ * `@` mentions of projects and environments.
  *
  * The composer's `@` menu lists environments above files. Picking one inserts
  * `@name` like a file, but the mention carries the environment's id, and
@@ -11,18 +11,26 @@ import {
   environmentHasDeletionTombstone,
   type NodeSummary,
 } from "@orkestrator/protocol/node-summaries";
-import type { Environment, EnvironmentMentionTarget, FileCandidate, FileMention } from "@/types";
+import type {
+  Environment,
+  EnvironmentMentionTarget,
+  FileCandidate,
+  FileMention,
+  ProjectMentionTarget,
+} from "@/types";
 
-/** Most environments the menu shows above the files. */
+/** Maximum number of results for project-scoped environment searches. */
 export const MAX_ENVIRONMENT_MENTION_RESULTS = 8;
 
 export interface EnvironmentMentionScope {
-  /** The project whose environments are offered; none offers nothing. */
+  /** The project whose environments are offered outside the home directory. */
   projectId: string | undefined;
   /** The tab's own environment, which is not offered. */
   excludeEnvironmentId?: string | undefined;
   /** Coordinators on the command node can address same-repository workers elsewhere. */
   includeRemote?: boolean;
+  /** Search across visible projects in the main home conversation. */
+  homeDirectory?: boolean;
 }
 
 type MentionableEnvironment = Pick<
@@ -112,7 +120,11 @@ export function searchEnvironmentMentions(
             ? 2
             : target.branch?.toLowerCase().includes(needle)
               ? 3
-              : -1;
+              : target.project &&
+                  (target.project.name.toLowerCase().includes(needle) ||
+                    target.nodeName?.toLowerCase().includes(needle))
+                ? 4
+                : -1;
     if (rank >= 0) ranked.push({ target, rank, index });
   });
   ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
@@ -148,7 +160,9 @@ export function describeEnvironmentMention(target: EnvironmentMentionTarget): st
   const details = [`environment id: ${target.id}`];
   if (target.nodeId) details.push(`node id: ${target.nodeId}`);
   if (target.branch) details.push(`branch: ${target.branch}`);
-  return `@${target.name} (Orkestrator environment in this project; ${details.join("; ")})`;
+  const location = target.project ? `project ${target.project.name}` : "this project";
+  if (target.project) details.unshift(`project key: ${target.project.key}`);
+  return `@${target.name} (Orkestrator environment in ${location}; ${details.join("; ")})`;
 }
 
 /** Whether a mention names an environment rather than a file. */
@@ -156,7 +170,7 @@ export function isEnvironmentMention(
   mention: Pick<FileMention, "environment">,
 ): mention is FileMention & { environment: EnvironmentMentionTarget } {
   // Restored drafts are JSON from storage: check the shape, not just presence.
-  const environment = mention.environment as Partial<EnvironmentMentionTarget> | undefined;
+  const environment = mention.environment;
   return (
     typeof environment === "object" &&
     environment !== null &&
@@ -165,6 +179,58 @@ export function isEnvironmentMention(
     typeof environment.name === "string" &&
     (environment.branch === undefined || typeof environment.branch === "string") &&
     (environment.nodeId === undefined || typeof environment.nodeId === "string") &&
-    (environment.nodeName === undefined || typeof environment.nodeName === "string")
+    (environment.nodeName === undefined || typeof environment.nodeName === "string") &&
+    (environment.project === undefined ||
+      (isProjectIdentity(environment.project) && !!environment.nodeId))
   );
+}
+
+function isProjectIdentity(value: unknown): value is { key: string; name: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "key" in value &&
+    typeof value.key === "string" &&
+    !!value.key &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    !!value.name
+  );
+}
+
+export function isProjectMention(
+  mention: FileMention,
+): mention is FileMention & { project: ProjectMentionTarget } {
+  const { project } = mention;
+  return (
+    isProjectIdentity(project) &&
+    Array.isArray(project.machines) &&
+    project.machines.length > 0 &&
+    project.machines.every(
+      (machine) =>
+        typeof machine?.name === "string" && typeof machine.nodeId === "string" && !!machine.nodeId,
+    )
+  );
+}
+
+export function describeProjectMention(target: ProjectMentionTarget): string {
+  const machines = target.machines
+    .map((machine) => `${machine.name} (node id: ${machine.nodeId})`)
+    .join(", ");
+  return `@${target.name} (Orkestrator project; project key: ${target.key}; machines: ${machines})`;
+}
+
+export function mentionLabel(target: {
+  project?: ProjectMentionTarget;
+  environment?: EnvironmentMentionTarget;
+}): string | undefined {
+  const { project, environment } = target;
+  if (project)
+    return `Project ${project.name} on ${project.machines.map((machine) => machine.name).join(", ")}`;
+  if (environment) {
+    const location = environment.project ? ` in ${environment.project.name}` : "";
+    const machine = environment.nodeName ? ` on ${environment.nodeName}` : "";
+    return `Environment ${environment.name}${location}${machine}`;
+  }
+  return undefined;
 }

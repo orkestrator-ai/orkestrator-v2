@@ -124,9 +124,9 @@ also carries the project directory (`home-projects`) and delegation
 conversation's credential carries neither, and Control MCP refuses one that
 does with 401. Each directory read rebuilds the directory from
 the command node's projects, connected and loaded remote summaries and the
-portal layout. The sidebar and these tools share the grouping and selection
-functions in `packages/protocol/src/repository-list.ts`. The sending window's
-machine filter travels with the prompt, including queued messages, and takes
+portal layout. The main home composer's `@` menu and these tools share
+`homeDirectory` in `packages/protocol/src/repository-list.ts`, which uses the sidebar's grouping
+and selection functions. The sending window's machine filter travels with the prompt, including queued messages, and takes
 effect when its user turn starts. An older client sends no filter (all machines).
 A queued follow-up sent under a different selection is never steered into the
 running turn, which would leave that turn on the old selection: it stays queued
@@ -1172,7 +1172,7 @@ places the user acts:
   launch workers. A side composer has its own placeholder ("Ask a question
   about this project. …") rather than the main's "What would you like to get
   done? …", and no starter prompts.
-- **`@` and `!`.** Every coordinator composer's placeholder ends with "Type
+- **`@` and `!`.** Every project coordinator composer's placeholder ends with "Type
   @ to mention a file or environment, or start with ! to run a command
   yourself.", so the guidance shows in the empty box and is out of the way
   once the user types. The `@` menu lists the project's environments above
@@ -1969,7 +1969,17 @@ answer.
 
 ## Environment mentions
 
-Typing `@` in a coordinator or agent composer, including Claude Tmux chat,
+In the main Orkestrator conversation, `@` searches visible projects and their
+environments across machines, followed by files and folders. The menu uses
+the window's machine filter, local stores and existing portal summaries.
+Projects show their machines. Workers show their project and machine, and a
+project name also matches its workers. The menu omits project homes and
+environments being deleted. The first message and subsequent messages carry
+the selected project's exact directory key and machines, or the worker's
+project key, environment ID, node ID and branch when known. A home side
+conversation has no project directory and offers files only.
+
+Typing `@` in a project coordinator or agent composer, including Claude Tmux chat,
 lists the current project's environments above its files and folders. The menu
 excludes the tab's own environment and environments being deleted. It ranks an
 exact name ahead of a name prefix, a name substring and a branch match, with a

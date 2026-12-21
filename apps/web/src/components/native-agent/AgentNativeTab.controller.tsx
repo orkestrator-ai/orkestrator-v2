@@ -429,6 +429,7 @@ export function SharedNativeAgentController({
   refreshRequestId = 0,
   executionPolicy,
   coordinatorProjectId,
+  mentionHomeDirectory = false,
   coordinatorConversationId,
   coordinatorWorkspacePath,
   hiddenByLayout = false,
@@ -5481,6 +5482,7 @@ export function SharedNativeAgentController({
           onSendAsText={sendDraftAsText}
           fileSearch={fileSearch}
           mentionProjectId={envProjectId ?? coordinatorProjectId}
+          mentionHomeDirectory={mentionHomeDirectory}
           mentionRemoteEnvironments={Boolean(coordinatorProjectId)}
           mentionExcludeEnvironmentId={data.environmentId}
           fileMenuOpen={fileMenuOpen}

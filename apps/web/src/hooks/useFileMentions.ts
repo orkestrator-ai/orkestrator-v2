@@ -2,7 +2,12 @@ import { useState, useCallback, useMemo, useRef } from "react";
 import type { FileMention, FileCandidate } from "@/types";
 import { createUuid } from "@/lib/uuid";
 import { fileMentionToken, replaceMentionOccurrences } from "@/lib/chat/mention-occurrences";
-import { describeEnvironmentMention, isEnvironmentMention } from "@/lib/chat/environment-mentions";
+import {
+  describeEnvironmentMention,
+  describeProjectMention,
+  isEnvironmentMention,
+  isProjectMention,
+} from "@/lib/chat/environment-mentions";
 
 interface UseFileMentionsOptions {
   /** Callback to search files */
@@ -217,7 +222,7 @@ export function useFileMentions({
   };
 }
 
-/** Serialize selected occurrences as Markdown file links or environment references. */
+/** Serialize selected occurrences as Markdown file links or project and environment references. */
 export function serializeMentionsForLLM(
   text: string,
   mentions: FileMention[],
@@ -227,10 +232,12 @@ export function serializeMentionsForLLM(
     text,
     mentions,
     fileMentionToken,
-    (mention) =>
-      isEnvironmentMention(mention)
+    (mention) => {
+      if (isProjectMention(mention)) return describeProjectMention(mention.project);
+      return isEnvironmentMention(mention)
         ? describeEnvironmentMention(mention.environment)
-        : `[@${mention.filename}](${mention.relativePath})`,
+        : `[@${mention.filename}](${mention.relativePath})`;
+    },
     textOffset,
   );
 }
@@ -241,6 +248,7 @@ export function createFileMention(file: FileCandidate): FileMention {
     id: createUuid(),
     filename: file.filename,
     relativePath: file.relativePath,
+    ...(file.project ? { project: file.project } : {}),
     ...(file.environment ? { environment: file.environment } : {}),
   };
 }

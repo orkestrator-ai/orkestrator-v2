@@ -365,6 +365,7 @@ export function UnassignedNativeAgentComposer({
   onSend,
   onResume,
   projectId,
+  mentionHomeDirectory = false,
   platformFilter,
   platformNotes,
   platformBadges,
@@ -424,6 +425,7 @@ export function UnassignedNativeAgentComposer({
    * conversation would start on the application default instead.
    */
   projectId?: string;
+  mentionHomeDirectory?: boolean;
   /** Narrows the offered platforms further, e.g. to those a coordinator qualifies. */
   platformFilter?: readonly AgentPlatform[];
   /**
@@ -749,6 +751,7 @@ export function UnassignedNativeAgentComposer({
   } = useComposerFileMentions(containerId, worktreePath, {
     projectId: envProjectId ?? projectId,
     includeRemote: Boolean(projectId),
+    homeDirectory: mentionHomeDirectory,
     excludeEnvironmentId: environmentId,
   });
   const platformModels = models.filter((model) => model.platform === platform);
@@ -1094,6 +1097,7 @@ export function UnassignedNativeAgentComposer({
           disabled={disabled}
           menus={
             <FileMentionMenu
+              homeDirectory={mentionHomeDirectory}
               open={fileMentionMenuOpen && !promptSent}
               files={filteredFiles}
               loading={fileSearch.isLoading}

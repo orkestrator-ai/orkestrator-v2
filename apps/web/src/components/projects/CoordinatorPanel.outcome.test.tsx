@@ -8,6 +8,7 @@ import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
+  ORKESTRATOR_WORKSPACE_ID,
   coordinatorRuntimeId,
   type CoordinatorConversation,
   type CoordinatorSnapshot,
@@ -32,6 +33,14 @@ import { coordinatorPaneLayoutStore } from "@/stores/coordinatorPaneLayoutStore"
 import { resetUpstreamCheckForTests } from "@/lib/coordinator-upstream-check";
 import { resetNativeAgentSyncCapabilityForTests } from "@/hooks/useNativeAgentSession";
 import { createSessionKey } from "@/lib/utils";
+import { FederationProvider } from "@/components/federation/FederationProvider";
+import {
+  connectionList,
+  installDesktopFake,
+  remoteConnection,
+  uninstallDesktopFake,
+} from "@/test/federation-desktop-fake";
+import { useMachineViewStore } from "@/stores/machineViewStore";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 
 /** Outside a node scope provider, components act for the app's command node. */
@@ -607,6 +616,134 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         "Ask @api (Orkestrator environment in this project; environment id: worker-id; branch: fix/api)",
       );
       expect(assignAgent).toHaveBeenCalledTimes(firstPrompt ? 1 : 0);
+    },
+  );
+
+  test.each([true, false])(
+    "Orkestrator sends the selected directory entry across machines (first prompt: %s)",
+    async (firstPrompt) => {
+      useRealAgentTab = true;
+      const projectId = ORKESTRATOR_WORKSPACE_ID;
+      const gitUrl = "https://github.com/arkaydeus/elven-fall.git";
+      const worker = {
+        id: "worker",
+        projectId: "project-1",
+        name: "build",
+        branch: "fix/map",
+        status: "running",
+      };
+      appCommandStore(configStore)
+        .getState()
+        .updateGlobalConfig({
+          enabledAgentPlatforms: ["codex"],
+          agentSettings: { defaultAgent: "codex" },
+        });
+      appCommandStore(projectStore).setState(({ projects }) => ({
+        projects: [{ ...projects[0]!, gitUrl }],
+      }));
+      appCommandStore(environmentStore).setState({
+        environments: [worker as never, { ...worker, id: "home", projectHome: true } as never],
+      });
+      ensuredSnapshot = withWorkspace({
+        projectId,
+        conversations: [firstPrompt ? unassigned(mainConversation) : mainConversation],
+      });
+      if (firstPrompt) {
+        assignAgent.mockImplementationOnce(async () => {
+          ensuredSnapshot = withWorkspace({ projectId });
+          return ensuredSnapshot;
+        });
+      }
+      const fake = installDesktopFake({
+        list: connectionList([
+          remoteConnection("a", "Alpha", "teal"),
+          remoteConnection("b", "Beta", "amber"),
+        ]),
+        datasets: {
+          a: {
+            projects: [{ id: "project-1", name: "Game", gitUrl }],
+            environments: {
+              "project-1": [
+                { ...worker, branch: "fix/remote" },
+                { ...worker, id: "gone", lifecycleOperation: "deleting" },
+              ],
+            },
+          },
+          b: {
+            projects: [{ id: "project-1", name: "Elven tools" }],
+            environments: { "project-1": [{ ...worker, branch: "tools/release" }] },
+          },
+        },
+      });
+      try {
+        renderInAppCommandScope(
+          <FederationProvider>
+            <CoordinatorPanel projectId={projectId} />
+          </FederationProvider>,
+        );
+        const input = await screen.findByRole("textbox", { name: "Message Orkestrator" });
+        const reads = () =>
+          fake.invoke.mock.calls.filter(([name]) => name === "get_node_summaries").length;
+        const before = reads();
+        input.focus();
+        input.textContent = "Ask @ELV";
+        const caret = document.createRange();
+        caret.selectNodeContents(input);
+        caret.collapse(false);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(caret);
+        fireEvent.input(input);
+        await screen.findByRole("option", {
+          name: "Project arkaydeus/elven-fall on This computer, Alpha",
+        });
+        const options = () =>
+          screen.getAllByRole("option").map((row) => row.getAttribute("aria-label"));
+        expect(options()).toEqual([
+          "Project arkaydeus/elven-fall on This computer, Alpha",
+          "Project Elven tools on Beta",
+          "Environment build in arkaydeus/elven-fall on This computer",
+          "Environment build in arkaydeus/elven-fall on Alpha",
+          "Environment build in Elven tools on Beta",
+        ]);
+        act(() => useMachineViewStore.getState().setMachineFilter(["bk_b"]));
+        expect(options()).toEqual([
+          "Project Elven tools on Beta",
+          "Environment build in Elven tools on Beta",
+        ]);
+        act(() => useMachineViewStore.getState().setMachineFilter([]));
+        expect(reads()).toBe(before);
+        if (firstPrompt) {
+          fireEvent.keyDown(input, { key: "Enter" });
+          await waitFor(() =>
+            expect(input.querySelector('[data-mention-kind="project"]')?.textContent).toBe(
+              "@arkaydeus/elven-fall",
+            ),
+          );
+        } else {
+          for (let i = 0; i < 3; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
+          expect(screen.getByRole("option", { selected: true }).getAttribute("aria-label")).toBe(
+            "Environment build in arkaydeus/elven-fall on Alpha",
+          );
+          fireEvent.keyDown(input, { key: "Tab" });
+          await waitFor(() =>
+            expect(input.querySelector('[data-mention-kind="environment"]')?.textContent).toBe(
+              "@build",
+            ),
+          );
+        }
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(dispatchIntent).toHaveBeenCalledTimes(1));
+        expect(dispatchIntent.mock.calls[0]![0].prompt).toBe(
+          firstPrompt
+            ? "Ask @arkaydeus/elven-fall (Orkestrator project; project key: github.com/arkaydeus/elven-fall; machines: This computer (node id: bk_self), Alpha (node id: bk_a))"
+            : "Ask @build (Orkestrator environment in project arkaydeus/elven-fall; project key: github.com/arkaydeus/elven-fall; environment id: worker; node id: bk_a; branch: fix/remote)",
+        );
+        expect(assignAgent).toHaveBeenCalledTimes(firstPrompt ? 1 : 0);
+      } finally {
+        cleanup();
+        useMachineViewStore.getState().setMachineFilter([]);
+        uninstallDesktopFake();
+      }
     },
   );
 

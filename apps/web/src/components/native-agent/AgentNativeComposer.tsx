@@ -437,6 +437,7 @@ export function AgentNativeComposer({
       inputComboboxAria={commandMenu.inputComboboxAria}
       keyboardMenuOpen={!launchOwnsDraft && (mentionMenu.isMenuOpen || commandMenu.menuOpen)}
       placeholder={placeholder}
+      preservePlaceholder={sendingHeld}
       disabled={queueEditPending || launchOwnsDraft || submissionPending || setupInTranscript}
       isSending={lockedForSubmission}
       isLoading={isLoading}

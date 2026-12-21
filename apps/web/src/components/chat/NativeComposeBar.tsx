@@ -19,12 +19,16 @@ import {
 } from "@/components/chat/QueuedPromptStack";
 import { MediaGalleryDialog } from "@/components/chat/rich/MediaGallery";
 import type { GalleryItem } from "@/lib/chat/rich-markdown/media-gallery-registry";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { cn } from "@/lib/utils";
 import type { FileMention } from "@/types";
 import {
   transcriptAnnotationSourceLabel,
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
+
+export const MOBILE_CHAT_PLACEHOLDER = "@ to mention, ! to run a command";
 
 export const COMPOSE_FRAME_CLASS_NAME =
   "rounded-xl border border-border/70 bg-compose-surface p-3 shadow-xl shadow-black/20 transition-colors duration-150 has-[.native-compose-input:focus]:border-zinc-700 has-[textarea:focus]:border-zinc-700";
@@ -66,6 +70,8 @@ export interface NativeComposeBarProps {
    */
   keyboardMenuOpen?: boolean;
   placeholder: string;
+  /** Keep a status or task-specific instruction in place of the mobile chat hint. */
+  preservePlaceholder?: boolean;
   disabled?: boolean;
   isSending?: boolean;
   isLoading?: boolean;
@@ -112,6 +118,7 @@ export function NativeComposeBar({
   inputComboboxAria,
   keyboardMenuOpen = false,
   placeholder,
+  preservePlaceholder = false,
   disabled = false,
   isSending = false,
   isLoading = false,
@@ -128,6 +135,7 @@ export function NativeComposeBar({
   onSend,
   footer,
 }: NativeComposeBarProps) {
+  const isMobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   // Migrated legacy browser notes are links to their thread, never prompt content.
   const annotations = allAnnotations.filter((annotation) => !annotation.migratedTo);
   const migrated = allAnnotations.filter((annotation) => annotation.migratedTo);
@@ -343,7 +351,8 @@ export function NativeComposeBar({
               onCursorChange={onCursorPositionChange}
               onKeyDown={handleInputKeyDown}
               comboboxAria={inputComboboxAria}
-              placeholder={placeholder}
+              ariaLabel={placeholder}
+              placeholder={isMobile && !preservePlaceholder ? MOBILE_CHAT_PLACEHOLDER : placeholder}
               disabled={disabled || isSending}
               minHeight={COMPOSE_MIN_INPUT_HEIGHT}
               maxHeight={COMPOSE_MAX_INPUT_HEIGHT}

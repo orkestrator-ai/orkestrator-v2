@@ -72,7 +72,7 @@ test("toolbar fits and the picker shows the tier only above the provider icons",
   }
 });
 
-test("wrapped coordinator placeholder stays above controls and recovers after clearing", async ({
+test("coordinator placeholder stays above controls and recovers after clearing", async ({
   page,
 }, testInfo) => {
   await page.goto("/coordinator-explanations");
@@ -100,30 +100,43 @@ test("wrapped coordinator placeholder stays above controls and recovers after cl
     );
     return { input: inputBox!, controls: controlsBox!, placeholder: placeholderBox! };
   };
+  const expected =
+    testInfo.project.name === "mobile-chromium"
+      ? "@ to mention, ! to run a command"
+      : COORDINATOR_COMPOSER_PLACEHOLDER;
+  await expect(placeholder).toHaveText(expected);
+  await expect(input).toHaveAttribute("aria-placeholder", expected);
+  const mobile = testInfo.project.name === "mobile-chromium";
+  // A narrow desktop pane still has the long hint. Exercise wrapping and recovery there.
+  const constrainPane = async () => {
+    if (!mobile)
+      await page.addStyleTag({ content: "[data-mentionable-input] { max-width: 300px }" });
+  };
+  await constrainPane();
   const empty = await readGeometry();
-  if (testInfo.project.name === "mobile-chromium") {
-    const lineHeight = await placeholder.evaluate((element) =>
-      Number.parseFloat(getComputedStyle(element).lineHeight),
-    );
-    expect(empty.placeholder.height).toBeGreaterThan(lineHeight * 2);
-  }
+  const lineHeight = await placeholder.evaluate((element) =>
+    Number.parseFloat(getComputedStyle(element).lineHeight),
+  );
+  if (mobile) expect(empty.placeholder.height).toBeLessThan(lineHeight * 2);
+  else expect(empty.placeholder.height).toBeGreaterThan(lineHeight * 2);
 
   await input.focus();
   await page.keyboard.type("Draft");
   await expect(placeholder).toHaveCount(0);
   await expect(input).toHaveText("Draft");
-  if (testInfo.project.name === "mobile-chromium") {
-    expect((await input.boundingBox())!.height).toBeLessThan(empty.input.height);
-  }
+  const draftHeight = (await input.boundingBox())!.height;
+  if (mobile) expect(draftHeight).toBe(empty.input.height);
+  else expect(draftHeight).toBeLessThan(empty.input.height);
   await input.press("ControlOrMeta+A");
   await input.press("Backspace");
-  await expect(placeholder).toHaveText(COORDINATOR_COMPOSER_PLACEHOLDER);
+  await expect(placeholder).toHaveText(expected);
   const cleared = await readGeometry();
   expect(Math.abs(cleared.input.height - empty.input.height)).toBeLessThanOrEqual(1);
   expect(Math.abs(cleared.controls.y - empty.controls.y)).toBeLessThanOrEqual(1);
 
   await page.reload();
-  await expect(placeholder).toHaveText(COORDINATOR_COMPOSER_PLACEHOLDER);
+  await expect(placeholder).toHaveText(expected);
+  await constrainPane();
   const reloaded = await readGeometry();
   expect(Math.abs(reloaded.input.height - empty.input.height)).toBeLessThanOrEqual(1);
   await page.screenshot({

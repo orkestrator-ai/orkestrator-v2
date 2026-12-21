@@ -1091,6 +1091,7 @@ export function UnassignedNativeAgentComposer({
             send();
           }}
           placeholder={placeholder ?? "Ask an agent anything…"}
+          preservePlaceholder={disabledByOwner || isBugReportRuntime}
           disabled={disabled}
           menus={
             <FileMentionMenu

@@ -40,6 +40,7 @@ interface MentionableInputProps {
   onCursorChange?: (position: number, text: string) => void;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   placeholder?: string;
+  ariaLabel?: string;
   disabled?: boolean;
   className?: string;
   minHeight?: number;
@@ -386,6 +387,7 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
       onCursorChange,
       onKeyDown,
       placeholder = "Type a message...",
+      ariaLabel,
       disabled = false,
       className,
       minHeight = 28,
@@ -738,7 +740,7 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
           role="textbox"
-          aria-label={placeholder}
+          aria-label={ariaLabel ?? placeholder}
           aria-multiline="true"
           aria-placeholder={placeholder}
           aria-disabled={disabled}

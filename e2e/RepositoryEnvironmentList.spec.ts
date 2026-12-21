@@ -61,7 +61,7 @@ async function holdDrag(page: Page, handle: Locator, target: Locator) {
 async function drag(page: Page, handle: Locator, target: Locator) {
   await holdDrag(page, handle, target);
   await page.mouse.up();
-  // PointerSensor suppresses the click that ends a drag; let it clean up.
+  // The drag sensor suppresses the click that ends a drag. Let it clean up.
   await page.waitForTimeout(60);
 }
 
@@ -340,6 +340,76 @@ test("an unavailable machine's tile dims and its environments leave the list", a
   await expect
     .poll(() => rowsOf(page, ORK))
     .toEqual(["sidebar-redesign@mini", "fix-merge-queue@mini", "release-notes@beelink"]);
+});
+
+test("machine tiles scroll in one row by default and remember Wrap list", async ({ page }) => {
+  await page.goto("/repository-environment-list?machine-updates");
+  const strip = page.getByTestId("machine-tiles");
+  const tiles = strip.getByRole("button");
+  const rowCount = () =>
+    tiles.evaluateAll((buttons) => new Set(buttons.map((b) => b.getBoundingClientRect().top)).size);
+  await expect(tiles).toHaveCount(9);
+  expect(await rowCount()).toBe(1);
+  await expect(tiles.last()).not.toBeInViewport();
+  await strip.hover();
+  await page.mouse.wheel(0, 180);
+  await expect(tiles.last()).toBeInViewport({ ratio: 1 });
+
+  await tiles.last().click({ button: "right" });
+  const options = page.getByRole("menuitemradio");
+  await expect(options).toHaveText(["Scroll", "Wrap list"]);
+  await expect(options.first()).toBeChecked();
+  await options.last().click();
+  await expect.poll(rowCount).toBe(2);
+  await expect(page.getByTestId("filter")).toHaveText("[]");
+
+  await page.reload();
+  await expect.poll(rowCount).toBe(2);
+  await tiles.first().click({ button: "right" });
+  await expect(options.last()).toBeChecked();
+  await page.keyboard.press("Home");
+  await expect(options.first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(rowCount).toBe(1);
+  await expect(page.getByTestId("updates")).toHaveText("[]");
+});
+
+test("a swipe scrolls the mobile tiles and a long press opens the layout menu", async ({
+  page,
+  context,
+  browserName,
+  hasTouch,
+}) => {
+  test.skip(!hasTouch || browserName !== "chromium", "Uses Chromium touch input on the phone");
+  await page.goto("/repository-environment-list?machine-updates&phone-overlay");
+  const tiles = page.getByTestId("machine-tile");
+  await expect(tiles).toHaveCount(9);
+  const box = (await tiles.nth(5).boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  const cdp = await context.newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", left = x) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x: left, y }],
+    });
+  try {
+    await touch("touchStart");
+    for (let i = 1; i <= 10; i++) await touch("touchMove", x - 20 * i);
+    await touch("touchEnd");
+    await expect(tiles.last()).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menu")).toBeHidden();
+    await touch("touchStart");
+    const wrap = page.getByRole("menuitemradio", { name: "Wrap list" });
+    await expect(wrap).toBeVisible();
+    await touch("touchEnd");
+    await wrap.tap();
+    await expect(page.getByTestId("machine-tiles")).toHaveCSS("flex-wrap", "wrap");
+    await expect(page.getByTestId("filter")).toHaveText("[]");
+    await expect(page.getByTestId("updates")).toHaveText("[]");
+  } finally {
+    await cdp.detach();
+  }
 });
 
 test("the 390 px sidebar fits seven tiles and keyboard and menu filters stay in sync", async ({

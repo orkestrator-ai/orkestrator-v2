@@ -166,13 +166,27 @@ test("Enter and Space toggle a focused tile, as on any button", async () => {
   renderTiles();
   await waitFor(() => expect(tiles()).toHaveLength(4));
   const mini = tile("mini");
-  // A native button turns Enter and Space into a click; the tile adds no
-  // keyboard handler that could take them for a drag.
+  // A native button turns Enter and Space into a click. The tile only
+  // handles the context menu shortcut.
   expect(mini.tagName).toBe("BUTTON");
   expect(mini.getAttribute("aria-roledescription")).toBeNull();
   mini.focus();
   fireEvent.click(mini);
   expect(useMachineViewStore.getState().machineFilter).toEqual(["bk_self"]);
+});
+
+test.each([
+  ["Shift+F10", { key: "F10", shiftKey: true }],
+  ["the context menu key", { key: "ContextMenu" }],
+] as const)("%s opens the layout menu without filtering", async (_, shortcut) => {
+  renderTiles();
+  await waitFor(() => expect(tiles()).toHaveLength(4));
+  const mini = tile("mini");
+  mini.focus();
+  fireEvent.keyDown(mini, shortcut);
+  const scroll = await screen.findByRole("menuitemradio", { name: "Scroll" });
+  expect(scroll.getAttribute("aria-checked")).toBe("true");
+  expect(useMachineViewStore.getState().machineFilter).toEqual([]);
 });
 
 test("the tiles follow a filter set in the store, and clearing it shows them all", async () => {

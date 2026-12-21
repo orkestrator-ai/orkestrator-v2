@@ -1,10 +1,29 @@
 import { useEffect, useRef } from "react";
-import { DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
+import {
+  DndContext,
+  MouseSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  horizontalListSortingStrategy,
+  rectSortingStrategy,
+  useSortable,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useStore } from "zustand";
 import { toast } from "sonner";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { formatSampleTime } from "@/hooks/useSystemUsage";
 import {
   isMachineFilterActive,
@@ -37,19 +56,25 @@ const TILE_DRAG_PREFIX = "machine-tile:";
  * over a darker shade with its CPU. The tiles are the machine filter
  * (`machineFilter`): with every machine
  * shown a click shows only that machine, after that a click adds or removes
- * one, and removing the last one shows them all again. Dragging a tile
- * reorders the machines (`PortalLayout.machineOrder`); a press that moves
- * less than 8 px is a click, never a drag.
+ * one, and removing the last one shows them all again. Mouse drags reorder
+ * machines (`PortalLayout.machineOrder`). Touch swipes scroll the row.
  */
 export function MachineTiles({ machines }: { machines: readonly MachineView[] }) {
   const filter = useMachineViewStore((state) => state.machineFilter);
   const setMachineFilter = useMachineViewStore((state) => state.setMachineFilter);
+  const tileLayout = useMachineViewStore((state) => state.machineTileLayout);
+  const setTileLayout = useMachineViewStore((state) => state.setMachineTileLayout);
+  const wrap = tileLayout === "wrap";
   const selfId = usePortalSelfId();
   const layout = usePortalLayout();
   const scopeOf = useMachineScopeLookup();
   // No keyboard sensor: Space and Enter toggle a tile. Keyboard users reorder
   // machines in Settings → Machines.
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
+  // Leave touch pans to the browser in scroll mode. Wrapped tiles can still
+  // be reordered by touch.
+  const sensors = useSensors(
+    useSensor(wrap ? PointerSensor : MouseSensor, { activationConstraint: { distance: 8 } }),
+  );
   if (machines.length === 0) return null;
   const filtered = isMachineFilterActive(machines, filter);
   const shown = shownMachineIds(machines, filter);
@@ -76,27 +101,55 @@ export function MachineTiles({ machines }: { machines: readonly MachineView[] })
     <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
       <SortableContext
         items={machines.map((machine) => `${TILE_DRAG_PREFIX}${machine.connectionId}`)}
-        strategy={horizontalListSortingStrategy}
+        strategy={wrap ? rectSortingStrategy : horizontalListSortingStrategy}
       >
-        <div
-          role="group"
-          aria-label="Machines shown in the list"
-          data-testid="machine-tiles"
-          data-filtered={filtered || undefined}
-          className="flex flex-wrap gap-1.5 border-b border-border/50 px-2.5 py-2"
-        >
-          {machines.map((machine) => (
-            <MachineTile
-              key={machine.connectionId}
-              machine={machine}
-              scope={scopeOf(machine)}
-              state={!filtered ? "all" : shown.has(machine.connectionId) ? "selected" : "faded"}
-              onToggle={() =>
-                setMachineFilter(toggleMachineFilter(machines, filter, machine.connectionId))
-              }
-            />
-          ))}
-        </div>
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div
+              role="group"
+              aria-label="Machines shown in the list"
+              data-testid="machine-tiles"
+              data-filtered={filtered || undefined}
+              className={cn(
+                "flex shrink-0 gap-1.5 border-b border-border/50 px-2.5 py-2 select-none",
+                wrap
+                  ? "flex-wrap"
+                  : "overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-px-2.5 [scrollbar-width:thin] pointer-coarse:[scrollbar-width:none]",
+              )}
+              onWheel={(event) => {
+                // A vertical mouse wheel can reach the offscreen machines too.
+                // Leave horizontal gestures, Shift+wheel and zoom to the browser.
+                if (wrap || event.deltaX || event.shiftKey || event.ctrlKey || event.metaKey)
+                  return;
+                const row = event.currentTarget;
+                const unit =
+                  event.deltaMode === 2 ? row.clientWidth : event.deltaMode === 1 ? 16 : 1;
+                row.scrollLeft += event.deltaY * unit;
+              }}
+            >
+              {machines.map((machine) => (
+                <MachineTile
+                  key={machine.connectionId}
+                  machine={machine}
+                  scope={scopeOf(machine)}
+                  state={!filtered ? "all" : shown.has(machine.connectionId) ? "selected" : "faded"}
+                  onToggle={() =>
+                    setMachineFilter(toggleMachineFilter(machines, filter, machine.connectionId))
+                  }
+                />
+              ))}
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent aria-label="Machine tile layout">
+            <ContextMenuRadioGroup
+              value={tileLayout}
+              onValueChange={(value) => setTileLayout(value === "wrap" ? "wrap" : "scroll")}
+            >
+              <ContextMenuRadioItem value="scroll">Scroll</ContextMenuRadioItem>
+              <ContextMenuRadioItem value="wrap">Wrap list</ContextMenuRadioItem>
+            </ContextMenuRadioGroup>
+          </ContextMenuContent>
+        </ContextMenu>
       </SortableContext>
     </DndContext>
   );
@@ -175,6 +228,7 @@ function MachineTile({
       type="button"
       aria-pressed={shown}
       aria-label={label}
+      aria-keyshortcuts="Shift+F10"
       title={tooltip}
       data-testid="machine-tile"
       data-machine={machine.connectionId}
@@ -182,6 +236,20 @@ function MachineTile({
       data-state={state}
       data-dimmed={dimmed || undefined}
       style={{ transform: CSS.Translate.toString(transform), transition }}
+      onKeyDown={(event) => {
+        // macOS browsers don't generate a contextmenu event for Shift+F10.
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+        event.currentTarget.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            clientX: left,
+            clientY: bottom,
+          }),
+        );
+      }}
       onClick={() => {
         if (suppressClick.current) return;
         onToggle();

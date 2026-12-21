@@ -1004,9 +1004,14 @@ button):
   (`toggleMachineFilter`) to that machine, which stays highlighted while the
   others fade; after that each click adds or removes one machine, and turning
   off the last one shows every machine again, so the list is never empty.
-  Dragging a tile (8 px before a press becomes a drag) reorders the machines
-  (`PortalLayout.machineOrder`); Settings > Machines reorders them by keyboard.
-  The tiles wrap rather than scroll, so a 390 px phone overlay fits them.
+  On desktop and mobile the tiles default to **Scroll**, a single row that
+  scrolls horizontally by swipe, trackpad or mouse wheel. Right-click or
+  long-press the row, or press Shift+F10 on a focused tile, to choose
+  **Scroll** or **Wrap list**. The client saves
+  this choice in `machineViewStore.machineTileLayout`. Dragging a tile with
+  the mouse (8 px before a press becomes a drag) reorders the machines
+  (`PortalLayout.machineOrder`). Touch dragging reorders in **Wrap list**.
+  Keyboard users can reorder in Settings > Machines.
 - Changing the filter is presentation only. It never closes a transport or
   a node scope.
 - **The full list** (`RepositoryEnvironmentList`, design EL01) has one heading

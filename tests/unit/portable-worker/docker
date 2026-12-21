@@ -166,6 +166,12 @@ case "$1" in
     case $* in
       *'ts.sock"'*'sleep 1'*) : ;;
       *' up --hostname='*) shift 5; XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
+      # Run the launcher's real query (pipefail, jq filter) against the
+      # fixture's tailscale, which prints the whole preferences record.
+      *' debug prefs'*|*' set --ssh='*)
+        by_id "$2" >/dev/null || exit 1
+        shift 2
+        XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
       *' serve --bg '*) : ;;
       *'curl --silent'*)
         # Run the real wait loop. Only the second request succeeds.

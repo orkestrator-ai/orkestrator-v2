@@ -61,6 +61,8 @@ A lock left by a run that no longer exists is replaced automatically.
   launch. Share only the delimited block. Unrecognized log lines are filtered.
 - `ork-worker limits` shows the saved [worker limits](#worker-limits) and how
   to change them.
+- `ork-worker ssh` shows the saved [Tailscale SSH setting](#optional-tailscale-ssh).
+  New and existing installations default to off.
 - `ork-worker stop` shuts down the container and keeps its home. After
   restarting, pair the existing machine under **Address and connection**.
 - `ork-worker update` pulls the newest published worker release **including
@@ -78,7 +80,7 @@ the local image store. This trusts the site and registry. To select a digest
 independently, follow the manual reference below.
 
 The private directory `~/.config/ork-worker/` holds the digest, sandbox mode,
-installation label, limits, last probe results and, for relaxed mode, `seccomp.json`.
+installation label, limits, SSH setting, last probe results and, for relaxed mode, `seccomp.json`.
 Keep this directory and the dedicated `ork-worker-home` Docker volume.
 Relaunch reuses the running or stopped container, resumes a paused one, or
 recreates a missing or dead one, or one whose image differs from the saved
@@ -258,7 +260,8 @@ set memory, CPU and PID limits on the outer worker.
    Pick a non-sensitive hostname. Certificate names can appear in public
    transparency logs.
 2. Define `tag:ork-worker` and restrict who can assign it. Allow only your
-   trusted command node to connect to that tag over TCP 443. Give the tag
+   trusted command node to connect to that tag over TCP 443. Keep TCP 22
+   closed unless you opt into [Tailscale SSH](#optional-tailscale-ssh). Give the tag
    no permission to start connections to your other machines. Remove any
    overlapping broad grants, including the default allow-all rule, and
    verify the effective policy. The worker cannot enforce this for you.
@@ -313,6 +316,44 @@ The worker's volume must hold no command registry: no registered machines, no
 pending handover and no forgotten machine whose detach is still pending. A
 backend that finds one refuses to start before its gateway opens, and a
 portable backend never opens an outgoing node link or retries a detach.
+
+## Optional Tailscale SSH
+
+SSH opens a shell as `bun` inside the portable worker. This account controls
+the private Docker engine and can read the worker's credentials and every
+environment. Give access only to people you trust with all of that data.
+No port is published on the Docker host.
+
+1. In your [Tailscale policy](https://tailscale.com/docs/features/tailscale-ssh),
+   allow only trusted operators to reach `tag:ork-worker` on TCP 22. Add a
+   matching SSH rule for those operators with `bun` as the only destination
+   user. Choose `check` to require periodic approval. Check for broader
+   grants and remember that a rule for this tag can cover multiple workers.
+2. On the Docker host, run `ork-worker ssh on`. If the launcher predates
+   this option, refresh it with the installer first. The command updates
+   the running worker without a restart or a new pairing code. For a stopped
+   worker the setting takes effect when you run `ork-worker` interactively.
+3. From an allowed device, run `ssh bun@ork-worker`, substituting the actual
+   Tailscale name if different. To inspect the nested containers in a new
+   shell, run `/opt/engine/docker -H unix:///dev/shm/ork-worker/docker.sock ps`.
+4. Run `ork-worker ssh off` on the Docker host to disable SSH. Revoke the
+   corresponding tailnet grants when access is no longer needed.
+
+The launcher reapplies the saved choice at each interactive sign-in, including
+after an update. `ork-worker ssh` and `ork-worker doctor` report the saved
+preference. On a running worker, `ork-worker ssh` also checks the daemon's
+current setting. Only a JSON boolean from a query that succeeded counts: any
+other answer, or a query that failed or timed out, is reported as `unknown`,
+and nothing else from the daemon's preferences leaves the worker. If a live
+change fails, the preference is still saved. Retry the
+command and treat access as potentially still open until disabling succeeds.
+Enabling SSH does not change your tailnet policy.
+
+For a manual installation, use `docker exec -it ork-worker worker-login --ssh`
+at each sign-in to opt in. Omitting the flag disables SSH. To change it for
+the current boot without re-pairing, run
+`docker exec ork-worker tailscale --socket=/dev/shm/ork-worker/ts.sock set --ssh=true`
+or use `--ssh=false` to turn it off.
 
 ## Work and credentials
 
@@ -533,8 +574,9 @@ unclean stop, since removal may be delayed.
 
 ## Offline verification
 
-To exercise the installer, terminal prompts, relaunch and diagnostics against
-a fake Docker client, run
+To exercise the installer, terminal prompts, relaunch, diagnostics, the
+`ork-worker ssh` switch and status query, and `worker-login` argument handling
+against a fake Docker client and fake Tailscale, run
 `mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`.
 
 From a checkout with the built image, run
@@ -543,11 +585,14 @@ It uses a disposable container with networking disabled and the standard
 sandbox. It runs a local mise setup offline, checks interactive zsh and
 trust isolation, checks the tools and locale, and launches Chromium as
 `bun`. It also checks the profile against its baseline, probe diagnostics,
-refusal before setup, offline Tailscale, pairing and replay,
+refusal before setup, offline Tailscale and its SSH switch, pairing and replay,
 leaf status, the standalone updater, launcher restart, the Bun record after
 an image change, and rejection of the old token after reseeding the worker
 on the same home. A second container runs `start` past preflight with only
 the nested engine replaced by shims, and checks that losing a supervised
 service, or a stop request, ends the session and stops the backend and
 Tailscale. A successful nested environment, live tailnet and real release
-upgrade still require a suitable test host.
+upgrade still require a suitable test host. So does Tailscale SSH beyond the
+offline preference switch: an authorized `bun` session over the tailnet, the
+rejection of a user the policy does not allow, and new connections failing
+after `ork-worker ssh off`.

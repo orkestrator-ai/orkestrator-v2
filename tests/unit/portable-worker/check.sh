@@ -5,6 +5,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 export HOME="$fixture/test home" SHELL=/bin/zsh
 export installer="$PWD/apps/web-public/public/worker.sh"
+export login="$PWD/docker/portable/worker-login"
 bin=$fixture/bin
 mkdir "$bin" "$HOME"
 cp tests/unit/portable-worker/docker "$bin/"
@@ -16,16 +17,42 @@ CURL
 cat >"$bin/tailscale" <<'TAILSCALE'
 #!/bin/sh
 echo 'orkworker_secret-canary' >&2
+echo "$*" >>ts-calls
+if [ "$2" = set ]; then
+  [ ! -f sshfail ] || exit 1
+  echo "${3#--ssh=}" >live-ssh
+  exit 0
+fi
+# The whole private preferences record, as the real daemon prints it. A prefs
+# file replaces it; prefsfail prints it and then fails like a timeout.
+if [ "$2" = debug ]; then
+  if [ -f prefs ]; then
+    cat prefs
+  else
+    printf '{"RunSSH":%s,"AuthKey":"secret-canary"}\n' "$(cat live-ssh 2>/dev/null || echo false)"
+  fi
+  if [ -f prefsfail ]; then exit 124; fi
+  exit 0
+fi
+if [ "$2" = up ] && [ -f upfail ]; then exit 1; fi
 if [ ! -f signed-in ]; then
   printf '\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/fixture\n\n' >&2
   touch signed-in
 fi
 TAILSCALE
+cat >"$bin/timeout" <<'TIMEOUT'
+#!/bin/sh
+shift
+exec "$@"
+TIMEOUT
 echo '#!/bin/sh' >"$bin/sleep"
+printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
 # Keep even the missing-Docker test isolated from system binaries in PATH.
-for tool in awk bash cat chmod grep hostname ln mkdir mktemp mv readlink rm rmdir seq sh tail touch tr uname; do
-  ln -s "$(command -v "$tool")" "$bin/$tool"
+# jq runs the launcher's real in-worker SSH status filter.
+for tool in awk bash cat chmod grep hostname jq ln mkdir mktemp mv readlink rm rmdir seq sh tail touch tr uname; do
+  tool_path=$(command -v "$tool") || { echo "FAILED: the fixture needs $tool on PATH"; exit 1; }
+  ln -s "$tool_path" "$bin/$tool"
 done
 host_path=$PATH
 export PATH="$bin"
@@ -68,8 +95,10 @@ no_scratch() {
 fresh() {
   rm -rf .config .local .zshrc .bashrc .bash_profile .profile
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
-    unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed
+    unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
+    prefs prefsfail upfail
   : >calls
+  : >ts-calls
 }
 # Run the actual pipe under a controlling terminal, also on macOS where
 # script(1) takes a command and arguments instead of a command string.
@@ -97,15 +126,32 @@ else
 fi
 echo "$?" >status
 RUN
-  rm -f status
-  if [ "$(uname -s)" = Darwin ]; then
-    answer_prompt "$1" | PATH=$host_path script -q /dev/null /bin/sh run >raw 2>&1
-  else
-    answer_prompt "$1" | PATH=$host_path SHELL=/bin/sh script -q -c '/bin/sh run' /dev/null >raw 2>&1
-  fi
-  tr -d '\r' <raw >output
+  in_pty "$1" run
   [ "$(cat status)" = "$2" ] || abort 'unexpected interactive exit status'
   safe
+}
+# Run a script that writes its exit status to ./status under a terminal.
+in_pty() {
+  rm -f status
+  if [ "$(uname -s)" = Darwin ]; then
+    answer_prompt "$1" | PATH=$host_path script -q /dev/null /bin/sh "$2" >raw 2>&1
+  else
+    answer_prompt "$1" | PATH=$host_path SHELL=/bin/sh script -q -c "/bin/sh $2" /dev/null >raw 2>&1
+  fi
+  tr -d '\r' <raw >output
+}
+# The image's worker-login, with fixture tailscale and worker-pair. Arguments
+# are fixed words, written into the script so both script(1) forms see them.
+worker_login() {
+  expected=$1
+  shift
+  export test_path="$PATH"
+  printf '%s\n' '#!/bin/sh' \
+    "PATH=\$test_path XDG_RUNTIME_DIR=/dev/shm/ork-worker bash \"\$login\" $*" \
+    'echo "$?" >status' >login-run
+  : >ts-calls
+  in_pty '' login-run
+  [ "$(cat status)" = "$expected" ] || abort "worker-login $* exited $(cat status)"
 }
 
 fresh
@@ -128,6 +174,20 @@ has output 'could not verify the pulled worker digest'
 lacks calls 'run '
 printf '%064d\n' 1 >sha
 echo 'ok - unverifiable pull fails before any image runs'
+
+fresh
+if sh "$installer" ssh on >output 2>&1; then abort 'ssh on before setup'; fi
+failure
+has output 'Run ork-worker to set up this host first.'
+if "$command" ssh >output 2>&1; then abort 'ssh status before setup'; fi
+failure
+has output 'Run ork-worker to set up this host first.'
+[ ! -e "$config/settings" ] || abort 'ssh before setup saved settings'
+lacks calls 'pull '
+lacks calls 'run '
+lacks calls 'exec '
+lacks calls 'volume create'
+echo 'ok - ssh before setup refuses without creating anything'
 
 fresh
 touch bootstrap race
@@ -155,6 +215,83 @@ lacks calls '--pids-limit'
 [ -f ready ] || abort 'backend readiness'
 [ "$(grep -c 'worker-pair' calls)" = 2 ] || abort 'retry after backend restart'
 echo 'ok - bootstrap, standard sandbox, TTY login, delayed backend and pairing'
+
+has ts-calls '--ssh=false'
+lacks output 'ssh bun@'
+: >calls
+: >ts-calls
+if "$command" ssh yes >output 2>&1; then abort 'invalid ssh switch'; fi
+has output 'Usage: ork-worker ssh'
+[ ! -s calls ] || abort 'invalid ssh command touched Docker'
+"$command" ssh on >output 2>&1
+safe
+has ts-calls '--socket=/dev/shm/ork-worker/ts.sock set --ssh=true'
+has output 'Tailscale SSH enabled'
+lacks calls 'worker-pair'
+lacks calls 'stop '
+lacks calls 'run '
+: >ts-calls
+terminal '' 0
+has ts-calls '--ssh=true'
+has output 'ssh bun@ork-worker.example.ts.net'
+touch sshfail
+if "$command" ssh off >output 2>&1; then abort 'live SSH failure ignored'; fi
+failure
+has output 'live change was not confirmed'
+rm sshfail
+"$command" ssh >output 2>&1
+has output 'Tailscale SSH requested: false'
+has output 'Tailscale SSH in running worker: true'
+has calls 'bash -eo pipefail -c'
+safe
+# Only a JSON boolean is a definite state. Strings that look like one, null,
+# a missing field, objects and unparseable output are all unknown, and no
+# other content of the record leaves the worker.
+for record in '{"RunSSH":"false"}' '{"RunSSH":"true"}' '{"RunSSH":null}' '{}' \
+  '{"RunSSH":{"secret-canary":false}}' 'secret-canary false'; do
+  printf '%s\n' "$record" >prefs
+  "$command" ssh >output 2>&1
+  has output 'Tailscale SSH in running worker: unknown'
+  safe
+done
+rm prefs
+# A query that printed a complete record and then failed is not evidence.
+touch prefsfail
+"$command" ssh >output 2>&1
+has output 'Tailscale SSH in running worker: unknown'
+rm prefsfail
+"$command" ssh off >output 2>&1
+has output 'Tailscale SSH disabled'
+has ts-calls 'set --ssh=false'
+safe
+"$command" ssh >output 2>&1
+has output 'Tailscale SSH in running worker: false'
+safe
+for busy in paused restarting; do
+  field 2 "$busy"
+  : >calls
+  if "$command" ssh on >output 2>&1; then abort "ssh on a $busy worker"; fi
+  failure
+  has output 'Wait for the worker to be running or stopped before changing SSH.'
+  has "$config/settings" 'unlimited unlimited unlimited false'
+  lacks calls 'exec '
+  lacks calls 'unpause '
+  lacks calls 'start '
+done
+field 2 exited
+: >calls
+"$command" ssh on >output 2>&1
+has output 'next interactive worker sign-in'
+lacks calls 'exec '
+lacks calls 'start '
+field 2 running
+field 5 foreign
+if "$command" ssh on >output 2>&1; then abort 'ssh on an unowned worker'; fi
+failure
+lacks calls 'exec '
+field 5 "$(cat v.ork-worker-home)"
+"$command" ssh off >output 2>&1
+echo 'ok - opt-in SSH settings, relaunch, live status, failed live change, busy worker and ownership'
 
 : >calls
 terminal '' 0
@@ -335,13 +472,19 @@ no_scratch
 # must survive recreation and image updates until the user resets them.
 echo "$(cat v.ork-worker-home) relaxed ${first##*@} 2 4g 4096" >"$config/settings"
 : >calls
+: >ts-calls
 rm c.ork-worker
 terminal '' 0
+has ts-calls '--ssh=false'
 lacks output 'Allow relaxed mode?'
 lacks calls 'start --check'
 has calls 'systempaths=unconfined'
 has calls '--cpus 2 --memory 4g --pids-limit 4096'
 echo 'ok - relaxed consent via terminal and saved sandbox on recreation'
+
+# Keep SSH enabled through doctor, update, limits and recreation below.
+"$command" ssh on >output 2>&1
+has "$config/settings" '2 4g 4096 true'
 
 "$command" doctor >output 2>&1
 failure
@@ -351,6 +494,7 @@ has output 'rootless=yes'
 has output 'Container: running'
 has output 'A worker service exited.'
 has output 'relaxed=passed-no-inner-cgroups'
+has output 'Tailscale SSH requested: true'
 touch suffixed
 "$command" doctor >output 2>&1
 has output 'Docker: client 20.10.24, engine 20.10.24 linux/arm64'
@@ -374,6 +518,7 @@ lacks calls 'volume create ork-worker-home'
 has calls 'systempaths=unconfined'
 has calls "src=ork-worker-home,dst=/home/bun $repo@sha256:$(cat sha)"
 has "$config/settings" "relaxed sha256:$(cat sha)"
+has "$config/settings" '2 4g 4096 true'
 [ ! -e c.ork-worker-previous ] || abort 'old worker kept after a successful update'
 no_scratch
 safe
@@ -417,7 +562,7 @@ for fault in bootfail createfail; do
   has c.ork-worker "running"
   has c.ork-worker "$repo@sha256:$(printf '%064d' 2)"
   [ ! -e c.ork-worker-previous ] || abort 'old worker left aside'
-  has "$config/settings" "relaxed sha256:$(printf '%064d' 2)"
+  has "$config/settings" "relaxed sha256:$(printf '%064d' 2) 2 4g 4096 true"
   if [ "$fault" = bootfail ]; then has output 'Replacement worker logs (filtered):'; fi
   rm "$fault"
 done
@@ -459,7 +604,7 @@ printf '%064d\n' 3 >sha
 lacks calls 'stop '
 lacks calls 'rename '
 has calls "src=ork-worker-home,dst=/home/bun $repo@sha256:$(cat sha)"
-has "$config/settings" "relaxed sha256:$(cat sha)"
+has "$config/settings" "relaxed sha256:$(cat sha) 2 4g 4096 true"
 echo 'ok - update with a missing container recreates it on the same volume and repins'
 
 : >calls
@@ -491,7 +636,7 @@ lacks calls 'pull ghcr'
 lacks calls '--cpus'
 lacks calls '--memory'
 lacks calls '--pids-limit'
-has "$config/settings" "relaxed sha256:$(cat sha) unlimited unlimited unlimited"
+has "$config/settings" "relaxed sha256:$(cat sha) unlimited unlimited unlimited true"
 "$command" doctor >output 2>&1
 has output 'CPUs=unlimited memory=unlimited pids=unlimited'
 safe
@@ -522,8 +667,14 @@ has calls '--name ork-worker'
 lacks calls '--cpus'
 lacks calls '--memory'
 lacks calls '--pids-limit'
-has "$config/settings" 'unlimited unlimited unlimited'
-echo 'ok - limits survive recreation, interrupted replacement and reset'
+has "$config/settings" 'unlimited unlimited unlimited true'
+# A recreated worker signs in with the saved SSH choice.
+: >ts-calls
+rm c.ork-worker
+terminal '' 0
+has ts-calls '--ssh=true'
+has output 'Tailscale SSH: ssh bun@ork-worker.example.ts.net'
+echo 'ok - limits and SSH survive recreation, interrupted replacement and reset'
 
 : >calls
 rm "$config/seccomp.json"
@@ -533,6 +684,10 @@ has output 'The saved seccomp profile is missing.'
 lacks calls 'run '
 echo '{}' >"$config/seccomp.json"
 cat "$config/settings" >settings.saved
+awk '{ $7 = "secret-canary"; print }' settings.saved >"$config/settings"
+if "$command" ssh on >output 2>&1; then abort 'invalid SSH setting'; fi
+failure
+has output 'Saved worker settings are invalid.'
 echo 'secret-canary relaxed nonsense' >"$config/settings"
 if "$command" doctor >output 2>&1; then abort 'invalid settings in doctor'; fi
 failure
@@ -662,3 +817,29 @@ SHELL=/bin/bash sh "$installer" >output 2>&1
 has .profile "$entry"
 [ ! -e .bash_profile ] || abort 'created .bash_profile, which would mask .profile'
 echo 'ok - Bash login shells find the command without masking an existing profile'
+
+fresh
+worker_login 0
+has ts-calls 'up --hostname='
+has ts-calls '--advertise-tags=tag:ork-worker --accept-dns=false --accept-routes=false --ssh=false'
+has ts-calls 'serve --bg --https=443 http://127.0.0.1:38443'
+has ts-calls worker-pair
+worker_login 0 --ssh
+has ts-calls '--ssh=true'
+has ts-calls worker-pair
+for bad in --ssh=true --no-ssh '--ssh extra' 'extra --ssh'; do
+  # Split on purpose: each case is a list of arguments.
+  # shellcheck disable=SC2086
+  worker_login 2 $bad
+  has output 'Usage: worker-login [--ssh]'
+  [ ! -s ts-calls ] || abort "worker-login $bad reached tailscale"
+done
+touch upfail
+worker_login 1 --ssh
+has ts-calls '--ssh=true'
+lacks ts-calls 'serve '
+lacks ts-calls worker-pair
+rm upfail
+if XDG_RUNTIME_DIR=/dev/shm/ork-worker bash "$login" </dev/null >output 2>&1; then abort 'worker-login without a terminal'; fi
+has output 'Use docker exec -it from a private terminal.'
+echo 'ok - worker-login defaults SSH off, opts in with --ssh, rejects other arguments and stops after a failed sign-in'

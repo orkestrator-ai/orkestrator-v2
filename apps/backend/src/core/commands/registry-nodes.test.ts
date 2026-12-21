@@ -7,6 +7,7 @@ import {
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registerNodeCommands } from "./registry-nodes.js";
 import { eventSink } from "../backend-emit.js";
+import { MediaRelays } from "../nodes/media-relay.js";
 
 function setup() {
   const handlers = new Map<string, CommandHandler>();
@@ -90,4 +91,37 @@ test("invoke_on_node passes the call's signal to the portal, and nothing without
   await handlers.get("invoke_on_node")!(args, context, { signal });
   await handlers.get("invoke_on_node")!(args, context);
   expect(invokeOnNode.mock.calls as unknown[][]).toEqual([[args, { signal }], [args]]);
+});
+
+test("open_node_media_relay mints an alias only for a connected node and a media path", async () => {
+  const { handlers } = setup();
+  const relay = handlers.get("open_node_media_relay")!;
+  const mediaRelays = new MediaRelays();
+  const relayTarget = mock((id: string) =>
+    id === "bk_leaf" ? { baseUrl: "http://127.0.0.1:1/", headers: {} } : null,
+  );
+  const context = { nodePortal: { relayTarget, mediaRelays } } as unknown as CommandContext;
+  const path = "/m/" + "x".repeat(43);
+
+  const alias = await relay({ nodeId: "bk_leaf", path }, context);
+  expect(alias).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(mediaRelays.resolve(alias as string)).toMatchObject({
+    nodeId: "bk_leaf",
+    capability: "x".repeat(43),
+  });
+
+  for (const input of [
+    { nodeId: "not a node", path },
+    { nodeId: 7, path },
+    { nodeId: "bk_other", path },
+    { nodeId: "bk_leaf", path: 42 },
+    { nodeId: "bk_leaf", path: "/__orkestrator/invoke" },
+    { nodeId: "bk_leaf", path: "http://example.com" + path },
+  ])
+    // Argument parsing can refuse synchronously; either way nothing is minted.
+    await expect((async () => relay(input, context))()).rejects.toThrow();
+  // A leaf-mode backend has no command-node portal to relay through.
+  await expect(
+    (async () => relay({ nodeId: "bk_leaf", path }, {} as CommandContext))(),
+  ).rejects.toThrow();
 });

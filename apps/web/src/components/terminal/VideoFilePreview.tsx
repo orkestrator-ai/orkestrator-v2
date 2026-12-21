@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { VideoOff, Film } from "lucide-react";
+import { VideoOff, Film, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { backendForScope } from "@/lib/backend/scope-backend";
@@ -35,6 +35,9 @@ export function VideoFilePreview({ environmentId, containerId, filePath, isActiv
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string>();
   const [ready, setReady] = useState(false);
+  // A source is assigned but its metadata has not loaded. Some browsers defer
+  // even a metadata preload until a user gesture, so offer one.
+  const [pending, setPending] = useState(false);
 
   useEffect(() => {
     if (!isActive) return;
@@ -64,6 +67,7 @@ export function VideoFilePreview({ environmentId, containerId, filePath, isActiv
     function fail(message: string) {
       reset();
       setReady(false);
+      setPending(false);
       setError(message);
     }
 
@@ -71,6 +75,7 @@ export function VideoFilePreview({ environmentId, containerId, filePath, isActiv
       const current = ++generation;
       reset();
       setReady(false);
+      setPending(false);
       setError(undefined);
       if (!environmentId) return fail("Open this file from its workspace.");
       try {
@@ -91,6 +96,7 @@ export function VideoFilePreview({ environmentId, containerId, filePath, isActiv
         video.onloadedmetadata = () => {
           if (position.current > 0 && position.current < video.duration)
             video.currentTime = position.current;
+          setPending(false);
           setReady(true);
           if (resume) void video.play().catch(() => undefined);
         };
@@ -105,6 +111,7 @@ export function VideoFilePreview({ environmentId, containerId, filePath, isActiv
           } else fail("The stream is unavailable or this device does not support the video codec.");
         };
         video.src = src;
+        setPending(true);
       } catch (reason) {
         if (!disposed && generation === current) fail(failureMessage(reason));
       }
@@ -160,6 +167,23 @@ export function VideoFilePreview({ environmentId, containerId, filePath, isActiv
               <Film className="size-8 text-muted-foreground" />
             </Skeleton>
             <Skeleton className="absolute inset-x-4 bottom-4 h-1 bg-white/20" />
+            {pending && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="absolute"
+                // A gesture starts the fetch where the browser deferred it, and
+                // the native player's own controls take over from here.
+                onClick={() => {
+                  setPending(false);
+                  setReady(true);
+                  void player.current?.play().catch(() => undefined);
+                }}
+              >
+                <Play />
+                Play
+              </Button>
+            )}
           </div>
         )
       )}

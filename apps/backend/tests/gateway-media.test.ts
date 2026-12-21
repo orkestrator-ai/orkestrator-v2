@@ -5,7 +5,7 @@ import { parseBackendId } from "@orkestrator/protocol/federation";
 import { MediaRelays } from "../src/core/nodes/media-relay.js";
 import { LoopbackArtifactContentServer } from "../src/core/transcript-artifacts/content-server.js";
 import { TranscriptMediaStreams } from "../src/core/transcript-artifacts/media-stream.js";
-import { startGateway } from "./gateway-test-harness.js";
+import { readGatewayMetrics, requestUrl, startGateway } from "./gateway-test-harness.js";
 
 const leafId = parseBackendId("leaf");
 const hooks = { isPortalOriginAllowed: () => false, noteControllerContact: () => {} };
@@ -54,6 +54,22 @@ test("the command gateway streams a leaf video, preserves ranges and honors revo
     const invalid = await fetch(url, { headers: { range: "bytes=2-1" } });
     expect(invalid.status).toBe(416);
     expect(invalid.headers.get("content-range")).toBe("bytes */" + bytes.length);
+    // An explicitly empty Range is unsatisfiable on both paths alike.
+    const direct = leaf.info.url + "__orkestrator/media/" + new URL(stream.url).pathname.slice(3);
+    for (const target of [direct, url]) {
+      const empty = await requestUrl(target, { headers: { range: "" } });
+      expect(empty.status).toBe(416);
+      expect(empty.headers["content-range"]).toBe("bytes */" + bytes.length);
+    }
+    // Media traffic is counted in its own buckets, never as static assets.
+    const leafMetrics = await readGatewayMetrics(leaf.info);
+    // Five relayed requests plus the direct one.
+    expect(leafMetrics.routes.media?.requests).toBe(6);
+    expect(leafMetrics.routes["media-relay"]).toBeUndefined();
+    const commandMetrics = await readGatewayMetrics(command.info);
+    expect(commandMetrics.routes["media-relay"]?.requests).toBe(5);
+    expect(commandMetrics.routes.static).toBeUndefined();
+    expect(JSON.stringify(commandMetrics)).not.toContain(alias);
     expect((await fetch(url, { method: "POST" })).status).toBe(405);
     expect((await fetch(url + "?path=bad")).status).toBe(404);
     streams.close(stream.streamId);

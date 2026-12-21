@@ -12,12 +12,16 @@ import {
 
 const VIDEO = /^video\/(?:webm|mp4|quicktime|ogg|x-matroska)$/;
 const ROUTE = /^\/__orkestrator\/(media|media-relay)\/([A-Za-z0-9_-]{43})$/;
+/** The longest a relayed response may go without moving a byte. */
+export const MEDIA_RELAY_STALL_MS = 30_000;
 
 /** An element presents only a file capability. Host and origin checks run
  * first. Neither cookies nor caller-supplied headers authorize the leaf hop. */
 export class GatewayMedia {
   private active = 0;
   private readonly byKey = new Map<string, number>();
+
+  constructor(private readonly stallMs = MEDIA_RELAY_STALL_MS) {}
 
   async handle(
     request: IncomingMessage,
@@ -61,7 +65,7 @@ export class GatewayMedia {
     this.byKey.set(key, count + 1);
     const abort = new AbortController();
     const cancel = () => abort.abort();
-    const timeout = setTimeout(cancel, 30_000);
+    const timeout = setTimeout(cancel, this.stallMs);
     response.once("close", cancel);
     try {
       const upstream = await fetch(
@@ -71,7 +75,9 @@ export class GatewayMedia {
           headers: {
             ...target.headers,
             "accept-encoding": "identity",
-            ...(request.headers.range ? { range: request.headers.range } : {}),
+            // An empty Range is still a Range: the leaf answers it 416, as the
+            // direct route does, rather than sending the whole file.
+            ...(request.headers.range !== undefined ? { range: request.headers.range } : {}),
           },
           redirect: "error",
           signal: abort.signal,

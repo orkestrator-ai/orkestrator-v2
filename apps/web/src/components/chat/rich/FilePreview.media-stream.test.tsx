@@ -5,6 +5,8 @@ import { resetTranscriptArtifactCapabilities } from "@/hooks/useTranscriptArtifa
 import { RichTranscriptScopeContext, type RichTranscriptScope } from "@/lib/chat/rich-identity";
 import { clearImagePreviewCache } from "@/lib/chat/image-preview-cache";
 import { clearMediaResolverInflight } from "@/lib/chat/rich-markdown/media-resolver";
+import { parseBackendId } from "@orkestrator/protocol/federation";
+import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import { FilePreview } from "./FilePreview";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -321,5 +323,121 @@ describe("streamed file preview media", () => {
     await waitFor(() =>
       expect(calls("transcript_media_close_stream")).toEqual([{ streamId: "stream-3" }]),
     );
+  });
+});
+
+describe("video streams reach the player through the command gateway", () => {
+  const happyDOM = (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM;
+  const originalHref = window.location.href;
+  const LOOPBACK_ORIGIN = "http://127.0.0.1:9999";
+  const LOOPBACK_STREAM = `${LOOPBACK_ORIGIN}/m/${"A".repeat(43)}`;
+  const ALIAS = "R".repeat(43);
+
+  function loopbackStream(url = LOOPBACK_STREAM, mimeType = "video/mp4") {
+    return async () => ({
+      url,
+      mimeType,
+      byteLength: 64 * 1024 * 1024,
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+      streamId: "stream-loop",
+    });
+  }
+
+  beforeEach(() => happyDOM.setURL("http://100.64.0.5:8080/"));
+  afterEach(() => {
+    cleanupNodeScopes();
+    happyDOM.setURL(originalHref);
+  });
+
+  test("a remote page streams a loopback-origin video through the gateway media route", async () => {
+    setBackend({ transcript_media_open_stream: loopbackStream() }, LOOPBACK_ORIGIN);
+    await openPreview({ path: "/workspace-storage/big.mp4" }, "big.mp4");
+    fireEvent.click(screen.getByRole("button", { name: "Load video" }));
+    await waitFor(() => expect(document.querySelector("video")).toBeTruthy());
+    expect(document.querySelector("video")!.getAttribute("src")).toBe(
+      `http://100.64.0.5:8080/__orkestrator/media/${"A".repeat(43)}`,
+    );
+    expect(calls("read_file_base64")).toHaveLength(0);
+  });
+
+  test("audio from an unreachable loopback origin keeps the bounded base64 path", async () => {
+    setBackend({}, LOOPBACK_ORIGIN);
+    await openPreview({ path: "/workspace-storage/voice.ogg" }, "voice.ogg");
+    fireEvent.click(screen.getByRole("button", { name: "Load audio" }));
+    await waitFor(() => expect(calls("read_file_base64")).toHaveLength(1));
+    expect(calls("transcript_media_open_stream")).toHaveLength(0);
+  });
+
+  test("a stream URL the gateway cannot carry is closed and never played", async () => {
+    setBackend(
+      { transcript_media_open_stream: loopbackStream(`${LOOPBACK_ORIGIN}/private`) },
+      LOOPBACK_ORIGIN,
+    );
+    await openPreview({ path: "/workspace-storage/big.mp4" }, "big.mp4");
+    fireEvent.click(screen.getByRole("button", { name: "Load video" }));
+    await waitFor(() =>
+      expect(calls("transcript_media_close_stream")).toEqual([{ streamId: "stream-loop" }]),
+    );
+    await act(async () => {});
+    expect(document.querySelector(`video[src^="${LOOPBACK_ORIGIN}"]`) === null).toBe(true);
+    expect(calls("transcript_media_close_stream")).toHaveLength(1);
+  });
+
+  function leafClient() {
+    return new FakeNodeClient({ nodeId: parseBackendId("bk_leaf") })
+      .respond("transcript_artifact_capabilities", () => capabilities(LOOPBACK_ORIGIN))
+      .respond("transcript_media_open_stream", loopbackStream())
+      .respond("transcript_media_close_stream", (args: Readonly<Record<string, unknown>>) => {
+        leafClosed.push(String(args.streamId));
+        return null;
+      });
+  }
+  let leafClosed: string[] = [];
+
+  async function openLeafPreview(client: FakeNodeClient) {
+    leafClosed = [];
+    const view = renderInNodeScope(
+      <RichTranscriptScopeContext value={SCOPE}>
+        <FilePreview reference={{ path: "/workspace-storage/big.mp4" }} name="big.mp4" />
+      </RichTranscriptScopeContext>,
+      { client, role: "leaf" },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Preview file: big.mp4/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Load video" }));
+    return view;
+  }
+
+  test("a leaf transcript video plays through a command-origin relay alias", async () => {
+    handlers.open_node_media_relay = async () => ALIAS;
+    await openLeafPreview(leafClient());
+    await waitFor(() =>
+      expect(document.querySelector("video")?.getAttribute("src")).toBe(
+        `http://100.64.0.5:8080/__orkestrator/media-relay/${ALIAS}`,
+      ),
+    );
+    expect(calls("open_node_media_relay")).toEqual([
+      { nodeId: "bk_leaf", path: `/m/${"A".repeat(43)}` },
+    ]);
+  });
+
+  test("closing the viewer during the alias exchange closes the leaf stream", async () => {
+    let finish!: (alias: string) => void;
+    handlers.open_node_media_relay = () => new Promise<string>((done) => (finish = done));
+    const view = await openLeafPreview(leafClient());
+    await waitFor(() => expect(calls("open_node_media_relay")).toHaveLength(1));
+    view.unmount();
+    finish(ALIAS);
+    await waitFor(() => expect(leafClosed).toEqual(["stream-loop"]));
+  });
+
+  test("a failed alias exchange closes the leaf stream once", async () => {
+    handlers.open_node_media_relay = async () => {
+      throw new Error("Node media unavailable");
+    };
+    await openLeafPreview(leafClient());
+    await waitFor(() => expect(leafClosed).toEqual(["stream-loop"]));
+    await act(async () => {});
+    expect(leafClosed).toEqual(["stream-loop"]);
+    expect(document.querySelector(`video[src^="${LOOPBACK_ORIGIN}"]`) === null).toBe(true);
   });
 });

@@ -1022,7 +1022,10 @@ Both the file tab and transcript video preview use `videoPlaybackUrl`.
 The owning node first mints a normal media capability through the authenticated
 `transcript_media_open_stream` command. For a command-node file the player
 can use its local desktop or hosted HTTPS content origin, or read the same
-capability at `/__orkestrator/media/<key>` on the command gateway.
+capability at `/__orkestrator/media/<key>` on the command gateway. A browser
+whose page and command gateway are both on loopback keeps the loopback
+content origin, so it still streams from a command backend that predates the
+gateway route.
 
 For a leaf file, the renderer passes the leaf ID and only the `/m/<key>`
 path to the command node's admin command `open_node_media_relay`. The
@@ -1039,6 +1042,11 @@ The leaf enforces the original stream's shorter idle expiry, confinement and
 file identity on every read. Closing the stream invalidates playback through
 its alias. The relay limits concurrent responses to 16 total and four per
 alias, aborts a stalled transfer after 30 seconds and cancels upstream on
-disconnect. The file tab releases its stream on deactivation, restores its
+disconnect. It forwards an empty `Range` header as sent, so both routes answer
+it 416. Gateway metrics count these requests in the `media` and `media-relay`
+route buckets, never under `static` and never by key. The file tab releases its stream on deactivation, restores its
 position when reactivated while mounted and reopens after reconnect. A
 failed source gets one automatic retry before the user can retry manually.
+While a source is assigned but its metadata has not loaded, the tab shows a
+Play button: some browsers defer even a metadata preload until a user
+gesture, and Play reveals the native player and starts the fetch.

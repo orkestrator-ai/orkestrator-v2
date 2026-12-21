@@ -112,9 +112,15 @@ RUN cd /usr/local/share/moby-profiles && chmod 644 default.json LICENSE && \
 COPY --chmod=755 start worker-seed worker-login worker-pair worker-probe preflight /usr/local/bin/
 WORKDIR /opt/seed
 COPY cli/resources/release-runtime/ ./
-RUN bun install --frozen-lockfile --ignore-scripts --linker=hoisted && \
+# Docker copies the image's home into each new volume, ownership included.
+# Root must leave nothing there: keep its Bun cache out of HOME, and drop the
+# base image's empty root-owned app directory.
+RUN export BUN_INSTALL_CACHE_DIR=/tmp/seed-cache && \
+    bun install --frozen-lockfile --ignore-scripts --linker=hoisted && \
+    rm -rf "$BUN_INSTALL_CACHE_DIR" && rm -df /home/bun/app && \
     docker --version && dockerd --version && rootlesskit --version && \
-    tailscale version && node --version
+    tailscale version && node --version && \
+    test -z "$(find /home/bun ! -user bun -print -quit)"
 COPY cli/ node_modules/orkestrator/
 USER bun
 WORKDIR /home/bun

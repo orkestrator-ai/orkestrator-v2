@@ -4,6 +4,43 @@ umask 077
 run=$XDG_RUNTIME_DIR
 data=$HOME/worker
 root=$data/backend
+# Earlier images shipped a root-owned Bun cache, which Docker copied into new
+# home volumes, so bun install failed with EACCES. This user cannot chown or
+# empty it, but owns the parent and can rename it. That one atomic step is the
+# whole repair (Bun creates a new cache on demand), so any start may repeat it.
+# Only a tree of real directories that is all root's and holds nothing beside
+# the cache moves. Anything else is reported and stays where it is.
+left_bun_cache() {
+  echo "Left the unwritable Bun cache $HOME/.bun/install/cache alone: $1. Local setup may fail with EACCES." >&2
+}
+repair_bun_cache() {
+  local cache=$HOME/.bun/install/cache dir parent aside target=''
+  # Bun creates missing directories, so the deepest existing one decides.
+  dir=$cache
+  while [[ ! -e $dir && ! -L $dir ]]; do dir=${dir%/*}; done
+  if [[ -d $dir && -w $dir ]]; then return; fi
+  for dir in "$HOME/.bun" "$HOME/.bun/install" "$cache"; do
+    parent=${dir%/*}
+    if [[ -L $dir ]]; then left_bun_cache "$dir is a symbolic link"; return; fi
+    if [[ ! -d $dir ]]; then left_bun_cache "$dir is not a readable directory"; return; fi
+    if [[ -n $target && $(ls -A -- "$parent" 2>/dev/null) != "${dir##*/}" ]]; then
+      left_bun_cache "$parent holds more than the cache"; return
+    fi
+    if [[ -z $target && $(stat -c %u -- "$dir") == 0 ]]; then target=$dir; fi
+  done
+  if [[ -z $target ]]; then left_bun_cache "it does not belong to root"; return; fi
+  # An unreadable directory prints an error, which counts as a mismatch too.
+  if [[ -n $(find "$target" ! -uid 0 -print -quit 2>&1) ]]; then
+    left_bun_cache "$target holds files that are not root's"; return
+  fi
+  aside=$target.root-owned-$(cat /proc/sys/kernel/random/uuid)
+  if mv -T -- "$target" "$aside" 2>/dev/null; then
+    echo "Moved a root-owned Bun cache aside to $aside"
+  else
+    left_bun_cache "$target could not be renamed"
+  fi
+}
+repair_bun_cache
 mkdir -p "$root/releases"
 # Seed the same layout that the standalone updater manages. Never reset a
 # newer release to the image's version on a subsequent cold boot.

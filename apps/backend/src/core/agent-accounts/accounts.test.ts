@@ -878,6 +878,84 @@ describe("agent accounts", () => {
       ).toBe(auth);
     });
 
+    test("renews the machine's own Codex login in its CODEX_HOME", async () => {
+      context.runtimeFlavor = "production";
+      const hostHome = process.env.CODEX_HOME!;
+      await fs.writeFile(path.join(hostHome, "auth.json"), codexAuth("host@example.com", "host"));
+      await fs.writeFile(path.join(hostHome, "config.toml"), 'model = "kept"');
+      const renewed = codexAuth("host@example.com", "host").replace('"refresh"', '"renewed"');
+      await startAgentAccountLogin(context, "codex", {
+        reauthenticate: true,
+        executable: "codex",
+        spawnImpl: fakeCodexLogin(renewed),
+      });
+      expect(await settledLogin()).toMatchObject({
+        state: "succeeded",
+        accountId: "default",
+        mode: "reauthenticate",
+      });
+      // Only the credential file is promoted, into the overridden home.
+      expect(await fs.readFile(path.join(hostHome, "auth.json"), "utf8")).toBe(renewed);
+      expect(await fs.readFile(path.join(hostHome, "config.toml"), "utf8")).toBe('model = "kept"');
+      const store = await context.storage.agentAccounts.loadAgentAccounts();
+      expect(store.accounts).toHaveLength(0);
+      expect(store.loginGeneration?.codex).toBeTruthy();
+    });
+
+    test("a refresh that read the previous login finishes before the renewed one is installed", async () => {
+      context.runtimeFlavor = "production";
+      const hostHome = process.env.CODEX_HOME!;
+      const file = path.join(hostHome, "auth.json");
+      await fs.writeFile(file, codexAuth("host@example.com", "host"));
+      const readPrevious = deferred<void>();
+      const releaseRefresh = deferred<void>();
+      context.runtime.shutdown();
+      context.runtime = new BackendRuntime({
+        emit: () => undefined,
+        accounts: {
+          // Codex's app-server persists the rotated copy of what it read.
+          localCodexLoginRefresher: async (home) => {
+            const previous = await fs.readFile(path.join(home, "auth.json"), "utf8");
+            readPrevious.resolve();
+            await releaseRefresh.promise;
+            await fs.writeFile(
+              path.join(home, "auth.json"),
+              previous.replace('"refresh"', '"rotated"'),
+            );
+          },
+        },
+      });
+      const refreshing = context.runtime.accounts.refreshLocalCodexLogin(hostHome);
+      await readPrevious.promise;
+      // Observe the promotion asking for the home's lock, which the refresh holds.
+      const accounts = context.runtime.accounts;
+      const lock = accounts.withCodexHome.bind(accounts);
+      const promotionWaiting = deferred<void>();
+      accounts.withCodexHome = (home, run) => {
+        promotionWaiting.resolve();
+        return lock(home, run);
+      };
+
+      const renewed = codexAuth("host@example.com", "host").replace('"refresh"', '"renewed"');
+      await startAgentAccountLogin(context, "codex", {
+        reauthenticate: true,
+        executable: "codex",
+        spawnImpl: fakeCodexLogin(renewed),
+      });
+      await promotionWaiting.promise;
+      // The sign-in finished, but its promotion waits for the refresh.
+      expect(agentAccountLoginProgress(context).state).toBe("pending");
+      expect(await fs.readFile(file, "utf8")).not.toBe(renewed);
+
+      releaseRefresh.resolve();
+      await refreshing;
+      expect(await settledLogin()).toMatchObject({ state: "succeeded", accountId: "default" });
+      expect(await fs.readFile(file, "utf8")).toBe(renewed);
+      expect((await context.storage.agentAccounts.loadAgentAccounts()).loginGeneration?.codex).toBe(
+        agentAccountLoginProgress(context).operationId,
+      );
+    });
+
     describe("naming an account that is not active", () => {
       async function addInactiveClaudeAccount(identity: string): Promise<string> {
         await startAgentAccountLogin(context, "claude", {

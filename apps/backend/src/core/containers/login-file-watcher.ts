@@ -2,7 +2,9 @@ import { renewOpenCodeContainerHandoff } from "../opencode2/index.js";
 import { promises as fs } from "node:fs";
 
 import type { CommandContext } from "../commands/index.js";
+import type { Environment } from "../models.js";
 import {
+  type CodexContainerSnapshot,
   codexContainerSnapshot,
   deliverCodexContainerLogin,
   PUSHED_LOGIN_PROVIDERS,
@@ -60,6 +62,10 @@ export interface ContainerLoginFileWatcherOptions {
   /** A file's identity, or `absent`; any change triggers a push. */
   fingerprint?: (file: string) => Promise<string>;
   syncContainer?: (provider: PushedLoginProvider, containerId: string) => Promise<unknown>;
+  /** The active Codex login as containers receive it (tests). */
+  codexSnapshot?: () => Promise<CodexContainerSnapshot | undefined>;
+  /** Deliver a Codex snapshot to one container; `true` acknowledges it (tests). */
+  deliverCodex?: (environment: Environment, snapshot: CodexContainerSnapshot) => Promise<boolean>;
   /** Renew the OpenCode file from the 2.x store before it is fingerprinted. */
   renewOpenCodeLogins?: () => Promise<unknown>;
   timers?: {
@@ -181,13 +187,20 @@ export class ContainerLoginFileWatcher {
       return false;
     });
     if (codexTargets.length) {
-      const snapshot = await codexContainerSnapshot(this.context).catch(() => undefined);
+      const snapshot = await (
+        this.options.codexSnapshot ?? (() => codexContainerSnapshot(this.context))
+      )().catch(() => undefined);
+      const deliver =
+        this.options.deliverCodex ??
+        ((env: Environment, current: CodexContainerSnapshot) =>
+          deliverCodexContainerLogin(this.context, env, current));
       if (snapshot)
         for (const env of codexTargets) {
           if (this.halted) return changed;
           const key = `codex:${env.containerId}`;
           if (this.delivered.get(key) === snapshot.fingerprint) continue;
-          if (await deliverCodexContainerLogin(this.context, env, snapshot).catch(() => false))
+          // A busy, failed or superseded delivery stays pending for the next pass.
+          if (await deliver(env, snapshot).catch(() => false))
             this.delivered.set(key, snapshot.fingerprint);
         }
     }

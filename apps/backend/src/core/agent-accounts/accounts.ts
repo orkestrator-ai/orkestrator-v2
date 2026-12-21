@@ -801,7 +801,12 @@ async function finishReauthentication(
         };
       });
     };
-    if (platform === "codex") await promoteCodexLogin(entry.temporaryHome!, destination, commit);
+    // Under the home's lock: a background refresh that read the previous login
+    // must finish first, or its rotated copy would overwrite the new one.
+    if (platform === "codex")
+      await context.runtime.accounts.withCodexHome(destination, () =>
+        promoteCodexLogin(entry.temporaryHome!, destination, commit),
+      );
     else
       await promoteClaudeLogin(
         entry.temporaryHome!,

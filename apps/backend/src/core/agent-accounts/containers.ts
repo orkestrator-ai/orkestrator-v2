@@ -455,22 +455,23 @@ async function refreshStagedLogin(
   revision: string,
   platform: AgentAccountPlatform,
   selected?: ResolvedAgentAccount,
+  /** The access-only Codex login a reconciliation just delivered live. */
+  deliveredCodexLogin?: { auth: string | undefined },
 ): Promise<void> {
   const { global } = await context.storage.loadConfig();
   const active = selected ?? (await resolveActiveAgentAccount(context, platform));
   const host = hostStagingSources(context);
   const dataDir = context.storage.getDataDir();
   if (platform === "codex") {
-    const home = active.home ?? host.codexHome;
-    if (
-      home &&
-      providerCredentialsAllowed(context, global.enabledAgentPlatforms, environment, "codex")
-    )
-      await context.runtime.accounts.refreshLocalCodexLogin(home);
-    const auth = accessOnlyLoginText(
-      "codex",
-      home ? await readLoginFile(path.join(home, "auth.json")) : undefined,
-    );
+    // Stage exactly what the running container received, so a restart cannot
+    // come up on a different snapshot than the bridge that was just launched.
+    const auth = deliveredCodexLogin
+      ? deliveredCodexLogin.auth
+      : await readRenewedCodexLogin(
+          context,
+          active.home ?? host.codexHome,
+          providerCredentialsAllowed(context, global.enabledAgentPlatforms, environment, "codex"),
+        );
     await replaceStagedInputFile(dataDir, environment.id, revision, "codex-home/auth.json", auth);
     return;
   }
@@ -1691,7 +1692,27 @@ async function applyActiveCodexLoginAfterLegacyBoot(
   await pushContainerLogin(context, runners, containerId, "codex", global, active);
 }
 
-/** Write one platform's active login into a running container. */
+/**
+ * The access-only copy of the Codex login in `home`, renewed first when the
+ * caller may hand it out. Renewing before reading matters: an expired but
+ * renewable login reads as signed out, and a container given that would lose
+ * its login until the next delivery.
+ */
+async function readRenewedCodexLogin(
+  context: CommandContext,
+  home: string | undefined,
+  renew: boolean,
+): Promise<string | undefined> {
+  if (!home) return undefined;
+  if (renew) await context.runtime.accounts.refreshLocalCodexLogin(home);
+  return accessOnlyLoginText("codex", await readLoginFile(path.join(home, "auth.json")));
+}
+
+/**
+ * Write one platform's active login into a running container. For Codex,
+ * returns the access-only login it delivered (`auth` undefined when it removed
+ * the container's copy), so staging can record the same snapshot.
+ */
 async function pushContainerLogin(
   context: CommandContext,
   runners: ContainerRunners,
@@ -1699,7 +1720,7 @@ async function pushContainerLogin(
   platform: AgentAccountPlatform,
   global: AppConfig["global"],
   active: ResolvedAgentAccount,
-): Promise<void> {
+): Promise<{ auth: string | undefined } | undefined> {
   if (platform === "claude") {
     if (global.useHostClaudeCredentials === false) {
       await removeClaudeLogin(context, runners, containerId);
@@ -1721,16 +1742,18 @@ async function pushContainerLogin(
       );
     return;
   }
-  const home = active.home ?? hostStagingSources(context).codexHome;
-  const auth = accessOnlyLoginText(
-    "codex",
-    home ? await readLoginFile(path.join(home, "auth.json")) : undefined,
+  // Every caller has already checked that this container may share Codex.
+  const auth = await readRenewedCodexLogin(
+    context,
+    active.home ?? hostStagingSources(context).codexHome,
+    true,
   );
   if (!auth) {
     await runners.exec(containerId, `rm -f ${CONTAINER_CODEX_AUTH_FILE}`);
-    return;
+    return { auth: undefined };
   }
   await runners.pipe(containerId, SYNC_CONTAINER_CODEX_AUTH_COMMAND, auth);
+  return { auth };
 }
 
 function containerIdMatches(known: string, candidate: string): boolean {
@@ -1810,10 +1833,17 @@ export async function reconcileContainerAgentAccount(
   // The marker acknowledges both the files and the bridge. Invalidate it
   // before a terminal handoff changes files, including a partial failed push.
   if (!bridge) await writeMarker(runners, containerId, platform, "terminal-handoff");
-  await pushContainerLogin(context, runners, containerId, platform, global, active);
+  const delivered = await pushContainerLogin(
+    context,
+    runners,
+    containerId,
+    platform,
+    global,
+    active,
+  );
   const revision = await runners.label(containerId, DOCKER_LABEL_INPUTS_REVISION);
   if (revision) {
-    await refreshStagedLogin(context, environment, revision, platform, active).catch(
+    await refreshStagedLogin(context, environment, revision, platform, active, delivered).catch(
       (error: unknown) => logFailure("Failed to refresh the staged login", error),
     );
   }
@@ -1895,8 +1925,15 @@ export async function markContainersForClaudeLoginRefresh(
   }
 }
 
-/** One owner renews a rotating login. Ignore the synthetic last_refresh timestamp
- * when deciding whether an idle container has already received this version. */
+/** The snapshot identity: the account marker and the source file as read. */
+function codexSourceFingerprint(marker: string, file: HostLoginFile): string {
+  return createHash("sha256")
+    .update(JSON.stringify([marker, file.kind === "present" ? file.text : file.kind]))
+    .digest("hex");
+}
+
+/** One owner renews a rotating login. The account generation and the source
+ * file's contents identify the snapshot; delivery rechecks both. */
 export async function codexContainerSnapshot(context: CommandContext) {
   const active = await resolveActiveAgentAccount(context, "codex");
   const home = active.home ?? hostStagingSources(context).codexHome;
@@ -1906,18 +1943,25 @@ export async function codexContainerSnapshot(context: CommandContext) {
   const auth = file.kind === "present" ? accessOnlyLoginText("codex", file.text) : undefined;
   if (!auth && !hostSignedOut("codex", file)) return;
   const marker = accountMarker(active);
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify([marker, file.kind === "present" ? file.text : null]))
-    .digest("hex");
-  return { marker, auth, fingerprint };
+  return { home, marker, auth, fingerprint: codexSourceFingerprint(marker, file) };
 }
 
+export type CodexContainerSnapshot = NonNullable<
+  Awaited<ReturnType<typeof codexContainerSnapshot>>
+>;
+
 /** Recheck ownership inside the bridge queue. A busy target remains pending.
- * Invalidate the bridge only after the access-only handoff, never mid-turn. */
+ * Invalidate the bridge only after the access-only handoff, never mid-turn.
+ *
+ * The source is rechecked too, under the owning home's lock: a host sign-out,
+ * a renewal or a reauthentication while this delivery waited leaves the
+ * account marker unchanged, and the queued snapshot would otherwise install a
+ * stale token or remove a login that was just delivered. A changed or
+ * unreadable source leaves the target pending for a fresh snapshot. */
 export async function deliverCodexContainerLogin(
   context: CommandContext,
   environment: Environment,
-  snapshot: NonNullable<Awaited<ReturnType<typeof codexContainerSnapshot>>>,
+  snapshot: CodexContainerSnapshot,
   runners: ContainerRunners = defaultRunners,
 ) {
   const id = environment.containerId;
@@ -1934,10 +1978,21 @@ export async function deliverCodexContainerLogin(
       !providerCredentialsAllowed(context, global.enabledAgentPlatforms, current, "codex")
     )
       return false;
-    if (snapshot.auth) {
-      await runners.pipe(id, SYNC_CONTAINER_CODEX_AUTH_COMMAND, snapshot.auth);
-    } else if ((await runners.exec(id, DROP_IMPORTED_LOGIN_COMMAND.codex)).trim() !== "removed")
-      return true;
+    const delivered = await context.runtime.accounts.withCodexHome(snapshot.home, async () => {
+      const file = await readHostLoginFile(path.join(snapshot.home, "auth.json"));
+      if (file.kind === "unreadable") return false;
+      if (codexSourceFingerprint(snapshot.marker, file) !== snapshot.fingerprint) return false;
+      if (snapshot.auth) {
+        await runners.pipe(id, SYNC_CONTAINER_CODEX_AUTH_COMMAND, snapshot.auth);
+        return "written";
+      }
+      return (await runners.exec(id, DROP_IMPORTED_LOGIN_COMMAND.codex)).trim() === "removed"
+        ? "removed"
+        : "kept";
+    });
+    if (delivered === false) return false;
+    // A container-owned login was kept: nothing changed for its bridge.
+    if (delivered === "kept") return true;
     context.runtime.localServers.markContainerLoginStale(`codex:${environment.id}`);
     context.runtime.localServers.containerConnections.forget("codex", id);
     return true;

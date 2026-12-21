@@ -286,3 +286,120 @@ describe("ContainerLoginFileWatcher", () => {
     expect(run.scheduled).toHaveLength(1);
   });
 });
+
+describe("Codex delivery", () => {
+  function codexHarness(environments: Environment[]) {
+    const delivered: string[] = [];
+    const state = {
+      snapshot: {
+        home: "/host/.codex",
+        marker: "default",
+        auth: "login-1",
+        fingerprint: "fp-1",
+      } as
+        { home: string; marker: string; auth: string | undefined; fingerprint: string } | undefined,
+      // Per container: what delivery answers (true acknowledges).
+      answer: new Map<string, boolean | "throw">(),
+      onDeliver: undefined as (() => void) | undefined,
+    };
+    const context = {
+      runtimeFlavor: "production",
+      storage: {
+        loadConfig: async () => ({ global: { enabledAgentPlatforms: ["codex"] } }),
+        loadEnvironments: async () => environments,
+      },
+    } as unknown as CommandContext;
+    const watcher = new ContainerLoginFileWatcher(context, {
+      codexSnapshot: async () => state.snapshot,
+      deliverCodex: async (env, snapshot) => {
+        delivered.push(`${env.containerId}:${snapshot.fingerprint}`);
+        state.onDeliver?.();
+        const answer = state.answer.get(env.containerId!) ?? true;
+        if (answer === "throw") throw new Error("docker unavailable");
+        return answer;
+      },
+      syncContainer: async () => "skipped",
+      renewOpenCodeLogins: async () => undefined,
+      fingerprint: async () => "absent",
+      timers: { setTimeout: () => 0, clearTimeout: () => undefined },
+    });
+    return { watcher, delivered, state };
+  }
+
+  test("each container receives a snapshot once, and again when it changes", async () => {
+    const { watcher, delivered, state } = codexHarness([environment("a"), environment("b")]);
+    await watcher.tick();
+    expect(delivered).toEqual(["container-a:fp-1", "container-b:fp-1"]);
+    await watcher.tick();
+    expect(delivered).toHaveLength(2);
+    state.snapshot = {
+      home: "/host/.codex",
+      marker: "default",
+      auth: "login-2",
+      fingerprint: "fp-2",
+    };
+    await watcher.tick();
+    expect(delivered.slice(2)).toEqual(["container-a:fp-2", "container-b:fp-2"]);
+  });
+
+  test("a busy or failed target stays pending while its sibling is acknowledged", async () => {
+    const { watcher, delivered, state } = codexHarness([environment("a"), environment("b")]);
+    state.answer.set("container-a", false);
+    state.answer.set("container-b", "throw");
+    await watcher.tick();
+    expect(delivered).toEqual(["container-a:fp-1", "container-b:fp-1"]);
+    state.answer.delete("container-b");
+    await watcher.tick();
+    // Both were retried; b now acknowledges.
+    expect(delivered.slice(2)).toEqual(["container-a:fp-1", "container-b:fp-1"]);
+    state.answer.delete("container-a");
+    await watcher.tick();
+    expect(delivered.slice(4)).toEqual(["container-a:fp-1"]);
+    await watcher.tick();
+    expect(delivered).toHaveLength(5);
+  });
+
+  test("revoking Codex forgets the acknowledgement, so restoring it delivers again", async () => {
+    const env = environment("a");
+    const { watcher, delivered } = codexHarness([env]);
+    await watcher.tick();
+    expect(delivered).toEqual(["container-a:fp-1"]);
+    env.revokedInputProviders = ["codex"];
+    await watcher.tick();
+    expect(delivered).toHaveLength(1);
+    env.revokedInputProviders = [];
+    await watcher.tick();
+    expect(delivered).toEqual(["container-a:fp-1", "container-a:fp-1"]);
+  });
+
+  test("a host sign-out is delivered as a snapshot of its own", async () => {
+    const { watcher, delivered, state } = codexHarness([environment("a")]);
+    await watcher.tick();
+    state.snapshot = {
+      home: "/host/.codex",
+      marker: "default",
+      auth: undefined,
+      fingerprint: "out",
+    };
+    await watcher.tick();
+    expect(delivered).toEqual(["container-a:fp-1", "container-a:out"]);
+  });
+
+  test("no snapshot (an unreadable source) delivers nothing and acknowledges nothing", async () => {
+    const { watcher, delivered, state } = codexHarness([environment("a")]);
+    state.snapshot = undefined;
+    await watcher.tick();
+    expect(delivered).toEqual([]);
+    state.snapshot = { home: "/host/.codex", marker: "default", auth: "x", fingerprint: "fp-1" };
+    await watcher.tick();
+    expect(delivered).toEqual(["container-a:fp-1"]);
+  });
+
+  test("stopping the watcher ends a pass before its next container", async () => {
+    const { watcher, delivered, state } = codexHarness([environment("a"), environment("b")]);
+    watcher.start();
+    state.onDeliver = () => watcher.stop();
+    await watcher.tick();
+    expect(delivered).toEqual(["container-a:fp-1"]);
+  });
+});

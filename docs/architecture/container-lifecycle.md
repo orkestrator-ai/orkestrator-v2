@@ -937,8 +937,14 @@ on revocation described above.
   the host before every start. The minute watcher asks the owning Codex
   home to renew near expiry. It fingerprints the source and account generation,
   retries busy targets and rechecks sharing inside the bridge queue before
-  handing an access-only copy to each idle container. Its next bridge check
-  replaces the old process. Grok's, OpenCode's and Pi's are also pushed
+  handing an access-only copy to each idle container. Inside the queue it also
+  rereads the source under the home's lock (`withCodexHome`, shared with
+  renewals and reauthentication): a file that changed or became unreadable
+  while the delivery waited leaves the target pending for a fresh snapshot.
+  Its next bridge check replaces the old process. Every bridge start and stop,
+  like the watcher, queues under the persisted container ID
+  (`enqueuePersistedContainerBridgeOperation`), so an abbreviated ID cannot
+  run beside it. Grok's, OpenCode's and Pi's are also pushed
   before every bridge start, including a reused bridge, and whenever the
   host's file changes: `ContainerLoginFileWatcher` polls each file's inode,
   size and mtime every minute (a pass with no running container stops after

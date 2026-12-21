@@ -532,6 +532,72 @@ exit 42
     ASYNC_TEST_BUDGET_MS,
   );
 
+  shimTest("a container's first prompt uses the worker's active Codex account", async () => {
+    const dataDir = await createTempDir("ork-worker-naming-");
+    const environment = createEnvironment({
+      environmentType: "containerized",
+      containerId: "worker-container",
+      worktreePath: undefined,
+      name: "20260415-123456",
+      branch: "20260415-123456",
+      status: "running",
+    });
+    const { context, emitted } = createContext(environment, { dataDir });
+    await isolateCodexBinaryLookup(context);
+    const commands = createCommandRegistry();
+    const account = {
+      id: "work",
+      platform: "codex",
+      label: "Work",
+      createdAt: environment.createdAt,
+    } as const;
+    const accounts = spyOn(context.storage.agentAccounts, "loadAgentAccounts").mockResolvedValue({
+      version: 1,
+      accounts: [account],
+      active: { codex: account.id },
+    });
+    const accountHome = path.join(dataDir, "agent-accounts", "codex", account.id);
+    const previousHome = process.env.CODEX_HOME;
+    const previousKey = process.env.OPENAI_API_KEY;
+    process.env.CODEX_HOME = path.join(dataDir, "signed-out-host");
+    process.env.OPENAI_API_KEY = "fixture-host-key";
+    try {
+      await withFakeDocker("#!/bin/sh\nexit 0\n", async () => {
+        await withFakeCodex(
+          codexSlugScript("Worker Naming").replace(
+            'out=""',
+            `[ "$CODEX_HOME" = '${accountHome}' ] && [ -z "$OPENAI_API_KEY" ] || exit 1
+out=""`,
+          ),
+          async () => {
+            await commands.get("prepare_environment_first_prompt")!(
+              { environmentId: environment.id, prompt: "Fix worker naming" },
+              context,
+            );
+            await commands.get("reconcile_pending_environment_renames")!({}, context);
+          },
+        );
+      });
+      expect(environment.name).toBe("worker-naming");
+      expect(environment.branch).toBe("worker-naming-envlocal-r1");
+      expect(environment.pendingRenamePrompt).toBeUndefined();
+      expect(emitted).toContainEqual({
+        event: "environment-renamed",
+        payload: {
+          environment_id: environment.id,
+          new_name: environment.name,
+          new_branch: environment.branch,
+        },
+      });
+    } finally {
+      accounts.mockRestore();
+      if (previousHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousHome;
+      if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = previousKey;
+    }
+  });
+
   test("coalesces concurrent first-prompt preparation into one rename", async () => {
     const environment = createEnvironment({
       id: "env-concurrent-first-prompt",

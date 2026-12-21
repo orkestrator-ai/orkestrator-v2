@@ -437,8 +437,11 @@ number, a recognized command name when available and the exit code. The
 log omits command arguments and terminal contents.
 
 For `rename.failed` or `rename.still-failing`, check the reported action.
-Automatic naming uses Codex on the worker. Give the environment a name
-manually if the worker should stay signed out. For a `claude-tmux`
+Automatic naming uses the worker’s active Codex account, including for
+container environments. Check that the signed-in account is active on the
+worker. Pending renames retry in the background while the environment is
+running. Give the environment a name manually if the worker should stay
+signed out. For a `claude-tmux`
 deletion failure, check the reported session, socket or workspace access
 issue before retrying deletion.
 

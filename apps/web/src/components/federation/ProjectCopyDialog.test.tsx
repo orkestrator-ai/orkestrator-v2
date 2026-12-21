@@ -559,8 +559,8 @@ describe("portable worker GitHub access that was saved earlier", () => {
     await screen.findByText(/Waiting for this worker/);
     await tick(clock);
     await screen.findByText(/Could not check this worker’s sync/);
-    expect(screen.queryByText(/Sync failed/)).toBeNull();
-    expect(screen.queryByText("Trust host and copy")).toBeNull();
+    expect(screen.queryByText(/Sync failed/) === null).toBe(true);
+    expect(screen.queryByText("Trust host and copy") === null).toBe(true);
     await tick(clock);
     await waitFor(() => expect(calls("copy_project_to_node")).toHaveLength(1));
     expect(calls("set_worker_github_access")).toHaveLength(0);
@@ -635,7 +635,7 @@ describe("portable worker GitHub access that was saved earlier", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     await screen.findByText(/admin access to this Docker host/);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByTestId("project-copy-dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("project-copy-dialog") === null).toBe(true));
     expect(calls("copy_project_to_node")).toHaveLength(0);
   });
 
@@ -646,7 +646,7 @@ describe("portable worker GitHub access that was saved earlier", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     await waitFor(() => expect(resolved).toHaveLength(1));
     expect(resolved[0]).toMatchObject({ requestId: "req-copy", decision: "reject" });
-    await waitFor(() => expect(screen.queryByTestId("project-copy-dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("project-copy-dialog") === null).toBe(true));
   });
 
   test("a coordinator's request that does not execute after trust closes without copying", async () => {
@@ -657,7 +657,7 @@ describe("portable worker GitHub access that was saved earlier", () => {
     await waitFor(() => expect(resolved).toHaveLength(1));
     expect(resolved[0]).toMatchObject({ requestId: "req-copy", decision: "approve" });
     expect(calls("set_worker_github_access")).toHaveLength(1);
-    await waitFor(() => expect(screen.queryByTestId("project-copy-dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("project-copy-dialog") === null).toBe(true));
     expect(calls("copy_project_to_node")).toHaveLength(0);
   });
 });

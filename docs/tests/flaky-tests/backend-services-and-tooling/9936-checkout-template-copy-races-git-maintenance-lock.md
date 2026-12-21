@@ -1,7 +1,7 @@
 # Checkout template copy races Git's background maintenance lock
 
 - **ID:** 9936
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-10
 - **Base:** `53340356c51e6bdb6f86cb6d806575218bbbc6bd`.
 - **Observed head:** the uncommitted dead-code removal branch
@@ -179,3 +179,27 @@ with the same ENOENT, from that file's own template
 file passed three consecutive solo runs afterwards.
 `environment-move.test.ts` also commits in a template it then copies with
 `fs.cp`; it has not been observed failing this way and was not changed.
+
+## Recurrence (2026-12-21)
+
+On base `2012353a8f9c30a51a9ee0df6deddce741fb3996`, `mise run test` on
+macOS (six workspace slots, backend `--parallel=4`, concurrent browser
+suite) failed `use_https_git_remote > switches the requested checkout after HTTPS succeeds without changing project identity`
+in `apps/backend/tests/commands-registry-projects.test.ts` after 530.63 ms.
+The backend reported 21,995 passed, 213 skipped and one failed across
+1,578 files. The error was `ENOENT: no such file or directory, lstat` on
+`git-worktree-template/origin.git/objects/maintenance.lock`.
+
+`mise run test:logged -- --name project-commands-alone --show-output -- bun --cwd=apps/backend test ./tests/commands-registry-projects.test.ts --parallel=1 --only-failures`
+passed all three tests in 2.43 s with no skips. The aggregate runner also
+reran the file alone and it passed in 1.2 s. The workspace group had
+49,985 passes, 247 skips and one failure.
+
+`mise run flaky:recurrence -- 9936 --base 2012353a8 --registry-ref origin/main`
+confirmed that the base contains the previous fix, `b89a99b8c3`.
+
+This time the lock was in the bare remote of a separate template.
+In `apps/backend/tests/command-fixtures.ts`, `buildGitWorktreeWithOrigin`
+pushes to that remote immediately before `createGitWorktreeWithOrigin`
+copies the whole template with `fs.cp`. Git maintenance after the push
+could remove the lock between the directory listing and the copy.

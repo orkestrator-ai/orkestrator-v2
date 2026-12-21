@@ -43,6 +43,7 @@ import {
   type NodeActionRequest,
   type NodeActionTarget,
 } from "./node-action-requests.js";
+import { prepareDeletions, executeDeletions, deletionMail } from "./environment-deletions.js";
 import { executeAgentAccountSwitch } from "./node-account-switch.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "./node-link.js";
 import { HomeReportRefusedError, receiveHomeReport } from "./home-reports.js";
@@ -652,6 +653,7 @@ export class NodeCoordination {
       save: (requests) => storage.nodes.saveNodeActionRequests(requests),
       emit: options.emit,
       executors: {
+        "delete-environments": (request) => executeDeletions(this.options, request),
         "delete-environment": (request) => this.executeDeletion(request),
         "update-project-files": (request) => this.projectFiles.executeUpdate(request),
         "reveal-env-value": (request) => this.projectFiles.executeReveal(request),
@@ -681,6 +683,9 @@ export class NodeCoordination {
    * refused up front and the request stays pending for a rejection.
    */
   private async approvalUnavailable(request: NodeActionRequest): Promise<string | null> {
+    // Batches check each route independently. A missing machine cannot veto
+    // deletion on another, and invokeOnNode still forbids routing from a leaf.
+    if (request.kind === "delete-environments") return null;
     const self = await this.options.nodes.selfIdentity();
     const leaf = this.options.nodes.isLeaf();
     const unreachable = request.targets.filter(
@@ -1239,6 +1244,7 @@ export class NodeCoordination {
     if (
       ![
         "delete-environment",
+        "delete-environments",
         "create-project",
         "update-project-files",
         "reveal-env-value",
@@ -1261,7 +1267,7 @@ export class NodeCoordination {
     ) {
       throw new Error("Expected the requesting coordinator.");
     }
-    const targets = (args.targets as Array<Record<string, unknown>>).map((target) => {
+    const cleanTarget = (target: Record<string, unknown>) => {
       if (typeof target.nodeId !== "string" || typeof target.nodeName !== "string") {
         throw new Error("Every target names its node.");
       }
@@ -1294,7 +1300,11 @@ export class NodeCoordination {
         }
       }
       return clean;
-    });
+    };
+    const targets =
+      kind === "delete-environments"
+        ? await prepareDeletions(this.options, by.projectId, args.targets)
+        : args.targets.map(cleanTarget);
     const workerQuestion =
       kind === "answer-worker-question" ? parseWorkerQuestionRelay(args.workerQuestion) : undefined;
     if (kind === "answer-worker-question" && !workerQuestion)
@@ -1697,7 +1707,10 @@ export class NodeCoordination {
         toEnvironmentId: request.requestedBy.coordinatorEnvironmentId,
         toTabId: request.requestedBy.coordinatorTabId,
         subject: `Request ${request.state}: ${describeNodeAction(request)}`.slice(0, 200),
-        body: `${describeNodeAction(request)}: ${request.state}. ${request.result?.message ?? ""}${requesterFollowUp(request)}`.trim(),
+        body: deletionMail(
+          request,
+          `${describeNodeAction(request)}: ${request.state}. ${request.result?.message ?? ""}${requesterFollowUp(request)}`.trim(),
+        ),
       },
     );
   }

@@ -1,3 +1,4 @@
+import type { EnvironmentDeletionPreview } from "@orkestrator/protocol/coordinator";
 import { nodeActionRequestsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { BackendEmit } from "../backend-emit.js";
 import { randomUUID } from "node:crypto";
@@ -16,9 +17,9 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  * Actions a coordinator may only *request*; the user approves or rejects
  * each one in the portal, and only an approval executes it.
  *
- * - `delete-environment`: a coordinator never deletes on its own initiative.
+ * - `delete-environment`, `delete-environments`: a coordinator never deletes on its own initiative.
  *   The user may ask for a deletion in the coordinator chat; the request
- *   then names the node and the environment for an explicit confirmation.
+ *   names every machine and environment for one explicit confirmation.
  * - `create-project`: a copy of the coordinator's project on another node
  *   (clone plus the files the user picks), at a location the user approves.
  * - `update-project-files`: push the command node's `.env` and selected
@@ -52,7 +53,7 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  *   nothing in the last three hours. The coordinator's reason is the
  *   request's `reason`; declining sends nothing.
  *
- * Requests hold names and identifiers only, never file contents or values;
+ * Requests hold names, identifiers and status flags, never file contents or values;
  * the exceptions are an AGENTS.md proposal's entries, which are the
  * coordinator's own bounded words the user reviews, and a worker question
  * relay's bounded copy of the question and proposed answer, and a held
@@ -72,6 +73,7 @@ const SWITCH_WINDOW_MS = 60 * 60_000;
 
 export type NodeActionKind =
   | "delete-environment"
+  | "delete-environments"
   | "create-project"
   | "update-project-files"
   | "reveal-env-value"
@@ -89,6 +91,7 @@ export interface NodeActionTarget {
   nodeName: string;
   environmentId?: string;
   environmentName?: string;
+  deletion?: EnvironmentDeletionPreview;
   projectId?: string;
   /**
    * `apply-root-changes` on another node: that node's copy of `projectId`,
@@ -156,7 +159,7 @@ export interface NodeActionRequest {
   resolvedAt?: string;
   /** The user's choices, kept for kinds that resume after a restart. */
   approval?: NodeActionApproval;
-  result?: { code: string; message: string; url?: string };
+  result?: { code: string; message: string; url?: string; deletions?: DeletionResult[] };
   /**
    * Listed pending requests only, never stored: why this node cannot carry
    * out an approval now (it cannot reach a target). The user can still
@@ -179,6 +182,13 @@ export interface NodeActionApproval {
   answers?: AgentInteractionQuestionAnswer[];
 }
 
+export interface DeletionResult {
+  nodeId: string;
+  environmentId: string;
+  status: "deleted" | "failed" | "outcome-unknown";
+  reason?: string;
+}
+
 export type NodeActionExecutor = (
   request: NodeActionRequest,
   approval: NodeActionApproval,
@@ -187,6 +197,7 @@ export type NodeActionExecutor = (
   message: string;
   url?: string;
   outcomeUnknown?: boolean;
+  deletions?: DeletionResult[];
   /** What the request acts on had already gone; nothing was done. */
   stale?: boolean;
 }>;
@@ -390,6 +401,8 @@ export class NodeActionRequests {
     },
     limit: { count: number; windowMs: number; scope(request: NodeActionRequest): boolean } | null,
   ): Promise<{ request: NodeActionRequest; ran: boolean } | { overLimit: { recent: number } }> {
+    if (input.kind === "delete-environment" || input.kind === "delete-environments")
+      throw new Error("Deletion requires explicit user approval.");
     if (!input.requestId.trim() || input.requestId.length > 256)
       throw new Error("Expected a requestId of 1-256 characters");
     if (input.targets.length === 0) throw new Error("A request needs at least one target.");
@@ -566,12 +579,15 @@ export class NodeActionRequests {
           const outcome = await executor(structuredClone(request), approval);
           request.state = outcome.outcomeUnknown
             ? "outcome-unknown"
-            : outcome.stale
-              ? "stale"
-              : "executed";
+            : outcome.deletions?.some((entry) => entry.status === "failed")
+              ? "failed"
+              : outcome.stale
+                ? "stale"
+                : "executed";
           request.result = {
             code: outcome.code,
             message: outcome.message,
+            ...(outcome.deletions ? { deletions: outcome.deletions } : {}),
             ...(outcome.url ? { url: outcome.url } : {}),
           };
         } catch (error) {
@@ -621,12 +637,14 @@ export class NodeActionRequests {
   }
 }
 
-/** One line the user and the coordinator both read, naming every node and environment. */
+/** One line for the review and mail subject. Batch mail lists targets in the body. */
 export function describeNodeAction(
   request: Pick<NodeActionRequest, "kind" | "targets" | "workerQuestion">,
 ): string {
   const names = (target: NodeActionTarget) => target.environmentName ?? target.environmentId ?? "";
   switch (request.kind) {
+    case "delete-environments":
+      return `Delete ${request.targets.length} environments`;
     case "delete-environment":
       return `Delete ${request.targets
         .map((target) => `“${names(target)}” on ${target.nodeName}`)

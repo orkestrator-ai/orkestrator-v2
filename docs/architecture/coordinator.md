@@ -519,9 +519,21 @@ works across the nodes that node controls:
   [Tickets on other machines](#tickets-on-other-machines).
 - A node without a copy needs one first: `request_project_on_node` asks the
   user, who settles the location and files in the copy dialog.
-- `request_environment_deletion` only asks: the user confirms in a dialog
-  that names the node and the environment. A coordinator never deletes on
-  its own initiative, here or on its own node.
+- Only when the user asks, call `request_environment_deletion` with their
+  request in `reason`. For one worker pass `nodeId` and `environmentId`.
+  For several, make **one call** with `targets`, an array of 2–64 distinct
+  `{nodeId, environmentId}` pairs. Use `self.nodeId` from `list_nodes` for this
+  machine. Local and remote workers of this project can share a request.
+  Project checkouts are excluded.
+- The user reviews one list of names, projects and machines. Running workers,
+  uncommitted changes and open PRs are marked as of the request. An unreadable
+  worktree shows unknown Git status. Cancel rejects the entire request.
+  Confirmation checks each worker again and deletes the verified ones.
+  A machine that was unavailable at review or is unreachable at execution
+  fails independently. One message returns the results in input order,
+  including failure reasons. If a machine lost the reply to a deletion,
+  check its state before retrying. See
+  [node approvals](command-nodes.md#projects-on-leaf-nodes).
 - `propose_agents_md_update` with `nodeId` saves decisions to that node's
   copy: the user reviews it here, and the pull request is opened there (see
   [Saving decisions to AGENTS.md](#saving-decisions-to-agentsmd)).

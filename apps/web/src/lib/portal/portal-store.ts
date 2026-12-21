@@ -12,6 +12,7 @@
  */
 
 import type { AgentsMdChange, AgentsMdSection } from "@orkestrator/protocol/agents-md-orkestrator";
+import type { EnvironmentDeletionPreview } from "@orkestrator/protocol/coordinator";
 import type { RootChangeFile } from "@orkestrator/protocol/coordinator-surfaces";
 import type { AgentInteractionQuestionAnswer } from "@orkestrator/protocol/agent-interactions";
 import type { WorkerQuestionRelay } from "@orkestrator/protocol/worker-question-relay";
@@ -663,6 +664,7 @@ export interface NodeActionRequestView {
   requestId: string;
   kind:
     | "delete-environment"
+    | "delete-environments"
     | "create-project"
     | "update-project-files"
     | "reveal-env-value"
@@ -676,6 +678,7 @@ export interface NodeActionRequestView {
     nodeName: string;
     environmentId?: string;
     environmentName?: string;
+    deletion?: EnvironmentDeletionPreview;
     projectId?: string;
     /** `apply-root-changes` for a worker on another node: that node's copy of the project. */
     nodeProjectId?: string;

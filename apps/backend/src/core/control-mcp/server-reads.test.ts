@@ -29,6 +29,53 @@ describe("Orkestrator control MCP server", () => {
     server = harness.server;
   });
 
+  test("a coordinator requests one mixed-machine deletion with a validated target list", async () => {
+    const { url, token } = coordinatorCredential(["environments"]);
+    overrides.set("get_node_status", () => ({ mode: "command", nodeId: "desk" }));
+    overrides.set("create_node_action_request", () => ({ requestId: "req-1", state: "pending" }));
+    const targets = [
+      { nodeId: "desk", environmentId: "same" },
+      { nodeId: "leaf", environmentId: "same" },
+    ];
+    const name = "request_environment_deletion";
+    const reason = "Remove both workers";
+    const call = (args: Record<string, unknown>) =>
+      rpc(url, token, "tools/call", { name, arguments: { reason, ...args } });
+    for (const args of [
+      {},
+      { targets: [] },
+      { targets: [targets[0]] },
+      { targets, ...targets[0] },
+      { targets: Array(65).fill(targets[0]) },
+    ]) {
+      expect((await call(args)).body.result?.isError).toBe(true);
+    }
+    expect((await call({ targets })).body.result?.structuredContent).toMatchObject({
+      requestId: "req-1",
+      state: "pending",
+    });
+    expect(invocations.filter((c) => c.command === "create_node_action_request")).toEqual([
+      {
+        command: "create_node_action_request",
+        args: {
+          kind: "delete-environments",
+          targets,
+          reason,
+          requestedBy: {
+            projectId: "project-1",
+            coordinatorEnvironmentId: "coordinator:coordinator-1:conversation-1",
+            coordinatorTabId: "coordinator-tab",
+          },
+        },
+      },
+    ]);
+    expect(
+      invocations.some(
+        (c) => c.command === "delete_environment" || c.command === "resolve_node_action_request",
+      ),
+    ).toBe(false);
+  });
+
   test("keeps the original operator tools first without leaking project paths", async () => {
     const descriptor = await readControlMcpDescriptor(server.getInfo()!.descriptorFile);
     const listed = await rpc(descriptor.url, descriptor.token, "tools/list");

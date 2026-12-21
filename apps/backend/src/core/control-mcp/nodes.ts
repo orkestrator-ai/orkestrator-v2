@@ -5,7 +5,7 @@ import {
 } from "@orkestrator/protocol/contract/domains/nodes";
 import { offlineLaunchMessage } from "@orkestrator/protocol/ticket-sync";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { coordinatorRuntimeId, MAX_ENVIRONMENT_DELETIONS } from "@orkestrator/protocol/coordinator";
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { repositoryHint, type NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
 import { Schema } from "effect";
@@ -26,14 +26,14 @@ import {
  * "Coordinators"). A coordinator on a command node can:
  * - list the connected nodes, each machine's version, OS and load;
  * - read a file, diff and test results of an environment on another node;
- * - ask the user to delete an environment.
+ * - ask the user to delete one or more environments in one review.
  *
  * Everything else a coordinator does on another node goes through the
  * ordinary tools with nodeId (launch_environment, start_environment,
  * send_prompt_to_tab, send_message and the reads), which `createNodeTargets`
  * below routes. It never deletes one itself: the
- *   request waits for the user's explicit confirmation naming the node and
- *   the environment.
+ * request waits for the user's explicit confirmation naming every machine
+ * and environment.
  *
  * Each node's copy of the coordinator's project is matched by repository
  * identity. In leaf mode every tool here refuses: coordination belongs to
@@ -380,16 +380,22 @@ export function registerNodeTools(
   server.registerTool(
     "request_environment_deletion",
     {
-      title: "Ask the user to confirm deleting an environment",
+      title: "Ask the user to confirm deleting environments",
       description:
-        "Only when the user asked you to delete an environment: create a deletion request the user confirms in Orkestrator, naming the node and the environment. Never call this on your own initiative. Nothing is deleted until the user approves; you are told the outcome by mail.",
+        "Only when the user explicitly asks. For several environments use ONE call with targets, a list of {nodeId, environmentId} pairs (2–64), including across machines. For one, use nodeId and environmentId instead. Use list_nodes self.nodeId for local environments. Nothing is deleted until the user confirms in Orkestrator. One message reports the decision and each deletion outcome. Never request deletion on your own initiative.",
       inputSchema: toolInput(
         Schema.Struct({
-          nodeId: describe(
-            nodeIdSchema,
-            "The environment's node; use this node's ID from list_nodes for a local one.",
+          nodeId: Schema.optionalKey(nodeIdSchema),
+          environmentId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
+          targets: Schema.optionalKey(
+            list(
+              Schema.Struct({
+                nodeId: nodeIdSchema,
+                environmentId: str({ trim: true, min: 1, max: 200 }),
+              }),
+              { min: 2, max: MAX_ENVIRONMENT_DELETIONS },
+            ),
           ),
-          environmentId: str({ trim: true, min: 1, max: 200 }),
           reason: describe(
             str({ trim: true, min: 1, max: 500 }),
             "What the user asked, in their words.",
@@ -398,8 +404,27 @@ export function registerNodeTools(
       ),
       annotations: WRITE,
     },
-    async ({ nodeId, environmentId, reason }) => {
+    async ({ nodeId, environmentId, targets, reason }) => {
       const self = await status();
+      if (targets !== undefined) {
+        if (nodeId !== undefined || environmentId !== undefined)
+          throw new Error("Use targets alone for a batch, or nodeId and environmentId for one.");
+        // The approval owner looks up every name and warning from these IDs.
+        const request = await invoke<JsonRecord>("create_node_action_request", {
+          kind: "delete-environments",
+          targets: targets.map(({ nodeId, environmentId }) => ({ nodeId, environmentId })),
+          requestedBy: { ...(await mailbox()), projectId: scope.projectId },
+          reason,
+        });
+        return result({
+          requestId: request.requestId,
+          state: "pending",
+          note: `Waiting for the user to confirm deletion of ${targets.length} environments. Nothing has been deleted. Results will arrive together by mail in request order.`,
+        });
+      }
+      if (!nodeId || !environmentId)
+        throw new Error("Supply nodeId and environmentId, or a list of targets.");
+
       let nodeName: string;
       let environmentName: string;
       if (nodeId === self.nodeId) {

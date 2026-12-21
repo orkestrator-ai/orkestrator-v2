@@ -14,11 +14,34 @@ const requests: NodeActionRequestView[] = ["worker-a", "worker-b"].map((name) =>
 }));
 
 const DELETION_DECISIONS = "node-action-fixture-decisions";
-/** `route-blocked` or `editor-failed`; absent, the queued deletions above. */
+/** Without a scenario, show the queued single deletions above. */
 const SCENARIO = "node-action-fixture-scenario";
 
 const owner = { nodeId: "self", nodeName: "Build box" };
 const scenarios: Record<string, unknown[]> = {
+  batch: [
+    {
+      requestId: "batch",
+      kind: "delete-environments",
+      state: "pending",
+      reason: "Delete the four review environments.",
+      targets: ["Search redesign", "Checkout fixes", "API migration", "Release notes"].map(
+        (name, index) => ({
+          environmentId: name,
+          environmentName: name,
+          projectName: "Storefront",
+          nodeId: String(index),
+          nodeName: ["Desk", "Build box", "Studio", "Laptop"][index],
+          deletion: {
+            running: index === 0,
+            uncommitted: index === 1 ? true : index === 3 ? null : false,
+            openPr: index === 1 || index === 2,
+            ...(index === 3 ? { unavailable: "Machine unavailable." } : {}),
+          },
+        }),
+      ),
+    },
+  ],
   // A former command node, now a leaf, still holds a request for another machine.
   "route-blocked": [
     {
@@ -79,6 +102,14 @@ export function installNodeActionRequestsFixture() {
         const requestId = String(args?.requestId);
         decisions.push(requestId);
         sessionStorage.setItem(DELETION_DECISIONS, JSON.stringify(decisions));
+        if (requestId === "batch") {
+          sessionStorage.setItem("batch-decision", String(args?.decision));
+          return (
+            args?.decision === "approve"
+              ? { state: "failed", result: { message: "Deleted 3 of 4 environments." } }
+              : { state: "rejected" }
+          ) as T;
+        }
         if (requestId === "worker-a") await first.promise;
         else first.resolve();
         return { state: "executed", result: { message: `Deleted ${requestId}.` } } as T;

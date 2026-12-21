@@ -171,8 +171,7 @@ test("selected Files tabs have 8px corners and keep their controls legible", asy
     .toBeGreaterThanOrEqual(4.5);
 
   await changes.focus();
-  // The panel's tabs are icon-only: their names come from screen-reader text,
-  // and a tooltip repeats each name for pointer users.
+  // The fixed tabs use screen-reader text and repeat each name in a tooltip.
   for (const name of ["All files", "Pull requests", "Alerts"]) {
     await page.keyboard.press("ArrowRight");
     const tab = tabs.getByRole("tab", { name, exact: true });
@@ -189,8 +188,12 @@ test("selected Files tabs have 8px corners and keep their controls legible", asy
     [1, "Draft"],
     [2, "Closed"],
   ] as const) {
-    const tab = tabs.getByRole("tab", { name: new RegExp(`#${number}`) });
+    const tab = tabs.getByRole("tab", {
+      name: `example/workspace #${number} ${state}`,
+      exact: true,
+    });
     const close = tabs.getByRole("button", { name: `Close example/workspace #${number}` });
+    await expect(tab.getByText(`#${number}`, { exact: true })).toBeVisible();
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
     await expect(tab).toHaveCSS("border-radius", "8px");

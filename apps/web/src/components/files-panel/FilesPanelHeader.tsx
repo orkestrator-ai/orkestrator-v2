@@ -167,6 +167,7 @@ export function FilesPanelHeader({
                   ) : (
                     <GitPullRequest className="size-3.5" />
                   )}
+                  <span aria-hidden>#{tab.ref.number}</span>
                 </PanelTab>
                 <button
                   type="button"

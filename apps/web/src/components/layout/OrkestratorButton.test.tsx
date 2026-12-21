@@ -70,6 +70,43 @@ describe("OrkestratorButton", () => {
     expect(titleIn("toolbar")).toBeNull();
   });
 
+  test("only the full sidebar row shows the totals and describes itself with them", () => {
+    const totals = "2 machines · 5 environments";
+    renderInCommand(
+      <>
+        <div data-testid="full-row">
+          <OrkestratorButton sidebar subtitle={totals} />
+        </div>
+        <div data-testid="compact-sidebar">
+          <OrkestratorButton sidebar compact subtitle={totals} />
+        </div>
+        <div data-testid="toolbar">
+          <OrkestratorButton compact subtitle={totals} />
+        </div>
+        <div data-testid="bare-row">
+          <OrkestratorButton sidebar />
+        </div>
+      </>,
+    );
+    const buttonIn = (id: string) => screen.getByTestId(id).querySelector("button")!;
+    const full = buttonIn("full-row");
+    expect(full.textContent).toBe(`Orkestrator${totals}`);
+    expect(full.getAttribute("aria-description")).toBe(totals);
+    expect(full.getAttribute("aria-label")).toBe("Orkestrator");
+    // The full row's 32px icon slot, matching a repository heading's icon.
+    expect(full.querySelector("img")!.parentElement!.className).toContain("size-8");
+    for (const id of ["compact-sidebar", "toolbar"]) {
+      const button = buttonIn(id);
+      expect(button.textContent).toBe("");
+      expect(button.getAttribute("aria-description")).toBeNull();
+      expect(button.querySelector("img")!.parentElement!.className).toContain("size-5");
+    }
+    // Without totals the row is just its name, with no empty second line.
+    const bare = buttonIn("bare-row");
+    expect(bare.textContent).toBe("Orkestrator");
+    expect(bare.getAttribute("aria-description")).toBeNull();
+  });
+
   test("clicked inside another node's workspace, it opens Orkestrator on the command node", () => {
     const leafClient = new FakeNodeClient({ nodeId: LEAF });
     windowScope.open({ role: "leaf", client: leafClient });

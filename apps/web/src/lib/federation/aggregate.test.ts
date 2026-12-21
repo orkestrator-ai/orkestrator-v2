@@ -12,6 +12,7 @@ import {
   duplicateMachineColors,
   filterMachines,
   isMachineFilterActive,
+  orkestratorSubtitle,
   shownMachineIds,
   toggleMachineFilter,
   type MachineView,
@@ -105,7 +106,84 @@ const laptop = machine("laptop", "MacBook Pro", {
   environmentsByProject: new Map([["p9", [environment("bk_laptop", "env-9", "p9")]]]),
 });
 
+function totals(
+  machines: MachineView[],
+  localCount: number,
+  extra: { localComplete?: boolean; rosterKnown?: boolean } = {},
+): string | undefined {
+  return orkestratorSubtitle({
+    machines,
+    localCount,
+    localComplete: extra.localComplete ?? true,
+    rosterKnown: extra.rosterKnown ?? true,
+  });
+}
+
 describe("aggregate projections", () => {
+  test("Orkestrator counts the local list once, other machines' known rows and no project homes", () => {
+    const leaf = machine("leaf", "Leaf", {
+      environmentsByProject: new Map([
+        ["p1", [environment("bk_leaf", "home", "p1", { isProjectHome: true })]],
+        ["p2", [environment("bk_leaf", "env-1", "p2")]],
+      ]),
+    });
+    const empty = machine("empty", "Empty");
+    // The offline laptop was read before: its cached row is its last known list.
+    expect(totals([mini, vps, laptop, leaf, empty], 1)).toBe("5 machines · 4 environments");
+    expect(totals([leaf], 1)).toBe("2 machines · 2 environments");
+    // A loaded empty machine and a loaded empty local list are an exact zero.
+    expect(totals([empty], 0)).toBe("2 machines · 0 environments");
+    expect(totals([], 0)).toBe("1 machine · 0 environments");
+  });
+
+  test("Orkestrator never states an exact environment total while a machine is unread", () => {
+    const remoteWithOne = machine("leaf", "Leaf", {
+      environmentsByProject: new Map([["p2", [environment("bk_leaf", "env-1", "p2")]]]),
+    });
+    for (const transport of ["connected", "connecting", "unreachable"] as const) {
+      const unread = machine("unread", "Unread", { transport, loadedAt: null });
+      // Nothing known yet: no zero.
+      expect(totals([unread], 0)).toBe("2 machines");
+      // Something known: a lower bound, never the total.
+      expect(totals([unread], 2)).toBe("2 machines · 2+ environments");
+      expect(totals([unread, remoteWithOne], 0)).toBe("3 machines · 1+ environments");
+    }
+    // Reading it restores the exact total, zero included.
+    expect(totals([machine("unread", "Unread")], 0)).toBe("2 machines · 0 environments");
+  });
+
+  test("Orkestrator marks a pending or failed local list as a lower bound", () => {
+    const remoteWithOne = machine("leaf", "Leaf", {
+      environmentsByProject: new Map([["p2", [environment("bk_leaf", "env-1", "p2")]]]),
+    });
+    expect(totals([remoteWithOne], 0, { localComplete: false })).toBe(
+      "2 machines · 1+ environments",
+    );
+    expect(totals([remoteWithOne], 2, { localComplete: false })).toBe(
+      "2 machines · 3+ environments",
+    );
+    expect(totals([], 0, { localComplete: false })).toBe("1 machine");
+    expect(totals([remoteWithOne], 2)).toBe("2 machines · 3 environments");
+  });
+
+  test("Orkestrator shows a truncated machine's rows as a lower bound", () => {
+    const capped = machine("big", "Big", {
+      truncated: true,
+      environmentsByProject: new Map([
+        ["p1", [environment("bk_big", "env-1", "p1"), environment("bk_big", "env-2", "p1")]],
+      ]),
+    });
+    expect(totals([capped], 1)).toBe("2 machines · 3+ environments");
+    expect(totals([{ ...capped, truncated: false }], 1)).toBe("2 machines · 3 environments");
+  });
+
+  test("Orkestrator drops the machine count until the roster is known", () => {
+    expect(totals([], 0, { rosterKnown: false })).toBeUndefined();
+    expect(totals([], 3, { rosterKnown: false })).toBe("3+ environments");
+    expect(totals([vps], 1, { rosterKnown: false })).toBe("2+ environments");
+    expect(totals([vps], 1)).toBe("2 machines · 2 environments");
+  });
+
   test("activity puts attention first and breaks ties deterministically", () => {
     const rows = activityRows([mini, vps, laptop]);
     expect(rows.map((row) => `${row.environment.ref.backendId}/${row.environment.name}`)).toEqual([

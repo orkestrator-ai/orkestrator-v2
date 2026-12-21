@@ -19,6 +19,7 @@ import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { accepted, piCommandQualificationFailures } from "./pi-commands-verdict.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const authFile = process.env.PI_PROBE_AUTH_FILE ?? join(homedir(), ".pi", "agent", "auth.json");
@@ -178,6 +179,30 @@ async function transcriptText(id) {
   return JSON.stringify(body);
 }
 
+async function assistantRows(id) {
+  const { body } = await call(`/session/${id}/messages`);
+  return (body?.messages ?? []).filter((row) => row.role === "assistant").length;
+}
+
+/**
+ * A literal (uninterpreted) prompt is a model turn of its own. It counts as
+ * proof only once the bridge accepted it and a new assistant reply appeared:
+ * a refused prompt, or an idle session with no new rows, proves nothing.
+ */
+async function literalTurn(id, prompt, requestId) {
+  const before = await assistantRows(id);
+  const sent = await post(`/session/${id}/prompt`, {
+    prompt,
+    requestId,
+    allowProviderCommands: false,
+  });
+  if (!accepted(sent.status))
+    throw new Error(`literal prompt ${requestId} was refused: ${sent.status}`);
+  await waitFor(async () => (await assistantRows(id)) > before, 180_000, `${requestId} reply`);
+  await idle(id);
+  return { dispatch: sent.status, newAssistantRows: (await assistantRows(id)) - before };
+}
+
 function selection(rows, name, args) {
   const row = rows.find((candidate) => candidate.name === name);
   if (!row) throw new Error(`${name} is not listed`);
@@ -309,28 +334,21 @@ try {
   const literalId = literalSession.body.id;
   await post(`/session/${literalId}/attach`, {});
   const extBefore = readMarker("ext");
-  sent = await post(`/session/${literalId}/prompt`, {
-    prompt: "/probe-ext literal-arg",
-    requestId: "probe-literal-ext",
-    allowProviderCommands: false,
-  });
-  await idle(literalId);
+  const literalExtension = await literalTurn(
+    literalId,
+    "/probe-ext literal-arg",
+    "probe-literal-ext",
+  );
   const literalExtensionRan = readMarker("ext") !== extBefore;
-  sent = await post(`/session/${literalId}/prompt`, {
-    prompt: "/probe-tpl omega",
-    requestId: "probe-literal-tpl",
-    allowProviderCommands: false,
-  });
-  await idle(literalId);
+  const literalTemplate = await literalTurn(literalId, "/probe-tpl omega", "probe-literal-tpl");
   const literalTranscript = JSON.parse(await transcriptText(literalId));
   result.literal = {
-    dispatch: sent.status,
+    dispatch: [literalExtension.dispatch, literalTemplate.dispatch],
     extensionRan: literalExtensionRan,
     templateExpanded: JSON.stringify(literalTranscript).includes(NONCE.template),
     // An extension command is handled without a model turn; literal text is
-    // a model turn of its own.
-    assistantRows: (literalTranscript.messages ?? []).filter((row) => row.role === "assistant")
-      .length,
+    // a model turn of its own, so each literal prompt adds a reply.
+    newAssistantRows: [literalExtension.newAssistantRows, literalTemplate.newAssistantRows],
   };
   // Control: the same typed text, interpreted, does expand in a fresh session.
   const controlSession = await post("/session/create", {
@@ -340,10 +358,11 @@ try {
   });
   const controlId = controlSession.body.id;
   await post(`/session/${controlId}/attach`, {});
-  await post(`/session/${controlId}/prompt`, {
+  const control = await post(`/session/${controlId}/prompt`, {
     prompt: "/probe-tpl omega",
     requestId: "probe-control-tpl",
   });
+  if (!accepted(control.status)) throw new Error(`control prompt was refused: ${control.status}`);
   await idle(controlId);
   result.literal.typedInterpretedControlExpanded = (await transcriptText(controlId)).includes(
     `${NONCE.template}:omega`,
@@ -398,23 +417,24 @@ try {
       (row) => row.name === "/probe-tpl",
     ),
   };
-  // A selection of the removed command is refused, nothing sent.
+  // A selection of the removed command is refused as unavailable, nothing
+  // sent. Any other 422 (a prompt refusal) is not this proof.
+  const rowsBeforeStale = await assistantRows(id);
   sent = await post(`/session/${id}/prompt`, {
     prompt: "/probe-tpl stale",
     requestId: "probe-stale",
     command: selection(rows, "/probe-tpl", "stale"),
   });
-  result.staleSelection = { dispatch: sent.status, kind: sent.body?.kind };
-  if (
-    !result.template.nonceWithArgumentInReply ||
-    result.literal.extensionRan ||
-    result.literal.templateExpanded ||
-    !result.literal.typedInterpretedControlExpanded ||
-    !result.refreshMidTurn.turnCompleted ||
-    !result.refreshMidTurn.addedListedAfterTurn ||
-    result.refreshIdle.removedStillListed ||
-    sent.status !== 422
-  ) {
+  await sleep(2_000);
+  const statusAfterStale = (await call(`/session/${id}/status`)).body?.status;
+  result.staleSelection = {
+    dispatch: sent.status,
+    kind: sent.body?.kind,
+    statusAfter: statusAfterStale,
+    newAssistantRows: (await assistantRows(id)) - rowsBeforeStale,
+  };
+  result.failures = piCommandQualificationFailures(result);
+  if (result.failures.length > 0) {
     throw new Error("Pi command qualification failed");
   }
 } catch (error) {

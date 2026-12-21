@@ -8,7 +8,8 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { LazyRestartBackendDialog } from "@/components/layout/LazyConfirmationDialogs";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
+import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { toast } from "sonner";
 import {
   Container,
@@ -88,6 +89,11 @@ import {
   type EnvironmentRowFacts,
   type EnvironmentRowModel,
 } from "./environment-row-model";
+
+// Shown only once Restart is chosen, so it loads then (startup closure, WEB-9).
+const LazyRestartBackendDialog = lazyWithPreload(
+  async () => (await import("@/components/RestartBackendDialog")).RestartBackendDialog,
+);
 
 /** Below this width the row shows an explicit actions button; a right-click
  *  context menu is not reachable on touch. Matches Tailwind's `md` breakpoint. */
@@ -906,17 +912,26 @@ export function EnvironmentRow({
         </ContextMenuContent>
       </ContextMenu>
       {restartOpen && (
-        <LazyRestartBackendDialog
-          name={model.displayName}
-          machine={facts.machine?.name}
-          target={model.isLocal ? "local" : "container"}
-          disabled={model.menu.restartDisabled}
-          onCancel={() => setRestartOpen(false)}
-          onConfirm={() => {
-            setRestartOpen(false);
-            actions.restart();
-          }}
-        />
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              isLoading={LazyRestartBackendDialog.isLoading}
+              onCancel={() => setRestartOpen(false)}
+            />
+          }
+        >
+          <LazyRestartBackendDialog
+            name={model.displayName}
+            machine={facts.machine?.name}
+            target={model.isLocal ? "local" : "container"}
+            disabled={model.menu.restartDisabled}
+            onCancel={() => setRestartOpen(false)}
+            onConfirm={() => {
+              setRestartOpen(false);
+              actions.restart();
+            }}
+          />
+        </LazyLoadBoundary>
       )}
       <EnvironmentDeleteDialog
         open={deleteOpen}

@@ -486,6 +486,7 @@ export const AgentNativeTab = memo(function AgentNativeTab(props: AgentNativeTab
                     void lockAndResume(platform);
                   },
                 })}
+            mentionHomeDirectory={props.mentionHomeDirectory ?? false}
             {...(props.coordinatorProjectId ? { projectId: props.coordinatorProjectId } : {})}
             {...(props.coordinatorWorkspacePath
               ? { workspacePath: props.coordinatorWorkspacePath }

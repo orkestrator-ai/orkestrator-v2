@@ -4,13 +4,11 @@ import { createLogger } from "@/lib/logger";
 import { parseActionRequestRow, type NodeActionRequestNotice } from "./action-request-rows";
 import { listNodeActionRequests, portalStore, type NodeActionRequestView } from "./portal-store";
 
-export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
+import { actionKey, NODE_ACTION_REQUESTS_CHANGED_EVENT } from "./action-request-key";
+
+export { actionKey, NODE_ACTION_REQUESTS_CHANGED_EVENT } from "./action-request-key";
 
 const log = createLogger("web.federation");
-
-export function actionKey(request: Pick<NodeActionRequestView, "owner" | "requestId">): string {
-  return JSON.stringify([request.owner, request.requestId]);
-}
 
 /** A request this window cannot review, with the machine that holds it. */
 export type ActionRequestNotice = NodeActionRequestNotice &

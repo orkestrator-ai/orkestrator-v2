@@ -1337,3 +1337,14 @@ export function stripCoordinatorContext(text: string): string {
   if (end === -1) return text;
   return text.slice(end + COORDINATOR_CONTEXT_CLOSE_TAG.length).replace(/^\s+/, "");
 }
+
+/** The approval owner captures these facts. No worktree paths leave the probe. */
+export interface EnvironmentDeletionPreview {
+  running: boolean;
+  uncommitted: boolean | null;
+  openPr: boolean;
+  /** A target that could not be verified is listed but never acted on. */
+  unavailable?: string;
+}
+
+export const MAX_ENVIRONMENT_DELETIONS = 64;

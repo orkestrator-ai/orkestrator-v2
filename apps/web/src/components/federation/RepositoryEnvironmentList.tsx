@@ -25,7 +25,11 @@ import { SortableProjectFolder } from "@/components/sidebar/SortableProjectFolde
 import { SortableEnvironmentRowFrame } from "@/components/sidebar/EnvironmentRowFrame";
 import { SidebarDragOverlay, type SidebarDragItem } from "@/components/sidebar/SidebarDragOverlay";
 import { SidebarEmptyState } from "@/components/sidebar/SidebarEmptyState";
-import { isMachineWritable, type MachineView } from "@/lib/federation/aggregate";
+import {
+  isMachineWritable,
+  machineEnvironmentSubtitle,
+  type MachineView,
+} from "@/lib/federation/aggregate";
 import {
   byMachineDropTarget,
   manualOrderAfterDrop,
@@ -77,10 +81,6 @@ import { UnknownOutcomesNotice } from "./UnknownOutcomesNotice";
 import { newFederatedEnvironment } from "./useFederatedEnvironmentActions";
 import { repositoryCollapseKey } from "./useRevealMachineProject";
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 function reportLayoutError(error: unknown): void {
   toast.error("Could not save the sidebar order", {
     description: error instanceof Error ? error.message : String(error),
@@ -89,9 +89,7 @@ function reportLayoutError(error: unknown): void {
 
 /** "2 machines · 5 environments", or only the machines while it has no environments. */
 export function repositorySubtitle(machineCount: number, environmentCount: number): string {
-  return environmentCount === 0
-    ? plural(machineCount, "machine")
-    : `${plural(machineCount, "machine")} · ${plural(environmentCount, "environment")}`;
+  return machineEnvironmentSubtitle(machineCount, environmentCount || null);
 }
 
 /**

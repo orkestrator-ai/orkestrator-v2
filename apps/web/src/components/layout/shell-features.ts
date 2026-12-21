@@ -2,8 +2,8 @@
  * The shell features that load on demand behind their triggers (plan item
  * 3003, LA-7): the files panel, the bug-report sheet, and the host folder,
  * project copy and GitHub sign-in dialogs, joined later by the Add project
- * dialog and the confirmation dialogs behind menu choices (delete project,
- * add to folder, restart backend, bulk restart; `LazyConfirmationDialogs.tsx`).
+ * dialog and the confirmation dialogs behind menu choices (delete project and
+ * the coordinator's restart backend; `LazyConfirmationDialogs.tsx`).
  * Each `Lazy*` wrapper imports this one module, so they are one dynamic chunk
  * rather than one each.
  *
@@ -26,6 +26,4 @@ export { FilesPanel } from "@/components/files-panel/FilesPanel";
 export { GitHubCliSetup } from "@/components/github/GitHubCliSetup";
 export { HostPathPickerDialog } from "@/components/host-path/HostPathPickerDialog";
 export { RestartBackendDialog } from "@/components/RestartBackendDialog";
-export { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
 export { DeleteProjectDialog } from "@/components/projects/DeleteProjectDialog";
-export { BulkRestartDialog } from "@/components/sidebar/BulkRestartDialog";

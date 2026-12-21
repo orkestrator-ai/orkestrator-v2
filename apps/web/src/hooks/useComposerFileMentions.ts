@@ -7,8 +7,7 @@ import { useFileSearch } from "./useFileSearch";
 const NO_ENVIRONMENTS: EnvironmentMentionScope = { projectId: undefined };
 
 /**
- * The `@` menu of a composer: workspace files, plus the other environments of
- * `environmentScope.projectId` when one is given.
+ * Workspace files with the project's other environments or the home directory.
  */
 export function useComposerFileMentions(
   containerId: string | undefined,
@@ -17,7 +16,10 @@ export function useComposerFileMentions(
 ) {
   const [open, setOpen] = useState(false);
   const fileSearch = useFileSearch(containerId, worktreePath, open, "composer");
-  const searchMentions = useEnvironmentMentionSearch(fileSearch.searchFiles, environmentScope);
+  const searchMentions = useEnvironmentMentionSearch(fileSearch.searchFiles, {
+    ...environmentScope,
+    homeDirectory: environmentScope.homeDirectory === true && open,
+  });
   const mentions = useFileMentions({
     searchFiles: searchMentions,
     openState: { open, setOpen },

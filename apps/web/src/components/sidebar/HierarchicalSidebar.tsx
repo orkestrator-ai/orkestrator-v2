@@ -40,7 +40,6 @@ import { SortableProjectFolder } from "./SortableProjectFolder";
 import { SidebarRootDropZone } from "./SidebarRootDropZone";
 import { LazyAddProjectDialog } from "@/components/projects/LazyAddProjectDialog";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
-import { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
 import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import { toast } from "sonner";
 import {
@@ -100,7 +99,6 @@ import {
   isSelectedEnvironmentReachable,
   type SelectedEnvironment,
 } from "@/lib/federation/selected-environments";
-import { BulkRestartDialog } from "./BulkRestartDialog";
 import { applySidebarModifierSelection } from "@/lib/sidebar-selection";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import {
@@ -163,6 +161,14 @@ const selectPortalRosterKnown = (state: PortalState) =>
   state.rosterKnown === true || state.unsupported;
 const LazyRepositorySettings = lazyWithPreload(
   async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
+);
+// Each of these shows only once its action is chosen, so it loads then (startup
+// closure, WEB-9).
+const LazyAddToFolderDialog = lazyWithPreload(
+  async () => (await import("@/components/projects/AddToFolderDialog")).AddToFolderDialog,
+);
+const LazyBulkRestartDialog = lazyWithPreload(
+  async () => (await import("./BulkRestartDialog")).BulkRestartDialog,
 );
 
 /**
@@ -1633,19 +1639,31 @@ export function HierarchicalSidebar() {
       />
 
       {/* Add to Folder Dialog */}
-      <AddToFolderDialog
-        open={folderDialogProject !== null}
-        onOpenChange={(open) => {
-          if (!open) setFolderDialogProjectId(null);
-        }}
-        projectName={folderDialogProject?.name ?? ""}
-        currentFolder={folderDialogProject?.folder ?? null}
-        existingFolders={projectFolderNames}
-        onSubmit={async (folderName) => {
-          if (!folderDialogProject) return;
-          await handleAddToFolder(folderDialogProject.id, folderName);
-        }}
-      />
+      {/* Once loaded it stays mounted, so closing it keeps its exit animation. */}
+      {(folderDialogProject !== null || LazyAddToFolderDialog.isLoaded()) && (
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              isLoading={LazyAddToFolderDialog.isLoading}
+              onCancel={() => setFolderDialogProjectId(null)}
+            />
+          }
+        >
+          <LazyAddToFolderDialog
+            open={folderDialogProject !== null}
+            onOpenChange={(open) => {
+              if (!open) setFolderDialogProjectId(null);
+            }}
+            projectName={folderDialogProject?.name ?? ""}
+            currentFolder={folderDialogProject?.folder ?? null}
+            existingFolders={projectFolderNames}
+            onSubmit={async (folderName) => {
+              if (!folderDialogProject) return;
+              await handleAddToFolder(folderDialogProject.id, folderName);
+            }}
+          />
+        </LazyLoadBoundary>
+      )}
 
       {/* Create Environment Dialog */}
       <LazyCreateEnvironmentFlowDialog
@@ -1659,16 +1677,25 @@ export function HierarchicalSidebar() {
       />
 
       {bulkRestartTargets && (
-        <BulkRestartDialog
-          targets={bulkRestartTargets}
-          showMachines={bulkRestartTargets.some((entry) => entry.remote)}
-          thisMachineName={boundMachineView?.name}
-          onCancel={() => setBulkRestartTargets(null)}
-          onConfirm={(targets) => {
-            setBulkRestartTargets(null);
-            void selection.restartSelected(targets);
-          }}
-        />
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              isLoading={LazyBulkRestartDialog.isLoading}
+              onCancel={() => setBulkRestartTargets(null)}
+            />
+          }
+        >
+          <LazyBulkRestartDialog
+            targets={bulkRestartTargets}
+            showMachines={bulkRestartTargets.some((entry) => entry.remote)}
+            thisMachineName={boundMachineView?.name}
+            onCancel={() => setBulkRestartTargets(null)}
+            onConfirm={(targets) => {
+              setBulkRestartTargets(null);
+              void selection.restartSelected(targets);
+            }}
+          />
+        </LazyLoadBoundary>
       )}
 
       {/* Bulk Delete Confirmation Dialog */}

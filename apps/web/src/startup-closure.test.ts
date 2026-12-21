@@ -26,6 +26,12 @@ const ON_DEMAND_MODULES = [
   "components/bug-report/BugReportSheet.tsx",
   "components/debug-build/DebugBuildDialog.tsx",
   "components/federation/ProjectCopyDialog.tsx",
+  // Sidebar and row dialogs shown only once their action is chosen.
+  "components/projects/AddToFolderDialog.tsx",
+  "components/sidebar/BulkRestartDialog.tsx",
+  "components/RestartBackendDialog.tsx",
+  // Classifies a failed design-file open; the open loads it only on failure.
+  "lib/design-failure.ts",
   // Node action review dialogs show only while such a request is pending.
   "components/federation/AgentsMdApprovalDialog.tsx",
   "components/federation/RootChangesApprovalDialog.tsx",
@@ -178,8 +184,16 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-account-platforms.ts` took the accounts module off the startup path
  * (measured with the home-delegation branch it was repaired on, on main at
  * 319aa7682: 888 modules and 7,609,902 bytes).
+ * Main at 689ae27c2 measured 892 modules and 7,658,724 bytes, over both: the
+ * alert observer and its store, the action-request watcher and the bulk and
+ * backend restart dialogs had joined the graph. Loading the Add to folder,
+ * Restart selected and Restart backend dialogs when first chosen, and the
+ * design failure classifier only when a design-file open fails, left 887
+ * modules and 7,644,410 bytes with the Orkestrator row totals branch it was
+ * repaired on; the budget is that figure plus one module, the bytes rounded
+ * up to the next 10,000.
  */
-const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
+const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

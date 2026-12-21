@@ -187,8 +187,8 @@ export function createTestAdmission(
     )
   )
     throw new Error("Invalid validation resource declarations");
-  // Constituents of one command may share its exclusive resources with each
-  // other, but not with any other command/worktree's admission cohort.
+  // Automatic admission allows constituents of one command to share its
+  // exclusive resources only within their own cohort.
   const cohort = randomUUID();
   const scheduler = createHostTestScheduler({
     directory: env.ORKESTRATOR_TEST_SCHEDULER_DIR,
@@ -285,7 +285,6 @@ export function createTestAdmission(
   type AdmissionJob = {
     state: "queued" | "running";
     queueReason?: string;
-    resourceBlocked?: boolean;
   };
   const jobs = new Map<string, AdmissionJob>();
   const channel = env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE;
@@ -336,8 +335,6 @@ export function createTestAdmission(
         queueReason,
         runNowEpoch,
         runNowAcceptedEpoch,
-        resourceBlocked:
-          jobs.size > 0 && Array.from(jobs.values()).every((job) => job.resourceBlocked),
         heartbeat: now,
         executionMs: Math.floor(executionMs),
         queuedMs: Math.floor(queuedMs),
@@ -427,19 +424,20 @@ export function createTestAdmission(
           if (
             !cancelled &&
             status.state === "queued" &&
-            !status.blockedOn.length &&
             runNowPath &&
             !Array.from(jobs.values()).some((job) => job.state === "running") &&
             (deadline === undefined || now() < deadline) &&
             now() - queuedAt < queueTimeout &&
-            hasValidationRunNowRequest(fs, runNowPath, runNowEpoch) &&
+            // A click in the worker's local queue also covers the first
+            // host admission. Later groups require a fresh click.
+            (hasValidationRunNowRequest(fs, runNowPath, runNowEpoch) ||
+              (runNowEpoch === 1 && hasValidationRunNowRequest(fs, runNowPath, 0))) &&
             scheduler.forceAdmit(id)
           ) {
             runNowAcceptedEpoch = runNowEpoch;
             status = scheduler.poll(id);
           }
           job.queueReason = status.queueReason;
-          job.resourceBlocked = status.blockedOn.length > 0;
           if (status.state === "running") {
             // Ordinary admission also ends this queue wait. A Run request for
             // this epoch cannot spill over into another group.

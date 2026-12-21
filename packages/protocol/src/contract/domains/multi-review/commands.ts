@@ -102,8 +102,8 @@ export const stopReviewValidationCommandCommand = defineCommand({
 });
 
 /**
- * Overrides local or host capacity budgets for a queued command. Shared
- * resources and prerequisites still apply.
+ * Overrides local and host budgets and resource conflicts for one queued
+ * command. Prerequisites still apply.
  */
 export const runReviewValidationCommandNowCommand = defineCommand({
   domain: multiReviewDomain,

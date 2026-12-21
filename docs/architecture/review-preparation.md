@@ -332,10 +332,12 @@ between grant and prompt, successful submission, and provider recreation.
 
 Commands with satisfied prerequisites can overlap. `changed`-scope commands are
 admitted first, so the change's own result exists even when an unrelated suite
-later stalls or the host runs out of capacity; the rest keep plan order. The initial concurrency
-budget is two: weight-one commands can run together, while internally parallel
+later stalls or the host runs out of capacity; the rest keep plan order. The automatic concurrency
+budget is four: weight-one commands can run together, while internally parallel
 or memory-heavy commands use weight two. Overlapping resource names serialize;
-`*` reserves the runner exclusively. Discovery must explicitly assess parallel
+`*` reserves the runner exclusively. Selecting Run on a queued command
+overrides these limits and host capacity and resource checks for that command.
+Prerequisites still apply. Discovery must explicitly assess parallel
 safety rather than infer it from a command's name.
 
 A failed prerequisite skips its dependants with an explicit reason. Independent

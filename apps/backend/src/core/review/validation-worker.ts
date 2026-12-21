@@ -4,6 +4,8 @@ import {
   HOST_TEST_SCHEDULER_SOURCE,
   TEST_SCHEDULING_POLICY_SOURCE,
   hasValidationRunNowRequest,
+  VALIDATION_RUN_NOW_MS,
+  VALIDATION_RUN_NOW_STARTUP_MS,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
@@ -46,7 +48,7 @@ const hasRunNowRequest = (${hasValidationRunNowRequest.toString()});
 const runNowPath = index => path.join(directory, "scheduler-" + index + ".json${VALIDATION_RUN_NOW_SUFFIX}");
 // Control-only metadata travels in the same atomic snapshot as the results.
 // Epoch zero is for this worker. A cooperative child advertises its own epoch.
-const admission = run.results.map(() => ({ epoch: 0, resourceBlocked: false }));
+const admission = run.results.map(() => ({ epoch: 0 }));
 const lockPath = path.join(path.dirname(directory), ".validation-lock");
 const active = new Map();
 const createScheduler = (${HOST_TEST_SCHEDULER_SOURCE});
@@ -287,7 +289,6 @@ async function execute(cmd, index, readyAt) {
             Date.now() - hostQueuedAt < QUEUE_TIMEOUT_MS &&
             hasRunNowRequest(fs, runNowPath(index), 0)) scheduler.forceAdmit(ticket);
         const status = scheduler.poll(ticket);
-        admission[index].resourceBlocked = status.blockedOn.length > 0;
         result.queueReason = status.queueReason;
         // Publish the queued state together with its reason, never before it.
         if (!published) {
@@ -428,7 +429,6 @@ async function execute(cmd, index, readyAt) {
         admission[index] = {
           epoch: Number.isSafeInteger(value.runNowEpoch) && value.runNowEpoch > 0 ? value.runNowEpoch : -1,
           acceptedEpoch: Number.isSafeInteger(value.runNowAcceptedEpoch) ? value.runNowAcceptedEpoch : undefined,
-          resourceBlocked: value.resourceBlocked === true,
         };
         result.status = value.state === "queued" ? "queued" : "running";
         result.durationMs = value.executionMs;
@@ -746,8 +746,7 @@ async function main() {
         // flooding the host queue. Two heavy or four light commands at once.
         const overBudget = jobs.reduce((sum, job) => sum + job.weight, 0) + cmd.weight > LOCAL_WEIGHT_BUDGET;
         const blockers = jobs.filter(job => conflicts(cmd, job.cmd)).map(job => job.cmd.id);
-        admission[index].resourceBlocked = blockers.length > 0;
-        if (blockers.length || (overBudget && !hasRunNowRequest(fs, runNowPath(index), 0))) {
+        if ((blockers.length || overBudget) && !hasRunNowRequest(fs, runNowPath(index), 0)) {
           const result = run.results[index];
           result.status = "queued";
           result.queuedMs = Date.now() - readyAt.get(index);
@@ -1017,7 +1016,6 @@ async function main() {
     const status = () => current.run.results[index]?.status;
     const active = () => ["planned", "running"].includes(current.run.status);
     const admission = () => current.admission?.[index];
-    const resourceHeld = "An exclusive resource is still in use. See the command's queue reason.";
     if (active() && status() === "pending") {
       return refuseRunNow("Run is available once the command is waiting for capacity.");
     }
@@ -1025,11 +1023,14 @@ async function main() {
       if (current.runNowVersion !== 2 || !Number.isSafeInteger(admission()?.epoch) || admission().epoch < 0) {
         return refuseRunNow("This validation runner does not support Run. The command is still queued.");
       }
-      if (admission().resourceBlocked) return refuseRunNow(resourceHeld);
       const epoch = admission().epoch;
-      const expiresAt = Date.now() + 5000;
-      // Readers see a complete request or none. A stale request cannot apply
-      // to the next cooperative group or after the control wait expires.
+      const confirmBy = Date.now() + ${VALIDATION_RUN_NOW_MS};
+      // A startup request (epoch zero) outlives the confirmation: the worker
+      // starts the command at once, but a cooperative suite reaches its first
+      // host admission only after its own setup. Readers see a complete
+      // request or none. A request cannot apply to a later cooperative group:
+      // epoch zero covers only the first, and positive epochs one queue wait.
+      const expiresAt = epoch === 0 ? Date.now() + ${VALIDATION_RUN_NOW_STARTUP_MS} : confirmBy;
       const request = path.join(directory, "scheduler-" + index + ".json${VALIDATION_RUN_NOW_SUFFIX}");
       const temp = request + "." + process.pid;
       fs.writeFileSync(temp, epoch + ":" + expiresAt, { mode: 0o600, flag: "wx" });
@@ -1037,13 +1038,14 @@ async function main() {
       finally { fs.rmSync(temp, { force: true }); }
       const waiting = () => active() && status() === "queued" &&
         !(epoch > 0 && admission()?.acceptedEpoch === epoch);
-      while (waiting() && Date.now() < expiresAt + 750) {
+      while (waiting() && Date.now() < confirmBy + 750) {
         await new Promise(resolve => setTimeout(resolve, 100));
         current = readRecord();
       }
       if (waiting()) {
-        return refuseRunNow(admission()?.resourceBlocked ? resourceHeld :
-          "Run could not confirm admission. The command is still queued.");
+        // A refused Run must not start the command later on its own.
+        fs.rmSync(request, { force: true });
+        return refuseRunNow("Run could not confirm admission. The command is still queued.");
       }
     }
     process.stdout.write(JSON.stringify(current.run));

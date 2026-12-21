@@ -163,22 +163,41 @@ export const REVIEW_VALIDATION_DISCOVERY_FOCUSED_PATH_GUIDANCE =
   "For changed-scope tests, confirm the target revision used for the review before inventorying paths. A local branch with the same name may be stale. Use the review's target revision and the final head to resolve the relevant test paths during discovery. Put the exact test paths directly in each focused command. Never use command substitution to populate test paths at execution time: an empty selection can turn a focused command into full discovery.";
 
 /**
- * Official discovery prose after the signature. Legacy transcripts and test
- * fixtures may be truncated; they still match when they are an exact prefix of
- * this body or of {@link LEGACY_REVIEW_VALIDATION_DISCOVERY_PROMPT_BODIES}.
+ * The official body before step 5 mentioned the manual queue override. It
+ * stays recognized for transcripts that recorded it.
  */
-export const REVIEW_VALIDATION_DISCOVERY_PROMPT_BODY_AFTER_SIGNATURE =
+const PRE_OVERRIDE_DISCOVERY_PROMPT_BODY =
   PRE_PROVISIONING_DISCOVERY_PROMPT_BODY.replace(
     DISCOVERY_STEP_FIVE,
     `${REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE}${DISCOVERY_STEP_FIVE}`,
   ) + `\n\n${REVIEW_VALIDATION_DISCOVERY_FOCUSED_PATH_GUIDANCE}`;
 
 /**
+ * Step 5's serialization sentence. Earlier bodies keep the original wording
+ * verbatim; only the current body names the manual override.
+ */
+const SERIALIZE_SENTENCE = "Commands with the same resource serialize.";
+export const REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE =
+  "Commands with the same resource serialize unless the user manually overrides the queue.";
+
+/**
+ * Official discovery prose after the signature. Legacy transcripts and test
+ * fixtures may be truncated; they still match when they are an exact prefix of
+ * this body or of {@link LEGACY_REVIEW_VALIDATION_DISCOVERY_PROMPT_BODIES}.
+ */
+export const REVIEW_VALIDATION_DISCOVERY_PROMPT_BODY_AFTER_SIGNATURE =
+  PRE_OVERRIDE_DISCOVERY_PROMPT_BODY.replace(
+    SERIALIZE_SENTENCE,
+    REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE,
+  );
+
+/**
  * Earlier official bodies, kept so unframed transcripts recorded before the
- * change-scoped selection guidance or the provisioning guidance was added are
- * still recognized.
+ * change-scoped selection guidance, the provisioning guidance or the manual
+ * override wording was added are still recognized. Never edit one in place.
  */
 const LEGACY_REVIEW_VALIDATION_DISCOVERY_PROMPT_BODIES: readonly string[] = [
+  PRE_OVERRIDE_DISCOVERY_PROMPT_BODY,
   PRE_PROVISIONING_DISCOVERY_PROMPT_BODY,
   ` Usually one batched inventory read and one targeted read of task definitions are sufficient. Stop as soon as you know the required entrypoints and their prerequisites. Do not review implementation correctness, read application/test bodies merely to understand the change, inspect full commit history, or repeat repository-wide scans. Read source only when it defines a validation command or is essential to resolve a specific execution dependency. When parallel safety remains uncertain, mark the command exclusive and disclose the uncertainty instead of exhaustively tracing the codebase. Keep all discovery tool output bounded.
 

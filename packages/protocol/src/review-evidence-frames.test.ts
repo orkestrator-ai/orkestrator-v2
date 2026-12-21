@@ -8,6 +8,7 @@ import {
   REVIEW_VALIDATION_DISCOVERY_PROMPT_BODY_AFTER_SIGNATURE,
   REVIEW_VALIDATION_DISCOVERY_FOCUSED_PATH_GUIDANCE,
   REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE,
+  REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE,
   SYSTEM_INSTRUCTIONS_FRAME_CLOSE,
   SYSTEM_INSTRUCTIONS_FRAME_OPEN,
   escapeFramedEvidenceText,
@@ -83,6 +84,28 @@ describe("system instructions frame", () => {
     expect(stripSystemInstructions(`Visible.\n\n${wrapped}`)).toBe("Visible.");
   });
 });
+
+/** Recorded before the manual override wording; never derive it from current constants. */
+const PRE_PROVISIONING_BODY_THROUGH_STEP_FIVE = [
+  " Usually one batched inventory read and one targeted read of task definitions are sufficient. Stop as soon as you know the required entrypoints and their prerequisites. Do not review implementation correctness, read application/test bodies merely to understand the change, inspect full commit history, or repeat repository-wide scans. Read source only when it defines a validation command or is essential to resolve a specific execution dependency. When parallel safety remains uncertain, mark the command exclusive and disclose the uncertainty instead of exhaustively tracing the codebase. Keep all discovery tool output bounded.",
+  "",
+  "1. Inspect the current Git status and changes. Commit only relevant safe changes using the repository's commit conventions and hooks. Never skip hooks, force a clean tree, delete unrelated files, push, merge, rebase, reset, switch branches, or create a worktree. Do not implement features or fix validation failures. If unrelated or sensitive changes prevent a clean worktree, report the limitation.",
+  "2. Discover validation requirements afresh from the CURRENT repository. First read the repository's agent instructions — AGENTS.md (and CLAUDE.md or an equivalent) at the root and in the directories that contain changed paths, plus any testing guide they point to — and follow what they say about which tests, checks, and builds a given kind of change needs. Then use directory structure, changed paths, CI workflows, manifests, task definitions, toolchain configuration, and relevant scripts. Do not assume a language, package manager, fixed list of files, or that the codebase resembles an earlier review. Follow repository-specific test entrypoints. Do not infer that a command covers another merely from its name.",
+  "3. Select validation proportionate to the change. Produce at most 32 commands covering the tests, static checks, and build that the changed paths can affect, plus any repository-specific requirements. Some suites are only needed in some situations: when the repository instructions scope a suite to particular paths, platforms, or kinds of change, include it only when this change meets that condition, and omit suites for areas the change cannot affect (for example a documentation-only change does not need an unrelated app's test suite). Include the full relevant coverage when the instructions require it for every change, or when a change's reach is uncertain (shared configuration, dependencies, lockfiles, toolchain, or code shared across areas). Summarize deliberately omitted suites and why in one concise limitation. Do not RUN validation, install dependencies, inspect validation output, or perform the code review. Command execution, timing, artifact paths, and exit codes belong to the backend. A skipped requirement needs an explicit limitation; an empty plan requires a limitation.",
+  '4. Each command has a unique short id, a non-interactive shell command, a workspace-relative cwd (usually "."), and dependsOn listing prerequisite ids EARLIER in the array. Split independent work so it can run concurrently. Inspect what each selected stage actually runs before adding another command: if the full test stage already runs the production build, omit a separate build command instead of repeating it. Shared build prerequisites run once; avoid overlapping aggregate commands that repeat the same validation. List each command once: never plan the same command twice, such as a cold and a warm run or a confirmation rerun, because every command already runs exactly once against the committed snapshot and the backend records any repeat as covered by its first copy. Preserve necessary build/test dependencies and setup/cleanup semantics. Prefer a repository-owned one-shot lifecycle task for service-backed checks. Never place a foreground server/supervisor before its dependent tests in a sequential shell command: readiness output does not mean that the starter exits. Only when no repository-owned lifecycle task exists may tightly coupled setup, test, and cleanup use a shell trap, with explicit readiness, bounded waits, supervision, and cleanup.',
+  "5. resources names directories or shared services the command writes or consumes exclusively (for example a generated output directory, test database, or simulator). Commands with the same resource serialize. Use workspace: prefixes for workspace directories and services (for example workspace:dist);",
+].join("\n");
+
+/** Recorded before the manual override wording; never derive it from current constants. */
+const FULL_SUITE_BODY_THROUGH_STEP_FIVE = [
+  " Usually one batched inventory read and one targeted read of task definitions are sufficient. Stop as soon as you know the required entrypoints and their prerequisites. Do not review implementation correctness, read application/test bodies merely to understand the change, inspect full commit history, or repeat repository-wide scans. Read source only when it defines a validation command or is essential to resolve a specific execution dependency. When parallel safety remains uncertain, mark the command exclusive and disclose the uncertainty instead of exhaustively tracing the codebase. Keep all discovery tool output bounded.",
+  "",
+  "1. Inspect the current Git status and changes. Commit only relevant safe changes using the repository's commit conventions and hooks. Never skip hooks, force a clean tree, delete unrelated files, push, merge, rebase, reset, switch branches, or create a worktree. Do not implement features or fix validation failures. If unrelated or sensitive changes prevent a clean worktree, report the limitation.",
+  "2. Discover validation requirements afresh from the CURRENT repository: instructions, directory structure, changed paths, CI workflows, manifests, task definitions, toolchain configuration, and relevant scripts. Do not assume a language, package manager, fixed list of files, or that the codebase resembles an earlier review. Follow repository-specific test entrypoints. Do not infer that a command covers another merely from its name.",
+  "3. Produce at most 32 commands covering the relevant full tests, static checks, and build, plus any repository-specific requirements. Do not RUN validation, install dependencies, inspect validation output, or perform the code review. Command execution, timing, artifact paths, and exit codes belong to the backend. A skipped requirement needs an explicit limitation; an empty plan requires a limitation.",
+  '4. Each command has a unique short id, a non-interactive shell command, a workspace-relative cwd (usually "."), and dependsOn listing prerequisite ids EARLIER in the array. Split independent work so it can run concurrently. Inspect what each selected stage actually runs before adding another command: if the full test stage already runs the production build, omit a separate build command instead of repeating it. Shared build prerequisites run once; avoid overlapping aggregate commands that repeat the same validation. Preserve necessary build/test dependencies and setup/cleanup semantics. Prefer a repository-owned one-shot lifecycle task for service-backed checks. Never place a foreground server/supervisor before its dependent tests in a sequential shell command: readiness output does not mean that the starter exits. Only when no repository-owned lifecycle task exists may tightly coupled setup, test, and cleanup use a shell trap, with explicit readiness, bounded waits, supervision, and cleanup.',
+  "5. resources names directories or shared services the command writes or consumes exclusively (for example a generated output directory, test database, or simulator). Commands with the same resource serialize. Use workspace: prefixes for workspace directories and services (for example workspace:dist);",
+].join("\n");
 
 describe("review package preparation display fragments", () => {
   const truncatedLegacy = `${REVIEW_VALIDATION_DISCOVERY_PROMPT_PREFIX}"main"${REVIEW_VALIDATION_DISCOVERY_BRANCH_CLAUSE}\n\n${REVIEW_VALIDATION_DISCOVERY_PROMPT_SIGNATURE} Usually one batched inventory read`;
@@ -163,7 +186,12 @@ Please also rewrite the README and quote ${REVIEW_VALIDATION_DISCOVERY_PROMPT_SI
     const previousBody = REVIEW_VALIDATION_DISCOVERY_PROMPT_BODY_AFTER_SIGNATURE.replace(
       REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE,
       "",
-    ).replace(`\n\n${REVIEW_VALIDATION_DISCOVERY_FOCUSED_PATH_GUIDANCE}`, "");
+    )
+      .replace(`\n\n${REVIEW_VALIDATION_DISCOVERY_FOCUSED_PATH_GUIDANCE}`, "")
+      .replace(
+        REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE,
+        "Commands with the same resource serialize.",
+      );
     expect(previousBody).not.toBe(REVIEW_VALIDATION_DISCOVERY_PROMPT_BODY_AFTER_SIGNATURE);
     expect(
       isReviewValidationDiscoveryPrompt(
@@ -193,6 +221,33 @@ ${REVIEW_VALIDATION_DISCOVERY_PROMPT_SIGNATURE} Usually one batched inventory re
 2. Discover validation requirements afresh from the CURRENT repository: instructions, directory structure, changed paths, CI workflows, manifests, task definitions, toolchain configuration, and relevant scripts.`;
 
     expect(isReviewValidationDiscoveryPrompt(earlier)).toBe(true);
+  });
+
+  test("tells discovery that only a manual override runs same-resource commands together", () => {
+    const body = reviewValidationDiscoveryBody("main");
+    expect(body).toContain(REVIEW_VALIDATION_DISCOVERY_SERIALIZE_GUIDANCE);
+    expect(body).not.toContain("Commands with the same resource serialize. ");
+  });
+
+  test("still recognizes recorded unframed bodies through step 5 from before the override wording", () => {
+    const unframed = (body: string) =>
+      `${REVIEW_VALIDATION_DISCOVERY_PROMPT_PREFIX}"main"${REVIEW_VALIDATION_DISCOVERY_BRANCH_CLAUSE}\n\n${REVIEW_VALIDATION_DISCOVERY_PROMPT_SIGNATURE}${body}`;
+    const preOverride = PRE_PROVISIONING_BODY_THROUGH_STEP_FIVE.replace(
+      "\n5. resources names",
+      `${REVIEW_VALIDATION_DISCOVERY_PROVISIONING_GUIDANCE}\n5. resources names`,
+    );
+    for (const body of [
+      FULL_SUITE_BODY_THROUGH_STEP_FIVE,
+      PRE_PROVISIONING_BODY_THROUGH_STEP_FIVE,
+      preOverride,
+    ]) {
+      expect(body).toContain("Commands with the same resource serialize. Use workspace:");
+      expect(isReviewValidationDiscoveryPrompt(unframed(body))).toBe(true);
+      // Text a user appended to a recorded body is not the automatic prompt.
+      expect(isReviewValidationDiscoveryPrompt(unframed(`${body} Also rewrite the README.`))).toBe(
+        false,
+      );
+    }
   });
 
   test("recognizes the current kickoff producer even when the frame is still present", () => {

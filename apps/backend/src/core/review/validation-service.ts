@@ -263,7 +263,7 @@ export async function readReviewValidationOutput(
 /**
  * All requests are short control operations; command execution lives in the
  * environment. `stop-command` terminates one command (`resultId`) and lets the
- * remaining commands continue; `run-now` overrides capacity budgets for a
+ * remaining commands continue; `run-now` overrides budgets and resource conflicts for a
  * queued command; `cancel` stops the whole run.
  */
 export type { ReviewValidationControlAction };

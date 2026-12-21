@@ -5,10 +5,11 @@ import {
 } from "@orkestrator/protocol/contract/domains/nodes";
 import { offlineLaunchMessage } from "@orkestrator/protocol/ticket-sync";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import { coordinatorRuntimeId, MAX_ENVIRONMENT_DELETIONS } from "@orkestrator/protocol/coordinator";
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { repositoryHint, type NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
 import { Schema } from "effect";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, int, list, str, toolInput, withDefault } from "../tool-schema.js";
 
 import { APP_VERSION, BUILD_COMMIT } from "../constants.js";
@@ -26,14 +27,14 @@ import {
  * "Coordinators"). A coordinator on a command node can:
  * - list the connected nodes, each machine's version, OS and load;
  * - read a file, diff and test results of an environment on another node;
- * - ask the user to delete an environment.
+ * - ask the user to delete one or more environments in one review.
  *
  * Everything else a coordinator does on another node goes through the
  * ordinary tools with nodeId (launch_environment, start_environment,
  * send_prompt_to_tab, send_message and the reads), which `createNodeTargets`
  * below routes. It never deletes one itself: the
- *   request waits for the user's explicit confirmation naming the node and
- *   the environment.
+ * request waits for the user's explicit confirmation naming every machine
+ * and environment.
  *
  * Each node's copy of the coordinator's project is matched by repository
  * identity. In leaf mode every tool here refuses: coordination belongs to
@@ -221,6 +222,64 @@ export function registerNodeTools(
 ): void {
   const { status, ownRepository, nodeTarget, mailbox } = createNodeTargets(invoke, scope);
 
+  /**
+   * One approval for a batch. The coordinator's `requestId` is a key within
+   * its own conversation: the same key and batch answer with the stored
+   * request and its outcome, so a lost reply is retried without a second
+   * approval, and with agent messaging off the outcome is read this way.
+   */
+  const requestDeletions = async (
+    targets: ReadonlyArray<{ nodeId: string; environmentId: string }>,
+    reason: string,
+    key: string = randomUUID(),
+  ) => {
+    const by = { ...(await mailbox()), projectId: scope.projectId };
+    const [request, config] = await Promise.all([
+      // The approval owner looks up every name and warning from these IDs.
+      invoke<JsonRecord>("create_node_action_request", {
+        kind: "delete-environments",
+        requestId: `delete-environments:${createHash("sha256")
+          .update(JSON.stringify([by.coordinatorEnvironmentId, by.coordinatorTabId, key]))
+          .digest("hex")}`,
+        targets: targets.map(({ nodeId, environmentId }) => ({ nodeId, environmentId })),
+        requestedBy: by,
+        reason,
+      }),
+      invoke<{ global?: { agentMessaging?: unknown } }>("get_config").catch(() => null),
+    ]);
+    const messaging = config?.global?.agentMessaging;
+    const mail = isRecord(messaging) && messaging.enabled === true;
+    const state = typeof request.state === "string" ? request.state : "pending";
+    const outcome = isRecord(request.result) ? request.result : undefined;
+    const readBack = `Repeat this exact call with requestId "${key}" to read the outcome.`;
+    return result({
+      requestId: key,
+      state,
+      ...(state === "pending"
+        ? {
+            note: `Waiting for the user to confirm deletion of ${targets.length} environments. Nothing has been deleted. ${
+              mail
+                ? "One message will report the decision and every outcome, in request order."
+                : `Agent messaging is off, so no message will arrive. ${readBack}`
+            }`,
+          }
+        : state === "approved"
+          ? { note: `The user approved; deletions are running. ${readBack}` }
+          : {
+              note: `This request is ${state}. Do not request these deletions again unless the user asks.`,
+              ...(outcome
+                ? {
+                    result: {
+                      code: outcome.code,
+                      message: outcome.message,
+                      ...(Array.isArray(outcome.deletions) ? { deletions: outcome.deletions } : {}),
+                    },
+                  }
+                : {}),
+            }),
+    });
+  };
+
   server.registerTool(
     "list_nodes",
     {
@@ -380,16 +439,28 @@ export function registerNodeTools(
   server.registerTool(
     "request_environment_deletion",
     {
-      title: "Ask the user to confirm deleting an environment",
+      title: "Ask the user to confirm deleting environments",
       description:
-        "Only when the user asked you to delete an environment: create a deletion request the user confirms in Orkestrator, naming the node and the environment. Never call this on your own initiative. Nothing is deleted until the user approves; you are told the outcome by mail.",
+        "Only when the user explicitly asks, never on your own initiative. One: nodeId and environmentId. Several: ONE call with targets, {nodeId, environmentId} pairs (2-64), any machines (local: list_nodes self.nodeId). Nothing is deleted until the user confirms.",
       inputSchema: toolInput(
         Schema.Struct({
-          nodeId: describe(
-            nodeIdSchema,
-            "The environment's node; use this node's ID from list_nodes for a local one.",
+          nodeId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
+          environmentId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
+          targets: Schema.optionalKey(
+            list(
+              Schema.Struct({
+                nodeId: str({ trim: true, min: 1, max: 200 }),
+                environmentId: str({ trim: true, min: 1, max: 200 }),
+              }),
+              { min: 2, max: MAX_ENVIRONMENT_DELETIONS },
+            ),
           ),
-          environmentId: str({ trim: true, min: 1, max: 200 }),
+          requestId: Schema.optionalKey(
+            describe(
+              str({ trim: true, min: 1, max: 100 }),
+              "Retry or read an earlier batch by its requestId.",
+            ),
+          ),
           reason: describe(
             str({ trim: true, min: 1, max: 500 }),
             "What the user asked, in their words.",
@@ -398,8 +469,17 @@ export function registerNodeTools(
       ),
       annotations: WRITE,
     },
-    async ({ nodeId, environmentId, reason }) => {
+    async ({ nodeId, environmentId, targets, requestId, reason }) => {
       const self = await status();
+      if (targets !== undefined) {
+        if (nodeId !== undefined || environmentId !== undefined)
+          throw new Error("Use targets alone for a batch, or nodeId and environmentId for one.");
+        return requestDeletions(targets, reason, requestId);
+      }
+      if (requestId !== undefined) throw new Error("requestId applies to a targets batch.");
+      if (!nodeId || !environmentId)
+        throw new Error("Supply nodeId and environmentId, or a list of targets.");
+
       let nodeName: string;
       let environmentName: string;
       if (nodeId === self.nodeId) {

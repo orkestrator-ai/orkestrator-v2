@@ -82,3 +82,24 @@ test("each editor's data is accepted when it has the shape the editor renders", 
     }),
   ).toHaveProperty("row");
 });
+
+test("a batch must have a readable name, project and checks for every row", () => {
+  const row = {
+    ...target,
+    environmentName: "Worker",
+    projectName: "App",
+    deletion: { running: true, openPr: false, uncommitted: null },
+  };
+  const batch = {
+    ...base,
+    kind: "delete-environments",
+    targets: [row, { ...row, nodeId: "desk" }],
+  };
+  expect(parseActionRequestRow(batch)).toHaveProperty("row");
+  for (const invalid of [
+    target,
+    { ...row, projectName: "" },
+    { ...row, deletion: { ...row.deletion, running: "no" } },
+  ])
+    expect(parseActionRequestRow({ ...batch, targets: [row, invalid] })).toHaveProperty("notice");
+});

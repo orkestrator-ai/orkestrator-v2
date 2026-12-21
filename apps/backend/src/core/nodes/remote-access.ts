@@ -124,7 +124,7 @@ function replyError(state: ShellReply["state"]) {
     ? "No Orkestrator shell on the target machine."
     : state === "disabled"
       ? "Remote access disabled for this machine."
-      : "Shell request refused or expired.";
+      : "Shell request refused or expired. Check the controller in Remote access on the target.";
 }
 
 // There is no approval token. The trusted UI consumes the local pending row,
@@ -373,7 +373,7 @@ export class RemoteAccess {
         ];
     return { nodeId, mode: p.mode, revision: p.revision, disabled: p.disabled, machines, sessions };
   }
-  async manage(change: RemoteAccessChange) {
+  async manage(change: RemoteAccessChange, localDesktop = false) {
     if (this.stopped || change.nodeId !== (await this.nodes.selfIdentity()))
       throw new Error("Wrong remote access owner.");
     const { action, id, mode, revision, disabled } = change;
@@ -403,6 +403,16 @@ export class RemoteAccess {
       }
       this.storage.nodes.saveShellPolicy(next);
       this.applyPolicy({ ...next, revision: revision + 1 });
+      // Only a local opt-in can trust a new controller key. A routine edit,
+      // a tightening, or a controller changing settings cannot rotate it.
+      if (localDesktop && mode !== "off") {
+        const enabled =
+          p.mode === "off"
+            ? undefined
+            : p.disabled.filter((id) => !next.disabled.some((peer) => peer === id));
+        if (!enabled || enabled.length)
+          await this.nodes.confirmShellControllers(next.disabled, enabled);
+      }
       return { ok: true };
     }
     const row = id ? this.outgoing.get(id) : undefined;
@@ -796,8 +806,11 @@ export class RemoteAccess {
     };
     try {
       this.audit(who, "requested");
-      if (!link || !(await this.proven(args, link))) return deny();
       const p = await this.policy();
+      if (!link || !(await this.proven(args, link))) {
+        // A new, unconfirmed attachment still gets the default-off reason.
+        return deny(p.mode === "off" ? "off" : "refused");
+      }
       const reason = blocked(p, args.sourceId);
       if (reason) return deny(reason);
       const full = () =>

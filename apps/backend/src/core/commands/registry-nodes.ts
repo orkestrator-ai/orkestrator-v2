@@ -194,13 +194,32 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   register(getRemoteAccessCommand, async (args, context) =>
     remoteAccess(context).view(args.pendingOnly),
   );
-  register(manageRemoteAccessCommand, async (args, context) => remoteAccess(context).manage(args));
-  register(remoteShellExchangeCommand, async (args, context, invocation) =>
-    remoteAccess(context).exchange(args, invocation?.diagnosticsLink),
-  );
+  register(manageRemoteAccessCommand, async (args, context, invocation) => {
+    // A controller can administer its leaf. Only the source desktop can
+    // answer a pending request, even if another controller is attached.
+    const link = invocation?.diagnosticsLink;
+    if (
+      !invocation?.desktopRemoteAccess &&
+      (!(args.action === "policy" || args.action === "terminate") ||
+        !link ||
+        !nodes(context).admitsShell(link, invocation?.shellProof))
+    ) {
+      throw new Error("Remote access changes require the command machine's local desktop.");
+    }
+    return remoteAccess(context).manage(args, invocation?.desktopRemoteAccess);
+  });
+  register(remoteShellExchangeCommand, async (args, context, invocation) => {
+    const link = invocation?.diagnosticsLink;
+    const authorized = link && nodes(context).admitsShell(link, invocation?.shellProof);
+    return remoteAccess(context).exchange(args, authorized ? link : undefined);
+  });
 
   register(attachControllerCommand, async (args, context, invocation) => {
-    return nodes(context).attachController(args, invocation?.diagnosticsLink);
+    return nodes(context).attachController(
+      args,
+      invocation?.diagnosticsLink,
+      invocation?.shellProof,
+    );
   });
 
   // Called by a command node that forgets this node.
@@ -283,6 +302,11 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   // routed read, which the node in turn sees as its own client leaving. A
   // routed write runs to its answer (`routeToNode`).
   register(invokeOnNodeCommand, async (args, context, invocation) => {
+    if (args.command === manageRemoteAccessCommand.name) {
+      if (!invocation?.desktopRemoteAccess)
+        throw new Error("Remote access changes require the command machine's local desktop.");
+      return portal(context).invokeOnNode(args, { desktopRemoteAccess: true });
+    }
     return invocation?.signal
       ? portal(context).invokeOnNode(args, { signal: invocation.signal })
       : portal(context).invokeOnNode(args);

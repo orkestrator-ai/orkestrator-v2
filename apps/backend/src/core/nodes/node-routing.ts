@@ -28,6 +28,7 @@ import {
 export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   // Attachment and grants belong to the node and its controllers.
   "remote_shell_exchange",
+  "manage_remote_access",
   "attach_controller",
   "detach_controller",
   "detach_controller_here",
@@ -291,6 +292,7 @@ export type RoutedResult<T> =
 export async function routeToNode<T>(input: {
   nodeId: BackendId;
   link: RoutableLink | null;
+  desktopRemoteAccess?: true;
   command: string;
   args: Record<string, unknown>;
   requestKey?: string;
@@ -307,7 +309,8 @@ export async function routeToNode<T>(input: {
    */
   signal?: AbortSignal;
 }): Promise<RoutedResult<T>> {
-  if (isNodeRoutingExcludedCommand(input.command)) {
+  const desktopChange = input.command === "manage_remote_access" && input.desktopRemoteAccess;
+  if (!desktopChange && isNodeRoutingExcludedCommand(input.command)) {
     throw new Error(`${input.command} cannot be run on another node from here.`);
   }
   const read = input.read ?? isNodeReadCommand(input.command);

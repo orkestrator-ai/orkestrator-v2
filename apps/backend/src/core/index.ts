@@ -3633,6 +3633,7 @@ export class OrkestratorBackend {
       noteControllerContact: (id) => this.nodes.noteControllerContact(id),
       ...(portableWorker()
         ? {
+            pairShellController: (key) => this.nodes.pairShellController(key),
             applyWorkerGitHub: (token, containers, controllerId) =>
               this.applyWorkerGitHub(
                 token,

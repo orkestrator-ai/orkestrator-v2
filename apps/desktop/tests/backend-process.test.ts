@@ -1711,6 +1711,22 @@ sleep 5
 
       if (!info) throw new Error("Expected shared backend start information");
       const auth = JSON.parse(await readFile(info.authFile, "utf8")) as { token: string };
+      // The spawned desktop client signs the exact mutation. Reusing its durable
+      // gateway token, even on the same loopback control listener, cannot do so.
+      const policy = await client.invoke<{ nodeId: string; revision: number }>("get_remote_access");
+      const change = {
+        nodeId: policy.nodeId,
+        revision: policy.revision,
+        action: "policy",
+        mode: "ask",
+        disabled: [],
+      };
+      const bearerOnly = new BackendHttpClient(info.url, auth.token, { local: true });
+      await expect(bearerOnly.invoke("manage_remote_access", change)).rejects.toThrow(
+        "local desktop",
+      );
+      await expect(client.invoke("manage_remote_access", change)).resolves.toEqual({ ok: true });
+      expect(await bearerOnly.invoke("get_remote_access")).toMatchObject({ mode: "ask" });
       const browserResponse = await fetch(new URL("/__orkestrator/invoke", info.browserUrl), {
         method: "POST",
         headers: { authorization: `Bearer ${auth.token}`, "content-type": "application/json" },

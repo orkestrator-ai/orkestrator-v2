@@ -26,6 +26,21 @@ import { isBackendId, isRouteId, type BackendId, type RouteId } from "./federati
 /** Identifies the calling command node on every request it sends to a leaf. */
 export const CONTROLLER_HEADER = "x-orkestrator-controller";
 
+/** Only these writes take the trusted desktop IPC path, including leaf settings. */
+export function isRemoteAccessWrite(
+  command: string,
+  args?: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    command === "manage_remote_access" ||
+    (command === "invoke_on_node" && args?.command === "manage_remote_access")
+  );
+}
+
+export const SHELL_KEY_HEADER = "x-orkestrator-shell-public-key";
+export const REMOTE_ACCESS_DESKTOP_ENV = "ORKESTRATOR_REMOTE_ACCESS_DESKTOP";
+export const REMOTE_ACCESS_DESKTOP_TARGET = "/__orkestrator/invoke?desktop-remote-access";
+
 export const NODE_STATUS_CHANGED_EVENT = "node-status-changed";
 export const NODES_CHANGED_EVENT = "nodes-changed";
 export const NODE_SSH_PROMPT_EVENT = "node-ssh-prompt";
@@ -324,6 +339,8 @@ export interface ControllerAttachment {
    * diagnostics reads must present the same proof. Never projected to clients.
    */
   linkDigest?: string;
+  /** Public signing key fingerprint trusted for shells. Never a key or a bearer. */
+  shellSignerDigest?: string;
 }
 
 /** A command node the user detached on this node; it may not re-attach until allowed again. */

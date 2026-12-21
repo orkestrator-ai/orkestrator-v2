@@ -1,0 +1,232 @@
+import { createHmac } from "node:crypto";
+import { afterEach, expect, test } from "bun:test";
+import {
+  CONTROLLER_HEADER,
+  SHELL_KEY_HEADER,
+  REMOTE_ACCESS_DESKTOP_TARGET,
+} from "@orkestrator/protocol/command-nodes";
+import {
+  BRIDGE_AUTHORITY_HEADER,
+  mintBridgeAuthorityKeyPair,
+  signBridgeRequest,
+} from "@orkestrator/protocol/node/bridge-authority";
+import { caller, pair, request, stopPairs } from "./remote-access-test-support.js";
+import { readStoredNodeAttachments } from "./node-store-format.js";
+import { LINK_HEADER } from "./diagnostics-link.js";
+import { RemoteAccessAuthority, SHELL_TARGET } from "./remote-access-authority.js";
+
+afterEach(stopPairs);
+type Gateway = Awaited<ReturnType<typeof pair>>["destinationGateway"];
+const change = (nodeId: string, mode = "ask", revision = 0) => ({
+  command: "manage_remote_access",
+  args: { nodeId, action: "policy", mode, revision, disabled: [] },
+});
+function sign(gateway: Gateway, body: object) {
+  return {
+    [BRIDGE_AUTHORITY_HEADER]: signBridgeRequest(gateway.desktop.privateKey, {
+      method: "POST",
+      url: REMOTE_ACCESS_DESKTOP_TARGET,
+      body: JSON.stringify(body),
+    }),
+  };
+}
+async function invoke(
+  gateway: Gateway,
+  body: object,
+  headers: Record<string, string> = {},
+  browser = false,
+) {
+  const url = new URL("/__orkestrator/invoke", browser ? gateway.browserUrl : gateway.controlUrl);
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + gateway.token,
+      "content-type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+  return (await res.json()) as { result?: unknown; error?: string };
+}
+
+test("even the durable gateway bearer cannot change either policy or consume a pending approval", async () => {
+  const {
+    source,
+    target,
+    destinationGateway: leaf,
+    startSourceGateway,
+    link,
+  } = await pair(undefined, false);
+  const desk = await startSourceGateway();
+  const local = change("bk_desk");
+  const remote = change("bk_leaf");
+  const routed = { command: "invoke_on_node", args: { nodeId: "bk_leaf", ...remote } };
+  for (const [gateway, body] of [
+    [desk, local],
+    [desk, routed],
+    [leaf, remote],
+  ] as const) {
+    for (const browser of [false, true]) {
+      const reply = await invoke(
+        gateway,
+        { ...body, desktopRemoteAccess: true, shellProof: {} },
+        {},
+        browser,
+      );
+      expect(reply.error).toContain("local desktop");
+    }
+    expect((await invoke(gateway, body, sign(gateway, body), true)).error).toContain(
+      "local desktop",
+    );
+  }
+  expect((await source.view()).mode).toBe("off");
+  expect((await target.view()).mode).toBe("off");
+  const signature = sign(desk, local);
+  expect((await invoke(desk, change("bk_desk", "always"), signature)).error).toContain(
+    "local desktop",
+  );
+  expect((await invoke(desk, local, signature)).result).toEqual({ ok: true });
+  expect((await invoke(desk, local, signature)).error).toContain("local desktop");
+  expect((await source.tool(caller, request)).error).toContain("No Orkestrator shell");
+  // A newly attached controller cannot grant itself access on the leaf.
+  expect((await invoke(desk, routed, sign(desk, routed))).error).toBeDefined();
+  expect((await invoke(leaf, remote, sign(leaf, remote))).result).toEqual({ ok: true });
+  const enabled = { ...routed, args: { nodeId: "bk_leaf", ...change("bk_leaf", "always", 1) } };
+  expect((await invoke(desk, enabled, sign(desk, enabled))).result).toMatchObject({
+    outcome: "ok",
+  });
+  // A controller with the correct link key may administer its destination,
+  // but must not answer another command node's popup.
+  const pending = await source.tool(caller, request);
+  expect(pending.state).toBe("pending");
+  const approval = {
+    command: "manage_remote_access",
+    args: { nodeId: "bk_desk", action: "approve", id: pending.id },
+  };
+  await expect(
+    link.invoke("manage_remote_access", { ...approval.args, nodeId: "bk_leaf" }),
+  ).rejects.toThrow("local desktop");
+  for (const headers of [{}, sign(leaf, approval), sign(desk, local)])
+    expect((await invoke(desk, approval, headers)).error).toContain("local desktop");
+  await invoke(desk, { batch: [approval, routed] }, sign(desk, approval));
+  expect((await source.view(true)).sessions).toHaveLength(1);
+  const answer = sign(desk, approval);
+  expect((await invoke(desk, approval, answer)).result).toEqual({ ok: true });
+  expect((await invoke(desk, approval, answer)).error).toContain("local desktop");
+  expect((await target.view()).sessions).toHaveLength(1);
+}, 15000);
+
+test("a token holder cannot enroll a new controller, replace a pinned signer or self-approve on the leaf", async () => {
+  const { destinationGateway: leaf, link, target } = await pair();
+  const policy = change("bk_leaf");
+  expect((await invoke(leaf, policy, sign(leaf, policy))).result).toEqual({ ok: true });
+  const who = { sourceId: "bk_desk", targetId: "bk_leaf", agent: "agent-1" };
+  const pending = await link.invoke<{ id: string; state: string }>("remote_shell_exchange", {
+    ...who,
+    action: "request",
+    ask: true,
+  });
+  expect(pending.state).toBe("pending");
+  const approval = {
+    command: "remote_shell_exchange",
+    args: { ...who, action: "approve", id: pending.id },
+  };
+  expect((await invoke(leaf, approval)).result).toEqual({ state: "refused" });
+  // Even possession of both bearer tokens (hence the true diagnostics
+  // proof) must not let the caller replace the already pinned signer.
+  const boundProof =
+    "orklink_" +
+    createHmac("sha256", "fixture-source-credential")
+      .update("orkestrator-node-link\0bk_desk\0bk_leaf")
+      .digest("base64url");
+  const impostor = mintBridgeAuthorityKeyPair();
+  for (const id of ["bk_other", "bk_desk"]) {
+    const forged = (body: object) =>
+      invoke(
+        leaf,
+        body,
+        {
+          [CONTROLLER_HEADER]: id,
+          [LINK_HEADER]: id === "bk_desk" ? boundProof : "orklink_" + "C".repeat(43),
+          [SHELL_KEY_HEADER]: impostor.publicKey,
+          [BRIDGE_AUTHORITY_HEADER]: signBridgeRequest(impostor.privateKey, {
+            method: "POST",
+            url: SHELL_TARGET,
+            body: JSON.stringify(body),
+          }),
+        },
+        true,
+      );
+    expect(
+      (
+        await forged({
+          command: "attach_controller",
+          args: { controllerId: id, displayName: "Other" },
+        })
+      ).result,
+    ).toBeDefined();
+    expect((await forged(change("bk_leaf", "always", 1))).error).toContain("local desktop");
+    expect((await forged(approval)).result).toEqual({ state: "refused" });
+    expect(
+      (
+        await forged({
+          command: "remote_shell_exchange",
+          args: { ...who, sourceId: id, action: "request", ask: false },
+        })
+      ).result,
+    ).toEqual({ state: "refused" });
+  }
+  expect((await target.view()).sessions).toHaveLength(0);
+  expect(await link.invoke(approval.command, approval.args)).toMatchObject({ state: "open" });
+});
+
+test("portable pairing pins only the paired signer, a restart restores only the fingerprint, and reconnect cannot reset replay protection", () => {
+  const authority = new RemoteAccessAuthority();
+  const signer = mintBridgeAuthorityKeyPair();
+  const actor = {
+    controllerId: "bk_desk",
+    digest: "a".repeat(64),
+    redactGateway: (value: string) => value,
+  };
+  const proof = (key = signer) => {
+    const request = { method: "POST", url: SHELL_TARGET, body: Buffer.from("{}") };
+    return {
+      ...request,
+      publicKey: key.publicKey,
+      header: signBridgeRequest(key.privateKey, request),
+    };
+  };
+  const valid = proof();
+  const other = proof(mintBridgeAuthorityKeyPair());
+  authority.pair(signer.publicKey);
+  const offer = authority.offer(actor, valid)!;
+  expect(authority.pairedFingerprint(authority.offer(actor, other), other)).toBeUndefined();
+  const fingerprint = authority.pairedFingerprint(offer, valid);
+  expect(fingerprint).toHaveLength(64);
+  expect(authority.pairedFingerprint(offer, valid)).toBeUndefined();
+  const stored = readStoredNodeAttachments({
+    version: 1,
+    controllers: [
+      {
+        controllerId: actor.controllerId,
+        displayName: "desk",
+        portalOrigins: [],
+        attachedAt: new Date().toISOString(),
+        linkDigest: actor.digest,
+        shellSignerDigest: fingerprint,
+      },
+    ],
+  });
+  const attachment = stored.controllers[0]!;
+  expect(attachment.shellSignerDigest).toBe(fingerprint);
+  const restored = new RemoteAccessAuthority();
+  restored.attach(attachment, restored.offer(actor, other)!);
+  expect(restored.admits(actor, other)).toBe(false);
+  restored.attach(attachment, restored.offer(actor, proof())!);
+  const first = proof();
+  expect(restored.admits(actor, first)).toBe(true);
+  restored.attach(attachment, restored.offer(actor, proof())!);
+  expect(restored.admits(actor, first)).toBe(false);
+  restored.detach(actor.controllerId);
+  expect(restored.admits(actor, proof())).toBe(false);
+});

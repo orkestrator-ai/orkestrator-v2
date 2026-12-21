@@ -320,7 +320,10 @@ portable backend never opens an outgoing node link or retries a detach.
 ## Agent shell over HTTPS
 
 [Remote access](remote-access.md) lets a command node agent request a shell
-inside this worker over its paired HTTPS route. It defaults to off. A machine
+inside this worker over its paired HTTPS route. It defaults to off. Pairing
+with a single-use code also confirms the current command backend's signing
+key. After that backend restarts, pair again to authorize its new key before
+using shells or changing their settings from the command desktop. A machine
 shell has the same account access as the SSH shell below. A shell targeting a
 container environment runs as uid 1000 inside that environment. The two
 access settings are independent.

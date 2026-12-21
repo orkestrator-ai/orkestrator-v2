@@ -1,3 +1,7 @@
+import {
+  bridgeAuthorityFromPublicKey,
+  mintBridgeAuthorityKeyPair,
+} from "@orkestrator/protocol/node/bridge-authority";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -48,7 +52,7 @@ export function auditOf(store: StorageService): ShellAudit[] {
   );
 }
 /** A command node and a leaf over a real gateway, with a shared fake clock. */
-export async function pair(launcher?: typeof destination) {
+export async function pair(launcher?: typeof destination, confirm = true) {
   let clock = Date.now();
   const dir = await mkdtemp(join(tmpdir(), "ork-shell-test-"));
   clean.push(() => rm(dir, { recursive: true, force: true }));
@@ -84,35 +88,40 @@ export async function pair(launcher?: typeof destination) {
   const context = { nodes: leaf.service, remoteAccess: target, storage: remote } as CommandContext;
   const commands = new Map<string, CommandHandler>();
   registerNodeCommands(registrarFrom((key, handler) => commands.set(key, handler)));
-  const gateway = new OrkestratorGateway({
-    backend: {
-      invoke: async <T>(key: string, args = {}, invocation?: Parameters<CommandHandler>[2]) => {
-        const handler = commands.get(key);
-        if (!handler) throw unknownCommand(key, invocation?.domain);
-        return (await handler(args, context, invocation)) as T;
+  async function startGateway(context: CommandContext) {
+    const desktop = mintBridgeAuthorityKeyPair();
+    const gateway = new OrkestratorGateway({
+      desktopAuthority: bridgeAuthorityFromPublicKey(desktop.publicKey),
+      backend: {
+        invoke: async <T>(key: string, args = {}, invocation?: Parameters<CommandHandler>[2]) => {
+          const handler = commands.get(key);
+          if (!handler) throw unknownCommand(key, invocation?.domain);
+          return (await handler(args, context, invocation)) as T;
+        },
+        hasCommand: (key) => commands.has(key),
+        commandAccess: () => "internal",
       },
-      hasCommand: (key) => commands.has(key),
-      commandAccess: () => "internal",
-    },
-    dataDir: remote.getDataDir(),
-    rendererRoot: dir,
-    bindAddress: "127.0.0.1",
-    port: 0,
-    controlBindAddress: "127.0.0.1",
-    controlPort: 0,
-    allowNonTailscaleBind: true,
-  });
-  clean.push(
-    () => gateway.stop(),
-    () => target.dispose(),
-  );
-  const info = (await gateway.start())!;
+      dataDir: context.storage.getDataDir(),
+      rendererRoot: dir,
+      bindAddress: "127.0.0.1",
+      port: 0,
+      controlBindAddress: "127.0.0.1",
+      controlPort: 0,
+      allowNonTailscaleBind: true,
+    });
+    clean.push(() => gateway.stop());
+    const info = (await gateway.start())!;
+    return { ...info, desktop };
+  }
+  const info = await startGateway(context);
+  clean.push(() => target.dispose());
   leaf.token = info.token;
   // Real gateway authentication and single invokes on loopback, fixture hello
   // and event stream. The route has no SSH adapter or fallback.
   const desk = await network.add("desk", {
     forceRegistration: true,
     extra: {
+      selfAccess: async () => ({ token: "fixture-source-credential", origins: [] }),
       fetchImpl: (async (input, init) => {
         if (String(input).endsWith("/invoke"))
           return fetch(info.browserUrl + "__orkestrator/invoke", init);
@@ -124,6 +133,9 @@ export async function pair(launcher?: typeof destination) {
     routes: [{ id: "route", kind: "https", enabled: true, origin: leaf.origin }],
     token: info.token,
   });
+  // Model a trusted attachment on the target. The API tests also exercise
+  // the enrollment path through signed desktop commands.
+  if (confirm) await leaf.service.confirmShellControllers([]);
   const link = desk.service.link(node.nodeId)!;
   const source = new RemoteAccess(desk.service, local, () => clock);
   clean.push(() => source.dispose());
@@ -131,6 +143,14 @@ export async function pair(launcher?: typeof destination) {
     source.manage({ nodeId: "bk_desk", action, id });
   return {
     source,
+    destinationGateway: info,
+    startSourceGateway: () =>
+      startGateway({
+        nodes: desk.service,
+        nodePortal: desk.portal,
+        remoteAccess: source,
+        storage: local,
+      } as CommandContext),
     gatewayUrl: info.browserUrl + "__orkestrator/invoke",
     target,
     link,

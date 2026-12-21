@@ -1,4 +1,10 @@
-import { diagnosticsLink, LINK_HEADER } from "./core/nodes/index.js";
+import {
+  isRemoteAccessWrite,
+  SHELL_KEY_HEADER,
+  REMOTE_ACCESS_DESKTOP_TARGET,
+} from "@orkestrator/protocol/command-nodes";
+import { BRIDGE_AUTHORITY_HEADER } from "@orkestrator/protocol/node/bridge-authority";
+import { diagnosticsLink, LINK_HEADER, SHELL_TARGET } from "./core/nodes/index.js";
 import { PUSH_SUBSCRIPTION_BODY_BYTES } from "@orkestrator/protocol/push-events";
 import { withRelayController } from "./core/public-api/index.js";
 import type { GatewayAuth } from "./gateway-auth.js";
@@ -124,6 +130,7 @@ export class GatewayHandlers {
     options: {
       refuseCommand?: (command: string, args: Record<string, unknown>) => boolean;
       controllerId?: string;
+      desktopControl?: boolean;
     } = {},
   ): Promise<void> {
     if (request.method !== "POST") {
@@ -156,6 +163,7 @@ export class GatewayHandlers {
     options: {
       refuseCommand?: (command: string, args: Record<string, unknown>) => boolean;
       controllerId?: string;
+      desktopControl?: boolean;
     },
     signal: AbortSignal,
   ): Promise<void> {
@@ -226,6 +234,7 @@ export class GatewayHandlers {
     const link =
       (command === "attach_controller" ||
         command === "get_node_diagnostics" ||
+        command === "manage_remote_access" ||
         command === "remote_shell_exchange") &&
       options.controllerId &&
       this.auth.authenticatedWithDurableBearer(request)
@@ -233,13 +242,43 @@ export class GatewayHandlers {
             text.replaceAll(this.ctx.token, "[redacted]"),
           )
         : undefined;
-    const invocation = link
-      ? { ...envelope.invocation, diagnosticsLink: link }
-      : envelope.invocation;
+    let invocation = link ? { ...envelope.invocation, diagnosticsLink: link } : envelope.invocation;
     const safeArgs =
       args && typeof args === "object" && !Array.isArray(args)
         ? (args as Record<string, unknown>)
         : {};
+    // Authority is transport metadata on a single invoke. Batches and JSON
+    // fields cannot populate it. Sign the decoded envelope, including any
+    // nested destination, revision and exact operation.
+    const header = request.headers[BRIDGE_AUTHORITY_HEADER];
+    if (typeof header === "string") {
+      if (link && command !== "get_node_diagnostics") {
+        const key = request.headers[SHELL_KEY_HEADER];
+        invocation = {
+          ...invocation,
+          shellProof: {
+            method: "POST",
+            url: SHELL_TARGET,
+            header,
+            body: Buffer.from(JSON.stringify(body)),
+            publicKey: typeof key === "string" ? key : undefined,
+          },
+        };
+      } else if (
+        options.desktopControl &&
+        isRemoteAccessWrite(command, safeArgs) &&
+        this.auth.authenticatedWithDurableBearer(request) &&
+        this.ctx.desktopAuthority?.enforced &&
+        this.ctx.desktopAuthority.check({
+          method: "POST",
+          url: REMOTE_ACCESS_DESKTOP_TARGET,
+          header,
+          body: Buffer.from(JSON.stringify(body)),
+        }).ok
+      ) {
+        invocation = { ...invocation, desktopRemoteAccess: true };
+      }
+    }
     if (options.refuseCommand?.(command, safeArgs)) {
       jsonResponse(response, 403, { error: "This credential cannot run that command." });
       return;

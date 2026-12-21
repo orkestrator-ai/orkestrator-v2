@@ -8,7 +8,7 @@ import {
   portableWorker,
 } from "./core/portable-worker.js";
 import type { Duplex } from "node:stream";
-import { CONTROLLER_HEADER } from "@orkestrator/protocol/command-nodes";
+import { CONTROLLER_HEADER, SHELL_KEY_HEADER } from "@orkestrator/protocol/command-nodes";
 import {
   admitsWorkspaceCommand,
   NODE_RELAY_PREFIX,
@@ -415,6 +415,7 @@ export class GatewayAuth {
         jsonResponse(response, 403, { error: "Worker pairing refused" });
         return;
       }
+      this.ctx.nodeHooks?.pairShellController?.(request.headers[SHELL_KEY_HEADER]);
       response.writeHead(204, {
         "cache-control": "no-store",
         "x-orkestrator-worker": this.ctx.token,
@@ -586,6 +587,7 @@ export class GatewayAuth {
       await this.handlers.handleInvoke(request, response, requestMetrics, {
         ...(refuseCommand ? { refuseCommand } : {}),
         ...(!viaGrant && controllerId ? { controllerId } : {}),
+        desktopControl: listenerKind === "control" && !viaGrant && !controllerId,
       });
       return;
     }

@@ -8,9 +8,27 @@ permissions are independent.
 
 ## Set access on both machines
 
-Open **Settings → Remote access**. Use the machine selector to set the
-policy on the command node and again on the destination. Each machine keeps
-its own policy. The more restrictive choice wins.
+Open **Settings → Remote access** in the desktop app on the command
+machine. Use a Local window whose backend the desktop launched. Each
+machine keeps its own policy. The more restrictive choice wins.
+
+1. On the command machine, choose a mode. Keep the machines connected over
+   HTTPS while setting up the destination.
+2. On a regular destination, open its own Local desktop window. Check the
+   attached machines and turn off any you do not trust **before** switching
+   from off to either enabled mode. This confirms the connected controllers
+   that you left enabled. To confirm a new or restarted controller when
+   access is already on, switch that machine off and back on here.
+3. On a [portable worker](portable-worker.md#agent-shell-over-https), pairing
+   with a fresh single-use code confirms the controller instead. Select the
+   worker on the command desktop to set its mode. Pairing alone leaves a
+   new worker off.
+4. After confirmation you can also use the command desktop's machine
+   selector to edit the destination policy and stop sessions. Browser,
+   phone, remote-only and independently started service clients can read
+   status, but their attempts to save, stop or answer a popup are refused.
+   A regular headless installation without a local desktop cannot establish
+   the initial trust through the gateway alone.
 
 | Orkestrator shell | Effect |
 | --- | --- |
@@ -63,16 +81,23 @@ command node to inspect the other machine. The agent uses the
   cannot use this facility. Policy edits and decisions are administrator
   commands outside agent tools, public actions and workspace grants. The
   coordinator command surface refuses them, directly and through a node.
-- An administrator command is authenticated by the gateway token, not by a
-  person. **An unsandboxed agent that runs as the same operating system
-  account can read that token and could approve its own request or change
-  the policy.** That agent already has everything else that account can do on
-  the command node. What approval adds is protection against an agent
-  that uses its tools as intended, not against one that attacks its host.
-  Every policy change and decision is audited. Turning the destination off
-  does not stop such an agent either, because the same token reaches the
-  settings of attached machines through the command node. Run agents you do
-  not trust that far in container environments, which never hold the token.
+- Electron main signs each Remote access change for the backend it started.
+  The private key stays in main memory. Only the public verifier goes to the
+  child. The backend checks the signature on its control listener, including
+  the full command, arguments and destination. It uses the existing
+  [request signature and replay checks](agent-approvals.md#signed-authority)
+  and refuses unsigned changes even when no verifier is installed.
+  A gateway token, cookie, forged request field or batch cannot grant
+  approval. Only the command machine's desktop can answer the popup.
+- The command backend separately signs shell exchanges and forwarded settings
+  changes. On attachment the destination checks proof of possession and
+  keeps the public key in memory. Only a local opt-in or portable pairing
+  can authorize it. The attachment stores a fingerprint so a destination
+  restart can recognize the same signer. A gateway token and the normal
+  link proof cannot substitute another signer. Detaching drops the binding.
+  A command backend restart creates a new signer. Confirm it again on
+  each destination, or pair the portable worker again. Keep clocks within
+  five minutes of each other.
 - The target checks the [attached controller proof](command-nodes.md#storage-and-access),
   both installation IDs and its own policy. It trusts the command backend
   to authenticate the agent and collect the human decision. A separate
@@ -86,10 +111,11 @@ command node to inspect the other machine. The agent uses the
   selected running container as uid 1000 in `/workspace`. There is no root
   option. A session is powerful enough to read or change anything that
   account can access. Only enable this for trusted machines and agents.
-  The API separation cannot protect against an administrator, a compromised
-  backend or code already able to read the user's credentials or rewrite
-  that account's data. Terminating a terminal cannot undo changes or recall
-  detached jobs.
+  These checks protect the shell APIs even if a caller reads the gateway
+  token. They cannot protect a compromised desktop or backend, or prevent
+  code running under the same OS account from rewriting files, changing
+  local data outside the API or controlling the desktop itself. Terminating
+  a terminal cannot undo changes or recall detached jobs.
 - A shell lasts at most 30 minutes. The source checks the connection epoch,
   rechecks agent access and renews the target lease every three seconds.
   Lost contact fails closed after 15 seconds without renewal, with cleanup

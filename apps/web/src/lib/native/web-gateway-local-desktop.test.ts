@@ -133,6 +133,22 @@ describe("local desktop gateway transport", () => {
     expect(target.orkestrator as unknown).toBe(relayApi);
   });
 
+  test("only local and routed Remote access writes go through trusted main IPC", async () => {
+    const host = desktopHost();
+    const api = installed(host);
+    const change = { action: "approve", id: "pending", nodeId: "bk_desk" };
+    const routed = {
+      command: "manage_remote_access",
+      nodeId: "bk_leaf",
+      args: { action: "policy" },
+    };
+    await expect(api.invoke("manage_remote_access", change)).rejects.toThrow("IPC path");
+    await expect(api.invoke("invoke_on_node", routed)).rejects.toThrow("IPC path");
+    expect(host.invoke).toHaveBeenCalledTimes(2);
+    expect(host.invoke).toHaveBeenCalledWith("manage_remote_access", change, undefined);
+    expect(host.invoke).toHaveBeenCalledWith("invoke_on_node", routed, undefined);
+  });
+
   test("sends a command to the backend with no credential of its own", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {

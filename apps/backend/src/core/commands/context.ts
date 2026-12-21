@@ -180,6 +180,9 @@ export type CommandContext = {
  * handler may honour it; most do not, and a call without one runs as before.
  */
 export type CommandInvocation = {
+  /** Verified on the private control listener. Never decoded from the envelope. */
+  readonly desktopRemoteAccess?: true;
+  readonly shellProof?: import("../nodes/index.js").ShellProof;
   readonly diagnosticsLink?: import("../nodes/index.js").DiagnosticsLink;
   readonly domain?: string;
   readonly version?: number;

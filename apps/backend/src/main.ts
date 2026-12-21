@@ -10,6 +10,8 @@ import { APP_VERSION } from "./core/constants.js";
 import { fixPath } from "./core/fix-path.js";
 import { dropInheritedAgentToolConnection } from "./core/agent-tools.js";
 import { PreviewPublicationManager } from "./preview-publication.js";
+import { REMOTE_ACCESS_DESKTOP_ENV } from "@orkestrator/protocol/command-nodes";
+import { loadBridgeAuthority } from "@orkestrator/protocol/node/bridge-authority";
 import { OrkestratorGateway } from "./gateway.js";
 import {
   assertProxiedModeHost,
@@ -71,6 +73,7 @@ const boundedConsole = installBoundedConsole();
 // Before standalone logging clears the flag: the desktop reads this process's
 // stdio and needs each logger entry's level (docs/architecture/logging.md).
 const desktopSupervised = process.env[DESKTOP_SUPERVISED_ENV] === "1";
+const desktopAuthority = loadBridgeAuthority(REMOTE_ACCESS_DESKTOP_ENV);
 configureLoggerFromEnvironment(process.env, { relayToSupervisor: desktopSupervised });
 // A stall line says how much CPU this process used during it: near the stall's
 // length means its own thread was busy, far below means it waited.
@@ -258,6 +261,7 @@ await lifetime.start(
     const { gatewayInfo, info } = yield* gatewayServicesStage(lifetime, {
       createGateway: () => {
         return (gateway = new OrkestratorGateway({
+          desktopAuthority: desktopSupervised ? desktopAuthority : undefined,
           previews: backend.previews,
           backend,
           dataDir: options.dataDir,

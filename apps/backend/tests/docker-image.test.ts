@@ -909,7 +909,7 @@ esac
     }
   });
 
-  test("a rootless daemon names the host address the reachability check chose", async () => {
+  test.each(["rootless", "portable"])("%s pins the verified host alias", async (mode) => {
     const dir = await tempDir("ork-rootless-alias-");
     cleanup.push(dir);
     const environment = lifecycleEnvironment();
@@ -951,13 +951,15 @@ esac
     resetDockerTopologyCache();
     const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+    const previous = process.env.ORKESTRATOR_PORTABLE_WORKER;
+    process.env.ORKESTRATOR_PORTABLE_WORKER = mode === "portable" ? "1" : "0";
     try {
       await withDockerScript(
         `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
   context) printf 'unix:///run/user/1000/docker.sock\\n' ;;
-  info) printf '{"OSType":"linux","OperatingSystem":"Arch Linux","Architecture":"x86_64","SecurityOptions":["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]}\\n' ;;
+  info) printf '{"OSType":"linux","OperatingSystem":"Arch Linux","Architecture":"x86_64","SecurityOptions":["name=seccomp,profile=builtin",${mode === "rootless" ? '"name=rootless",' : ""}"name=cgroupns"]}\\n' ;;
   create) printf 'created-rootless\\n' ;;
   cp) cat '${tar}' ;;
   network) [ "$2" = inspect ] && { echo "network not found" >&2; exit 1; }; exit 0 ;;
@@ -979,6 +981,8 @@ esac
         },
       );
     } finally {
+      if (previous === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+      else process.env.ORKESTRATOR_PORTABLE_WORKER = previous;
       Object.defineProperty(process, "platform", originalPlatform);
       resetDockerTopologyCache();
     }

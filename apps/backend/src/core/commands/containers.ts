@@ -121,6 +121,7 @@ import {
   stageConfiguredProjectFilesForContainer,
 } from "./project-files.js";
 import { dockerExec } from "./container-exec.js";
+import { portableWorker } from "../portable-worker.js";
 import {
   checkHttpHealth,
   waitForHealth,
@@ -422,11 +423,12 @@ export async function createDockerContainer(
       environment.branch,
       repoConfig.defaultBranch || "main",
     ]));
-  const addHostGatewayAlias = shouldAddDockerHostGatewayAlias(process.platform, topology.kind);
-  // Rootless: host-gateway is inside RootlessKit's namespace. Name its host
-  // loopback address instead once the reachability check proved it answers.
+  const worker = portableWorker();
+  const addHostGatewayAlias =
+    worker || shouldAddDockerHostGatewayAlias(process.platform, topology.kind);
+  // Pin the verified gateway or RootlessKit address when installing the firewall.
   const hostAliasTarget =
-    (addHostGatewayAlias && topology.rootless
+    (addHostGatewayAlias && (topology.rootless || worker)
       ? await context.containerHostReachability?.resolveContainerHostAddress?.()
       : null) ?? "host-gateway";
   const args = [

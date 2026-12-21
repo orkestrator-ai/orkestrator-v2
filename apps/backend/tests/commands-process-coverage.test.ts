@@ -16,6 +16,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
+import { resolveContainerAgentToolConnection } from "../src/core/commands/environment";
+import {
+  AGENT_TOOLS_LOOPBACK_PROOF_HEADER,
+  createAgentToolsLoopbackSigner,
+} from "../src/core/agent-tools-loopback-proof";
 import type { CommandContext } from "../src/core/commands/context";
 import type { Environment } from "../src/core/models";
 import { EnvironmentLifecycleTaskTracker } from "../src/core/environments/lifecycle-tasks";
@@ -66,6 +71,7 @@ const originalDockerHostResolves = process.env.FAKE_DOCKER_HOST_RESOLVES;
 const originalDockerHostsOutput = process.env.FAKE_DOCKER_HOSTS_OUTPUT;
 const originalDockerDesktopGateway = process.env.FAKE_DOCKER_DESKTOP_GATEWAY;
 const originalDockerExplicitHostEntry = process.env.FAKE_DOCKER_EXPLICIT_HOST_ENTRY;
+const originalPortableWorker = process.env.ORKESTRATOR_PORTABLE_WORKER;
 const originalDockerRootless = process.env.FAKE_DOCKER_ROOTLESS;
 const originalDockerGateway = process.env.FAKE_DOCKER_GATEWAY;
 const originalClaudeAgentToolsFingerprint = process.env.FAKE_CLAUDE_AGENT_TOOLS_FINGERPRINT;
@@ -85,6 +91,8 @@ if [ "$1" = "info" ]; then
   [ -n "\${FAKE_DOCKER_FAIL_INFO:-}" ] && { echo "$FAKE_DOCKER_FAIL_INFO" >&2; exit 19; }
   if [ "\${FAKE_DOCKER_ROOTLESS:-}" = "1" ]; then
     printf '%s\n' '{"OSType":"linux","SecurityOptions":["name=rootless"]}'
+  elif [ "\${FAKE_DOCKER_DESKTOP_GATEWAY:-}" = "1" ]; then
+    printf '%s\n' '{"OSType":"linux","OperatingSystem":"Docker Desktop","SecurityOptions":[]}'
   fi
   exit 0
 fi
@@ -484,6 +492,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   for (const key of XDG_KEYS) expect(process.env[key]).toBeUndefined();
   resetDockerTopologyCache();
+  delete process.env.ORKESTRATOR_PORTABLE_WORKER;
   delete process.env.FAKE_DOCKER_ROOTLESS;
   registry = createCommandRegistry();
   fixture = createContext();
@@ -512,6 +521,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetDockerTopologyCache();
+  if (originalPortableWorker === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+  else process.env.ORKESTRATOR_PORTABLE_WORKER = originalPortableWorker;
   if (originalDockerRootless === undefined) delete process.env.FAKE_DOCKER_ROOTLESS;
   else process.env.FAKE_DOCKER_ROOTLESS = originalDockerRootless;
   mock.restore();
@@ -997,6 +1008,136 @@ describe("process and platform command behavior", () => {
     expect(log).not.toContain("docker inspect --format");
   });
 
+  test("waits for worker verification when nested Docker inherits Desktop DNS", async () => {
+    process.env.FAKE_DOCKER_ROOTLESS = "1";
+    process.env.FAKE_DOCKER_DESKTOP_GATEWAY = "1";
+    process.env.FAKE_DOCKER_HOSTS_OUTPUT = "192.168.65.254 host.docker.internal\n";
+
+    expect(
+      await __testing.ensureContainerAgentToolsHost("container-existing", undefined, {
+        status: "checking",
+      }),
+    ).toBe(false);
+    expect(await readCommandLog()).not.toContain("--user root");
+  });
+
+  test.each(["unavailable", "portable"] as const)(
+    "withholds credentials and preserves the alias with Desktop DNS (%s)",
+    async (mode) => {
+      if (mode === "portable") process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
+      else process.env.FAKE_DOCKER_FAIL_INFO = "temporarily unavailable";
+      process.env.FAKE_DOCKER_DESKTOP_GATEWAY = "1";
+      process.env.FAKE_DOCKER_HOSTS_OUTPUT = "10.0.2.2 host.docker.internal\n";
+      process.env.FAKE_DOCKER_EXPLICIT_HOST_ENTRY = "10.0.2.2 host.docker.internal";
+      expect(
+        await __testing.ensureContainerAgentToolsHost("container-existing", undefined, {
+          status: "unverified",
+        }),
+      ).toBe(false);
+      const connection = mock(() => ({ url: "", token: "" }));
+      const agentTools = { connection, revokeEnvironment: () => undefined };
+      const context = { ...fixture.context, agentTools };
+      await expect(
+        resolveContainerAgentToolConnection(context, "container-existing"),
+      ).rejects.toThrow("awaiting verification");
+      expect(connection).not.toHaveBeenCalled();
+      const log = await readCommandLog();
+      expect(log).not.toContain("--user root");
+      expect(log).not.toContain("grep -E");
+      expect(log.includes("docker info")).toBe(mode === "unavailable");
+    },
+  );
+
+  test.each(["gateway", "loopback", "unsigned"] as const)(
+    "waits for discovery before handing out a worker connection under Desktop DNS (%s)",
+    async (mode) => {
+      if (mode === "loopback") process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
+      else process.env.FAKE_DOCKER_ROOTLESS = "1";
+      process.env.FAKE_DOCKER_DESKTOP_GATEWAY = "1";
+      process.env.FAKE_DOCKER_HOSTS_OUTPUT = "192.168.65.254 host.docker.internal\n";
+      const sign = createAgentToolsLoopbackSigner();
+      const steps: string[] = [];
+      const gate = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const service = new ContainerHostReachabilityService({
+        platform: "linux",
+        servicePort: () => 43123,
+        ownerNamespace: "worker-route",
+        fallbackImage: () => "busybox:1.37",
+        signLoopbackProbe: sign,
+        readTextFile: async () => null,
+        detectTopology: async () => {
+          started.resolve();
+          await gate.promise;
+          return { kind: "local-engine", rootless: mode !== "loopback" };
+        },
+        run: async (_command, args = []) => {
+          if (args[0] !== "run") return { stdout: "", stderr: "" };
+          const gateway = args.includes("host.docker.internal:host-gateway");
+          const prefix = gateway ? "ORK_GATEWAY=172.17.0.1\n" : "";
+          if (mode === "unsigned" || gateway !== (mode === "gateway")) {
+            return { stdout: prefix + "ORK_PROBE_HTTP=405\n", stderr: "" };
+          }
+          const challenge = new URL(
+            args.find((arg) => arg.startsWith("http://"))!,
+          ).searchParams.get("challenge")!;
+          steps.push("proof");
+          return {
+            stdout:
+              prefix +
+              `HTTP/1.1 200 OK\n${AGENT_TOOLS_LOOPBACK_PROOF_HEADER}: ${sign(challenge)}\nORK_PROBE_RC=0\n`,
+            stderr: "",
+          };
+        },
+      });
+      const wait = service.resolveContainerHostAddress.bind(service);
+      const resolve = spyOn(service, "resolveContainerHostAddress").mockImplementation(() => {
+        gate.resolve();
+        return wait();
+      });
+      spyOn(service, "checkEnvironmentContainer").mockResolvedValue(null);
+      const connection = mock(() => {
+        steps.push("connection");
+        return { url: "http://host.docker.internal:43123/mcp", token: "fixture" };
+      });
+      const agentTools = { connection, revokeEnvironment: () => undefined };
+      const context = { ...fixture.context, containerHostReachability: service, agentTools };
+      const stop = observeCommandInvocations("docker", (args) => {
+        if (args.includes("orkestrator-host-repair")) steps.push("repair " + args.at(-1));
+      });
+      try {
+        const check = service.check("boot");
+        await started.promise;
+        expect(service.snapshot().status).toBe("checking");
+        const prepare = () => resolveContainerAgentToolConnection(context, "container-existing");
+        if (mode === "unsigned") {
+          await expect(prepare()).rejects.toThrow("awaiting verification");
+          expect(steps).toEqual([]);
+          expect(service.snapshot().status).toBe("blocked");
+        } else {
+          const address = mode === "gateway" ? "172.17.0.1" : "10.0.2.2";
+          await expect(prepare()).resolves.toBeDefined();
+          expect(service.snapshot()).toMatchObject({ status: "reachable", hostAddress: address });
+          process.env.FAKE_DOCKER_HOSTS_OUTPUT = `${address} host.docker.internal\n`;
+          await expect(prepare()).resolves.toBeDefined();
+          expect(steps).toEqual([
+            "proof",
+            "proof",
+            `repair ${address}`,
+            "connection",
+            "connection",
+          ]);
+        }
+        await check;
+        expect(resolve).toHaveBeenCalledTimes(1);
+      } finally {
+        gate.resolve();
+        stop();
+        await service.dispose();
+      }
+    },
+  );
+
   test("does not add a Linux host-gateway override on Docker Desktop host platforms", () => {
     expect(__testing.shouldAddDockerHostGatewayAlias("darwin")).toBe(false);
     expect(__testing.shouldAddDockerHostGatewayAlias("win32")).toBe(false);
@@ -1084,8 +1225,13 @@ describe("process and platform command behavior", () => {
     });
   }
 
-  for (const existing of ["10.0.2.2", "172.17.0.1"]) {
+  for (const existing of ["10.0.2.2", "172.17.0.1", "192.168.65.254"]) {
     test(`explicit host address overrides the namespace gateway (existing=${existing})`, async () => {
+      // A portable worker on Docker Desktop inherits the outer daemon's DNS.
+      if (existing !== "172.17.0.1") process.env.FAKE_DOCKER_DESKTOP_GATEWAY = "1";
+      process.env.FAKE_DOCKER_ROOTLESS = "1";
+      if (existing === "10.0.2.2")
+        process.env.FAKE_DOCKER_EXPLICIT_HOST_ENTRY = "10.0.2.2 host.docker.internal";
       process.env.FAKE_DOCKER_HOSTS_OUTPUT = `${existing} host.docker.internal\n`;
       process.env.FAKE_DOCKER_GATEWAY = "172.17.0.1";
       await __testing.ensureContainerAgentToolsHost("container-existing", undefined, {

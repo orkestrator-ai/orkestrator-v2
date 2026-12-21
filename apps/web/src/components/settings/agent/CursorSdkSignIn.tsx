@@ -17,12 +17,7 @@ import { Button } from "@/components/ui/button";
 import { writeText } from "@/lib/native/clipboard";
 import { openInBrowser } from "@/lib/backend";
 import { useAccountMachine } from "@/components/settings/account-machine";
-import {
-  cursorSdkLoginCancel,
-  cursorSdkLoginStart,
-  cursorSdkLoginStatus,
-  cursorSdkLogout,
-} from "@/lib/backend";
+import { useScopeBackend } from "@/hooks/useScopeBackend";
 import type { CursorSdkLoginProgress } from "@/types";
 import { SettingsSectionHeader } from "../SettingsPageLayout";
 
@@ -94,12 +89,13 @@ export function CursorSdkSignIn({
   // while the document is hidden. Closing settings removes this observation
   // only; the backend owns the login until its deadline or a cancel.
   const loginPending = progress?.state === "pending";
+  const nodeBackend = useScopeBackend();
   const { machine } = useAccountMachine();
   const status = useCoordinatedRead<CursorSdkLoginProgress | null>({
     key: { resource: "cursor-sdk-login", target: machine ?? "backend" },
     readOnSubscribe: false,
     demand: { intervalMs: loginPending ? POLL_INTERVAL_MS : null, priority: "standard" },
-    read: () => cursorSdkLoginStatus(machine),
+    read: () => nodeBackend.cursorSdkLoginStatus(machine),
     onState: (state) => {
       if (state.status === "current") apply(state.value);
       else if (state.status === "error" && mounted.current) {
@@ -126,7 +122,7 @@ export function CursorSdkSignIn({
       // Opened here rather than by the backend's login child, which may run on
       // another machine. `openInBrowser` uses the desktop shell or this
       // browser, never `window.open` from the desktop window.
-      const { loginUrl } = await cursorSdkLoginStart(machine);
+      const { loginUrl } = await nodeBackend.cursorSdkLoginStart(machine);
       await refresh();
       if (loginUrl) {
         await openInBrowser(loginUrl).catch((cause: unknown) => {
@@ -155,7 +151,7 @@ export function CursorSdkSignIn({
     setBusy(true);
     setError(null);
     try {
-      await cursorSdkLogout(machine);
+      await nodeBackend.cursorSdkLogout(machine);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -165,7 +161,7 @@ export function CursorSdkSignIn({
   };
 
   const cancel = async () => {
-    await cursorSdkLoginCancel(machine).catch(() => undefined);
+    await nodeBackend.cursorSdkLoginCancel(machine).catch(() => undefined);
     await refresh();
   };
 

@@ -123,7 +123,7 @@ describe("question tool row", () => {
     renderMessage("question-tool-other");
     await open();
     expect(wrapPressed()).toBe("false");
-    expect(screen.queryByRole("button", { name: "Collapse code" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collapse code" }) === null).toBe(true);
   });
 
   test("renders questions and marks the chosen answers instead of JSON", () => {

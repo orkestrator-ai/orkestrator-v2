@@ -10,7 +10,7 @@ import type { CommandContext, CommandHandler } from "./commands/context.js";
 import { createCommandRegistry } from "./commands/registry.js";
 import { CoordinatorRequestFlights } from "./coordinator/request-flights.js";
 import { CoordinatorService } from "./coordinator/service.js";
-import { NodeActionRequests } from "./nodes/node-action-requests.js";
+import { NodeActionRequests, parseNodeActionApproval } from "./nodes/node-action-requests.js";
 import { runCommand } from "./shell.js";
 import { StorageService, createProject } from "./storage/service.js";
 
@@ -107,6 +107,29 @@ describe("request_coordinator_agents_md_update", () => {
     });
     expect(result.branch).toBe(agentsMdBranchName(agentsMdRequestKey(request!.requestId)));
     expect(executed).toEqual([]);
+  });
+
+  test("a numbered change keeps its occurrence in the stored request and the approval", async () => {
+    const numbered = {
+      ...proposal,
+      changes: [
+        { action: "remove", text: "Rule", occurrence: 2 },
+        { action: "replace", replaces: "Rule", text: "One rule.", occurrence: 1 },
+      ],
+    };
+    const result = await call({ input: numbered });
+    const [request] = await requests.list();
+    expect(request?.agentsMd?.changes).toEqual(numbered.changes as never);
+    const approved = numbered.changes.map((change) => ({
+      ...change,
+      matchDigest: "0123456789abcdef",
+    }));
+    await requests.resolve(
+      String(result.approvalRequestId),
+      "approve",
+      parseNodeActionApproval({ changes: approved }),
+    );
+    expect(executed).toEqual([{ changes: approved }]);
   });
 
   test("a retry with the same requestId returns the same request, then its pull request", async () => {

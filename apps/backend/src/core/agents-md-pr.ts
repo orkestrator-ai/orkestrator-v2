@@ -41,7 +41,9 @@ import { CommandFailedError, runCommandBuffer } from "./shell.js";
  * (or a backend restart mid-run) finds the pull request or the pushed branch
  * an earlier attempt left and finishes from there instead of opening another.
  * The proposal is re-applied to whatever the base holds now; a replacement
- * whose original has gone is reported as a conflict rather than guessed.
+ * whose original has gone, or a numbered occurrence whose matching entries
+ * differ from the ones the user reviewed, is reported as a conflict rather
+ * than guessed.
  */
 
 export type AgentsMdPrErrorCode =
@@ -413,7 +415,12 @@ async function openOnce(input: {
 
   const base = await readBase(baseBranch, git);
   const baseCommit = base.baseCommit;
-  const merged = mergeOrkestratorSection(base.content, input.changes);
+  // A numbered change must carry the digest of the copies the user reviewed:
+  // if the base's matching entries moved since, the occurrence could name
+  // another copy, so it is a conflict rather than a guess.
+  const merged = mergeOrkestratorSection(base.content, input.changes, {
+    requireBoundOccurrences: true,
+  });
   const outcomes = merged.outcomes;
   if (merged.conflicts.length > 0)
     throw new AgentsMdPrError(

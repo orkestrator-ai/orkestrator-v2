@@ -53,6 +53,8 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // and requestId (docs/architecture/coordinator.md, one confirmation for
 // several deletions); its description and the single nodeId note were
 // trimmed to pay for them.
+// 2026-12-21: 106,696 bytes once propose_agents_md_update took occurrence
+// (target one copy of a duplicated entry); its texts were trimmed to pay for it.
 const MAX_TOOLS = 98;
 const MAX_SCHEMA_BYTES = 106_700;
 

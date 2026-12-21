@@ -973,7 +973,7 @@ describe("NativeAsyncQuestionCard", () => {
     await act(async () => {
       fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
     fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
   });
@@ -1032,7 +1032,7 @@ describe("NativeAsyncQuestionCard", () => {
     );
     expect(screen.getByText("api").tagName).toBe("CODE");
     expect(screen.getAllByText("Staging")).toHaveLength(1);
-    expect(container.querySelector("[data-agent-chat-search-content]")).toBeNull();
+    expect(container.querySelector("[data-agent-chat-search-content]") === null).toBe(true);
   });
 });
 

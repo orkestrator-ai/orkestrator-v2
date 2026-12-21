@@ -364,12 +364,12 @@ describe("NativeAgentQuestionCard", () => {
     await act(async () => {});
     expect(onResolve).not.toHaveBeenCalled();
     expect(screen.getByText("Run this?")).toBeTruthy();
-    expect(screen.queryByText("Anything else?")).toBeNull();
+    expect(screen.queryByText("Anything else?") === null).toBe(true);
 
     await act(async () => {
       fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
     fireEvent.keyDown(screen.getByRole("button", { name: "TypeScript" }), {
       key: "Enter",
       ctrlKey: true,

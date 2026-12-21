@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  bindAgentsMdOccurrences,
+  mergeOrkestratorSection,
+  type AgentsMdChange,
+} from "@orkestrator/protocol/agents-md-orkestrator";
 import { invoke } from "@/lib/native/backend";
 import { portalStore, type NodeActionRequestView } from "@/lib/portal/portal-store";
 import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
@@ -160,6 +165,53 @@ describe("AGENTS.md approval dialog", () => {
         changes: [{ action: "add", text: "Commit flaky-test records in the same change." }],
       }),
     );
+  });
+
+  test("a numbered change shows its occurrence and approval binds it to the preview", async () => {
+    const section = "## Orkestrator\n\n- Rule\n- Keep this.\n- RULE.\n- rule\n";
+    const numbered: NodeActionRequestView = {
+      ...request,
+      agentsMd: {
+        changes: [
+          { action: "add", text: "Commit flaky-test records in the same change." },
+          { action: "remove", text: "rule", occurrence: 2 },
+          { action: "replace", replaces: "rule", text: "One rule.", occurrence: 3 },
+        ],
+      },
+    };
+    const resolved = backend({ section });
+    render(<AgentsMdApprovalDialog request={numbered} onSettled={() => {}} />);
+    await screen.findByTestId("agents-md-diff");
+    const labels = screen
+      .getAllByTestId("agents-md-entry")
+      .map((row) => row.querySelector(".font-medium")?.textContent);
+    expect(labels).toEqual(["Add", "Remove occurrence 2", "Replace occurrence 3"]);
+    expect(diffLines("remove")).toEqual(["- - RULE.", "- - rule"]);
+    // Dropping a row keeps the others' occurrences.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include entry 1" }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    await waitFor(() => expect(resolved).toHaveLength(1));
+    const approved = (resolved[0]!.approval as { changes: AgentsMdChange[] }).changes;
+    expect(approved).toEqual(
+      bindAgentsMdOccurrences(section, [
+        { action: "remove", text: "rule", occurrence: 2 },
+        { action: "replace", replaces: "rule", text: "One rule.", occurrence: 3 },
+      ]),
+    );
+    expect(approved.every((change) => /^[0-9a-f]{16}$/.test(change.matchDigest ?? ""))).toBe(true);
+    // The bound changes apply to the previewed section and refuse a shifted one.
+    expect(mergeOrkestratorSection(section, approved).conflicts).toEqual([]);
+    const shifted = mergeOrkestratorSection(
+      "## Orkestrator\n\n- Keep this.\n- RULE.\n- rule\n- Rule\n",
+      approved,
+    );
+    expect(shifted.changed).toBe(false);
+    expect(shifted.conflicts.map((outcome) => outcome.detail)).toEqual([
+      expect.stringContaining("changed since occurrence 2 was reviewed"),
+      expect.stringContaining("changed since occurrence 3 was reviewed"),
+    ]);
   });
 
   test("a missing section is shown as created at the end", async () => {

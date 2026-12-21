@@ -174,7 +174,10 @@ describe("Orkestrator control MCP server", () => {
     }));
     const proposal = {
       requestId: "decisions",
-      changes: [{ action: "add", text: "Never touch ports 34121/34122." }],
+      changes: [
+        { action: "add", text: "Never touch ports 34121/34122." },
+        { action: "remove", text: "Duplicate rule.", occurrence: 2 },
+      ],
       reason: "Agreed in chat",
     };
     const proposed = await server.callCoordinatorTool(scope, "propose_agents_md_update", proposal);

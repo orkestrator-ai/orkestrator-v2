@@ -48,8 +48,8 @@ describe("openCode2HostLaunch", () => {
     expect(OPENCODE2_FLAGS.split(",")).toContain("-console_watches");
   });
 
-  test("OPENCODE_FLAGS names every 2.5.1 flag, and none a release removed", () => {
-    // `packages/schema/src/config/flag.ts` at v2.5.1: its registry keys. A
+  test("OPENCODE_FLAGS names every 2.6.6 flag, and none a release removed", () => {
+    // `packages/schema/src/config/flag.ts` at v2.6.6: its registry keys. A
     // name OpenCode does not know is ignored, so a removed flag left here
     // would only look like a setting.
     const named = OPENCODE2_FLAGS.split(",").map((entry) => entry.replace(/^-/, ""));
@@ -57,25 +57,32 @@ describe("openCode2HostLaunch", () => {
       [
         "todo",
         "media_blob",
+        "session_asset",
         "artifacts",
         "console_watches",
+        "model_promotions",
         "model_speeds",
         "full_codemode",
+        "codemode_wait",
+        "subagent_join",
+        "codemode_repl",
+        "codemode_shell_timeout",
         "codemode_agents",
         "machines",
         "home_memory",
         "project_overlay",
         "opencode_api",
-        "mcp_skills",
+        "idle_compaction",
         "compaction_jobs",
         "sqlite_fts",
+        "portkey",
+        "bifrost",
+        "identity_status",
         "browser_stream_tunnel",
-        "model_promotions",
-        "codemode_repl",
-        "litellm",
-        "identities",
         "rich_media",
         "mcp_apps",
+        "no_project",
+        "sidebar_multi_select",
         "env_secrets",
       ].sort(),
     );
@@ -95,6 +102,9 @@ describe("openCode2HostLaunch", () => {
       "recommended_api",
       "mcp_resilience",
       "google_ai_plan",
+      "mcp_skills",
+      "litellm",
+      "identities",
     ]) {
       expect(named).not.toContain(removed);
     }
@@ -112,7 +122,7 @@ describe("openCode2HostLaunch", () => {
       baseEnv: {},
     });
     expect(JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT!)).toEqual({ automations: false });
-    // (`-compaction_jobs` in OPENCODE_FLAGS is a 2.5.1 flag, not this setting.)
+    // (`-compaction_jobs` in OPENCODE_FLAGS is a 2.6.6 flag, not this setting.)
     const { OPENCODE_FLAGS: _flags, ...rest } = launch.env;
     expect(JSON.stringify(rest)).not.toContain("compaction");
   });

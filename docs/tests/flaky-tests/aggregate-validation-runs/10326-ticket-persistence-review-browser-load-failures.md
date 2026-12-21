@@ -79,3 +79,22 @@ failed empty check. The post-send counter read is **after** that assertion,
 so the trace cannot establish dispatch. Capture the fixture's dispatch count
 on failure alongside focus and draft state. No owner assertion changed.
 Local log: `/tmp/orkestrator-test-run.n8IyEi/batch2.log.gz`.
+
+## Recurrence (2026-12-21)
+
+- **Base:** `689ae27c2059fe5664834304fe7c064b526186fb`;
+  `mise run flaky:recurrence -- 10326 --base 689ae27c2059fe5664834304fe7c064b526186fb`
+  reported the case open and asked for this entry.
+- **Command:** `mise run test:logged -- --name browser -- mise run test:browser`
+  on the touch composer gap branch at `60b8a331a`, Linux host, load average
+  about 55 to 60: 1 failed, 177 skipped, 2262 passed in 26.5 min.
+- **Failure:** `[desktop-chromium] find reveals a match below the mail preview and restores the saved expansion choice`
+  (`e2e/MailTiles.spec.ts:92`): the predicate polled at
+  `MailTiles.spec.ts:126` stayed false for 30 s. The mobile case passed in
+  the same run.
+- **Rerun:** the complete owner alone with retries off passed:
+  `mise run test:logged -- --name mailtiles-alone -- bunx playwright test --config e2e/playwright.config.ts e2e/MailTiles.spec.ts --retries=0`
+  (exit 0, 24.7 s).
+- **Status:** stays `open`; the branch changed only a coarse-pointer CSS rule
+  and the TranscriptPaging spec and fixture, and no MailTiles code or test
+  changed.

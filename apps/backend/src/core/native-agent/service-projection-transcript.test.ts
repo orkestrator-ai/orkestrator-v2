@@ -314,6 +314,98 @@ describe("NativeAgentService transcript projection", () => {
     );
   });
 
+  test("dismissal survives both session reads without dispatching an answer", async () => {
+    const stub = createProviderStub("codex", {
+      interactiveSnapshot: async () => ({ status: "idle", messages: [] }),
+    });
+    await withService(
+      { prefix: "orkestrator-native-dismiss-", provider: async () => stub.provider },
+      async ({ storage, service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "env-env-1:tab-dismiss",
+        };
+        await service.ensureSession(identity);
+        const key = nativeAgentSessionStorageKey("env-1", "codex", identity.logicalSessionKey);
+        const session = (await storage.getNativeAgentSession(key))!;
+        const itemId = "question/1";
+        const input = { ...identity, providerSessionId: session.providerSessionId, itemId };
+        await expect(
+          service.dismissAsyncQuestion({ ...input, providerSessionId: "stale" }),
+        ).rejects.toThrow("session has changed");
+        await service.dismissAsyncQuestion(input);
+        await service.dismissAsyncQuestion(input);
+        const saved = await storage.getNativeAgentSession(key);
+        expect(saved?.dismissedAsyncQuestionIds).toEqual([itemId]);
+        expect(saved?.dispatchedRequestIds).toEqual(session.dispatchedRequestIds);
+        const expected = [
+          { itemId, requestId: nativeAsyncQuestionRequestId(itemId), state: "dismissed" as const },
+        ];
+        expect((await service.getProjection(identity))?.asyncQuestionResponses).toEqual(expected);
+        const state = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+        if (state.status !== "snapshot") throw new Error("expected session state");
+        expect(state.value.asyncQuestionResponses).toEqual(expected);
+      },
+    );
+  });
+
+  test("a full transcript read raises no attention for a dismissed card", async () => {
+    const card = (itemId: string) => ({
+      id: `assistant-${itemId}`,
+      role: "assistant" as const,
+      content: "Which target?",
+      parts: [
+        {
+          type: "async-question",
+          content: "Which target?",
+          asyncQuestion: {
+            itemId,
+            questions: [{ id: `${itemId}:0`, title: "Which target?", options: ["Staging"] }],
+          },
+        },
+      ],
+      createdAt: "2026-08-15T10:00:00.000Z",
+    });
+    let messages = [card("question-a")];
+    const attention = mock(() => undefined);
+    const stub = createProviderStub("codex", {
+      interactiveSnapshot: async () => ({ status: "running", messages }),
+    });
+    await withService(
+      {
+        prefix: "orkestrator-native-dismissed-attention-",
+        provider: async () => stub.provider,
+        onAsyncQuestionAttention: attention,
+      },
+      async ({ storage, service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "env-env-1:tab-dismissed-attention",
+        };
+        await service.ensureSession(identity);
+        const key = nativeAgentSessionStorageKey("env-1", "codex", identity.logicalSessionKey);
+        const { providerSessionId } = (await storage.getNativeAgentSession(key))!;
+        await service.dismissAsyncQuestion({
+          ...identity,
+          providerSessionId,
+          itemId: "question-a",
+        });
+
+        await service.getProjection(identity);
+        expect(attention).not.toHaveBeenCalled();
+        expect((await storage.getEnvironment("env-1"))?.hasUnreadWork).toBeFalsy();
+
+        // A new card on the same read path still asks.
+        messages = [card("question-a"), card("question-b")];
+        await service.getProjection(identity);
+        expect(attention).toHaveBeenCalledTimes(1);
+        expect((await storage.getEnvironment("env-1"))?.hasUnreadWork).toBe(true);
+      },
+    );
+  });
+
   test("rehydrates a sent async-question response from the dispatch journal", async () => {
     const itemId = "question-2";
     const requestId = nativeAsyncQuestionRequestId(itemId);

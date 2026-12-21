@@ -146,9 +146,9 @@ export type ContainerHostReachability = {
   /** The daemon runs rootless (topology probe). Absent from older backends. */
   dockerRootless?: boolean;
   /**
-   * What new containers' `host.docker.internal` names when it is not
-   * Docker's `host-gateway`: RootlessKit's host loopback address, once a
-   * probe through it reached the agent tools server. Null otherwise.
+   * On rootless Docker, the numeric host gateway or RootlessKit address
+   * authenticated by the agent tools server on both probe networks.
+   * Null when no address was selected.
    */
   hostAddress?: string | null;
 };

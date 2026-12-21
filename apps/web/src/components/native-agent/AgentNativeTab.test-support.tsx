@@ -7,11 +7,17 @@
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import { afterAll, afterEach, beforeEach, expect, mock } from "bun:test";
-import { isValidElement, memo, useEffect, type ReactNode } from "react";
+import { memo, useEffect, type ReactNode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { createNativeAgentSessionBackend } from "@/test/native-agent-session-backend";
 import { NativeMessage as NativeMessageCard } from "@/components/chat/NativeMessage";
 import type { NativeMessageProps } from "@/components/chat/NativeMessage.shared";
+import {
+  nativeChatRowMessage,
+  replaceNativeChatRowMessage,
+  resolveNativeChatRowProps,
+  type NativeChatRowProps,
+} from "@/test/native-chat-row";
 import { type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
@@ -89,6 +95,16 @@ const InstrumentedNativeMessage = memo(function InstrumentedNativeMessage(
   );
   return <NativeMessageCard {...props} />;
 });
+/**
+ * Stands in for the shell's row renderer inside its `MessageRenderBoundary`:
+ * it resolves the row's actions where production does, records them, and hands
+ * the memoised card exactly the props `memo(NativeMessage)` would compare.
+ */
+function InstrumentedRowMessage(props: NativeChatRowProps) {
+  const resolved = resolveNativeChatRowProps(props);
+  latestRenderedMessageActions.set(props.message.id, resolved.actions);
+  return <InstrumentedNativeMessage {...resolved} />;
+}
 export let latestTranscriptAnnotationProps:
   | {
       enabled: boolean;
@@ -889,15 +905,12 @@ export async function installAgentNativeTabFixture() {
               ? props.messages[index - 1]
               : null,
         );
-        latestRenderedMessageActions.set(
-          message.id,
-          isValidElement<{ actions?: ReactNode }>(rendered) ? rendered.props.actions : undefined,
-        );
-        const counted = isValidElement(rendered) ? (
-          <InstrumentedNativeMessage {...(rendered.props as NativeMessageProps)} />
-        ) : (
-          rendered
-        );
+        // The row is the shell's MessageRenderBoundary around its message
+        // renderer; instrument the renderer and keep the boundary around it.
+        const row = nativeChatRowMessage(rendered);
+        const counted = row
+          ? replaceNativeChatRowMessage(rendered, <InstrumentedRowMessage {...row.props} />)
+          : rendered;
         return <div key={props.computeItemKey(index, message)}>{counted}</div>;
       });
       return (

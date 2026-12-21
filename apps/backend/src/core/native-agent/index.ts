@@ -53,7 +53,11 @@ export {
   type ActivityGroupRead,
   readActivityGroup,
 } from "./activity-reads.js";
-export { queuedQuestionAttempt, queuedQuestionSelections } from "./async-question-responses.js";
+export {
+  dismissedAsyncQuestionIdsWith,
+  queuedQuestionAttempt,
+  queuedQuestionSelections,
+} from "./async-question-responses.js";
 export { nativeRegistryPending } from "./registry-pending.js";
 export {
   decodeHistoryCursor,

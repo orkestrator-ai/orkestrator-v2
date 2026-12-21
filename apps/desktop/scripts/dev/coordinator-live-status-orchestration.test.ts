@@ -348,16 +348,16 @@ test("a failed review notice fails qualification while the approval part still c
   }
 });
 
-test("Cursor runs review qualification without creating an approval waiter", async () => {
+test("Cursor qualifies both the review and the approval waiter", async () => {
   const f = await fixture({ platform: "cursor" });
   try {
     const result = await f.run();
     expect(result.checks.filter((check) => !check.passed)).toEqual([]);
-    expect(result.holdsApproval).toBe(false);
-    expect(f.commands.filter((item) => item.command === "create_environment")).toHaveLength(1);
-    expect(f.commands.some((item) => item.command === "resolve_native_agent_interaction")).toBe(
-      false,
-    );
+    expect(result.holdsApproval).toBe(true);
+    expect(f.commands.filter((item) => item.command === "create_environment")).toHaveLength(2);
+    expect(
+      f.commands.filter((item) => item.command === "resolve_native_agent_interaction"),
+    ).toHaveLength(1);
   } finally {
     await f.close();
   }

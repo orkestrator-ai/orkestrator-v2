@@ -350,11 +350,11 @@ USER node
 # digests match the ones in packages/toolchain/src/manifest.ts for the same
 # version.
 USER root
-ARG PI_CLI_VERSION=1.9.1
+ARG PI_CLI_VERSION=1.10.0
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) PI_ARCH=x64; PI_SHA=14ec898a01f6d0b7ab5a7ce4f91727a34f643ad4061bf1da33bdf3b9a0b242a0 ;; \
-    arm64) PI_ARCH=arm64; PI_SHA=b746a2f2b2f0bb1d6c6219ae370c23b91170b33652423d6f138fce703f00f225 ;; \
+    amd64) PI_ARCH=x64; PI_SHA=9d3ab63c88f9974b74526b206592f50b2ef6e5858a5016d174a0234b28a6bd82 ;; \
+    arm64) PI_ARCH=arm64; PI_SHA=8a481b3a167f8442813e2263b1f6025a99480ac39b1d02f841b4627a8b2aaaba ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL "https://github.com/earendil-works/pi/releases/download/v${PI_CLI_VERSION}/pi-linux-${PI_ARCH}.tar.gz" -o /tmp/pi.tar.gz && \
@@ -370,11 +370,11 @@ ENV PI_CLI_PATH=/usr/local/bin/pi
 # release asset (about 40% of the raw size). Both the download and the
 # executable it decompresses to are pinned and hash verified: GROK_SHA is the
 # manifest's archive digest, GROK_EXECUTABLE_SHA its executable digest.
-ARG GROK_BUILD_VERSION=1.0.106
+ARG GROK_BUILD_VERSION=1.0.116
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) GROK_ARCH=x86_64; GROK_SHA=36ab53f0c7e602cc61ef19dedea66ea33d7b104e229d1355e35f2da195a7d9a4; GROK_EXECUTABLE_SHA=73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd ;; \
-    arm64) GROK_ARCH=aarch64; GROK_SHA=17cd3e231246a38f11ef4c253ad836980b8cdd13155a6d88c28347782dfc4bf2; GROK_EXECUTABLE_SHA=235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13 ;; \
+    amd64) GROK_ARCH=x86_64; GROK_SHA=042653b4480e9f43e7de448e0fb79a10c720dd85109c316ff7202fb6f5b77861; GROK_EXECUTABLE_SHA=96b7d436d7405eb8b4da5ad5fd9f97c900b8d63175682aa41db119a5ec1c29c0 ;; \
+    arm64) GROK_ARCH=aarch64; GROK_SHA=022c2aa1f02922cdb19cb2cfbc39830bb6fae21c3e53147cb4bffb08f22d86ce; GROK_EXECUTABLE_SHA=a6ca2d0d93579b4f035037e791e0c2079929a4c905ce61a6fe037ce82636f07c ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${GROK_BUILD_VERSION}-linux-${GROK_ARCH}.gz" -o /tmp/grok.gz && \
@@ -389,7 +389,7 @@ RUN ARCH="$(dpkg --print-architecture)" && \
 # clears npm's download cache in the same RUN: otherwise ~/.npm/_cacache keeps a
 # second copy of each package (356 MB across the three installs).
 USER node
-ARG CLAUDE_CLI_VERSION=2.1.341
+ARG CLAUDE_CLI_VERSION=2.1.353
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}" \
  && npm cache clean --force
 ENV CLAUDE_CLI_PATH=/usr/local/share/npm-global/bin/claude
@@ -399,7 +399,7 @@ ENV CLAUDE_CLI_PATH=/usr/local/share/npm-global/bin/claude
 ENV DISABLE_AUTOUPDATER=1 FORCE_AUTOUPDATE_PLUGINS=1
 
 # Install Codex CLI
-ARG CODEX_CLI_VERSION=0.177.1
+ARG CODEX_CLI_VERSION=0.179.0
 RUN npm install -g "@openai/codex@${CODEX_CLI_VERSION}" \
  && npm cache clean --force
 ENV CODEX_CLI_PATH=/usr/local/share/npm-global/bin/codex
@@ -418,11 +418,11 @@ RUN find /usr/local/share/npm-global/lib/node_modules/@openai \
 # others. `agy` is the documented command name. Auto-update is off so the
 # container keeps running the manifest's version.
 USER root
-ARG ANTIGRAVITY_CLI_VERSION=1.5.29
+ARG ANTIGRAVITY_CLI_VERSION=1.6.1
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555 ;; \
-    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20 ;; \
+    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=773d7e6bdcd48d5d522e09ffa100b56d3247a95d570f41ad72fe4ce4dd2f963b ;; \
+    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=ca5075ade756035c111c4e7a94387e28aa51d07e2eba7f3cdebd44a01ae895aa ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL --retry 5 --retry-max-time 300 --connect-timeout 30 --max-time 300 \
@@ -447,11 +447,11 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
 # which names the root-owned wrapper copied below (docker/opencode-cli.sh) so
 # a terminal's `opencode` runs 2.x with the server's database.
 USER root
-ARG OPENCODE2_CLI_VERSION=2.5.1
+ARG OPENCODE2_CLI_VERSION=2.6.6
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) OPENCODE2_TARGET=linux-x64; OPENCODE2_SHA=1619d2272a1431b2fe3404a630d916b358979af24de908b1edf01048f849e308 ;; \
-    arm64) OPENCODE2_TARGET=linux-arm64; OPENCODE2_SHA=c9d41425539eb25d55270ef97ab8ea24275f533d34d2eb08ce7101fb41207b14 ;; \
+    amd64) OPENCODE2_TARGET=linux-x64; OPENCODE2_SHA=9523a559ceaedf0479e3c41e4ab9c1e35d4ad979b63d9389266e9a1b064638a5 ;; \
+    arm64) OPENCODE2_TARGET=linux-arm64; OPENCODE2_SHA=c501695409f4150bcb26d4af4aca28692785c0927cc3a93a29c0c1eeb0ba2b44 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   install -d -o root -g root -m 0755 /opt/opencode /opt/opencode/bin && \

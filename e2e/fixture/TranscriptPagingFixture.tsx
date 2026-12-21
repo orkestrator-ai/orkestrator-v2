@@ -428,8 +428,11 @@ function installBackend() {
     invoke: async <T,>(command: string, args?: Record<string, unknown>) => {
       let result: unknown;
       switch (command) {
+        // A backend adopting the tab's own session answers with that session.
+        // An answer naming none reads as a remap, whose forced full read skips
+        // the negotiated first window that `first` mode exists to test.
         case "adopt_native_agent_session":
-          result = {};
+          result = { providerSessionId: args?.providerSessionId };
           break;
         case "get_native_agent_session_state_update":
           result = stateUpdate(args?.knownToken);

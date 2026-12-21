@@ -6,7 +6,7 @@ for (const sendWith of ["mouse", "Enter"] as const) {
       page,
     }) => {
       await page.goto("/tmux-compose-focus");
-      const input = page.getByPlaceholder(/Ask Claude anything/);
+      const input = page.getByRole("textbox");
       await input.fill("first prompt");
       if (sendWith === "mouse") await page.getByTitle("Send (↵)").click();
       else await page.keyboard.press("Enter");

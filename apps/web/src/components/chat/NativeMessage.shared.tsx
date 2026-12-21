@@ -59,6 +59,7 @@ export interface NativeMessageProps {
    * so a card must not offer its form again. Defaults to true.
    */
   asyncQuestionResponsesCurrent?: boolean;
+  dismissAsyncQuestion?: (itemId: string) => Promise<void>;
   respondToAsyncQuestion?: (
     itemId: string,
     response: string,
@@ -114,6 +115,7 @@ export const AsyncQuestionResponseContext = createContext<{
   responses: readonly NativeAgentAsyncQuestionResponse[];
   /** False while no current session-state read backs `responses`; default true. */
   current?: boolean;
+  dismiss?: NativeMessageProps["dismissAsyncQuestion"];
   respond?: NativeMessageProps["respondToAsyncQuestion"];
   draftScope?: string;
 }>({ responses: [] });

@@ -590,6 +590,8 @@ const nativeAgentSessionFields = {
   dispatchedRequestIds: Schema.optional(mutableArray(Schema.String)),
   /** Option positions for answered Codex questions, keyed by dispatched request id. */
   asyncQuestionSelections: selfValidated<Record<string, NativeAsyncQuestionSelections>>(),
+  /** Recent Codex cards dismissed without dispatching a prompt. */
+  dismissedAsyncQuestionIds: Schema.optional(mutableArray(Schema.String)),
   /** The submitting card's opaque attempt token, keyed like the selections. */
   asyncQuestionAttempts: selfValidated<Record<string, string>>(),
   /** The mode the newest accepted turn was sent in. */

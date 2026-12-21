@@ -7,24 +7,55 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 
 | Agent | SDK integration | CLI integration | Current pins |
 | --- | --- | --- | --- |
-| Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.341`, Anthropic SDK `1.20.0`, CLI `2.1.341` (npm `latest`, not `stable`; verified 2026-12-11) |
-| Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.177.1` (latest stable, verified 2026-12-11; 0.175.0, 0.176.0 and 0.177.0 skipped, see [Codex 0.177.1](#how-to-upgrade-codex)) |
-| OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.5.1` (`opencode2`, npm `@opencode/cli` `latest`; verified 2026-12-11; OpenCode 1.x is retired) |
-| Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.5.7` (npm `latest`, verified 2026-12-11) |
-| Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.106` (`cli/stable` channel; verified 2026-12-11; 1.0.101–1.0.105 skipped), ACP SDK `2.15.0` |
-| Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.5.29` (latest GitHub release; verified 2026-12-11; 1.5.24–1.5.28 skipped), ACP SDK `2.15.0` |
-| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.9.1` (verified 2026-12-11; npm `latest` is `1.10.0`, held back by the user's choice of `1.9.1`) |
+| Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.353`, Anthropic SDK `1.23.0`, CLI `2.1.353` |
+| Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.179.0` |
+| OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.6.6` (`@opencode/cli`) |
+| Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.6.1` |
+| Grok | The ACP bridge spawns the CLI and speaks ACP over its stdio; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `grok` executable runs `grok … agent stdio` | CLI `1.0.116` (stable), ACP SDK `2.15.0` |
+| Antigravity | The same ACP bridge spawns the CLI and speaks standard ACP; `@agentclientprotocol/sdk` supplies the protocol types | The pinned `antigravity` executable (alias `agy`) | CLI `1.6.1`, ACP SDK `2.15.0` |
+| Pi | `@earendil-works/pi-coding-agent` drives sessions in process; `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core` supply types (upstream removed `@earendil-works/pi-server` in 1.2.0) | The pinned `pi` bundle is the same program published a second way, and is what a Pi terminal tab runs | SDK and CLI `1.10.0` |
 
 All versions are exact pins. Do not change them to ranges or `latest`.
-Verified against upstream stable releases on 2026-12-03. The MCP client
-(`@modelcontextprotocol/client`, used by the backend and the Cursor and Pi
-bridges) and the MCP server (`@modelcontextprotocol/server`, used by the
-backend) are pinned at `2.5.0` (the latest on 2026-12-11) and the support tool `gh` at `2.107.0` (verified 2026-12-11).
-MCP 2.5.0 changed no API the backend or the bridges call. It adds a runtime
-dependency, `@opentelemetry/api ~1.9.0`, which resolves separately from the
-`1.10.0` copy other packages use, and a tool result that has
-`structuredContent` but no `content` now gets a JSON text block (every tool
-result here sets `content`).
+Checked on 2026-12-21 against npm releases, the upstream binary releases and
+Grok's stable channel. Pi's previous 1.9.1 hold was lifted for both delivery paths.
+MCP client and server are at `2.6.0`, the Node transport at `2.1.3`, the v1 SDK
+at `1.32.3` and the GitHub CLI at `2.108.0`.
+
+### Adapter changes on 2026-12-21
+
+- Cursor 1.6.1 adds `onToolApproval`. The local send owns each decision,
+  including subagent requests. The bridge translates shell, write, delete,
+  external read and MCP requests into the existing one-time approvals.
+  The attach handler refuses requests outside an owned send. Sandbox escapes
+  can prompt, but sandboxed operations and custom tools can bypass the callback.
+  Keep the coordinator at `provider-configured`. Check the live SDK types and
+  rerun the approval-denial replay and state revision suite on the next bump.
+- On a resumed local Cursor run, `Run.conversation()` can omit the first
+  prompt. The 1.6.1 checkpoint returned it in
+  `Agent.messages.list()` under `message.turn.value.userMessage`.
+  Keep step replay for tool calls. Use a checkpoint prompt only for a
+  single-turn finished run with no replayed user text, when the timestamp
+  places it in exactly one run and there is just one candidate. Recheck the
+  shape and timestamp units with the live close-retention test after a bump.
+- Codex 0.179.0 adds a gateway spend limit and documents callback IDs on sandbox
+  retries. The bridge reports a usage limit and requires a fresh decision for
+  each such escalation. No item pages are reused across resumes using the
+  optional `itemsRevision`. The generated protocol also describes site and
+  automation metadata. Generating those types grants no tools or permissions.
+- Claude's API retry notice reports account reset times. The SDK includes
+  failed-backup skips in the real rewind's existing `skippedLinks` count.
+  Preserve that total to avoid counting the same skipped file twice.
+- OpenCode 2.6.6 promotes MCP skills, LiteLLM and identities out of the flag
+  list. The server keeps new experiments off, including idle compaction.
+  For effort checks, distinguish the low-effort title request from the prompt.
+- Pi 1.10.0 supplies GPT-6.3 Astra and template-defined llama.cpp reasoning
+  levels through the SDK catalogue. The bridge uses Pi's level discovery.
+  The bridge registers tools before the session starts, so dispatch needs
+  no pending namespace lookup.
+- Antigravity advertises turn usage. Its adapter reads token counts only
+  from usage notifications. Standard ACP fields take precedence, and
+  Grok's cost accounting stays separate. The Antigravity shape was checked
+  against the binary and synthetic notifications, pending a signed-in turn.
 
 ## What is enforced, and what is not
 
@@ -74,7 +105,7 @@ Still not enforced anywhere, by nature:
 Cursor's only agent pin is `@cursor/sdk`; see
 [Cursor (SDK bridge)](#cursor-sdk-bridge).
 
-Cursor 1.5.7 also has a Bun-export diagnostic seam patch registered in root
+Cursor 1.6.1 also has a Bun-export diagnostic seam patch registered in root
 `patchedDependencies`. Keep the pin, patch filename, registration, and lockfile
 aligned. The appended export references the SDK's minified stall-detector and
 execution-controller bindings: simply renaming the patch on upgrade is not
@@ -85,8 +116,8 @@ are found by their field lists: the stall detector opens with
 initializer that names `@anysphere/agent-client:stall-detector` (which the
 export must call first); the controller is the class opening with
 `serverStream;clientStream;controlledExecManager` (1.5.7 adds
-`checkpointStoreWaits;ranToolCalls` and a five-argument constructor). In 1.5.7
-those are `H6t`, `EQe` and `F6t` (1.5.3: `D_t`, `Pje`, `N_t`; 1.4.1: `XQ1`,
+`checkpointStoreWaits;ranToolCalls` and a five-argument constructor). In 1.6.1
+those are `WYt`, `vxt` and `zYt` (1.5.7: `H6t`, `EQe`, `F6t`; 1.5.3: `D_t`, `Pje`, `N_t`; 1.4.1: `XQ1`,
 `YQ1`, `$Q1`; 1.3.1: `rg0`, `HZ1`, `cg0`; 1.3.0: `Pg0`, `m91`, `Dg0`;
 1.2.0: `Vm0`, `N71`, `Qm0`; 1.0.40: `W_0`, `x01`, `Z_0`; 1.0.37: `eR0`,
 `Er0`, `aR0`; 1.0.36: `aE0`, `Xn0`, `dE0`). All three live in
@@ -96,7 +127,7 @@ The loop's shape moved twice. Up to 1.5.3 it was one
 `for await (let q of Q) await this.clientStream.write(q)` (1.5.3:
 `for await(let a of o)await this.clientStream.write(a)`), inline in `run`
 before 1.4.1 and in the controller's `execute` method since. Since 1.5.4
-(read from the 1.5.7 bundle) `run` still starts `execute` once per exec and
+(read from the 1.6.1 bundle) `run` still starts `execute` once per exec and
 awaits them all before it returns, but `execute` dispatches four ways, after
 asking the run's ran-tool-call records (`this.ranToolCalls`, set when a local
 run has `replayRanToolCallsOnRetry`, which local runs set by default) about
@@ -2841,10 +2872,10 @@ published two ways:
 `tests/unit/version-drift.test.ts` enforces that all three agree, and that the
 Dockerfile pins the same archive digests the manifest does.
 
-The root `patchedDependencies` entry for Pi 1.9.1
-(`patches/@earendil-works%2Fpi-coding-agent@1.9.1.patch`) checks cancellation
+The root `patchedDependencies` entry for Pi 1.10.0
+(`patches/@earendil-works%2Fpi-coding-agent@1.10.0.patch`) checks cancellation
 before the SDK mutates the tree and preserves the original leaf when writing a
-branch summary fails. It has two hunks, both still needed at 1.9.1 (ported
+branch summary fails. It has two hunks, both still needed at 1.10.0 (ported
 from the 1.8.0 patch: `navigateTree` moved 12 lines, `session-manager.js` is
 byte-identical, and neither function's logic changed):
 
@@ -3404,7 +3435,7 @@ trusting a green result.
      controller's `execute` dispatches four ways (replay, follow, recorded,
      unrecorded); see [What is enforced, and what is not](#what-is-enforced-and-what-is-not).
      Each path still awaits every response write before advancing. The patch
-     is `patches/@cursor%2Fsdk@1.5.7.patch`.
+     is now `patches/@cursor%2Fsdk@1.6.1.patch`.
    - `run` now aborts the execs it started once the server stream ends, and
      its context must carry `canceled` and `signal`; the seam test's vendor
      context was extended accordingly.
@@ -4496,17 +4527,23 @@ published under a line tag (electron-builder 26 publishes under `v26`).
   (`PINNED_BUN` and nine SHA-256s from the release's `SHASUMS256.txt`: the
   four above plus the `-baseline` and `-musl` archives; this Bun is what a new
   standalone host gets, and the change deploys with the site), both `oven/bun` base images and version checks in
-  `docker/Dockerfile`, and the `@types/bun` ranges. `version-drift.test.ts`
+  `docker/Dockerfile`, the base image and Bun link in `docker/portable/Dockerfile`,
+  and the `@types/bun` ranges. `version-drift.test.ts`
   enforces them, `mise run docker:check-base` resolves the new base digest,
   and `.github/workflows/validate-bun-runtime.yml` runs on the change.
 - **Pins that move together.** The `@tiptap/*` exact pins; the
   `@modelcontextprotocol/client` pins in backend, cursor-bridge and pi-bridge
   (and `node`/`server`, which peer on each other); `@playwright/test`,
-  `playwright`, both `playwright-core` pins and Dockerfile `PLAYWRIGHT_VERSION`
-  (drift-tested); `sharp` in backend and CLI; every `@radix-ui/react-*`
+  `playwright`, both `playwright-core` pins and `PLAYWRIGHT_VERSION` in both
+  Dockerfiles (drift-tested, also refresh `pinned_version`, the sha512 package
+  hashes from `bun.lock`, the Chromium version and ffmpeg revision from
+  `playwright-core`'s `browsers.json`, and both architectures’ archive hashes
+  in `docker/portable/install-playwright.sh`; the drift test checks all but
+  the archive hashes, which only the image build verifies);
+  `sharp` in backend and CLI; every `@radix-ui/react-*`
   (they must dedupe to one copy of their shared layers); `vite` with
   `@vitejs/plugin-react`; mise in `config/mise-version.json` and the
-  Dockerfile (drift-tested, with SHA-256s).
+  two Dockerfiles (drift-tested, with SHA-256s).
 - **`@types/node` follows the runtime.** Bridges, backend, toolchain and root
   tests run under Bun, so they use the Node major Bun reports. `apps/desktop`
   runs on Electron's Node and matches the `@types/node` Electron depends on.

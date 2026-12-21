@@ -25,7 +25,7 @@ import {
   useDockerAvailabilityReady,
 } from "@/contexts/DockerAvailabilityContext";
 import { useNodeDockerAvailability } from "@/hooks/useNodeDockerAvailability";
-import { DeleteProjectDialog } from "@/components/projects/DeleteProjectDialog";
+import { LazyDeleteProjectDialog } from "@/components/layout/LazyConfirmationDialogs";
 import { createProjectUpdateHandler } from "@/components/sidebar/HierarchicalSidebar";
 import { useProjects } from "@/hooks/useProjects";
 import { backendForScope } from "@/lib/backend/scope-backend";
@@ -217,7 +217,7 @@ function DeleteProjectHost({ projectId }: { projectId: string }) {
   const { project, close } = useRequestedProject(projectId);
   if (!project) return null;
   return (
-    <DeleteProjectDialog
+    <LazyDeleteProjectDialog
       open
       onOpenChange={(open) => {
         if (!open) close();

@@ -1,8 +1,10 @@
+import { SESSION_ACTIVITY_BATCH_LIMITS } from "@orkestrator/protocol/session-activity-batch";
 import { turnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import * as shared from "./shared.js";
 import path from "node:path";
 import type { NativeSessionInvalidationCause } from "@orkestrator/protocol/native-agent-observation";
 import {
+  dismissedAsyncQuestionIdsWith,
   isNativeAgentDisplayTail,
   type NativeAgentDisplayTail,
   type NativeAgentDisplayTailDeletion,
@@ -878,6 +880,45 @@ export class NativeAgentSessionsRepository {
       await this.saveNativeAgentSession(key, updated);
       this.announceNativeAgentRecord(updated, "record-goal");
       return updated;
+    });
+  }
+
+  async dismissNativeAsyncQuestion(
+    key: string,
+    providerSessionId: string,
+    itemId: string,
+    retainIds: readonly string[] = [],
+  ): Promise<void> {
+    if (
+      !itemId.trim() ||
+      itemId.length > SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIdLength ||
+      // A lone surrogate cannot be encoded in a question request ID. With the
+      // `u` flag a well-formed pair is one astral code point, so only lone
+      // surrogates match.
+      /[\uD800-\uDFFF]/u.test(itemId)
+    ) {
+      throw new Error("Invalid Codex question identifier");
+    }
+    await this.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.readNativeAgentSessionUnderLease(key);
+      if (
+        !session ||
+        session.agent !== "codex" ||
+        session.providerSessionId !== providerSessionId
+      ) {
+        throw new Error("The Codex session has changed");
+      }
+      const ids = session.dismissedAsyncQuestionIds ?? [];
+      if (ids.includes(itemId)) return;
+      // Keep every dismissal the activity sweep still checks, whatever order
+      // the cards were dismissed in, or a dismissed card would ask again.
+      const updated = {
+        ...session,
+        dismissedAsyncQuestionIds: dismissedAsyncQuestionIdsWith(ids, itemId, retainIds),
+        updatedAt: nowIso(),
+      };
+      await this.saveNativeAgentSession(key, updated);
+      this.announceNativeAgentRecord(updated, "record-notice");
     });
   }
 

@@ -1,3 +1,4 @@
+import { approvalOptions, denyApprovals } from "./approvals.js";
 /**
  * Running one turn.
  *
@@ -257,12 +258,14 @@ export async function dispatchPrompt(
             : {}),
           // Not persisted by the SDK, and a send's `local` replaces the
           // agent's, so it is repeated on every send (`connection-state.ts`).
+          ...approvalOptions(state, promptSequence),
           onConnectionStateChange: connectionStateListener(state),
         },
         ...(input.requestId ? { idempotencyKey: input.requestId } : {}),
       },
     );
   const run = await (diagnostics ? diagnostics.follow(send) : send()).catch((error) => {
+    denyApprovals(state);
     diagnostics?.close("send-failed");
     commandChanges.close();
     // Whether the SDK started the run is unknown (the journal says the same).
@@ -319,6 +322,7 @@ export async function dispatchCompaction(
   noteAgentContextDropped(state);
   const start = () => agent.summarize();
   const run = await (diagnostics ? diagnostics.follow(start) : start()).catch((error) => {
+    denyApprovals(state);
     diagnostics?.close("send-failed");
     throw error;
   });
@@ -358,6 +362,7 @@ async function followStartedRun(
   state.turnCancelRequested = undefined;
   state.cancelTurn = () => {
     state.turnCancelRequested = true;
+    denyApprovals(state);
     if (!cancelling) {
       const attempt = (async () => {
         await (diagnostics ? diagnostics.cancel(run, "user") : run.cancel().catch(() => undefined));
@@ -392,6 +397,7 @@ async function followStartedRun(
       CANCEL_ACK_TIMEOUT_MS,
       diagnostics,
     ).finally(() => {
+      if (state.promptSequence === promptSequence) denyApprovals(state);
       diagnostics?.close();
       onSettled();
       unsubscribeStatus();
@@ -523,6 +529,8 @@ export async function followRun(
     if (error instanceof TurnTimeoutError) {
       // The bridge's own budget stopped this turn: the system, not the user.
       streamed.timedOut = true;
+      state.pendingCancelPromptSequence = promptSequence;
+      denyApprovals(state);
       void (diagnostics ? diagnostics.cancel(run, "timeout") : run.cancel().catch(() => undefined));
       // A permanent close waits on this completion to know the run has
       // stopped, so for a closed session it must not settle before the SDK's

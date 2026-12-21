@@ -1,3 +1,4 @@
+import { denyApprovals } from "./approvals.js";
 import { replayRecorder } from "./replay-recorder.js";
 /**
  * Process lifecycle: the HTTP server, idle detaching, and a clean shutdown.
@@ -63,8 +64,10 @@ export const server: Server = createServer((request, response) => {
 });
 
 async function releaseEverything(): Promise<void> {
-  // Cursor has no parked approvals to deny: its `/approvals` route answers an
-  // empty list by contract, and the SDK's sandbox approval path fails closed.
+  for (const state of sessions.values()) {
+    state.pendingCancelPromptSequence = state.promptSequence;
+    denyApprovals(state);
+  }
   // Persist before releasing agents: a transcript written after the agents are
   // gone is the same transcript, but one lost to a hung dispose is not.
   await drainPersistence();

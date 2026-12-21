@@ -40,6 +40,7 @@ describe("failure codes", () => {
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
   ]) {
     test(`a turn app-server failed with ${codexErrorInfo} (0.173.0) reports usage-limit`, async () => {
       const h = await harness();

@@ -777,7 +777,7 @@ wins.
 | OpenCode | `allow` rules for `orkestrator_<tool>` ahead of the ask/deny default |
 | Pi | The bridge's tool gate exempts them for any approval policy |
 | Grok (ACP) | A permission request for a mail tool is answered with its allow option when it names the Orkestrator server: `orkestrator__<tool>` (Grok 1.0.46's own `server__tool` form) or `_meta["x.ai/tool"]` `{ namespace: "orkestrator", name }`. Never a bare `send_message`, which any server could offer. Grok 1.0.52 asks for its `use_tool` wrapper even under `--always-approve`, so for `use_tool` the name is the wrapped `rawInput.tool_name`, or the one the bridge recorded for the same call (`orkestratorToolPermissionOption`, `acp-session.ts`). The annotation result tools (`WEB_ANNOTATION_TOOL_NAMES`) are allowed the same way |
-| Cursor | Never asks |
+| Cursor | The SDK callback exempts exact worker tools on the injected Orkestrator connection unless explicitly denied. Other servers cannot claim the exemption by naming a tool `send_message`. |
 
 `report_goal` shares the mail tools' footing: it never prompts, and it writes only
 to Orkestrator's own record ([goals.md](goals.md)). So does `ask_agents`, which

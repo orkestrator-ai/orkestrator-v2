@@ -189,6 +189,20 @@ describe("describeApproval", () => {
     ).not.toHaveProperty("ruleEligible");
   });
 
+  test("a sandbox retry with the same item needs a separate one-time answer", () => {
+    const method = "item/commandExecution/requestApproval";
+    const initial = { itemId: "id", kind: "command", command: "echo ok", approvalId: null };
+    expect(describeWith(method, initial).ruleEligible).toBe(true);
+    const retry = { ...initial, approvalId: "retry" };
+    const approval = describeWith(method, retry);
+    expect(approval.humanRequired).toBe(true);
+    expect(approval.ruleEligible).toBeUndefined();
+    expect(approval.supportsApproveForSession).toBe(false);
+    expect(buildApprovalResponse(method, "approve-for-session", retry).result).toEqual({
+      decision: "accept",
+    });
+  });
+
   test("a humanCommand is a person's to answer: never rule-eligible, one-time only", () => {
     // Synthetic 0.167.0 payload: app-server sends this kind only to a client
     // that declares `experimentalApi` and `requiredHumanApproval`, which this

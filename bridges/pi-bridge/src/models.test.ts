@@ -522,6 +522,18 @@ describe("ChatGPT login fallback against the pinned SDK", () => {
     }
   });
 
+  test("GPT-6.3 Astra uses the SDK's restricted thinking levels", async () => {
+    const cleanup = await sdkCatalogue({ openai: oauth });
+    try {
+      const astra = (await listModels()).find((entry) => entry.id === "openai/gpt-6.3-astra");
+      const levels = astra?.reasoning?.map((option) => option.id);
+      expect(levels).toContain("medium");
+      expect(levels).not.toContain("off");
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("every backend model is in the openai catalogue a ChatGPT login lists", async () => {
     const cleanup = await sdkCatalogue({ openai: oauth });
     try {

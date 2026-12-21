@@ -1077,8 +1077,8 @@ main and side agents alike.
 
 A parked provider request waits until the provider releases it. For Codex,
 an inline question also asks for attention while its card is active. The
-observer excludes queued or sent answers and questions marked done in
-Actions; clearing a Done mark shows its card again. An ordinary user prompt
+observer excludes queued or sent answers, dismissed cards and questions marked
+done in Actions. Clearing a Done mark only restores a still-open card. An ordinary user prompt
 or steer supersedes the inline questions above it once its delivery is
 proven: on acceptance, or when an ambiguous dispatch or steer is later
 reconciled as delivered (including a steer that only a status read confirms,
@@ -1188,10 +1188,14 @@ places the user acts:
   whatever the conversation's state.
 - **Side agents.** **New side agent**'s tooltip and a side composer's hint
   say that a side agent can read the project and talk to the main but cannot
-  launch workers. A side composer has its own placeholder ("Ask a question
+  launch workers. On desktop a side composer has its own placeholder ("Ask a question
   about this project. …") rather than the main's "What would you like to get
   done? …", and no starter prompts.
-- **`@` and `!`.** Every project coordinator composer's placeholder ends with "Type
+- **`@` and `!`.** On mobile (up to 767px), main and side chats use the shared
+  chat placeholder "@ to mention, ! to run a command" once an agent is
+  assigned; before that the hint is "@ to mention a file", because a first
+  message cannot be a `!` command (below). On desktop, each
+  project coordinator placeholder ends with "Type
   @ to mention a file or environment, or start with ! to run a command
   yourself.", so the guidance shows in the empty box and is out of the way
   once the user types. The `@` menu lists the project's environments above
@@ -1376,11 +1380,10 @@ which always loaded the checkout's project configuration and held the data
 directory with a read-boundary plugin (`git show
 5f4e27b1c:apps/backend/src/core/opencode-read-boundary-plugin.ts`).
 
-Cursor applies the sandbox
-and a tool ban but exposes no approval callback, and is refused outright if its
-sandbox cannot be enabled. (Re-checked at `@cursor/sdk` 1.5.7: the new
-`onMcpElicitation` option answers an MCP server's URL-mode elicitation, not a
-tool call, so the tier stays `provider-configured`.) `@cursor/sdk` has no per-call hook that sees a
+Cursor requires a sandbox and uses a closed tool allowlist. The 1.6.1
+`onToolApproval` callback covers only operations that ask, so it cannot
+verify every call. The coordinator stays `provider-configured` and runs
+without an approval handler. The SDK has no hook that sees every
 built-in tool's path, so a coordinator's agent runs `read`, `grep` (which also
 serves `glob`) and `ls` on the bridge's own executors
 (`local.resourceProviderOptions`; `bridges/cursor-bridge/src/read-boundary.ts`

@@ -214,3 +214,25 @@ Open on Linux at `fc552f5`. SettingsPage passed at three workers. The size
 benchmark is now slow and the bandwidth meter already waits for capacity. Need
 dropped-byte counters, Vite child termination source and the unidentified
 diff-baseline error from a failing run.
+
+## Bandwidth meter recurrence on 2026-12-21
+
+On Linux at base `ce24f806a0575ccbcde26b773fb7503fb40370da`,
+`ORKESTRATOR_TEST_HOST_WORKERS=2 ORKESTRATOR_TEST_HOST_MEMORY_MIB=2500 RAYON_NUM_THREADS=2 taskset -c 0,1 mise run test`
+reported 111 passes and one failure across five contention-sensitive root
+node-only files. In `e2e/agent-testing/remote-bandwidth-meter.test.ts`,
+“counting link > a reset drops what is queued for the connection and counts
+it as dropped” took 1,396.81 ms and saw zero dropped bytes at line 397.
+`mise run test:logged -- --name bandwidth-rerun -- bun test ./e2e/agent-testing/remote-bandwidth-meter.test.ts --parallel=1 --only-failures`
+passed in 1.1 s. The workspace group was running alongside the failing
+group on two CPUs. Scheduling may let the queue drain before the reset.
+The run did not capture queue depth at reset.
+
+The same run had a settings timeout in
+`apps/web/src/components/settings/LogDetailSettings.test.tsx`. “Log Detail
+presets > choosing a preset writes plain level and areaLevels” exceeded
+60,000 ms at 242,605.97 ms (web had 18,098 passes, 10 skips and one failure).
+`mise run test:logged -- --name log-detail-isolated -- bun test --cwd apps/web ./src/components/settings/LogDetailSettings.test.tsx --parallel=1 --only-failures`
+passed in 1.4 s. A concurrent lint process hit its 300 s watchdog and the
+container reached its memory limit repeatedly. The long delay before the
+test timeout fired suggests process starvation.

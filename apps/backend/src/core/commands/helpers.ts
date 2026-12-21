@@ -44,6 +44,7 @@ export {
 export * from "./pr-monitor.js";
 export * from "./validation.js";
 export * from "./agent-support.js";
+export { renameEnvironmentFromPrompt } from "./environment-naming.js";
 export * from "./review.js";
 export * from "./terminal.js";
 export * from "./environment.js";

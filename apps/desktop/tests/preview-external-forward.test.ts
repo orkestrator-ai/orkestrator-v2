@@ -103,7 +103,27 @@ function requestWith(method: string, headers: Record<string, string>): IncomingM
   return { method, headers } as unknown as IncomingMessage;
 }
 
-/** A port that was free a moment ago on both loopback families. */
+/** Probe independently of the forward so a broken second bind cannot hide itself. */
+async function hasIPv6Loopback(): Promise<boolean> {
+  const server = createNetServer();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "::1", resolve);
+    });
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") return false;
+    throw error;
+  } finally {
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+const ipv6Loopback = await hasIPv6Loopback();
+
+/** A port that was free a moment ago on IPv4 loopback. */
 async function freePort(): Promise<number> {
   const server = createNetServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -278,26 +298,33 @@ describe("PreviewExternalForward", () => {
     return created;
   }
 
-  test("uses one port on both loopback families and prefers the application port only where exclusive", async () => {
+  async function expectLoopbackForward(bound: number) {
+    // On IPv4-only workers the forward still has to serve localhost.
+    for (const host of ["127.0.0.1", ipv6Loopback ? "[::1]" : "localhost"]) {
+      expect((await get(`http://${host}:${bound}/`, { host: `localhost:${bound}` })).body).toBe(
+        "upstream",
+      );
+    }
+  }
+
+  test("uses one port on available loopback families and prefers the application port only where exclusive", async () => {
     const port = await freePort();
     const created = forward(upstream(port));
     const bound = await created.listen();
     if (process.platform === "darwin" || process.platform === "freebsd")
       expect(bound).not.toBe(port);
     else expect(bound).toBe(port);
-    expect((await get(`http://127.0.0.1:${bound}/`, { host: `localhost:${bound}` })).body).toBe(
-      "upstream",
-    );
-    expect((await get(`http://[::1]:${bound}/`, { host: `localhost:${bound}` })).body).toBe(
-      "upstream",
-    );
+    await expectLoopbackForward(bound);
     expect(seen).toEqual([
       { origin: `http://localhost:${bound}`, host: `localhost:${bound}` },
       { origin: `http://localhost:${bound}`, host: `localhost:${bound}` },
     ]);
   });
 
-  for (const address of ["127.0.0.1", "::1", "0.0.0.0", "::"]) {
+  const decoyAddresses = ipv6Loopback
+    ? ["127.0.0.1", "::1", "0.0.0.0", "::"]
+    : ["127.0.0.1", "0.0.0.0"];
+  for (const address of decoyAddresses) {
     test(`a local server on ${address} keeps its traffic and port`, async () => {
       const decoyHits = mock(() => undefined);
       const decoy = createServer((_request, response) => {
@@ -314,12 +341,7 @@ describe("PreviewExternalForward", () => {
       const created = forward(upstream(port));
       const bound = await created.listen();
       expect(bound).not.toBe(port);
-      expect((await get(`http://127.0.0.1:${bound}/`, { host: `localhost:${bound}` })).body).toBe(
-        "upstream",
-      );
-      expect((await get(`http://[::1]:${bound}/`, { host: `localhost:${bound}` })).body).toBe(
-        "upstream",
-      );
+      await expectLoopbackForward(bound);
       expect(decoyHits).not.toHaveBeenCalled();
       const decoyHost = address.includes(":") ? "[::1]" : "127.0.0.1";
       expect((await get(`http://${decoyHost}:${port}/`)).body).toBe("decoy");

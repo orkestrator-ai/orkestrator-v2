@@ -52,6 +52,11 @@ function shimTest(name: string, run: () => Promise<void>): void {
   test(name, run, ASYNC_TEST_BUDGET_MS);
 }
 
+function workerAccount(createdAt: Environment["createdAt"]) {
+  const account = { id: "work", platform: "codex", label: "Work", createdAt } as const;
+  return { version: 1 as const, accounts: [account], active: { codex: account.id } };
+}
+
 describe("Electron backend command registry", () => {
   shimTest(
     "a ready Create pin survives persistence and an advance of the default branch",
@@ -532,6 +537,70 @@ exit 42
     ASYNC_TEST_BUDGET_MS,
   );
 
+  shimTest("a container's first prompt uses the worker's active Codex account", async () => {
+    const dataDir = await createTempDir("ork-worker-naming-");
+    const environment = createEnvironment({
+      environmentType: "containerized",
+      containerId: "worker-container",
+      worktreePath: undefined,
+      name: "20260415-123456",
+      branch: "20260415-123456",
+      status: "running",
+    });
+    const { context, emitted } = createContext(environment, { dataDir });
+    await isolateCodexBinaryLookup(context);
+    const commands = createCommandRegistry();
+    const account = workerAccount(environment.createdAt);
+    const accounts = spyOn(context.storage.agentAccounts, "loadAgentAccounts").mockResolvedValue(
+      account,
+    );
+    const accountHome = path.join(dataDir, "agent-accounts", "codex", account.active.codex);
+    const previous = new Map(
+      ["CODEX_HOME", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"].map(
+        (key) => [key, process.env[key]] as const,
+      ),
+    );
+    process.env.CODEX_HOME = path.join(dataDir, "signed-out-host");
+    process.env.OPENAI_API_KEY = "fixture-host-key";
+    process.env.GH_TOKEN = "fixture-gh";
+    process.env.GITHUB_TOKEN = "fixture-github";
+    try {
+      await withFakeDocker("#!/bin/sh\nexit 0\n", async () => {
+        await withFakeCodex(
+          `#!/bin/sh
+printf '%s' "$CODEX_HOME" > "$FAKE_CODEX_LOG.home"
+[ -z "\${OPENAI_API_KEY+x}\${GH_TOKEN+x}\${GITHUB_TOKEN+x}" ] || exit 1
+${codexSlugScript("Worker Naming")}`,
+          async (logPath) => {
+            await commands.get("prepare_environment_first_prompt")!(
+              { environmentId: environment.id, prompt: "Fix worker naming" },
+              context,
+            );
+            await commands.get("reconcile_pending_environment_renames")!({}, context);
+            expect(await fs.readFile(`${logPath}.home`, "utf8")).toBe(accountHome);
+          },
+        );
+      });
+      expect(environment.name).toBe("worker-naming");
+      expect(environment.branch).toBe("worker-naming-envlocal-r1");
+      expect(environment.pendingRenamePrompt).toBeUndefined();
+      expect(emitted).toContainEqual({
+        event: "environment-renamed",
+        payload: {
+          environment_id: environment.id,
+          new_name: environment.name,
+          new_branch: environment.branch,
+        },
+      });
+    } finally {
+      accounts.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   test("coalesces concurrent first-prompt preparation into one rename", async () => {
     const environment = createEnvironment({
       id: "env-concurrent-first-prompt",
@@ -613,7 +682,66 @@ printf '%s\n' '{"slug":"Concurrent Prompt"}' > "$out"
     expect(context.environmentLifecycleTasks.pendingCount()).toBe(0);
   });
 
-  test("backs off failed reconciliation for 30 seconds and clears the floor after success", async () => {
+  for (const failure of ["account lookup", "account home preparation"]) {
+    shimTest(`keeps the pending rename private and retryable after failed ${failure}`, async () => {
+      const dataDir = await createTempDir("ork-naming-failure-");
+      const prompt = "Private naming intent";
+      const environment = createEnvironment({
+        name: "20260415-123456",
+        branch: "20260415-123456",
+        status: "running",
+        worktreePath: undefined,
+        pendingRenamePrompt: prompt,
+      });
+      const { context, updates } = createContext(environment, { dataDir });
+      await isolateCodexBinaryLookup(context);
+      const commands = createCommandRegistry();
+      const account = workerAccount(environment.createdAt);
+      const home = path.join(dataDir, "agent-accounts", "codex", account.active.codex);
+      if (failure === "account home preparation") {
+        // A regular file in place of the directory makes mkdir fail even as root.
+        await fs.mkdir(path.dirname(home), { recursive: true });
+        await fs.writeFile(home, "");
+      }
+      const accounts = spyOn(context.storage.agentAccounts, "loadAgentAccounts");
+      const logs = captureLogs();
+      try {
+        if (failure === "account lookup") accounts.mockRejectedValue(new Error(prompt));
+        else accounts.mockResolvedValue(account);
+        await withFakeCodex(codexSlugScript("Unexpected Fallback"), async (logPath) => {
+          await commands.get("reconcile_pending_environment_renames")!({}, context);
+          expect(environment.pendingRenamePrompt).toBe(prompt);
+          const entries = renameEntries(logs);
+          expect(entries).toEqual([
+            [
+              "rename.failed",
+              expect.objectContaining({
+                environmentId: environment.id,
+                error: "CodexNamingError",
+                reason: "codex-naming-failed",
+              }),
+            ],
+          ]);
+          expect(JSON.stringify(entries)).not.toContain(prompt);
+          expect(JSON.stringify(entries)).not.toContain(home);
+          await expect(
+            commands.get("rename_environment_from_prompt")!(
+              { environmentId: environment.id, prompt },
+              context,
+            ),
+          ).rejects.toThrow(failure === "account lookup" ? prompt : /EEXIST/);
+          expect(updates).toHaveLength(0);
+          await expect(fs.stat(logPath)).rejects.toMatchObject({ code: "ENOENT" });
+        });
+      } finally {
+        logs.restore();
+        accounts.mockRestore();
+      }
+    });
+  }
+
+  test("a retry uses the newly active account and resets backoff on success", async () => {
+    const dataDir = await createTempDir("ork-naming-retry-");
     const environment = createEnvironment({
       id: "env-rename-backoff",
       name: "20260415-123456",
@@ -622,41 +750,45 @@ printf '%s\n' '{"slug":"Concurrent Prompt"}' > "$out"
       worktreePath: undefined,
       pendingRenamePrompt: "Retry this prompt",
     });
-    const { context } = createContext(environment);
+    const { context } = createContext(environment, { dataDir });
     await isolateCodexBinaryLookup(context);
     const commands = createCommandRegistry();
+    const account = workerAccount(environment.createdAt);
+    const accounts = spyOn(context.storage.agentAccounts, "loadAgentAccounts");
+    const previousHome = process.env.CODEX_HOME;
+    const hostHome = path.join(dataDir, "signed-out-host");
+    const accountHome = path.join(dataDir, "agent-accounts", "codex", account.active.codex);
+    process.env.CODEX_HOME = hostHome;
     const logs = captureLogs();
     const now = spyOn(Date, "now").mockReturnValue(100_000);
 
     try {
       await withFakeCodex(
         `#!/bin/sh
-printf 'invoke\n' >> "$FAKE_CODEX_LOG"
-invocations="$(wc -l < "$FAKE_CODEX_LOG" | tr -d ' ')"
-if [ "$invocations" = "1" ]; then
+printf '%s\\n' "$CODEX_HOME" >> "$FAKE_CODEX_LOG.homes"
+if [ ! -f "$FAKE_CODEX_LOG" ]; then
+  : > "$FAKE_CODEX_LOG"
   printf 'codex auth required\n' >&2
   exit 1
 fi
-out=""
-previous=""
-for argument in "$@"; do
-  if [ "$previous" = "--output-last-message" ]; then out="$argument"; fi
-  previous="$argument"
-done
-printf '%s\n' '{"slug":"Retry Recovered"}' > "$out"
-`,
+${codexSlugScript("Retry Recovered")}`,
         async (logPath) => {
+          const homes = () => fs.readFile(`${logPath}.homes`, "utf8");
           await commands.get("reconcile_pending_environment_renames")?.({}, context);
           expect(renameEntries(logs)).toHaveLength(1);
+          expect(await homes()).toBe(`${hostHome}\n`);
+          expect(environment.pendingRenamePrompt).toBe("Retry this prompt");
+          accounts.mockResolvedValue(account);
 
           now.mockReturnValue(129_999);
           await commands.get("reconcile_pending_environment_renames")?.({}, context);
-          expect((await fs.readFile(logPath, "utf8")).split("\n").filter(Boolean)).toHaveLength(1);
+          expect(await homes()).toBe(`${hostHome}\n`);
 
           now.mockReturnValue(130_000);
           await commands.get("reconcile_pending_environment_renames")?.({}, context);
           expect(environment.name).toBe("retry-recovered");
-          expect((await fs.readFile(logPath, "utf8")).split("\n").filter(Boolean)).toHaveLength(2);
+          expect(await homes()).toBe(`${hostHome}\n${accountHome}\n`);
+          expect(environment.pendingRenamePrompt).toBeUndefined();
           // One content-free failure line, then one count when the retry succeeds.
           expect(renameEntries(logs)).toEqual([
             ["rename.failed", expect.objectContaining({ environmentId: environment.id })],
@@ -669,11 +801,14 @@ printf '%s\n' '{"slug":"Retry Recovered"}' > "$out"
             pendingRenamePrompt: "A later durable intent",
           });
           await commands.get("reconcile_pending_environment_renames")?.({}, context);
-          expect((await fs.readFile(logPath, "utf8")).split("\n").filter(Boolean)).toHaveLength(3);
+          expect(await homes()).toBe(`${hostHome}\n${accountHome}\n${accountHome}\n`);
           expect(environment.pendingRenamePrompt).toBeUndefined();
         },
       );
     } finally {
+      if (previousHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousHome;
+      accounts.mockRestore();
       now.mockRestore();
       logs.restore();
     }

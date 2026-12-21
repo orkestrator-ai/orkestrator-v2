@@ -75,6 +75,9 @@ const repoRoot = join(import.meta.dir, "..", "..");
 /** The test's environment without the GitHub Actions variables the gate reads. */
 function gateEnv(): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
+  // A non-interactive bash startup script can restore the host's GitHub
+  // credentials after the fixture supplies its own token.
+  delete env.BASH_ENV;
   for (const key of Object.keys(env)) if (key.startsWith("GITHUB_")) delete env[key];
   return env;
 }
@@ -1061,7 +1064,9 @@ describe("macOS runner capacity (a leg GitHub never starts)", () => {
       hostname: "127.0.0.1",
       fetch(request) {
         const url = new URL(request.url);
-        requests.push(`${url.pathname}${url.search} ${request.headers.get("authorization")}`);
+        // Never put an unexpected credential in an assertion diff.
+        const authorized = request.headers.get("authorization") === "Bearer test-token";
+        requests.push(`${url.pathname}${url.search} ${authorized ? "authorized" : "unauthorized"}`);
         if (typeof fixture === "function") return fixture(url, requests.length);
         if (!Array.isArray(fixture)) return new NativeResponse("{}", { status: fixture.status });
         return NativeResponse.json({ jobs: fixture });
@@ -1133,7 +1138,7 @@ describe("macOS runner capacity (a leg GitHub never starts)", () => {
       expect(outcome.summary).toContain(mac);
       // It read this attempt's job list with the job token.
       expect(outcome.requests).toEqual([
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 Bearer test-token",
+        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 authorized",
       ]);
     });
 
@@ -1147,8 +1152,8 @@ describe("macOS runner capacity (a leg GitHub never starts)", () => {
       );
       expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
       expect(outcome.requests).toEqual([
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 Bearer test-token",
-        "/repos/owner/repo/actions/runs/7/attempts/1/jobs?per_page=100&page=1 Bearer test-token",
+        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 authorized",
+        "/repos/owner/repo/actions/runs/7/attempts/1/jobs?per_page=100&page=1 authorized",
       ]);
     });
 
@@ -1183,8 +1188,8 @@ describe("macOS runner capacity (a leg GitHub never starts)", () => {
       );
       expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
       expect(outcome.requests).toEqual([
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 Bearer test-token",
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=2 Bearer test-token",
+        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 authorized",
+        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=2 authorized",
       ]);
     });
 

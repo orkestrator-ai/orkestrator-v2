@@ -647,7 +647,7 @@ const MAX_ENVIRONMENT_NAME_FILE_BYTES = 64 * 1024;
 export async function generateEnvironmentNameWithCodexExec(
   prompt: string,
   context: ManagedBinaryContext,
-  options: { run?: typeof runCommand; temporaryRoot?: string } = {},
+  options: { run?: typeof runCommand; temporaryRoot?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
   const trimmedPrompt = prompt.trim();
   if (!trimmedPrompt) throw new Error("Prompt cannot be empty");
@@ -692,6 +692,7 @@ export async function generateEnvironmentNameWithCodexExec(
       ),
       {
         cwd: temporaryDirectory,
+        env: options.env,
         stdin: buildSlugGenerationPrompt(trimmedPrompt),
         timeoutMs: 90_000,
       },
@@ -939,47 +940,6 @@ async function renameLandedOnNewBranch(
   const newExists = await branchRefExists(newBranch);
   const oldExists = await branchRefExists(oldBranch);
   return newExists && !oldExists;
-}
-
-export async function renameEnvironmentFromPrompt(
-  environmentId: string,
-  prompt: string,
-  context: CommandContext,
-  expectedPendingPrompt?: string,
-): Promise<boolean> {
-  if (!(await context.storage.getEnvironment(environmentId))) {
-    throw new Error(`Environment not found: ${environmentId}`);
-  }
-
-  const generatedName = await generateEnvironmentNameWithCodexExec(prompt, context).catch(
-    (cause: unknown) => {
-      // Keep the direct rename command's existing error contract. Distinguish
-      // the background generator from subsequent Git operations without
-      // exposing its stderr, which can repeat the entire prompt.
-      if (expectedPendingPrompt === undefined) throw cause;
-      const error = new Error(
-        "Codex could not generate an environment name. Check the login on this machine or name it manually.",
-        { cause },
-      );
-      error.name = "CodexNamingError";
-      throw error;
-    },
-  );
-  const environment = await context.storage.getEnvironment(environmentId);
-  if (!environment) throw new Error(`Environment not found: ${environmentId}`);
-  if (
-    expectedPendingPrompt !== undefined &&
-    environment.pendingRenamePrompt?.trim() !== expectedPendingPrompt
-  ) {
-    return false;
-  }
-  const project = await context.storage.getProject(environment.projectId);
-  const siblingEnvironments = (
-    await context.storage.getEnvironmentsByProject(environment.projectId)
-  ).filter((candidate) => candidate.id !== environmentId);
-  const newName = makeUniqueEnvironmentSlug(generatedName, siblingEnvironments);
-  await renameEnvironmentToName(environment, newName, context, project?.localPath, project?.gitUrl);
-  return true;
 }
 
 /**

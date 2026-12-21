@@ -70,6 +70,9 @@ printf '%s' "$PATH"
         "--preload",
         preload,
         path.join(source, "main.ts"),
+        // Keep real login-shell discovery, but don't depend on a host SSH agent.
+        "--runtime-flavor",
+        "agent-test",
         "--data-dir",
         path.join(root, "data"),
       ],

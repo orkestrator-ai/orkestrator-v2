@@ -13,11 +13,12 @@ interface MessageRenderBoundaryProps {
    * failed mid-stream heals itself as soon as the next snapshot lands, without
    * the reader doing anything.
    *
-   * Callers rendering the shared message model should pass
+   * Readers that rebuild the shared message model on every poll should pass
    * {@link messageRenderResetKey} rather than the message object: a poll
    * re-derives every message, so object identity changes on every refresh even
    * when nothing about the message did, and a row that fails for a *content*
-   * reason would re-throw and re-log on every interval forever.
+   * reason would re-throw and re-log on every interval forever. Live chat
+   * stabilizes equal rows with TranscriptRowIdentity and can use the row itself.
    */
   resetKey: unknown;
 }

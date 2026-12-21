@@ -727,6 +727,37 @@ describe("NativeChatShell", () => {
     ).toBe(true);
   });
 
+  test("a broken live message leaves its neighbours and the draft mounted until a new version heals it", () => {
+    const message: NativeMessage = {
+      id: "bad",
+      role: "assistant",
+      content: "First",
+      parts: [],
+      createdAt: "2026-12-21",
+      modelId: "broken",
+    };
+    const view = (row: NativeMessage) => (
+      <NativeChatShell
+        {...shellProps()}
+        messages={[{ ...message, id: "good", modelId: "ok", content: "Still here" }, row]}
+        resolveModelLabel={(id) => {
+          if (id === "broken") throw new Error("failed to render");
+          return id;
+        }}
+      />
+    );
+    const { rerender } = renderInAppCommandScope(view({ ...message, modelId: "ok" }));
+    const draft = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.input(draft, { target: { value: "Unsent" } });
+    rerender(view(message));
+    expect(screen.getByText(/One message could not be displayed/)).toBeTruthy();
+    expect(screen.getByText("Still here")).toBeTruthy();
+    expect(screen.getByRole("textbox")).toBe(draft);
+    expect(draft.value).toBe("Unsent");
+    rerender(view({ ...message, modelId: "ok" }));
+    expect(screen.getByText("First")).toBeTruthy();
+  });
+
   test("forwards the model-label resolver to each rendered message", () => {
     const resolveModelLabel = mock(() => "Friendly Model");
     const message = {

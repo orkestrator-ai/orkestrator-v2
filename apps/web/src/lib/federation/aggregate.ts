@@ -63,39 +63,66 @@ export function isMachineWritable(machine: MachineView): boolean {
   return machine.bound || machine.transport === "connected";
 }
 
+function countLabel(count: number, noun: string, atLeast = false): string {
+  return atLeast ? `${count}+ ${noun}s` : `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 export function machineEnvironmentSubtitle(machines: number, environments: number | null): string {
-  const label = `${machines} machine${machines === 1 ? "" : "s"}`;
-  return environments === null
-    ? label
-    : `${label} · ${environments} environment${environments === 1 ? "" : "s"}`;
+  const label = countLabel(machines, "machine");
+  return environments === null ? label : `${label} · ${countLabel(environments, "environment")}`;
+}
+
+export interface OrkestratorTotalsInput {
+  /** Every machine view, whatever the machine filter shows. */
+  machines: readonly MachineView[];
+  /** This window's own non-home environments listed so far. */
+  localCount: number;
+  /** False while the local list can still grow: its first read is pending or failed. */
+  localComplete: boolean;
+  /**
+   * The machine roster has been read. Until then other machines may exist,
+   * so neither total is final. True for a client or backend without the portal.
+   */
+  rosterKnown: boolean;
 }
 
 /**
- * The local list exists even before this window's machine has an identity.
- * Count it once, then add every other machine's known rows, regardless of filters.
- * A pending first read can supply rows later, so don't announce zero yet.
+ * The Orkestrator row's totals. The local list exists even before this
+ * window's machine has an identity, so it is counted once; every other
+ * machine adds its known rows, regardless of filters, without project homes.
+ *
+ * A total is stated exactly only when every source is complete. A machine
+ * never read (whatever its transport), one whose summary was capped, a local
+ * list still loading or an unread roster make the environment total a lower
+ * bound ("5+ environments"), and drop it while nothing is known. An unread
+ * roster drops the machine count, which could only say "1+". Cached rows of
+ * an offline machine that was read before count as its last known list.
  */
-export function orkestratorSubtitle(
-  machines: readonly MachineView[],
-  localCount: number | null,
-): string {
+export function orkestratorSubtitle({
+  machines,
+  localCount,
+  localComplete,
+  rosterKnown,
+}: OrkestratorTotalsInput): string | undefined {
   let machineCount = 1;
-  let environmentCount = localCount ?? 0;
-  let pending = localCount === null;
+  let environmentCount = localCount;
+  let complete = localComplete && rosterKnown;
   for (const machine of machines) {
     if (machine.bound) continue;
     machineCount++;
-    if (machine.loadedAt === null && machine.transport === "connected") pending = true;
+    if (machine.loadedAt === null || machine.truncated) complete = false;
     for (const rows of machine.environmentsByProject.values()) {
       for (const row of rows) {
         if (!row.isProjectHome) environmentCount++;
       }
     }
   }
-  return machineEnvironmentSubtitle(
-    machineCount,
-    pending && environmentCount === 0 ? null : environmentCount,
-  );
+  const parts: string[] = [];
+  if (rosterKnown) parts.push(countLabel(machineCount, "machine"));
+  if (complete || environmentCount > 0) {
+    parts.push(countLabel(environmentCount, "environment", !complete));
+  }
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 /** The machines `filter` shows, in their order (`shownMachineIds`). */

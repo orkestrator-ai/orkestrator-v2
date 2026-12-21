@@ -384,6 +384,7 @@ describe("HierarchicalSidebar", () => {
     appCommandStore(environmentStore).setState({
       environments: [],
       deletingEnvironments: new Set(),
+      authoritativeProjectIds: new Set(),
       failedInitialProjectIds: new Set(),
     });
     appCommandStore(projectStore).setState({
@@ -702,6 +703,13 @@ describe("HierarchicalSidebar", () => {
     ];
     const view = renderInAppCommandScope(<HierarchicalSidebar />);
     const home = screen.getByRole("button", { name: "Orkestrator" });
+    // The project's environment list has not been read: more may follow.
+    expect(within(home).getByText("1 machine · 1+ environments")).toBeTruthy();
+    act(() =>
+      appCommandStore(environmentStore).setState({
+        authoritativeProjectIds: new Set([project.id]),
+      }),
+    );
     expect(within(home).getByText("1 machine · 1 environment")).toBeTruthy();
     expect(screen.getByTestId("sidebar-list-content").className).toBe("pb-2");
 

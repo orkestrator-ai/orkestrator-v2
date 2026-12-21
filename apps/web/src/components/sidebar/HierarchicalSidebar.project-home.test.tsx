@@ -6,6 +6,7 @@ import { useProjectHomeActivation } from "@/hooks/useProjectHomeActivation";
 import { StartupBlockedScopeContext } from "@/contexts/StartupStatusContext";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { FederationProvider } from "@/components/federation/FederationProvider";
+import { portalStore } from "@/lib/portal/portal-store";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import {
   startRemoteWorkspaceSelectionSync,
@@ -348,3 +349,85 @@ for (const delayed of [false, true]) {
     expect(heading.getAttribute("aria-current")).toBeNull();
   });
 }
+
+const leafDataset = {
+  leaf: {
+    projects: [{ id: "tg", name: "telegram-scraper", order: 0 }],
+    environments: {
+      tg: [{ id: "tg-feature", projectId: "tg", name: "feature", status: "running" }],
+    },
+  },
+};
+
+function respondLocal(command: string): unknown {
+  if (command === "get_projects") return [localProject];
+  if (command === "get_environments" || command === "get_environment_snapshots") {
+    return [localHome, localFeature];
+  }
+  return undefined;
+}
+
+test("Orkestrator withholds fleet totals until the machine roster is read", async () => {
+  let rosterReady = false;
+  let rejectFirstRead!: (error: Error) => void;
+  const firstRead = new Promise<never>((_, reject) => {
+    rejectFirstRead = reject;
+  });
+  installDesktopFake({
+    list: connectionList([remoteConnection("leaf", "leaf", "teal")]),
+    datasets: leafDataset,
+    respondPortal: (command) =>
+      command === "get_node_summaries" && !rosterReady ? firstRead : respondLocal(command),
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <HierarchicalSidebar />
+    </FederationProvider>,
+  );
+  const orkestrator = screen.getByRole("button", { name: "Orkestrator" });
+  try {
+    // Nothing is known yet: the local environments wait for the first portal read.
+    expect(await screen.findByText("local-app")).toBeTruthy();
+    expect(orkestrator.getAttribute("aria-description")).toBeNull();
+    expect(within(orkestrator).queryByText(/machine|environment/)).toBeNull();
+
+    // A failed first read: the local list loads, but other machines may exist.
+    await act(async () => {
+      rejectFirstRead(new Error("node summaries unavailable"));
+      await firstRead.catch(() => undefined);
+    });
+    expect(await within(orkestrator).findByText("1+ environments")).toBeTruthy();
+    expect(portalStore.store.getState()).toMatchObject({ loaded: true, rosterKnown: false });
+    expect(within(orkestrator).queryByText(/machine/)).toBeNull();
+
+    // The roster arrives: both machines and an exact total.
+    rosterReady = true;
+    await act(async () => {
+      await portalStore.refresh();
+    });
+    expect(await within(orkestrator).findByText("2 machines · 2 environments")).toBeTruthy();
+    expect(orkestrator.getAttribute("aria-description")).toBe("2 machines · 2 environments");
+  } finally {
+    rejectFirstRead(new Error("test ended"));
+  }
+});
+
+test("Orkestrator counts only this machine when the backend has no portal", async () => {
+  const unavailable = () => Promise.reject(new Error("Command not available in this backend"));
+  installDesktopFake({
+    list: connectionList([]),
+    datasets: {},
+    respondPortal: (command) =>
+      command === "get_node_status" || command === "get_node_summaries"
+        ? unavailable()
+        : respondLocal(command),
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <HierarchicalSidebar />
+    </FederationProvider>,
+  );
+  const orkestrator = screen.getByRole("button", { name: "Orkestrator" });
+  expect(await within(orkestrator).findByText("1 machine · 1 environment")).toBeTruthy();
+  expect(portalStore.store.getState()).toMatchObject({ unsupported: true });
+});

@@ -158,6 +158,9 @@ const log = createLogger("web.sidebar");
 const NO_ENVIRONMENTS: Environment[] = [];
 const NO_MACHINES: MachineView[] = [];
 const selectPortalLoaded = (state: PortalState) => state.loaded;
+/** The roster has been read, or this backend has no portal and so no other machines. */
+const selectPortalRosterKnown = (state: PortalState) =>
+  state.rosterKnown === true || state.unsupported;
 const LazyRepositorySettings = lazyWithPreload(
   async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
 );
@@ -390,6 +393,7 @@ export function HierarchicalSidebar() {
   const federation = useFederationScope();
   const portalSelfId = usePortalSelfId();
   const portalLoaded = usePortalState(selectPortalLoaded);
+  const portalRosterKnown = usePortalState(selectPortalRosterKnown);
   const manualOrderAvailability = useManualOrderAvailability();
   const manualOrderNoteId = useId();
   const machineFilter = useMachineViewStore((state) => state.machineFilter);
@@ -449,12 +453,30 @@ export function HierarchicalSidebar() {
     () => withoutProjectHomes(allEnvironments),
     [allEnvironments],
   );
-  const awaitingEnvironments = projectsPending || initialProjectsFailed || environmentsPending;
-  const localEnvironmentCount =
-    awaitingEnvironments && sidebarEnvironments.length === 0 ? null : sidebarEnvironments.length;
+  const localEnvironmentsComplete = !(
+    projectsPending ||
+    initialProjectsFailed ||
+    environmentsPending
+  );
+  // Without the portal this machine is the whole roster.
+  const machineRosterKnown = !federation.supported || portalRosterKnown;
   const orkestratorTotals = useMemo(
-    () => (compactActive ? undefined : orkestratorSubtitle(machineViews, localEnvironmentCount)),
-    [compactActive, machineViews, localEnvironmentCount],
+    () =>
+      compactActive
+        ? undefined
+        : orkestratorSubtitle({
+            machines: machineViews,
+            localCount: sidebarEnvironments.length,
+            localComplete: localEnvironmentsComplete,
+            rosterKnown: machineRosterKnown,
+          }),
+    [
+      compactActive,
+      machineViews,
+      sidebarEnvironments.length,
+      localEnvironmentsComplete,
+      machineRosterKnown,
+    ],
   );
   const selectedProjectHomeActive = useMemo(
     () =>

@@ -43,6 +43,8 @@ import { requestCommandHandover } from "@/lib/command-handover";
 import { arrangeMachines } from "@/lib/federation/sidebar-layout";
 import { updatePortalLayout } from "@/lib/portal/portal-layout";
 import {
+  onWorkerGitHubRequest,
+  takeWorkerGitHubRequest,
   onMachineUpdateRequest,
   onMachineUpdatesRequest,
   takeMachineUpdateRequest,
@@ -92,6 +94,8 @@ export function MachinesSettings() {
   const fleet = useFleetUpdate(status?.nodeId);
   const { summaries, record } = useMaintenanceSummaries(entries, fleet.operation?.targets);
   const [adding, setAdding] = useState(false);
+  const [githubWorker, setGithubWorker] = useState(takeWorkerGitHubRequest);
+  useEffect(() => onWorkerGitHubRequest(() => setGithubWorker(takeWorkerGitHubRequest())), []);
   const [settingsKey, setSettingsKey] = useState<string | null>(null);
   const [updatesKey, setUpdatesKey] = useState<string | null>(null);
   const [wantsCurrentUpdates, setWantsCurrentUpdates] = useState(takeMachineUpdatesRequest);
@@ -127,7 +131,10 @@ export function MachinesSettings() {
 
   const refresh = machines.refresh;
   const changed = useCallback(() => void refresh(), [refresh]);
-  const settingsMachine = entries.find((entry) => entry.key === settingsKey) ?? null;
+  const settingsMachine =
+    entries.find((entry) =>
+      githubWorker ? entry.node?.nodeId === githubWorker : entry.key === settingsKey,
+    ) ?? null;
   const updatesMachine = entries.find((entry) => entry.key === openUpdatesKey) ?? null;
   const leaf = status?.mode === "leaf";
   const selfEntry = entries.find((entry) => entry.role === "self") ?? null;
@@ -424,7 +431,10 @@ export function MachinesSettings() {
                           api,
                           summary: summaries[entry.key],
                           openingWindow: openingWindow === entry.key,
-                          onSettings: () => setSettingsKey(entry.key),
+                          onSettings: () => {
+                            setGithubWorker(null);
+                            setSettingsKey(entry.key);
+                          },
                           onUpdates: () => setUpdatesKey(entry.key),
                           onOpenWindow: () => void openWindow(entry),
                           leaf,
@@ -527,7 +537,13 @@ export function MachinesSettings() {
             key={settingsMachine.key}
             machine={settingsMachine}
             open
-            onOpenChange={(open) => !open && setSettingsKey(null)}
+            focusGitHub={!!githubWorker}
+            onOpenChange={(open) => {
+              if (!open) {
+                setGithubWorker(null);
+                setSettingsKey(null);
+              }
+            }}
             api={api}
             status={status}
             snapshot={summaries[settingsMachine.key]?.snapshot ?? null}

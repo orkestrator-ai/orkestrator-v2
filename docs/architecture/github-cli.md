@@ -126,6 +126,8 @@ reviews, merges and branch deletion). Containers have their own setting; see
   credential stores are not modified. Without a host login, Git can still clone
   public repositories or use working SSH keys or Git helpers. If Git cannot
   get HTTPS credentials, the error points to sign-in and the PAT setting.
+  On a [portable worker](portable-worker.md#github-access), it points to
+  the worker’s GitHub trust and sync status on the command node instead.
 - **Existing checkouts** can fetch from several remotes in one command. In host
   mode the backend first checks that the selected `gh` has a login. If it does,
   the transfer replaces the host's `https://github.com` credential helpers with
@@ -140,7 +142,8 @@ reviews, merges and branch deletion). Containers have their own setting; see
   checkouts never use the PAT: in PAT mode they use only the host's Git
   authentication and report Git's own error, and in host mode a github.com
   sign-in failure suggests `gh auth login` or a Git credential helper, never
-  the PAT setting.
+  the PAT setting. Portable workers direct the user to the same per-worker
+  trust setting as a clone.
 
 `git/github-credentials.ts` owns credential selection, host token lookup and the
 host `gh` environment. `git/github-git-credentials.ts` adapts these credentials for project

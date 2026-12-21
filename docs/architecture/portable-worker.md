@@ -340,7 +340,12 @@ no login is transferred, so an untrusted worker keeps its own SSH remotes and
 credential helpers, and they return after removal. Local Git and `gh` use the
 login for fetch, push and pipeline pull request work, including creation,
 checks and conflict resolution. **Share with containers** is separate and
-off by default. Turn it on for private container clones, pushes and pull
+off by default in Settings. When copying a github.com project to an
+untrusted worker, the copy dialog offers the same per-worker setting with
+container sharing preselected. **Trust host and copy** saves it and waits
+for sync before cloning. **Copy without sharing** tries the clone without
+granting access. Manage or revoke either choice in Settings → Machines.
+Turn sharing on for private container clones, pushes and pull
 request steps. It selects the worker's `host-cli` container credential. Every
 agent in those containers can read the token. See [GitHub CLI](github-cli.md)
 for container delivery and credential selection.

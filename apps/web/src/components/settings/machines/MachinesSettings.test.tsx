@@ -20,6 +20,7 @@ import { portalStore } from "@/lib/portal/portal-store";
 import {
   onGlobalSettingsCloseRequest,
   onGlobalSettingsRequest,
+  requestWorkerGitHubSettings,
   requestCurrentMachineUpdates,
   takeMachineUpdatesRequest,
 } from "@/lib/settings-navigation";
@@ -631,6 +632,17 @@ describe("Machine settings", () => {
     fireEvent.click(within(row(name)).getByRole("button", { name: `Settings for ${name}` }));
     return screen.findByTestId("machine-settings");
   }
+
+  test("a copy failure opens the requested worker’s GitHub controls", async () => {
+    install({ nodes: [{ ...BUILD, portableWorker: true }, ZED] });
+    requestWorkerGitHubSettings(BUILD.nodeId);
+    await renderPage();
+    const section = await screen.findByTestId("worker-github");
+    const toggle = within(section).getByRole("switch", {
+      name: "Trust this host with GitHub access",
+    });
+    await waitFor(() => expect(document.activeElement === toggle).toBe(true));
+  });
 
   test("a portable worker offers no device sign-in: access comes only from trusting its host", async () => {
     const backend = install({ nodes: [{ ...BUILD, portableWorker: true }] });

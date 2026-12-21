@@ -323,3 +323,23 @@ matched another control was not established.
 With a free `ORKESTRATOR_E2E_PORT`,
 `mise run test:logged -- --name CloseRetention --show-output -- bunx playwright test --config e2e/playwright.config.ts CloseRetention.spec.ts --workers=1 --output=output/agent-testing/sidebar-bg-d6fafd/CloseRetention`
 passed 20 desktop cases and skipped 20 mobile cases in 3.2 minutes.
+
+## Recurrence (2026-12-21): worker GitHub trust review preparation
+
+- **Base:** `ce24f806a0575ccbcde26b773fb7503fb40370da`;
+  `mise run flaky:recurrence -- 6460 --base ce24f806a0575ccbcde26b773fb7503fb40370da`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's `mise run test:browser` at `ccf9e424f`
+  (review package `review-validation-a1bb50e7-3501-4803-8813-e7aa24439fa0`,
+  `validation-06`), Linux host: 2,268 passed, 4 failed, 1 flaky, 177 skipped
+  (28.6 min).
+- **Failure:** `[desktop-chromium] closing a Grok tab keeps the conversation; resume restores it and the next prompt continues it`
+  (`e2e/CloseRetention.spec.ts:327`) failed after 13.8 s at
+  `CloseRetention.spec.ts:400` with the same strict mode violation as the
+  2026-12-20 entry: `getByText('Answer to: What did I ask before …')`
+  resolved to a `p.sr-only` copy and the visible answer `<p>`.
+- **Reruns:** Playwright's retry passed (18.0 s). No isolated rerun was made
+  by this stage.
+- **Status:** stays `open`; the branch changed only the project copy dialog,
+  the machine settings GitHub access form and the portable worker's Git
+  failure advice, and no CloseRetention code or test changed.

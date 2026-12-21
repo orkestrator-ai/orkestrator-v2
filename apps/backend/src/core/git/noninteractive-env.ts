@@ -2,8 +2,12 @@ import {
   hostGitHubCredentialOptions,
   type GitHubTransferContext,
 } from "./github-git-credentials.js";
+import { portableWorker } from "../portable-worker.js";
 import path from "node:path";
 import { CommandFailedError, runCommand } from "../shell.js";
+
+const WORKER_GITHUB_ADVICE =
+  "No usable GitHub credential is available on this portable worker. On the command node, open Settings → Machines → GitHub access for this worker. Check “Trust this host with GitHub access” and credential sync, then retry.";
 
 /** The remote answered and confirmed the requested branch does not exist. */
 export function isMissingRemoteRefFailure(error: unknown): boolean {
@@ -161,18 +165,22 @@ export async function runRemoteGit(
     );
   } catch (error) {
     if (!(error instanceof Error)) throw error;
+    const worker = portableWorker();
     if (
       missingGitHubLogin &&
-      /could not read (?:username|password)|authentication failed|terminal prompts disabled/i.test(
-        error.message,
-      )
+      ((worker && /permission denied \(publickey/i.test(error.message)) ||
+        /could not read (?:username|password)|authentication failed|terminal prompts disabled/i.test(
+          error.message,
+        ))
     ) {
+      if (worker) throw new Error(WORKER_GITHUB_ADVICE);
       throw new Error(
         "No usable GitHub credential is available on this machine. Run `gh auth login` here or configure a personal access token in Settings under GitHub authentication, then retry.",
       );
     }
     // Existing checkouts never use the PAT, so only suggest what they can use.
     if (host && GITHUB_HTTPS_CREDENTIAL_FAILURE.test(error.message)) {
+      if (worker) throw new Error(WORKER_GITHUB_ADVICE);
       throw new Error(
         host.missingGitHubLogin
           ? "No GitHub credential is available for this checkout's github.com remote. Run `gh auth login` on this machine with the GitHub CLI Orkestrator uses, or set up a Git credential helper for github.com, then retry."

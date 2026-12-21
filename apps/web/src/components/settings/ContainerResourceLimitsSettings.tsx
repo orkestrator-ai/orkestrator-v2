@@ -53,6 +53,9 @@ export function ResourceLimitFields({
   disabled?: boolean;
   capacity: DockerCapacity | null;
 }) {
+  const worker = capacity?.workerLimits;
+  const owner = worker ? "Worker" : "Docker";
+  const workerHasLimits = worker && Object.values(worker).some((value) => value != null);
   const field = (key: keyof ResourceLimitDraft, label: string, hint: string, step: string) => (
     <div className="space-y-1">
       <Label htmlFor={`limit-${key}`} className="text-sm">
@@ -77,18 +80,35 @@ export function ResourceLimitFields({
       {field(
         "cpus",
         "CPU cores",
-        capacity?.cpus ? `Docker has ${capacity.cpus}` : "Docker's CPU count is unknown",
+        capacity?.cpus ? `${owner} has ${capacity.cpus}` : `${owner}'s CPU count is unknown`,
         "0.25",
       )}
       {field(
         "memoryGb",
         "Memory (GB)",
         capacity?.memoryBytes
-          ? `Docker has ${Math.floor(capacity.memoryBytes / 1024 ** 3)} GB; no swap`
-          : "Docker's memory is unknown",
+          ? worker
+            ? `Worker has ${Math.round((capacity.memoryBytes / 1024 ** 3) * 100) / 100} GB`
+            : `Docker has ${Math.floor(capacity.memoryBytes / 1024 ** 3)} GB; no swap`
+          : `${owner}'s memory is unknown`,
         "0.5",
       )}
-      {field("pids", "Processes", "Limits runaway process creation", "1")}
+      {field(
+        "pids",
+        "Processes",
+        worker?.pids != null ? `Worker allows ${worker.pids}` : "Limits runaway process creation",
+        "1",
+      )}
+      {worker && (
+        <p className="text-xs text-muted-foreground sm:col-span-3">
+          All environments share this worker’s capacity.{" "}
+          {workerHasLimits && (
+            <>
+              To change worker limits, run <code>ork-worker limits</code> on its host for options.
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }
@@ -224,7 +244,9 @@ export function ContainerResourceLimitsSettings({
               ? `On this Docker: ${describeBuiltInDefault(builtIn.limits)}. ${Object.values(builtIn.limits).some((limit) => limit !== null) ? "Contains a runaway environment without slowing normal work." : "No built-in limit applies on this Docker."}`
               : "Measured limits that contain a runaway environment without slowing normal work."
             : mode === "unrestricted"
-              ? "No limits: one environment can use all of Docker's memory and processes."
+              ? capacity?.workerLimits
+                ? "No limits: new containers have no individual resource limits."
+                : "No limits: one environment can use all of Docker's memory and processes."
               : "Blank fields are unrestricted."}{" "}
           Environments can override this in their own settings.
         </p>

@@ -24,6 +24,7 @@ seccomp=$profile
 lock=$config/lock
 repo=ghcr.io/orkestrator-ai/orkestrator-v2-worker
 label=dev.orkestrator.portable-worker
+limits_label=dev.orkestrator.worker-limits
 name=ork-worker
 # Holds the stopped old container while an update starts its replacement.
 previous=ork-worker-previous
@@ -39,6 +40,7 @@ id=
 state=unknown
 started=
 worker_image=
+worker_limits=
 locked=no
 work=
 replacement_logs=
@@ -101,14 +103,15 @@ inspect_named() {
   found_state=unknown
   found_started=
   found_image=
+  found_limits=
   record=$(docker container inspect --format \
-    "{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.Config.Image}} {{index .Config.Labels \"$label\"}}" \
+    "{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.Config.Image}} {{index .Config.Labels \"$label\"}} {{index .Config.Labels \"$limits_label\"}}" \
     "$1" 2>/dev/null) || {
       if names=$(docker ps -a --filter "name=^/$1$" --format '{{.Names}}' 2>/dev/null) &&
          [ -z "$names" ]; then found_state=missing; fi
       return 0
     }
-  IFS=' ' read -r container status since ref mark <<END
+  IFS=' ' read -r container status since ref mark limits <<END
 $record
 END
   case $status in
@@ -120,6 +123,7 @@ END
     found_id=$container
     found_started=$since
     found_image=$ref
+    found_limits=$limits
   fi
 }
 
@@ -129,6 +133,7 @@ inspect_worker() {
   state=$found_state
   started=$found_started
   worker_image=$found_image
+  worker_limits=$found_limits
 }
 
 docker_details() {
@@ -200,6 +205,8 @@ diagnostics() {
 
 fail() {
   if [ "$probing" = yes ]; then save_probes; fi
+  # A failed replacement may have staged new values without committing them.
+  if [ -n "$owner" ] && [ -f "$config/settings" ]; then load_settings || :; fi
   diagnostics "$1" >&2
   exit 1
 }
@@ -210,16 +217,35 @@ valid_digest() {
   [ "${#hex}" -eq 64 ]
 }
 
+valid_count() {
+  case $1 in ''|0*|*[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 7 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+valid_limits() {
+  if [ "$1" != unlimited ]; then valid_count "$1" 1 512 || return 1; fi
+  case $2 in
+    unlimited) ;;
+    *g) valid_count "${2%g}" 1 4096 || return 1 ;;
+    *m) valid_count "${2%m}" 512 4194304 || return 1 ;;
+    *) return 1 ;;
+  esac
+  [ "$3" = unlimited ] || valid_count "$3" 256 4194304
+}
+
 load_settings() {
   # Read fields as data. Never source a configuration file.
-  read -r saved_owner saved_mode saved_digest cpu memory pids < "$config/settings" || return 1
+  read -r saved_owner saved_mode saved_digest saved_cpu saved_memory saved_pids < "$config/settings" || return 1
   case $saved_owner in ''|*[!a-zA-Z0-9]*) return 1 ;; esac
   case $saved_mode in standard|relaxed) ;; *) return 1 ;; esac
-  case $cpu:$memory:$pids in [12]:4g:4096) ;; *) return 1 ;; esac
+  valid_limits "$saved_cpu" "$saved_memory" "$saved_pids" || return 1
   valid_digest "$saved_digest" || return 1
   mode=$saved_mode
   owner=$saved_owner
   digest=$saved_digest
+  cpu=$saved_cpu
+  memory=$saved_memory
+  pids=$saved_pids
 }
 
 read_state() {
@@ -313,8 +339,10 @@ run_worker() {
   if [ "$mode" = relaxed ]; then
     set -- --security-opt "seccomp=$seccomp" --security-opt systempaths=unconfined "$@"
   fi
-  docker run --pull=never --device=/dev/net/tun --cpus "$cpu" --memory "$memory" \
-    --pids-limit "$pids" "$@"
+  if [ "$pids" != unlimited ]; then set -- --pids-limit "$pids" "$@"; fi
+  if [ "$memory" != unlimited ]; then set -- --memory "$memory" "$@"; fi
+  if [ "$cpu" != unlimited ]; then set -- --cpus "$cpu" "$@"; fi
+  docker run --pull=never --device=/dev/net/tun "$@"
 }
 
 probe() {
@@ -371,10 +399,6 @@ claim_owner() {
 configure() {
   pull_release
   digest=$resolved
-  cpu=2
-  if [ "$cores" = 1 ]; then cpu=1; fi
-  memory=4g
-  pids=4096
   mode=standard
   if probe; then
     standard=$result
@@ -421,13 +445,15 @@ ensure_volume() {
 }
 
 # An update that stopped before it finished leaves the old worker set aside.
-# The saved digest says which of the two containers the update committed to.
+# A limits change reuses the same digest. The replacement's label tells us
+# whether its limits were committed. Older image updates have no such label.
 recover() {
   inspect_named "$previous"
   [ -n "$found_id" ] || return 0
   aside=$found_id
   inspect_worker
-  if [ -n "$id" ] && [ "$worker_image" = "$repo@$digest" ]; then
+  if [ -n "$id" ] && [ "$worker_image" = "$repo@$digest" ] &&
+     { [ -z "$worker_limits" ] || [ "$worker_limits" = "$cpu:$memory:$pids" ]; }; then
     quiet rm -f "$aside" || fail 'Could not remove the worker left by an interrupted update.'
     return 0
   fi
@@ -463,6 +489,7 @@ ensure_image() {
 
 create_worker() {
   run_worker -d --name "$name" --hostname "$name" --label "$label=$owner" \
+    --label "$limits_label=$cpu:$memory:$pids" \
     --stop-timeout 60 --mount "type=volume,src=$volume,dst=/home/bun" \
     "$repo@$digest" >/dev/null 2>&1 || return 1
   inspect_worker
@@ -495,9 +522,13 @@ update() {
     launch
     return
   fi
+  replace_worker
+}
+
+replace_worker() {
   current=$digest
   digest=$resolved
-  if [ "$mode" = relaxed ] && ! extract_profile; then
+  if [ "$mode" = relaxed ] && [ "$digest" != "$current" ] && ! extract_profile; then
     digest=$current
     fail 'Could not extract the new worker seccomp policy. Keeping your current worker.'
   fi
@@ -522,9 +553,9 @@ update() {
   state=missing
   if create_worker && boot_ok; then
     save_settings
-    if [ "$mode" = relaxed ]; then keep_profile; fi
+    if [ "$mode" = relaxed ] && [ "$digest" != "$current" ]; then keep_profile; fi
     if [ -n "$aside" ]; then quiet rm "$aside" || :; fi
-    say "Updated the worker to $repo@$digest."
+    say "Updated the worker to $repo@$digest. CPUs=$cpu memory=$memory pids=$pids"
     return
   fi
   inspect_worker
@@ -616,16 +647,35 @@ pair() {
   say 'Use this code once within two minutes. Clear “Also save on this device” if shown.'
 }
 
+limits_help() {
+  say 'Usage: ork-worker limits unlimited | default | CPUS MEMORY PIDS'
+  say 'Example: ork-worker limits 8 24g 8192 (each value can be unlimited).'
+  say 'Changing limits restarts the worker. Run when idle, then pair again.'
+}
+
 main() {
   accept=no
   action=${1:-start}
+  if [ "$action" != limits ] && [ "$#" -gt 1 ]; then action=invalid; fi
   case $action in
     --accept-relaxed) action=start; accept=yes ;;
+    limits)
+      if [ "$#" = 1 ]; then
+        read_state || fail 'Saved worker settings are invalid.'
+        if [ -n "$owner" ]; then say "Saved limits: CPUs=$cpu memory=$memory pids=$pids"; fi
+        limits_help
+        return
+      elif [ "$#" = 2 ] && { [ "$2" = unlimited ] || [ "$2" = default ]; }; then
+        action=defaults
+      elif [ "$#" != 4 ] || ! valid_limits "$2" "$3" "$4"; then
+        action=invalid
+      fi ;;
     start|doctor|update|stop) ;;
     *) action=invalid ;;
   esac
-  if [ "$#" -gt 1 ] || [ "$action" = invalid ]; then
+  if [ "$action" = invalid ]; then
     say 'Usage: ork-worker [--accept-relaxed | doctor | update | stop]' >&2
+    limits_help >&2
     exit 2
   fi
   if [ "$action" = doctor ]; then
@@ -641,7 +691,7 @@ main() {
   take_lock
   read_state || fail 'Saved worker settings are invalid.'
   command -v docker >/dev/null 2>&1 || fail 'Docker is missing. Install Docker Desktop or Docker Engine.'
-  cores=$(docker info --format '{{.NCPU}}' 2>/dev/null) ||
+  quiet info --format '{{.ServerVersion}}' ||
     fail 'Cannot reach Docker. Start Docker and check your access.'
   if [ -n "$owner" ]; then recover; fi
   inspect_worker
@@ -665,20 +715,35 @@ main() {
   fi
 
   work=$(mktemp -d "$config/run.XXXXXXXXXXXX") || fail 'Cannot stage worker settings.'
+  saved_limits=${cpu:-}:${memory:-}:${pids:-}
+  if [ "$action" = limits ]; then
+    cpu=$2 memory=$3 pids=$4
+  elif [ "$action" = defaults ] || [ -z "$owner" ]; then
+    cpu=unlimited memory=unlimited pids=unlimited
+  fi
   if [ -z "$owner" ]; then
-    [ "$action" = start ] || fail 'Run ork-worker to set up this host first.'
+    [ "$action" != update ] || fail 'Run ork-worker to set up this host first.'
     standard=skipped
     relaxed=skipped
     probing=yes
     configure
     save_probes || fail 'Cannot save the probe results.'
+    saved_limits=$cpu:$memory:$pids
   else
     ensure_volume
   fi
   if [ "$mode" = relaxed ] && [ ! -s "$profile" ]; then
     fail 'The saved seccomp profile is missing. Restore it before starting the worker.'
   fi
-  if [ "$action" = update ]; then update; else launch; fi
+  if [ "$action" = update ]; then
+    update
+  elif [ "$saved_limits" != "$cpu:$memory:$pids" ]; then
+    ensure_image
+    resolved=$digest
+    replace_worker
+  else
+    launch
+  fi
   pair
 }
 

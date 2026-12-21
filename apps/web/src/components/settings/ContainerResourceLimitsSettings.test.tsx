@@ -66,6 +66,18 @@ afterEach(() => {
   invoke.mockImplementation(() => Promise.resolve());
 });
 
+test("No limits on a portable worker still shows shared capacity and where to change it", async () => {
+  const workerLimits = { cpus: 2, memoryBytes: 4 * 1024 ** 3, pids: 4096 };
+  install({ ...capacity, cpus: 2, memoryBytes: workerLimits.memoryBytes, workerLimits });
+  renderInAppCommandScope(<Settings />);
+  await screen.findByText("Worker has 4 GB");
+  fireEvent.click(screen.getByRole("button", { name: "No limits" }));
+  expect(screen.getByText(/no individual resource limits/)).toBeTruthy();
+  expect(screen.getByText("Worker has 2")).toBeTruthy();
+  expect(screen.getByText("Worker allows 4096")).toBeTruthy();
+  expect(screen.getByText("ork-worker limits")).toBeTruthy();
+});
+
 test("saved Custom, No limits and Built-in default survive remounts from the same store", async () => {
   install();
   let view = renderInAppCommandScope(<Settings />);

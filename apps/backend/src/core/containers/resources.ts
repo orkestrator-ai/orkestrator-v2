@@ -28,6 +28,8 @@ import {
   runContainerOperation,
 } from "./lifecycle-service.js";
 import { parseDockerPsSize } from "./cleanup-inventory.js";
+import { portableWorker } from "../portable-worker.js";
+import { workerCapacity } from "./worker-capacity.js";
 
 const resourcesLog = createLogger("docker");
 
@@ -320,6 +322,7 @@ export async function dockerCapacity(options: { refresh?: boolean } = {}): Promi
     const topology = await detectDockerTopology();
     base = { ...parseDockerInfo("{}"), rootless: topology.rootless };
   }
+  if (portableWorker()) base = await workerCapacity(base);
   const value = { ...base, disk: await dockerDisk(), builtInDefault: builtInResourceDefault(base) };
   capacityCache = { at: now, value };
   return value;

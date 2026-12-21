@@ -3695,7 +3695,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:cfcf1119dda31479cf9e39ab26e9bde04ce4366a684131a66d683e6ef804c070",
-      "resultDigest": "sha256:878ba3c6733fc3324e2851f1706110c1d7595ee7b9d80d1af56ae22daba536d1"
+      "resultDigest": "sha256:946bd3807421f9fa8530d0a550ccbd669e3338c7c607c16fa02cc86aa1aad7cd"
     },
     "get_docker_image_status": {
       "domain": "docker",

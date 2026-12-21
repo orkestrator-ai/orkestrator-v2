@@ -54,8 +54,8 @@ failure() {
   lacks output orkpair_
   safe
 }
-# The fake engine keeps each container as c.<name>: "id status started image owner".
-cid() { read -r value _ <"c.${1:-ork-worker}"; echo "$value"; }
+# The fake engine keeps each container as c.<name>: "id status started image owner [limits]".
+cid() { read -r value _ <c.ork-worker; echo "$value"; }
 field() {
   awk -v n="$1" -v v="$2" '{ $n = v; print }' "c.${3:-ork-worker}" >edited
   mv edited "c.${3:-ork-worker}"
@@ -110,7 +110,7 @@ RUN
 
 fresh
 mv "$bin/docker" "$bin/disabled"
-if cat "$installer" | sh >output 2>&1; then abort 'missing docker'; fi
+if sh <"$installer" >output 2>&1; then abort 'missing docker'; fi
 failure
 has output 'Docker is missing'
 mv "$bin/disabled" "$bin/docker"
@@ -146,7 +146,10 @@ has output 'Address and connection'
 has output 'Machine name or HTTPS address: https://ork-worker.example.ts.net'
 has output 'Gateway token of that machine: orkpair_'
 lacks output 'Backend still starting'
-has "$config/settings" "standard ${first##*@} 2 4g 4096"
+has "$config/settings" "standard ${first##*@} unlimited unlimited unlimited"
+lacks calls '--cpus'
+lacks calls '--memory'
+lacks calls '--pids-limit'
 [ ! -e "$config/pending" ] || abort 'pending label kept after setup'
 [ ! -e "$config/lock" ] || abort 'lock kept after setup'
 [ -f ready ] || abort 'backend readiness'
@@ -323,8 +326,14 @@ has output 'weakens isolation'
 [ "$(grep -c 'systempaths=unconfined' calls)" = 2 ] || abort 'expected relaxed probe and launch'
 has calls "$first cat /usr/local/share/worker-seccomp.json"
 has calls "--security-opt seccomp=$config/seccomp.json --security-opt systempaths=unconfined"
-has "$config/settings" "relaxed ${first##*@} 2 4g 4096"
+has "$config/settings" "relaxed ${first##*@} unlimited unlimited unlimited"
+lacks calls '--cpus'
+lacks calls '--memory'
+lacks calls '--pids-limit'
 no_scratch
+# Simulate a worker installed before the unlimited default. Its saved limits
+# must survive recreation and image updates until the user resets them.
+echo "$(cat v.ork-worker-home) relaxed ${first##*@} 2 4g 4096" >"$config/settings"
 : >calls
 rm c.ork-worker
 terminal '' 0
@@ -454,6 +463,69 @@ has "$config/settings" "relaxed sha256:$(cat sha)"
 echo 'ok - update with a missing container recreates it on the same volume and repins'
 
 : >calls
+id=$(cid)
+for bad in 0 99999999999999 --privileged 2.5; do
+  if "$command" limits "$bad" 16g 4096 >output 2>&1; then abort 'invalid CPU'; fi
+done
+if "$command" limits 2 0g 4096 >output 2>&1; then abort 'invalid memory'; fi
+if "$command" limits 2 12g -1 >output 2>&1; then abort 'invalid processes'; fi
+"$command" limits >output 2>&1
+has output 'Saved limits: CPUs=2 memory=4g pids=4096'
+has output 'Changing limits restarts the worker'
+lacks calls 'stop '
+lacks calls 'run '
+touch bootfail
+if "$command" limits unlimited >output 2>&1; then abort 'failed limits change'; fi
+failure
+has output 'Settings: relaxed, CPUs=2 memory=4g pids=4096'
+rm bootfail
+[ "$(cid)" = "$id" ] || abort 'limits change lost previous worker'
+has "$config/settings" "relaxed sha256:$(cat sha) 2 4g 4096"
+: >calls
+"$command" limits unlimited >output 2>&1
+has calls "stop $id"
+has calls 'start --check'
+has calls 'systempaths=unconfined'
+has calls 'src=ork-worker-home,dst=/home/bun'
+lacks calls 'pull ghcr'
+lacks calls '--cpus'
+lacks calls '--memory'
+lacks calls '--pids-limit'
+has "$config/settings" "relaxed sha256:$(cat sha) unlimited unlimited unlimited"
+"$command" doctor >output 2>&1
+has output 'CPUs=unlimited memory=unlimited pids=unlimited'
+safe
+no_scratch
+echo 'ok - changing limits validates before stopping and commits only after boot'
+
+: >calls
+id=$(cid)
+"$command" limits unlimited >output 2>&1
+lacks calls 'stop '
+"$command" stop >output 2>&1
+mv c.ork-worker c.ork-worker-previous
+echo "fedc97 running 2026-12-18T12:00:00Z $repo@sha256:$(cat sha) $(cat v.ork-worker-home) 8:24g:8192" >c.ork-worker
+"$command" >output 2>&1
+[ "$(cid)" = "$id" ] || abort 'uncommitted limits survived an interruption'
+"$command" limits unlimited 24g 8192 >output 2>&1
+has calls '--memory 24g --pids-limit 8192'
+has "$config/settings" 'unlimited 24g 8192'
+lacks calls '--cpus'
+rm c.ork-worker
+: >calls
+"$command" >output 2>&1
+has calls '--memory 24g --pids-limit 8192'
+lacks calls '--cpus'
+: >calls
+"$command" limits default >output 2>&1
+has calls '--name ork-worker'
+lacks calls '--cpus'
+lacks calls '--memory'
+lacks calls '--pids-limit'
+has "$config/settings" 'unlimited unlimited unlimited'
+echo 'ok - limits survive recreation, interrupted replacement and reset'
+
+: >calls
 rm "$config/seccomp.json"
 if "$command" >output 2>&1; then abort 'missing seccomp profile'; fi
 failure
@@ -483,6 +555,20 @@ failure
 lacks calls 'volume create'
 lacks calls 'run '
 echo 'ok - foreign container and lost volume are left alone'
+
+fresh
+sh "$installer" limits 3 unlimited 8192 >output 2>&1
+has "$config/settings" '3 unlimited 8192'
+has calls '--cpus 3 --pids-limit 8192'
+lacks calls '--memory'
+: >calls
+printf '%064d\n' 4 >sha
+"$command" update >output 2>&1
+has calls '--cpus 3 --pids-limit 8192'
+lacks calls '--memory'
+has "$config/settings" "standard sha256:$(cat sha) 3 unlimited 8192"
+printf '%064d\n' 3 >sha
+echo 'ok - custom first setup and digest update retain a partially unlimited budget'
 
 fresh
 mkdir -p "$fixture/other"

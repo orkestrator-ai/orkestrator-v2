@@ -1,6 +1,6 @@
 #!/bin/sh
 # Only installed on the fixture PATH. Track Docker state in a disposable home:
-# c.<name> holds "id status started image owner" and v.<name> a volume's label.
+# c.<name> holds "id status started image owner [limits]" and v.<name> a volume's label.
 # Files named after a failure (offline, bootfail, ...) inject that failure.
 set -eu
 cd "$HOME"
@@ -23,12 +23,8 @@ case "$1" in
     if [ -f suffixed ]; then echo 'Docker version 20.10.24+dfsg1, build test'; else echo 'Docker version 29.0.1, build test'; fi ;;
   info)
     if [ -f offline ]; then echo 'error secret-canary' >&2; exit 1; fi
-    case $* in
-      *NCPU*) echo 4 ;;
-      *)
-        if [ -f suffixed ]; then version=20.10.24+dfsg1; else version=29.0.1; fi
-        echo "$version linux arm64 runc [\"name=seccomp,profile=builtin\",\"name=rootless\",\"secret-canary\"] Docker Desktop" ;;
-    esac ;;
+    if [ -f suffixed ]; then version=20.10.24+dfsg1; else version=29.0.1; fi
+    echo "$version linux arm64 runc [\"name=seccomp,profile=builtin\",\"name=rootless\",\"secret-canary\"] Docker Desktop" ;;
   pull)
     if [ -f unavailable ]; then echo 'denied secret-canary' >&2; exit 1; fi
     if [ -f bootstrap ] && [ "${2##*:}" = release ]; then echo 'manifest unknown'; exit 1; fi
@@ -77,15 +73,19 @@ case "$1" in
         [ ! -f createfail ] || { echo 'create failed secret-canary' >&2; exit 1; }
         [ ! -f c.ork-worker ] || { echo 'name already in use' >&2; exit 1; }
         owner=
+        limits=
         for arg in "$@"; do
-          case $arg in dev.orkestrator.portable-worker=*) owner=${arg#*=} ;; esac
+          case $arg in
+            dev.orkestrator.portable-worker=*) owner=${arg#*=} ;;
+            dev.orkestrator.worker-limits=*) limits=${arg#*=} ;;
+          esac
           image=$arg
         done
         if [ -f nextid ]; then cid=fedc$(cat nextid); else cid=abcdef; echo 0 >nextid; fi
         echo $(($(cat nextid) + 1)) >nextid
         status=running
         if [ -f bootfail ]; then status=exited; fi
-        echo "$cid $status 2026-12-18T12:00:00.000000000Z $image $owner" >c.ork-worker
+        echo "$cid $status 2026-12-18T12:00:00.000000000Z $image $owner $limits" >c.ork-worker
         echo "$cid" ;;
       *) exit 1 ;;
     esac ;;

@@ -25,6 +25,7 @@ import {
 } from "../src/core/containers/resources";
 import { detectDockerTopology, resetDockerTopologyCache } from "../src/core/containers/image";
 import { dockerOwnerNamespace } from "../src/core/containers/ownership";
+import { workerCapacity } from "../src/core/containers/worker-capacity";
 import type { Environment } from "../src/core/models";
 import {
   lifecycleEnvironment,
@@ -41,6 +42,53 @@ afterEach(async () => {
 });
 
 describe("resource limits", () => {
+  test("portable capacity follows the shared cgroup before sizing defaults", async () => {
+    const root = await tempDir("ork-worker-cgroup-");
+    cleanup.push(root);
+    const daemon = parseDockerInfo(JSON.stringify({ NCPU: 18, MemTotal: 46 * 1024 ** 3 }));
+    await fs.writeFile(`${root}/cgroup.controllers`, "cpu memory pids");
+    await fs.writeFile(`${root}/cpu.max`, "200000 100000\n");
+    await fs.writeFile(`${root}/memory.max`, "4294967296\n");
+    await fs.writeFile(`${root}/pids.max`, "4096\n");
+    const limited = await workerCapacity(daemon, root);
+    expect(limited).toMatchObject({
+      cpus: 2,
+      memoryBytes: 4 * 1024 ** 3,
+      workerLimits: { cpus: 2, memoryBytes: 4 * 1024 ** 3, pids: 4096 },
+    });
+    expect(builtInResourceDefault(limited).limits.memoryMiB).toBe(3072);
+    await fs.writeFile(`${root}/cpu.max`, "max 100000");
+    await fs.writeFile(`${root}/memory.max`, "max");
+    await fs.writeFile(`${root}/pids.max`, "max");
+    expect(await workerCapacity(daemon, root)).toMatchObject({
+      cpus: 18,
+      memoryBytes: daemon.memoryBytes,
+      workerLimits: { cpus: null, memoryBytes: null, pids: null },
+    });
+    await fs.writeFile(`${root}/cpu.max`, "50000 100000");
+    await fs.rm(`${root}/memory.max`);
+    expect(await workerCapacity(daemon, root)).toMatchObject({ cpus: 0.5, memoryBytes: null });
+  });
+
+  test("portable cgroup v1 accepts unlimited values and cannot inflate daemon totals", async () => {
+    const root = await tempDir("ork-worker-v1-");
+    cleanup.push(root);
+    const daemon = parseDockerInfo(JSON.stringify({ NCPU: 4, MemTotal: 8 * 1024 ** 3 }));
+    await fs.mkdir(`${root}/cpu`);
+    await fs.mkdir(`${root}/memory`);
+    await fs.writeFile(`${root}/cpu/cpu.cfs_quota_us`, "-1");
+    await fs.writeFile(`${root}/cpu/cpu.cfs_period_us`, "100000");
+    await fs.writeFile(`${root}/memory/memory.limit_in_bytes`, "9223372036854771712");
+    expect(await workerCapacity(daemon, root)).toMatchObject({
+      cpus: 4,
+      memoryBytes: daemon.memoryBytes,
+      workerLimits: { cpus: null, memoryBytes: null },
+    });
+    await fs.writeFile(`${root}/cpu/cpu.cfs_quota_us`, "600000");
+    await fs.writeFile(`${root}/memory/memory.limit_in_bytes`, "4294967296");
+    expect(await workerCapacity(daemon, root)).toMatchObject({ cpus: 4, memoryBytes: 4294967296 });
+  });
+
   test("validates bounds and units; null is explicitly unrestricted", () => {
     expect(parseResourceLimits({ cpus: 2.333, memoryMiB: 4096, pids: 1024 })).toEqual({
       ok: true,

@@ -15,6 +15,7 @@ import type {
 } from "@orkestrator/protocol/agent-interactions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { QuestionText } from "@/components/chat/QuestionText";
 import { PromptDeadline } from "@/components/chat/PromptDeadline";
 import { usePromptDeadline } from "@/hooks/usePromptDeadline";
 import { usePromptHold, type PromptHoldHandler } from "@/hooks/usePromptHold";
@@ -118,7 +119,7 @@ export function NativeAgentQuestionCard({
       if (shown === pending.to) {
         pendingQuestionFocus.current = null;
         const target = panel.querySelector<HTMLElement>(
-          "textarea:not(:disabled), input:not(:disabled), button:not(:disabled)",
+          "textarea:not(:disabled), input:not(:disabled), button[data-question-option]:not(:disabled)",
         );
         (target ?? panel).focus();
       } else if (shown !== pending.from) {
@@ -346,12 +347,12 @@ export function NativeAgentQuestionCard({
             {question.description}
           </div>
         ) : null}
-        <p className="text-sm leading-relaxed text-foreground">
-          {question.prompt}
+        <div className="text-sm leading-relaxed text-foreground">
+          <QuestionText text={question.prompt} questionId={`${interaction.id}:${question.id}`} />
           {question.multiple ? (
             <span className="ml-1.5 text-xs text-muted-foreground">(select all that apply)</span>
           ) : null}
-        </p>
+        </div>
 
         {hasOptions ? (
           <div className="mt-3 flex flex-col gap-1.5">
@@ -360,6 +361,7 @@ export function NativeAgentQuestionCard({
               return (
                 <button
                   key={option.id}
+                  data-question-option
                   type="button"
                   disabled={disabled}
                   aria-pressed={selected}

@@ -16,6 +16,7 @@ import {
   usePromptDraftField,
 } from "@/stores/promptDraftStore";
 import { AsyncQuestionResponseContext } from "./NativeMessage.shared";
+import { QuestionText } from "./QuestionText";
 import { TextPart } from "./NativeMessage.file-parts";
 
 interface Answer {
@@ -130,8 +131,7 @@ interface Attempt {
 function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draftKey?: string }) {
   const { responses, current = true, dismiss, respond } = useContext(AsyncQuestionResponseContext);
   const questions = part.asyncQuestion.questions;
-  // Keep the fieldset legend as the question's accessible label and show only
-  // context the agent added beyond restating the questions and options.
+  // Show only context the agent added beyond restating the questions and options.
   const showContent =
     part.content.trim().length > 0 &&
     !asyncQuestionContentRepeatsQuestions(part.content, questions);
@@ -252,10 +252,14 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
         <summary className="cursor-pointer">
           {questions.length === 1 ? "Codex question dismissed" : "Codex questions dismissed"}
         </summary>
-        {showContent && <p className="mt-2 whitespace-pre-wrap">{part.content}</p>}
+        {showContent && (
+          <div className="mt-2">
+            <QuestionText text={part.content} questionId={part.asyncQuestion.itemId} />
+          </div>
+        )}
         {questions.map((question) => (
           <div key={question.id} className="mt-2">
-            <p>{question.title}</p>
+            <QuestionText text={question.title} questionId={question.id} />
             {/* The choices Codex offered, read-only: the card's content may omit them. */}
             {question.options.length > 0 && (
               <ul className="mt-1 list-disc pl-5">
@@ -342,17 +346,14 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
             }));
           };
           return (
-            <fieldset
-              key={question.id}
-              disabled={disabled}
-              aria-labelledby={id}
-              className="min-w-0 py-3"
-            >
-              <legend className="float-left flex w-full items-baseline gap-2 text-sm font-semibold">
+            <div key={question.id} className="min-w-0 py-3">
+              {/* Block content cannot live in a legend. Keep its controls usable
+                  even when the submitted answer fieldset is disabled. */}
+              <div className="flex items-baseline gap-2 text-sm font-semibold [&_figure]:font-normal">
                 {multiple && <span className="text-muted-foreground">{index + 1}.</span>}
-                <span id={id} className="min-w-0 flex-1">
-                  {question.title}
-                </span>
+                <div id={id} className="min-w-0 flex-1">
+                  <QuestionText text={question.title} questionId={question.id} />
+                </div>
                 {multiple && (
                   <button
                     type="button"
@@ -365,8 +366,13 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
                     {open ? "Collapse" : disabled ? "Expand" : "Edit"}
                   </button>
                 )}
-              </legend>
-              <div className="clear-both pt-2" id={id + "-body"}>
+              </div>
+              <fieldset
+                disabled={disabled}
+                aria-labelledby={id}
+                className="min-w-0 pt-2"
+                id={id + "-body"}
+              >
                 {!open ? (
                   <p className="whitespace-pre-wrap text-sm text-muted-foreground">
                     {isDefault && (
@@ -448,8 +454,8 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
                     )}
                   </>
                 )}
-              </div>
-            </fieldset>
+              </fieldset>
+            </div>
           );
         })}
       </div>

@@ -10,6 +10,7 @@ import {
   type BlockingPromptCardDeadline,
 } from "@/components/chat/BlockingPromptCard";
 import { usePromptDraftField } from "@/stores/promptDraftStore";
+import { QuestionText } from "./QuestionText";
 import { usePromptDeadline } from "@/hooks/usePromptDeadline";
 
 const log = createLogger("web.chat");
@@ -273,7 +274,7 @@ function QuestionItem({
   return (
     <div className="space-y-4">
       <div className="text-sm leading-relaxed text-foreground">
-        {info.question}
+        <QuestionText text={info.question} questionId={info.id} />
         {isMultiple && <span className="ml-1 text-muted-foreground">(select all that apply)</span>}
       </div>
 

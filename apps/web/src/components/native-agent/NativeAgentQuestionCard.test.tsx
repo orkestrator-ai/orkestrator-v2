@@ -277,6 +277,26 @@ describe("NativeAgentQuestionCard", () => {
     },
   );
 
+  test("advancement focuses the answer field past a command's toolbar", async () => {
+    renderInAppCommandScope(
+      <NativeAgentQuestionCard
+        interaction={request([
+          question({ id: "q0", options: TWO_OPTIONS }),
+          question({ id: "q1", prompt: "What does this print?\n```sh\npwd\n```" }),
+        ])}
+        onResolve={async () => applied()}
+      />,
+    );
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("button", { name: "TypeScript" }), {
+        key: "Enter",
+        ctrlKey: true,
+      });
+    });
+    expect(screen.getByText("pwd").closest("pre")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+  });
+
   test.each([false, true])("advancement focuses the next option or panel (empty: %s)", (empty) => {
     renderInAppCommandScope(
       <NativeAgentQuestionCard

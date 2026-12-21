@@ -116,7 +116,12 @@ export function NativeMessageSpacingFixture() {
                 content: "",
                 asyncQuestion: {
                   itemId: "answered-batch",
-                  questions: ["Target", "Strategy", "Window", "Rollback"].map((title, index) => ({
+                  questions: [
+                    'Run this?\n```sh\nfor host in one two; do\n  echo "$host"\ndone\n```',
+                    "Strategy",
+                    "Window",
+                    "Rollback",
+                  ].map((title, index) => ({
                     id: String(index),
                     title,
                     // A provider option can read like the custom-answer control.

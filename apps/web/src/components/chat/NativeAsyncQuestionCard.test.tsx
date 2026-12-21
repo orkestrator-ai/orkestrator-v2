@@ -58,6 +58,39 @@ describe("NativeAsyncQuestionCard", () => {
     expect(focus.getState().target).toBeNull();
   });
 
+  test.each(["pending", "sent", "dismissed"] as const)(
+    "renders a %s question's command once with its original whitespace",
+    async (state) => {
+      const command = 'for host in one two; do\n  echo "$host"\ndone';
+      const title = ["Run this in `Terminal 1`?", "", "```sh", command, "```"].join("\n");
+      const questions = [{ id: "item-1:0", title, options: [] }];
+      const { container } = await act(async () =>
+        renderInAppCommandScope(
+          <AsyncQuestionResponseContext.Provider
+            value={{
+              responses:
+                state === "pending" ? [] : [{ itemId: "item-1", requestId: "request", state }],
+            }}
+          >
+            <NativeAsyncQuestionCard
+              part={{
+                ...part,
+                content: title,
+                asyncQuestion: { ...part.asyncQuestion, questions },
+              }}
+            />
+          </AsyncQuestionResponseContext.Provider>,
+        ),
+      );
+      if (state === "dismissed") fireEvent.click(screen.getByText("Codex question dismissed"));
+      expect(container.querySelectorAll("pre code")).toHaveLength(1);
+      expect(container.querySelector("pre code")?.textContent).toBe(command);
+      expect(screen.getByText("Terminal 1").tagName).toBe("CODE");
+      expect(container.textContent).not.toContain("```");
+      expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
+    },
+  );
+
   test("normalizes the question title before suppressing repeated accompanying text", () => {
     renderInAppCommandScope(
       <AsyncQuestionResponseContext.Provider value={{ responses: [] }}>

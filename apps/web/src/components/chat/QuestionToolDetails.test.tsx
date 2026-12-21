@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { TerminalProvider } from "@/contexts";
 import type { NativeMessagePart } from "@/lib/chat/native-message-types";
@@ -65,6 +65,19 @@ function questionPart(overrides: Partial<NativeMessagePart> = {}): NativeMessage
 }
 
 describe("question tool row", () => {
+  test("keeps commands formatted in the expanded question history", async () => {
+    renderParts([
+      questionPart({
+        toolArgs: { questions: [{ question: "Try this?\n```sh\ngit status\n```" }] },
+      }),
+    ]);
+    await act(async () => {
+      fireEvent.click(screen.getByText("AskUserQuestion"));
+    });
+    const details = screen.getByTestId("question-tool");
+    expect(details.querySelector("pre code")?.textContent).toBe("git status");
+  });
+
   test("renders questions and marks the chosen answers instead of JSON", () => {
     const { container } = renderParts([questionPart()]);
 

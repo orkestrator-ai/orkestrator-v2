@@ -35,6 +35,28 @@ test("decision text wraps inside the transcript even for an unbroken option", as
   }
 });
 
+test("an answered question still lets you wrap and copy the exact command", async ({
+  page,
+  context,
+  browserName,
+}) => {
+  await page.goto("/native-message-spacing");
+  const batch = page.getByTestId("answered-batch");
+  const code = batch.locator("pre code");
+  const command = 'for host in one two; do\n  echo "$host"\ndone';
+  await expect(code).toBeVisible();
+  expect(await code.textContent()).toBe(command);
+  await batch.getByRole("button", { name: "Wrap lines" }).click();
+  await expect(batch.locator("pre")).toHaveCSS("white-space", "pre-wrap");
+  const copy = batch.getByRole("button", { name: "Copy code" });
+  await expect(copy).toBeEnabled();
+  if (browserName === "chromium") {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await copy.click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+  }
+});
+
 test("a collapsed question in an answered batch expands read-only", async ({ page }) => {
   await page.goto("/native-message-spacing");
   const batch = page.getByTestId("answered-batch");
@@ -43,7 +65,7 @@ test("a collapsed question in an answered batch expands read-only", async ({ pag
   await expect(batch.getByRole("group", { name: "Window" })).toContainText("Write my own answer");
   await expect(strategy.getByRole("radio")).toHaveCount(0);
 
-  // The legend's button stays usable inside the disabled fieldset.
+  // The question header stays usable when the answer fieldset is disabled.
   const expand = batch.getByRole("button", { name: "Expand Strategy" });
   await expect(expand).toBeEnabled();
   await expand.click();

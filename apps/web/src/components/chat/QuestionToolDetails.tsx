@@ -1,4 +1,5 @@
 import { Check, Circle, MessageSquareText } from "lucide-react";
+import { QuestionText } from "./QuestionText";
 import { cn } from "@/lib/utils";
 import type { QuestionToolAnsweredQuestion } from "@/lib/question-tool";
 
@@ -35,9 +36,9 @@ export function QuestionToolDetails({
                 )}
               </div>
             )}
-            <p className="text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">
-              {question.question}
-            </p>
+            <div className="text-sm leading-relaxed text-foreground break-words">
+              <QuestionText text={question.question} />
+            </div>
           </div>
 
           {question.options.length > 0 && (

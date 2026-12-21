@@ -59,7 +59,12 @@ export function NativeComposeDock({
       className={cn(
         "absolute inset-x-0 z-20 px-2 transition-[top,transform] duration-300 ease-out motion-reduce:transition-none sm:px-4",
         centered
-          ? "top-1/2 max-h-full -translate-y-1/2 overflow-y-auto overscroll-contain py-2"
+          ? cn(
+              "top-1/2 max-h-full -translate-y-1/2 overflow-y-auto overscroll-contain py-2",
+              // The scrollport clips anchored menus. Give the directory the whole
+              // pane while open, keeping the composer centered unless it overflows.
+              "has-[[data-home-mentions]]:h-full has-[[data-home-mentions]]:[align-content:safe_center]",
+            )
           : /*
              * Docked, the dock floats over a transcript that scrolls beneath
              * it. A ground that fades in over its top 2rem and is solid below

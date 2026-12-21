@@ -40,6 +40,8 @@ export interface AgentNativeTabProps {
   refreshRequestId?: number;
   executionPolicy?: "coordinator-read-only";
   coordinatorProjectId?: string;
+  /** Only the main Orkestrator conversation has the project directory tools. */
+  mentionHomeDirectory?: boolean;
   /** The coordinator conversation this tab shows; keys its Actions panel's manual marks. */
   coordinatorConversationId?: string;
   coordinatorWorkspacePath?: string;

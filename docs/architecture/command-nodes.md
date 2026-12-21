@@ -755,7 +755,9 @@ Coordinators run on the top-level command node only. A coordinator can:
 - **Delete environments only when the user asks.** A coordinator never
   deletes an environment on its own initiative. The user may ask for it in
   the coordinator chat; the deletion then goes through an explicit
-  confirmation that names the node and the environment.
+  confirmation naming every environment, project and machine in a batch.
+  Use one `request_environment_deletion` with `targets` for multiple workers
+  ([coordinator.md](coordinator.md#multiple-machines)).
 - **Message** agents in environments on every connected node, and receive
   their messages. Mail addresses are node-qualified; the command node
   delivers the coordinator's messages to the leaf and collects replies.
@@ -1129,7 +1131,9 @@ when an affected leaf cannot supply enough evidence. The model is in
   the fleet takes its requests out of the queue. Each row is checked on its
   own (`apps/web/src/lib/portal/action-request-rows.ts`): a kind the client
   does not know, or a record its review cannot render, is announced and never
-  offered for approval, while the other requests stay reviewable. A review's
+  offered for approval, while the other requests stay reviewable. The
+  watcher and these row checks load just after first paint, off the startup
+  path; if they fail to load, a notice asks for a reload. A review's
   code loads on demand inside a lazy boundary; when it fails to load, the
   request stays pending with Retry, Reload and Reject.
 - A request can name a machine its owner no longer reaches, for example
@@ -1138,6 +1142,21 @@ when an affected leaf cannot supply enough evidence. The model is in
   the request (`NodeActionRequests`, `unavailable`), refuses it with
   `route-unavailable` and lists the reason as `approvalUnavailable`; the
   client offers only a rejection.
+- Batch deletions (`delete-environments`) check routes per target, so losing one
+  route does not block the rest. This distinct kind keeps clients that cannot
+  show the batch details from offering approval. The owner looks up each
+  worker in its copy of the coordinator's project and stores the preview.
+  It cannot delete a worker it could not verify for review, even after a
+  reconnect. On approval it checks the machine, project and worker again and
+  calls `delete_environment` directly or through the normal node link. It
+  reads the warnings again too, and refuses a target with a warning the
+  stored preview did not show. Lost write replies stay `outcome-unknown` and
+  are never retried automatically. Progress is saved before and after each
+  write: a restart settles an interrupted batch from it on the next start
+  (kept outcomes, the write in flight `outcome-unknown`, the rest
+  `not-attempted`), sends its one mail and never replays a write. An approved
+  single deletion a restart interrupted settles as `outcome-unknown`. One mail
+  lists all outcomes. A single deletion keeps its original route check.
 - A coordinator never creates a project on a leaf without asking.
   `request_project_on_node` (with an optional location and suggested files)
   creates a request the user reviews in the same copy dialog, where the

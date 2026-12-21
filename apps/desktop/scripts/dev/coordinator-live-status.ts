@@ -1,3 +1,4 @@
+import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import type { AgentInteractionKind } from "@orkestrator/protocol/agent-interactions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { MULTI_REVIEW_MIN_REVIEWERS } from "@orkestrator/protocol/multi-review";
@@ -35,7 +36,7 @@ import {
  * worker's command needs an approval, which the harness holds; after 20
  * seconds of waiting the coordinator must be woken once by a `waiting` notice,
  * and only then does the harness deny the approval and let the worker report.
- * Cursor never asks for approvals, so the part does not apply to it.
+ * Only platforms that advertise approvals take this part.
  *
  * What stays with `coordinator/status-wakes.test.ts`, because no provider is
  * involved: which states notify under each setting, dedupe and coalescing
@@ -89,9 +90,8 @@ export const STATUS_REVIEWEE_FILE = {
   ].join("\n"),
 } as const;
 
-/** Cursor never asks for an approval, so nothing can hold a worker waiting on one. */
 export function approvalWaitApplies(platform: AgentPlatform): boolean {
-  return platform !== "cursor";
+  return nativeAgentCapabilities(platform).interactions?.kinds.some(isApprovalKind) ?? false;
 }
 
 /**

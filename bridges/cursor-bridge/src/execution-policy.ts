@@ -37,7 +37,7 @@ export function resolveCursorExecutionPolicy(
       // never fetch. Research MCP servers are hosted in-process at attach.
       capabilityPolicy: coordinatorCapabilityPolicy(coordinatorWebResearchFromEnv(process.env)),
       networkAccess: "restricted",
-      note: "Cursor applies these restrictions, but its SDK exposes no approval callback to verify them.",
+      note: "Cursor applies these restrictions, but the SDK only asks about some operations.",
     };
   }
   const notes = resolved.note ? [resolved.note] : [];
@@ -48,18 +48,6 @@ export function resolveCursorExecutionPolicy(
     resolved.networkAccess === "restricted" && resolved.sandbox === "none"
       ? "provider"
       : resolved.sandbox;
-  // Cursor's public SDK has no callback surface for interactive approvals.
-  // Report ask as the auto-approved mode it actually runs, while deny keeps
-  // autoReview disabled so any operation requiring escalation fails closed.
-  // Auto-review exists only inside the provider sandbox (`attach`).
-  const approvals = resolved.approvals === "ask" ? "auto-approve" : resolved.approvals;
-  if (resolved.approvals === "ask") {
-    notes.push(
-      sandbox === "provider"
-        ? "Cursor SDK cannot surface interactive approvals; provider auto-review is used."
-        : "Cursor SDK cannot surface interactive approvals, so this session runs without asking.",
-    );
-  }
   if (resolved.networkAccess === "restricted" && sandbox === "provider") {
     notes.push("Cursor enforces restricted network access through its provider sandbox.");
   } else if (resolved.networkAccess === "restricted" && sandbox === "container") {
@@ -70,7 +58,6 @@ export function resolveCursorExecutionPolicy(
   return {
     ...resolved,
     sandbox,
-    approvals,
     ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
   };
 }

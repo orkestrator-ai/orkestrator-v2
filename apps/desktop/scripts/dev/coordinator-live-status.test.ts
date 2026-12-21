@@ -117,7 +117,7 @@ describe("status prompts", () => {
     expect(
       waiterEnvironmentInput({ projectId: "p", token: "t", platform: "codex" }).agentSettings,
     ).toMatchObject({ executionPolicy: { approvals: "ask", sandbox: "provider" } });
-    expect(approvalWaitApplies("cursor")).toBe(false);
+    expect(approvalWaitApplies("cursor")).toBe(true);
     expect(approvalWaitApplies("grok")).toBe(true);
   });
 

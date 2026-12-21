@@ -1102,8 +1102,7 @@ export interface NativeAgentCapabilities {
    * Absent means "not reported"; present-and-empty means "this agent never
    * asks", which is a different and more useful answer — it lets the renderer
    * say so rather than showing an empty pending-interactions list that looks
-   * like a loading state forever. Cursor's SDK has no approval hook at all, so
-   * it is the empty case.
+   * like a loading state forever.
    */
   interactions?: { kinds: AgentInteractionKind[] };
 }
@@ -1234,15 +1233,11 @@ function platformCapabilities(agent: AgentPlatform): NativeAgentCapabilities {
         agent === "cursor"
           ? { steer: true, rewindMessages: true, compact: true, archive: true }
           : { compact: true },
-      // Cursor's SDK exposes no approval hook at all, so a Cursor tab never
-      // raises anything. Grok's ACP wire does: it answers
-      // `session/request_permission` for tool calls. Reporting the empty set
-      // rather than omitting the field lets the renderer say "this agent does
-      // not ask" instead of showing a list that looks like it is still loading.
+      // Cursor's SDK asks for tool approvals. Grok also sends questions and forms.
       interactions: {
         kinds:
           agent === "cursor"
-            ? []
+            ? ["command-approval", "file-approval", "permission"]
             : [
                 "question",
                 "plan-approval",

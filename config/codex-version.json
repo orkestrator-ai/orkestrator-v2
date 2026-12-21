@@ -11,9 +11,9 @@
     "  bun scripts/generate-codex-app-server-protocol.ts",
     "and verify in CI with `--check`."
   ],
-  "version": "0.177.1",
+  "version": "0.179.0",
   "appServerProtocol": {
-    "generatedFrom": "0.177.1",
+    "generatedFrom": "0.179.0",
     "outputDir": "bridges/codex-bridge/src/app-server/generated"
   }
 }

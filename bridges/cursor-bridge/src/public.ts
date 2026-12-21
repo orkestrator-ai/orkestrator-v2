@@ -1,3 +1,4 @@
+import { hasApprovals } from "./approvals.js";
 /**
  * The JSON this bridge actually serves.
  *
@@ -180,6 +181,7 @@ export { parseTranscriptTailLimit as parseTailLimit } from "@orkestrator/protoco
  */
 export function publicActivity(state: SessionState): JsonObject {
   if (!state.closed) {
+    if (hasApprovals(state)) return { activity: "waiting" };
     if (sessionIsWorking(state)) return { activity: "working" };
     // How the latest turn ended, for the backend's turn-end bell.
     return { activity: "idle", ...(state.status === "error" ? { turnFailed: true } : {}) };

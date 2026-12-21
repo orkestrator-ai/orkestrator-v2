@@ -1376,11 +1376,10 @@ which always loaded the checkout's project configuration and held the data
 directory with a read-boundary plugin (`git show
 5f4e27b1c:apps/backend/src/core/opencode-read-boundary-plugin.ts`).
 
-Cursor applies the sandbox
-and a tool ban but exposes no approval callback, and is refused outright if its
-sandbox cannot be enabled. (Re-checked at `@cursor/sdk` 1.5.7: the new
-`onMcpElicitation` option answers an MCP server's URL-mode elicitation, not a
-tool call, so the tier stays `provider-configured`.) `@cursor/sdk` has no per-call hook that sees a
+Cursor requires a sandbox and uses a closed tool allowlist. The 1.6.1
+`onToolApproval` callback covers only operations that ask, so it cannot
+verify every call. The coordinator stays `provider-configured` and runs
+without an approval handler. The SDK has no hook that sees every
 built-in tool's path, so a coordinator's agent runs `read`, `grep` (which also
 serves `glob`) and `ls` on the bridge's own executors
 (`local.resourceProviderOptions`; `bridges/cursor-bridge/src/read-boundary.ts`

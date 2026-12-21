@@ -4123,6 +4123,28 @@ describe("sendPrompt", () => {
     });
   });
 
+  test("shows the account reset time on an API retry waiting for quota", async () => {
+    const session = createSession("api-retry-reset");
+    track(session.id);
+    const prompt = sendPrompt(session.id, "hello");
+    const call = await nextQueryCall();
+    call.push({
+      type: "system",
+      subtype: "api_retry",
+      attempt: 1,
+      error_status: 429,
+      usage_limit: { resets_at: 1800000000 },
+    });
+    call.push({ type: "result", subtype: "success" });
+    call.finish();
+    await prompt;
+    expect(
+      session.messages.find((message) => message.parts[0]?.type === "retry")?.parts[0],
+    ).toMatchObject({
+      content: "Waiting for the usage limit to reset at 2027-01-15T08:00:00.000Z",
+    });
+  });
+
   test("opens a retry row and settles it when the model answers", async () => {
     const session = createSession("api-retry-settles");
     track(session.id);

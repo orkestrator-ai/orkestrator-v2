@@ -10,6 +10,8 @@
  * fails when that read changed but the revision peeked without reading did
  * not. A new mutation path belongs here too.
  */
+import type { ToolApprovalHandler, ToolApprovalRequest } from "@cursor/sdk";
+import { approvalsBody } from "./approvals.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   bridgeObservationRevisionVersion,
@@ -91,6 +93,133 @@ function prompt(state: SessionState, body: Record<string, unknown>): Promise<Res
 }
 
 describe("the state revision moves with every state change", () => {
+  test("parked tool requests survive state reads and only a current, explicit answer approves", async () => {
+    const state = await harness.createSession({ policy: { ...defaultPolicy, approvals: "ask" } });
+    const gate = deferred();
+    const agent = attachFake(state, { hold: gate.promise });
+    expect((await prompt(state, { prompt: "hi", requestId: "approval" })).status).toBe(202);
+    await waitFor(() => !!state.activeRun);
+    const approve = (agent.sends[0]!.options as { local: { onToolApproval: ToolApprovalHandler } })
+      .local.onToolApproval;
+    const base = `/session/${state.id}/approvals`;
+    const post = (path: string, body: unknown) =>
+      harness.call(path, { method: "POST", body: JSON.stringify(body) });
+    const controller = new AbortController();
+    const shell = {
+      kind: "shell",
+      command: "echo example",
+      workingDirectory: "/workspace",
+    } as const;
+    try {
+      let decision: ReturnType<ToolApprovalHandler> | undefined;
+      expect(
+        await moves("park", state, () => {
+          decision = approve(shell, controller);
+        }),
+      ).toMatchObject({ changed: true });
+      const id = approvalsBody(state).approvals[0]!.approvalId;
+      expect(await getJson(base)).toMatchObject({
+        approvals: [
+          { approvalId: id, kind: "command", command: shell.command, cwd: shell.workingDirectory },
+        ],
+      });
+      expect(await getJson(`/session/${state.id}/activity`)).toMatchObject({ activity: "waiting" });
+      for (const held of [true, false]) {
+        expect(
+          await moves("hold", state, async () => {
+            expect((await post(`${base}/${id}/hold`, { held })).status).toBe(200);
+          }),
+        ).toMatchObject({ changed: true });
+      }
+      const answer = () => post(`${base}/${id}`, { decision: "approve" });
+      expect(
+        await moves("approve", state, async () => {
+          expect((await answer()).status).toBe(200);
+        }),
+      ).toMatchObject({ changed: true });
+      expect(await decision).toEqual({ kind: "approved" });
+      expect((await answer()).status).toBe(404);
+      const requests: ToolApprovalRequest[] = [
+        { kind: "write", path: "a", isNewFile: true, diff: "new" },
+        { kind: "write", path: "b", isNewFile: false, diff: "-old\n+new" },
+        { kind: "delete", path: "c" },
+        { kind: "read", path: "/outside" },
+        { kind: "mcp", serverName: "docs", toolName: "search", args: { q: "test" } },
+      ];
+      const decisions = requests.map((request) => approve(request, controller));
+      const entries = approvalsBody(state).approvals;
+      expect(entries).toMatchObject([
+        { kind: "file-change", diffs: [{ path: "a", newText: "new" }] },
+        { kind: "file-change", diffs: [{ path: "b", diff: "-old\n+new" }] },
+        { kind: "file-change", changes: [{ path: "c", kind: "delete" }] },
+        { kind: "permission", reason: "/outside" },
+        { kind: "permission", reason: expect.stringContaining("search") },
+      ]);
+      await post(`${base}/${entries[0]!.approvalId}`, { decision: "approve-for-session" });
+      expect((await decisions[0]!).kind).toBe("rejected");
+      controller.abort();
+      for (const result of await Promise.all(decisions)) expect(result.kind).toBe("rejected");
+      expect(approvalsBody(state).approvals).toEqual([]);
+      const fresh = new AbortController();
+      // A write whose diff is too large to show is still asked about, by path.
+      const large = approve(
+        { kind: "write", path: "big", isNewFile: false, diff: "x".repeat(70_000) },
+        fresh,
+      );
+      expect(approvalsBody(state).approvals).toMatchObject([
+        { kind: "file-change", changes: [{ path: "big", kind: "update" }], diffsOmitted: 1 },
+      ]);
+      const largeId = approvalsBody(state).approvals[0]!.approvalId;
+      expect((await post(`${base}/${largeId}`, { decision: "approve" })).status).toBe(200);
+      expect((await large).kind).toBe("approved");
+      // Past its deadline but before its timer ran: approving answers 409 and
+      // the SDK is told no, so the backend never reports it applied.
+      const late = approve(shell, fresh);
+      const lateId = approvalsBody(state).approvals[0]!.approvalId;
+      const realNow = Date.now;
+      const expiresAt = approvalsBody(state).approvals[0]!.expiresAt;
+      Date.now = () => expiresAt + 1;
+      try {
+        expect((await post(`${base}/${lateId}`, { decision: "approve" })).status).toBe(409);
+      } finally {
+        Date.now = realNow;
+      }
+      expect((await late).kind).toBe("rejected");
+      expect(approvalsBody(state).approvals).toEqual([]);
+      // Trust comes only from the attach (`approvals-mcp-trust.test.ts`): this
+      // fake attach injected nothing, so a same-named server still asks.
+      const spoof = new AbortController();
+      state.agentMcp = { url: "http://localhost", token: "fixture" };
+      state.mcpServerNames = ["orkestrator"];
+      const blocked = approve(
+        { kind: "mcp", serverName: "orkestrator", toolName: "send_message", args: {} },
+        spoof,
+      );
+      expect(approvalsBody(state).approvals).toHaveLength(1);
+      spoof.abort();
+      expect((await blocked).kind).toBe("rejected");
+      expect((await approve({ ...shell, command: "a".repeat(20000) }, fresh)).kind).toBe(
+        "rejected",
+      );
+      expect(
+        (await approve({ kind: "future" } as unknown as ToolApprovalRequest, fresh)).kind,
+      ).toBe("rejected");
+      const started = state.turnStartedAt;
+      state.turnStartedAt = 0;
+      expect((await approve(shell, fresh)).kind).toBe("rejected");
+      state.turnStartedAt = started;
+      const outstanding = approve(shell, fresh);
+      await harness.call(`/session/${state.id}/cancel`, { method: "POST" });
+      expect((await outstanding).kind).toBe("rejected");
+      expect((await approve(shell, fresh)).kind).toBe("rejected");
+    } finally {
+      controller.abort();
+      gate.resolve();
+    }
+    await waitFor(() => state.status !== "running");
+    expect((await approve(shell, new AbortController())).kind).toBe("rejected");
+  });
+
   test("a prompt's start, live usage, todo list, drift and finish", async () => {
     const state = await harness.createSession();
     const gate = deferred();

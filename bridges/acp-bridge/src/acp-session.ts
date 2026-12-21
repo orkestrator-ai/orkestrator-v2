@@ -4,17 +4,10 @@ import {
   sameGrokSessionPlugins,
 } from "./grok-session-plugins.js";
 import { assertExecutionPolicyNotWidened } from "@orkestrator/protocol/execution-policy-narrowing";
-import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
-import { AGENT_SUBORK_TOOL_NAMES } from "@orkestrator/protocol/suborks";
-import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";
-import {
-  AGENT_MAIL_TOOL_NAMES,
-  ORKESTRATOR_MCP_SERVER_NAME,
-} from "@orkestrator/protocol/agent-mail";
+import { ORKESTRATOR_MCP_SERVER_NAME } from "@orkestrator/protocol/agent-mail";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { WEB_ANNOTATION_TOOL_NAMES } from "@orkestrator/protocol/web-annotations";
-import { ARTIFACT_TOOL_NAMES } from "@orkestrator/protocol/transcript-artifacts";
-import { RICH_INTERACTION_TOOL_NAMES } from "@orkestrator/protocol/rich-interaction-tools";
+import { ORKESTRATOR_WORKER_TOOLS } from "@orkestrator/protocol/agent-tool-approvals";
 import { isArtifactServerToolCall } from "./acp-artifact-permission.js";
 import {
   workflowResultTurnAllows,
@@ -794,13 +787,8 @@ async function startDeferredSession(state: SessionState): Promise<AcpProcess> {
 
 /** Orkestrator tools a person is never asked about (see each list's doc). */
 const ORKESTRATOR_AUTO_ALLOWED_TOOL_NAMES: readonly string[] = [
-  ...AGENT_MAIL_TOOL_NAMES,
-  ...AGENT_GOAL_TOOL_NAMES,
-  ...AGENT_SUBORK_TOOL_NAMES,
-  ...AGENT_AUTO_PIPELINE_TOOL_NAMES,
+  ...ORKESTRATOR_WORKER_TOOLS,
   ...WEB_ANNOTATION_TOOL_NAMES,
-  ...ARTIFACT_TOOL_NAMES,
-  ...RICH_INTERACTION_TOOL_NAMES,
 ];
 
 const ORKESTRATOR_AUTO_ALLOWED_TOOL_IDS = new Set(

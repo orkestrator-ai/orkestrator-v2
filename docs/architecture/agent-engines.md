@@ -1482,7 +1482,19 @@ them from the policy the bridge reports, and each bridge reports what it
 applies. Pi, Grok and OpenCode have no sandbox, so a `provider` sandbox and the
 network restriction it would hold are reported as unsandboxed with a note;
 Grok reports project resources as on, because its own folder trust decides;
-Cursor reports `ask` as the auto-approval it runs. Codex honours project
+Cursor's `ask` policy routes SDK requests through `approvals.ts`. A sandboxed
+run asks about operations the sandbox would refuse. A run without a sandbox
+asks about each covered operation. Custom tools never ask. Orkestrator's own
+internal MCP tools (mail, goals, suborks, annotations, a workflow result, and
+the artifact tools on a turn's `orkestrator-artifacts` grant) are approved
+without a person only on a server the running agent was attached with under a
+backend-injected credential, recorded at attach and captured per send; a
+same-named project server, or a credential that arrives mid-run, is not
+trusted. A write whose diff is too large to show is asked about by path with
+`diffsOmitted`. A pending request
+appears on `/approvals`, reports waiting activity and moves the state revision.
+Cancellation, close, timeout and stale or malformed replies cannot grant access;
+an approval that arrives after its deadline answers 409. Codex honours project
 resources off: every thread it starts, resumes or forks pins its cwd untrusted
 (a nested `projects` table in the thread config; Codex ignores a dotted
 `projects."<path>"` key there) and disables each repo-scope skill from
@@ -1933,7 +1945,7 @@ store untouched, so `/session/list` + `session/load` reopen the conversation.
 
 **Bridge:** `bridges/acp-bridge/` (shared with Grok, a separate process) ·
 **Transport:** ACP JSON-RPC over stdio · **Runtime:** Google's `agy` CLI,
-pinned at 1.5.29
+pinned at 1.6.1
 
 Antigravity is Google's agent CLI. It ships an official ACP server
 (`agy acp`), so Orkestrator runs it on the ACP bridge Grok already uses
@@ -2103,7 +2115,7 @@ precedence first:
   shared one is marked shadowed.
 
 The roots come from the 1.5.23 binary's own customization guide (its
-strings in the pinned 1.5.29 are unchanged) and
+strings in the pinned 1.6.1 are unchanged) and
 changelog, not from an observed agy listing: agy cannot list its skills
 without a login (`agy -p /skills` waits for one and there is no `skills`
 subcommand). Each root is read one level deep, as agy reads only the skill
@@ -2574,7 +2586,7 @@ the read-only turns of a packaged review:
 | --- | --- |
 | Claude | In `claudeWorkflowResultTools`: added to `allowedTools` and allowed by `canUseTool` before any policy decision; read-only turns already allow `mcp__orkestrator__*` |
 | Codex | The attempt-scoped `orkestrator` server runs with `default_tools_approval_mode = "approve"` whenever a workflow result tool is set |
-| Cursor | Read-only sessions host every tool the Orkestrator server lists in-process; other sessions never ask |
+| Cursor | Read-only sessions host every tool the Orkestrator server lists in-process; the SDK handler allows the current attempt’s own result tools on the injected server |
 | OpenCode | `openCodeWorkflowResultTurnTools` / `openCodeWorkflowResultPermissionRules` unmask and allow it for a `submit_review_report` turn only |
 | Grok (ACP) | Exempt as one of the turn's own attempt tools; see "Attempt tools in read-only turns" below |
 | Pi | Exempt as one of the turn's own attempt tools; see "Attempt tools in read-only turns" below |

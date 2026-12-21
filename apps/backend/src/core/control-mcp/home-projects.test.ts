@@ -652,6 +652,59 @@ describe("Orkestrator's project directory", () => {
     expect(JSON.stringify(answer)).not.toContain("Paused");
   });
 
+  for (const awaitingBackgroundWork of [true, false]) {
+    test(`a warned build reports working only while its session waits on background work (${awaitingBackgroundWork})`, async () => {
+      const { call, filter } = setup();
+      filter.push("bk_self");
+      harness.overrides.set("get_environment_snapshots", () => []);
+      harness.overrides.set("get_kanban_tasks", () => []);
+      harness.overrides.set("list_build_pipelines", ({ projectId }) => [
+        {
+          projectId,
+          updatedAt: "2026-11-01T00:00:00.000Z",
+          snapshot: {
+            taskTitle: "Waiting",
+            phase: "addressing-findings",
+            stallWarning: { sessionId: "s", detectedAt: "2026-11-01T00:00:00.000Z" },
+            sessions: [
+              {
+                phase: "address-findings",
+                iteration: 0,
+                sessionKey: "address-1",
+                sdkSessionId: "s",
+                status: "running",
+                label: "Address Findings",
+                startedAt: "2026-11-01T00:00:00.000Z",
+                awaitingBackgroundWork,
+              },
+            ],
+          },
+        },
+      ]);
+      expect(await call("get_project_status", { keys: [key] })).toMatchObject({
+        projects: [
+          {
+            copies: [
+              {
+                pipelines: {
+                  active: 1,
+                  items: [
+                    {
+                      title: "Waiting",
+                      phase: "addressing-findings",
+                      working: awaitingBackgroundWork,
+                      stalled: true,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+    });
+  }
+
   test("an offset past one key's copies returns none for it without calling it unavailable", async () => {
     const { call, self, filter } = setup();
     filter.push("bk_self");

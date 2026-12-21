@@ -178,6 +178,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-account-platforms.ts` took the accounts module off the startup path
  * (measured with the home-delegation branch it was repaired on, on main at
  * 319aa7682: 888 modules and 7,609,902 bytes).
+ * The window alerts observer (#2932) and the restart confirmations (#2936)
+ * took the graph past the budget: on main at 689ae27c2 with the agent
+ * integration upgrade (which adds no startup module) it measured 892 modules
+ * and 7,656,080 bytes. Loading the
+ * single and bulk restart confirmations and the Add to folder dialog on their
+ * first open left 889 modules and 7,646,977 bytes under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 

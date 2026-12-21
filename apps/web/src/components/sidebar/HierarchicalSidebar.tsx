@@ -40,7 +40,6 @@ import { SortableProjectFolder } from "./SortableProjectFolder";
 import { SidebarRootDropZone } from "./SidebarRootDropZone";
 import { LazyAddProjectDialog } from "@/components/projects/LazyAddProjectDialog";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
-import { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
 import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import { toast } from "sonner";
 import {
@@ -100,7 +99,6 @@ import {
   isSelectedEnvironmentReachable,
   type SelectedEnvironment,
 } from "@/lib/federation/selected-environments";
-import { BulkRestartDialog } from "./BulkRestartDialog";
 import { applySidebarModifierSelection } from "@/lib/sidebar-selection";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import {
@@ -131,6 +129,7 @@ import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { sidebarCollisionDetection } from "@/lib/sidebar-collision";
 import { withoutProjectHomes } from "@/lib/project-home";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
+import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import {
   useDockerAvailability,
   useDockerAvailabilityReady,
@@ -160,6 +159,13 @@ const NO_MACHINES: MachineView[] = [];
 const selectPortalLoaded = (state: PortalState) => state.loaded;
 const LazyRepositorySettings = lazyWithPreload(
   async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
+);
+// Shown only after a menu action, so their code stays out of the startup bundle.
+const LazyAddToFolderDialog = lazyWithPreload(
+  async () => (await import("@/components/projects/AddToFolderDialog")).AddToFolderDialog,
+);
+const LazyBulkRestartDialog = lazyWithPreload(
+  async () => (await import("./BulkRestartDialog")).BulkRestartDialog,
 );
 
 /**
@@ -1604,19 +1610,26 @@ export function HierarchicalSidebar() {
       />
 
       {/* Add to Folder Dialog */}
-      <AddToFolderDialog
+      <LazyDialogSlot
         open={folderDialogProject !== null}
-        onOpenChange={(open) => {
-          if (!open) setFolderDialogProjectId(null);
-        }}
-        projectName={folderDialogProject?.name ?? ""}
-        currentFolder={folderDialogProject?.folder ?? null}
-        existingFolders={projectFolderNames}
-        onSubmit={async (folderName) => {
-          if (!folderDialogProject) return;
-          await handleAddToFolder(folderDialogProject.id, folderName);
-        }}
-      />
+        label="Loading folders…"
+        isLoading={LazyAddToFolderDialog.isLoading}
+        onCancel={() => setFolderDialogProjectId(null)}
+      >
+        <LazyAddToFolderDialog
+          open={folderDialogProject !== null}
+          onOpenChange={(open) => {
+            if (!open) setFolderDialogProjectId(null);
+          }}
+          projectName={folderDialogProject?.name ?? ""}
+          currentFolder={folderDialogProject?.folder ?? null}
+          existingFolders={projectFolderNames}
+          onSubmit={async (folderName) => {
+            if (!folderDialogProject) return;
+            await handleAddToFolder(folderDialogProject.id, folderName);
+          }}
+        />
+      </LazyDialogSlot>
 
       {/* Create Environment Dialog */}
       <LazyCreateEnvironmentFlowDialog
@@ -1629,18 +1642,25 @@ export function HierarchicalSidebar() {
         projectName={projects.find((project) => project.id === createEnvProjectId)?.name}
       />
 
-      {bulkRestartTargets && (
-        <BulkRestartDialog
-          targets={bulkRestartTargets}
-          showMachines={bulkRestartTargets.some((entry) => entry.remote)}
-          thisMachineName={boundMachineView?.name}
-          onCancel={() => setBulkRestartTargets(null)}
-          onConfirm={(targets) => {
-            setBulkRestartTargets(null);
-            void selection.restartSelected(targets);
-          }}
-        />
-      )}
+      <LazyDialogSlot
+        open={bulkRestartTargets !== null}
+        label="Loading restart…"
+        isLoading={LazyBulkRestartDialog.isLoading}
+        onCancel={() => setBulkRestartTargets(null)}
+      >
+        {bulkRestartTargets && (
+          <LazyBulkRestartDialog
+            targets={bulkRestartTargets}
+            showMachines={bulkRestartTargets.some((entry) => entry.remote)}
+            thisMachineName={boundMachineView?.name}
+            onCancel={() => setBulkRestartTargets(null)}
+            onConfirm={(targets) => {
+              setBulkRestartTargets(null);
+              void selection.restartSelected(targets);
+            }}
+          />
+        )}
+      </LazyDialogSlot>
 
       {/* Bulk Delete Confirmation Dialog */}
       <AlertDialog open={showBulkDeleteDialog} onOpenChange={setShowBulkDeleteDialog}>

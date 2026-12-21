@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildTerminalAgentLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
 import { OPENCODE2_LAUNCH_CONFIG_DIR } from "../agent-credential-files.js";
-import { OPENCODE2_DB_PATH, OPENCODE2_LEGACY_DB_PATH } from "../containers/state-layout.js";
+import {
+  OPENCODE_DB_DIRECTORY,
+  OPENCODE2_DB_PATH,
+  OPENCODE2_LEGACY_DB_PATH,
+} from "../containers/state-layout.js";
 import {
   OPENCODE2_CONTAINER_CLI_PATH,
   OPENCODE2_CONTAINER_CONFIG_DIR,
@@ -80,7 +84,12 @@ describe("running the command", () => {
   /** The command with its fixed paths moved into a temporary directory, run by `sh`. */
   async function run(
     launch: { model?: string; initialPrompt?: string },
-    options: { binary?: boolean; configDir?: boolean; env?: Record<string, string> } = {},
+    options: {
+      binary?: boolean;
+      configDir?: boolean;
+      mounted?: boolean;
+      env?: Record<string, string>;
+    } = {},
   ) {
     const directory = await mkdtemp(path.join(tmpdir(), "ork-opencode2-tab-"));
     directories.push(directory);
@@ -96,9 +105,14 @@ describe("running the command", () => {
       .replaceAll(OPENCODE2_LAUNCH_CONFIG_DIR, configDir)
       .replaceAll(OPENCODE2_CONTAINER_CONFIG_DIR, path.join(directory, "absent"))
       .replaceAll("/usr/local/bin/bun", process.execPath);
-    const result = Bun.spawnSync(["/bin/sh", "-c", `${script}\necho "after=$OPENCODE_DB"`], {
-      env: { PATH: "/usr/bin:/bin", ...options.env },
-    });
+    // The test runner can itself be inside a worker with a persistent database.
+    const mountpoint = `mountpoint() { [ "$*" = "-q ${OPENCODE_DB_DIRECTORY}" ] && ${options.mounted ? "true" : "false"}; }`;
+    const result = Bun.spawnSync(
+      ["/bin/sh", "-c", `${mountpoint}\n${script}\necho "after=$OPENCODE_DB"`],
+      {
+        env: { PATH: "/usr/bin:/bin", ...options.env },
+      },
+    );
     const stdout = result.stdout.toString();
     const env = Object.fromEntries(
       stdout
@@ -138,6 +152,11 @@ describe("running the command", () => {
     }
     // Nothing is left in the tab's shell.
     expect(stdout).toContain("after=\n");
+  });
+
+  test("a persistent database mount selects the server's 2.x database", async () => {
+    const { env } = await run({}, { mounted: true });
+    expect(env.OPENCODE_DB).toBe(OPENCODE2_DB_PATH);
   });
 
   test("before the server has written a configuration directory, none is named", async () => {

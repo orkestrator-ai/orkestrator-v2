@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -127,8 +127,11 @@ test("a grok on PATH is missing: the backend never runs it from PATH", async () 
     await writeFile(path.join(bin, name), "#!/bin/sh\n");
     await chmod(path.join(bin, name), 0o755);
   }
-  const originalPath = process.env.PATH;
-  process.env.PATH = bin;
+  // Bun.which can retain the startup PATH inside a parallel test worker.
+  // Use real executable lookup with an explicit search directory.
+  const which = Bun.which;
+  expect(which("grok", { PATH: bin })).toBe(path.join(bin, "grok"));
+  const lookup = spyOn(Bun, "which").mockImplementation((name) => which(name, { PATH: bin }));
   try {
     const context = {
       resourceRoot: path.join(root, "resources"),
@@ -139,7 +142,7 @@ test("a grok on PATH is missing: the backend never runs it from PATH", async () 
     expect(tools.find((tool) => tool.name === "grok")?.source).toBe("missing");
     expect(tools.find((tool) => tool.name === "codex")?.source).toBe("path");
   } finally {
-    process.env.PATH = originalPath;
+    lookup.mockRestore();
   }
 });
 

@@ -529,6 +529,18 @@ export const dismissNodeOutcomeCommand = defineCommand({
   critical: [],
 });
 
+/** An opaque alias for one already-authorized leaf media capability. */
+export const openNodeMediaRelayCommand = defineCommand({
+  domain: nodesDomain,
+  name: "open_node_media_relay",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({ nodeId: Schema.String, path: Schema.String }),
+  result: Schema.String,
+  critical: [],
+});
+
 /** Opens a machine's workspace for a client with a short-lived grant. */
 export const openNodeWorkspaceCommand = defineCommand({
   domain: nodesDomain,
@@ -957,6 +969,7 @@ export const NODES_COMMANDS = [
   getNodesSystemUsageCommand,
   listNodeOutcomesCommand,
   dismissNodeOutcomeCommand,
+  openNodeMediaRelayCommand,
   openNodeWorkspaceCommand,
   renewNodeWorkspaceCommand,
   closeNodeWorkspaceCommand,

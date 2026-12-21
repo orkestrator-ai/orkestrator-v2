@@ -166,6 +166,13 @@ export interface GatewayNodeHooks {
    * returns the unsubscribe; `null` when the token proves no grant held here.
    */
   onGrantRevoked?(token: string, listener: () => void): (() => void) | null;
+  /** Media capabilities minted on this node and aliases issued for leaves. */
+  mediaServer?():
+    | Pick<import("./core/transcript-artifacts/index.js").ArtifactContentServer, "serveMedia">
+    | undefined;
+  mediaRelay?(
+    key: string,
+  ): { nodeId: import("@orkestrator/protocol/federation").BackendId; capability: string } | null;
   /** Where `/__orkestrator/nodes/<id>/…` relays to; `null` while that node is not connected. */
   relayTarget?(nodeId: import("@orkestrator/protocol/federation").BackendId): {
     baseUrl: string;

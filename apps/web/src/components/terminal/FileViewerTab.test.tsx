@@ -1686,3 +1686,48 @@ for (const diff of [false, true]) {
     }
   });
 }
+
+test("video tabs bypass editors and drafts, renew once and close each stream", async () => {
+  const invokeMock = invoke as unknown as ReturnType<typeof mock>;
+  const closed: string[] = [];
+  let opened = 0;
+  invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+    if (command === "transcript_media_open_stream") {
+      expect(args).toEqual({ environmentId: "env", containerId: "box", path: "clip.WEBM" });
+      return {
+        mimeType: "video/webm",
+        streamId: String(++opened),
+        url: "http://localhost:9876/m/" + "x".repeat(43),
+      };
+    }
+    if (command === "transcript_media_close_stream") closed.push(String(args.streamId));
+  });
+  try {
+    const view = renderInAppCommandScope(
+      <FileViewerTab
+        tabId="video"
+        isActive
+        filePath="clip.WEBM"
+        environmentId="env"
+        containerId="box"
+      />,
+    );
+    const player = screen.getByLabelText("clip.WEBM") as HTMLVideoElement;
+    await waitFor(() => expect(player.src).toContain("/__orkestrator/media/"));
+    expect(player.controls).toBe(true);
+    expect(getFileDraftMock).not.toHaveBeenCalled();
+    expect(readContainerFileMock).not.toHaveBeenCalled();
+    expect(readContainerFileBase64Mock).not.toHaveBeenCalled();
+    fireEvent.error(player);
+    await waitFor(() => expect(opened).toBe(2));
+    expect(closed).toEqual(["1"]);
+    await waitFor(() => expect(player.getAttribute("src")).toBeTruthy());
+    fireEvent.error(player);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(opened).toBe(3));
+    view.unmount();
+    await waitFor(() => expect(closed).toEqual(["1", "2", "3"]));
+  } finally {
+    invokeMock.mockImplementation(() => Promise.resolve());
+  }
+});

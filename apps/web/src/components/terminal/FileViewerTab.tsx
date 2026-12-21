@@ -1,3 +1,5 @@
+import { VideoFilePreview } from "./VideoFilePreview";
+import { declaredMime } from "@/lib/chat/rich-markdown/media-types";
 import { isEditorFileMissing } from "@orkestrator/protocol/file-write-precondition";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -118,7 +120,7 @@ export function isHtmlFile(filePath: string): boolean {
   return HTML_EXTENSIONS.has(getFileExtension(filePath));
 }
 
-export type FileViewerKind = "diff" | "image" | "markdown" | "html" | "text";
+export type FileViewerKind = "diff" | "video" | "image" | "markdown" | "html" | "text";
 
 export function getFileViewerKind(
   filePath: string,
@@ -127,6 +129,7 @@ export function getFileViewerKind(
   // A diff target names backend hunks (binary files included). The diff route
   // may explicitly preview a live image, but never reads a historical file.
   if (options.showDiff && options.hasDiffData) return "diff";
+  if (declaredMime(filePath).startsWith("video/")) return "video";
   if (isImageFile(filePath)) return "image";
   if (isMarkdownFile(filePath)) return "markdown";
   if (isHtmlFile(filePath)) return "html";
@@ -651,7 +654,7 @@ export function FileViewerTab({
   // Fetch file content only for the file view; the diff view renders backend
   // hunks and never reads the current file.
   useEffect(() => {
-    if (showDiff && hasDiffTarget) {
+    if (viewerKind === "video" || (showDiff && hasDiffTarget)) {
       return;
     }
 
@@ -809,6 +812,7 @@ export function FileViewerTab({
     isLocalEnvironment,
     filePath,
     isImage,
+    viewerKind,
     language,
     showDiff,
     hasDiffTarget,
@@ -900,6 +904,18 @@ export function FileViewerTab({
       );
     }
     return diff;
+  }
+
+  if (viewerKind === "video") {
+    return (
+      <VideoFilePreview
+        key={JSON.stringify([environmentId, containerId, filePath])}
+        environmentId={environmentId}
+        containerId={isLocalEnvironment ? undefined : containerId}
+        filePath={filePath}
+        isActive={isActive}
+      />
+    );
   }
 
   if (isLoading && !isImage) {

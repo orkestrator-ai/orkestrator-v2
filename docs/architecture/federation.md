@@ -1676,8 +1676,10 @@ Plan items that are not implemented, or only partly, as of this change.
 - **Browser and iOS leaves.** A direct session needs the node to answer the
   page's probe (its gateway must accept the page's origin,
   `--allowed-origins`); otherwise the node is relayed through the command
-  node. A leaf's media, loopback and preview URLs always use its relay base,
-  even on a direct route, because an element load cannot carry the bearer.
+  node. A leaf's loopback and preview URLs use its relay base even on a direct
+  route. [Video across nodes](transcript-artifacts-runtime.md#video-across-nodes)
+  uses a file-specific alias on the command gateway because a video element
+  cannot attach a bearer header.
   Grants live only in the page's memory, so a reload opens new ones; a hosted
   page whose gateway needs a bearer (`apps/web-public`) cannot close its
   grants on `pagehide`, and they expire on their 15-minute TTL.

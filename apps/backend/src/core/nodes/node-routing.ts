@@ -170,6 +170,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "start_fleet_update",
   "get_fleet_update_policy",
   "set_fleet_update_policy",
+  "open_node_media_relay",
   "open_node_workspace",
   "renew_node_workspace",
   "close_node_workspace",

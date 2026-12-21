@@ -1,3 +1,4 @@
+import { GatewayMedia } from "./gateway-media.js";
 import {
   githubCredential,
   WORKER_GITHUB_PATH,
@@ -106,6 +107,7 @@ export type GatewayRouteHandlers = Pick<
 
 /** Request routing, CORS, credentials, login and the agent-test session flow. */
 export class GatewayAuth {
+  private readonly media = new GatewayMedia();
   constructor(
     private readonly ctx: GatewayContext,
     private readonly lifecycle: GatewayLifecycle,
@@ -389,6 +391,12 @@ export class GatewayAuth {
       jsonResponse(response, 403, { error: "Origin not allowed" });
       return;
     }
+
+    if (
+      url.pathname.startsWith(`${API_PREFIX}/media`) &&
+      (await this.media.handle(request, response, url, this.ctx.nodeHooks))
+    )
+      return;
 
     if (url.pathname === PAIR_PATH && portableWorker(this.ctx.env)) {
       if (

@@ -270,6 +270,11 @@ export interface InteractivePreparer {
  * after it has checked ownership.
  */
 export interface ArtifactContentServer {
+  serveMedia?(
+    request: import("node:http").IncomingMessage,
+    response: import("node:http").ServerResponse,
+    key: string,
+  ): Promise<void>;
   origin(): string | null;
   /** Optional detail: why live viewing is unavailable (e.g. a same-site content origin). */
   status?(): { available: boolean; origin: string | null; reason?: string };

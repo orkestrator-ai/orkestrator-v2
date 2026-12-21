@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:f1b91222ed965c6f055302c2f80c768eaf42ec87ec5f68e71e52a92c8eb3b7af",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "nodeId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": ["nodeId", "path"],
+      "type": "object"
+    }
+  }
+}

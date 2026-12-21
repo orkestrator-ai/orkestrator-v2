@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1183,
-    "defined": 1183,
+    "commands": 1184,
+    "defined": 1184,
     "untyped": 0,
     "events": 49
   },
@@ -6782,6 +6782,15 @@
       "critical": [],
       "argsDigest": "sha256:f6cc31c8017f2f6dcb9c42f0e7a2f552b091c81386c2738033f94111fcd8562e",
       "resultDigest": "sha256:350fe8623ba846fbdcac2990b3680deb44577b3abb0bcf4ed1e661c5a4ba8889"
+    },
+    "open_node_media_relay": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:f1b91222ed965c6f055302c2f80c768eaf42ec87ec5f68e71e52a92c8eb3b7af",
+      "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
     },
     "open_node_workspace": {
       "domain": "nodes",

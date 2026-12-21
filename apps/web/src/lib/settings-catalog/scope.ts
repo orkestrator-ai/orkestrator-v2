@@ -77,6 +77,7 @@ export const SECTIONS_OUTSIDE_SHARED_FORM: ReadonlySet<GlobalSettingsSection> = 
   "schedules",
   "self-improvement",
   "permissions",
+  "remote-access",
   "credentials",
   "docker",
   "sounds",

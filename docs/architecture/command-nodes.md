@@ -1036,7 +1036,8 @@ secret.
 
 A regular gateway client, cookie session, workspace grant or relay cannot
 request the leaf command directly. The node link sends a proof on
-authenticated attachment and on this read: an HMAC of the command node's own
+authenticated attachment, this read and [remote shell](remote-access.md)
+exchanges. The proof is an HMAC of the command node's own
 gateway token for that leaf, so it is the same after a restart of either
 machine. The leaf stores its digest with the controller's attachment on the
 first attach and checks it before and after collecting data. A later attach

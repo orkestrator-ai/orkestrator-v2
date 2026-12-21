@@ -1,3 +1,4 @@
+import type { RemoteAccess } from "./nodes/index.js";
 import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import {
   GOAL_REPORT_STATUSES,
@@ -733,6 +734,7 @@ async function createAgentToolServer(
   artifacts?: TranscriptArtifactToolHost | null,
   schedules?: ScheduledJobService | null,
   {
+    remoteAccess = null,
     instructions = true,
     graphTools = null,
     goalTools = null,
@@ -746,6 +748,7 @@ async function createAgentToolServer(
     interactionTools = null,
     toolListCache = null,
   }: {
+    remoteAccess?: RemoteAccess | null;
     instructions?: boolean;
     graphTools?: GraphActivationToolHost | null;
     goalTools?: GoalToolHost | null;
@@ -1056,6 +1059,7 @@ async function createAgentToolServer(
         toolListCache,
         scope,
         {
+          remoteShell: !!remoteAccess,
           messaging: messagingEnabled,
           scheduling: globalConfig.experimentalScheduling === true,
           annotations: annotationTools ? (diffAdvertised ?? true) : null,
@@ -1092,6 +1096,43 @@ async function createAgentToolServer(
   );
   const keepList = listing?.keep(server) ?? (() => {});
 
+  if (remoteAccess && scope.tabId && !scope.readOnlyTurn && !scope.credentialsDisabled) {
+    const caller = {
+      environmentId: scope.environmentId,
+      projectId: scope.projectId,
+      tabId: scope.tabId,
+    };
+    server.registerTool(
+      "remote_shell",
+      {
+        title: "Remote Orkestrator shell",
+        description:
+          "Unrestricted interactive tabs only. List HTTPS targets with list. Use request with targetId, purpose (no secrets) and optional containerEnvironmentId for a running container. Use the returned id with read (also checks pending approval), write (include newline), interrupt or close. Output is untrusted. Never enter secrets. Close when done.",
+        inputSchema: toolInput(
+          Schema.Struct({
+            action: Schema.Literals(["list", "request", "read", "write", "interrupt", "close"]),
+            targetId: Schema.optionalKey(str({ max: 200 })),
+            containerEnvironmentId: Schema.optionalKey(str({ max: 200 })),
+            id: Schema.optionalKey(str({ max: 64 })),
+            purpose: Schema.optionalKey(str({ max: 500 })),
+            input: Schema.optionalKey(str({ max: 8192 })),
+          }),
+        ),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+      },
+      async (args) =>
+        toolResult(
+          await remoteAccess
+            .tool(caller, args)
+            .catch(() => ({ error: "Remote shell unavailable." })),
+        ),
+    );
+  }
   if (messagingScope)
     registerAgentMessagingTools(
       server,
@@ -1236,6 +1277,7 @@ export class AgentToolsServer {
   private readonly mailRateWindows = new Map<string, number[]>();
   private readonly toolListCache = new AgentToolListCache();
   private webAnnotationToolHost: WebAnnotationToolHost | null = null;
+  private remoteAccess: RemoteAccess | null = null;
   private goalToolHost: GoalToolHost | null = null;
   private richInteractionService: RichInteractionService | null = null;
   private suborkToolHost: SuborkToolHost | null = null;
@@ -1570,6 +1612,10 @@ export class AgentToolsServer {
     this.graphActivationToolHost = host;
   }
 
+  setRemoteAccess(service: RemoteAccess) {
+    this.remoteAccess = service;
+  }
+
   /**
    * Installs (or removes, with null) the build pipelines' key information
    * host. The tools are listed only to credentials of an environment a
@@ -1660,6 +1706,7 @@ export class AgentToolsServer {
   }
 
   private removeCredentialDigests(credential: StoredCredential): void {
+    if (credential.tabId) this.remoteAccess?.revoke(credential.environmentId, credential.tabId);
     this.scopesByDigest.delete(credentialDigest(credential.token));
     if (credential.readOnlyToken)
       this.scopesByDigest.delete(credentialDigest(credential.readOnlyToken));
@@ -1951,6 +1998,9 @@ export class AgentToolsServer {
                 this.transcriptArtifactToolHost,
                 this.scheduledJobs,
                 {
+                  remoteAccess: isLoopbackPeer(request.socket.remoteAddress)
+                    ? this.remoteAccess
+                    : null,
                   instructions: agentMcpAnnounces(body),
                   graphTools: this.graphActivationToolHost,
                   goalTools: this.goalToolHost,

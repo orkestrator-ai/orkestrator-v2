@@ -1,3 +1,4 @@
+import { RemoteAccess } from "./nodes/index.js";
 import { PortableWorkerPolicyError, portableWorker } from "./portable-worker.js";
 import {
   detectEnvironmentPullRequest,
@@ -1153,6 +1154,9 @@ export class OrkestratorBackend {
       emit,
     });
     context.nodeCoordination = this.nodeCoordination;
+    context.remoteAccess = new RemoteAccess(this.nodes, storage);
+    if (this.agentTools instanceof AgentToolsServer)
+      this.agentTools.setRemoteAccess(context.remoteAccess);
     this.usageSync = new NodeUsageSync({
       selfId: () => this.nodes.selfIdentity(),
       isCommandNode: () => this.nodes.mode() === "command",
@@ -3766,7 +3770,9 @@ export class OrkestratorBackend {
     stopStepNow("web-annotation-reconciler", () => this.webAnnotations.stopReconciler());
     // Start no new merge or Resolve launch; the durable flag resumes it next start.
     stopStepNow("pr-auto-merge", () => this.prAutoMerge.dispose());
-    // Closes node links and owned SSH tunnels only; nothing on any node stops.
+    const shellsStopped = beginShutdownStep(async () => {
+      await this.context.remoteAccess?.dispose();
+    });
     stopStepNow("node-coordination", () => this.nodeCoordination.dispose());
     stopStepNow("capabilities", () => this.context.capabilities?.dispose());
     stopStepNow("usage-sync", () => {
@@ -3896,6 +3902,7 @@ export class OrkestratorBackend {
           log.warn("shutdown.step-failed", { step: "suborks", error: formatLogError(error) });
         }
         await nodesStopped;
+        await shellsStopped;
         await fleetStopped;
         await scheduledJobsStopped;
         await selfImprovementStopped;

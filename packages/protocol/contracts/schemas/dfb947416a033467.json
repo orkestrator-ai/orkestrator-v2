@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:dfb947416a033467fd2efaa5073c6909a504ff428c26475533432aa0732ffdde",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "action": {
+          "enum": ["policy", "approve", "deny", "terminate"],
+          "type": "string"
+        },
+        "disabled": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": ["off", "ask", "always"],
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": ["action", "nodeId"],
+      "type": "object"
+    }
+  }
+}

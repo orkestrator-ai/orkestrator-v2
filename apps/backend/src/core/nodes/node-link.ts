@@ -84,6 +84,7 @@ export const NODE_HEARTBEAT_MS = 30_000;
 const MAX_INVOKE_RESPONSE_BYTES = 64 * 1024 * 1024;
 /** Commands whose answer has a published bound far below the generic ceiling. */
 const RESPONSE_BYTE_LIMITS: Readonly<Record<string, number>> = {
+  remote_shell_exchange: 256 * 1024,
   get_node_diagnostics: NODE_DIAGNOSTICS_WIRE_BYTES,
 };
 
@@ -156,7 +157,7 @@ export interface NodeLinkTimers {
 export interface NodeLinkDeps {
   selfId: BackendId;
   /**
-   * This command node's diagnostics proof for the leaf (`orklink_` and 43
+   * This command node's attachment proof for the leaf (`orklink_` and 43
    * base64url characters), stable across restarts. Without one the link uses
    * a random proof for its lifetime.
    */
@@ -667,7 +668,7 @@ export class NodeLink {
   }
 
   /**
-   * The proof that binds diagnostics to this link on the leaf. Stable across
+   * The proof that binds diagnostics and remote shells to this link on the leaf. Stable across
    * this command node's restarts when the node service can derive one, so a
    * restarted command node presents the proof the leaf already holds and the
    * leaf never has to accept a replacement.
@@ -701,7 +702,9 @@ export class NodeLink {
     );
     const coded = options.codedBodies ? await codedInvokeBody(json) : null;
     const proof =
-      command === "attach_controller" || command === "get_node_diagnostics"
+      command === "attach_controller" ||
+      command === "get_node_diagnostics" ||
+      command === "remote_shell_exchange"
         ? await this.linkProof()
         : undefined;
     options.signal?.throwIfAborted();

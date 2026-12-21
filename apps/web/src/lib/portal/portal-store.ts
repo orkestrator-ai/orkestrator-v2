@@ -720,6 +720,9 @@ function actionInvoke(owner?: BackendId): typeof commandScopeInvoke {
     : commandScopeInvoke;
 }
 
+export function remoteAccessApi(owner?: BackendId) {
+  return nodesApiOver(actionInvoke(owner));
+}
 function actionApi(owner?: BackendId) {
   return domainApi(backendClientOver(actionInvoke(owner)), nodeMailClient);
 }

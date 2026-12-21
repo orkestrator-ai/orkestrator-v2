@@ -118,6 +118,8 @@ export type CommandContext = {
   diagnostics?: import("../backend-diagnostics.js").BackendDiagnostics;
   /** Operator-confirmed updates of selected machines. */
   fleetUpdate?: import("./fleet-update.js").FleetUpdateCoordinator;
+  /** Remote shell policy and live sessions on this machine. */
+  remoteAccess?: import("../nodes/index.js").RemoteAccess;
   /** Command-node registry and leaf attachments (docs/architecture/command-nodes.md). */
   nodes?: import("../nodes/index.js").NodeService;
   /** Portal read model, routing and workspaces (command node); client grants (leaf). */

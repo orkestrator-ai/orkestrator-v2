@@ -111,6 +111,10 @@ export const GLOBAL_SETTINGS_CATALOG: Readonly<
     aliases: ["learning", "improvement"],
     gate: "experimentalSelfImprovement",
   },
+  "remote-access": {
+    label: SETTINGS_SECTION_LABELS["remote-access"],
+    aliases: ["shell", "remote terminal", "HTTPS"],
+  },
   permissions: {
     label: SETTINGS_SECTION_LABELS["permissions"],
     aliases: ["approvals", "permission rules", "allow"],

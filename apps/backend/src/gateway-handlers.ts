@@ -224,7 +224,9 @@ export class GatewayHandlers {
       return;
     }
     const link =
-      (command === "attach_controller" || command === "get_node_diagnostics") &&
+      (command === "attach_controller" ||
+        command === "get_node_diagnostics" ||
+        command === "remote_shell_exchange") &&
       options.controllerId &&
       this.auth.authenticatedWithDurableBearer(request)
         ? diagnosticsLink(options.controllerId, request.headers[LINK_HEADER], (text) =>

@@ -27,6 +27,7 @@ import {
 
 export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   // Attachment and grants belong to the node and its controllers.
+  "remote_shell_exchange",
   "attach_controller",
   "detach_controller",
   "detach_controller_here",

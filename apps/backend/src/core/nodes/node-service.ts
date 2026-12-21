@@ -1755,7 +1755,7 @@ export class NodeService {
   }
 
   /**
-   * This node's diagnostics proof for one leaf: an HMAC of its own gateway
+   * This node's attachment proof for one leaf: an HMAC of its own gateway
    * token, which no leaf and no other client holds, so it stays the same across
    * restarts. Rotating that token changes every proof; a leaf keeps the old
    * binding until the node is detached and attached again.

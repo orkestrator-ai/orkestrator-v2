@@ -72,3 +72,5 @@ export {
   parseKnownIconHashes,
   withIconHashes,
 } from "./project-summary-icons.js";
+
+export { RemoteAccess } from "./remote-access.js";

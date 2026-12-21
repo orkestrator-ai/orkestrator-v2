@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1184,
-    "defined": 1184,
+    "commands": 1187,
+    "defined": 1187,
     "untyped": 0,
     "events": 49
   },
@@ -5029,6 +5029,15 @@
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:00904360f9683b7c455f7c470587dc0018ae4bc434e1aa0b2855f3c880d4b288"
     },
+    "get_remote_access": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:7f70d4fa40d0beec2ea9938adbabd610861663af7766a8b755c8bea4b53cacf8",
+      "resultDigest": "sha256:6fd1f95dc204ebf974c4e0a38afe03cec9234636f5b98c55d8d9a54c255c0d04"
+    },
     "get_repository_config": {
       "domain": "config",
       "since": 1,
@@ -6514,6 +6523,15 @@
       "argsDigest": "sha256:3990cefeb9a8e942f24d31b44c7d74ff996af9a4cf61a0b4e2e41d292bb45e94",
       "resultDigest": "sha256:23f1adab9121d2eef5b4d26abb54a4481e23eadfcb513875ab27108490a86664"
     },
+    "manage_remote_access": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:dfb947416a033467fd2efaa5073c6909a504ff428c26475533432aa0732ffdde",
+      "resultDigest": "sha256:b3b9ca150725b46d7766966fa9b073c4a4e6b9ffce9b40423f54e90fa61c5809"
+    },
     "mark_agent_mail_conversation_seen": {
       "domain": "agent-mail",
       "since": 1,
@@ -7556,6 +7574,15 @@
       "critical": [],
       "argsDigest": "sha256:c0dd85927fe411f6ae8f6ffa3881e16d3d18ea80a46bd6cd959dd79f4625a466",
       "resultDigest": "sha256:461ecbc649a0cb663fabfc47d96b343d700850afc046cfb0785edb447049b9bf"
+    },
+    "remote_shell_exchange": {
+      "domain": "nodes",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:cda4770d242003ce36f36c123631ab94405254013c68d4997fb545b945753788",
+      "resultDigest": "sha256:55bdc67f9520c4747fa31482b5ec744e24e6d4640940a3994ee5ffe54912cd62"
     },
     "remove_agent_account": {
       "domain": "accounts",

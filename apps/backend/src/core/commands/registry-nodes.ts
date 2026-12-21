@@ -20,6 +20,9 @@ import {
   forgetNodeCommand,
   getNodeStatusCommand,
   getNodeDiagnosticsCommand,
+  getRemoteAccessCommand,
+  manageRemoteAccessCommand,
+  remoteShellExchangeCommand,
   getNodeSummariesCommand,
   getPortalLayoutCommand,
   getFileSyncMachinesCommand,
@@ -111,6 +114,10 @@ import {
   type NodeService,
 } from "../nodes/index.js";
 
+function remoteAccess(context: CommandContext) {
+  if (!context.remoteAccess) throw new Error("Remote access is unavailable on this backend.");
+  return context.remoteAccess;
+}
 function safeInteger(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new Error(`Expected ${label} to be a non-negative integer.`);
@@ -184,6 +191,13 @@ export function registerNodeCommands(register: CommandRegistrar): void {
 
   // Leaf side.
   register(getNodeDiagnosticsCommand, readNodeDiagnostics);
+  register(getRemoteAccessCommand, async (args, context) =>
+    remoteAccess(context).view(args.pendingOnly),
+  );
+  register(manageRemoteAccessCommand, async (args, context) => remoteAccess(context).manage(args));
+  register(remoteShellExchangeCommand, async (args, context, invocation) =>
+    remoteAccess(context).exchange(args, invocation?.diagnosticsLink),
+  );
 
   register(attachControllerCommand, async (args, context, invocation) => {
     return nodes(context).attachController(args, invocation?.diagnosticsLink);

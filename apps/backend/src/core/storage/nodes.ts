@@ -1,3 +1,4 @@
+import type { RemoteShellMode } from "@orkestrator/protocol/contract/domains/nodes";
 import type { NodeAttachments, NodeRegistry } from "@orkestrator/protocol/command-nodes";
 import {
   parseControllerSettingsStore,
@@ -19,6 +20,16 @@ import {
 import { readStoredNodeAttachments, readStoredNodeRegistry } from "../nodes/index.js";
 import type { StorageContext } from "./context.js";
 import { createLogger } from "@orkestrator/protocol/logger";
+
+export type ShellPolicy = { mode: RemoteShellMode; disabled: string[]; revision: number };
+export type ShellAudit = {
+  at: number;
+  sourceId: string;
+  targetId: string;
+  agent: string;
+  outcome: string;
+};
+const defaultPolicy = (): ShellPolicy => ({ mode: "off", disabled: [], revision: 0 });
 
 const log = createLogger("storage");
 
@@ -69,6 +80,41 @@ export class NodesRepository {
   /** Leaf → command node mail routing; consulted by the agent mail tools. */
   nodeMailRouter: NodeMailRouter | null = null;
 
+  private shellPolicyFile(): string {
+    return this.context.file("remote-access.json");
+  }
+  private shellAuditFile(): string {
+    return this.context.file("remote-shell-audit.json");
+  }
+  async shellPolicy(): Promise<ShellPolicy> {
+    const value = await this.context.loadJson(this.shellPolicyFile(), defaultPolicy);
+    if (
+      !value ||
+      !["off", "ask", "always"].includes(value.mode) ||
+      !Number.isSafeInteger(value.revision) ||
+      !Array.isArray(value.disabled) ||
+      !value.disabled.every((id) => typeof id === "string")
+    )
+      return defaultPolicy();
+    return value;
+  }
+  saveShellPolicy(policy: ShellPolicy) {
+    this.context.updateStore(this.shellPolicyFile(), defaultPolicy, (current) => {
+      if (current.revision !== policy.revision)
+        throw new Error("Remote access changed. Refresh and try again.");
+      Object.assign(current, policy, { revision: current.revision + 1 });
+    });
+  }
+  auditShell(entry: ShellAudit) {
+    this.context.updateStore(
+      this.shellAuditFile(),
+      (): { events: ShellAudit[] } => ({ events: [] }),
+      (current) => {
+        current.events.push(entry);
+        if (current.events.length > 500) current.events.splice(0, current.events.length - 500);
+      },
+    );
+  }
   private nodeRegistryFile(): string {
     return this.context.file("node-registry.json");
   }
@@ -343,6 +389,9 @@ export type NodesStorage = Pick<
   | "saveFleetUpdatePolicy"
   | "loadNodeSummariesCache"
   | "saveNodeSummariesCache"
+  | "auditShell"
+  | "shellPolicy"
+  | "saveShellPolicy"
   | "loadNodeMail"
   | "mutateNodeMail"
   | "loadNodeActionRequests"

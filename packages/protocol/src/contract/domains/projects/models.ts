@@ -197,6 +197,12 @@ export const AgentsMdChangeSchema = Schema.Struct({
   action: Schema.Literals(["add", "replace", "remove"]),
   text: Schema.String,
   replaces: optionalString,
+  /** Which copy of a duplicated entry a remove or replace targets, from 1. */
+  occurrence: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  ),
+  /** With `occurrence`: the fingerprint of the copies the user reviewed. */
+  matchDigest: Schema.optionalKey(Schema.String),
 });
 
 export const AgentsMdSectionSchema = Schema.Struct({

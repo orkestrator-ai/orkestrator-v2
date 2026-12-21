@@ -10,7 +10,7 @@ import {
   MAX_AGENTS_MD_REASON_CHARS,
 } from "@orkestrator/protocol/agents-md-orkestrator";
 import { Schema } from "effect";
-import { describe, list, str, strictObject, toolInput, withDefault } from "../tool-schema.js";
+import { describe, int, list, str, strictObject, toolInput, withDefault } from "../tool-schema.js";
 import { createNodeTargets } from "./nodes.js";
 import type { CoordinatorControlScope } from "./tools.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
@@ -199,7 +199,7 @@ export function registerCoordinatorSurfaceTools(
     {
       title: "Propose saving decisions to AGENTS.md (## Orkestrator)",
       description:
-        "Propose adding, replacing or removing entries in the ## Orkestrator section of the project's root AGENTS.md: durable decisions, rules and preferences the user agreed that future workers and conversations must follow. Ask the user first, naming any pattern noticed in repeated steering or an explicit standing preference and quoting the exact entries you suggest. Call only after the user agrees, using any wording they changed, and batch every decision into one call. You write nothing: the user sees the change as a diff against the base branch, may edit it, and approves or declines; only an approval makes Orkestrator open a pull request (never merged automatically). Each entry is one plain line; headings, lists, fences, HTML and line breaks are refused, and only that section of AGENTS.md can change. You are woken by mail with the outcome and the pull request URL. If the user declines, do not propose those entries again in this conversation unless they ask.",
+        "Propose adding, replacing or removing entries in the ## Orkestrator section of the root AGENTS.md: durable decisions, rules and preferences the user agreed for future workers and conversations. Ask the user first, naming any pattern noticed in repeated steering or an explicit standing preference and quoting the exact entries you suggest. Call only after the user agrees, using any wording they changed, and batch every decision into one call. You write nothing: the user reviews a diff against the base branch, may edit it and approves or declines; only approval opens a PR (never merged). Entries are one plain line each (no headings, lists, fences, HTML or line breaks); only that section changes. Mail brings the outcome and PR URL. If declined, do not re-propose them in this conversation unless the user asks.",
       inputSchema: toolInput(
         strictObject({
           requestId,
@@ -208,22 +208,28 @@ export function registerCoordinatorSurfaceTools(
               action: Schema.Literals(["add", "replace", "remove"]),
               text: describe(
                 entryText,
-                "The entry (one line, no leading bullet), or for replace the new text.",
+                "The entry (one line, no bullet); for replace, the new text.",
+              ),
+              occurrence: Schema.optionalKey(
+                describe(
+                  int({ min: 1 }),
+                  "Duplicates only: which match to remove/replace, from 1 in section order (ignoring case, spacing, a final . or ;), before any change.",
+                ),
               ),
               replaces: Schema.optionalKey(
-                describe(entryText, "replace only: the existing entry's text, as it appears now."),
+                describe(entryText, "replace only: the existing entry's text."),
               ),
             }),
             { min: 1, max: MAX_AGENTS_MD_CHANGES },
           ),
           reason: describe(
             str({ trim: true, min: 1, max: MAX_AGENTS_MD_REASON_CHARS }),
-            "Why, in the user's words; shown to the user and in the pull request.",
+            "Why, in the user's words; shown to the user and in the PR.",
           ),
           nodeId: Schema.optionalKey(
             describe(
               str({ trim: true, min: 1, max: 200 }),
-              "Only for the project's copy on another node (from list_nodes); the pull request is opened there. Omit for this node.",
+              "Only for the project's copy on another node (from list_nodes); the PR opens there.",
             ),
           ),
         }),

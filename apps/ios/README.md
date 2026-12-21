@@ -2,6 +2,8 @@
 
 The iOS app is a SwiftUI shell around the responsive Orkestrator web interface served by the remote backend. It validates remote credentials natively, stores all saved connection profiles in iOS Keychain, signs the `WKWebView` in through the gateway's existing HttpOnly cookie flow, and keeps that web session ephemeral.
 
+The workspace hides WebKit’s Previous, Next and Done toolbar above the keyboard. Tap a blank area outside the field or drag down over the keyboard to dismiss it. The native connection editor keeps its standard keyboard controls.
+
 ## Requirements
 
 - Xcode 26 or newer

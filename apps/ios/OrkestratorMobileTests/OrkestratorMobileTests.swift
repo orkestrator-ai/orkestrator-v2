@@ -798,6 +798,51 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         )
     }
 
+    func testWorkspaceKeyboardDismissalWithoutFormToolbar() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = RemoteWebView.makeWorkspaceWebView(configuration: configuration)
+        XCTAssertNil(webView.inputAccessoryView)
+        XCTAssertEqual(webView.scrollView.keyboardDismissMode, .interactive)
+
+        webView.loadHTMLString("""
+            <!doctype html>
+            <div contenteditable="true"><span>Draft</span></div>
+            <button><span>Send</span></button>
+            <textarea>Other draft</textarea>
+            <main>Transcript</main>
+            """, baseURL: nil)
+        for _ in 0..<100 {
+            let ready = try? await webView.evaluateJavaScript("!!document.querySelector('main')")
+            if ready as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let result = try await webView.evaluateJavaScript("""
+            (() => {
+              const tap = (selector, distance = 0) => {
+                const target = document.querySelector(selector);
+                const options = { bubbles: true, pointerType: "touch", isPrimary: true };
+                target.dispatchEvent(new PointerEvent("pointerdown", options));
+                target.dispatchEvent(new PointerEvent("pointerup", { ...options, clientY: distance }));
+              };
+              const editor = document.querySelector("div");
+              editor.focus();
+              tap("div span");
+              tap("button span");
+              tap("main", 50);
+              if (document.activeElement !== editor) return false;
+              tap("main");
+              if (document.activeElement === editor || editor.textContent !== "Draft") return false;
+              const other = document.querySelector("textarea");
+              other.focus();
+              if (document.activeElement !== other) return false;
+              tap("main");
+              return document.activeElement !== other && other.value === "Other draft";
+            })()
+            """)
+        XCTAssertEqual(result as? Bool, true)
+    }
+
     func testPlatformMappingAndInjectedScriptsAreOrderedAndMainFrameOnly() throws {
         XCTAssertEqual(RemoteWebView.Coordinator.clientPlatform(for: .phone), "iphone-wkwebview")
         XCTAssertEqual(RemoteWebView.Coordinator.clientPlatform(for: .pad), "ipad-wkwebview")

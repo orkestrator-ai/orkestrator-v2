@@ -198,7 +198,39 @@ describe("EnvironmentItem build pipeline activity", () => {
     expectWaiting(environmentIcon());
   });
 
-  test("does not force working when the pipeline carries a stallWarning", () => {
+  test("keeps the working ring during a quiet background wait and drops it when the wait clears", () => {
+    const pipeline = seedPipeline({
+      stallWarning: { sessionId: "s1", detectedAt: "2026-09-17T09:15:00.000Z" },
+      currentSessionIndex: 0,
+      sessions: [
+        {
+          phase: "address-findings",
+          iteration: 0,
+          sessionKey: "address-1",
+          sdkSessionId: "s1",
+          label: "Address Findings",
+          status: "running",
+          startedAt: "2026-09-17T09:00:00.000Z",
+          awaitingBackgroundWork: true,
+          activity: { backgroundTasks: [{ id: "tests", kind: "shell", status: "running" }] },
+        },
+      ],
+    });
+    renderItem();
+    expectWorking(environmentIcon());
+    act(() => {
+      seedPipeline({
+        ...pipeline,
+        backendRevision: 2,
+        sessions: [
+          { ...pipeline.sessions[0]!, awaitingBackgroundWork: false, activity: undefined },
+        ],
+      });
+    });
+    expectIdle(environmentIcon());
+  });
+
+  test("does not force working for a stall warning alone", () => {
     seedPipeline({
       stallWarning: {
         sessionId: "session-1",

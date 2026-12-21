@@ -10,8 +10,8 @@
  * picks from `claude`, `pi` and `grok` (default `claude`). The checks are
  * metadata only: no case sends a prompt, so no model turn is spent. A new Pi
  * tab lists its templates and skills before its session attaches, from a
- * resource-only read that runs no extension code, as a `stale` list marked
- * `attachPending` (extension commands arrive on attach); on Pi the case checks
+ * resource-only read. The bridge excludes discovered extensions on attach
+ * too, so this catalogue is complete. The Pi case checks
  * that state first, with no refresh and no turn
  * (docs/architecture/native-agent-commands.md, "Provider notes"). Commands
  * are planted in a disposable host worktree created with the
@@ -52,13 +52,13 @@ const LIVE_OPT_IN = process.env.ORKESTRATOR_AGENT_TEST_LIVE_SLASH === "1";
 const PROVIDERS = {
   claude: {
     commandFile: (name: string) => `.claude/commands/${name}.md`,
-    partialBeforeTurn: false,
+    readyBeforeTurn: false,
   },
   // Templates and skills before attach; extension commands only after it.
-  pi: { commandFile: (name: string) => `.pi/prompts/${name}.md`, partialBeforeTurn: true },
+  pi: { commandFile: (name: string) => `.pi/prompts/${name}.md`, readyBeforeTurn: true },
   // Grok lists `.grok/commands/*.md` as skills once the folder is trusted,
   // which the bridge arranges when project resources are on.
-  grok: { commandFile: (name: string) => `.grok/commands/${name}.md`, partialBeforeTurn: false },
+  grok: { commandFile: (name: string) => `.grok/commands/${name}.md`, readyBeforeTurn: false },
 } as const;
 type Provider = keyof typeof PROVIDERS;
 
@@ -278,8 +278,8 @@ for (const provider of LIVE_OPT_IN ? selectedProviders() : (["claude"] as Provid
         await page.goto(status.browserUrl!);
         await openEnvironment(environment.name);
 
-        if (spec.partialBeforeTurn) {
-          await test.step("before it attaches the session lists its templates, marked attach-pending, without a refresh", async () => {
+        if (spec.readyBeforeTurn) {
+          await test.step("before it attaches the session lists its templates, marked ready, without a refresh", async () => {
             await expect
               .poll(async () => (await listed(first)) && (await listed(second)), {
                 timeout: 120_000,
@@ -293,10 +293,9 @@ for (const provider of LIVE_OPT_IN ? selectedProviders() : (["claude"] as Provid
                     `rows: ${JSON.stringify((current?.slashCommands ?? []).map(display))}`,
                 );
               });
-            expect((await projection())?.slashCommandCatalogue).toMatchObject({
-              status: "stale",
-              attachPending: true,
-            });
+            const catalogue = (await projection())?.slashCommandCatalogue;
+            expect(catalogue?.status).toBe("ready");
+            expect(catalogue?.attachPending).toBeUndefined();
             // Nothing was sent: the list came from a read, not a turn.
             expect((await projection())?.messages ?? []).toEqual([]);
             await typeIntoComposer("/");
@@ -305,7 +304,7 @@ for (const provider of LIVE_OPT_IN ? selectedProviders() : (["claude"] as Provid
               page.getByText(
                 /More commands load when the session starts; refresh to load them now\./,
               ),
-            ).toBeVisible({ timeout: 30_000 });
+            ).toHaveCount(0);
             await input.press("Escape");
             await input.fill("");
           });

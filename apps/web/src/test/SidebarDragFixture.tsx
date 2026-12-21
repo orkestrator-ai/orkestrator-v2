@@ -327,7 +327,8 @@ function install() {
                   available: nodeId !== "bk_down",
                   freshness: params.has("catching-up") ? "catching-up" : "current",
                   loadedAt: 1,
-                  truncated: false,
+                  // A capped summary: its rows are only part of the machine's list.
+                  truncated: params.has("truncated"),
                   lastError: null,
                   projects:
                     alignment || crossMachine

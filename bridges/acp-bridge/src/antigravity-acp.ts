@@ -1,7 +1,7 @@
 /**
  * Google Antigravity (`agy acp`) specifics, kept out of the shared ACP code.
  *
- * Everything here is keyed by provider id and observed on the pinned 1.5.12
+ * The original quirks were observed on 1.5.12
  * binary (`initialize` answered with a throwaway `HOME`, 2026-11-22) or in
  * T3 Code's Antigravity adapter (pingdotgg/t3code@bc13afa, cited per item).
  * Standard ACP behaviour stays in the shared modules; only a quirk belongs
@@ -17,6 +17,30 @@ function isObject(value: unknown): value is JsonObject {
 }
 
 export const ANTIGRAVITY_PROVIDER_ID = "antigravity";
+
+// agy 1.6.1 advertises turnUsage at initialize. Only import the token
+// breakdown. The ACP envelope owns occupancy, context size and cost.
+export function antigravityTurnUsage(meta: unknown): JsonObject | undefined {
+  if (!isObject(meta) || !isObject(meta.antigravity)) return;
+  const usage = meta.antigravity.turnUsage;
+  if (!isObject(usage)) return;
+  const {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    thoughtTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+  } = usage;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    thoughtTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+  };
+}
 
 /**
  * How long `authenticate` may take when the backend names a method

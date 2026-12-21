@@ -118,7 +118,8 @@ import {
   useAgentModelFavorites,
 } from "@/hooks/useAgentModelFavorites";
 import { useFileSearch } from "@/hooks/useFileSearch";
-import { serializeMentionsForLLM } from "@/hooks/useFileMentions";
+import { useHomeMentionSerializer } from "@/hooks/useHomeMentionDirectory";
+import { isDirectoryMention } from "@/lib/chat/environment-mentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
 import {
@@ -429,6 +430,7 @@ export function SharedNativeAgentController({
   refreshRequestId = 0,
   executionPolicy,
   coordinatorProjectId,
+  mentionHomeDirectory = false,
   coordinatorConversationId,
   coordinatorWorkspacePath,
   hiddenByLayout = false,
@@ -864,7 +866,14 @@ export function SharedNativeAgentController({
     fileMenuOpen,
     "composer",
   );
-  const serializeForLLM = serializeMentionsForLLM;
+  // A home draft's project and worker chips are sent as the directory has
+  // them now; only a draft holding one observes the directory.
+  const draftNamesDirectory = useNativeComposeStore(
+    (state) =>
+      mentionHomeDirectory &&
+      nativeComposeDraft(state, sessionKey).mentions.some(isDirectoryMention),
+  );
+  const serializeForLLM = useHomeMentionSerializer(draftNamesDirectory);
   // Bound after `submit` exists; the menu's "Send as text" only needs a stable handle.
   const sendAsTextRef = useRef<() => void>(() => {});
   const sendDraftAsText = useCallback(() => sendAsTextRef.current(), []);
@@ -5481,6 +5490,7 @@ export function SharedNativeAgentController({
           onSendAsText={sendDraftAsText}
           fileSearch={fileSearch}
           mentionProjectId={envProjectId ?? coordinatorProjectId}
+          mentionHomeDirectory={mentionHomeDirectory}
           mentionRemoteEnvironments={Boolean(coordinatorProjectId)}
           mentionExcludeEnvironmentId={data.environmentId}
           fileMenuOpen={fileMenuOpen}
@@ -5489,6 +5499,7 @@ export function SharedNativeAgentController({
           onAttachFile={handleWorkspaceFileAttach}
           onUploadFile={isBugReport ? undefined : handleUploadFile}
           placeholder={sendingHeldReason ?? composerPlaceholder ?? `Message ${label}`}
+          preservePlaceholder={isBugReport}
           isLoading={isTurnActive}
           onSend={sendFromComposer}
           cycleMode={cycleMode}

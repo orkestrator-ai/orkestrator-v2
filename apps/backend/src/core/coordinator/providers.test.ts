@@ -151,7 +151,7 @@ describe("coordinator provider qualification", () => {
       enabledPlatforms: everyPlatform,
     });
     expect(cursor).toMatchObject({ available: true, delegation: true });
-    expect(cursor.reason).toContain("no approval callback");
+    expect(cursor.reason).toContain("only asks about some operations");
     expect(cursor.reason).not.toContain("mailbox cannot receive replies");
   });
 

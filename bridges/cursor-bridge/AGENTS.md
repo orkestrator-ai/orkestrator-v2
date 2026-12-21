@@ -23,7 +23,7 @@ is Grok-only. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
 - A coordinator's `read`, `grep` (and `glob`) and `ls` run on the bridge's own
   executors (`src/read-boundary.ts`, `src/read-tools.ts`), passed as
   `local.resourceProviderOptions`, because the SDK has no per-call hook that
-  sees a built-in tool's path. They refuse Orkestrator's data directory and
+  sees every built-in tool path. They refuse Orkestrator's data directory and
   filter every search result. The executor interfaces are unpublished: on an
   SDK bump, `read-tools.test.ts` checks the returned fields against the new
   bundle's message descriptors, and the args and result handling in the

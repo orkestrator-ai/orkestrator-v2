@@ -1,5 +1,5 @@
 import type { AgentMailSummarySnapshot } from "@orkestrator/protocol/agent-mail";
-import { isWorkingBuildPipeline, type BuildPhase } from "@orkestrator/protocol/build-pipeline";
+import { isWorkingBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { MAX_SUMMARY_MAIL_COUNT } from "@orkestrator/protocol/node-summaries";
 
 export interface EnvironmentMailMarkers {
@@ -41,13 +41,11 @@ export function environmentMailMarkers(
  * (`isWorkingBuildPipeline`). A record whose snapshot has no phase is not.
  */
 export function isWorkingPipelineRecord(record: { snapshot: unknown }): boolean {
-  const snapshot = record.snapshot as { phase?: unknown; stallWarning?: unknown } | null;
+  const snapshot = record.snapshot as Partial<BuildPipeline> | null;
   if (!snapshot || typeof snapshot !== "object" || typeof snapshot.phase !== "string") return false;
   return isWorkingBuildPipeline({
-    phase: snapshot.phase as BuildPhase,
-    stallWarning:
-      snapshot.stallWarning === undefined
-        ? undefined
-        : (snapshot.stallWarning as { sessionId: string; detectedAt: string }),
+    phase: snapshot.phase,
+    stallWarning: snapshot.stallWarning,
+    sessions: snapshot.sessions,
   });
 }

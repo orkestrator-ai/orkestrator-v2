@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "react";
-import { Box, Folder } from "lucide-react";
+import { Box, Folder, GitFork } from "lucide-react";
+import {
+  directoryMentionDetail,
+  mentionCandidateKey,
+  mentionLabel,
+} from "@/lib/chat/environment-mentions";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { FileIcon } from "@/components/files-panel/FileIcon";
@@ -12,6 +17,7 @@ const LOADING_MESSAGE = "Loading workspace files…";
 
 interface FileMentionMenuProps {
   files: FileCandidate[];
+  homeDirectory?: boolean;
   loading?: boolean;
   onRetry?: () => void;
   selectedIndex: number;
@@ -36,6 +42,7 @@ export function FileMentionMenu({
 
 function FileMentionPopup({
   files,
+  homeDirectory,
   loading,
   onRetry,
   selectedIndex,
@@ -64,17 +71,23 @@ function FileMentionPopup({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [menuRef, onClose]);
 
-  const hasEnvironments = files.some((file) => file.environment);
-
-  const suggestionsLabel = hasEnvironments
-    ? "Environment, file and folder suggestions"
-    : "File and folder suggestions";
-
+  const projects = files.filter((file) => file.project);
   const environments = files.filter((file) => file.environment);
-  const workspaceFiles = files.filter((file) => !file.environment);
+  const workspaceFiles = files.filter((file) => !file.environment && !file.project);
+  const directoryCount = projects.length + environments.length;
+  const hasDirectoryEntries = directoryCount > 0;
+  const suggestionsLabel =
+    homeDirectory || projects.length
+      ? "Project, environment, file and folder suggestions"
+      : environments.length
+        ? "Environment, file and folder suggestions"
+        : "File and folder suggestions";
+
   const renderOption = (file: FileCandidate, index: number) => {
     const isSelected = index === selectedIndex;
-    const environment = file.environment;
+    const { project, environment } = file;
+    // Machines, branch and, where two rows would read the same, a short id.
+    const directoryDetail = directoryMentionDetail(file);
     const lastSlashIndex = file.relativePath.lastIndexOf("/");
     const detail = environment
       ? [environment.branch, environment.nodeName].filter(Boolean).join(" · ")
@@ -84,20 +97,12 @@ function FileMentionPopup({
 
     return (
       <button
-        key={
-          environment
-            ? `environment:${environment.nodeId ?? ""}:${environment.id}`
-            : file.relativePath
-        }
+        key={mentionCandidateKey(file)}
         ref={isSelected ? selectedRef : undefined}
         role="option"
         aria-selected={isSelected}
-        aria-label={
-          environment
-            ? `Environment ${environment.name}${environment.nodeName ? ` on ${environment.nodeName}` : ""}`
-            : undefined
-        }
-        data-mention-kind={environment ? "environment" : "file"}
+        aria-label={mentionLabel(file)}
+        data-mention-kind={project ? "project" : environment ? "environment" : "file"}
         onMouseDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
@@ -116,7 +121,9 @@ function FileMentionPopup({
             : "hover:bg-zinc-800/70 hover:text-foreground",
         )}
       >
-        {environment ? (
+        {project ? (
+          <GitFork className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+        ) : environment ? (
           <Box
             className="h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-400"
             aria-hidden="true"
@@ -129,31 +136,40 @@ function FileMentionPopup({
         ) : (
           <FileIcon filename={file.filename} className="h-4 w-4 shrink-0" aria-hidden="true" />
         )}
-        <span className="truncate font-medium">{file.filename}</span>
-        {detail && (
-          <span
-            className={cn(
-              "ml-auto max-w-[160px] truncate text-xs",
-              isSelected ? "text-primary-foreground/80" : "text-muted-foreground",
-            )}
-          >
-            {detail}
+        {directoryDetail ? (
+          <span className="min-w-0 text-left [overflow-wrap:anywhere]">
+            <span className="block font-medium">{file.filename}</span>
+            <span className="block text-xs text-muted-foreground">{directoryDetail}</span>
           </span>
+        ) : (
+          <>
+            <span className="truncate font-medium">{file.filename}</span>
+            {detail && (
+              <span
+                className={cn(
+                  "ml-auto max-w-[160px] truncate text-xs",
+                  isSelected ? "text-primary-foreground/80" : "text-muted-foreground",
+                )}
+              >
+                {detail}
+              </span>
+            )}
+          </>
         )}
       </button>
     );
   };
 
-  // Environments come first in `files`, so their indices are the menu's.
-  const environmentSection =
-    environments.length > 0 ? (
+  // Keep the same offsets as the flat search results used by the keyboard.
+  const section = (title: string, rows: FileCandidate[], offset: number) =>
+    rows.length > 0 && (
       <>
         <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground" aria-hidden="true">
-          Environments
+          {title}
         </div>
-        {environments.map((file, index) => renderOption(file, index))}
+        {rows.map((row, index) => renderOption(row, offset + index))}
       </>
-    ) : null;
+    );
 
   const showFiles = !onRetry && !loading && workspaceFiles.length > 0;
   return (
@@ -163,43 +179,40 @@ function FileMentionPopup({
       aria-label={onRetry ? "Mention suggestions" : suggestionsLabel}
       aria-busy={loading || undefined}
       data-side={side}
+      data-home-mentions={homeDirectory || undefined}
       className={cn(
         "absolute z-50 w-full min-w-0 overflow-y-auto overscroll-contain rounded-xl border border-zinc-700/70 bg-zinc-900/95 shadow-[0_18px_48px_rgba(0,0,0,0.42)] backdrop-blur-sm sm:w-96",
         "animate-in fade-in-0 zoom-in-95",
       )}
       style={style}
     >
-      {(!onRetry || hasEnvironments) && (
+      {(!onRetry || hasDirectoryEntries) && (
         <div
           role={onRetry ? "listbox" : undefined}
           aria-label={onRetry ? suggestionsLabel : undefined}
-          className={cn((hasEnvironments || showFiles) && "p-1", onRetry && "pb-0")}
+          className={cn((hasDirectoryEntries || showFiles) && "p-1", onRetry && "pb-0")}
         >
-          {environmentSection}
-          {showFiles ? (
-            <>
-              <div
-                className="px-2 py-1.5 text-xs font-medium text-muted-foreground"
-                aria-hidden="true"
-              >
-                Files & Folders
-              </div>
-              {workspaceFiles.map((file, index) => renderOption(file, environments.length + index))}
-            </>
-          ) : (
-            !onRetry && (
-              <div
-                className={cn(
-                  "text-muted-foreground",
-                  hasEnvironments ? "px-2 py-1.5 text-xs" : "p-3 text-center text-sm",
-                )}
-                aria-hidden={loading || undefined}
-                role={!hasEnvironments && !loading ? "status" : undefined}
-              >
-                {loading ? LOADING_MESSAGE : "No files or folders found"}
-              </div>
-            )
-          )}
+          {section("Projects", projects, 0)}
+          {section("Environments", environments, projects.length)}
+          {showFiles
+            ? section("Files & Folders", workspaceFiles, directoryCount)
+            : !onRetry &&
+              (!homeDirectory || !hasDirectoryEntries || loading) && (
+                <div
+                  className={cn(
+                    "text-muted-foreground",
+                    hasDirectoryEntries ? "px-2 py-1.5 text-xs" : "p-3 text-center text-sm",
+                  )}
+                  aria-hidden={loading || undefined}
+                  role={!hasDirectoryEntries && !loading ? "status" : undefined}
+                >
+                  {loading
+                    ? LOADING_MESSAGE
+                    : homeDirectory
+                      ? "No matching projects, environments, files or folders"
+                      : "No files or folders found"}
+                </div>
+              )}
         </div>
       )}
       {onRetry && (
@@ -212,8 +225,8 @@ function FileMentionPopup({
             size="sm"
             className="h-7 max-sm:h-10"
             onMouseDown={(event) => event.preventDefault()}
-            // With environments listed, Enter picks the highlighted one.
-            title={hasEnvironments ? "Retry" : "Retry (Enter)"}
+            // Enter picks the highlighted suggestion when one is available.
+            title={hasDirectoryEntries ? "Retry" : "Retry (Enter)"}
             onClick={onRetry}
           >
             Retry

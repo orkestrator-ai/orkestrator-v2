@@ -121,7 +121,9 @@ cited as `0026 (retired)`.
   whose calls bypass approval by design), so a denial cannot be verified from
   outside. The sandbox plus a closed tool allowlist is real configuration.
 - Pros: no indefinite open item; the tier and reason say what is missing.
-- Cons: re-open if Cursor ships an approval or tool-call callback.
+- Revisited for 1.6.1 on 2026-12-21. The new callback covers only operations
+  that ask for approval. Custom tools never ask. Keep the configured tier
+  and the independent read executors.
 
 **D7. Grok's tier.**
 

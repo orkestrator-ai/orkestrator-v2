@@ -2434,6 +2434,9 @@ export function PersistentTerminal({
           <div
             ref={terminalRef}
             data-terminal-tab-id={tabId}
+            // xterm.js keeps focus in a hidden helper textarea, so a tap on the
+            // visible surface must not dismiss the iOS keyboard (RemoteWebView).
+            data-keyboard-owner=""
             onClick={handleTerminalClick}
             onInputCapture={claimTerminalSizeOnInput}
             onPasteCapture={claimTerminalSizeOnInput}

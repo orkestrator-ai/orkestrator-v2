@@ -111,14 +111,20 @@ function observeCursor(options: Record<string, unknown>): AdapterEffects {
     settingSources?: string[];
     sandboxOptions?: { enabled?: boolean };
     autoReview?: boolean;
+    onToolApproval?: unknown;
   };
   const providerSandbox = local.sandboxOptions?.enabled === true;
   const tools = options.tools as string[] | undefined;
   return {
     providerSandbox,
-    // No approval callback exists. Unsandboxed, nothing escalates and every
-    // tool runs; sandboxed, auto-review decides an escalation or it fails.
-    approvals: !providerSandbox ? "auto-approve" : local.autoReview ? "auto-approve" : "deny",
+    approvals:
+      typeof local.onToolApproval === "function"
+        ? "ask"
+        : !providerSandbox
+          ? "auto-approve"
+          : local.autoReview
+            ? "auto-approve"
+            : "deny",
     projectResources: local.settingSources?.includes("project") === true,
     // Its sandbox is its network control; a closed toolset with no shell or
     // fetch reaches nothing either.

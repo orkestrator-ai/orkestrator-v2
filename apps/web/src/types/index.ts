@@ -215,7 +215,7 @@ export * from "./paneLayout.js";
 // File mention types for @ references in compose bar
 
 /**
- * An environment of the current project named through `@`. A mention carrying
+ * An environment named through `@`. A mention carrying
  * one is sent to the agent as an environment reference (its name and id), not
  * as a file link; see `serializeMentionsForLLM`.
  */
@@ -226,26 +226,46 @@ export interface EnvironmentMentionTarget {
   name: string;
   /** Its Git branch, when known. */
   branch?: string;
-  /** Owning node and its display name for a target on another machine. */
+  /** Owning node and display name for remote workers and all home mentions. */
   nodeId?: string;
   nodeName?: string;
+  /** The home coordinator needs a project key even for local workers. */
+  project?: { key: string; name: string };
+  /** Shown only when another entry would otherwise look the same (a short id). */
+  hint?: string;
+  /**
+   * `unconfirmed`: listed from a machine whose environment refresh failed.
+   * `outside-view`: no longer in the window's machine view when sent (never stored).
+   */
+  status?: "unconfirmed" | "outside-view";
+}
+
+export interface ProjectMentionTarget {
+  key: string;
+  name: string;
+  machines: { nodeId: string; name: string }[];
+  /** Shown only when another entry would otherwise look the same (repository, id). */
+  hint?: string;
+  /** No longer in the window's machine view when sent (never stored). */
+  status?: "outside-view";
 }
 
 /** A file mention inserted via @ reference */
 export interface FileMention {
   /** Unique ID for React keys */
   id: string;
-  /** Display name (e.g., "NativeComposeBar.tsx"); an environment's name for one. */
+  /** Display name (e.g., "NativeComposeBar.tsx"); the selected name for directory entries. */
   filename: string;
   /**
    * Full relative path (e.g., "src/components/chat/NativeComposeBar.tsx").
-   * Empty for an environment mention.
+   * Empty for environment and project mentions.
    */
   relativePath: string;
   /** UTF-16 offset of the selected token in the draft. Older drafts lack this. */
   start?: number;
   /** Set when the mention names an environment rather than a file. */
   environment?: EnvironmentMentionTarget;
+  project?: ProjectMentionTarget;
 }
 
 /** A file candidate for the @ mention dropdown */
@@ -258,6 +278,6 @@ export interface FileCandidate {
   extension?: string;
   /** Whether this is a directory */
   isDirectory?: boolean;
-  /** Set when the row is an environment of the current project, not a file. */
   environment?: EnvironmentMentionTarget;
+  project?: ProjectMentionTarget;
 }

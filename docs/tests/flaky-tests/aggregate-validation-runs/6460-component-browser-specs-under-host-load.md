@@ -282,3 +282,19 @@ skipped, one failure in 10326).
 - **Status:** stays `open`; the branch changed only a coarse-pointer CSS rule
   and the TranscriptPaging spec and fixture, and no CloseRetention code or
   test changed.
+
+## 2026-12-21 — OpenCode close across reload
+
+On macOS arm64, base `689ae27c2059fe5664834304fe7c064b526186fb`,
+`mise run flaky:recurrence -- 6460 --base 689ae27c2 --registry-ref origin/main`
+reported open. The three-worker `mise run test:logged -- --name browser --show-output -- mise run test:browser`
+hit the 30-minute deadline after starting 1,584 of 2,440 cases, with nine
+failures and three interrupted. In desktop Chromium,
+`e2e/CloseRetention.spec.ts:327`, “closing a OpenCode tab keeps the conversation; resume restores it and the next prompt continues it”,
+still found one button matching `/^Close /` after reload at line 377
+(expected zero within 30 s). Whether the tab reappeared or the locator
+matched another control was not established.
+
+With a free `ORKESTRATOR_E2E_PORT`,
+`mise run test:logged -- --name CloseRetention --show-output -- bunx playwright test --config e2e/playwright.config.ts CloseRetention.spec.ts --workers=1 --output=output/agent-testing/sidebar-bg-d6fafd/CloseRetention`
+passed 20 desktop cases and skipped 20 mobile cases in 3.2 minutes.

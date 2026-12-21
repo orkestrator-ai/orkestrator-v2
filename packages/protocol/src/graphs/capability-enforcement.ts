@@ -199,7 +199,7 @@ function readOnlyBoundary(platform: AgentPlatform, host: AgentEnforcementHost): 
       return {
         tier: "provider-configured",
         reason:
-          "Cursor applies the sandbox and tool restrictions, but its SDK exposes no approval callback to verify them.",
+          "Cursor applies the sandbox and tool restrictions, but the SDK only asks about some operations.",
       };
     case "grok":
       return {

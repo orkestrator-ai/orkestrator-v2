@@ -13,7 +13,11 @@ import { isFocusHeldElsewhere } from "@/lib/background-focus";
 import { cn } from "@/lib/utils";
 import type { FileMention } from "@/types";
 import { createUuid } from "@/lib/uuid";
-import { isEnvironmentMention } from "@/lib/chat/environment-mentions";
+import {
+  isEnvironmentMention,
+  isProjectMention,
+  mentionLabel,
+} from "@/lib/chat/environment-mentions";
 import {
   fileMentionToken,
   findMentionTokenRange,
@@ -40,6 +44,7 @@ interface MentionableInputProps {
   onCursorChange?: (position: number, text: string) => void;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   placeholder?: string;
+  ariaLabel?: string;
   disabled?: boolean;
   className?: string;
   minHeight?: number;
@@ -328,12 +333,17 @@ function readEditorDraft(input: HTMLElement, mentions: readonly FileMention[]) {
 
 function renderMentionHtml(mention: FileMention): string {
   const pattern = escapeHtml(fileMentionToken(mention));
-  if (isEnvironmentMention(mention)) {
-    const { id, nodeName } = mention.environment;
-    const label = nodeName
-      ? `Environment ${mention.filename} on ${nodeName}`
-      : `Environment ${mention.filename}`;
-    return `<span class="text-emerald-500 font-medium" data-mention="true" data-mention-kind="environment" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-environment-id="${escapeAttr(id)}" title="${escapeAttr(label)}" contenteditable="false">${pattern}</span>`;
+  const project = isProjectMention(mention);
+  if (project || isEnvironmentMention(mention)) {
+    const label = mentionLabel(
+      project ? { project: mention.project } : { environment: mention.environment },
+    );
+    const kind = project ? "project" : "environment";
+    const color = project ? "text-sky-500" : "text-emerald-500";
+    const identity = project
+      ? `data-project-key="${escapeAttr(mention.project.key)}"`
+      : `data-environment-id="${escapeAttr(mention.environment!.id)}"`;
+    return `<span class="${color} font-medium" data-mention="true" data-mention-kind="${kind}" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" ${identity} title="${escapeAttr(label!)}" contenteditable="false">${pattern}</span>`;
   }
   return `<span class="text-blue-500 font-medium" data-mention="true" data-id="${escapeAttr(mention.id)}" data-filename="${escapeAttr(mention.filename)}" data-path="${escapeAttr(mention.relativePath)}" contenteditable="false">${pattern}</span>`;
 }
@@ -366,11 +376,15 @@ function areMentionsEqual(a: FileMention[], b: FileMention[]): boolean {
       mention.filename === other.filename &&
       mention.relativePath === other.relativePath &&
       mention.start === other.start &&
-      mention.environment?.id === other.environment?.id &&
-      mention.environment?.nodeId === other.environment?.nodeId &&
-      mention.environment?.nodeName === other.environment?.nodeName
+      // Every field a chip's identity or title (`mentionLabel`) reads.
+      sameDirectoryTarget(mention.project, other.project) &&
+      sameDirectoryTarget(mention.environment, other.environment)
     );
   });
+}
+
+function sameDirectoryTarget(a: object | undefined, b: object | undefined): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
 function focusEditableElement(element: HTMLElement): void {
@@ -386,6 +400,7 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
       onCursorChange,
       onKeyDown,
       placeholder = "Type a message...",
+      ariaLabel,
       disabled = false,
       className,
       minHeight = 28,
@@ -738,7 +753,7 @@ export const MentionableInput = forwardRef<MentionableInputRef, MentionableInput
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
           role="textbox"
-          aria-label={placeholder}
+          aria-label={ariaLabel ?? placeholder}
           aria-multiline="true"
           aria-placeholder={placeholder}
           aria-disabled={disabled}

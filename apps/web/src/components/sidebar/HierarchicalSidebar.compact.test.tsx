@@ -474,7 +474,7 @@ describe("the keyboard", () => {
       expect(screen.queryByTestId("compact-repository-list") === null).toBe(true),
     );
     expect(await screen.findByTestId("federated-repository-list")).toBeTruthy();
-    expect(screen.getByTestId("machine-tiles")).toBeTruthy();
+    expect(await screen.findByTestId("machine-tiles")).toBeTruthy();
     act(() => requestAppShortcut("rotate-sidebar-grouping"));
     expect(useMachineViewStore.getState().grouping).toBe("compact");
     await findCompactIcons(2);

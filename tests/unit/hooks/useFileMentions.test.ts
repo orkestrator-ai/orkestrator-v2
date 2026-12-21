@@ -6,7 +6,13 @@ import {
   useFileMentions,
 } from "@/hooks/useFileMentions";
 import type { FileCandidate } from "@/types";
-import type { KeyboardEvent } from "react";
+import { useMemo, type KeyboardEvent } from "react";
+
+/** A search whose identity changes with `version`, like a live directory's. */
+function useMemoSearch(rows: () => FileCandidate[], version: number) {
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- `version` stands in for the rows.
+  return useMemo(() => () => rows(), [version]);
+}
 
 const files: FileCandidate[] = [
   { filename: "alpha.ts", relativePath: "src/alpha.ts", isDirectory: false },
@@ -394,6 +400,93 @@ describe("useFileMentions", () => {
 
     expect(result.current.searchQuery).toBe("b");
     expect(result.current.selectedIndex).toBe(0);
+  });
+
+  describe("a live update to the open list", () => {
+    const alphaBuild: FileCandidate = {
+      filename: "build",
+      relativePath: "",
+      environment: { id: "worker", name: "build", nodeId: "bk_a" },
+    };
+    const localBuild: FileCandidate = {
+      filename: "build",
+      relativePath: "",
+      environment: { id: "worker", name: "build", nodeId: "bk_self" },
+    };
+    const project: FileCandidate = {
+      filename: "Elven",
+      relativePath: "",
+      project: { key: "k", name: "Elven", machines: [{ nodeId: "bk_a", name: "Alpha" }] },
+    };
+
+    function openWith(initial: FileCandidate[]) {
+      let rows = initial;
+      let version = 0;
+      const hook = renderHook(
+        ({ version }: { version: number }) =>
+          useFileMentions({
+            // A new search function, as a directory update produces.
+            searchFiles: useMemoSearch(() => rows, version),
+          }),
+        { initialProps: { version: 0 } },
+      );
+      act(() => hook.result.current.handleCursorChange(1, "@"));
+      return {
+        ...hook,
+        update(next: FileCandidate[]) {
+          rows = next;
+          hook.rerender({ version: ++version });
+        },
+      };
+    }
+
+    test("keeps the row the user moved to when an entry is added above it", () => {
+      const onSelect = mock(() => {});
+      const menu = openWith([localBuild, alphaBuild]);
+      act(() => void menu.result.current.handleKeyDown(keyEvent("ArrowDown"), onSelect));
+      expect(menu.result.current.filteredFiles[menu.result.current.selectedIndex]).toBe(alphaBuild);
+
+      menu.update([project, localBuild, alphaBuild]);
+      expect(menu.result.current.selectedIndex).toBe(2);
+      act(() => void menu.result.current.handleKeyDown(keyEvent("Tab"), onSelect));
+      expect(onSelect).toHaveBeenCalledWith(alphaBuild);
+    });
+
+    test("asks for a fresh choice when the row the user moved to disappears", () => {
+      const onSelect = mock(() => {});
+      const menu = openWith([localBuild, alphaBuild]);
+      act(() => void menu.result.current.handleKeyDown(keyEvent("ArrowDown"), onSelect));
+
+      menu.update([localBuild]);
+      expect(menu.result.current.selectedIndex).toBe(-1);
+      act(() => void menu.result.current.handleKeyDown(keyEvent("Enter"), onSelect));
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(menu.result.current.isMenuOpen).toBe(true);
+      expect(menu.result.current.selectedIndex).toBe(0);
+      // Space types a space instead of inserting a row the user did not pick.
+      menu.update([alphaBuild]);
+      act(() => void menu.result.current.handleKeyDown(keyEvent("ArrowDown"), onSelect));
+      menu.update([localBuild]);
+      let handled = true;
+      act(() => {
+        handled = menu.result.current.handleKeyDown(keyEvent(" "), onSelect);
+      });
+      expect(handled).toBe(false);
+      expect(onSelect).not.toHaveBeenCalled();
+
+      act(() => menu.result.current.handleCursorChange(1, "@"));
+      act(() => void menu.result.current.handleKeyDown(keyEvent("Enter"), onSelect));
+      expect(onSelect).toHaveBeenCalledWith(localBuild);
+    });
+
+    test("an untouched highlight stays on the first row", () => {
+      const onSelect = mock(() => {});
+      const menu = openWith([localBuild, alphaBuild]);
+      menu.update([project, localBuild, alphaBuild]);
+      expect(menu.result.current.selectedIndex).toBe(0);
+      act(() => void menu.result.current.handleKeyDown(keyEvent("Enter"), onSelect));
+      expect(onSelect).toHaveBeenCalledWith(project);
+    });
   });
 
   test("closes through the explicit close callback", () => {

@@ -37,16 +37,16 @@ export interface ProviderStateEntry {
  * "Re-trace preserved provider state").
  */
 export const PROVIDER_STATE_TRACED_VERSIONS: Record<AgentPlatform, string> = {
-  claude: "2.1.341",
-  codex: "0.177.1",
-  opencode: "2.5.1",
-  pi: "1.9.1",
-  cursor: "1.5.7",
-  grok: "1.0.106",
+  claude: "2.1.353",
+  codex: "0.179.0",
+  opencode: "2.6.6",
+  pi: "1.10.0",
+  cursor: "1.6.1",
+  grok: "1.0.116",
   // Nothing of Antigravity's is preserved (it has no container bridge yet,
   // `acp-provider-launch.ts`), so there is no layout to re-trace; the pin is
   // recorded so a bump is still noticed here.
-  antigravity: "1.5.29",
+  antigravity: "1.6.1",
 };
 
 /** Codex runtime databases on persistent storage (`CODEX_SQLITE_HOME`). */

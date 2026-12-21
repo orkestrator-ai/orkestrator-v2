@@ -121,6 +121,7 @@ export interface AgentNativeComposerProps {
    */
   mentionProjectId?: string | undefined;
   mentionRemoteEnvironments?: boolean;
+  mentionHomeDirectory?: boolean;
   /** This tab's own environment, left out of the `@` menu. */
   mentionExcludeEnvironmentId?: string | undefined;
   fileMenuOpen: boolean;
@@ -132,6 +133,11 @@ export interface AgentNativeComposerProps {
   primaryControlsLead?: ReactNode;
   primaryControls: ReactNode | null;
   placeholder: string;
+  /**
+   * Keep `placeholder` at mobile width. A bug report has no environment for a
+   * `!` command to run in, so the mobile command hint would offer one that fails.
+   */
+  preservePlaceholder?: boolean;
   isLoading: boolean;
   /** Send what the composer shows. */
   onSend: (text: string, options?: { literal: true }) => void;
@@ -170,6 +176,7 @@ export function AgentNativeComposer({
   fileSearch,
   mentionProjectId,
   mentionRemoteEnvironments = false,
+  mentionHomeDirectory = false,
   mentionExcludeEnvironmentId,
   fileMenuOpen,
   onFileMenuOpenChange,
@@ -179,6 +186,7 @@ export function AgentNativeComposer({
   primaryControlsLead,
   primaryControls,
   placeholder,
+  preservePlaceholder = false,
   isLoading,
   onSend,
   cycleMode,
@@ -216,6 +224,7 @@ export function AgentNativeComposer({
   const searchMentions = useEnvironmentMentionSearch(fileSearch.searchFiles, {
     projectId: mentionProjectId,
     includeRemote: mentionRemoteEnvironments,
+    homeDirectory: mentionHomeDirectory && fileMenuOpen,
     excludeEnvironmentId: mentionExcludeEnvironmentId,
   });
   const mentionMenu = useFileMentions({
@@ -437,6 +446,7 @@ export function AgentNativeComposer({
       inputComboboxAria={commandMenu.inputComboboxAria}
       keyboardMenuOpen={!launchOwnsDraft && (mentionMenu.isMenuOpen || commandMenu.menuOpen)}
       placeholder={placeholder}
+      preservePlaceholder={sendingHeld || preservePlaceholder}
       disabled={queueEditPending || launchOwnsDraft || submissionPending || setupInTranscript}
       isSending={lockedForSubmission}
       isLoading={isLoading}
@@ -444,6 +454,7 @@ export function AgentNativeComposer({
         launchOwnsDraft ? null : (
           <>
             <FileMentionMenu
+              homeDirectory={mentionHomeDirectory}
               open={mentionMenu.isMenuOpen}
               files={mentionMenu.filteredFiles}
               loading={fileSearch.isLoading}

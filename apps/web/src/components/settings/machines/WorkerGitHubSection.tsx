@@ -47,11 +47,16 @@ export function WorkerGitHubForm({
   onSaved,
   copying = false,
   onSkip,
+  skipLabel = "Copy without sharing",
+  beforeSave,
 }: {
   node: NodeView;
   onSaved: (updated: NodeView, requested: WorkerGitHubAccess) => void;
   copying?: boolean;
   onSkip?: () => void;
+  skipLabel?: string;
+  /** Runs before the write; resolving false cancels it without an error. */
+  beforeSave?: () => Promise<boolean>;
 }) {
   const id = useId();
   const mounted = useRef(false);
@@ -77,6 +82,7 @@ export function WorkerGitHubForm({
     setSaving(true);
     setError(false);
     try {
+      if (beforeSave && !(await beforeSave())) return;
       const updated = await setWorkerGithubAccess({
         nodeId: node.nodeId,
         trusted,
@@ -191,7 +197,7 @@ export function WorkerGitHubForm({
       <div className={copying ? "flex flex-wrap justify-end gap-2" : "contents"}>
         {onSkip && (
           <Button type="button" size="sm" variant="outline" disabled={saving} onClick={onSkip}>
-            Copy without sharing
+            {skipLabel}
           </Button>
         )}
         {(copying || dirty || saving || error) && (

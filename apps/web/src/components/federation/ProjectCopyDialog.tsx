@@ -1,7 +1,7 @@
 import type { NodeView } from "@orkestrator/protocol/command-nodes";
 import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
 import { requestWorkerGitHubSettings } from "@/lib/settings-navigation";
-import { ProjectCopyGitHub } from "./ProjectCopyGitHub";
+import { ProjectCopyGitHub, needsGitHubAccess } from "./ProjectCopyGitHub";
 import { usePortalNode } from "./FederationProvider";
 import { toast } from "sonner";
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
@@ -91,6 +91,8 @@ function ProjectCopyDialogBody({
   const [targetId, setTargetId] = useState<string | null>(request.targetNodeId ?? null);
   const portalTarget = usePortalNode(targetId)?.view;
   const [worker, setWorker] = useState<NodeView | null>(null);
+  /** A failed copy's retry waiting for the worker's GitHub access to sync. */
+  const [retryWait, setRetryWait] = useState<NodeView | null>(null);
   const [declined, setDeclined] = useState(false);
   const [location, setLocation] = useState(request.location ?? "");
   const locationEdited = useRef(Boolean(request.location));
@@ -246,7 +248,9 @@ function ProjectCopyDialogBody({
       setBusy(false);
       if (node?.portableWorker) {
         setWorker(node);
-        if (!node.workerGitHub) return;
+        // A grant still syncing (or failed) waits here too: cloning now would
+        // run before the worker has the credential.
+        if (needsGitHubAccess(node)) return;
       }
     }
     await submit();
@@ -309,8 +313,25 @@ function ProjectCopyDialogBody({
     }
   };
 
-  /** The same copy again: it reuses whatever the failed run left on the target. */
+  /**
+   * The same copy again. A worker whose GitHub access the user did not
+   * decline goes back through the access step until its grant has synced.
+   */
   const retry = async () => {
+    if (worker && !declined) {
+      setBusy(true);
+      const node = await getCopyTargetNode(worker.nodeId).catch(() => null);
+      setBusy(false);
+      if (node?.portableWorker && needsGitHubAccess(node)) {
+        setRetryWait(node);
+        return;
+      }
+    }
+    await runRetry();
+  };
+
+  /** The same copy again: it reuses whatever the failed run left on the target. */
+  const runRetry = async () => {
     const input =
       lastCopy.current ??
       (record
@@ -353,7 +374,7 @@ function ProjectCopyDialogBody({
 
   const projectName = options?.source.projectName ?? "this project";
   const started = tracking !== null;
-  const accessStep = !started && worker && !worker.workerGitHub ? worker : null;
+  const accessStep = !started && worker && needsGitHubAccess(worker) ? worker : null;
   const accessFailure =
     worker &&
     record?.stage === "failed" &&
@@ -391,6 +412,17 @@ function ProjectCopyDialogBody({
           <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Reading the project…
           </div>
+        ) : started && retryWait ? (
+          <ProjectCopyGitHub
+            key={`retry:${retryWait.nodeId}`}
+            worker={retryWait}
+            onSettings={openAccess}
+            onCopy={(trusted) => {
+              setRetryWait(null);
+              setDeclined(!trusted);
+              void runRetry();
+            }}
+          />
         ) : started ? (
           <>
             <CopyProgress
@@ -413,6 +445,7 @@ function ProjectCopyDialogBody({
           <CopyProgress record={null} />
         ) : accessStep ? (
           <ProjectCopyGitHub
+            key={accessStep.nodeId}
             worker={accessStep}
             onSettings={openAccess}
             onCopy={(trusted) => {
@@ -590,7 +623,16 @@ function ProjectCopyDialogBody({
           </div>
         )}
 
-        {!accessStep && (
+        {accessStep ? (
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => setWorker(null)}>
+              Back
+            </Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void reject()}>
+              {approving ? "Reject" : "Cancel"}
+            </Button>
+          </DialogFooter>
+        ) : (
           <DialogFooter>
             {started ? (
               <>
@@ -614,7 +656,7 @@ function ProjectCopyDialogBody({
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={busy}
+                    disabled={busy || Boolean(retryWait)}
                     onClick={() => void retry()}
                   >
                     Try again

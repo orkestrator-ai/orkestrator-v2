@@ -293,4 +293,25 @@ describe("runRemoteGit credential failure mapping", () => {
       else process.env.ORKESTRATOR_PORTABLE_WORKER = previous;
     }
   });
+
+  test("portable workers direct an existing checkout's github.com failure to command node trust", async () => {
+    const previous = process.env.ORKESTRATOR_PORTABLE_WORKER;
+    process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
+    try {
+      for (const mode of ["signed-in", "signed-out"] as const) {
+        const { error } = await failure(await context(mode), github);
+        expect((error as Error).message).toContain("Trust this host with GitHub access");
+        expect((error as Error).message).not.toContain("gh auth");
+      }
+      // Another host's failure is not a GitHub trust problem.
+      const other = await failure(
+        await context("signed-in"),
+        "fatal: could not read Username for 'https://example.com': terminal prompts disabled",
+      );
+      expect(other.error).toBe(other.original);
+    } finally {
+      if (previous === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+      else process.env.ORKESTRATOR_PORTABLE_WORKER = previous;
+    }
+  });
 });

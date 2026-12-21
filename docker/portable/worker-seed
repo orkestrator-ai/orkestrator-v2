@@ -4,6 +4,29 @@ umask 077
 run=$XDG_RUNTIME_DIR
 data=$HOME/worker
 root=$data/backend
+# Earlier images shipped a root-owned Bun cache, which Docker copied into new
+# home volumes, so bun install failed with EACCES. This user cannot chown or
+# empty it, but owns the parent and can rename it. That one atomic step is the
+# whole repair (Bun creates a new cache on demand), so any start may repeat it.
+# Links and trees holding anything that is not root's are left alone.
+repair_bun_cache() {
+  local cache=$HOME/.bun/install/cache dir owner foreign aside
+  if [[ -w $cache ]]; then return; fi
+  for dir in "$HOME/.bun" "$HOME/.bun/install" "$cache"; do
+    if [[ -L $dir || ! -d $dir ]]; then return; fi
+    owner=$(stat -c %u "$dir")
+    if [[ $owner == 0 ]]; then break; fi
+  done
+  if [[ $owner != 0 ]]; then return; fi
+  aside=$dir.root-owned-$(cat /proc/sys/kernel/random/uuid)
+  if foreign=$(find "$dir" ! -uid 0 -print -quit 2>/dev/null) && [[ -z $foreign ]] &&
+    mv -T -- "$dir" "$aside" 2>/dev/null; then
+    echo "Moved a root-owned Bun cache aside to $aside"
+  else
+    echo "Could not repair the root-owned $dir. Local setup may fail with EACCES." >&2
+  fi
+}
+repair_bun_cache
 mkdir -p "$root/releases"
 # Seed the same layout that the standalone updater manages. Never reset a
 # newer release to the image's version on a subsequent cold boot.

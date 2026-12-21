@@ -215,9 +215,48 @@ CONTAINER
 # The supervisor itself: everything after preflight. Only the parts that need
 # a nested engine (preflight, rootlesskit, docker) are replaced by shims; the
 # seed, Tailscale daemon and standalone launcher are the shipped ones.
+# Each start is followed by a real bun install, on a fresh home volume and on
+# one whose Bun cache belongs to root, as images up to 2.43.5-beta left it.
+supervisor_checks() {
 docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
-  --mount type=volume,dst=/home/bun -i "$image" bash -seu <<'CONTAINER'
+  --mount "type=volume,${2:+src=$2,}dst=/home/bun" -i "$image" bash -seu -s "$1" <<'CONTAINER'
 umask 077
+kind=$1
+tree() { (cd "$1" && find . -printf '%P %i %U:%G %m %s %T@\n' | sort | sha256sum); }
+# A local tarball goes through the cache and needs no network.
+install_package() (
+  cd "$(mktemp -d)"
+  mkdir package app
+  echo '{"name":"cached","version":"1.0.0"}' > package/package.json
+  tar -czf cached.tgz package
+  cd app
+  echo '{"name":"app","dependencies":{"cached":"file:../cached.tgz"}}' > package.json
+  bun install > ../log 2>&1 || { cat ../log; exit 1; }
+  test -f node_modules/cached/package.json
+  test -n "$(find "$HOME/.bun/install/cache" -name '@T@*' -user bun -print -quit)"
+)
+user_files() (cd "$HOME" && stat -c '%n %i %u:%g %a %Y' project/source .config/gh/hosts.yml worker/kept .gitconfig)
+asides() { find "$HOME" -maxdepth 1 -name '.bun.root-owned-*'; }
+if [[ $kind == fresh ]]; then
+  foreign=$(find "$HOME" ! -user bun -print -quit)
+  [[ -z $foreign ]] || { echo "The image ships $foreign, not owned by bun"; exit 1; }
+else
+  test "$(stat -c %u "$HOME/.bun/install/cache")" = 0
+  if failure=$(install_package); then exit 1; fi
+  [[ $failure == *"cannot write files to cache directory"*EACCES* ]] || { echo "$failure"; exit 1; }
+  mkdir -p "$HOME/project" "$HOME/.config/gh" "$HOME/worker"
+  for file in project/source .config/gh/hosts.yml worker/kept .gitconfig; do echo "$file" > "$HOME/$file"; done
+  kept=$(user_files)
+  cache=$(tree "$HOME/.bun")
+fi
+check_install() {
+  install_package
+  if [[ $kind == fresh ]]; then test -z "$(asides)"; return; fi
+  # Set aside once, whole and unchanged. Everything else stays in place.
+  test "$(asides | wc -l)" = 1
+  test "$(tree "$(asides)")" = "$cache"
+  test "$(user_files)" = "$kept"
+}
 shims=$(mktemp -d)
 printf '#!/bin/sh\nexit 0\n' > "$shims/preflight"
 # The engine runs until told to fail, then exits like a crashed dockerd.
@@ -252,6 +291,8 @@ supervise() {
 }
 # A supervised service that dies ends the session and stops the others.
 supervise
+check_install
+created=$(stat -c %i "$HOME/.bun")
 touch /tmp/stop-engine
 status=0
 wait "$supervisor" || status=$?
@@ -262,9 +303,64 @@ if tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status >/dev/null 2>&1; then ex
 echo 'Loss of a supervised service stopped the backend and Tailscale'
 # A stop request ends the session cleanly and stops every child.
 supervise
+check_install
+test "$(stat -c %i "$HOME/.bun")" = "$created"
+echo "bun install wrote to its cache after a start and a restart ($kind home)"
 kill -TERM "$supervisor"
 wait "$supervisor"
 test ! -e "$data/backend-instance.json"
 if tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status >/dev/null 2>&1; then exit 1; fi
 echo 'A stop request ended the session and every supervised service'
+if [[ $kind == fresh ]]; then exit 0; fi
+seed() { HOME=$1 XDG_RUNTIME_DIR=$(mktemp -d) worker-seed 2>&1; }
+# A start interrupted after the rename leaves no cache directory at all.
+rm -rf "$HOME/.bun"
+seed "$HOME" > /dev/null
+check_install
+# Links, and root's directories that hold the user's own files, stay put.
+cd "$HOME/cases"
+before=$(tree linked/target; tree mixed/.bun)
+seed "$PWD/linked" > /dev/null
+test "$(readlink linked/.bun)" = target
+[[ $(seed "$PWD/mixed") == *'Could not repair'* ]]
+test "$(tree linked/target; tree mixed/.bun)" = "$before"
+# Only the part that root owns moves.
+seed "$PWD/nested" > /dev/null
+test "$(cat nested/.bun/bin/tool)" = tool
+test ! -e nested/.bun/install
+test "$(find nested/.bun -maxdepth 1 -name 'install.root-owned-*' | wc -l)" = 1
+echo 'Cache repair survived an interrupted start and left links and user files alone'
 CONTAINER
+}
+affected=$(docker volume create --label "orkestrator.agent-session=$session_id")
+trap 'docker volume rm "$affected" >/dev/null' EXIT
+# A real root install recreates the affected cache whatever the image ships.
+docker run --rm --user root --label "orkestrator.agent-session=$session_id" --network none --pull never \
+  --mount "type=volume,src=$affected,dst=/home/bun" -i "$image" bash -seu <<'CONTAINER'
+umask 022
+mkdir -p /tmp/seed/package "$HOME/cases"/{linked/target,mixed/.bun/bin,nested/.bun/bin}
+cd /tmp/seed
+echo '{"name":"seeded","version":"1.0.0"}' > package/package.json
+tar -czf seeded.tgz package
+echo '{"name":"seed","dependencies":{"seeded":"file:seeded.tgz"}}' > package.json
+bun install > /dev/null 2>&1
+# The shipped cache has no .tmp, which decides the error Bun reports.
+rm -rf "$HOME/.bun/install/cache/.tmp"
+cd "$HOME/cases"
+for root in linked/target mixed/.bun nested/.bun; do cp -R "$HOME/.bun/install" "$root/"; done
+ln -s target linked/.bun
+echo tool | tee mixed/.bun/bin/tool > nested/.bun/bin/tool
+chown bun:bun . linked mixed nested mixed/.bun/bin/tool nested/.bun nested/.bun/bin{,/tool}
+CONTAINER
+# Both homes are independent, so check them side by side.
+logs=$(mktemp -d)
+trap 'rm -rf -- "$logs"; docker volume rm "$affected" >/dev/null' EXIT
+supervisor_checks fresh > "$logs/fresh" 2>&1 &
+fresh=$!
+supervisor_checks affected "$affected" > "$logs/affected" 2>&1 &
+other=$!
+status=0
+wait "$fresh" || { status=1; echo 'FAILED on a fresh home volume'; }
+wait "$other" || { status=1; echo 'FAILED on an affected home volume'; }
+cat "$logs/fresh" "$logs/affected"
+exit "$status"

@@ -542,6 +542,36 @@ the container’s standard streams. Look for the environment ID and
 number, a recognized command name when available and the exit code. The
 log omits command arguments and terminal contents.
 
+### `bun install` fails with EACCES
+
+Worker images up to 2.43.5-beta left a root-owned Bun cache in the home
+volume. Local setup then stops with
+`cannot write files to cache directory "/home/bun/.bun/install/cache/": EACCES`.
+
+1. When the worker is idle, run `ork-worker update` on the Docker host. For
+   a manual installation, replace the container with a newer image on the same
+   volume ([outer image change](#restart-update-and-retire)). The machine's
+   **Updates** controls change only the backend and do not include this fix.
+2. Pair the existing machine again under **Address and connection**.
+3. Open the failed environment and choose **Retry setup**. It does not need
+   to be recreated.
+
+Each start checks the cache before the backend launches. A root-owned one is
+renamed, for example to `~/.bun.root-owned-<id>`, and Bun creates a new cache
+on the next install. `docker logs ork-worker` reports the move. The worker
+stays unprivileged and nothing else in the home changes. A cache that already
+works, a symbolic link, or a root-owned directory that also holds files of
+another user is left alone. The log says when a repair was not possible.
+
+The old copy (about 35 MB) is unused, and `bun` cannot delete it. To reclaim
+the space, run this on the Docker host:
+
+```sh
+docker exec --user root ork-worker sh -c 'rm -rf -- /home/bun/.bun.root-owned-*'
+```
+
+### Automatic naming and deletion
+
 For `rename.failed` or `rename.still-failing`, check the reported action.
 Automatic naming uses the worker’s active Codex account, including for
 container environments. Check that the signed-in account is active on the
@@ -591,7 +621,9 @@ an image change, and rejection of the old token after reseeding the worker
 on the same home. A second container runs `start` past preflight with only
 the nested engine replaced by shims, and checks that losing a supervised
 service, or a stop request, ends the session and stops the backend and
-Tailscale. A successful nested environment, live tailnet and real release
+Tailscale. It runs on a fresh home volume and on one with a root-owned Bun
+cache. After a start and a restart on each, a real `bun install` of a local
+package must write to the cache as `bun`. A successful nested environment, live tailnet and real release
 upgrade still require a suitable test host. So does Tailscale SSH beyond the
 offline preference switch: an authorized `bun` session over the tailnet, the
 rejection of a user the policy does not allow, and new connections failing

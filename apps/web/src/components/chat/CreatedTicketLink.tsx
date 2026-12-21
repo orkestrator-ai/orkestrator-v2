@@ -30,7 +30,7 @@ export function CreatedTicketLink({ part }: { part: NativeToolInvocationPart }) 
     <button
       type="button"
       role="link"
-      className="flex w-full px-3 py-2 items-baseline gap-2 rounded-sm text-left text-sm text-primary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex w-full px-3 py-2 items-baseline gap-2 rounded-sm text-left text-sm text-primary underline-offset-4 hover:underline outline-none focus-hairline"
       title="Open ticket on the Kanban board"
       onClick={() => openTicketOnScopeBoard(scope, projectId, id)}
     >

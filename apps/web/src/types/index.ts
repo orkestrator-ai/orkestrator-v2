@@ -231,12 +231,23 @@ export interface EnvironmentMentionTarget {
   nodeName?: string;
   /** The home coordinator needs a project key even for local workers. */
   project?: { key: string; name: string };
+  /** Shown only when another entry would otherwise look the same (a short id). */
+  hint?: string;
+  /**
+   * `unconfirmed`: listed from a machine whose environment refresh failed.
+   * `outside-view`: no longer in the window's machine view when sent (never stored).
+   */
+  status?: "unconfirmed" | "outside-view";
 }
 
 export interface ProjectMentionTarget {
   key: string;
   name: string;
   machines: { nodeId: string; name: string }[];
+  /** Shown only when another entry would otherwise look the same (repository, id). */
+  hint?: string;
+  /** No longer in the window's machine view when sent (never stored). */
+  status?: "outside-view";
 }
 
 /** A file mention inserted via @ reference */

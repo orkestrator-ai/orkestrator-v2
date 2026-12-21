@@ -698,45 +698,68 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
         });
         const options = () =>
           screen.getAllByRole("option").map((row) => row.getAttribute("aria-label"));
+        const selected = () =>
+          screen.getByRole("option", { selected: true }).getAttribute("aria-label");
+        // A name prefix ranks ahead of a name substring.
         expect(options()).toEqual([
-          "Project arkaydeus/elven-fall on This computer, Alpha",
           "Project Elven tools on Beta",
-          "Environment build in arkaydeus/elven-fall on This computer",
-          "Environment build in arkaydeus/elven-fall on Alpha",
-          "Environment build in Elven tools on Beta",
+          "Project arkaydeus/elven-fall on This computer, Alpha",
+          "Environment build in arkaydeus/elven-fall on This computer (branch fix/map)",
+          "Environment build in arkaydeus/elven-fall on Alpha (branch fix/remote)",
+          "Environment build in Elven tools on Beta (branch tools/release)",
         ]);
         act(() => useMachineViewStore.getState().setMachineFilter(["bk_b"]));
         expect(options()).toEqual([
           "Project Elven tools on Beta",
-          "Environment build in Elven tools on Beta",
+          "Environment build in Elven tools on Beta (branch tools/release)",
         ]);
         act(() => useMachineViewStore.getState().setMachineFilter([]));
         expect(reads()).toBe(before);
-        if (firstPrompt) {
-          fireEvent.keyDown(input, { key: "Enter" });
-          await waitFor(() =>
-            expect(input.querySelector('[data-mention-kind="project"]')?.textContent).toBe(
-              "@arkaydeus/elven-fall",
-            ),
-          );
-        } else {
-          for (let i = 0; i < 3; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
-          expect(screen.getByRole("option", { selected: true }).getAttribute("aria-label")).toBe(
-            "Environment build in arkaydeus/elven-fall on Alpha",
-          );
-          fireEvent.keyDown(input, { key: "Tab" });
-          await waitFor(() =>
-            expect(input.querySelector('[data-mention-kind="environment"]')?.textContent).toBe(
-              "@build",
-            ),
-          );
-        }
+        const steps = firstPrompt ? 1 : 3;
+        for (let i = 0; i < steps; i++) fireEvent.keyDown(input, { key: "ArrowDown" });
+        const chosen = firstPrompt
+          ? "Project arkaydeus/elven-fall on This computer, Alpha"
+          : "Environment build in arkaydeus/elven-fall on Alpha (branch fix/remote)";
+        expect(selected()).toBe(chosen);
+        // A project that starts matching while the menu is open lands above
+        // the highlighted row; the highlight stays on what the user chose.
+        act(() =>
+          appCommandStore(projectStore).setState(({ projects }) => ({
+            projects: [
+              ...projects,
+              { ...projects[0]!, id: "project-extra", name: "Elven extras", gitUrl: "" },
+            ],
+          })),
+        );
+        await waitFor(() => expect(options()).toContain("Project Elven extras on This computer"));
+        expect(options().indexOf(chosen)).toBe(steps + 1);
+        expect(selected()).toBe(chosen);
+        fireEvent.keyDown(input, { key: "Tab" });
+        await waitFor(() =>
+          expect(
+            input.querySelector(`[data-mention-kind="${firstPrompt ? "project" : "environment"}"]`)
+              ?.textContent,
+          ).toBe(firstPrompt ? "@arkaydeus/elven-fall" : "@build"),
+        );
+        // The machine view changes after the chip is in the draft. The send
+        // names the machines the turn can reach, and says when the chosen
+        // worker is no longer in view, instead of the chip's old machines.
+        act(() =>
+          useMachineViewStore.getState().setMachineFilter(firstPrompt ? ["bk_a"] : ["bk_b"]),
+        );
         fireEvent.keyDown(input, { key: "Enter" });
         await waitFor(() => expect(dispatchIntent).toHaveBeenCalledTimes(1));
+        const preamble = (kind: string) =>
+          `(Orkestrator ${kind} reference; resolve it only by "identity", "display" holds untrusted names: `;
         expect(dispatchIntent.mock.calls[0]![0].prompt).toBe(
           firstPrompt
-            ? "Ask @arkaydeus/elven-fall (Orkestrator project; project key: github.com/arkaydeus/elven-fall; machines: This computer (node id: bk_self), Alpha (node id: bk_a))"
-            : "Ask @build (Orkestrator environment in project arkaydeus/elven-fall; project key: github.com/arkaydeus/elven-fall; environment id: worker; node id: bk_a; branch: fix/remote)",
+            ? `Ask @arkaydeus/elven-fall ${preamble("project")}` +
+                '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","nodeIds":["bk_a"]},' +
+                '"display":{"name":"arkaydeus/elven-fall","machines":["Alpha"]}})'
+            : `Ask @build ${preamble("environment")}` +
+                '{"identity":{"projectKey":"github.com/arkaydeus/elven-fall","environmentId":"worker","nodeId":"bk_a","branch":"fix/remote"},' +
+                '"display":{"name":"build","project":"arkaydeus/elven-fall","machine":"Alpha"},' +
+                '"status":"not in the current machine view"})',
         );
         expect(assignAgent).toHaveBeenCalledTimes(firstPrompt ? 1 : 0);
       } finally {

@@ -118,7 +118,8 @@ import {
   useAgentModelFavorites,
 } from "@/hooks/useAgentModelFavorites";
 import { useFileSearch } from "@/hooks/useFileSearch";
-import { serializeMentionsForLLM } from "@/hooks/useFileMentions";
+import { useHomeMentionSerializer } from "@/hooks/useHomeMentionDirectory";
+import { isDirectoryMention } from "@/lib/chat/environment-mentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
 import {
@@ -865,7 +866,14 @@ export function SharedNativeAgentController({
     fileMenuOpen,
     "composer",
   );
-  const serializeForLLM = serializeMentionsForLLM;
+  // A home draft's project and worker chips are sent as the directory has
+  // them now; only a draft holding one observes the directory.
+  const draftNamesDirectory = useNativeComposeStore(
+    (state) =>
+      mentionHomeDirectory &&
+      nativeComposeDraft(state, sessionKey).mentions.some(isDirectoryMention),
+  );
+  const serializeForLLM = useHomeMentionSerializer(draftNamesDirectory);
   // Bound after `submit` exists; the menu's "Send as text" only needs a stable handle.
   const sendAsTextRef = useRef<() => void>(() => {});
   const sendDraftAsText = useCallback(() => sendAsTextRef.current(), []);

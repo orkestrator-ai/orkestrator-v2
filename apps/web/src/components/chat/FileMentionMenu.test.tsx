@@ -89,6 +89,69 @@ describe("FileMentionMenu", () => {
     expect(screen.getByRole("option", { selected: true }).textContent).toContain("Button.tsx");
   });
 
+  test("tells same-name directory entries apart by sight and by accessible name", () => {
+    const tools = (projectId: string) => ({
+      filename: "Tools",
+      relativePath: "",
+      project: {
+        key: `["bk_s","project","${projectId}"]`,
+        name: "Tools",
+        machines: [{ name: "Studio", nodeId: "bk_s" }],
+        hint: `project ${projectId}`,
+      },
+    });
+    const build = (id: string, branch: string, hint?: string) => ({
+      filename: "Tools",
+      relativePath: "",
+      environment: {
+        id,
+        name: "Tools",
+        branch,
+        nodeId: "bk_s",
+        nodeName: "Studio",
+        project: { key: "k", name: "Tools" },
+        ...(hint ? { hint } : {}),
+      },
+    });
+    const rows = [
+      tools("a"),
+      tools("b"),
+      build("w1", "main", "id w1"),
+      build("w2", "main", "id w2"),
+      build("w3", "fix/x"),
+      {
+        ...build("w4", "old"),
+        environment: { ...build("w4", "old").environment, status: "unconfirmed" as const },
+      },
+    ];
+    render(
+      <FileMentionMenu
+        homeDirectory
+        files={rows}
+        selectedIndex={0}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.getAttribute("aria-label"))).toEqual([
+      "Project Tools on Studio (project a)",
+      "Project Tools on Studio (project b)",
+      "Environment Tools in Tools on Studio (branch main, id w1)",
+      "Environment Tools in Tools on Studio (branch main, id w2)",
+      "Environment Tools in Tools on Studio (branch fix/x)",
+      "Environment Tools in Tools on Studio (branch old, last known)",
+    ]);
+    expect(options.map((option) => option.textContent)).toEqual([
+      "ToolsStudio · project a",
+      "ToolsStudio · project b",
+      "ToolsTools · Studio · main · id w1",
+      "ToolsTools · Studio · main · id w2",
+      "ToolsTools · Studio · fix/x",
+      "ToolsTools · Studio · old · last known",
+    ]);
+  });
+
   test("selects a file on left mouse down without waiting for blur-prone click", () => {
     const onSelect = mock(() => {});
 

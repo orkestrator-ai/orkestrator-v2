@@ -375,13 +375,15 @@ function areMentionsEqual(a: FileMention[], b: FileMention[]): boolean {
       mention.filename === other.filename &&
       mention.relativePath === other.relativePath &&
       mention.start === other.start &&
-      mention.project?.key === other.project?.key &&
-      mention.environment?.project?.key === other.environment?.project?.key &&
-      mention.environment?.id === other.environment?.id &&
-      mention.environment?.nodeId === other.environment?.nodeId &&
-      mention.environment?.nodeName === other.environment?.nodeName
+      // Every field a chip's identity or title (`mentionLabel`) reads.
+      sameDirectoryTarget(mention.project, other.project) &&
+      sameDirectoryTarget(mention.environment, other.environment)
     );
   });
+}
+
+function sameDirectoryTarget(a: object | undefined, b: object | undefined): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
 function focusEditableElement(element: HTMLElement): void {

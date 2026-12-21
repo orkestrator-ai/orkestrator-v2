@@ -161,13 +161,17 @@ export interface FeaturePlan {
  * service passes its own node's client; the named exports below are this
  * over the window's command scope.
  */
-export function createKanbanApi(client: BackendClient) {
+export function createKanbanApi(
+  client: BackendClient,
+  /** Tests replace the chunk load to prove a failed one is retried. */
+  loadSync: typeof loadTicketSync = loadTicketSync,
+) {
   // The two file reads are in the `files` domain (plan item 7002).
   const filesDomain = () => files(client);
   // Tickets, notes, feature plans and planning: the `kanban` domain (plan item
   // 7008), picked per call so a reconnect to another build picks again.
   const domain = () => kanban(client);
-  const sync = lazyDomainApi(client, loadTicketSync);
+  const sync = lazyDomainApi(client, loadSync);
 
   /** Read a binary file from the local filesystem as base64 */
   async function readFileBase64(path: string): Promise<string> {

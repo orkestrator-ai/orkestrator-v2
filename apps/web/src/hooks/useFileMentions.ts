@@ -7,6 +7,7 @@ import {
   describeProjectMention,
   isEnvironmentMention,
   isProjectMention,
+  mentionCandidateKey,
 } from "@/lib/chat/environment-mentions";
 
 interface UseFileMentionsOptions {
@@ -25,7 +26,10 @@ interface UseFileMentionsReturn {
   isMenuOpen: boolean;
   /** Current search query (text after @) */
   searchQuery: string;
-  /** Selected index in menu for keyboard navigation */
+  /**
+   * Selected index in menu for keyboard navigation; -1 when the row the user
+   * moved to has left the list, so nothing is selected until they choose again.
+   */
   selectedIndex: number;
   /** Filtered file candidates */
   filteredFiles: FileCandidate[];
@@ -66,7 +70,14 @@ export function useFileMentions({
   const isMenuOpen = openState?.open ?? internalOpen;
   const setIsMenuOpen = openState?.setOpen ?? setInternalOpen;
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  // `key` names the row the user moved to, so a live update to the list (a
+  // machine reconnecting, a new matching project) cannot slide another row
+  // under the highlight. `null` keeps the first row as the default.
+  const [selection, setSelection] = useState<{ index: number; key: string | null }>({
+    index: 0,
+    key: null,
+  });
+  const resetSelection = useCallback(() => setSelection({ index: 0, key: null }), []);
   const activeTriggerStart = useRef<number | null>(null);
   const acceptedTrigger = useRef<{ start: number; token: string } | null>(null);
 
@@ -79,9 +90,9 @@ export function useFileMentions({
           : null;
       setIsMenuOpen(false);
       setSearchQuery("");
-      setSelectedIndex(0);
+      resetSelection();
     },
-    [setIsMenuOpen],
+    [resetSelection, setIsMenuOpen],
   );
 
   const handleMenuKey = useCallback((event: React.KeyboardEvent) => {
@@ -95,11 +106,24 @@ export function useFileMentions({
     return searchFiles(searchQuery, maxResults);
   }, [isMenuOpen, searchQuery, searchFiles, maxResults]);
 
-  // Reset selected index when filtered files change
+  // Follow the chosen row when the list changes; clamp only the default.
   const safeSelectedIndex = useMemo(() => {
     if (filteredFiles.length === 0) return 0;
-    return Math.min(selectedIndex, filteredFiles.length - 1);
-  }, [selectedIndex, filteredFiles.length]);
+    if (selection.key !== null) {
+      const { index, key } = selection;
+      if (filteredFiles[index] && mentionCandidateKey(filteredFiles[index]) === key) return index;
+      return filteredFiles.findIndex((file) => mentionCandidateKey(file) === key);
+    }
+    return Math.min(selection.index, filteredFiles.length - 1);
+  }, [selection, filteredFiles]);
+
+  const select = useCallback(
+    (index: number) => {
+      const file = filteredFiles[index];
+      setSelection({ index, key: file ? mentionCandidateKey(file) : null });
+    },
+    [filteredFiles],
+  );
 
   /**
    * Detect @ trigger at cursor position.
@@ -124,7 +148,7 @@ export function useFileMentions({
         ) {
           setIsMenuOpen(false);
           setSearchQuery("");
-          setSelectedIndex(0);
+          resetSelection();
           return;
         }
 
@@ -134,7 +158,7 @@ export function useFileMentions({
         setIsMenuOpen(true);
         // Reset selection when query changes
         if (query !== searchQuery) {
-          setSelectedIndex(0);
+          resetSelection();
         }
       } else {
         // No @ trigger - close menu
@@ -144,7 +168,7 @@ export function useFileMentions({
         setSearchQuery("");
       }
     },
-    [searchQuery, setIsMenuOpen],
+    [resetSelection, searchQuery, setIsMenuOpen],
   );
 
   /**
@@ -161,13 +185,13 @@ export function useFileMentions({
         case "ArrowDown":
           handleMenuKey(event);
           if (filteredFiles.length === 0) return true;
-          setSelectedIndex((prev) => (prev + 1) % filteredFiles.length);
+          select(safeSelectedIndex < 0 ? 0 : (safeSelectedIndex + 1) % filteredFiles.length);
           return true;
 
         case "ArrowUp":
           handleMenuKey(event);
           if (filteredFiles.length === 0) return true;
-          setSelectedIndex((prev) => (prev === 0 ? filteredFiles.length - 1 : prev - 1));
+          select(safeSelectedIndex <= 0 ? filteredFiles.length - 1 : safeSelectedIndex - 1);
           return true;
 
         case "Tab":
@@ -177,6 +201,11 @@ export function useFileMentions({
             if (event.key === "Enter") onEmptyEnter?.();
             return true;
           }
+          if (safeSelectedIndex < 0) {
+            // The chosen row is gone: show the first one and let the user decide.
+            resetSelection();
+            return true;
+          }
           const selectedFile = filteredFiles[safeSelectedIndex] ?? filteredFiles[0]!;
           closeMenu({ suppressReopenFor: selectedFile.filename });
           onSelect(selectedFile);
@@ -184,7 +213,7 @@ export function useFileMentions({
 
         case " ":
         case "Spacebar":
-          if (filteredFiles.length === 0) {
+          if (filteredFiles.length === 0 || safeSelectedIndex < 0) {
             closeMenu();
             return false;
           }
@@ -202,7 +231,16 @@ export function useFileMentions({
 
       return false;
     },
-    [closeMenu, filteredFiles, handleMenuKey, isMenuOpen, safeSelectedIndex, onEmptyEnter],
+    [
+      closeMenu,
+      filteredFiles,
+      handleMenuKey,
+      isMenuOpen,
+      onEmptyEnter,
+      resetSelection,
+      safeSelectedIndex,
+      select,
+    ],
   );
 
   const serializeForLLM = serializeMentionsForLLM;
@@ -216,7 +254,7 @@ export function useFileMentions({
     handleCursorChange,
     handleKeyDown,
     closeMenu,
-    setSelectedIndex,
+    setSelectedIndex: select,
     serializeForLLM,
     createMention,
   };

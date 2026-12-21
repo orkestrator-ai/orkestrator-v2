@@ -1,6 +1,10 @@
 import { useEffect, useRef } from "react";
 import { Box, Folder, GitFork } from "lucide-react";
-import { mentionLabel } from "@/lib/chat/environment-mentions";
+import {
+  directoryMentionDetail,
+  mentionCandidateKey,
+  mentionLabel,
+} from "@/lib/chat/environment-mentions";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { FileIcon } from "@/components/files-panel/FileIcon";
@@ -82,11 +86,8 @@ function FileMentionPopup({
   const renderOption = (file: FileCandidate, index: number) => {
     const isSelected = index === selectedIndex;
     const { project, environment } = file;
-    const directoryDetail = project
-      ? project.machines.map((machine) => machine.name).join(", ")
-      : environment?.project
-        ? [environment.project.name, environment.nodeName].join(" · ")
-        : undefined;
+    // Machines, branch and, where two rows would read the same, a short id.
+    const directoryDetail = directoryMentionDetail(file);
     const lastSlashIndex = file.relativePath.lastIndexOf("/");
     const detail = environment
       ? [environment.branch, environment.nodeName].filter(Boolean).join(" · ")
@@ -96,13 +97,7 @@ function FileMentionPopup({
 
     return (
       <button
-        key={
-          project
-            ? `project:${project.key}`
-            : environment
-              ? `environment:${environment.nodeId ?? ""}:${environment.id}`
-              : file.relativePath
-        }
+        key={mentionCandidateKey(file)}
         ref={isSelected ? selectedRef : undefined}
         role="option"
         aria-selected={isSelected}

@@ -46,6 +46,8 @@ import {
   useAgentModelFavorites,
 } from "@/hooks/useAgentModelFavorites";
 import { useComposerFileMentions } from "@/hooks/useComposerFileMentions";
+import { useHomeMentionSerializer } from "@/hooks/useHomeMentionDirectory";
+import { isDirectoryMention } from "@/lib/chat/environment-mentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
 import { useNativeComposeBarPaste } from "@/hooks/useNativeComposeBarPaste";
@@ -746,7 +748,6 @@ export function UnassignedNativeAgentComposer({
     handleCursorChange: detectFileMention,
     handleKeyDown: handleFileMentionKeyDown,
     closeMenu: closeFileMentionMenu,
-    serializeForLLM,
     createMention,
   } = useComposerFileMentions(containerId, worktreePath, {
     projectId: envProjectId ?? projectId,
@@ -754,6 +755,10 @@ export function UnassignedNativeAgentComposer({
     homeDirectory: mentionHomeDirectory,
     excludeEnvironmentId: environmentId,
   });
+  // Project and worker chips are sent as the home directory has them now.
+  const serializeForLLM = useHomeMentionSerializer(
+    mentionHomeDirectory && draft.mentions.some(isDirectoryMention),
+  );
   const platformModels = models.filter((model) => model.platform === platform);
   const configuredModel = configured.model
     ? models.find((model) => model.platform === platform && model.id === configured.model)

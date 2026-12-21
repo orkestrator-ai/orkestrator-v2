@@ -11,6 +11,41 @@ test "$(id -un)" = bun
 test "$(bun --version)" = "$(jq -er .version /opt/seed/bun-pins.json)"
 test -w "$HOME"
 mountpoint -q "$HOME"
+for tool in xz unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait playwright; do
+  command -v "$tool" >/dev/null
+done
+if sudo -n true 2>/dev/null; then exit 1; fi
+test "$LANG" = en_US.UTF-8
+test "$LANGUAGE" = en_US:en
+test "$LC_ALL" = en_US.UTF-8
+test "$(locale charmap)" = UTF-8
+test "$(locale -k territory)" = 'territory="United States"'
+NODE_PATH=/opt/playwright/node_modules node /usr/local/share/verify-playwright.cjs
+mise --version
+test "$MISE_SELF_UPDATE_AVAILABLE" = false
+(
+  workspace=$(mktemp -d "$HOME/project.XXXXXX")
+  cd "$workspace"
+  cat >mise.toml <<TOML
+[tools]
+bun = "$(bun --version)"
+[env]
+WORKER_MISE_SMOKE = "trusted"
+[tasks.install]
+run = 'bun --version > installed'
+TOML
+  mise trust
+  mise install
+  mise run install
+  test "$(cat installed)" = "$(bun --version)"
+  test "$(readlink -f "$(mise which bun)")" = /usr/local/bin/bun
+  zsh -ic 'typeset -f _mise_hook >/dev/null && test "$WORKER_MISE_SMOKE" = trusted && test "$STARSHIP_SHELL" = zsh'
+  # A separate checkout must not inherit the first checkout's trust.
+  cd "$(mktemp -d "$HOME/other.XXXXXX")"
+  printf '%s\n' '[env]' 'WORKER_MISE_SMOKE = "untrusted"' >mise.toml
+  zsh -ic 'test -z "$WORKER_MISE_SMOKE"' </dev/null
+)
+echo 'Local setup, scoped mise trust, shell tools, locale and Chromium verified'
 test ! -u /usr/bin/newuidmap
 test ! -u /usr/bin/newgidmap
 test "$(getcap /usr/bin/newuidmap)" = "/usr/bin/newuidmap cap_setuid=ep"

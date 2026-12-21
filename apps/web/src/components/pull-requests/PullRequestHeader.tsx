@@ -405,7 +405,11 @@ function PullRequestActionsMenu({
           <MoreHorizontal className="size-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
+      <DropdownMenuContent
+        align="end"
+        collisionPadding={8}
+        className="w-max max-w-(--radix-dropdown-menu-content-available-width)"
+      >
         <DropdownMenuItem onSelect={() => openExternal(url)}>
           <ExternalLink />
           Open on GitHub
@@ -416,7 +420,10 @@ function PullRequestActionsMenu({
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void copyToClipboard(checkout, "Checkout command")}>
           <Terminal />
-          Copy <span className="font-mono text-xs">{checkout}</span>
+          Copy{" "}
+          <span className="truncate font-mono text-xs" title={checkout}>
+            {checkout}
+          </span>
         </DropdownMenuItem>
         {detail && detail.state === "open" && canChangeState && (
           <>

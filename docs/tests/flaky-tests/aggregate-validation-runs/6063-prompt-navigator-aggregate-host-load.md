@@ -417,3 +417,22 @@ narrowing passed 72/72 at two workers.
 - **Rerun:** the runner's complete-owner retry passed alone in 213 ms.
 - **Status:** stays `open`; the branch changed only pull request viewer
   code, and no CLI code or test changed.
+
+## Recurrence (2026-12-21): More actions menu review fixes
+
+- **Base:** `a9a1a2851e6613c70f0ab706254082b27a2905c5`;
+  `mise run flaky:recurrence -- 6063 --base a9a1a2851e6613c70f0ab706254082b27a2905c5`
+  reported the case open and asked for this entry.
+- **Command:** `mise run test:logged -- --name review-default-tests -- mise run test`
+  at `2d5fffb61` on macOS, default workers. Every other group passed; the
+  contention-sensitive root node-only group reported 111 passes and 1 failure
+  across 5 files.
+- **Failure:** `activity sweep bridge ownership > readiness timeout reaps the
+  child and removes copied credentials (ignores TERM: true)`
+  (`tests/unit/activity-sweep-bridge.test.ts:111`) failed at 130.33 ms when
+  `process.kill(-child.pid, "SIGKILL")` returned `EPERM`.
+- **Rerun:** the runner's complete-owner retry passed alone with five passes
+  in 102 ms. Logs are under `orkestrator-test-run.2T5QZ1` in the host
+  temporary directory.
+- **Status:** stays `open`; the branch changed only the pull request header
+  menu and its browser test, and no activity-sweep code or test changed.

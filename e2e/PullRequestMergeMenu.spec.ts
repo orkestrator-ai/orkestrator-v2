@@ -145,3 +145,41 @@ test("on a 320px screen the menu shrinks and ellipsizes the branch explanation",
   await expect(explanation).toHaveAttribute("title", reason);
   await preview(page, testInfo, "narrow-320");
 });
+
+test("on a 320px screen More actions shrinks to the viewport and ellipsizes the checkout command inside the menu", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const menu = await openMenu(page, "", "More actions");
+  const command = "gh pr checkout 42 --repo acme/widget-dashboard";
+  const item = menu.getByRole("menuitem", { name: `Copy ${command}` });
+  const text = item.getByText(command);
+  const box = await menuBox(menu);
+  expect(box.width).toBe(320 - 2 * COLLISION_PADDING);
+  expect(box.left).toBeGreaterThanOrEqual(COLLISION_PADDING - 1);
+  expect(box.right).toBeLessThanOrEqual(320 - COLLISION_PADDING + 1);
+
+  // The command really is too long here, so the span itself must shrink and
+  // ellipsize rather than run past the row and be clipped by the menu.
+  const line = await lineOf(text);
+  expect(line).toEqual({ singleLine: true, ellipsis: true, overflows: true });
+  const bounds = await text.evaluate((node) => {
+    const span = node.getBoundingClientRect();
+    const row = node.closest('[role="menuitem"]')!;
+    const rowRect = row.getBoundingClientRect();
+    const rowPaddingRight = Number.parseFloat(getComputedStyle(row).paddingRight);
+    const menuRect = node.closest('[role="menu"]')!.getBoundingClientRect();
+    return {
+      spanRight: span.right,
+      rowContentRight: rowRect.right - rowPaddingRight,
+      rowRight: rowRect.right,
+      menuRight: menuRect.right,
+    };
+  });
+  expect(bounds.spanRight).toBeLessThanOrEqual(bounds.rowContentRight + 1);
+  expect(bounds.rowRight).toBeLessThanOrEqual(bounds.menuRight + 1);
+  // The full command is still in the DOM, the title and the accessible name.
+  await expect(text).toHaveText(command);
+  await expect(text).toHaveAttribute("title", command);
+  await preview(page, testInfo, "more-actions-narrow-320");
+});

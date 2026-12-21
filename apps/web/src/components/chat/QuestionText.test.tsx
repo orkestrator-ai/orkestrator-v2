@@ -10,7 +10,7 @@ describe("QuestionText", () => {
     const text = "# Not a heading\n- *not* a list\n\n**still literal**";
     const { container } = renderInAppCommandScope(<QuestionText text={text} />);
     expect(container.textContent).toBe(text);
-    expect(container.querySelector("h1, ul, li, em, strong")).toBeNull();
+    expect(container.querySelector("h1, ul, li, em, strong") === null).toBe(true);
     expect(container.querySelector("span")?.className).toContain("whitespace-pre-wrap");
   });
 
@@ -26,7 +26,7 @@ describe("QuestionText", () => {
       "Is `pwd` right? ![remote](https://example.com/track.png) ![local](./shot.png) " +
       "![abs](/workspace/shot.png) [link](https://example.com)\n```sh\npwd\n```";
     const { container } = renderInAppCommandScope(<QuestionText text={text} />);
-    expect(container.querySelector("img, a, video, audio, source")).toBeNull();
+    expect(container.querySelector("img, a, video, audio, source") === null).toBe(true);
     expect(container.textContent).toContain("![remote](https://example.com/track.png)");
     expect(container.textContent).toContain("![abs](/workspace/shot.png)");
     expect(container.querySelector("pre code")?.textContent).toBe("pwd");
@@ -44,7 +44,7 @@ describe("QuestionText", () => {
     const { container } = renderInAppCommandScope(
       <QuestionText text={"Run `this`?\n```sh\nls\n```"} />,
     );
-    expect(container.querySelector("[data-agent-chat-search-content]")).toBeNull();
+    expect(container.querySelector("[data-agent-chat-search-content]") === null).toBe(true);
   });
 
   test("a stable question id keeps the block's wrap and expansion across remounts", async () => {

@@ -1,5 +1,5 @@
 import { useContainerLoginScope } from "@/hooks/useContainerLoginScope";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { Check, KeyRound, Loader2, LogIn, RefreshCw, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AgentAccountLoginPanel } from "@/components/settings/AgentAccountLoginPanel";
@@ -9,6 +9,15 @@ import { agentAccountDisplayName, useActiveAgentAccount } from "@/hooks/useActiv
 import { useSessionMachineName } from "@/components/layout/AgentInfoAccountSection";
 import { useConfigStore } from "@/stores/configStore";
 import { CLAUDE_CONTAINER_AUTH_LOGIN_COMMAND, CLAUDE_AUTH_LOGIN_COMMAND } from "@/lib/claude-auth";
+
+/** How often a verified follow-up asks whether the container has the new login. */
+export const FOLLOW_UP_VERIFY_POLL_MS = 3_000;
+/**
+ * How long it keeps asking. A shared container receives a machine login on
+ * the next login-watcher pass (up to a minute) and then needs its idle bridge
+ * replaced, so a single read straight after sign-in is usually too early.
+ */
+export const FOLLOW_UP_VERIFY_TIMEOUT_MS = 3 * 60_000;
 
 interface ClaudeAuthRecoveryCardProps {
   platform?: "claude" | "codex";
@@ -86,30 +95,58 @@ export function ClaudeAuthRecoveryCard({
   const followsUpAutomatically = Boolean(
     followUp && signedIn && signInOperation && startedOperation === signInOperation,
   );
-  const [unconfirmed, setUnconfirmed] = useState(false);
+  // The sign-in whose follow-up gave up waiting for the container. Tied to the
+  // operation, so a new sign-in starts with the promise of a retry again.
+  const [unconfirmedOperation, setUnconfirmedOperation] = useState<string | undefined>(undefined);
+  const unconfirmed = Boolean(signInOperation) && unconfirmedOperation === signInOperation;
+  // The sign-in whose follow-up already ran, gave up, or was taken over by a
+  // manual retry. At most one automatic retry per sign-in.
   const followedOperation = useRef<string | undefined>(undefined);
+  // The latest retry and check, read without restarting the verification every
+  // time the caller renders a new `afterSignIn`.
+  const runFollowUp = useEffectEvent(() => followUp?.run());
+  const verifyFollowUp = useEffectEvent(() => followUp?.verify?.() ?? Promise.resolve(true));
+  const verifies = Boolean(followUp?.verify);
   useEffect(() => {
-    if (!followsUpAutomatically || !followUp || !signInOperation) return;
+    if (!followsUpAutomatically || !signInOperation) return;
     if (followedOperation.current === signInOperation) return;
-    if (!followUp.verify) {
+    if (!verifies) {
       followedOperation.current = signInOperation;
-      followUp.run();
+      runFollowUp();
       return;
     }
+    // Ask until the container confirms the login, or until the deadline: the
+    // first read usually comes before the container has received it.
     let active = true;
-    void followUp
-      .verify()
-      .catch(() => false)
-      .then((ready) => {
-        if (!active || followedOperation.current === signInOperation) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = Date.now() + FOLLOW_UP_VERIFY_TIMEOUT_MS;
+    const current = () => active && followedOperation.current !== signInOperation;
+    const attempt = async () => {
+      const ready = await verifyFollowUp().catch(() => false);
+      if (!current()) return;
+      if (ready) {
         followedOperation.current = signInOperation;
-        if (ready) followUp.run();
-        else setUnconfirmed(true);
-      });
+        runFollowUp();
+        return;
+      }
+      if (Date.now() >= deadline) {
+        followedOperation.current = signInOperation;
+        setUnconfirmedOperation(signInOperation);
+        return;
+      }
+      timer = setTimeout(() => void attempt(), FOLLOW_UP_VERIFY_POLL_MS);
+    };
+    void attempt();
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [followUp, followsUpAutomatically, signInOperation]);
+  }, [followsUpAutomatically, signInOperation, verifies]);
+  const retryNow = () => {
+    // A manual retry after this sign-in replaces its automatic one.
+    if (followsUpAutomatically && signInOperation) followedOperation.current = signInOperation;
+    afterSignIn?.run();
+  };
   // The login being renewed is this machine's; with several machines, say which.
   const machineName = useSessionMachineName();
   // The sign-in renews the machine's active account, so the card names it. A
@@ -280,7 +317,7 @@ export function ClaudeAuthRecoveryCard({
               variant="ghost"
               className="gap-2"
               disabled={afterSignIn.disabled}
-              onClick={afterSignIn.run}
+              onClick={retryNow}
             >
               <RefreshCw aria-hidden="true" className="size-4" />
               {afterSignIn.pending ? "Retrying…" : afterSignIn.label}

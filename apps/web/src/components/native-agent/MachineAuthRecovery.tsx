@@ -18,6 +18,9 @@ type Retry = {
   error?: string | null;
   pending?: boolean;
 };
+/** The card reports successes only; other settled results need no refresh here. */
+const ignoreSettledResult = () => undefined;
+
 export function MachineAuthRecovery({
   platform,
   containerId,
@@ -34,8 +37,12 @@ export function MachineAuthRecovery({
   const { scope } = useScopesWithCommandFallback();
   const name = useSessionMachineName();
   const machine = scope.role === "command" ? null : scope.nodeId;
+  // Only a login that succeeded while this card was shown: a failed or
+  // cancelled attempt, or a success the machine held before the refusal, did
+  // not change anything this container is waiting for.
   const [updated, setUpdated] = useState(false);
   const markUpdated = useCallback(() => setUpdated(true), []);
+  const clearUpdated = useCallback(() => setUpdated(false), []);
   const [since] = useState(() => new Date().toISOString());
   if (platform === "codex" || platform === "claude")
     return (
@@ -71,7 +78,9 @@ export function MachineAuthRecovery({
           <HostProviderSignIn
             platform={platform}
             status={{ state: "needs-auth" }}
-            onChange={markUpdated}
+            onChange={ignoreSettledResult}
+            onSucceeded={markUpdated}
+            onAttemptStart={clearUpdated}
           />
         ) : (
           <Button size="sm" onClick={() => requestGlobalSettings("opencode", machine)}>

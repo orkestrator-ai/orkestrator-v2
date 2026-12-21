@@ -338,7 +338,23 @@ A refusal during a turn places recovery in the transcript. A readiness lock
 before the first turn keeps it above the composer. A successful machine login
 does not prove that replaying a prompt is safe. For Codex the user resends
 the message. A pipeline retry initiated by the Codex card checks for a
-signed-in bridge with no pending login first.
+signed-in bridge with no pending login first. It asks every few seconds
+(`FOLLOW_UP_VERIFY_POLL_MS`) for up to three minutes
+(`FOLLOW_UP_VERIFY_TIMEOUT_MS`), because the container receives the login on
+the next watcher pass, and retries at most once per sign-in. Pressing Retry
+after the sign-in replaces the automatic retry. When the container never
+confirms, the card says so and leaves the retry to the button; a new sign-in
+promises the automatic retry again. The Grok and Pi cards report that the
+machine login changed only for a sign-in that succeeded while the card was
+shown, never for a failed attempt or a success the machine held before.
+
+Claude counts as isolated in every container while the owning machine's
+`useHostClaudeCredentials` is off (`useContainerLoginScope`), so Agent Info
+shows the container's terminal sign-in rather than the machine's.
+
+A Cursor bridge start in a container that does not share Cursor removes the
+API key and SDK credential an earlier start delivered
+(`deliverContainerCursorCredentials`), rather than only skipping the write.
 
 ## Sign-in readiness
 

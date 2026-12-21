@@ -50,6 +50,11 @@ const ON_DEMAND_MODULES = [
   "components/layout/NonTargetBranchConfirmation.tsx",
   "components/layout/OpenFileSearchDialog.tsx",
   "components/launch/AgentLaunchDialog.tsx",
+  // Confirmation dialogs behind a menu choice share the shell features' chunk.
+  "components/RestartBackendDialog.tsx",
+  "components/projects/AddToFolderDialog.tsx",
+  "components/projects/DeleteProjectDialog.tsx",
+  "components/sidebar/BulkRestartDialog.tsx",
   // Add project and its GitHub picker share the shell features' lazy chunk.
   "components/projects/AddProjectDialog.tsx",
   "components/projects/GitHubRepositoryPicker.tsx",
@@ -178,6 +183,14 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-account-platforms.ts` took the accounts module off the startup path
  * (measured with the home-delegation branch it was repaired on, on main at
  * 319aa7682: 888 modules and 7,609,902 bytes).
+ * Main at 689ae27c2 measured 892 modules and 7,657,366 bytes with the inline
+ * question dismissal branch, over both: the window alert observer and its
+ * store (`AlertObserver.tsx`, `alertsStore.ts`, about 30 KB) watch from
+ * startup, and the restart confirmations joined the sidebar eagerly. Loading
+ * the delete project, add to folder, restart backend and bulk restart
+ * confirmations with the on-demand shell features
+ * (`LazyConfirmationDialogs.tsx`) left 889 modules and 7,641,567 bytes under
+ * the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 

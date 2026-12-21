@@ -40,7 +40,6 @@ import { SortableProjectFolder } from "./SortableProjectFolder";
 import { SidebarRootDropZone } from "./SidebarRootDropZone";
 import { LazyAddProjectDialog } from "@/components/projects/LazyAddProjectDialog";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
-import { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
 import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import { toast } from "sonner";
 import {
@@ -100,7 +99,10 @@ import {
   isSelectedEnvironmentReachable,
   type SelectedEnvironment,
 } from "@/lib/federation/selected-environments";
-import { BulkRestartDialog } from "./BulkRestartDialog";
+import {
+  LazyAddToFolderDialog,
+  LazyBulkRestartDialog,
+} from "@/components/layout/LazyConfirmationDialogs";
 import { applySidebarModifierSelection } from "@/lib/sidebar-selection";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import {
@@ -1604,7 +1606,7 @@ export function HierarchicalSidebar() {
       />
 
       {/* Add to Folder Dialog */}
-      <AddToFolderDialog
+      <LazyAddToFolderDialog
         open={folderDialogProject !== null}
         onOpenChange={(open) => {
           if (!open) setFolderDialogProjectId(null);
@@ -1630,7 +1632,7 @@ export function HierarchicalSidebar() {
       />
 
       {bulkRestartTargets && (
-        <BulkRestartDialog
+        <LazyBulkRestartDialog
           targets={bulkRestartTargets}
           showMachines={bulkRestartTargets.some((entry) => entry.remote)}
           thisMachineName={boundMachineView?.name}

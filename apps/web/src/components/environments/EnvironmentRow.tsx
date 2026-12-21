@@ -8,7 +8,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { RestartBackendDialog } from "@/components/RestartBackendDialog";
+import { LazyRestartBackendDialog } from "@/components/layout/LazyConfirmationDialogs";
 import { toast } from "sonner";
 import {
   Container,
@@ -906,7 +906,7 @@ export function EnvironmentRow({
         </ContextMenuContent>
       </ContextMenu>
       {restartOpen && (
-        <RestartBackendDialog
+        <LazyRestartBackendDialog
           name={model.displayName}
           machine={facts.machine?.name}
           target={model.isLocal ? "local" : "container"}

@@ -1,4 +1,4 @@
-import { type TicketPriority } from "@orkestrator/protocol/ticket-priority";
+import type { TicketPriority } from "@orkestrator/protocol/ticket-priority";
 import type {
   FeaturePlanningKind,
   FeaturePlanningRecord,
@@ -16,14 +16,14 @@ import type {
 } from "@orkestrator/protocol/ticket-sync";
 import { files } from "@/lib/node-scope/domains/files";
 import { asKanbanModel, kanban } from "@/lib/node-scope/domains/kanban";
-import { ticketSyncClient } from "@orkestrator/protocol/contract/domains/ticket-sync";
-import { domainApi } from "@/lib/node-scope/domains/domain-api";
+import { lazyDomainApi } from "@/lib/node-scope/domains/lazy-domain-api";
 import { commandBackendClient, type BackendClient } from "./client";
 import { conditionalListRead } from "./conditional-list-read";
 import type { ConditionalListRead, ListRevisionKnowledge } from "./projects-environments";
-/** PR detection result containing URL, state, and merge conflict status */
 
-// --- File System Utilities ---
+// The shell imports this facade. Load the sync schemas when a board needs them.
+const loadTicketSync = async () =>
+  (await import("@orkestrator/protocol/contract/domains/ticket-sync")).ticketSyncClient;
 
 // --- Kanban commands ---
 
@@ -167,6 +167,7 @@ export function createKanbanApi(client: BackendClient) {
   // Tickets, notes, feature plans and planning: the `kanban` domain (plan item
   // 7008), picked per call so a reconnect to another build picks again.
   const domain = () => kanban(client);
+  const sync = lazyDomainApi(client, loadTicketSync);
 
   /** Read a binary file from the local filesystem as base64 */
   async function readFileBase64(path: string): Promise<string> {
@@ -181,9 +182,7 @@ export function createKanbanApi(client: BackendClient) {
   async function getTicketSyncStatus(projectId: string): Promise<TicketSyncStatusResult> {
     // The board's read in the `ticket-sync` domain (its nodes and conflicts
     // decode as unknown; `TicketSyncStatusResult` is the shape they carry).
-    return asKanbanModel<TicketSyncStatusResult>(
-      domainApi(client, ticketSyncClient).status({ projectId }),
-    );
+    return asKanbanModel<TicketSyncStatusResult>(sync.status({ projectId }));
   }
 
   /**
@@ -191,9 +190,7 @@ export function createKanbanApi(client: BackendClient) {
    * tickets Share would send, and the copy that syncs when this one does not.
    */
   async function getTicketSyncLeafStatus(projectId: string): Promise<TicketSyncLeafStatus> {
-    return asKanbanModel<TicketSyncLeafStatus>(
-      domainApi(client, ticketSyncClient).leafStatus({ projectId }),
-    );
+    return asKanbanModel<TicketSyncLeafStatus>(sync.leafStatus({ projectId }));
   }
 
   /** Leaf: send tickets made before sync (or all of them) to the command node. */
@@ -201,7 +198,7 @@ export function createKanbanApi(client: BackendClient) {
     projectId: string,
     taskIds?: string[],
   ): Promise<{ shared: number }> {
-    return domainApi(client, ticketSyncClient).share({
+    return sync.share({
       projectId,
       ...(taskIds ? { taskIds } : {}),
     });
@@ -212,7 +209,7 @@ export function createKanbanApi(client: BackendClient) {
     projectId: string,
     ids?: string[],
   ): Promise<{ dismissed: number; remaining: number }> {
-    return domainApi(client, ticketSyncClient).dismissConflicts({
+    return sync.dismissConflicts({
       projectId,
       ...(ids ? { ids } : {}),
     });

@@ -4,6 +4,8 @@ import {
   HOST_TEST_SCHEDULER_SOURCE,
   TEST_SCHEDULING_POLICY_SOURCE,
   hasValidationRunNowRequest,
+  VALIDATION_RUN_NOW_MS,
+  VALIDATION_RUN_NOW_STARTUP_MS,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
@@ -1022,9 +1024,13 @@ async function main() {
         return refuseRunNow("This validation runner does not support Run. The command is still queued.");
       }
       const epoch = admission().epoch;
-      const expiresAt = Date.now() + 5000;
-      // Readers see a complete request or none. A stale request cannot apply
-      // to the next cooperative group or after the control wait expires.
+      const confirmBy = Date.now() + ${VALIDATION_RUN_NOW_MS};
+      // A startup request (epoch zero) outlives the confirmation: the worker
+      // starts the command at once, but a cooperative suite reaches its first
+      // host admission only after its own setup. Readers see a complete
+      // request or none. A request cannot apply to a later cooperative group:
+      // epoch zero covers only the first, and positive epochs one queue wait.
+      const expiresAt = epoch === 0 ? Date.now() + ${VALIDATION_RUN_NOW_STARTUP_MS} : confirmBy;
       const request = path.join(directory, "scheduler-" + index + ".json${VALIDATION_RUN_NOW_SUFFIX}");
       const temp = request + "." + process.pid;
       fs.writeFileSync(temp, epoch + ":" + expiresAt, { mode: 0o600, flag: "wx" });
@@ -1032,11 +1038,13 @@ async function main() {
       finally { fs.rmSync(temp, { force: true }); }
       const waiting = () => active() && status() === "queued" &&
         !(epoch > 0 && admission()?.acceptedEpoch === epoch);
-      while (waiting() && Date.now() < expiresAt + 750) {
+      while (waiting() && Date.now() < confirmBy + 750) {
         await new Promise(resolve => setTimeout(resolve, 100));
         current = readRecord();
       }
       if (waiting()) {
+        // A refused Run must not start the command later on its own.
+        fs.rmSync(request, { force: true });
         return refuseRunNow("Run could not confirm admission. The command is still queued.");
       }
     }

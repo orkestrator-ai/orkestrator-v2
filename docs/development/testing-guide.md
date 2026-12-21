@@ -2326,10 +2326,15 @@ other job keeps running. Both reservations count against later automatic
 admissions. Prerequisites still apply.
 
 Run writes a short-lived request beside the command's scheduler channel
-(`scheduler-<n>.json.run-now-v2`). A cooperative suite can use a startup
-request for its first group while the request is valid. A click while the
-suite is already waiting admits one group at that queue wait. Subsequent
-groups use normal admission. A runner
+(`scheduler-<n>.json.run-now-v2`). A click while the command waits in the
+review's own queue is a startup request: it lasts up to a minute, so a
+cooperative suite that is still setting up (shell, toolchain, guard stage)
+uses it for its first group. A click while the suite is already waiting inside
+its own scheduler lasts five seconds and admits one group at that queue wait.
+Subsequent groups use normal admission. When Run admits a group past another
+complete run's suite lock, only that group overlaps it: the rest of the suite
+still waits for the lock (or another Run), even after the forced group
+finishes. A refused Run removes its request. A runner
 with an older scheduler channel reports that Run is unavailable and continues
 waiting on normal admission.
 

@@ -6,6 +6,7 @@ import { newReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import {
   createHostTestScheduler,
   HOST_TEST_SCHEDULER_SOURCE,
+  VALIDATION_RUN_NOW_MS,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "@orkestrator/protocol/node/host-test-scheduler";
 import { validationPreparation } from "./validation-service.js";
@@ -284,6 +285,84 @@ admission.close(); process.exitCode = result.status ?? 1;`,
   },
   15000,
 );
+
+test("one Run click in the local queue still forces a slow cooperative suite's first group", async () => {
+  const { root, run, git } = await cooperativeFixture(
+    [
+      command("build", "until [ -f .orkestrator/release-local ]; do sleep 0.02; done", {
+        resources: ["dist"],
+        timeoutMs: 20000,
+      }),
+      command("check", "bun cooperative.ts", {
+        resources: ["dist", "host:cooperative-gate"],
+        timeoutMs: 20000,
+      }),
+    ],
+    {
+      // Setup (shell, toolchain, a guard stage) outlasts a queue-wait Run
+      // request before the suite's first host admission.
+      "cooperative.ts": `import { createTestAdmission } from __MODULE__;
+await Bun.sleep(${VALIDATION_RUN_NOW_MS + 1000});
+const admission = createTestAdmission(import.meta.dir, process.env, console.log);
+const result = await admission.run({ name: "fixture", command: "unused", args: [], workers: 1 }, async () => ({ status: 0 }));
+admission.close(); process.exitCode = result.status ?? 1;`,
+    },
+  );
+  await writeFile(
+    path.join(root, ".orkestrator-test-scheduler.json"),
+    JSON.stringify({
+      version: 1,
+      cooperativeCommands: ["bun cooperative.ts"],
+      commandProfiles: {
+        [run.plan.commands[0]!.command]: { workers: 1, memoryMiB: 64 },
+      },
+    }),
+  );
+  git("add", ".");
+  git("commit", "-m", "bounded build reservation");
+  run.plan.headRef = git("rev-parse", "HEAD");
+  const scheduler = createHostTestScheduler({
+    directory: path.join(root, ".orkestrator", "scheduler"),
+    workers: 8,
+    memoryMiB: 8192,
+  });
+  const blocker = scheduler.enqueue({
+    owner: "b".repeat(64),
+    workers: 1,
+    memoryMiB: 1,
+    resources: scheduler.resources(scheduler.owner(root), ["host:cooperative-gate"]),
+  });
+  try {
+    await control(root, run, "start");
+    await observeUntil(
+      root,
+      run,
+      (next) =>
+        next.results[0]?.status === "running" &&
+        next.results[1]?.status === "queued" &&
+        next.results[1].queueReason?.includes("Waiting for build") === true,
+      5000,
+    );
+    await control(root, run, "run-now", {}, "check");
+    const passed = await observeUntil(
+      root,
+      run,
+      (next) => next.results[1]?.status === "passed",
+      VALIDATION_RUN_NOW_MS + 8000,
+    );
+    // It never went back to waiting, and needed no second click.
+    expect(passed.results[0]!.status).toBe("running");
+    expect(scheduler.poll(blocker).state).toBe("running");
+    await writeFile(path.join(root, ".orkestrator/release-local"), "release");
+    expect((await completed(root, run)).results.map((result) => result.status)).toEqual([
+      "passed",
+      "passed",
+    ]);
+  } finally {
+    scheduler.release(blocker);
+    scheduler.close();
+  }
+}, 30000);
 
 test.each(["current", "legacy"] as const)(
   "Run through the worker handles a %s cooperative admission channel",

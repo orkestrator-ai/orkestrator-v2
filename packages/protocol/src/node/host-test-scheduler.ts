@@ -4,7 +4,25 @@
  */
 export const VALIDATION_RUN_NOW_SUFFIX = ".run-now-v2";
 
-/** Epoch zero targets command startup, including the first cooperative admission. Positive epochs target one cooperative queue wait. */
+/** How long a Run request lasts while it waits for one cooperative queue wait. */
+export const VALIDATION_RUN_NOW_MS = 5000;
+
+/**
+ * How long a startup Run request (epoch zero) lasts. A click while a
+ * cooperative command waits in the review's local queue must still be there
+ * when the started suite reaches its first host admission, after its shell,
+ * toolchain and guard stage. It matches the worker's default first-publish
+ * allowance for a cooperative child.
+ */
+export const VALIDATION_RUN_NOW_STARTUP_MS = 60000;
+
+/**
+ * Epoch zero targets command startup, including the first cooperative
+ * admission, and may last {@link VALIDATION_RUN_NOW_STARTUP_MS}. Positive
+ * epochs target one cooperative queue wait and last
+ * {@link VALIDATION_RUN_NOW_MS}. Self-contained: the worker embeds its source,
+ * so both bounds are repeated as literals below.
+ */
 export function hasValidationRunNowRequest(
   fs: typeof import("node:fs"),
   file: string,
@@ -24,12 +42,14 @@ export function hasValidationRunNowRequest(
     const request = bytes.toString("utf8", 0, length).split(":");
     const expiresAt = Number(request[1]);
     const now = Date.now();
+    // VALIDATION_RUN_NOW_STARTUP_MS and VALIDATION_RUN_NOW_MS.
+    const lifetime = epoch === 0 ? 60000 : 5000;
     return (
       request.length === 2 &&
       request[0] === String(epoch) &&
       Number.isSafeInteger(expiresAt) &&
       expiresAt > now &&
-      expiresAt <= now + 5000
+      expiresAt <= now + lifetime
     );
   } catch {
     return false;
@@ -294,6 +314,13 @@ export function createHostTestScheduler(
         .filter((other) => aggregateJob(other) && !sameCohort(job, other))
         .map((other) => (other.cohort ? `${other.owner}:${other.cohort}` : other.id)),
     ).size;
+  // Another complete run's suite lock holds this job back. Forcing it admits
+  // this one group; it must not open the run-wide claim that would let the
+  // rest of its run overlap automatically. The claim follows once that lock
+  // is gone, as for any normally admitted group.
+  const heldByOtherSuite = (job: Job, running: Job[]) =>
+    aggregateJob(job) &&
+    running.some((other) => other.id !== job.id && aggregateJob(other) && !sameCohort(job, other));
   const claimCohort = (job: Job, running: Job[]) => {
     // Legacy tickets have only one label and do not own a run-wide claim.
     if (
@@ -504,7 +531,8 @@ export function createHostTestScheduler(
         const running = jobs().filter((candidate) => candidate.state !== "queued");
         // An older scheduler sharing this database may have granted the job
         // without creating the new cohort's run-wide claim.
-        if (job.state === "running") claimCohort(job, running);
+        // A forced group admitted past another run's suite lock gets none.
+        if (job.state === "running" && !heldByOtherSuite(job, running)) claimCohort(job, running);
         const budget = limits();
         const usedWorkers = running.reduce((sum, candidate) => sum + candidate.workers, 0);
         const usedMemory = running.reduce((sum, candidate) => sum + candidate.memory, 0);
@@ -618,8 +646,10 @@ export function createHostTestScheduler(
      * Admits one of this process's queued jobs now, at the user's request,
      * bypassing budgets and resource conflicts. It keeps its full reservation,
      * so the host may be oversubscribed until it finishes, and it still counts
-     * against later admissions like any running job. Returns whether the job
-     * is running afterwards.
+     * against later admissions like any running job. Past another complete
+     * run's suite lock it admits only this group: the rest of its run still
+     * waits for that lock or another Run. Returns whether the job is running
+     * afterwards.
      */
     forceAdmit(id: string): boolean {
       return transaction(() => {
@@ -629,7 +659,7 @@ export function createHostTestScheduler(
         if (!job) return false;
         if (job.state !== "queued") return job.state === "running";
         const running = all.filter((candidate) => candidate.state !== "queued");
-        claimCohort(job, running);
+        if (!heldByOtherSuite(job, running)) claimCohort(job, running);
         db.query("UPDATE jobs SET state='running', admitted=? WHERE id=?").run(Date.now(), id);
         const served = db
           .query<{ served: number | null }, []>("SELECT MAX(served) AS served FROM owners")

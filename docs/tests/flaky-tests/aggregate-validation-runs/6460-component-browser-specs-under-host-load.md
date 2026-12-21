@@ -343,3 +343,26 @@ passed 20 desktop cases and skipped 20 mobile cases in 3.2 minutes.
 - **Status:** stays `open`; the branch changed only the project copy dialog,
   the machine settings GitHub access form and the portable worker's Git
   failure advice, and no CloseRetention code or test changed.
+
+## Recurrence (2026-12-21) during cross-node video validation
+
+On `cross-node-video-8fa100f697d9-r1`, base `85c96015734ef0cfaa19b7f775ba2525c8e5a8bd`,
+`mise run flaky:recurrence -- 6460 --base 85c96015734ef0cfaa19b7f775ba2525c8e5a8bd`
+reported this case open.
+
+- `mise run test:logged -- --name browser --show-output -- mise run test:browser`
+  with five workers on Linux reached case 2,455 of 2,466 when the absolute
+  deadline stopped the run at 1,800.7 s. Five desktop cases in
+  `WorkflowAgents.spec.ts` and `WorkspaceBarHeight.spec.ts` lost their browser
+  at shutdown. No final pass or skip totals were printed.
+- Before shutdown, desktop `closing a OpenCode tab keeps the conversation; resume restores it and the next prompt continues it`
+  (`e2e/CloseRetention.spec.ts:327`) failed at line 400. After reload,
+  `getByText` resolved to both the `p.sr-only` answer and the visible paragraph,
+  a strict mode violation. The log gives no per-case duration.
+- `mise run test:logged -- --name retention --show-output -- env -u NODE_ENV bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --workers=1 --output=output/agent-testing/video-8fa1/CloseRetention`
+  passed the OpenCode case. Desktop `closing a Cursor tab keeps the conversation; resume restores it and the next prompt continues it`
+  hit the same duplicate match at line 400. A repeat with name `retention2`
+  and output folder `CloseRetention-repeat` gave the same result. Each run
+  had 19 passed, 20 skipped and one failed (6.1 and 3.8 minutes).
+  The provider changed between runs while the duplicate answer remained.
+  The case stays open.

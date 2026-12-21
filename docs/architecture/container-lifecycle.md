@@ -1811,9 +1811,13 @@ the probe detail. The first address that proves its identity on both networks
 becomes the snapshot's `hostAddress`. New containers and gateways get
 `--add-host host.docker.internal:<address>` (creation waits up to 45 s for
 the first check via `resolveContainerHostAddress`), so the firewall's
-host-service rule names it. Alias repair uses the selected address, or
-rewrites an old explicit loopback alias to the network gateway after a
-completed blocked verdict. During inconclusive discovery the alias is
+host-service rule names it. Alias repair uses the selected address even
+when a portable worker inherits `gateway.docker.internal` from Docker
+Desktop. In that case Desktop DNS points outside the worker. Without a
+verified address, a portable worker or rootless daemon seeing that DNS
+answer defers repair and tool access. Otherwise a completed blocked verdict
+replaces an old explicit loopback alias with the network gateway.
+During inconclusive discovery the alias is
 preserved and credential-bearing callers wait for verification or fail the
 preparation. If none answers, the verdict is `blocked` with a
 rootless remediation instead of firewall rules, which cannot help: a systemd

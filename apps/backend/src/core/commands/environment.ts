@@ -104,6 +104,7 @@ import { stopEnvironmentExecWorkers } from "../public-api/exec-control.js";
 import { promises as fs } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
+import { portableWorker } from "../portable-worker.js";
 import { lowPriorityCommand } from "../process-priority.js";
 import { spawnPty } from "../pty.js";
 import { DOCKER_LABEL_APP, DOCKER_LABEL_APP_VALUE, DOCKER_LABEL_OWNER } from "../constants.js";
@@ -2799,19 +2800,21 @@ export async function ensureContainerAgentToolsHost(
     signal,
   );
 
-  // Docker Desktop's gateway hostname is a reliable in-container signal that
-  // its special DNS is available. Older Orkestrator containers were created
-  // with an explicit host-gateway entry even on Desktop; remove that entry so
-  // host.docker.internal falls back to Desktop DNS instead of the unreachable
-  // Linux VM bridge gateway.
-  const desktopGateway = await dockerExec(
-    containerId,
-    `getent hosts ${DOCKER_DESKTOP_GATEWAY_HOST} 2>/dev/null || true`,
-    10_000,
-    undefined,
-    signal,
-  );
+  // A nested worker inherits the outer Docker Desktop DNS. Its verified
+  // RootlessKit address takes precedence, including when restoring an alias
+  // removed by an earlier backend. Only direct Desktop needs the DNS repair.
+  const desktopGateway = hostAddress
+    ? ""
+    : await dockerExec(
+        containerId,
+        `getent hosts ${DOCKER_DESKTOP_GATEWAY_HOST} 2>/dev/null || true`,
+        10_000,
+        undefined,
+        signal,
+      );
   if (parseIpTokens(desktopGateway).length > 0) {
+    // Until discovery finishes, don't send worker credentials to the outer host.
+    if (portableWorker() || (await detectDockerTopology()).rootless) return false;
     const explicitHostEntry = await dockerExec(
       containerId,
       `grep -E '^[^#]*[[:space:]]${CONTAINER_AGENT_TOOLS_HOST.replaceAll(".", "\\.")}([[:space:]]|$)' /etc/hosts 2>/dev/null || true`,

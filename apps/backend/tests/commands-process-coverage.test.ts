@@ -997,6 +997,19 @@ describe("process and platform command behavior", () => {
     expect(log).not.toContain("docker inspect --format");
   });
 
+  test("waits for worker verification when nested Docker inherits Desktop DNS", async () => {
+    process.env.FAKE_DOCKER_ROOTLESS = "1";
+    process.env.FAKE_DOCKER_DESKTOP_GATEWAY = "1";
+    process.env.FAKE_DOCKER_HOSTS_OUTPUT = "192.168.65.254 host.docker.internal\n";
+
+    expect(
+      await __testing.ensureContainerAgentToolsHost("container-existing", undefined, {
+        status: "checking",
+      }),
+    ).toBe(false);
+    expect(await readCommandLog()).not.toContain("--user root");
+  });
+
   test("does not add a Linux host-gateway override on Docker Desktop host platforms", () => {
     expect(__testing.shouldAddDockerHostGatewayAlias("darwin")).toBe(false);
     expect(__testing.shouldAddDockerHostGatewayAlias("win32")).toBe(false);
@@ -1084,8 +1097,13 @@ describe("process and platform command behavior", () => {
     });
   }
 
-  for (const existing of ["10.0.2.2", "172.17.0.1"]) {
+  for (const existing of ["10.0.2.2", "172.17.0.1", "192.168.65.254"]) {
     test(`explicit host address overrides the namespace gateway (existing=${existing})`, async () => {
+      // A portable worker on Docker Desktop inherits the outer daemon's DNS.
+      if (existing !== "172.17.0.1") process.env.FAKE_DOCKER_DESKTOP_GATEWAY = "1";
+      process.env.FAKE_DOCKER_ROOTLESS = "1";
+      if (existing === "10.0.2.2")
+        process.env.FAKE_DOCKER_EXPLICIT_HOST_ENTRY = "10.0.2.2 host.docker.internal";
       process.env.FAKE_DOCKER_HOSTS_OUTPUT = `${existing} host.docker.internal\n`;
       process.env.FAKE_DOCKER_GATEWAY = "172.17.0.1";
       await __testing.ensureContainerAgentToolsHost("container-existing", undefined, {

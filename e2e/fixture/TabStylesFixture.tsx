@@ -141,6 +141,13 @@ export function installTabStylesFixture() {
   });
 }
 
+function openMorePullRequests() {
+  const { openPullRequest } = appCommandStore(filesPanelStore).getState();
+  for (let number = 1001; number <= 1006; number += 1) {
+    openPullRequest(environmentId, { owner: "example", repo: "workspace", number });
+  }
+}
+
 function WorkingTabsFixture() {
   const [activeTabId, setActiveTabId] = useState("shell");
   const setWorking = (working: boolean) => {
@@ -194,12 +201,18 @@ export function TabStylesFixture() {
           />
         )}
         {view === "files" && (
-          <FilesPanelHeader
-            onRefresh={() => undefined}
-            targetId={environmentId}
-            changeEnvironmentId={environmentId}
-            onChooseDiffBase={() => undefined}
-          />
+          <>
+            <FilesPanelHeader
+              onRefresh={() => undefined}
+              targetId={environmentId}
+              changeEnvironmentId={environmentId}
+              onChooseDiffBase={() => undefined}
+            />
+            {/* Opens tabs the way a pull request link does, without touching the strip. */}
+            <button type="button" onClick={openMorePullRequests}>
+              Open six pull requests
+            </button>
+          </>
         )}
         {view === "skills" && (
           <SkillsSettings

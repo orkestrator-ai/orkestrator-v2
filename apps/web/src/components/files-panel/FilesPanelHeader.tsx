@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { X, RefreshCw, GitPullRequest, FolderTree, TriangleAlert } from "lucide-react";
 import {
   ContextMenu,
@@ -20,6 +20,7 @@ import { PullRequestStateIcon } from "@/components/pull-requests/PullRequestStat
 import { useFilesPanelPullRequestTabs } from "./FilesPanelPullRequests";
 import { useEnvironmentChangeProjection } from "@/hooks/useChangeProjection";
 import { saveDiffBase } from "./DiffBaseDialog";
+import { revealInStrip } from "./reveal-in-strip";
 
 interface FilesPanelHeaderProps {
   onRefresh: () => void;
@@ -92,6 +93,22 @@ export function FilesPanelHeader({
     !pullRequestTabs.some((tab) => activeTab === `pull-request:${tab.key}`)
       ? "pull-requests"
       : activeTab;
+  const selectedPullRequest = pullRequestTabs.find((tab) => shownTab === `pull-request:${tab.key}`);
+  const selectedPullRequestKey = selectedPullRequest?.key ?? null;
+  const selectedOpenRequest = selectedPullRequest?.openRequest ?? null;
+  const tabListRef = useRef<HTMLDivElement>(null);
+
+  // Opening a pull request (from the list, a link or the store) selects its
+  // tab, which may sit past the strip's hidden-scrollbar edge. Bring the whole
+  // tab, number and close button included, into view without moving focus.
+  useEffect(() => {
+    const strip = tabListRef.current;
+    if (!strip || selectedPullRequestKey === null) return;
+    const item = Array.from(strip.querySelectorAll<HTMLElement>("[data-pull-request-tab]")).find(
+      (element) => element.dataset.pullRequestTab === selectedPullRequestKey,
+    );
+    if (item) revealInStrip(strip, item);
+  }, [selectedPullRequestKey, selectedOpenRequest, pullRequestTabs.length]);
 
   return (
     <div className="flex h-12 items-center justify-between gap-2 border-b border-border/80 bg-chrome px-3">
@@ -103,6 +120,7 @@ export function FilesPanelHeader({
       >
         <TabsList
           variant="pill"
+          ref={tabListRef}
           aria-label="Files panel views"
           className="max-w-full overflow-x-auto [scrollbar-width:none]"
         >
@@ -156,7 +174,11 @@ export function FilesPanelHeader({
             const value = `pull-request:${tab.key}` as const;
             const selected = shownTab === value;
             return (
-              <div key={tab.key} className="relative flex shrink-0 items-center">
+              <div
+                key={tab.key}
+                data-pull-request-tab={tab.key}
+                className="relative flex shrink-0 items-center"
+              >
                 <PanelTab value={value} className="pr-6" label={label}>
                   {tab.state ? (
                     <PullRequestStateIcon
@@ -167,6 +189,7 @@ export function FilesPanelHeader({
                   ) : (
                     <GitPullRequest className="size-3.5" />
                   )}
+                  <span aria-hidden>#{tab.ref.number}</span>
                 </PanelTab>
                 <button
                   type="button"

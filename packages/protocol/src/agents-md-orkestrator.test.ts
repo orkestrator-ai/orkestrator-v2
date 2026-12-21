@@ -160,10 +160,59 @@ describe("mergeOrkestratorSection", () => {
     expect(result.outcomes[0]?.result).toBe("already");
   });
 
-  test("existing duplicates collapse to the first when the section changes", () => {
+  test("unrelated changes preserve existing duplicates", () => {
     const content = "## Orkestrator\n- a\n- b\n- A.\n";
     const result = mergeOrkestratorSection(content, [add("c")]);
-    expect(result.entriesAfter).toEqual(["a", "b", "c"]);
+    expect(result.entriesAfter).toEqual(["a", "b", "A.", "c"]);
+  });
+
+  test("occurrence counts normalized bullets in order and preserves every other copy", () => {
+    const header = "## Orkestrator\r\n";
+    const first = "* Keep  this.\r\n";
+    const middle = "- Other rule\r\n";
+    const second = "+ KEEP\r\n  THIS\r\n";
+    const tail = "- Keep this\r\n## Next\r\n- Keep this\r\n";
+    const source = header + first + middle + second + tail;
+    const changes = parseAgentsMdChanges([{ ...remove("Keep this"), occurrence: 2 }]);
+    expect(mergeOrkestratorSection(source, changes).content).toBe(header + first + middle + tail);
+    const replacement = parseAgentsMdChanges([{ ...replace("Keep this", "New"), occurrence: 1 }]);
+    expect(mergeOrkestratorSection(source, replacement).content).toBe(
+      header + "* New\r\n" + middle + second + tail,
+    );
+    expect(describeAgentsMdChange(replacement[0]!)).toContain("Replace occurrence 1");
+  });
+
+  test("ambiguous and stale targets block the whole proposal, including the last surviving copy", () => {
+    for (const edit of [remove("a"), replace("a", "b")]) {
+      for (const [count, occurrence] of [
+        [2, undefined],
+        [2, 3],
+        [1, 1],
+        [0, 2],
+      ] as const) {
+        const source = "## Orkestrator\n" + "- a\n".repeat(count);
+        const result = mergeOrkestratorSection(source, [add("c"), { ...edit, occurrence }]);
+        expect(result.conflicts[0]?.detail).toContain("occurrence");
+        expect(result.content).toBe(source);
+        expect(result.changed).toBe(false);
+      }
+    }
+  });
+
+  test("an existing replacement stays in place and only the selected source disappears", () => {
+    const source = "## Orkestrator\n- old\n- old\n- other\n* New.\n";
+    const result = mergeOrkestratorSection(source, [{ ...replace("old", "new"), occurrence: 2 }]);
+    expect(result.content).toBe("## Orkestrator\n- old\n- other\n* New.\n");
+  });
+
+  test("occurrence is a positive integer only for remove and replace", () => {
+    for (const occurrence of [0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1])
+      expect(errorCode(() => parseAgentsMdChanges([{ ...remove("a"), occurrence }]))).toBe(
+        "invalid-input",
+      );
+    expect(errorCode(() => parseAgentsMdChanges([{ ...add("a"), occurrence: 1 }]))).toBe(
+      "invalid-input",
+    );
   });
 
   test("replace keeps the entry's position; remove drops it", () => {

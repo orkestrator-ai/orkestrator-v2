@@ -10,7 +10,7 @@ import {
   MAX_AGENTS_MD_REASON_CHARS,
 } from "@orkestrator/protocol/agents-md-orkestrator";
 import { Schema } from "effect";
-import { describe, list, str, strictObject, toolInput, withDefault } from "../tool-schema.js";
+import { describe, int, list, str, strictObject, toolInput, withDefault } from "../tool-schema.js";
 import { createNodeTargets } from "./nodes.js";
 import type { CoordinatorControlScope } from "./tools.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
@@ -199,7 +199,7 @@ export function registerCoordinatorSurfaceTools(
     {
       title: "Propose saving decisions to AGENTS.md (## Orkestrator)",
       description:
-        "Propose adding, replacing or removing entries in the ## Orkestrator section of the project's root AGENTS.md: durable decisions, rules and preferences the user agreed that future workers and conversations must follow. Ask the user first, naming any pattern noticed in repeated steering or an explicit standing preference and quoting the exact entries you suggest. Call only after the user agrees, using any wording they changed, and batch every decision into one call. You write nothing: the user sees the change as a diff against the base branch, may edit it, and approves or declines; only an approval makes Orkestrator open a pull request (never merged automatically). Each entry is one plain line; headings, lists, fences, HTML and line breaks are refused, and only that section of AGENTS.md can change. You are woken by mail with the outcome and the pull request URL. If the user declines, do not propose those entries again in this conversation unless they ask.",
+        "Propose adding, replacing or removing entries in the ## Orkestrator section of the project's root AGENTS.md: durable decisions, rules and preferences the user agreed that future workers and conversations must follow. Ask the user first, naming any pattern noticed in repeated steering or an explicit standing preference and quoting the exact entries you suggest. Call only after the user agrees, using any wording they changed, and batch every decision into one call. For duplicate entries, specify occurrence to remove or replace just one copy. You write nothing: the user sees the change as a diff against the base branch, may edit it, and approves or declines; only an approval makes Orkestrator open a pull request (never merged automatically). Each entry is one plain line; headings, lists, fences, HTML and line breaks are refused, and only that section of AGENTS.md can change. You are woken by mail with the outcome and the pull request URL. If the user declines, do not propose those entries again in this conversation unless they ask.",
       inputSchema: toolInput(
         strictObject({
           requestId,
@@ -209,6 +209,12 @@ export function registerCoordinatorSurfaceTools(
               text: describe(
                 entryText,
                 "The entry (one line, no leading bullet), or for replace the new text.",
+              ),
+              occurrence: Schema.optionalKey(
+                describe(
+                  int({ min: 1 }),
+                  "Required only for duplicate remove or replace targets. Count matching bullets from 1 in section order, ignoring case, spacing and trailing periods or semicolons. Omit for unique entries.",
+                ),
               ),
               replaces: Schema.optionalKey(
                 describe(entryText, "replace only: the existing entry's text, as it appears now."),

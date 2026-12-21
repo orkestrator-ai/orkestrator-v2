@@ -4685,8 +4685,12 @@ tool.
 **The tool.** `propose_agents_md_update` (main only: capability
 `environments`) takes a `requestId`, a `reason`, an optional `nodeId` for the
 project's copy on another node, and 1 to 20 `changes`, each
-`{action: "add" | "replace" | "remove", text, replaces?}` (`replaces` names the
-existing entry for a `replace`). Each entry is one plain line of at most 500
+`{action: "add" | "replace" | "remove", text, replaces?, occurrence?}`. For a
+`replace`, `replaces` names the existing entry. When the entry to remove or
+replace matches several bullets, supply `occurrence` counting matching bullets
+from 1 in section order. For example, `{"action":"remove","text":"Use Bun.","occurrence":2}`
+removes only the second match. Omit it for a unique target. Additions reject
+`occurrence`. Each entry is one plain line of at most 500
 characters. It cannot start another Markdown block (a heading, quote, list,
 fence, table, HTML or thematic break) or contain a line break, an HTML comment,
 a control character or a bidirectional override, so it cannot escape the
@@ -4722,8 +4726,12 @@ are refused by name):
 3. `git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>`, the
    base being the repository's PR base branch, else its default branch.
 4. The entries are re-applied to `AGENTS.md` at the fetched `origin/<base>`.
-   Additions already present and removals already gone are no-ops; a
-   replacement whose original is gone is a conflict and nothing is pushed.
+   Additions already present and unnumbered removals already gone are no-ops.
+   A duplicate without an occurrence, a numbered target with fewer than two
+   matches or an out-of-range occurrence blocks the whole proposal at preview
+   and on reapplication. This protects the last copy if another change removed
+   a duplicate. A missing replacement source also blocks the proposal unless
+   the new text is already present.
 5. If an earlier attempt already pushed the branch, it must change only
    `AGENTS.md` and its file must match that fresh merge byte for byte. A
    mismatch is a conflict; recovery never force-pushes. Otherwise, with
@@ -4753,9 +4761,10 @@ existing section whose preamble line is exactly an earlier wording of that
 note (`PREVIOUS_ORKESTRATOR_SECTION_NOTES`), the line becomes the current note
 in the same pull request, so the diff the user approves shows it; any other
 preamble is the user's text and is kept. Entries are compared
-ignoring case, spacing and a final full stop, stay de-duplicated (existing
-duplicates collapse to the first when the section changes), keep their order,
-and new ones go after the last entry. ATX and Setext level-one and level-two
+ignoring case, spacing and trailing periods or semicolons. Untargeted entries
+keep their order, including existing duplicates. A replacement whose new text
+already exists removes just the selected source and keeps the existing
+destination. New entries go after the last entry. ATX and Setext level-one and level-two
 headings end the section; a first-line BOM does not hide its heading. Headings
 inside fenced code are not headings, and two `## Orkestrator` sections are
 refused as ambiguous. Invisible Unicode format characters are refused in new

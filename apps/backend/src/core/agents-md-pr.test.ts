@@ -172,6 +172,20 @@ afterEach(async () => {
 
 describe("openAgentsMdPullRequest", () => {
   test(
+    "removing the second duplicate keeps the first and the intervening decision on the branch",
+    async () => {
+      const text = "Keep the quality standard.";
+      const anchor = "- Never touch ports 34121/34122.\n";
+      const first = `- ${text}\n${anchor}`;
+      await pushSeed({ "AGENTS.md": AGENTS.replace(anchor, `${first}- ${text}\n`) }, "duplicate");
+      const result = await open([{ action: "remove", text, occurrence: 2 }]);
+      expect(await remoteFile(result.branch)).toBe(AGENTS.replace(anchor, first));
+      expect(prs[0]!.body).toContain(`Remove occurrence 2: ${text}`);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "opens a PR with only the section change, from fresh origin/main, leaving the checkout alone",
     async () => {
       // Upstream moved after the checkout was cloned; the PR must build on it.

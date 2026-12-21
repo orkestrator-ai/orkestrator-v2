@@ -17,10 +17,11 @@
  *   block (a heading, fence, quote, list, table, HTML or a thematic break),
  *   line breaks, control characters and bidirectional overrides are refused,
  *   so an entry cannot escape the section or hide content.
- * - Entries stay de-duplicated (compared case- and whitespace-insensitively)
- *   and keep their order; additions go after the last existing entry.
+ * - Edits preserve untargeted entries in order. Additions skip existing
+ *   entries and go after the last existing entry. Duplicate targets require
+ *   an explicit occurrence.
  * - Changes are re-applied to whatever the base branch holds when the pull
- *   request is made. An addition already present or a removal already gone
+ *   request is made. An addition already present or an unnumbered removal already gone
  *   is a no-op; a replacement whose original is gone is a conflict, reported
  *   rather than guessed.
  *
@@ -73,6 +74,8 @@ export interface AgentsMdChange {
   text: string;
   /** For `replace`: the existing entry it replaces. */
   replaces?: string;
+  /** For duplicate remove/replace targets only, counted from 1 in section order. */
+  occurrence?: number;
 }
 
 export type AgentsMdErrorCode = "invalid-input" | "conflict" | "ambiguous-section" | "too-large";
@@ -156,22 +159,29 @@ export function parseAgentsMdChanges(value: unknown): AgentsMdChange[] {
       throw invalid(`${where} must be an object`);
     const fields = raw as Record<string, unknown>;
     const unexpected = Object.keys(fields).find(
-      (key) => key !== "action" && key !== "text" && key !== "replaces",
+      (key) => key !== "action" && key !== "text" && key !== "replaces" && key !== "occurrence",
     );
     if (unexpected) throw invalid(`${where} has an unexpected field: ${unexpected}`);
     const action = fields.action;
     if (action !== "add" && action !== "replace" && action !== "remove")
       throw invalid(`${where}.action must be add, replace or remove`);
     const text = validateAgentsMdEntry(fields.text, `${where}.text`);
+    const { occurrence } = fields;
+    if (occurrence !== undefined) {
+      if (action === "add") throw invalid(`${where}.occurrence is only for remove or replace`);
+      if (typeof occurrence !== "number" || !Number.isSafeInteger(occurrence) || occurrence < 1)
+        throw invalid(`${where}.occurrence must be a positive integer`);
+    }
+    const target = occurrence === undefined ? {} : { occurrence };
     if (action !== "replace") {
       if (fields.replaces !== undefined)
         throw invalid(`${where}.replaces is only for replace changes`);
-      return { action, text };
+      return { action, text, ...target };
     }
     const replaces = validateAgentsMdEntry(fields.replaces, `${where}.replaces`);
     if (agentsMdEntryKey(replaces) === agentsMdEntryKey(text))
       throw invalid(`${where} replaces an entry with the same text`);
-    return { action, text, replaces };
+    return { action, text, replaces, ...target };
   });
   for (const [index, change] of changes.entries()) {
     const keys =
@@ -426,20 +436,47 @@ export function mergeOrkestratorSection(
   const entries = blocks.filter(
     (block): block is Extract<Block, { kind: "entry" }> => block.kind === "entry",
   );
-  const present = new Set(entries.map((block) => block.key));
-
+  const byKey = new Map<string, typeof entries>();
+  for (const entry of entries) {
+    const matches = byKey.get(entry.key);
+    if (matches) matches.push(entry);
+    else byKey.set(entry.key, [entry]);
+  }
+  // Keep block identity through the write. A normalized key can name several
+  // bullets, including ones with different spelling or continuation lines.
+  const edits = new Map<Block, AgentsMdChange>();
   const outcomes: AgentsMdChangeOutcome[] = changes.map((change) => {
     const key = agentsMdEntryKey(change.text);
     if (change.action === "add")
-      return present.has(key)
+      return byKey.has(key)
         ? { change, result: "already", detail: "Already in the section." }
         : { change, result: "applied" };
+
+    const originalText = change.action === "remove" ? change.text : change.replaces!;
+    const matches = byKey.get(agentsMdEntryKey(originalText)) ?? [];
+    const { occurrence } = change;
+    if (occurrence === undefined && matches.length > 1)
+      return {
+        change,
+        result: "conflict",
+        detail: `“${originalText}” matches ${matches.length} entries. Specify occurrence (1 to ${matches.length}) in section order.`,
+      };
+    const target = matches[(occurrence ?? 1) - 1];
+    // Reapplying occurrence 1 after upstream deduplication must never delete
+    // the sole survivor.
+    if (occurrence !== undefined && (!target || matches.length < 2))
+      return {
+        change,
+        result: "conflict",
+        detail: `Cannot target duplicate occurrence ${occurrence} of “${originalText}” with ${matches.length} matching entries. Check the current section.`,
+      };
+    if (target) {
+      edits.set(target, change);
+      return { change, result: "applied" };
+    }
     if (change.action === "remove")
-      return present.has(key)
-        ? { change, result: "applied" }
-        : { change, result: "already", detail: "Already absent from the section." };
-    if (present.has(agentsMdEntryKey(change.replaces!))) return { change, result: "applied" };
-    return present.has(key)
+      return { change, result: "already", detail: "Already absent from the section." };
+    return byKey.has(key)
       ? { change, result: "already", detail: "The replacement is already in the section." }
       : {
           change,
@@ -463,23 +500,13 @@ export function mergeOrkestratorSection(
   });
   if (conflicts.length > 0 || applied.length === 0) return unchanged();
 
-  const removed = new Set(
-    applied
-      .filter((outcome) => outcome.change.action === "remove")
-      .map((outcome) => agentsMdEntryKey(outcome.change.text)),
-  );
-  const replaced = new Map(
-    applied
-      .filter((outcome) => outcome.change.action === "replace")
-      .map((outcome) => [agentsMdEntryKey(outcome.change.replaces!), outcome.change.text]),
-  );
   const added = applied
     .filter((outcome) => outcome.change.action === "add")
     .map((outcome) => outcome.change.text);
 
   const bullet = (marker: string, text: string): Line => ({ text: `${marker} ${text}`, eol });
   const marker = entries[0]?.marker ?? "-";
-  const seen = new Set<string>();
+  let entryCount = 0;
   const bodyOut: Line[] = [];
   let afterLastEntry = -1;
   for (const block of blocks) {
@@ -490,22 +517,18 @@ export function mergeOrkestratorSection(
         );
       continue;
     }
-    if (removed.has(block.key)) continue;
-    const replacement = replaced.get(block.key);
-    const key = replacement === undefined ? block.key : agentsMdEntryKey(replacement);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (replacement === undefined) bodyOut.push(...block.lines);
-    else bodyOut.push(bullet(block.marker, replacement));
+    const edit = edits.get(block);
+    if (edit?.action === "remove") continue;
+    if (edit?.action === "replace") {
+      // If the destination already exists, keep it in its original position.
+      if (byKey.has(agentsMdEntryKey(edit.text))) continue;
+      bodyOut.push(bullet(block.marker, edit.text));
+    } else bodyOut.push(...block.lines);
+    entryCount += 1;
     afterLastEntry = bodyOut.length;
   }
-  const additions = added
-    .filter((text) => !seen.has(agentsMdEntryKey(text)))
-    .map((text) => {
-      seen.add(agentsMdEntryKey(text));
-      return bullet(marker, text);
-    });
-  if (seen.size > MAX_ORKESTRATOR_SECTION_ENTRIES)
+  const additions = added.map((text) => bullet(marker, text));
+  if (entryCount + additions.length > MAX_ORKESTRATOR_SECTION_ENTRIES)
     throw new AgentsMdSectionError(
       "too-large",
       `The section would hold more than ${MAX_ORKESTRATOR_SECTION_ENTRIES} entries.`,
@@ -651,8 +674,9 @@ export function diffAgentsMdLines(before: string, after: string): AgentsMdDiffLi
 /** One line per change, for the pull request body, the commit and the user. */
 export function describeAgentsMdChange(change: AgentsMdChange): string {
   if (change.action === "add") return `Add: ${change.text}`;
-  if (change.action === "remove") return `Remove: ${change.text}`;
-  return `Replace: “${change.replaces}” → “${change.text}”`;
+  const target = change.occurrence === undefined ? "" : ` occurrence ${change.occurrence}`;
+  if (change.action === "remove") return `Remove${target}: ${change.text}`;
+  return `Replace${target}: “${change.replaces}” → “${change.text}”`;
 }
 
 /**

@@ -49,6 +49,23 @@ test("mail markers are bounded", () => {
   expect(markers.get("a")).toEqual({ agentMailUnread: MAX_SUMMARY_MAIL_COUNT });
 });
 
+test("a remote row counts background work even after a transcript warning", () => {
+  const snapshot = {
+    phase: "addressing-findings",
+    stallWarning: { sessionId: "s", detectedAt: "t" },
+    sessions: [{ sdkSessionId: "s", status: "running", awaitingBackgroundWork: true }],
+  };
+  expect(isWorkingPipelineRecord({ snapshot })).toBe(true);
+  for (const sessions of [
+    null,
+    {},
+    [null],
+    [{ ...snapshot.sessions[0], awaitingBackgroundWork: "yes" }],
+  ]) {
+    expect(isWorkingPipelineRecord({ snapshot: { ...snapshot, sessions } })).toBe(false);
+  }
+});
+
 test("a pipeline record is working by the shared build-pipeline rule", () => {
   expect(isWorkingPipelineRecord({ snapshot: { phase: "building" } })).toBe(true);
   expect(isWorkingPipelineRecord({ snapshot: { phase: "complete" } })).toBe(false);

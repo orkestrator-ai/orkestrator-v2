@@ -7,6 +7,7 @@ import {
   boundedPipelineSessionError,
   isBuildPipeline,
   isSupersededPipelineSession,
+  isWorkingBuildPipeline,
   pipelineReviewIssueCounts,
   type BuildPipeline,
   type PipelineSession,
@@ -51,6 +52,29 @@ function pipelineWith(session: Partial<PipelineSession> & Record<string, unknown
 }
 
 describe("pipeline session graph fields", () => {
+  test("a quiet transcript still counts as work while its running session awaits background work", () => {
+    const pipeline = pipelineWith({ status: "running", awaitingBackgroundWork: true });
+    pipeline.stallWarning = { sessionId: "sdk-review-1", detectedAt: pipeline.createdAt };
+    expect(isWorkingBuildPipeline(pipeline)).toBe(true);
+    for (const phase of ["paused", "failed", "complete", "waiting-for-setup"] as const) {
+      expect(isWorkingBuildPipeline({ ...pipeline, phase })).toBe(false);
+    }
+    for (const change of [
+      { status: "idle" },
+      { awaitingBackgroundWork: false },
+      { sdkSessionId: "old-session" },
+      { supersededBy: "rewind" },
+      { superseded: true },
+    ] as const) {
+      expect(
+        isWorkingBuildPipeline({
+          ...pipeline,
+          sessions: [{ ...pipeline.sessions[0]!, ...change }],
+        }),
+      ).toBe(false);
+    }
+  });
+
   test("Kanban retry deadlines are optional ISO timestamps", () => {
     const pipeline = pipelineWith({});
     expect(isBuildPipeline(pipeline)).toBe(true);

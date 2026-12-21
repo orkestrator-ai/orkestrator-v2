@@ -243,6 +243,11 @@ const cases: Array<[string, Partial<Environment>, Markers]> = [
     { name: "Build: feature" },
     { buildPipeline: true, buildActive: true },
   ],
+  [
+    "a pipeline awaiting background work while the agent is idle",
+    { name: "Build: feature", agentActivityState: "idle", hasUnreadWork: true },
+    { buildPipeline: true, buildActive: true },
+  ],
   ["a paused build pipeline", { name: "Build: feature" }, { buildPipeline: true }],
   ["a project home", { name: "project-home", projectHome: true }, {}],
   ["unread work", { hasUnreadWork: true }, {}],

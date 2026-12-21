@@ -138,11 +138,14 @@ interface ObservedEnding {
 function observePipeline(record: PersistedBuildPipeline): ObservedPipeline | null {
   if (!record.environmentId) return null;
   const snapshot = isBuildPipeline(record.snapshot) ? record.snapshot : null;
+  const working = snapshot !== null && isWorkingBuildPipeline(snapshot);
   return {
     environmentId: record.environmentId,
-    working: snapshot !== null && isWorkingBuildPipeline(snapshot),
+    working,
     stalled:
-      snapshot?.stallWarning !== undefined && isWorkingBuildPipeline({ phase: snapshot.phase }),
+      !working &&
+      snapshot?.stallWarning !== undefined &&
+      isWorkingBuildPipeline({ phase: snapshot.phase }),
     end: snapshot ? buildPipelineEnd(snapshot) : undefined,
     endedAt: record.activityEndedAt ?? record.updatedAt,
     revision: record.revision,

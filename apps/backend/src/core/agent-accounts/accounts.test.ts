@@ -842,10 +842,40 @@ describe("agent accounts", () => {
       expect(spawns).toBe(0);
     });
 
-    test("is not offered for Codex", async () => {
+    test("a borrowed host Codex login cannot be replaced by an agent-test profile", async () => {
       await expect(
         startAgentAccountLogin(context, "codex", { reauthenticate: true }),
-      ).rejects.toThrow("only available for Claude");
+      ).rejects.toThrow("host login");
+    });
+
+    test("renews a named Codex login without adding a second account", async () => {
+      const { accountId } = await addCodexAccount("work@example.com", "work");
+      const auth = codexAuth("work@example.com", "work").replace('"refresh"', '"renewed"');
+      await startAgentAccountLogin(context, "codex", {
+        reauthenticate: true,
+        accountId,
+        executable: "codex",
+        spawnImpl: fakeCodexLogin(auth),
+      });
+      expect(await settledLogin()).toMatchObject({
+        state: "succeeded",
+        accountId,
+        mode: "reauthenticate",
+      });
+      const store = await context.storage.agentAccounts.loadAgentAccounts();
+      expect(store.accounts).toHaveLength(1);
+      expect(store.loginGeneration?.codex).toBeTruthy();
+      expect(
+        await fs.readFile(
+          path.join(
+            context.storage.agentAccounts.agentAccountsDirectory(),
+            "codex",
+            accountId!,
+            "auth.json",
+          ),
+          "utf8",
+        ),
+      ).toBe(auth);
     });
 
     describe("naming an account that is not active", () => {

@@ -30,6 +30,7 @@ import { SettingsSectionHeader } from "../SettingsPageLayout";
 const POLL_INTERVAL_MS = 1_500;
 
 interface CursorSdkSignInProps {
+  recovery?: boolean;
   /** Changes after a stored API key is saved or cleared. */
   credentialRevision: string;
   /**
@@ -45,7 +46,11 @@ function credentialStateKey(progress: CursorSdkLoginProgress | null): string {
   return auth?.authenticated ? `authenticated:${auth.source}:${auth.email ?? ""}` : "signed-out";
 }
 
-export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: CursorSdkSignInProps) {
+export function CursorSdkSignIn({
+  recovery = false,
+  credentialRevision,
+  onCredentialChange,
+}: CursorSdkSignInProps) {
   const [progress, setProgress] = useState<CursorSdkLoginProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,10 +174,12 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
 
   return (
     <div className="space-y-3">
-      <SettingsSectionHeader icon={<LogIn className="h-4 w-4" />} title="Cursor sign-in">
-        The SDK bridge signs in through your browser and stores a Cursor API key that Orkestrator
-        owns. A Cursor API key above, if set, is used instead.
-      </SettingsSectionHeader>
+      {!recovery && (
+        <SettingsSectionHeader icon={<LogIn className="h-4 w-4" />} title="Cursor sign-in">
+          The SDK bridge signs in through your browser and stores a Cursor API key that Orkestrator
+          owns. A Cursor API key above, if set, is used instead.
+        </SettingsSectionHeader>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         {auth?.authenticated ? (
@@ -206,7 +213,7 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
           )}
           {auth?.source === "stored-login" ? "Sign in again" : "Sign in with Cursor"}
         </Button>
-        {auth?.source === "stored-login" && (
+        {!recovery && auth?.source === "stored-login" && (
           <Button type="button" variant="ghost" size="sm" onClick={signOut} disabled={busy}>
             <LogOut className="mr-1.5 h-3.5 w-3.5" />
             Sign out
@@ -257,10 +264,12 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
       )}
       {error && <p className="text-xs text-amber-500">{error}</p>}
 
-      <p className="text-xs text-muted-foreground">
-        Signing out forgets the key here only. It stays valid until it expires unless you revoke it
-        from Cursor&apos;s dashboard.
-      </p>
+      {!recovery && (
+        <p className="text-xs text-muted-foreground">
+          Signing out forgets the key here only. It stays valid until it expires unless you revoke
+          it from Cursor&apos;s dashboard.
+        </p>
+      )}
     </div>
   );
 }

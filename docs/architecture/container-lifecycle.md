@@ -934,7 +934,11 @@ on revocation described above.
   token with `refresh` blanked, and an expired one is dropped (also counted as
   `login-withheld`). GitHub Copilot (both) and Meta (Pi) reuse their refresh
   token rather than rotate it and are kept whole. All four are re-read from
-  the host before every start. Grok's, OpenCode's and Pi's are also pushed
+  the host before every start. The minute watcher asks the owning Codex
+  home to renew near expiry. It fingerprints the source and account generation,
+  retries busy targets and rechecks sharing inside the bridge queue before
+  handing an access-only copy to each idle container. Its next bridge check
+  replaces the old process. Grok's, OpenCode's and Pi's are also pushed
   before every bridge start, including a reused bridge, and whenever the
   host's file changes: `ContainerLoginFileWatcher` polls each file's inode,
   size and mtime every minute (a pass with no running container stops after
@@ -956,7 +960,7 @@ on revocation described above.
   made inside the container survives a restart.
 - A host sign-out reaches the container. When the host has no Codex or Grok
   login at all (no `auth.json`, or one holding no login), the container's
-  imported copy is removed: Codex at the next bridge start or terminal open
+  imported copy is removed: Codex on a watcher pass, bridge start or terminal open
   (an idle bridge is stopped so it restarts without it), Grok at the next
   push. An imported login is recognised by its blank refresh token; a login
   made inside the container keeps its refresh token until the next restart and
@@ -1000,11 +1004,9 @@ on revocation described above.
   place.
 - When a container's host-imported Codex or Grok login lapses, the tab's
   sign-in message (readiness `authentication-required`) is replaced by
-  guidance to renew the login on the host (or the added Codex account in
-  Settings) and restart the environment (`containerSignInGuidance`), because
-  a sign-in inside the container lasts only until the next restart. A
-  container whose credentials for that provider are revoked keeps the bridge's
-  own message.
+  machine sign-in guidance (`containerSignInGuidance`). The shared action
+  updates the active machine login. Revoked providers keep their own bridge
+  flow. See [shared container recovery](agent-accounts.md#shared-container-recovery).
 - Claude's `.credentials.json` is access-only the same way
   (`restrictClaudeCredentialsSnapshot`): `claudeAiOauth` and every `mcpOAuth`
   entry lose `refreshToken` (the key is removed, because Claude Code treats an

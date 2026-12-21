@@ -31,8 +31,8 @@ function parseObject(raw: string): Record<string, unknown> {
 async function restoreFile(file: string, value: string | undefined): Promise<void> {
   if (value === undefined) await fs.rm(file, { force: true });
   else {
-    const temporary = `${file}.reauth`;
-    await fs.writeFile(temporary, value, { mode: 0o600 });
+    const temporary = `${file}.${crypto.randomUUID()}.reauth`;
+    await fs.writeFile(temporary, value, { mode: 0o600, flag: "wx" });
     await fs.rename(temporary, file);
   }
 }
@@ -122,5 +122,28 @@ export async function removeTemporaryClaudeLogin(home: string): Promise<void> {
     await runCommand("security", ["delete-generic-password", "-s", claudeKeychainService(home)], {
       timeoutMs: 10_000,
     }).catch(() => undefined);
+  }
+}
+
+/** Promote only the CLI's credential file. Never replace the user's Codex home. */
+export async function promoteCodexLogin(
+  source: string,
+  destination: string,
+  commit: (promote: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  const next = await readFile(path.join(source, "auth.json"));
+  if (!next) throw new Error("Invalid renewed login");
+  const file = path.join(destination, "auth.json");
+  const previous = await readFile(file);
+  let promoted = false;
+  try {
+    await commit(async () => {
+      await fs.mkdir(destination, { recursive: true, mode: 0o700 });
+      await restoreFile(file, next);
+      promoted = true;
+    });
+  } catch (error) {
+    if (promoted && (await readFile(file)) === next) await restoreFile(file, previous);
+    throw error;
   }
 }

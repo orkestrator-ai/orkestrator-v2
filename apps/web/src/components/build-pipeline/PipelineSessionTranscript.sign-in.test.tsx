@@ -680,9 +680,7 @@ test.each([undefined, "container"])(
     const run = mock(async () => null);
     renderStage([OPEN_CODE_FAILURE], { label: RETRY, run }, { agent: "opencode", containerId });
     if (containerId) {
-      expect(
-        screen.getByText(/restart this environment’s container to pick up the login/),
-      ).toBeTruthy();
+      expect(screen.getByText(/Retry when this container picks it up/)).toBeTruthy();
       expect(screen.queryByText(/retried automatically/)).toBeFalsy();
     }
     fireEvent.click(screen.getByRole("button", { name: "Sign in to anthropic again" }));
@@ -694,7 +692,7 @@ test.each([undefined, "container"])(
     await settle();
     expect(run).toHaveBeenCalledTimes(containerId ? 0 : 1);
     expect(screen.getByRole("status").textContent).toContain(
-      containerId ? "then retry this step" : "Signed in.",
+      containerId ? "Retry once the container receives the login" : "Signed in.",
     );
     expect(screen.getByRole("button", { name: RETRY })).toBeTruthy();
   },

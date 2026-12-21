@@ -60,6 +60,7 @@ import {
 import { agentAccountHome, prepareAgentAccountHome } from "./homes.js";
 import { claudeContainerConfig } from "../claude-container-config.js";
 import {
+  runtimeHostCodexHome,
   readAddedClaudeCredentials,
   resolveActiveAgentAccount,
   type ResolvedAgentAccount,
@@ -92,7 +93,7 @@ const log = createLogger("agent-accounts");
  * (`accessOnlyLoginText`). All five are re-read from the host before every
  * start. Claude, Grok, OpenCode and Pi are also pushed before every bridge
  * start. While containers run, Claude is kept current by
- * `containers/claude-login-keeper.ts` and the other three by
+ * `containers/claude-login-keeper.ts` and Codex, Grok, OpenCode and Pi by
  * `containers/login-file-watcher.ts`.
  */
 
@@ -193,7 +194,7 @@ function logFailure(what: string, error: unknown): void {
   log.warn("container-sync.failed", { step: what, error: formatLogError(error) });
 }
 
-/** Account directories to stage from, for the platforms whose active account is an added one. */
+/** Explicit login roots for added accounts and a configured Codex home. */
 export async function activeAgentAccountInputRoots(
   context: CommandContext,
 ): Promise<Pick<InputSourceRoots, "claudeAccountHome" | "codexAccountHome">> {
@@ -202,9 +203,12 @@ export async function activeAgentAccountInputRoots(
   );
   // The staged `.claude.json` must carry the host's current MCP servers.
   if (claude?.home) await prepareAgentAccountHome("claude", claude.home);
+  const codexAccountHome =
+    codex?.home ??
+    (context.runtimeFlavor !== "agent-test" ? process.env.CODEX_HOME?.trim() : undefined);
   return {
     ...(claude?.home ? { claudeAccountHome: claude.home } : {}),
-    ...(codex?.home ? { codexAccountHome: codex.home } : {}),
+    ...(codexAccountHome ? { codexAccountHome } : {}),
   };
 }
 
@@ -416,7 +420,7 @@ function hostStagingSources(context: CommandContext): {
     claudeConfigDir: roots.agentTest ? roots.claudeConfigDir : path.join(roots.home, ".claude"),
     claudeJson: path.join(hostHome, ".claude.json"),
     homes: [roots.home, hostHome],
-    codexHome: roots.agentTest ? roots.codexHome : path.join(roots.home, ".codex"),
+    codexHome: roots.agentTest ? roots.codexHome : runtimeHostCodexHome(),
     grokAuth: path.join(grokStagingHome(roots), "auth.json"),
     opencodeAuth: roots.agentTest
       ? roots.xdgDataHome && path.join(roots.xdgDataHome, "opencode", "auth.json")
@@ -458,6 +462,11 @@ async function refreshStagedLogin(
   const dataDir = context.storage.getDataDir();
   if (platform === "codex") {
     const home = active.home ?? host.codexHome;
+    if (
+      home &&
+      providerCredentialsAllowed(context, global.enabledAgentPlatforms, environment, "codex")
+    )
+      await context.runtime.accounts.refreshLocalCodexLogin(home);
     const auth = accessOnlyLoginText(
       "codex",
       home ? await readLoginFile(path.join(home, "auth.json")) : undefined,
@@ -1762,8 +1771,9 @@ export async function reconcileContainerAgentAccount(
   if (!bridge && platform === "claude" && global.useHostClaudeCredentials === false) return;
   // The account was signed in again: the container still holds the login it
   // was given before, whichever account that was.
-  const loginRenewed =
-    platform === "claude" && context.runtime.localServers.hasStaleContainerLogin(environment.id);
+  const loginRenewed = context.runtime.localServers.hasStaleContainerLogin(
+    platform === "claude" ? environment.id : `codex:${environment.id}`,
+  );
   // An opt-out must revoke a credential already placed in an older container.
   if (
     !loginRenewed &&
@@ -1814,7 +1824,9 @@ export async function reconcileContainerAgentAccount(
   if (running) await bridge.stop();
   // Publish completion only after the old bridge has relinquished its login.
   await writeMarker(runners, containerId, platform, expectedMarker);
-  if (platform === "claude") context.runtime.localServers.clearStaleContainerLogin(environment.id);
+  context.runtime.localServers.clearStaleContainerLogin(
+    platform === "claude" ? environment.id : `codex:${environment.id}`,
+  );
 }
 
 /**
@@ -1881,4 +1893,53 @@ export async function markContainersForClaudeLoginRefresh(
     // The next read goes through the start, which hands over the new login.
     context.runtime.localServers.containerConnections.forget("claude", environment.containerId);
   }
+}
+
+/** One owner renews a rotating login. Ignore the synthetic last_refresh timestamp
+ * when deciding whether an idle container has already received this version. */
+export async function codexContainerSnapshot(context: CommandContext) {
+  const active = await resolveActiveAgentAccount(context, "codex");
+  const home = active.home ?? hostStagingSources(context).codexHome;
+  if (!home) return;
+  await context.runtime.accounts.refreshLocalCodexLogin(home);
+  const file = await readHostLoginFile(path.join(home, "auth.json"));
+  const auth = file.kind === "present" ? accessOnlyLoginText("codex", file.text) : undefined;
+  if (!auth && !hostSignedOut("codex", file)) return;
+  const marker = accountMarker(active);
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([marker, file.kind === "present" ? file.text : null]))
+    .digest("hex");
+  return { marker, auth, fingerprint };
+}
+
+/** Recheck ownership inside the bridge queue. A busy target remains pending.
+ * Invalidate the bridge only after the access-only handoff, never mid-turn. */
+export async function deliverCodexContainerLogin(
+  context: CommandContext,
+  environment: Environment,
+  snapshot: NonNullable<Awaited<ReturnType<typeof codexContainerSnapshot>>>,
+  runners: ContainerRunners = defaultRunners,
+) {
+  const id = environment.containerId;
+  if (!id) return false;
+  return enqueueContainerBridgeOperation(context, "codex", id, async () => {
+    if (await context.nativeAgents?.hasObservedLiveWork(environment.id, "codex")) return false;
+    const active = await resolveActiveAgentAccount(context, "codex");
+    if (accountMarker(active) !== snapshot.marker) return false;
+    const { global } = await context.storage.loadConfig();
+    const current = await context.storage.getEnvironment(environment.id);
+    if (
+      current?.containerId !== id ||
+      current.status !== "running" ||
+      !providerCredentialsAllowed(context, global.enabledAgentPlatforms, current, "codex")
+    )
+      return false;
+    if (snapshot.auth) {
+      await runners.pipe(id, SYNC_CONTAINER_CODEX_AUTH_COMMAND, snapshot.auth);
+    } else if ((await runners.exec(id, DROP_IMPORTED_LOGIN_COMMAND.codex)).trim() !== "removed")
+      return true;
+    context.runtime.localServers.markContainerLoginStale(`codex:${environment.id}`);
+    context.runtime.localServers.containerConnections.forget("codex", id);
+    return true;
+  });
 }

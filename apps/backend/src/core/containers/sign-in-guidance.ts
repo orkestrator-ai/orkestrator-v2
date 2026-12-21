@@ -2,24 +2,11 @@ import type { CommandContext } from "../commands/index.js";
 import { resolveActiveAgentAccount } from "../agent-accounts/index.js";
 import { providerCredentialsAllowed } from "../portable-input-status.js";
 
-/**
- * What a container tab says when its Codex or Grok login lapses.
- *
- * A container that imports the host's login holds it access-only
- * (`packages/protocol/src/login-snapshots.ts`): it can never renew it, and the
- * bridges' own "sign in again" advice only lasts until the next restart, which
- * blanks the refresh token of a login made inside the container too. The fix
- * is on the host: renew its login there, then restart the environment, which
- * restages the host's current login. A container whose provider credentials
- * are revoked keeps its own login, so it keeps the bridge's message.
- */
-
+/** Shared logins are renewed by the machine that owns the environment. */
 const HOST_RENEWAL_GUIDANCE = {
-  codex:
-    "This container's Codex login is a copy of the host's and cannot renew itself. Run codex on the host (codex login if it is signed out there), then restart this environment. Signing in here lasts only until the next restart.",
-  codexAccount:
-    "This container's Codex login is a copy of the active Codex account's and cannot renew itself. Sign in to that account again in Orkestrator's settings if it has expired, then restart this environment. Signing in here lasts only until the next restart.",
-  grok: "This container's Grok login is a copy of the host's and cannot renew itself. Run grok on the host (grok login if it is signed out there), then restart this environment. Signing in here lasts only until the next restart.",
+  codex: "Sign in to Codex on this machine to update its shared login.",
+  codexAccount: "Sign in to the active Codex account on this machine to update its shared login.",
+  grok: "Sign in to Grok on this machine to update its shared login.",
 } as const;
 
 /**

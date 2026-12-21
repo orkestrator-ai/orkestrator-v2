@@ -62,6 +62,8 @@ export {
 } from "./auto-switch.js";
 export { mailAutoSwitchNotice } from "./auto-switch-notices.js";
 export {
+  codexContainerSnapshot,
+  deliverCodexContainerLogin,
   activeAgentAccountInputRoots,
   activeClaudeCredentials,
   applyActiveAgentAccountsForContainerTerminal,

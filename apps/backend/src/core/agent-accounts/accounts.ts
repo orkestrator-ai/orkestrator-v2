@@ -73,7 +73,7 @@ import {
 import type { AgentAccountLogin } from "./runtime.js";
 import { shareAndMergeUsage } from "./usage-sharing.js";
 import { readAgentAccountPlanUsage, type PlanUsageRead } from "../plan-usage/index.js";
-import { promoteClaudeLogin, removeTemporaryClaudeLogin } from "./promotion.js";
+import { promoteCodexLogin, promoteClaudeLogin, removeTemporaryClaudeLogin } from "./promotion.js";
 import {
   refreshHostModelCatalog,
   resetHostModelCatalogSeedCooldown,
@@ -701,7 +701,10 @@ function errorMessage(error: unknown): string {
  */
 async function discardNewAccount(context: CommandContext, entry: AgentAccountLogin): Promise<void> {
   if (entry.mode === "reauthenticate") {
-    if (entry.temporaryHome) await removeTemporaryClaudeLogin(entry.temporaryHome);
+    if (entry.temporaryHome) {
+      if (entry.platform === "claude") await removeTemporaryClaudeLogin(entry.temporaryHome);
+      else await fs.rm(entry.temporaryHome, { recursive: true, force: true });
+    }
     return;
   }
   await deleteAccountDirectory(context, entry.platform, entry.accountId);
@@ -754,55 +757,59 @@ async function finishReauthentication(
       platform,
       added ? homeFor(context, platform, accountId) : undefined,
     );
-    const destination = added ? homeFor(context, platform, accountId) : hostClaudeConfigDir();
-    const jsonPath = added ? path.join(destination, ".claude.json") : hostClaudeJsonPath();
-    // Credentials and metadata are committed under the same account and storage
-    // locks. If persistence fails the promotion restores the previous login.
-    await promoteClaudeLogin(
-      entry.temporaryHome!,
-      destination,
-      jsonPath,
-      added,
-      async (promote) => {
-        await context.storage.agentAccounts.mutateAgentAccounts(async (store) => {
-          if (entry.cancelled) throw new Error("The sign-in was cancelled");
-          if (host?.identityKey === state.identityKey) {
-            throw new Error("That is the host login, which is already listed.");
-          }
-          const duplicate = store.accounts.find(
-            (a) =>
-              a.platform === platform && a.id !== accountId && a.identityKey === state.identityKey,
-          );
-          if (duplicate) throw new Error(`That login is already added as “${duplicate.label}”.`);
-          const index = store.accounts.findIndex(
-            (a) => a.id === accountId && a.platform === platform,
-          );
-          if (added && index < 0) throw new Error("Unknown agent account");
-          const accounts = [...store.accounts];
-          if (added) {
-            const previous = accounts[index]!;
-            accounts[index] = {
-              ...previous,
-              ...(state.identity.email && previous.label === previous.identity?.email
-                ? { label: state.identity.email.slice(0, MAX_AGENT_ACCOUNT_LABEL_LENGTH) }
-                : {}),
-              identityKey: state.identityKey,
-              identity: state.identity,
-            };
-          }
-          entry.committing = true;
-          await promote();
-          return {
-            store: {
-              ...store,
-              accounts,
-              loginGeneration: { ...store.loginGeneration, [platform]: entry.operationId },
-            },
-            result: undefined,
+    const destination = added
+      ? homeFor(context, platform, accountId)
+      : platform === "codex"
+        ? runtimeHostCodexHome()
+        : hostClaudeConfigDir();
+    const commit = async (promote: () => Promise<void>) => {
+      await context.storage.agentAccounts.mutateAgentAccounts(async (store) => {
+        if (entry.cancelled) throw new Error("The sign-in was cancelled");
+        if (host?.identityKey === state.identityKey) {
+          throw new Error("That is the host login, which is already listed.");
+        }
+        const duplicate = store.accounts.find(
+          (a) =>
+            a.platform === platform && a.id !== accountId && a.identityKey === state.identityKey,
+        );
+        if (duplicate) throw new Error(`That login is already added as “${duplicate.label}”.`);
+        const index = store.accounts.findIndex(
+          (a) => a.id === accountId && a.platform === platform,
+        );
+        if (added && index < 0) throw new Error("Unknown agent account");
+        const accounts = [...store.accounts];
+        if (added) {
+          const previous = accounts[index]!;
+          accounts[index] = {
+            ...previous,
+            ...(state.identity.email && previous.label === previous.identity?.email
+              ? { label: state.identity.email.slice(0, MAX_AGENT_ACCOUNT_LABEL_LENGTH) }
+              : {}),
+            identityKey: state.identityKey,
+            identity: state.identity,
           };
-        });
-      },
-    );
+        }
+        entry.committing = true;
+        await promote();
+        return {
+          store: {
+            ...store,
+            accounts,
+            loginGeneration: { ...store.loginGeneration, [platform]: entry.operationId },
+          },
+          result: undefined,
+        };
+      });
+    };
+    if (platform === "codex") await promoteCodexLogin(entry.temporaryHome!, destination, commit);
+    else
+      await promoteClaudeLogin(
+        entry.temporaryHome!,
+        destination,
+        added ? path.join(destination, ".claude.json") : hostClaudeJsonPath(),
+        added,
+        commit,
+      );
     bumpUsageGeneration(context, platform);
     context.runtime.accounts.forgetUsage(usageKey(context, platform, accountId));
     context.runtime.accounts.readPlanUsage.invalidate(platform);
@@ -928,9 +935,6 @@ export async function startAgentAccountLogin(
       return loginProgress(context);
     }
     throw new Error("Finish or cancel the other sign-in first.");
-  }
-  if (mode === "reauthenticate" && platform !== "claude") {
-    throw new Error("Signing in again is only available for Claude.");
   }
   const entry: AgentAccountLogin = {
     operationId: randomUUID(),

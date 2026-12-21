@@ -23,6 +23,8 @@ import { openCode2ServerKey } from "../opencode2/host-server-state.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import {
   activeAgentAccountInputRoots,
+  codexContainerSnapshot,
+  deliverCodexContainerLogin,
   applyActiveAgentAccountsForContainerTerminal,
   buildRestrictContainerClaudeCredentialCommand,
   markContainersForClaudeLoginRefresh,
@@ -2694,4 +2696,29 @@ describe("buildMergeContainerProviderAuthCommand", () => {
     expect(Object.keys(JSON.parse(await fs.readFile(file, "utf8")))).toEqual(["b", "c"]);
     await expect(fs.stat(`${file}.lock`)).rejects.toThrow();
   });
+});
+
+test("Codex only delivers an access-only snapshot to the same idle, authorised container", async () => {
+  environment.status = "running";
+  const login = JSON.stringify({
+    tokens: { access_token: "fixture-access", refresh_token: "fixture-secret" },
+  });
+  await write(path.join(root, "host-codex", "auth.json"), login);
+  const snapshot = await codexContainerSnapshot(context);
+  expect(snapshot?.auth).toContain("fixture-access");
+  expect(snapshot?.auth).not.toContain("fixture-secret");
+  const fake = fakeRunners(null);
+  const deliver = () => deliverCodexContainerLogin(context, environment, snapshot!, fake.runners);
+  liveWork = true;
+  expect(await deliver()).toBe(false);
+  liveWork = false;
+  environment.revokedInputProviders = ["codex"];
+  expect(await deliver()).toBe(false);
+  environment.revokedInputProviders = [];
+  expect(fake.calls).toHaveLength(0);
+  expect(await deliver()).toBe(true);
+  expect(fake.calls.filter(isCredentialPipe)[0]?.stdin).toBe(snapshot!.auth);
+  expect(context.runtime.localServers.hasStaleContainerLogin(`codex:${environment.id}`)).toBe(true);
+  await addAccounts({ codex: CODEX_ID });
+  expect(await deliver()).toBe(false);
 });

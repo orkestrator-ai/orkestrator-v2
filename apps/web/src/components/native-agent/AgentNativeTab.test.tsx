@@ -1048,6 +1048,64 @@ describe("AgentNativeTab", () => {
     expect(await screen.findByRole("button", { name: "Sign in to Codex" })).toBeTruthy();
   });
 
+  test.each([true, false])(
+    "Codex container uses the right sign-in owner (shared %s)",
+    async (shared) => {
+      const store = appCommandStore(environmentStore);
+      store.setState({
+        environments: store.getState().environments.map((env) => ({
+          ...env,
+          containerId: "container-1",
+          revokedInputProviders: shared ? [] : ["codex"],
+        })),
+      });
+      sessionProjectionMock.mockImplementation(async (input) => ({
+        ...(await defaultProjection(input as never)),
+        readiness: {
+          state: "authentication-required" as const,
+          message: "Sign in required",
+          signIn: { kind: "device-code" as const },
+        },
+      }));
+      fixtureState.accountLoginProgress = { state: "idle" };
+      startAgentAccountLoginMock.mockClear();
+      beginNativeAgentSignInMock.mockClear();
+      if (shared)
+        startAgentAccountLoginMock.mockImplementationOnce(
+          async () =>
+            (fixtureState.accountLoginProgress = {
+              platform: "codex",
+              state: "pending",
+              mode: "reauthenticate",
+              url: "https://auth.openai.com/codex/device",
+              userCode: "TEST-ONLY",
+            }),
+        );
+      renderInAppCommandScope(
+        <AgentNativeTab tabId="codex-sharing" data={identity("codex")} isActive />,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in to Codex" }));
+      if (shared) {
+        expect(await screen.findByText("TEST-ONLY")).toBeTruthy();
+        expect(startAgentAccountLoginMock).toHaveBeenCalledWith(
+          "codex",
+          { reauthenticate: true },
+          undefined,
+        );
+        expect(beginNativeAgentSignInMock).not.toHaveBeenCalled();
+        cleanup();
+        renderInAppCommandScope(
+          <AgentNativeTab tabId="codex-sharing" data={identity("codex")} isActive />,
+        );
+        expect(await screen.findByText("TEST-ONLY")).toBeTruthy();
+        expect(startAgentAccountLoginMock).toHaveBeenCalledTimes(1);
+      } else {
+        expect(startAgentAccountLoginMock).not.toHaveBeenCalled();
+        expect(beginNativeAgentSignInMock).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   test("an expired Codex sign-in offers to sign in from the tab", async () => {
     sessionProjectionMock.mockImplementation(async (input) => ({
       ...(await defaultProjection(input as never)),

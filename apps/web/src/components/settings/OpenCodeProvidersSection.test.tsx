@@ -405,7 +405,7 @@ describe("OpenCodeAuthRecoveryAction", () => {
     ).toBeTruthy();
   });
 
-  test("tells a container environment to restart before resending", async () => {
+  test("offers a restart only if automatic delivery does not land", async () => {
     await act(async () => {
       render(<OpenCodeAuthRecoveryAction providerId="opencode-go" containerId="c-1" />);
     });
@@ -418,6 +418,6 @@ describe("OpenCodeAuthRecoveryAction", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save key" }));
     });
-    expect(screen.getByText(/restart it before resending/)).toBeTruthy();
+    expect(screen.getByText(/Resend once the container receives the login/)).toBeTruthy();
   });
 });

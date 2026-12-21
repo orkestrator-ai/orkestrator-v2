@@ -3,6 +3,8 @@ import { promises as fs } from "node:fs";
 
 import type { CommandContext } from "../commands/index.js";
 import {
+  codexContainerSnapshot,
+  deliverCodexContainerLogin,
   PUSHED_LOGIN_PROVIDERS,
   pushedLoginHostFile,
   type PushedLoginProvider,
@@ -14,7 +16,9 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 const log = createLogger("docker");
 
 /**
- * Hands running containers the host's renewed Grok, OpenCode and Pi logins.
+ * Hands running containers the machine's renewed Codex, Grok, OpenCode and Pi logins.
+ * Codex refreshes through its owning account home before delivery. Its account
+ * generation and source contents identify a snapshot across atomic file writes.
  *
  * Those containers hold the logins access-only, so a bridge session that
  * outlives an access token (about six hours for xAI, eight for Anthropic)
@@ -162,11 +166,30 @@ export class ContainerLoginFileWatcher {
     const { global } = await storage.loadConfig();
     const active = new Set(
       environments.flatMap((environment) =>
-        PUSHED_LOGIN_PROVIDERS.map((provider) => `${provider}:${environment.containerId}`),
+        ["codex", ...PUSHED_LOGIN_PROVIDERS].map(
+          (provider) => `${provider}:${environment.containerId}`,
+        ),
       ),
     );
     for (const key of Array.from(this.delivered.keys())) {
       if (!active.has(key)) this.delivered.delete(key);
+    }
+    const codexTargets = environments.filter((env) => {
+      if (providerCredentialsAllowed(this.context, global.enabledAgentPlatforms, env, "codex"))
+        return true;
+      this.delivered.delete(`codex:${env.containerId}`);
+      return false;
+    });
+    if (codexTargets.length) {
+      const snapshot = await codexContainerSnapshot(this.context).catch(() => undefined);
+      if (snapshot)
+        for (const env of codexTargets) {
+          if (this.halted) return changed;
+          const key = `codex:${env.containerId}`;
+          if (this.delivered.get(key) === snapshot.fingerprint) continue;
+          if (await deliverCodexContainerLogin(this.context, env, snapshot).catch(() => false))
+            this.delivered.set(key, snapshot.fingerprint);
+        }
     }
     const sync =
       this.options.syncContainer ??

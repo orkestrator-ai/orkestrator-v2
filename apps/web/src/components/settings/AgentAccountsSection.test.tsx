@@ -608,12 +608,12 @@ describe("AgentAccountsSection", () => {
     await within(renewed).findByText("5-hour limit");
   });
 
-  test("a signed-out Codex account offers no sign-in in place", async () => {
+  test("a signed-out Codex account offers sign-in in place", async () => {
     snapshot.accounts[2] = { ...snapshot.accounts[2]!, signedIn: false };
     await mount();
     const row = await screen.findByRole("listitem", { name: "second@example.com" });
     expect(within(row).getByText("Signed out")).toBeTruthy();
-    expect(within(row).queryByRole("button", { name: /Sign in/ }) === null).toBe(true);
+    expect(within(row).getByRole("button", { name: /Sign in/ })).toBeTruthy();
   });
 
   test("row refresh suppresses duplicate probes and recovers after a rejection", async () => {

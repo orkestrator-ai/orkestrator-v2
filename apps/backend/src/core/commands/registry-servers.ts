@@ -1,3 +1,4 @@
+import { providerCredentialsAllowed } from "../portable-input-status.js";
 import { claudeModelCatalogUpdatedEvent } from "@orkestrator/protocol/contract/domains/events";
 import {
   getClaudeModelCatalogCommand,
@@ -534,18 +535,33 @@ export function registerServerCommands(
       async ({ containerId }, context) => {
         const id = asString(containerId, "containerId");
         probeContainerAgentTools(context, id);
-        const operationId =
-          provider === "grok" ? await containerBridgeOperationId(context, id) : id;
+        const operationId = await containerBridgeOperationId(context, id);
         return enqueueContainerBridgeOperation(context, provider, operationId, async () => {
           const bridgeConfig = await context.storage.loadConfig();
-          const cursorApiKey =
-            provider === "cursor" ? resolveCursorApiKey(bridgeConfig.global).apiKey : undefined;
           const useCursorSdk = provider === "cursor";
-          const expectedCredentialFingerprint =
-            provider === "cursor" ? `sdk:${cursorApiKeyFingerprint(cursorApiKey)}` : undefined;
-          if (provider === "cursor") {
+          const owner = useCursorSdk
+            ? (await context.storage.loadEnvironments()).find(
+                (env) => env.containerId === operationId,
+              )
+            : undefined;
+          const sharesCursor =
+            owner &&
+            providerCredentialsAllowed(
+              context,
+              bridgeConfig.global.enabledAgentPlatforms,
+              owner,
+              "cursor",
+            );
+          const cursorApiKey = sharesCursor
+            ? resolveCursorApiKey(bridgeConfig.global).apiKey
+            : undefined;
+          const storedKey = sharesCursor ? await cursorSdkStoredApiKey(context) : undefined;
+          const expectedCredentialFingerprint = useCursorSdk
+            ? `sdk:${cursorApiKeyFingerprint(cursorApiKey ?? storedKey)}`
+            : undefined;
+          if (sharesCursor) {
             await syncContainerCursorApiKey(id, cursorApiKey);
-            await syncContainerCursorSdkCredentials(id, await cursorSdkStoredApiKey(context));
+            await syncContainerCursorSdkCredentials(id, storedKey);
           }
           if (provider === "grok") await syncContainerLoginUnlocked(context, "grok", id);
           const hostPort = await getHostPort(id, containerPort);

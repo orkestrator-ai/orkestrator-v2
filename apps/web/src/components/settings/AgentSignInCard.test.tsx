@@ -59,7 +59,7 @@ const STATE_LABELS: Record<NativeAgentAuthState, string> = {
 
 const HINTS: Record<AgentPlatform, string> = {
   claude: "Sign the active Claude account in again from this card.",
-  codex: "Sign in from a Codex tab, or add an account below and make it active.",
+  codex: "Sign in to the active Codex account here, or add another account below.",
   cursor: "",
   grok: "Open a terminal and run grok login.",
   opencode: "Sign each model provider in under Provider sign-in.",

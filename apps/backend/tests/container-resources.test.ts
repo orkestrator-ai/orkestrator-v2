@@ -47,10 +47,11 @@ describe("resource limits", () => {
     cleanup.push(root);
     const daemon = parseDockerInfo(JSON.stringify({ NCPU: 18, MemTotal: 46 * 1024 ** 3 }));
     await fs.writeFile(`${root}/cgroup.controllers`, "cpu memory pids");
+    await fs.writeFile(`${root}/cgroup`, "0::/\n");
     await fs.writeFile(`${root}/cpu.max`, "200000 100000\n");
     await fs.writeFile(`${root}/memory.max`, "4294967296\n");
     await fs.writeFile(`${root}/pids.max`, "4096\n");
-    const limited = await workerCapacity(daemon, root);
+    const limited = await workerCapacity(daemon, root, root);
     expect(limited).toMatchObject({
       cpus: 2,
       memoryBytes: 4 * 1024 ** 3,
@@ -60,14 +61,53 @@ describe("resource limits", () => {
     await fs.writeFile(`${root}/cpu.max`, "max 100000");
     await fs.writeFile(`${root}/memory.max`, "max");
     await fs.writeFile(`${root}/pids.max`, "max");
-    expect(await workerCapacity(daemon, root)).toMatchObject({
+    expect(await workerCapacity(daemon, root, root)).toMatchObject({
       cpus: 18,
       memoryBytes: daemon.memoryBytes,
       workerLimits: { cpus: null, memoryBytes: null, pids: null },
     });
     await fs.writeFile(`${root}/cpu.max`, "50000 100000");
     await fs.rm(`${root}/memory.max`);
-    expect(await workerCapacity(daemon, root)).toMatchObject({ cpus: 0.5, memoryBytes: null });
+    expect(await workerCapacity(daemon, root, root)).toMatchObject({
+      cpus: 0.5,
+      memoryBytes: null,
+    });
+  });
+
+  test("host cgroup namespace resolves the mounted subtree and each tightest ancestor", async () => {
+    const root = await tempDir("ork-worker-host-");
+    cleanup.push(root);
+    const daemon = parseDockerInfo(JSON.stringify({ NCPU: 18, MemTotal: 46 * 1024 ** 3 }));
+    await fs.mkdir(`${root}/pool/worker`, { recursive: true });
+    await fs.writeFile(`${root}/cgroup.controllers`, "cpu memory pids");
+    await fs.writeFile(`${root}/cpu.max`, "max 100000");
+    await fs.writeFile(`${root}/pool/cpu.max`, "150000 100000");
+    await fs.writeFile(`${root}/pool/memory.max`, "4294967296");
+    await fs.writeFile(`${root}/pool/pids.max`, "8192");
+    await fs.writeFile(`${root}/pool/worker/cpu.max`, "200000 100000");
+    await fs.writeFile(`${root}/pool/worker/memory.max`, "max");
+    await fs.writeFile(`${root}/pool/worker/pids.max`, "512");
+    for (const mount of ["/", "/slice"]) {
+      await fs.writeFile(
+        `${root}/mountinfo`,
+        `42 1 0:2 ${mount} /sys/fs/cgroup ro - cgroup2 cgroup rw\n`,
+      );
+      await fs.writeFile(`${root}/cgroup`, `0::${mount === "/" ? "" : mount}/pool/worker\n`);
+      const capacity = await workerCapacity(daemon, root, root);
+      expect(capacity).toMatchObject({
+        cpus: 1.5,
+        memoryBytes: 4294967296,
+        workerLimits: { cpus: 1.5, memoryBytes: 4294967296, pids: 512 },
+      });
+      expect(builtInResourceDefault(capacity).limits.memoryMiB).toBe(3072);
+    }
+    for (const membership of ["0::/outside", "0::/slice/../pool", "invalid"]) {
+      await fs.writeFile(`${root}/cgroup`, membership);
+      const capacity = await workerCapacity(daemon, root, root);
+      expect(capacity.workerLimits).toEqual({});
+      expect(capacity.cpus).toBeNull();
+      expect(capacity.memoryBytes).toBeNull();
+    }
   });
 
   test("portable cgroup v1 accepts unlimited values and cannot inflate daemon totals", async () => {
@@ -561,6 +601,35 @@ exit 0
 });
 
 describe("default policy reporting and inherited updates", () => {
+  test("only portable capacity and admission apply the backend cgroup before sizing defaults", async () => {
+    const saved = process.env.ORKESTRATOR_PORTABLE_WORKER;
+    const info = JSON.stringify({ NCPU: 64, MemTotal: 64 * 1024 ** 3, MemoryLimit: true });
+    const daemon = parseDockerInfo(info);
+    const portable = await workerCapacity(daemon);
+    try {
+      await withDockerScript(
+        `#!/bin/sh\nif [ "$1" = info ]; then echo '${info}'; fi\n`,
+        async () => {
+          for (const enabled of [false, true]) {
+            process.env.ORKESTRATOR_PORTABLE_WORKER = enabled ? "1" : "0";
+            const expected = enabled ? portable : daemon;
+            const capacity = await dockerCapacity({ refresh: true });
+            const admission = await dockerAdmissionCapacity({ rootless: false });
+            for (const actual of [capacity, admission]) {
+              expect(actual.workerLimits).toEqual(expected.workerLimits);
+              expect(actual.cpus).toBe(expected.cpus);
+              expect(actual.memoryBytes).toBe(expected.memoryBytes);
+              expect(actual.builtInDefault).toEqual(builtInResourceDefault(expected));
+            }
+          }
+        },
+      );
+    } finally {
+      if (saved === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+      else process.env.ORKESTRATOR_PORTABLE_WORKER = saved;
+    }
+  });
+
   test("public capacity agrees with admission and policy after a known-rootless probe failure", async () => {
     const { context } = await rootlessFixture();
     await withDockerScript(

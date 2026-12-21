@@ -570,6 +570,64 @@ has "$config/settings" "standard sha256:$(cat sha) 3 unlimited 8192"
 printf '%064d\n' 3 >sha
 echo 'ok - custom first setup and digest update retain a partially unlimited budget'
 
+for axis in cpu memory pids; do
+  : >calls
+  id=$(cid)
+  echo "$axis" >discard
+  if "$command" limits 2 4096m 4096 >output 2>&1; then abort "ignored $axis"; fi
+  failure
+  has output 'limit-not-enforced'
+  has calls '--cgroupns=private'
+  lacks calls 'stop '
+  [ "$(cid)" = "$id" ] || abort 'ignored limits replaced the worker'
+  has "$config/settings" '3 unlimited 8192'
+  no_scratch
+done
+rm discard
+touch v1
+"$command" limits 2 4096m 4096 >output 2>&1
+has "$config/settings" '2 4096m 4096'
+rm v1
+echo 'ok - enforce all finite axes before stopping, including v1 and MiB values'
+
+# Simulate a write failure after boot. Only the settings rename should fail.
+mv "$bin/mv" "$bin/real-mv"
+cat >"$bin/mv" <<'MV'
+#!/bin/sh
+case $* in */settings) exit 1 ;; esac
+exec real-mv "$@"
+MV
+chmod +x "$bin/mv"
+id=$(cid)
+if "$command" limits unlimited >output 2>&1; then abort 'failed save with previous'; fi
+has output 'Could not save worker settings. Restored the previous worker.'
+[ "$(cid)" = "$id" ] || abort 'failed save lost previous worker'
+rm c.ork-worker
+if "$command" limits unlimited >output 2>&1; then abort 'failed save without previous'; fi
+has output 'Could not save worker settings.'
+[ ! -e c.ork-worker ] || abort 'failed save left unlimited worker'
+has "$config/settings" '2 4096m 4096'
+real-mv "$bin/real-mv" "$bin/mv"
+
+# Interrupted between create and save, with no previous container to restore.
+for action in start limits; do
+  echo "fedc97 running 2026-12-18T12:00:00Z $repo@sha256:$(cat sha) $(cat v.ork-worker-home) unlimited:unlimited:unlimited" >c.ork-worker
+  : >calls
+  if [ "$action" = start ]; then
+    "$command" >output 2>&1
+  else
+    "$command" limits 2 4096m 4096 >output 2>&1
+  fi
+  has calls 'rm fedc97'
+  has calls '--cpus 2 --memory 4096m --pids-limit 4096'
+  has c.ork-worker '2:4096m:4096'
+done
+field 6 ''
+: >calls
+"$command" >output 2>&1
+lacks calls 'stop '
+echo 'ok - settings failure rolls back and interrupted limits reconcile without a previous worker'
+
 fresh
 mkdir -p "$fixture/other"
 printf '#!/bin/sh\necho other\n' >"$fixture/other/ork-worker"

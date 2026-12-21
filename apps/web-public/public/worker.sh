@@ -53,6 +53,7 @@ quiet() { docker "$@" >/dev/null 2>&1; }
 # Classify, never echo, even errors from Docker and lines with familiar prefixes.
 classify() {
   case $1 in
+    *"Worker limit not enforced."*) say limit-not-enforced ;;
     *"Namespace creation denied"*) say namespace-denied ;;
     *"UID/GID mapping failed"*) say uid-mapping-failed ;;
     *"Nested /proc mount failed"*) say proc-mount-failed ;;
@@ -169,7 +170,7 @@ docker_details() {
 
 probe_summary() {
   case $1 in
-    passed|passed-no-inner-cgroups|declined|skipped|failed-namespace-denied|failed-uid-mapping-failed|\
+    passed|passed-no-inner-cgroups|declined|skipped|failed-limit-not-enforced|failed-namespace-denied|failed-uid-mapping-failed|\
     failed-proc-mount-failed|failed-overlay-mount-failed|failed-nesting-denied|failed-timeout|\
     failed-tun-unavailable|failed-seccomp-required|failed-engine-failed|failed-child-failed|\
     failed-import-failed|failed-cleanup-failed|failed-no-inner-cgroups|failed-disk-full|\
@@ -265,10 +266,8 @@ save_probes() {
 }
 
 save_settings() {
-  if ! printf '%s %s %s %s %s %s\n' "$owner" "$mode" "$digest" "$cpu" "$memory" "$pids" \
-    >"$work/settings" || ! mv -f "$work/settings" "$config/settings"; then
-    fail 'Could not save worker settings.'
-  fi
+  printf '%s %s %s %s %s %s\n' "$owner" "$mode" "$digest" "$cpu" "$memory" "$pids" \
+    >"$work/settings" && mv -f "$work/settings" "$config/settings"
 }
 
 # One run at a time per installation, held from before the settings are read
@@ -334,8 +333,56 @@ pull_release() {
   say "Worker image: $repo@$resolved"
 }
 
+# Docker can silently discard unsupported flags. Check the kernel's values
+# before running either the probe or the service, even on older pinned images.
+verify_limits=$(cat <<'CHECK_LIMITS'
+root=$1 cpu=$2 memory=$3 pids=$4
+shift 4
+check() {
+  if [ -f "$root/cgroup.controllers" ]; then
+    if [ "$cpu" != unlimited ]; then
+      read -r quota period <"$root/cpu.max" || return 1
+      [ "$period" -gt 0 ] && [ "$quota" = "$((cpu * period))" ] || return 1
+    fi
+    mem_file=$root/memory.max
+    pid_file=$root/pids.max
+  else
+    if [ "$cpu" != unlimited ]; then
+      read -r quota <"$root/cpu/cpu.cfs_quota_us" || return 1
+      read -r period <"$root/cpu/cpu.cfs_period_us" || return 1
+      [ "$period" -gt 0 ] && [ "$quota" = "$((cpu * period))" ] || return 1
+    fi
+    mem_file=$root/memory/memory.limit_in_bytes
+    pid_file=$root/pids/pids.max
+  fi
+  if [ "$memory" != unlimited ]; then
+    case $memory in
+      *g) bytes=$((${memory%g} * 1073741824)) ;;
+      *m) bytes=$((${memory%m} * 1048576)) ;;
+    esac
+    read -r actual <"$mem_file" && [ "$actual" = "$bytes" ] || return 1
+  fi
+  if [ "$pids" != unlimited ]; then
+    read -r actual <"$pid_file" && [ "$actual" = "$pids" ] || return 1
+  fi
+  return 0
+}
+check || { echo 'Worker limit not enforced.' >&2; exit 1; }
+exec "$@"
+CHECK_LIMITS
+)
+
 # Probe and service share the same limits, device and sandbox parameters.
 run_worker() {
+  purpose=$1
+  shift
+  if [ "$cpu:$memory:$pids" != unlimited:unlimited:unlimited ]; then
+    set -- --cgroupns=private "$@" "$repo@$digest" sh -ec "$verify_limits" \
+      check-limits /sys/fs/cgroup "$cpu" "$memory" "$pids" start
+  else
+    set -- "$@" "$repo@$digest" start
+  fi
+  if [ "$purpose" = probe ]; then set -- "$@" --check; fi
   if [ "$mode" = relaxed ]; then
     set -- --security-opt "seccomp=$seccomp" --security-opt systempaths=unconfined "$@"
   fi
@@ -352,8 +399,7 @@ probe() {
   quiet volume create --label "$label=probe" "$scratch" ||
     fail 'Could not create a scratch volume for the sandbox check.'
   passed=no
-  if capture run_worker --rm --network none --mount "type=volume,src=$scratch,dst=/home/bun" \
-    "$repo@$digest" start --check &&
+  if capture run_worker probe --rm --network none --mount "type=volume,src=$scratch,dst=/home/bun" &&
     printf '%s\n' "$output" | grep -qxF 'Private engine ran an isolated container.'; then
     passed=yes
   fi
@@ -434,7 +480,7 @@ configure() {
   claim_owner
   quiet volume create --label "$label=$owner" "$volume" || fail 'Could not create the worker volume.'
   ensure_volume
-  save_settings
+  save_settings || fail 'Could not save worker settings.'
   rm -f "$config/pending"
 }
 
@@ -444,16 +490,19 @@ ensure_volume() {
     fail 'Cannot use ork-worker-home. Check for a missing volume or one owned by another installation.'
 }
 
+# Limits changes reuse the same digest. Legacy workers have no limits label.
+matches_settings() {
+  [ "$worker_image" = "$repo@$digest" ] &&
+    { [ -z "$worker_limits" ] || [ "$worker_limits" = "$cpu:$memory:$pids" ]; }
+}
+
 # An update that stopped before it finished leaves the old worker set aside.
-# A limits change reuses the same digest. The replacement's label tells us
-# whether its limits were committed. Older image updates have no such label.
 recover() {
   inspect_named "$previous"
   [ -n "$found_id" ] || return 0
   aside=$found_id
   inspect_worker
-  if [ -n "$id" ] && [ "$worker_image" = "$repo@$digest" ] &&
-     { [ -z "$worker_limits" ] || [ "$worker_limits" = "$cpu:$memory:$pids" ]; }; then
+  if [ -n "$id" ] && matches_settings; then
     quiet rm -f "$aside" || fail 'Could not remove the worker left by an interrupted update.'
     return 0
   fi
@@ -488,10 +537,9 @@ ensure_image() {
 }
 
 create_worker() {
-  run_worker -d --name "$name" --hostname "$name" --label "$label=$owner" \
+  run_worker service -d --name "$name" --hostname "$name" --label "$label=$owner" \
     --label "$limits_label=$cpu:$memory:$pids" \
-    --stop-timeout 60 --mount "type=volume,src=$volume,dst=/home/bun" \
-    "$repo@$digest" >/dev/null 2>&1 || return 1
+    --stop-timeout 60 --mount "type=volume,src=$volume,dst=/home/bun" >/dev/null 2>&1 || return 1
   inspect_worker
   [ -n "$id" ]
 }
@@ -552,11 +600,15 @@ replace_worker() {
   fi
   state=missing
   if create_worker && boot_ok; then
-    save_settings
-    if [ "$mode" = relaxed ] && [ "$digest" != "$current" ]; then keep_profile; fi
-    if [ -n "$aside" ]; then quiet rm "$aside" || :; fi
-    say "Updated the worker to $repo@$digest. CPUs=$cpu memory=$memory pids=$pids"
-    return
+    if save_settings; then
+      if [ "$mode" = relaxed ] && [ "$digest" != "$current" ]; then keep_profile; fi
+      if [ -n "$aside" ]; then quiet rm "$aside" || :; fi
+      say "Updated the worker to $repo@$digest. CPUs=$cpu memory=$memory pids=$pids"
+      return
+    fi
+    failure_reason='Could not save worker settings.'
+  else
+    failure_reason='The new worker did not start.'
   fi
   inspect_worker
   if [ -n "$id" ]; then
@@ -567,11 +619,11 @@ replace_worker() {
   seccomp=$profile
   if [ -n "$aside" ]; then
     if quiet rename "$aside" "$name" && quiet start "$aside"; then
-      fail 'The new worker did not start. Restored the previous worker.'
+      fail "$failure_reason Restored the previous worker."
     fi
-    fail 'The new worker did not start and the previous one could not be restored. Run ork-worker to retry.'
+    fail "$failure_reason The previous worker could not be restored. Run ork-worker to retry."
   fi
-  fail 'The new worker did not start. Your saved worker image was kept.'
+  fail "$failure_reason Your saved worker image was kept."
 }
 
 pair() {
@@ -706,8 +758,10 @@ main() {
     say 'Worker stopped.'
     return
   fi
-  if [ -n "$id" ] && [ "$worker_image" != "$repo@$digest" ]; then
-    say 'The worker container does not match the saved image. Recreating it on the same volume.'
+  # With no previous container, an interruption before save_settings can
+  # leave only a replacement. Reconcile it before the unchanged-limits path.
+  if [ -n "$id" ] && ! matches_settings; then
+    say 'The worker container does not match the saved image or limits. Recreating it on the same volume.'
     if ! quiet stop "$id" || ! quiet rm "$id"; then
       fail 'Docker could not replace the mismatched worker.'
     fi
@@ -777,7 +831,8 @@ WORKER
         add_path "$login" ;;
     esac
     echo 'Installed ~/.local/bin/ork-worker. Use that path until ork-worker is on your PATH.'
-  elif ! [ "$found" -ef "$installed" ] 2>/dev/null; then
+  elif [ "$found" != "$installed" ] &&
+       ! (command -v realpath >/dev/null && [ "$(realpath "$found")" = "$(realpath "$installed")" ]) 2>/dev/null; then
     echo "Installed ~/.local/bin/ork-worker, but another ork-worker comes first on your PATH: $found" >&2
     echo "Run $installed instead, or remove or rename the other command." >&2
   fi

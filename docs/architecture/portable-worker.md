@@ -125,10 +125,17 @@ processes from 256 to 4194304. You can also pass the limits command to
 the installer on first setup.
 
 **Change limits while idle.** Changing the budget restarts the worker and
-interrupts its sessions. The launcher checks the new budget with the pinned
-image and saved sandbox before stopping the worker. It keeps the home volume,
-restores the previous worker if boot fails, and saves the limits for future
-starts and image updates. After the restart, pair the existing machine again
+interrupts its sessions. Before stopping the worker, the launcher probes the
+pinned image with the saved sandbox. A capped worker needs a private cgroup
+namespace. The probe and the replacement both check each requested finite
+limit against the kernel's cgroup files. If Docker ignores a cap or the
+probe cannot read it, the launcher reports `limit-not-enforced` and leaves
+the current worker running.
+
+The launcher keeps the home volume and restores the previous worker if boot
+or saving the settings fails. After an interruption it checks the replacement's
+image and limits against the saved settings, even if the previous container
+was missing. After the restart, pair the existing machine again
 under **Address and connection**.
 
 ## Manual reference

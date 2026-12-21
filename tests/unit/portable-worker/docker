@@ -18,6 +18,47 @@ set_status() {
   read -r cid _ started image owner <"$file"
   echo "$cid $2 $started $image $owner" >"$file"
 }
+# Execute the real in-container check against the flags the engine honored.
+verify_flags() {
+  quota=max bytes=max tasks=max
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --cpus) quota=$(($2 * 100000)) ;;
+      --memory)
+        case $2 in
+          *g) bytes=$((${2%g} * 1073741824)) ;;
+          *m) bytes=$((${2%m} * 1048576)) ;;
+        esac ;;
+      --pids-limit) tasks=$2 ;;
+      sh) break ;;
+    esac
+    shift
+  done
+  [ "$#" -gt 0 ] || return 0
+  [ "$4" = check-limits ] && [ "$5" = /sys/fs/cgroup ] || exit 1
+  if [ -f discard ]; then
+    case $(cat discard) in
+      cpu) quota=max ;;
+      memory) bytes=max ;;
+      pids) tasks=max ;;
+    esac
+    echo 'WARNING: limit discarded secret-canary' >&2
+  fi
+  mkdir -p cg/cpu cg/memory cg/pids
+  if [ -f v1 ]; then
+    rm -f cg/cgroup.controllers
+    echo "$quota" >cg/cpu/cpu.cfs_quota_us
+    echo 100000 >cg/cpu/cpu.cfs_period_us
+    echo "$bytes" >cg/memory/memory.limit_in_bytes
+    echo "$tasks" >cg/pids/pids.max
+  else
+    touch cg/cgroup.controllers
+    echo "$quota 100000" >cg/cpu.max
+    echo "$bytes" >cg/memory.max
+    echo "$tasks" >cg/pids.max
+  fi
+  sh -ec "$3" check-limits cg "$6" "$7" "$8" sh -c 'exit 0'
+}
 case "$1" in
   --version)
     if [ -f suffixed ]; then echo 'Docker version 20.10.24+dfsg1, build test'; else echo 'Docker version 29.0.1, build test'; fi ;;
@@ -59,7 +100,7 @@ case "$1" in
         done
         [ -f "v.${scratch:-none}" ] || { echo 'probe without its scratch volume'; exit 1; }
         if [ -f candidatefail ]; then
-          case $* in *"sha256:$(cat candidatefail) start --check") echo 'Probe timed out.' >&2; exit 1 ;; esac
+          case $* in *"sha256:$(cat candidatefail) "*) echo 'Probe timed out.' >&2; exit 1 ;; esac
         fi
         case $* in
           *systempaths=unconfined*) [ ! -f neither ] || { echo 'Nested /proc mount failed.'; exit 1; } ;;
@@ -67,9 +108,11 @@ case "$1" in
             if [ -f tunfail ]; then echo 'open /dev/net/tun: no such device secret-canary' >&2; exit 1; fi
             if [ -f relaxed ]; then echo 'Namespace creation denied. secret-canary' >&2; exit 1; fi ;;
         esac
+        verify_flags "$@"
         echo 'No inner cgroups. Set resource limits on the outer worker.' >&2
         echo 'Private engine ran an isolated container.' ;;
       *'--name ork-worker '*)
+        verify_flags "$@"
         [ ! -f createfail ] || { echo 'create failed secret-canary' >&2; exit 1; }
         [ ! -f c.ork-worker ] || { echo 'name already in use' >&2; exit 1; }
         owner=
@@ -78,8 +121,8 @@ case "$1" in
           case $arg in
             dev.orkestrator.portable-worker=*) owner=${arg#*=} ;;
             dev.orkestrator.worker-limits=*) limits=${arg#*=} ;;
+            *@sha256:*) image=$arg ;;
           esac
-          image=$arg
         done
         if [ -f nextid ]; then cid=fedc$(cat nextid); else cid=abcdef; echo 0 >nextid; fi
         echo $(($(cat nextid) + 1)) >nextid

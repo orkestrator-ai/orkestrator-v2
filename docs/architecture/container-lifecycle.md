@@ -2087,6 +2087,9 @@ capacity are capped at the shared outer cgroup limits before computing the
 built-in default. The optional `workerLimits` reports that cgroup's CPU,
 memory and process caps, with `null` for unrestricted and unreadable axes
 omitted. Unreadable CPU or memory caps make the respective total unknown.
+On cgroup v2 the backend resolves its membership relative to the mounted
+hierarchy and takes the tightest visible cap for each resource, including
+parent groups in a host cgroup namespace.
 Disk is `docker system df` by kind (images counted once), cached 5 minutes and
 unknown when Docker will not say. `get_docker_system_stats` keeps its numeric
 shape for older renderers and adds scoped fields (`cpuCoresUsed`, `sampledAt`,

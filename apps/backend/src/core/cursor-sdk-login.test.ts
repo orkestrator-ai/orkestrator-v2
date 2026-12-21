@@ -181,8 +181,10 @@ test("the pinned SDK completes approval from another client and stores the key o
 
 test("signing out of Cursor removes the stored login and announces the account change", async () => {
   const emitted: Array<{ event: unknown; payload: unknown }> = [];
+  const staleLogins: string[] = [];
   const emitting = {
     ...context,
+    runtime: { localServers: { markLoginStale: (platform: string) => staleLogins.push(platform) } },
     emit: (event: unknown, payload: unknown) => emitted.push({ event, payload }),
   } as unknown as CommandContext;
   const credential = cursorSdkCredentialPath(emitting);
@@ -193,4 +195,6 @@ test("signing out of Cursor removes the stored login and announces the account c
 
   await expect(fs.stat(credential)).rejects.toThrow();
   expect(emitted).toEqual([{ event: agentAccountsChangedEvent, payload: { platform: "cursor" } }]);
+  // Idle local Cursor bridges are replaced so none keeps the removed login.
+  expect(staleLogins).toEqual(["cursor"]);
 });

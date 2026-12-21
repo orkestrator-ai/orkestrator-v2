@@ -387,8 +387,17 @@ describe("reviewer session boundaries", () => {
       });
       renderInAppCommandScope(<AgentInfoButton activeTab={reviewerTab()} />);
       open();
-      expect(await screen.findByText(hint)).toBeTruthy();
-      expect(Boolean(screen.queryByRole("button", { name: "Sign in to Claude" }))).toBe(shared);
+      if (shared) {
+        // A shared login is renewed on the machine: the account action replaces
+        // the bridge's in-container hint.
+        expect(await screen.findByRole("button", { name: "Sign in to Claude" })).toBeTruthy();
+        expect(screen.queryByText(hint) === null).toBe(true);
+      } else {
+        // With the machine's Claude login not shared, the container signs in
+        // from a terminal inside it, and no machine sign-in is offered.
+        expect(await screen.findByText(hint)).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Sign in to Claude" }) === null).toBe(true);
+      }
       expect(screen.queryByRole("button", { name: "Sign in" }) === null).toBe(true);
     });
   }

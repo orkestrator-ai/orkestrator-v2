@@ -224,7 +224,12 @@ test("paired writes persist on the worker and return metadata only, GitHub and t
   const context = {
     storage: h.storage,
     credentials: h.service,
-    runtime: { linearMergedLabels: drain, linearCompletionComments: drain },
+    runtime: {
+      linearMergedLabels: drain,
+      linearCompletionComments: drain,
+      // A Cursor credential write marks local Cursor bridges for replacement.
+      localServers: { markLoginStale() {} },
+    },
   } as unknown as CommandContext;
   const registry = createCommandRegistry();
   const secret = "fixture-provider-secret";

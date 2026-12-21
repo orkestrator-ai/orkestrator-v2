@@ -2311,7 +2311,7 @@ describe("ClaudeTmuxChatTab", () => {
     });
 
     await waitFor(() => {
-      expect(switchModelMock).toHaveBeenCalledWith("tab-1", "claude-fable-5-1[1m]", "env-1");
+      expect(switchModelMock).toHaveBeenCalledWith("tab-1", "fable", "env-1");
     });
     expect(screen.getByRole("button", { name: /Fable/ })).toBeTruthy();
   });
@@ -2730,7 +2730,7 @@ describe("ClaudeTmuxChatTab", () => {
     });
 
     await waitFor(() => {
-      expect(switchModelMock).toHaveBeenCalledWith("tab-1", "claude-fable-5-1[1m]", "env-1");
+      expect(switchModelMock).toHaveBeenCalledWith("tab-1", "fable", "env-1");
       expect(textarea.disabled).toBe(true);
       expect(screen.getByRole("button", { name: /Sonnet/ })).toHaveProperty("disabled", true);
     });
@@ -3631,7 +3631,7 @@ describe("ClaudeTmuxChatTab", () => {
 
     fireEvent.pointerDown(screen.getByRole("button", { name: /Default/ }));
     expect(await screen.findByText("Authoritative Opus 5")).toBeTruthy();
-    expect(screen.queryByText("Opus (1M context)") === null).toBe(true);
+    expect(screen.queryByText("Opus") === null).toBe(true);
   });
 
   test("keeps the host last-known-good when catalog rehydration returns fallback models", async () => {
@@ -3685,7 +3685,7 @@ describe("ClaudeTmuxChatTab", () => {
     });
 
     fireEvent.pointerDown(screen.getByRole("button", { name: /Sonnet/ }));
-    expect(await screen.findByText("Opus (1M context)")).toBeTruthy();
+    expect(await screen.findByText("Opus")).toBeTruthy();
     expect(screen.getByText("Fable")).toBeTruthy();
     expect(screen.queryByText(/model catalog unavailable/i) === null).toBe(true);
     expect(
@@ -3724,7 +3724,7 @@ describe("ClaudeTmuxChatTab", () => {
     expect(await screen.findByText("Newer Opus")).toBeTruthy();
     expect(screen.getByText("Newer Haiku")).toBeTruthy();
     // Fallback-only entries are replaced by the live list.
-    expect(screen.queryByText("Opus (1M context)") === null).toBe(true);
+    expect(screen.queryByText("Opus") === null).toBe(true);
     expect(screen.queryByText("Fable") === null).toBe(true);
   });
 

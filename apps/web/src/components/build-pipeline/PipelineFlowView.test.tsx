@@ -950,7 +950,7 @@ describe("node face rows", () => {
       const node = graphNode("Build");
       expect(rows(node)).toEqual([
         ["title", "Build"],
-        ["detail", "claude · opus · high"],
+        ["detail", "claude · Opus · high"],
         ["runtime", "2m 35s · 48k tokensrunning"],
       ]);
       // The title is never squeezed by the clock: it shares its row with nothing.
@@ -959,7 +959,7 @@ describe("node face rows", () => {
       // Only the subtitle truncates, with its whole text in the tooltip.
       const detail = node.querySelector<HTMLElement>("[data-flow-node-detail]")!;
       expect(detail.className).toContain("truncate");
-      expect(detail.title).toBe("claude · opus · high");
+      expect(detail.title).toBe("claude · Opus · high");
       // The graph gives the taller face its own height, so its edges meet its centre.
       expect(node.style.height).toBe("82px");
     } finally {
@@ -1089,7 +1089,7 @@ describe("node face rows", () => {
     expect(node.getAttribute("data-flow-state")).toBe("complete");
     expect(rows(node)).toEqual([
       ["title", "Build"],
-      ["detail", "claude · opus · high"],
+      ["detail", "claude · Opus · high"],
       ["runtime", "50s · 120k tokens"],
     ]);
     // Finishing does not change the node's height, so the graph does not jump.

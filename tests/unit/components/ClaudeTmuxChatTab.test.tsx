@@ -3266,7 +3266,7 @@ Running 1 Explore agent...
     });
   });
 
-  test("offers Opus 5 in the tmux fallback catalog", async () => {
+  test("offers Opus in the tmux fallback catalog", async () => {
     seedPane();
     appCommandStore(agentModelCatalogStore).setState({ claudeModels: [] });
 
@@ -3281,7 +3281,7 @@ Running 1 Explore agent...
     expect(await screen.findByRole("button", { name: "Start fresh" })).toBeTruthy();
     fireEvent.pointerDown(screen.getByRole("button", { name: /Sonnet/ }));
 
-    expect(await screen.findByText("Opus (1M context)")).toBeTruthy();
+    expect(await screen.findByText("Opus")).toBeTruthy();
     expect(screen.queryByText(/Opus 4\.8/) === null).toBe(true);
   });
 

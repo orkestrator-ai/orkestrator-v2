@@ -4641,12 +4641,12 @@ describe("CreateEnvironmentDialog feature builds", () => {
 
     const request = onCreateFeatureBuild.mock.calls[0]![0];
     expect(request.reviewers).toEqual([
-      { agent: "claude", model: "opus[1m]", reasoningEffort: "high" },
+      { agent: "claude", model: "opus", reasoningEffort: "high" },
       { agent: "codex", model: "gpt-6.1-sol", reasoningEffort: "xhigh" },
     ]);
     expect(request.steps).toEqual({
       build: { agent: "codex", model: "gpt-6.1-sol", reasoningEffort: "high" },
-      review: { agent: "claude", model: "opus[1m]", reasoningEffort: "high" },
+      review: { agent: "claude", model: "opus", reasoningEffort: "high" },
       "address-findings": { agent: "claude", model: "sonnet", reasoningEffort: "medium" },
       verify: { agent: "claude", model: "sonnet", reasoningEffort: "medium" },
       pr: { agent: "codex", model: "gpt-6.1-sol", reasoningEffort: "low" },
@@ -4954,12 +4954,12 @@ describe("CreateEnvironmentDialog feature builds", () => {
 
     const request = onCreateFeatureBuild.mock.calls[0]![0];
     expect(request.reviewers).toEqual([
-      { agent: "claude", model: "opus[1m]", reasoningEffort: "high" },
+      { agent: "claude", model: "opus", reasoningEffort: "high" },
       { agent: "claude", model: "sonnet", reasoningEffort: "medium" },
     ]);
     expect(request.steps).toEqual({
       build: { agent: "codex", model: "gpt-6.1-sol", reasoningEffort: "high" },
-      review: { agent: "claude", model: "opus[1m]", reasoningEffort: "high" },
+      review: { agent: "claude", model: "opus", reasoningEffort: "high" },
       "address-findings": { agent: "claude", model: "sonnet", reasoningEffort: "medium" },
       verify: { agent: "claude", model: "sonnet", reasoningEffort: "medium" },
       pr: { agent: "codex", model: "gpt-6.1-sol", reasoningEffort: "low" },

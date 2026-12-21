@@ -3,6 +3,7 @@ import {
   isRootAssistantRecord,
   normalizeBackendModelId,
   reportsSessionDefault,
+  resolveCatalogModelId,
   sessionDefaultModel,
 } from "@orkestrator/protocol/model-id";
 
@@ -65,4 +66,40 @@ test("only Pi reports its session default, so only Pi treats an unmarked catalog
   expect(reportsSessionDefault("pi")).toBe(true);
   expect(reportsSessionDefault("claude")).toBe(false);
   expect(reportsSessionDefault("codex")).toBe(false);
+});
+
+describe("Claude model upgrades", () => {
+  test("an account still on 5.5 selects Sonnet instead of falling through to default Opus", () => {
+    const models = [{ id: "default" }, { id: "sonnet", resolvedModel: "claude-sonnet-5-5" }];
+    expect(resolveCatalogModelId("claude", models, "claude-sonnet-5-6")).toBe("sonnet");
+    expect(resolveCatalogModelId("cursor", models, "claude-sonnet-5-6")).toBeUndefined();
+  });
+  test("only follows a saved preference when the exact release is gone", () => {
+    const models = [{ id: "sonnet", resolvedModel: "claude-sonnet-5-6" }];
+    const saved = "claude-sonnet-5-5";
+    expect(resolveCatalogModelId("claude", [...models, { id: saved }], saved)).toBe(saved);
+    expect(resolveCatalogModelId("claude", models, saved)).toBe("sonnet");
+  });
+  test("keeps a Fable chosen from the fallback on a catalogue that still reports Fable 5.1", () => {
+    const older = [
+      { id: "default", resolvedModel: "claude-opus-5-5" },
+      { id: "fable[1m]", resolvedModel: "claude-fable-5-1" },
+    ];
+    expect(resolveCatalogModelId("claude", older, "fable")).toBe("fable[1m]");
+    expect(resolveCatalogModelId("claude", older, "claude-fable-5-2")).toBe("fable[1m]");
+    // An exact current row still wins over the older one.
+    const both = [...older, { id: "fable", resolvedModel: "claude-fable-5-2" }];
+    expect(resolveCatalogModelId("claude", both, "fable")).toBe("fable");
+    // The backward pass is Claude's, and never crosses into another family.
+    expect(resolveCatalogModelId("cursor", older, "fable")).toBeUndefined();
+    expect(resolveCatalogModelId("claude", older, "sonnet")).toBeUndefined();
+  });
+  test("prefers the nearest older release when walking back", () => {
+    const older = [
+      { id: "claude-opus-5[1m]" },
+      { id: "opus[1m]", resolvedModel: "claude-opus-5-5[1m]" },
+    ];
+    expect(resolveCatalogModelId("claude", older, "opus")).toBe("opus[1m]");
+    expect(resolveCatalogModelId("claude", [older[0]!], "opus")).toBe("claude-opus-5[1m]");
+  });
 });

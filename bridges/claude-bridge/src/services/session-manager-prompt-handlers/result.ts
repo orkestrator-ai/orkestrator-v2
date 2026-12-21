@@ -329,7 +329,8 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
   // `subtype: "success"` with `is_error: true` as "the turn ended on an
   // API error", so reading the subtype alone reported a failed turn as a
   // completed one and left the error text in `errors` unpublished.
-  const resultIsError = resultMsg.is_error === true;
+  const schemaFailed = resultMsg.stop_reason === "schema_enforcement_failed";
+  const resultIsError = resultMsg.is_error === true || schemaFailed;
   if (resultMsg.subtype === "success" && !resultIsError) {
     if (turn.options?.outputSchema) {
       if (resultMsg.structured_output === undefined) {
@@ -442,6 +443,7 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
       accountSwitchNotice ||
       resultMsg.errors?.filter(Boolean).join("\n") ||
       usageLimit ||
+      (schemaFailed && "Claude could not enforce the requested output schema.") ||
       (resultMsg.subtype === "success"
         ? "Claude ended the turn on an API error."
         : `Claude query failed: ${resultMsg.subtype}`);
@@ -459,7 +461,9 @@ export async function handleResultMessage(turn: TurnState, message: SDKMessage):
         "claude",
         resultMsg.subtype === "error_max_structured_output_retries"
           ? "schema_retry_exhausted"
-          : "provider_error",
+          : schemaFailed
+            ? "malformed_output"
+            : "provider_error",
         resultError,
         {
           requestId: turn.structuredRequestId,

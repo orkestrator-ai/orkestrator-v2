@@ -1,4 +1,4 @@
-import type { SessionState } from "../../types/index.js";
+import type { PromptOptions, SessionState } from "../../types/index.js";
 import { sessions } from "../session-manager-core.js";
 import { createPromptStreamState } from "../session-manager-prompt-stream.js";
 import {
@@ -11,7 +11,13 @@ import {
  * A running turn on a bare session, for driving handlers directly. Not a
  * suite itself: `.ts`, not `.test.ts`. Call `dispose` once the test is done.
  */
-export function turnFixture(options: { registered?: boolean } = {}): {
+export function turnFixture(
+  options: {
+    registered?: boolean;
+    promptOptions?: PromptOptions;
+    structuredRequestId?: string;
+  } = {},
+): {
   session: SessionState;
   turn: TurnState;
   dispose: () => void;
@@ -28,8 +34,8 @@ export function turnFixture(options: { registered?: boolean } = {}): {
     maxBlockIndex: 4_095,
   });
   const turn = createTurnState(session, session.id, {
-    options: undefined,
-    structuredRequestId: undefined,
+    options: options.promptOptions,
+    structuredRequestId: options.structuredRequestId,
     userMessage: {
       id: "prompt",
       role: "user",

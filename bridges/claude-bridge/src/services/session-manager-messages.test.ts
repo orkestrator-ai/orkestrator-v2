@@ -375,3 +375,97 @@ describe("a sub-agent's model", () => {
     expect(tracker.getTool("task-1")?.subagentModelId).toBe("claude-haiku");
   });
 });
+
+describe("partial Claude search results", () => {
+  function search(name: string, field: string, stoppedByMessage: boolean, extra: unknown[] = []) {
+    const tracker = new ToolTracker();
+    parseMessageContent(
+      sdkMessage("call", "2026-12-21T10:00:00Z", [
+        { type: "tool_use", id: "search", name, input: {} },
+      ]),
+      tracker,
+    );
+    const parsed = parseMessageContent(
+      {
+        type: "user",
+        [field]: { timedOut: true, stoppedByMessage },
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "search", content: "a.ts" }, ...extra],
+        },
+      },
+      tracker,
+    );
+    expect(parsed.interrupted).toBe(false);
+    return tracker.getTool("search");
+  }
+
+  test.each(["Grep", "Glob"])(
+    "%s keeps partial output and distinguishes interruption from timeout",
+    (name) => {
+      for (const field of ["tool_use_result", "toolUseResult"]) {
+        expect(search(name, field, true)).toMatchObject({
+          toolState: "failure",
+          toolOutput: "a.ts",
+          toolError: expect.stringContaining("new message"),
+        });
+        expect(search(name, field, false)?.toolError).toContain("timed out");
+      }
+    },
+  );
+  test("does not attribute unkeyed flags to another tool or a batch", () => {
+    expect(search("Bash", "tool_use_result", true)?.toolState).toBe("success");
+    expect(
+      search("Grep", "tool_use_result", true, [{ type: "tool_result", tool_use_id: "other" }])
+        ?.toolState,
+    ).toBe("success");
+  });
+
+  test("does not attribute the flags to an MCP tool, even one tracked as Grep", () => {
+    // An MCP server's own search tool reports its own shape; the flags belong
+    // to Claude Code's built-in Grep and Glob only.
+    expect(search("mcp__search__Grep", "tool_use_result", true)?.toolState).toBe("success");
+    const tracker = new ToolTracker();
+    tracker.addTool("search", {
+      type: "tool-invocation",
+      content: "Grep",
+      toolName: "Grep",
+      toolArgs: {},
+      toolState: "pending",
+      toolUseId: "search",
+      isMcpTool: true,
+      mcpServerName: "search",
+    });
+    parseMessageContent(
+      {
+        type: "user",
+        tool_use_result: { timedOut: true, stoppedByMessage: false },
+        message: { content: [{ type: "tool_result", tool_use_id: "search", content: "a.ts" }] },
+      },
+      tracker,
+    );
+    expect(tracker.getTool("search")).toMatchObject({ toolState: "success", toolOutput: "a.ts" });
+  });
+
+  test("reads the tool's own camel-case fields inside either container spelling", () => {
+    // Only the container is renamed between the rollout (`toolUseResult`) and
+    // the SDK (`tool_use_result`). The object inside is the tool's output,
+    // which the SDK types (`GrepOutput`, `GlobOutput`) declare in camel case
+    // only, so snake-case inner fields are not a shape Claude Code sends.
+    const tracker = new ToolTracker();
+    parseMessageContent(
+      sdkMessage("call", "2026-12-21T10:00:00Z", [
+        { type: "tool_use", id: "search", name: "Glob", input: {} },
+      ]),
+      tracker,
+    );
+    parseMessageContent(
+      {
+        type: "user",
+        tool_use_result: { timed_out: true, stopped_by_message: true },
+        message: { content: [{ type: "tool_result", tool_use_id: "search", content: "a.ts" }] },
+      },
+      tracker,
+    );
+    expect(tracker.getTool("search")?.toolState).toBe("success");
+  });
+});

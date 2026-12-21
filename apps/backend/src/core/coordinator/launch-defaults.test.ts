@@ -447,7 +447,7 @@ describe("coordinator launch overrides", () => {
       reasoningEffort: "high",
     });
   });
-  test.each(["claude-sonnet-5-5", "claude-sonnet-5"])(
+  test.each(["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5"])(
     "matches resolved or superseded Claude preference %s",
     (model) => {
       const global: AgentSettingsTier = {
@@ -473,7 +473,7 @@ describe("launch selection catalogue matching", () => {
     ).toEqual({ modelId: "default", reasoningId: "high" });
     expect(platformLaunchDefault({}, "claude", [])).toEqual({ modelId: null, reasoningId: null });
   });
-  test.each(["claude-sonnet-5-5", "claude-sonnet-5"])(
+  test.each(["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5"])(
     "selection reports match resolved or superseded ids: %s",
     (model) => {
       expect(

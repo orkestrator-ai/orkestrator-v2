@@ -389,7 +389,7 @@ RUN ARCH="$(dpkg --print-architecture)" && \
 # clears npm's download cache in the same RUN: otherwise ~/.npm/_cacache keeps a
 # second copy of each package (356 MB across the three installs).
 USER node
-ARG CLAUDE_CLI_VERSION=2.1.353
+ARG CLAUDE_CLI_VERSION=2.1.354
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}" \
  && npm cache clean --force
 ENV CLAUDE_CLI_PATH=/usr/local/share/npm-global/bin/claude

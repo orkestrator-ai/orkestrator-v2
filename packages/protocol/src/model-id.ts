@@ -30,7 +30,33 @@ export function isRootAssistantRecord(parentToolUseId: unknown, isSidechain?: un
   return hasNoParent && isMainChain;
 }
 
-/** Match saved ids in catalogue, alias or resolved space, following retired Claude ids. */
+/**
+ * The inverse of `SUPERSEDED_CLAUDE_MODEL_IDS`: each id mapped to the ids it
+ * replaced, in table order. Every chain stays inside one model family, so
+ * walking it backwards only ever reaches an older release of the same model.
+ */
+const CLAUDE_MODEL_PREDECESSORS: ReadonlyMap<string, readonly string[]> = (() => {
+  const predecessors = new Map<string, string[]>();
+  for (const [previous, successor] of Object.entries(SUPERSEDED_CLAUDE_MODEL_IDS)) {
+    const list = predecessors.get(successor) ?? [];
+    list.push(previous);
+    predecessors.set(successor, list);
+  }
+  return predecessors;
+})();
+
+/**
+ * Match saved ids in catalogue, alias or resolved space, following retired
+ * Claude ids.
+ *
+ * Claude ids are tried in three passes, each only when the previous one found
+ * nothing: the saved id itself, then its successors (a preference saved on an
+ * older Claude Code), then, nearest first, the ids its chain replaced (a
+ * preference saved against a newer catalogue, such as the fallback, and read
+ * back by an environment whose Claude Code still reports an older release).
+ * Without the last pass a `fable` chosen offline matched nothing in a catalogue
+ * that lists only `fable[1m]`, and the launch silently became the default.
+ */
 export function resolveCatalogModelId(
   agent: AgentPlatform,
   models: readonly { id: string; resolvedModel?: string; aliases?: readonly string[] }[],
@@ -57,6 +83,17 @@ export function resolveCatalogModelId(
     const found = match(next);
     if (found) return found;
     seen.add(next);
+  }
+  if (agent !== "claude") return undefined;
+  const queue = Array.from(seen);
+  for (let index = 0; index < queue.length; index += 1) {
+    for (const previous of CLAUDE_MODEL_PREDECESSORS.get(queue[index]!) ?? []) {
+      if (seen.has(previous)) continue;
+      const found = match(previous);
+      if (found) return found;
+      seen.add(previous);
+      queue.push(previous);
+    }
   }
   return undefined;
 }

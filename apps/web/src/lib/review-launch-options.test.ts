@@ -303,8 +303,8 @@ describe("buildReviewModelCatalog", () => {
     expect(catalog.claude).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: "opus[1m]",
-          name: "Opus (1M context)",
+          id: "opus",
+          name: "Opus",
           description: expect.stringContaining("Opus 5"),
         }),
       ]),

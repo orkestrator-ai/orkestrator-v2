@@ -105,27 +105,27 @@ describe("getAvailableModels", () => {
     expect(catalog.source).toBe("fallback");
     expect(catalog.models.map((model) => model.id)).toEqual([
       "default",
-      "opus[1m]",
-      "claude-fable-5-1[1m]",
+      "opus",
+      "fable",
       "sonnet",
       "haiku",
     ]);
-    // Claude Code 2.1.280 made Opus 5.5 (1M context) the default Opus.
+    // Claude Code 2.1.354 made Opus 5.6 the default Opus.
     expect(Object.fromEntries(catalog.models.map((m) => [m.id, m.resolvedModel]))).toEqual({
-      default: "claude-opus-5-5[1m]",
-      "opus[1m]": "claude-opus-5-5[1m]",
-      "claude-fable-5-1[1m]": "claude-fable-5-1",
-      sonnet: "claude-sonnet-5-5",
+      default: "claude-opus-5-6",
+      opus: "claude-opus-5-6",
+      fable: "claude-fable-5-2",
+      sonnet: "claude-sonnet-5-6",
       haiku: "claude-haiku-5-5",
     });
-    for (const id of ["default", "opus[1m]"]) {
+    for (const id of ["default", "opus"]) {
       expect(catalog.models.find((m) => m.id === id)?.description).toBe(
-        "Opus 5.5 with 1M context · Best for everyday, complex tasks",
+        "Opus 5.6 with 1M context · Best for everyday, complex tasks",
       );
     }
   });
 
-  test("fallback marks the Opus aliases as fast-mode capable and every tier with effort", async () => {
+  test("fallback marks Opus and Fable as fast-mode capable and every tier with effort", async () => {
     mockQuery.mockImplementationOnce(() => {
       throw new Error("SDK unavailable");
     });
@@ -133,17 +133,15 @@ describe("getAvailableModels", () => {
     const models = await getAvailableModels();
     const byId = new Map(models.map((m) => [m.id, m]));
 
-    // Default currently resolves to Opus, so both Opus aliases advertise fast mode.
-    expect(byId.get("default")?.supportsFastMode).toBe(true);
-    expect(byId.get("opus[1m]")?.supportsFastMode).toBe(true);
     expect(models.filter((m) => m.supportsFastMode).map((m) => m.id)).toEqual([
       "default",
-      "opus[1m]",
+      "opus",
+      "fable",
     ]);
 
     // Every tier exposes the full effort ladder incl. xhigh/max; since Claude
     // Code 2.1.293 that includes Haiku 5.5, which 4.5 did not.
-    for (const id of ["default", "opus[1m]", "claude-fable-5-1[1m]", "sonnet", "haiku"]) {
+    for (const id of ["default", "opus", "fable", "sonnet", "haiku"]) {
       const model = byId.get(id);
       expect(model?.supportsEffort).toBe(true);
       expect(model?.supportedEffortLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);

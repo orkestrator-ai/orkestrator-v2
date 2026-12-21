@@ -1,3 +1,4 @@
+import { resolveCatalogModelId } from "@orkestrator/protocol/model-id";
 import type { AgentPendingInteractionSummary } from "@orkestrator/protocol/agent-registry";
 import { SESSION_ACTIVITY_BATCH_LIMITS } from "@orkestrator/protocol/session-activity-batch";
 import { pendingAsyncQuestionIds } from "./async-question-responses.js";
@@ -1996,7 +1997,7 @@ export class NativeAgentLaunchActivityReconciler {
     // release ids remain valid preferences but must be dispatched as that alias.
     const model =
       agent === "claude" &&
-      (selectedModel === "claude-sonnet-5" || selectedModel === "claude-sonnet-5-5")
+      resolveCatalogModelId("claude", [{ id: "sonnet" }], selectedModel) === "sonnet"
         ? "sonnet"
         : selectedModel;
     const requestedEffort = environment.initialReasoningEffort ?? resolved.reasoningEffort;

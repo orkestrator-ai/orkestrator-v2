@@ -20,35 +20,36 @@ export interface ClaudeFallbackModel {
 export const CLAUDE_FALLBACK_MODEL_CATALOG: readonly ClaudeFallbackModel[] = [
   {
     id: "default",
-    resolvedModel: "claude-opus-5-5[1m]",
+    resolvedModel: "claude-opus-5-6",
     name: "Default (recommended)",
-    description: "Opus 5.5 with 1M context · Best for everyday, complex tasks",
+    description: "Opus 5.6 with 1M context · Best for everyday, complex tasks",
     supportsFastMode: true,
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
   },
   {
-    id: "opus[1m]",
-    resolvedModel: "claude-opus-5-5[1m]",
-    name: "Opus (1M context)",
-    description: "Opus 5.5 with 1M context · Best for everyday, complex tasks",
+    id: "opus",
+    resolvedModel: "claude-opus-5-6",
+    name: "Opus",
+    description: "Opus 5.6 with 1M context · Best for everyday, complex tasks",
     supportsFastMode: true,
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
   },
   {
-    id: "claude-fable-5-1[1m]",
-    resolvedModel: "claude-fable-5-1",
+    id: "fable",
+    resolvedModel: "claude-fable-5-2",
     name: "Fable",
-    description: "Fable 5.1 · Most capable for your hardest and longest-running tasks",
+    supportsFastMode: true,
+    description: "Fable 5.2 · Most capable for your hardest and longest-running tasks",
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
   },
   {
     id: "sonnet",
-    resolvedModel: "claude-sonnet-5-5",
+    resolvedModel: "claude-sonnet-5-6",
     name: "Sonnet",
-    description: "Sonnet 5.5 · Efficient for routine tasks",
+    description: "Sonnet 5.6 · Efficient for routine tasks",
     supportsEffort: true,
     supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
   },
@@ -177,6 +178,7 @@ export function claudeModelParameters(model: ClaudeParameterModel): AgentModelPa
  * renamed the Fable 5.1 row from `claude-fable-5-1` to the `fable` alias (its
  * `resolvedModel` is unchanged), so a saved `[1m]` row id needs a successor.
  * 2.1.293 moved the `haiku` alias from Haiku 4.5 to `claude-haiku-5-5`.
+ * 2.1.354 reports plain opus and fable aliases in the signed-out catalogue.
  * Successors are followed in a chain. Without this a saved choice silently
  * became the first catalogue entry. Consulted only after an exact match fails,
  * so an environment still on an older CLI keeps the id it reports.
@@ -185,6 +187,17 @@ export const SUPERSEDED_CLAUDE_MODEL_IDS: Readonly<Record<string, string>> = {
   "claude-fable-5": "claude-fable-5-1",
   "claude-fable-5[1m]": "claude-fable-5-1[1m]",
   "claude-fable-5-1[1m]": "fable[1m]",
+  "claude-fable-5-1": "claude-fable-5-2",
+  "fable[1m]": "claude-fable-5-2",
+  "opus[1m]": "opus",
+  "claude-opus-5-5[1m]": "opus[1m]",
+  // Enterprise and regional accounts may still resolve the alias to 5.5.
+  // Only use the alias after looking for the exact requested release.
+  "claude-sonnet-5-6": "sonnet",
+  "claude-opus-5-6": "opus",
+  "claude-fable-5-2": "fable",
+  "claude-opus-5-5": "claude-opus-5-6",
+  "claude-sonnet-5-5": "claude-sonnet-5-6",
   "claude-opus-5": "claude-opus-5-5",
   "claude-opus-5[1m]": "claude-opus-5-5[1m]",
   "claude-sonnet-5": "claude-sonnet-5-5",

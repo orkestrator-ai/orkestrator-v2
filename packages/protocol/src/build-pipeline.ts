@@ -1793,17 +1793,30 @@ const SETUP_BUILD_PHASES = new Set<BuildPhase>([
 ]);
 
 /**
- * True while a pipeline's agents are in flight: an active phase past setup
- * with no stall warning. The sidebar paints the environment as working then,
- * on every client and every machine that shows it.
+ * A stall warning measures transcript silence. After a turn ends, the
+ * supervisor can still be waiting for its background work or continuation
+ * even when there is nothing new to write to the transcript.
  */
 export function isWorkingBuildPipeline(
-  pipeline: Pick<BuildPipeline, "phase" | "stallWarning">,
+  pipeline: Pick<BuildPipeline, "phase" | "stallWarning"> &
+    Partial<Pick<BuildPipeline, "sessions">>,
 ): boolean {
+  if (!isActiveBuildPhase(pipeline.phase) || SETUP_BUILD_PHASES.has(pipeline.phase)) return false;
+  const { stallWarning, sessions } = pipeline;
+  if (stallWarning === undefined) return true;
+  // Node summaries can also read partial persisted snapshots.
+  const sessionId = stallWarning?.sessionId;
   return (
-    isActiveBuildPhase(pipeline.phase) &&
-    !SETUP_BUILD_PHASES.has(pipeline.phase) &&
-    pipeline.stallWarning === undefined
+    isNonBlankString(sessionId) &&
+    Array.isArray(sessions) &&
+    sessions.some(
+      (session) =>
+        session?.status === "running" &&
+        session.awaitingBackgroundWork === true &&
+        session.sdkSessionId === sessionId &&
+        !session.superseded &&
+        !isSupersededPipelineSession(session),
+    )
   );
 }
 

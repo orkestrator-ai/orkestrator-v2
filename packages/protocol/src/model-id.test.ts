@@ -80,4 +80,26 @@ describe("Claude model upgrades", () => {
     expect(resolveCatalogModelId("claude", [...models, { id: saved }], saved)).toBe(saved);
     expect(resolveCatalogModelId("claude", models, saved)).toBe("sonnet");
   });
+  test("keeps a Fable chosen from the fallback on a catalogue that still reports Fable 5.1", () => {
+    const older = [
+      { id: "default", resolvedModel: "claude-opus-5-5" },
+      { id: "fable[1m]", resolvedModel: "claude-fable-5-1" },
+    ];
+    expect(resolveCatalogModelId("claude", older, "fable")).toBe("fable[1m]");
+    expect(resolveCatalogModelId("claude", older, "claude-fable-5-2")).toBe("fable[1m]");
+    // An exact current row still wins over the older one.
+    const both = [...older, { id: "fable", resolvedModel: "claude-fable-5-2" }];
+    expect(resolveCatalogModelId("claude", both, "fable")).toBe("fable");
+    // The backward pass is Claude's, and never crosses into another family.
+    expect(resolveCatalogModelId("cursor", older, "fable")).toBeUndefined();
+    expect(resolveCatalogModelId("claude", older, "sonnet")).toBeUndefined();
+  });
+  test("prefers the nearest older release when walking back", () => {
+    const older = [
+      { id: "claude-opus-5[1m]" },
+      { id: "opus[1m]", resolvedModel: "claude-opus-5-5[1m]" },
+    ];
+    expect(resolveCatalogModelId("claude", older, "opus")).toBe("opus[1m]");
+    expect(resolveCatalogModelId("claude", [older[0]!], "opus")).toBe("claude-opus-5[1m]");
+  });
 });

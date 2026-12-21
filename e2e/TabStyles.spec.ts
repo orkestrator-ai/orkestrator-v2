@@ -209,6 +209,33 @@ test("selected Files tabs have 8px corners and keep their controls legible", asy
   }
 });
 
+test("an opened pull request tab scrolls into view in a crowded Files panel", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 560, height: 400 });
+  await page.goto("/tab-styles?view=files");
+  const tabs = page.getByRole("tablist", { name: "Files panel views" });
+  const draft = tabs.getByRole("tab", { name: "example/workspace #1 Draft", exact: true });
+  // The number sits to the right of the status icon.
+  const icon = await draft.getByRole("img", { name: "Draft" }).boundingBox();
+  const number = await draft.getByText("#1", { exact: true }).boundingBox();
+  expect(icon && number && icon.x + icon.width <= number.x).toBe(true);
+
+  // Opened from outside the strip: nothing clicks or focuses the new tab.
+  await page.getByRole("button", { name: "Open six pull requests" }).click();
+  const last = tabs.getByRole("tab", { name: "example/workspace #1006", exact: true });
+  const close = tabs.getByRole("button", { name: "Close example/workspace #1006" });
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(last).not.toBeFocused();
+  expect(await tabs.evaluate((list) => list.scrollWidth > list.clientWidth)).toBe(true);
+  await expect.poll(() => fitsInside(last, tabs)).toBe(true);
+  await expect.poll(() => fitsInside(close, tabs)).toBe(true);
+  await expect(last.getByText("#1006", { exact: true })).toBeVisible();
+  await tabs.screenshot({
+    path: `output/visual-previews/files-panel-crowded-pr-tabs-${testInfo.project.name}.png`,
+  });
+});
+
 test("selected Skills and Plugins tabs have 8px corners and readable counts", async ({ page }) => {
   await page.goto("/tab-styles?view=skills");
   const list = page.getByRole("tablist", { name: "Skills or plugins" });

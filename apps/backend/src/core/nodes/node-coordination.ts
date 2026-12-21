@@ -653,7 +653,8 @@ export class NodeCoordination {
       save: (requests) => storage.nodes.saveNodeActionRequests(requests),
       emit: options.emit,
       executors: {
-        "delete-environments": (request) => executeDeletions(this.options, request),
+        "delete-environments": (request, _approval, hooks) =>
+          executeDeletions(this.options, request, hooks),
         "delete-environment": (request) => this.executeDeletion(request),
         "update-project-files": (request) => this.projectFiles.executeUpdate(request),
         "reveal-env-value": (request) => this.projectFiles.executeReveal(request),
@@ -1301,6 +1302,27 @@ export class NodeCoordination {
       }
       return clean;
     };
+    const requestedBy = {
+      coordinatorEnvironmentId: by.coordinatorEnvironmentId,
+      coordinatorTabId: by.coordinatorTabId,
+      projectId: by.projectId,
+    };
+    if (kind === "delete-environments") {
+      // A retry of the same call answers with the first request, before any
+      // probe: its warnings may have changed, the coordinator's choice has not.
+      const replay = await this.actions.replayDeletionBatch({
+        ...(typeof args.requestId === "string" ? { requestId: args.requestId } : {}),
+        kind,
+        targets: args.targets.map((target: unknown) => ({
+          nodeId: String((target as Record<string, unknown> | null)?.nodeId ?? ""),
+          nodeName: "",
+          environmentId: String((target as Record<string, unknown> | null)?.environmentId ?? ""),
+        })),
+        requestedBy,
+        ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+      });
+      if (replay) return replay;
+    }
     const targets =
       kind === "delete-environments"
         ? await prepareDeletions(this.options, by.projectId, args.targets)
@@ -1319,11 +1341,7 @@ export class NodeCoordination {
       ...(typeof args.requestId === "string" ? { requestId: args.requestId } : {}),
       kind,
       targets,
-      requestedBy: {
-        coordinatorEnvironmentId: by.coordinatorEnvironmentId,
-        coordinatorTabId: by.coordinatorTabId,
-        projectId: by.projectId,
-      },
+      requestedBy,
       ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
       ...(typeof args.askedBecause === "string" ? { askedBecause: args.askedBecause } : {}),
       ...(kind === "update-agents-md"

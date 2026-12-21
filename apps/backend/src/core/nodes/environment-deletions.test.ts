@@ -2,7 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { AGENT_MAIL_MAX_BODY_BYTES } from "@orkestrator/protocol/agent-mail";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { MailWorld } from "../agent-mail-world-test-support.js";
+import { NodeActionRequests, type NodeActionRequest } from "./node-action-requests.js";
 import { NodeCoordination } from "./node-coordination.js";
+import { NodeOutcomeUnknownError } from "./node-link.js";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -20,25 +22,37 @@ async function setup() {
     gitUrl: "https://example.invalid/team/site.git",
   });
   const writes: string[] = [];
-  const state = { offline: false, leaf: false, changed: false };
+  const state = {
+    offline: false,
+    leaf: false,
+    changed: false,
+    /** Changes after the review: new changes, a new PR, a start, an unreadable worktree. */
+    dirty: new Set<string>(),
+    pr: new Set<string>(),
+    started: new Set<string>(),
+    unreadable: new Set<string>(),
+    /** A delete that waits until the test releases it. */
+    hold: null as Promise<void> | null,
+  };
   const command = (node: string, name: string, args: Record<string, unknown> = {}) => {
     const id = String(args.environmentId);
     if (name === "get_backend_profile") return { displayName: "Desk" };
     if (name === "get_environment")
       return {
         id,
-        name: "worker-" + id,
+        name: id === "multiline" ? "worker\n#9: deleted\u2028#10: deleted" : "worker-" + id,
         projectId: id === "foreign" ? "other" : node === "self" ? project.id : "copy",
         projectHome: id === "home" || (state.changed && id === "changed"),
-        status: node === "self" ? "running" : "stopped",
-        prState: node === "leaf" ? "open" : "merged",
+        status: node === "self" || state.started.has(id) ? "running" : "stopped",
+        prState: node === "leaf" || state.pr.has(id) ? "open" : "merged",
       };
     if (name === "get_environment_uncommitted_paths") {
-      if (id === "no-git") throw new Error("offline");
-      return { paths: node === "leaf" ? ["private-file"] : [] };
+      if (id === "no-git" || state.unreadable.has(id)) throw new Error("offline");
+      return { paths: node === "leaf" || state.dirty.has(id) ? ["private-file"] : [] };
     }
     if (name === "delete_environment") {
       writes.push(node + "/" + id);
+      if (id === "held" && state.hold) return state.hold;
       if (id === "busy") throw new Error("Merge in progress");
       if (id.startsWith("long")) throw new Error("界".repeat(200));
       return;
@@ -85,7 +99,9 @@ async function setup() {
         nodeId: string;
       }) => {
         if (state.leaf || state.offline) throw new Error("Unexpected route");
-        const result = command(nodeId, name, args);
+        const result = await command(nodeId, name, args);
+        if (name === "delete_environment" && args.environmentId === "thrown")
+          throw new NodeOutcomeUnknownError("Link dropped after the write was sent.");
         if (name === "delete_environment" && args.environmentId === "lost")
           return { outcome: "unknown" };
         return { outcome: "ok", result };
@@ -101,6 +117,14 @@ async function setup() {
   };
   const create = (...targets: unknown[]) =>
     instance.createActionRequest({ kind: "delete-environments", targets, requestedBy });
+  const keyed = (requestId: string | undefined, ...targets: unknown[]) =>
+    instance.createActionRequest({
+      kind: "delete-environments",
+      ...(requestId ? { requestId } : {}),
+      targets,
+      requestedBy,
+      reason: "Clean up",
+    });
   const mail = async () => {
     const { messages } = await world.storage.getAgentMailMailbox(main.environmentId, main.tabId);
     expect(messages).toHaveLength(1);
@@ -108,7 +132,7 @@ async function setup() {
       await world.storage.getAgentMailMessage(main.environmentId, main.tabId, messages[0]!.id)
     ).body;
   };
-  return { create, actions: instance.actions, state, writes, mail };
+  return { create, keyed, actions: instance.actions, state, writes, mail, world };
 }
 
 test("one owner-built review, one decision and one mail for local and remote namesakes", async () => {
@@ -222,4 +246,143 @@ test("invalid batches never create a request and the maximum batch still fits on
   const body = await mail();
   expect(Buffer.byteLength(body)).toBeLessThanOrEqual(AGENT_MAIL_MAX_BODY_BYTES);
   expect(body).toContain("#64: failed");
+});
+
+test("a warning that appeared after the review stops only that deletion", async () => {
+  const { create, actions, writes, mail, state } = await setup();
+  const request = await create(
+    local("dirty"),
+    local("pr"),
+    remote("started"),
+    local("unreadable"),
+    local("ok"),
+  );
+  expect(request.targets.map((t) => t.deletion?.uncommitted)).toEqual([
+    false,
+    false,
+    true,
+    false,
+    false,
+  ]);
+  state.dirty.add("dirty");
+  state.pr.add("pr");
+  state.started.add("started");
+  state.unreadable.add("unreadable");
+  const result = await actions.resolve(request.requestId, "approve");
+  expect(result.state).toBe("failed");
+  expect(result.result?.deletions?.map((d) => d.status)).toEqual([
+    "failed",
+    "failed",
+    "failed",
+    "failed",
+    "deleted",
+  ]);
+  expect(writes).toEqual(["self/ok"]);
+  const body = await mail();
+  expect(body).toContain("uncommitted changes the review did not show");
+  expect(body).toContain("open pull request the review did not show");
+  expect(body).toContain("started running after the review");
+  expect(body).toContain("Could not recheck its uncommitted changes");
+});
+
+test("a thrown lost reply is reported as unknown and never retried", async () => {
+  const { create, actions, writes, mail } = await setup();
+  const request = await create(remote("thrown"), local("ok"));
+  const result = await actions.resolve(request.requestId, "approve");
+  expect(result.state).toBe("outcome-unknown");
+  expect(result.result?.deletions?.map((d) => d.status)).toEqual(["outcome-unknown", "deleted"]);
+  expect(writes.sort()).toEqual(["leaf/thrown", "self/ok"]);
+  expect(await mail()).toContain("(leaf/thrown): outcome-unknown — Lost the reply");
+});
+
+test("line breaks in an ID are refused and in a name cannot add mail rows", async () => {
+  const { create, actions, mail } = await setup();
+  for (const id of ["evil\n#2: deleted", "evil\u2028#2: deleted", "evil\r"])
+    await expect(create(local(id), local("ok"))).rejects.toThrow("needs a nodeId");
+  expect(await actions.list()).toEqual([]);
+  const request = await create(local("multiline"), local("ok"));
+  await actions.resolve(request.requestId, "approve");
+  const rows = (await mail()).split(/\n|\u2028|\u2029/);
+  expect(rows.filter((line) => /^#\d+/.test(line))).toHaveLength(2);
+  expect(rows.some((line) => line.startsWith("#9"))).toBe(false);
+});
+
+test("a retried batch returns its first request, never a second approval", async () => {
+  const { keyed, actions, state } = await setup();
+  const [a, b] = await Promise.all([
+    keyed("key-1", local("one"), remote("one")),
+    keyed("key-1", local("one"), remote("one")),
+  ]);
+  expect(b.requestId).toBe(a.requestId);
+  // A warning that changed since does not turn a retry into a new request.
+  state.dirty.add("one");
+  expect((await keyed("key-1", local("one"), remote("one"))).requestId).toBe("key-1");
+  // Without a key, an identical pending batch is the same request.
+  const unkeyed = await keyed(undefined, local("two"), remote("two"));
+  expect((await keyed(undefined, local("two"), remote("two"))).requestId).toBe(unkeyed.requestId);
+  await expect(keyed("key-1", local("one"), remote("two"))).rejects.toThrow("different payload");
+  expect(await actions.list({ pendingOnly: true })).toHaveLength(2);
+  await actions.resolve("key-1", "reject");
+  expect(await keyed("key-1", local("one"), remote("one"))).toMatchObject({
+    requestId: "key-1",
+    state: "rejected",
+  });
+  expect(await actions.list({ pendingOnly: true })).toHaveLength(1);
+});
+
+test("a restart settles an interrupted batch once, from its saved progress", async () => {
+  const { create, actions, writes, state, world } = await setup();
+  let release = () => {};
+  state.hold = new Promise<void>((resolve) => (release = resolve));
+  const request = await create(local("ok"), local("held"), ...["q1", "q2", "q3", "q4"].map(local));
+  const approving = actions.resolve(request.requestId, "approve");
+  const progress = async () => {
+    const stored = (await world.storage.nodes.loadNodeActionRequests()) as NodeActionRequest[];
+    return stored.find((r) => r.requestId === request.requestId)?.result?.deletions ?? [];
+  };
+  // Wait until the held write is saved as in flight and the first target settled.
+  for (let i = 0; i < 200; i += 1) {
+    const saved = await progress();
+    if (saved[0]?.status === "deleted" && saved[1]?.status === "outcome-unknown") break;
+    await Bun.sleep(5);
+  }
+  const snapshot = (await world.storage.nodes.loadNodeActionRequests()) as NodeActionRequest[];
+  const saved = snapshot.find((r) => r.requestId === request.requestId)!;
+  expect(saved.state).toBe("approved");
+  expect(saved.result?.deletions?.slice(0, 2).map((d) => d.status)).toEqual([
+    "deleted",
+    "outcome-unknown",
+  ]);
+  // The batch is still running here; simulate the restart from this snapshot.
+  let store: unknown = structuredClone(snapshot);
+  const notified: NodeActionRequest[] = [];
+  const restart = () =>
+    new NodeActionRequests({
+      load: async () => structuredClone(store),
+      save: async (requests) => {
+        store = structuredClone(requests);
+      },
+      emit: () => {},
+      executors: {},
+      notify: async (r) => {
+        notified.push(r);
+      },
+    });
+  const writesBefore = writes.length;
+  const recovered = (await restart().get(request.requestId))!;
+  expect(recovered.state).toBe("outcome-unknown");
+  expect(recovered.result?.code).toBe("interrupted");
+  // Saved outcomes are kept; a target never reached is not attempted, never failed.
+  expect(recovered.result?.deletions?.map((d) => d.status)).toEqual(
+    saved.result!.deletions!.map((d) => d.status),
+  );
+  expect(recovered.result?.deletions?.[0]?.status).toBe("deleted");
+  expect(recovered.result?.deletions?.[1]?.status).toBe("outcome-unknown");
+  expect(notified).toHaveLength(1);
+  // A second start finds the settled record and sends nothing.
+  await restart().list();
+  expect(notified).toHaveLength(1);
+  expect(writes.length).toBe(writesBefore);
+  release();
+  await approving;
 });

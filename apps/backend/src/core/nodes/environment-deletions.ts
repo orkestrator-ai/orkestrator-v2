@@ -7,6 +7,7 @@ import type { Environment } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type {
   DeletionResult,
+  NodeActionExecutorHooks,
   NodeActionRequest,
   NodeActionTarget,
 } from "./node-action-requests.js";
@@ -26,6 +27,17 @@ interface Address {
   environmentId: string;
 }
 
+/** Line breaks and other controls: an ID never carries them, and mail rows must not. */
+// oxlint-disable-next-line no-control-regex -- matching control characters is the point
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// oxlint-disable-next-line no-control-regex -- matching control characters is the point
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+
+/** One line of mail data: controls become spaces, so a label cannot start a row. */
+function oneLine(value: string): string {
+  return value.replace(CONTROLS, " ");
+}
+
 function addresses(input: unknown[]): Address[] {
   if (input.length < 2 || input.length > MAX_ENVIRONMENT_DELETIONS)
     throw new Error("A deletion batch needs 2 to 64 environments.");
@@ -37,7 +49,8 @@ function addresses(input: unknown[]): Address[] {
       typeof environmentId !== "string" ||
       !environmentId.trim() ||
       environmentId.length > 200 ||
-      environmentId !== environmentId.trim()
+      environmentId !== environmentId.trim() ||
+      CONTROL.test(environmentId)
     )
       throw new Error("Every deletion target needs a nodeId and environmentId.");
     const key = JSON.stringify([nodeId, environmentId]);
@@ -94,7 +107,18 @@ async function directory(ctx: Context, projectId: string, targets: Address[]) {
         throw new Error("Could not verify the environment name.");
       return env;
     };
-    return { local, target, read, worker, cached };
+    /** The warnings the user would see now; an unreadable change count is null. */
+    const risks = async (env: Environment) => {
+      const changes = await read<{ paths: string[] }>("get_environment_uncommitted_paths").catch(
+        () => null,
+      );
+      return {
+        running: env.status === "running",
+        openPr: env.prState === "open",
+        uncommitted: Array.isArray(changes?.paths) ? changes.paths.length > 0 : null,
+      };
+    };
+    return { local, target, worker, risks, cached };
   };
 }
 
@@ -107,21 +131,10 @@ export async function prepareDeletions(
   const entries = addresses(input);
   const lookup = await directory(ctx, projectId, entries);
   return mapWithConcurrency(entries, 4, async (entry) => {
-    const { target, worker, read, cached } = lookup(entry);
+    const { target, worker, risks, cached } = lookup(entry);
     try {
       const env = await worker();
-      const changes = await read<{ paths: string[] }>("get_environment_uncommitted_paths").catch(
-        () => null,
-      );
-      return {
-        ...target,
-        environmentName: env.name,
-        deletion: {
-          running: env.status === "running",
-          openPr: env.prState === "open",
-          uncommitted: Array.isArray(changes?.paths) ? changes.paths.length > 0 : null,
-        },
-      };
+      return { ...target, environmentName: env.name, deletion: await risks(env) };
     } catch (error) {
       // No later reconnect can turn an unverified row into a deletion.
       return {
@@ -137,21 +150,76 @@ export async function prepareDeletions(
   });
 }
 
-export async function executeDeletions(ctx: Context, request: NodeActionRequest) {
+/**
+ * A warning the user did not see: the review showed the target without it.
+ * A change count that cannot be read now counts as new when the review
+ * promised none, since the user approved a clean worktree.
+ */
+function newRisk(
+  shown: NonNullable<NodeActionTarget["deletion"]>,
+  now: { running: boolean; openPr: boolean; uncommitted: boolean | null },
+): string | null {
+  if (now.uncommitted === true && shown.uncommitted !== true)
+    return "It has uncommitted changes the review did not show.";
+  if (now.uncommitted === null && shown.uncommitted === false)
+    return "Could not recheck its uncommitted changes.";
+  if (now.openPr && !shown.openPr) return "It has an open pull request the review did not show.";
+  if (now.running && !shown.running) return "It started running after the review.";
+  return null;
+}
+
+/**
+ * Delete every verified target. Progress is saved before and after each
+ * write, so a restart can report what happened without replaying a write.
+ */
+export async function executeDeletions(
+  ctx: Context,
+  request: NodeActionRequest,
+  hooks?: NodeActionExecutorHooks,
+) {
   const entries = addresses(request.targets);
   const lookup = await directory(ctx, request.requestedBy.projectId, entries);
-  const jobs = entries.map((entry, index) => ({ entry, approved: request.targets[index]! }));
+  const jobs = entries.map((entry, index) => ({ entry, index, approved: request.targets[index]! }));
+  const progress: DeletionResult[] = entries.map((entry) => ({
+    ...entry,
+    status: "not-attempted",
+  }));
+  // One save at a time, in order: each records every target settled so far.
+  let saving = Promise.resolve();
+  const save = () => {
+    if (!hooks) return Promise.resolve();
+    const snapshot = progress.map((item) => ({ ...item }));
+    saving = saving.catch(() => undefined).then(() => hooks.progress(snapshot));
+    return saving;
+  };
+  const record = (index: number, entry: DeletionResult) => {
+    progress[index] = entry;
+    return save();
+  };
+  await save();
   const deletions = await mapWithConcurrency(
     jobs,
     4,
-    async ({ entry, approved }): Promise<DeletionResult> => {
-      const { target, local, worker } = lookup(entry);
+    async ({ entry, index, approved }): Promise<DeletionResult> => {
+      const { target, local, worker, risks } = lookup(entry);
+      const settle = async (result: DeletionResult) => {
+        await record(index, result).catch(() => undefined);
+        return result;
+      };
       try {
         if (!approved.deletion || approved.deletion.unavailable)
           throw new Error(approved.deletion?.unavailable || "Missing deletion preview.");
         const env = await worker();
         if (target.projectId !== approved.projectId || env.name !== approved.environmentName)
           throw new Error("The project or environment changed since the request.");
+        const changed = newRisk(approved.deletion, await risks(env));
+        if (changed) throw new Error(`${changed} Ask again to delete it.`);
+        // Saved before the write: a restart now reports this one as unknown.
+        await record(index, {
+          ...entry,
+          status: "outcome-unknown",
+          reason: "Interrupted during deletion. Check before retrying.",
+        });
         const args = { environmentId: entry.environmentId };
         if (local) await ctx.invoke("delete_environment", args);
         else {
@@ -164,21 +232,21 @@ export async function executeDeletions(ctx: Context, request: NodeActionRequest)
           if (reply.outcome === "unknown")
             throw new NodeOutcomeUnknownError("Lost deletion reply.");
         }
-        return { ...entry, status: "deleted" };
+        return settle({ ...entry, status: "deleted" });
       } catch (error) {
         if (error instanceof NodeOutcomeUnknownError)
-          return {
+          return settle({
             ...entry,
             status: "outcome-unknown",
             reason: "Lost the reply. Check before retrying.",
-          };
-        return {
+          });
+        return settle({
           ...entry,
           status: "failed",
-          reason: ((error instanceof Error && error.message) || "Deletion failed.")
+          reason: oneLine((error instanceof Error && error.message) || "Deletion failed.")
             .replace(/\s+/g, " ")
             .slice(0, 160),
-        };
+        });
       }
     },
   );
@@ -211,10 +279,11 @@ export function deletionMail(request: NodeActionRequest, summary: string): strin
         const target = request.targets[i]!;
         const label = compact
           ? ""
-          : ` “${target.environmentName}” on ${target.nodeName} (${entry.nodeId}/${entry.environmentId})`;
-        const reason = entry.reason
-          ? ` — ${compact ? entry.reason.slice(0, 100) : entry.reason}`
-          : "";
+          : oneLine(
+              ` “${target.environmentName}” on ${target.nodeName} (${entry.nodeId}/${entry.environmentId})`,
+            );
+        const why = entry.reason ? oneLine(entry.reason) : "";
+        const reason = why ? ` — ${compact ? why.slice(0, 100) : why}` : "";
         return `#${i + 1}${label}: ${entry.status}${reason}`;
       })
       .join("\n");

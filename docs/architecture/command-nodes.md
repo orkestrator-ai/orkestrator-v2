@@ -1146,9 +1146,15 @@ when an affected leaf cannot supply enough evidence. The model is in
   worker in its copy of the coordinator's project and stores the preview.
   It cannot delete a worker it could not verify for review, even after a
   reconnect. On approval it checks the machine, project and worker again and
-  calls `delete_environment` directly or through the normal node link. Lost
-  write replies stay `outcome-unknown` and are never retried automatically.
-  One mail lists all outcomes. A single deletion keeps its original route check.
+  calls `delete_environment` directly or through the normal node link. It
+  reads the warnings again too, and refuses a target with a warning the
+  stored preview did not show. Lost write replies stay `outcome-unknown` and
+  are never retried automatically. Progress is saved before and after each
+  write: a restart settles an interrupted batch from it on the next start
+  (kept outcomes, the write in flight `outcome-unknown`, the rest
+  `not-attempted`), sends its one mail and never replays a write. An approved
+  single deletion a restart interrupted settles as `outcome-unknown`. One mail
+  lists all outcomes. A single deletion keeps its original route check.
 - A coordinator never creates a project on a leaf without asking.
   `request_project_on_node` (with an optional location and suggested files)
   creates a request the user reviews in the same copy dialog, where the

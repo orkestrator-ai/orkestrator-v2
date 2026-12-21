@@ -528,12 +528,19 @@ works across the nodes that node controls:
 - The user reviews one list of names, projects and machines. Running workers,
   uncommitted changes and open PRs are marked as of the request. An unreadable
   worktree shows unknown Git status. Cancel rejects the entire request.
-  Confirmation checks each worker again and deletes the verified ones.
-  A machine that was unavailable at review or is unreachable at execution
-  fails independently. One message returns the results in input order,
-  including failure reasons. If a machine lost the reply to a deletion,
-  check its state before retrying. See
+  Confirmation checks each worker again and deletes the verified ones. A
+  worker that has since started, gained uncommitted changes or an open PR the
+  review did not show is not deleted; its row fails with that reason. A
+  machine that was unavailable at review or is unreachable at execution fails
+  independently. One message returns the results in input order, including
+  failure reasons. If a machine lost the reply to a deletion, check its state
+  before retrying. See
   [node approvals](command-nodes.md#projects-on-leaf-nodes).
+- A batch call returns a `requestId`. Repeating the identical call with it
+  returns the same request and, once decided, its outcome and every row,
+  never a second approval; an identical batch still pending is also reused
+  without one. With agent messaging off no result message arrives, and the
+  tool says so: read the outcome this way.
 - `propose_agents_md_update` with `nodeId` saves decisions to that node's
   copy: the user reviews it here, and the pull request is opened there (see
   [Saving decisions to AGENTS.md](#saving-decisions-to-agentsmd)).

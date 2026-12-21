@@ -62,7 +62,9 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  *
  * An approved `update-agents-md` request keeps the user's final entries, and
  * one a backend restart interrupted is run again on start
- * (`resumeInterrupted`); its executor is idempotent per request.
+ * (`resumeInterrupted`); its executor is idempotent per request. An
+ * approved deletion a restart interrupted is never run again: `load` settles
+ * it from the progress its executor saved and mails the outcome once.
  */
 
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
@@ -185,13 +187,44 @@ export interface NodeActionApproval {
 export interface DeletionResult {
   nodeId: string;
   environmentId: string;
-  status: "deleted" | "failed" | "outcome-unknown";
+  /** `not-attempted`: a restart stopped the batch before this target's write. */
+  status: "deleted" | "failed" | "outcome-unknown" | "not-attempted";
   reason?: string;
+}
+
+/** Whether a request removes environments; both kinds wait for the user. */
+export function isDeletionKind(kind: NodeActionKind): boolean {
+  return kind === "delete-environment" || kind === "delete-environments";
+}
+
+/** The parts of a batch the coordinator chose. Names and warnings are the owner's. */
+function batchIdentity(input: {
+  kind: NodeActionKind;
+  targets: NodeActionTarget[];
+  requestedBy: NodeActionRequest["requestedBy"];
+  reason?: string;
+}): string {
+  return JSON.stringify([
+    input.kind,
+    input.targets.map((target) => [target.nodeId, target.environmentId]),
+    [
+      input.requestedBy.coordinatorEnvironmentId,
+      input.requestedBy.coordinatorTabId,
+      input.requestedBy.projectId,
+    ],
+    input.reason ? input.reason.slice(0, 500) : undefined,
+  ]);
+}
+
+export interface NodeActionExecutorHooks {
+  /** Persist a batch's per-target progress before and after each write. */
+  progress(deletions: DeletionResult[]): Promise<void>;
 }
 
 export type NodeActionExecutor = (
   request: NodeActionRequest,
   approval: NodeActionApproval,
+  hooks: NodeActionExecutorHooks,
 ) => Promise<{
   code: string;
   message: string;
@@ -289,8 +322,15 @@ export class NodeActionRequests {
       );
     }
     let interrupted = false;
+    const settled: NodeActionRequest[] = [];
     for (const request of this.requests) {
-      if (request.authorizedBy && request.state === "approved") {
+      if (!request.authorizedBy && request.state === "approved" && isDeletionKind(request.kind)) {
+        // A restart stopped the deletions. Never replay a write: report what
+        // is known and tell the coordinator to check the rest.
+        settleInterruptedDeletion(request);
+        settled.push(request);
+        interrupted = true;
+      } else if (request.authorizedBy && request.state === "approved") {
         request.state = "outcome-unknown";
         request.result = {
           code: "interrupted",
@@ -300,6 +340,10 @@ export class NodeActionRequests {
         interrupted = true;
       }
     }
+    // Mail first: its requestId makes a repeat after a crash a no-op, and the
+    // terminal state saved next keeps later starts from sending it again.
+    for (const request of settled)
+      await this.options.notify?.(structuredClone(request)).catch(() => undefined);
     if (interrupted) await this.persist();
   }
 
@@ -329,6 +373,8 @@ export class NodeActionRequests {
     await this.ensureLoaded();
     if (input.targets.length === 0) throw new Error("A request needs at least one target.");
     if (input.targets.length > 64) throw new Error("A request can name at most 64 targets.");
+    const replay = this.findDeletionBatch(input);
+    if (replay) return replay;
     if (input.requestId) {
       const existing = this.requests.find((request) => request.requestId === input.requestId);
       if (existing) {
@@ -476,6 +522,47 @@ export class NodeActionRequests {
     return { request: await this.execute(request, {}), ran: true };
   }
 
+  /**
+   * The batch a retry of the same deletion call already created: the same
+   * `requestId`, or without one an identical batch still pending from the
+   * same conversation. Only the coordinator's own choices are compared, so a
+   * warning that changed since the first call cannot break a retry. A
+   * `requestId` reused for a different batch is refused.
+   */
+  findDeletionBatch(input: {
+    requestId?: string;
+    kind: NodeActionKind;
+    targets: NodeActionTarget[];
+    requestedBy: NodeActionRequest["requestedBy"];
+    reason?: string;
+  }): NodeActionRequest | null {
+    if (input.kind !== "delete-environments") return null;
+    const identity = batchIdentity(input);
+    if (input.requestId) {
+      const existing = this.requests.find((request) => request.requestId === input.requestId);
+      if (!existing) return null;
+      if (batchIdentity(existing) !== identity)
+        throw new Error("Request ID was reused with a different payload");
+      return structuredClone(existing);
+    }
+    const pending = this.requests.find(
+      (request) =>
+        request.kind === "delete-environments" &&
+        request.state === "pending" &&
+        Date.parse(request.expiresAt) > this.now() &&
+        batchIdentity(request) === identity,
+    );
+    return pending ? structuredClone(pending) : null;
+  }
+
+  /** As `findDeletionBatch`, once the stored requests are loaded. */
+  async replayDeletionBatch(
+    input: Parameters<NodeActionRequests["findDeletionBatch"]>[0],
+  ): Promise<NodeActionRequest | null> {
+    await this.ensureLoaded();
+    return this.findDeletionBatch(input);
+  }
+
   async list(options: { pendingOnly?: boolean } = {}): Promise<NodeActionRequest[]> {
     await this.ensureLoaded();
     if (this.expire()) await this.persist();
@@ -576,7 +663,16 @@ export class NodeActionRequests {
         request.result = { code: "unsupported", message: "This kind of request cannot run here." };
       } else {
         try {
-          const outcome = await executor(structuredClone(request), approval);
+          const outcome = await executor(structuredClone(request), approval, {
+            progress: async (deletions) => {
+              request.result = {
+                code: "in-progress",
+                message: "Deleting environments.",
+                deletions: structuredClone(deletions),
+              };
+              await this.persist();
+            },
+          });
           request.state = outcome.outcomeUnknown
             ? "outcome-unknown"
             : outcome.deletions?.some((entry) => entry.status === "failed")
@@ -635,6 +731,48 @@ export class NodeActionRequests {
     }
     return changed;
   }
+}
+
+/**
+ * Settle an approved deletion a restart interrupted. Targets with a saved
+ * outcome keep it; a write that was in flight stays outcome-unknown; a target
+ * never reached is reported as not attempted.
+ */
+function settleInterruptedDeletion(request: NodeActionRequest): void {
+  const saved = request.result?.deletions;
+  const deletions: DeletionResult[] | undefined =
+    request.kind === "delete-environments"
+      ? request.targets.map((target, index) => {
+          const entry = saved?.[index];
+          if (
+            entry &&
+            entry.nodeId === target.nodeId &&
+            entry.environmentId === target.environmentId &&
+            entry.status !== "not-attempted"
+          )
+            return entry;
+          return {
+            nodeId: target.nodeId,
+            environmentId: target.environmentId ?? "",
+            status: "not-attempted",
+            reason: "The backend restarted first. Nothing was deleted.",
+          };
+        })
+      : undefined;
+  const deleted = deletions?.filter((entry) => entry.status === "deleted").length ?? 0;
+  const unknown = deletions ? deletions.some((e) => e.status === "outcome-unknown") : true;
+  request.state = unknown
+    ? "outcome-unknown"
+    : deleted === deletions?.length
+      ? "executed"
+      : "failed";
+  request.result = {
+    code: "interrupted",
+    message: deletions
+      ? `The backend restarted during the deletions. Confirmed ${deleted} of ${deletions.length}.${unknown ? " Check machines with unknown outcomes before retrying." : ""}`
+      : "The backend restarted during the deletion. Check whether the environment still exists before retrying.",
+    ...(deletions ? { deletions } : {}),
+  };
 }
 
 /** One line for the review and mail subject. Batch mail lists targets in the body. */

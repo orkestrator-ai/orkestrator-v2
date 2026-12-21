@@ -371,7 +371,7 @@ New tools:
 | --- | --- |
 | `list_nodes` | Nodes, mode, availability, colour. |
 | `read_environment` | Read-only: status, activity, transcript page (cursor and limit), diff summary, file read, test results. Routed to the owner. |
-| `request_environment_deletion {nodeId, environmentId, reason}` or `{targets, reason}` | Creates one pending `delete-environment` or `delete-environments` request. For multiple workers pass all node and environment pairs in `targets`. |
+| `request_environment_deletion {nodeId, environmentId, reason}` or `{targets, reason, requestId?}` | Creates one pending `delete-environment` or `delete-environments` request. For multiple workers pass all node and environment pairs in `targets`; repeating a batch call with its `requestId` returns the same request and its outcome. |
 | `transfer_files` | See [Files](#file-transfer-leaf-projects-and-project-files). Returns only a receipt. |
 | `request_project_on_node {nodeId, gitRemote, location}` | Creates a pending `create-project` request. |
 | `compare_project_files {projectKey, nodeIds?}` | Fingerprint-level comparison. |

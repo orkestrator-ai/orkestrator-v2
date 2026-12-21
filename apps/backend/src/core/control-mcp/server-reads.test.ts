@@ -50,15 +50,16 @@ describe("Orkestrator control MCP server", () => {
     ]) {
       expect((await call(args)).body.result?.isError).toBe(true);
     }
-    expect((await call({ targets })).body.result?.structuredContent).toMatchObject({
-      requestId: "req-1",
-      state: "pending",
-    });
-    expect(invocations.filter((c) => c.command === "create_node_action_request")).toEqual([
+    const first = (await call({ targets })).body.result!.structuredContent!;
+    expect(first).toMatchObject({ state: "pending" });
+    expect(first.note).toContain("One message will report");
+    const created = invocations.filter((c) => c.command === "create_node_action_request");
+    expect(created).toEqual([
       {
         command: "create_node_action_request",
         args: {
           kind: "delete-environments",
+          requestId: expect.stringMatching(/^delete-environments:[0-9a-f]{64}$/),
           targets,
           reason,
           requestedBy: {
@@ -69,11 +70,60 @@ describe("Orkestrator control MCP server", () => {
         },
       },
     ]);
+    // The returned key names the same stored request on a retry.
+    await call({ targets, requestId: first.requestId });
+    const retried = invocations.filter((c) => c.command === "create_node_action_request");
+    expect(retried[1]?.args?.requestId).toBe(created[0]!.args!.requestId);
     expect(
       invocations.some(
         (c) => c.command === "delete_environment" || c.command === "resolve_node_action_request",
       ),
     ).toBe(false);
+  });
+
+  test("with agent messaging off a deletion batch says how to read its outcome", async () => {
+    const { url, token } = coordinatorCredential(["environments"]);
+    overrides.set("get_node_status", () => ({ mode: "command", nodeId: "desk" }));
+    overrides.set("get_config", () => ({ global: { agentMessaging: { enabled: false } } }));
+    let stored: Record<string, unknown> = { state: "pending" };
+    overrides.set("create_node_action_request", () => stored);
+    const args = {
+      reason: "Remove both workers",
+      requestId: "batch-1",
+      targets: [
+        { nodeId: "desk", environmentId: "a" },
+        { nodeId: "leaf", environmentId: "b" },
+      ],
+    };
+    const call = async () =>
+      (
+        await rpc(url, token, "tools/call", {
+          name: "request_environment_deletion",
+          arguments: args,
+        })
+      ).body.result!.structuredContent!;
+    const pending = await call();
+    expect(pending).toMatchObject({ requestId: "batch-1", state: "pending" });
+    expect(pending.note).toContain("Agent messaging is off");
+    expect(pending.note).toContain('requestId "batch-1"');
+    const deletions = [
+      { nodeId: "desk", environmentId: "a", status: "deleted" },
+      { nodeId: "leaf", environmentId: "b", status: "failed", reason: "Machine unavailable." },
+    ];
+    stored = {
+      state: "failed",
+      result: { code: "deletion-failed", message: "Deleted 1 of 2.", deletions },
+    };
+    expect(await call()).toMatchObject({
+      requestId: "batch-1",
+      state: "failed",
+      result: { code: "deletion-failed", deletions },
+    });
+    stored = {
+      state: "rejected",
+      result: { code: "rejected", message: "The user rejected this request." },
+    };
+    expect(await call()).toMatchObject({ state: "rejected", result: { code: "rejected" } });
   });
 
   test("keeps the original operator tools first without leaking project paths", async () => {

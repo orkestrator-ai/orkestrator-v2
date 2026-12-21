@@ -42,7 +42,15 @@ const RECONCILE_READS = 30;
 export function HostProviderSignIn(props: {
   platform: HostProviderPlatform;
   status: NativeAgentAuthStatus;
+  /** Any settled result, including a failure or one already there at mount. */
   onChange: () => void;
+  /**
+   * A login that succeeded while this view was shown. Never called for a
+   * failure, a cancellation, or a success the slot already held at mount.
+   */
+  onSucceeded?: (operationId: string | undefined) => void;
+  /** The user started a new sign-in, sign-out or key change here. */
+  onAttemptStart?: () => void;
 }) {
   const { machine } = useAccountMachine();
   return (
@@ -58,11 +66,15 @@ function MachineHostProviderSignIn({
   platform,
   status,
   onChange,
+  onSucceeded,
+  onAttemptStart,
   machine,
 }: {
   platform: HostProviderPlatform;
   status: NativeAgentAuthStatus;
   onChange: () => void;
+  onSucceeded?: (operationId: string | undefined) => void;
+  onAttemptStart?: () => void;
   machine: ReturnType<typeof useAccountMachine>["machine"];
 }) {
   const api = useMemo(
@@ -89,6 +101,21 @@ function MachineHostProviderSignIn({
   const choices = useId();
   const revision = useRef(0);
   const lastRefresh = useRef<string | undefined>(undefined);
+  // The settled operation the slot held when this view first read it, which
+  // predates anything started here. `null` until that first read lands.
+  const baseline = useRef<{ operationId?: string } | null>(null);
+  const reportedSuccess = useRef<string | undefined>(undefined);
+  const succeededRef = useRef(onSucceeded);
+  useEffect(() => {
+    succeededRef.current = onSucceeded;
+  }, [onSucceeded]);
+  const reportSuccess = (next: HostProviderLoginProgress) => {
+    if (next.state !== "succeeded") return;
+    if (baseline.current && baseline.current.operationId === next.operationId) return;
+    if (next.operationId !== undefined && reportedSuccess.current === next.operationId) return;
+    reportedSuccess.current = next.operationId;
+    succeededRef.current?.(next.operationId);
+  };
   const pending = progress.state === "pending";
   const pi = platform === "pi";
   const label = AGENT_PLATFORM_LABELS[platform];
@@ -108,6 +135,9 @@ function MachineHostProviderSignIn({
         const next = await api.progress();
         if (!active || version !== revision.current || !next) return;
         setProgress(next);
+        if (baseline.current === null)
+          baseline.current = next.state === "pending" ? {} : { operationId: next.operationId };
+        else reportSuccess(next);
         if (uncertain) {
           // The write took effect when the slot moved on from what was shown.
           if (next.operationId && next.operationId !== uncertain.before) setError("");
@@ -143,6 +173,9 @@ function MachineHostProviderSignIn({
 
   async function run(write: () => Promise<HostProviderLoginProgress>) {
     const before = progress.operationId;
+    // Whatever the slot held before this write is not this attempt's result.
+    if (baseline.current === null) baseline.current = { operationId: before };
+    onAttemptStart?.();
     revision.current++;
     setBusy(true);
     setError("");
@@ -153,6 +186,7 @@ function MachineHostProviderSignIn({
       if (next.state === "succeeded") {
         lastRefresh.current = next.operationId;
         onChange();
+        reportSuccess(next);
       }
     } catch {
       setError("Could not confirm the change. Check the machine’s connection and refresh sign-in.");

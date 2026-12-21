@@ -23,6 +23,8 @@ import { openCode2ServerKey } from "../opencode2/host-server-state.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import {
   activeAgentAccountInputRoots,
+  codexContainerSnapshot,
+  deliverCodexContainerLogin,
   applyActiveAgentAccountsForContainerTerminal,
   buildRestrictContainerClaudeCredentialCommand,
   markContainersForClaudeLoginRefresh,
@@ -2694,4 +2696,218 @@ describe("buildMergeContainerProviderAuthCommand", () => {
     expect(Object.keys(JSON.parse(await fs.readFile(file, "utf8")))).toEqual(["b", "c"]);
     await expect(fs.stat(`${file}.lock`)).rejects.toThrow();
   });
+});
+
+test("Codex only delivers an access-only snapshot to the same idle, authorised container", async () => {
+  environment.status = "running";
+  const login = JSON.stringify({
+    tokens: { access_token: "fixture-access", refresh_token: "fixture-secret" },
+  });
+  await write(path.join(root, "host-codex", "auth.json"), login);
+  const snapshot = await codexContainerSnapshot(context);
+  expect(snapshot?.auth).toContain("fixture-access");
+  expect(snapshot?.auth).not.toContain("fixture-secret");
+  const fake = fakeRunners(null);
+  const deliver = () => deliverCodexContainerLogin(context, environment, snapshot!, fake.runners);
+  liveWork = true;
+  expect(await deliver()).toBe(false);
+  liveWork = false;
+  environment.revokedInputProviders = ["codex"];
+  expect(await deliver()).toBe(false);
+  environment.revokedInputProviders = [];
+  expect(fake.calls).toHaveLength(0);
+  expect(await deliver()).toBe(true);
+  expect(fake.calls.filter(isCredentialPipe)[0]?.stdin).toBe(snapshot!.auth);
+  expect(context.runtime.localServers.hasStaleContainerLogin(`codex:${environment.id}`)).toBe(true);
+  await addAccounts({ codex: CODEX_ID });
+  expect(await deliver()).toBe(false);
+});
+
+describe("Codex delivery rechecks its snapshot inside the queue", () => {
+  const hostAuth = () => path.join(root, "host-codex", "auth.json");
+  const chatgptLogin = (access: string) =>
+    JSON.stringify({ tokens: { access_token: access, refresh_token: "fixture-secret" } });
+
+  /** Runners whose drop command reports what the container did. */
+  function dropRunners(dropAnswer: "removed" | "kept") {
+    const fake = fakeRunners(null);
+    const exec = fake.runners.exec;
+    fake.runners.exec = async (id, command) => {
+      if (command === DROP_IMPORTED_LOGIN_COMMAND.codex) {
+        fake.calls.push({ kind: "exec", command });
+        return `${dropAnswer}\n`;
+      }
+      return exec(id, command);
+    };
+    return fake;
+  }
+
+  test("a login replaced while the delivery waited is not installed", async () => {
+    environment.status = "running";
+    await write(hostAuth(), chatgptLogin("first-access"));
+    const snapshot = await codexContainerSnapshot(context);
+    // The host CLI rotates its login; the account registry does not change.
+    await write(hostAuth(), chatgptLogin("second-access"));
+    const fake = fakeRunners(null);
+    expect(await deliverCodexContainerLogin(context, environment, snapshot!, fake.runners)).toBe(
+      false,
+    );
+    expect(fake.calls).toHaveLength(0);
+    expect(context.runtime.localServers.hasStaleContainerLogin(`codex:${environment.id}`)).toBe(
+      false,
+    );
+
+    // The next pass takes a fresh snapshot, which delivers the new login.
+    const fresh = await codexContainerSnapshot(context);
+    expect(await deliverCodexContainerLogin(context, environment, fresh!, fake.runners)).toBe(true);
+    expect(fake.calls.filter(isCredentialPipe)[0]?.stdin).toContain("second-access");
+  });
+
+  test("a sign-out snapshot does not remove a login delivered after it was taken", async () => {
+    environment.status = "running";
+    await fs.rm(hostAuth());
+    const signedOut = await codexContainerSnapshot(context);
+    expect(signedOut?.auth).toBeUndefined();
+    await write(hostAuth(), chatgptLogin("signed-in-again"));
+    const fake = dropRunners("removed");
+    expect(await deliverCodexContainerLogin(context, environment, signedOut!, fake.runners)).toBe(
+      false,
+    );
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  test("a sign-in snapshot does not reinstate a login the host signed out of", async () => {
+    environment.status = "running";
+    await write(hostAuth(), chatgptLogin("old-access"));
+    const snapshot = await codexContainerSnapshot(context);
+    await fs.rm(hostAuth());
+    const fake = fakeRunners(null);
+    expect(await deliverCodexContainerLogin(context, environment, snapshot!, fake.runners)).toBe(
+      false,
+    );
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  test("an unreadable source leaves the target pending", async () => {
+    environment.status = "running";
+    await write(hostAuth(), chatgptLogin("access"));
+    const snapshot = await codexContainerSnapshot(context);
+    await fs.rm(hostAuth());
+    await fs.mkdir(hostAuth());
+    const fake = fakeRunners(null);
+    expect(await deliverCodexContainerLogin(context, environment, snapshot!, fake.runners)).toBe(
+      false,
+    );
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  test("a host sign-out drops the imported copy and invalidates the bridge", async () => {
+    environment.status = "running";
+    await fs.rm(hostAuth());
+    const snapshot = await codexContainerSnapshot(context);
+    const fake = dropRunners("removed");
+    expect(await deliverCodexContainerLogin(context, environment, snapshot!, fake.runners)).toBe(
+      true,
+    );
+    expect(fake.calls.map((call) => call.command)).toEqual([DROP_IMPORTED_LOGIN_COMMAND.codex]);
+    expect(context.runtime.localServers.hasStaleContainerLogin(`codex:${environment.id}`)).toBe(
+      true,
+    );
+  });
+
+  test("a container's own login survives a host sign-out and its bridge is left alone", async () => {
+    environment.status = "running";
+    await fs.rm(hostAuth());
+    const snapshot = await codexContainerSnapshot(context);
+    const fake = dropRunners("kept");
+    expect(await deliverCodexContainerLogin(context, environment, snapshot!, fake.runners)).toBe(
+      true,
+    );
+    expect(fake.calls.filter(isCredentialPipe)).toHaveLength(0);
+    expect(context.runtime.localServers.hasStaleContainerLogin(`codex:${environment.id}`)).toBe(
+      false,
+    );
+  });
+
+  test("a renewal in progress finishes before the delivery reads the source", async () => {
+    environment.status = "running";
+    await write(hostAuth(), chatgptLogin("before-renewal"));
+    const snapshot = await codexContainerSnapshot(context);
+    let release!: () => void;
+    const renewing = context.runtime.accounts.withCodexHome(
+      path.join(root, "host-codex"),
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    // Observe the delivery reaching the home's lock, which the renewal holds.
+    const accounts = context.runtime.accounts;
+    const lock = accounts.withCodexHome.bind(accounts);
+    let waiting!: () => void;
+    const reachedLock = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    accounts.withCodexHome = (home, run) => {
+      waiting();
+      return lock(home, run);
+    };
+    const fake = fakeRunners(null);
+    const delivery = deliverCodexContainerLogin(context, environment, snapshot!, fake.runners);
+    await reachedLock;
+    expect(fake.calls).toHaveLength(0);
+    // The renewal persists a rotated login, then releases the home.
+    await write(hostAuth(), chatgptLogin("after-renewal"));
+    release();
+    await renewing;
+    expect(await delivery).toBe(false);
+    expect(fake.calls).toHaveLength(0);
+  });
+});
+
+test("reconciliation renews an expired Codex login before the bridge launches on it", async () => {
+  const expired = `h.${Buffer.from(JSON.stringify({ exp: 1 })).toString("base64url")}.s`;
+  const renewed = `h.${Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString("base64url")}.s`;
+  const refreshed: string[] = [];
+  context.runtime = new BackendRuntime({
+    emit: () => undefined,
+    accounts: {
+      localCodexLoginRefresher: async (home) => {
+        refreshed.push(home);
+        const file = path.join(home, "auth.json");
+        const login = JSON.parse(await fs.readFile(file, "utf8"));
+        if (login.tokens?.access_token === expired)
+          await fs.writeFile(
+            file,
+            JSON.stringify({ tokens: { access_token: renewed, refresh_token: "rotated" } }),
+          );
+      },
+    },
+  });
+  runtimes.push(context.runtime);
+  const revision = await stage();
+  await addAccounts({ codex: CODEX_ID });
+  await write(
+    path.join(accountHome("codex", CODEX_ID), "auth.json"),
+    JSON.stringify({ tokens: { access_token: expired, refresh_token: "old" } }),
+  );
+  const fake = fakeRunners(revision);
+  await reconcileContainerAgentAccount(
+    context,
+    "container-1",
+    "codex",
+    { isRunning: async () => true, stop: async () => undefined },
+    fake.runners,
+  );
+
+  // The live file the next bridge reads already holds the renewed token.
+  const piped = fake.calls.find(isCredentialPipe);
+  expect(JSON.parse(piped!.stdin!).tokens.access_token).toBe(renewed);
+  expect(fake.calls.some((call) => call.command.includes("rm -f /home/node/.codex"))).toBe(false);
+  expect(refreshed[0]).toBe(accountHome("codex", CODEX_ID));
+  // Staging records the same snapshot the container received.
+  expect(await fs.readFile(staged(revision, "codex-home/auth.json"), "utf8")).toBe(piped!.stdin!);
+  expect(fake.markers.get("/tmp/orkestrator-codex-account")).toBe(CODEX_ID);
 });

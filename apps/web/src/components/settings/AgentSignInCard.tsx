@@ -8,8 +8,7 @@
  *
  * - Claude: the active account is signed in again in place, through the same
  *   backend `claude auth login` as the tab's sign-in card.
- * - Codex: the accounts list below adds and switches logins; this card only
- *   says whether the active one is signed in.
+ * - Codex: the same account renewal with a device code.
  * - Cursor: the card wraps `CursorSdkSignIn`, passed as children.
  * - OpenCode: provider logins are listed under Provider sign-in below.
  * - Grok, Pi and Antigravity use the selected machine’s host sign-in.
@@ -164,9 +163,9 @@ export function AgentSignInCard({
         </ul>
       ) : null}
 
-      {platform === "claude" && status && !signedIn ? (
+      {(platform === "claude" || platform === "codex") && status && !signedIn ? (
         <div className="mt-3">
-          <ClaudeAccountSignInAction onSignedIn={reload} />
+          <ClaudeAccountSignInAction platform={platform} onSignedIn={reload} />
         </div>
       ) : null}
 

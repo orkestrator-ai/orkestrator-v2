@@ -7323,7 +7323,9 @@ describe("OpenCode error-row authentication recovery", () => {
         fireEvent.click(screen.getByRole("button", { name: "Save key" }));
         expect(
           await screen.findByText(
-            containerId ? /restart it before resending/ : /Resend your message to continue/,
+            containerId
+              ? /Resend once the container receives the login/
+              : /Resend your message to continue/,
           ),
         ).toBeTruthy();
       } finally {

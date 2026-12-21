@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContainerLoginScope } from "@/hooks/useContainerLoginScope";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { Check, KeyRound, Loader2, LogIn, RefreshCw, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AgentAccountLoginPanel } from "@/components/settings/AgentAccountLoginPanel";
@@ -9,7 +10,18 @@ import { useSessionMachineName } from "@/components/layout/AgentInfoAccountSecti
 import { useConfigStore } from "@/stores/configStore";
 import { CLAUDE_CONTAINER_AUTH_LOGIN_COMMAND, CLAUDE_AUTH_LOGIN_COMMAND } from "@/lib/claude-auth";
 
+/** How often a verified follow-up asks whether the container has the new login. */
+export const FOLLOW_UP_VERIFY_POLL_MS = 3_000;
+/**
+ * How long it keeps asking. A shared container receives a machine login on
+ * the next login-watcher pass (up to a minute) and then needs its idle bridge
+ * replaced, so a single read straight after sign-in is usually too early.
+ */
+export const FOLLOW_UP_VERIFY_TIMEOUT_MS = 3 * 60_000;
+
 interface ClaudeAuthRecoveryCardProps {
+  platform?: "claude" | "codex";
+  isolated?: boolean;
   error: string;
   failureAt?: string;
   containerId?: string;
@@ -30,6 +42,7 @@ interface ClaudeAuthRecoveryCardProps {
   afterSignIn?: {
     label: string;
     run: () => void;
+    verify?: () => Promise<boolean>;
     disabled?: boolean;
     pending?: boolean;
     error?: string | null;
@@ -37,9 +50,9 @@ interface ClaudeAuthRecoveryCardProps {
 }
 
 /**
- * Turns a Claude credential failure into a recovery step.
+ * Renew the machine’s active Claude or Codex login from a refused turn.
  *
- * The sign-in runs in the app: the backend drives `claude auth login`, the card
+ * The sign-in runs in the app: the backend drives the provider CLI, the card
  * shows the link and takes the code. It renews the login the agent actually
  * uses (the host login or the active added account), and a container that
  * shares it picks the new login up the next time its idle bridge starts. Only
@@ -47,6 +60,8 @@ interface ClaudeAuthRecoveryCardProps {
  * login lives inside the container.
  */
 export function ClaudeAuthRecoveryCard({
+  platform = "claude",
+  isolated = false,
   error,
   failureAt,
   containerId,
@@ -59,9 +74,14 @@ export function ClaudeAuthRecoveryCard({
   const useHostClaudeCredentials = useConfigStore(
     (state) => state.config.global.useHostClaudeCredentials ?? true,
   );
-  const isolatedContainer = Boolean(containerId) && !useHostClaudeCredentials;
-  const reauth = useAgentAccountReauth("claude", !isolatedContainer, failureAt);
-  const canOpenTerminal = Boolean(createTab) && (isolatedContainer || !containerId);
+  const label = platform === "claude" ? "Claude" : "Codex";
+  const loginScope = useContainerLoginScope(containerId, platform);
+  const isolatedContainer =
+    Boolean(containerId) &&
+    (loginScope === "isolated" || isolated || (platform === "claude" && !useHostClaudeCredentials));
+  const reauth = useAgentAccountReauth(platform, !isolatedContainer, failureAt);
+  const canOpenTerminal =
+    platform === "claude" && Boolean(createTab) && (isolatedContainer || !containerId);
   const [terminalSignIn, setTerminalSignIn] = useState(false);
   // A terminal sign-in runs outside the backend's own, which is what triggers
   // the resend, so that path still asks the user to send it again.
@@ -75,18 +95,63 @@ export function ClaudeAuthRecoveryCard({
   const followsUpAutomatically = Boolean(
     followUp && signedIn && signInOperation && startedOperation === signInOperation,
   );
+  // The sign-in whose follow-up gave up waiting for the container. Tied to the
+  // operation, so a new sign-in starts with the promise of a retry again.
+  const [unconfirmedOperation, setUnconfirmedOperation] = useState<string | undefined>(undefined);
+  const unconfirmed = Boolean(signInOperation) && unconfirmedOperation === signInOperation;
+  // The sign-in whose follow-up already ran, gave up, or was taken over by a
+  // manual retry. At most one automatic retry per sign-in.
   const followedOperation = useRef<string | undefined>(undefined);
+  // The latest retry and check, read without restarting the verification every
+  // time the caller renders a new `afterSignIn`.
+  const runFollowUp = useEffectEvent(() => followUp?.run());
+  const verifyFollowUp = useEffectEvent(() => followUp?.verify?.() ?? Promise.resolve(true));
+  const verifies = Boolean(followUp?.verify);
   useEffect(() => {
-    if (!followsUpAutomatically || !followUp || !signInOperation) return;
+    if (!followsUpAutomatically || !signInOperation) return;
     if (followedOperation.current === signInOperation) return;
-    followedOperation.current = signInOperation;
-    followUp.run();
-  }, [followUp, followsUpAutomatically, signInOperation]);
+    if (!verifies) {
+      followedOperation.current = signInOperation;
+      runFollowUp();
+      return;
+    }
+    // Ask until the container confirms the login, or until the deadline: the
+    // first read usually comes before the container has received it.
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = Date.now() + FOLLOW_UP_VERIFY_TIMEOUT_MS;
+    const current = () => active && followedOperation.current !== signInOperation;
+    const attempt = async () => {
+      const ready = await verifyFollowUp().catch(() => false);
+      if (!current()) return;
+      if (ready) {
+        followedOperation.current = signInOperation;
+        runFollowUp();
+        return;
+      }
+      if (Date.now() >= deadline) {
+        followedOperation.current = signInOperation;
+        setUnconfirmedOperation(signInOperation);
+        return;
+      }
+      timer = setTimeout(() => void attempt(), FOLLOW_UP_VERIFY_POLL_MS);
+    };
+    void attempt();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [followsUpAutomatically, signInOperation, verifies]);
+  const retryNow = () => {
+    // A manual retry after this sign-in replaces its automatic one.
+    if (followsUpAutomatically && signInOperation) followedOperation.current = signInOperation;
+    afterSignIn?.run();
+  };
   // The login being renewed is this machine's; with several machines, say which.
   const machineName = useSessionMachineName();
   // The sign-in renews the machine's active account, so the card names it. A
   // container with its own login is not one of the machine's accounts.
-  const activeAccount = useActiveAgentAccount("claude", !isolatedContainer);
+  const activeAccount = useActiveAgentAccount(platform, !isolatedContainer);
   const accountName = activeAccount ? agentAccountDisplayName(activeAccount) : "";
 
   const openSignInTerminal = () => {
@@ -104,7 +169,7 @@ export function ClaudeAuthRecoveryCard({
       canOpenTerminal ? (
         <Button type="button" size="sm" className="gap-2" onClick={openSignInTerminal}>
           <LogIn aria-hidden="true" className="size-4" />
-          Sign in to Claude
+          Sign in to {label}
         </Button>
       ) : null
     ) : (
@@ -132,7 +197,7 @@ export function ClaudeAuthRecoveryCard({
           ) : (
             <LogIn aria-hidden="true" className="size-4" />
           )}
-          Sign in to Claude
+          Sign in to {label}
         </Button>
       </>
     );
@@ -148,14 +213,14 @@ export function ClaudeAuthRecoveryCard({
       <div className="flex items-center gap-2 border-b border-border/60 bg-white/[0.02] px-3 py-2">
         <KeyRound aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <span id={headingId} className="min-w-0 truncate text-xs font-medium text-foreground">
-          {machineName ? `Sign in to Claude on ${machineName}` : "Sign in to Claude"}
+          {machineName ? `Sign in to ${label} on ${machineName}` : `Sign in to ${label}`}
         </span>
       </div>
 
       <div className="px-3 py-3">
         {accountName ? (
           <p
-            data-testid="claude-sign-in-account"
+            data-testid={`${platform}-sign-in-account`}
             className="flex min-w-0 items-center gap-1.5 text-sm"
           >
             <UserRound aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -172,13 +237,19 @@ export function ClaudeAuthRecoveryCard({
               : "text-sm leading-relaxed text-foreground"
           }
         >
-          {machineName
-            ? `Each machine keeps its own Claude login, and ${machineName}'s needs signing in again.`
-            : "Claude needs you to sign in again."}{" "}
+          {containerId && !isolatedContainer
+            ? `Signing in updates this ${label} account for all environments that share it on ${machineName ?? "this machine"}.`
+            : machineName
+              ? `Each machine keeps its own ${label} login, and ${machineName}'s needs signing in again.`
+              : `${label} needs you to sign in again.`}{" "}
           {afterSignIn
-            ? followUp
-              ? "Once you sign in here, this step is retried automatically."
-              : "After signing in, retry this step."
+            ? unconfirmed
+              ? "The container has not confirmed the new login. Retry when it is ready."
+              : followUp?.verify
+                ? "This step retries once the container confirms sign-in."
+                : followUp
+                  ? "Once you sign in here, this step is retried automatically."
+                  : "After signing in, retry this step."
             : automaticResend
               ? "Once you sign in, Claude continues automatically."
               : "After signing in, return here and resend your message."}
@@ -231,7 +302,7 @@ export function ClaudeAuthRecoveryCard({
 
         <details className="mt-3 text-[11px] text-muted-foreground/70">
           <summary className="w-fit cursor-pointer select-none hover:text-muted-foreground">
-            Claude&apos;s error
+            {label}&apos;s error
           </summary>
           <p className="mt-1.5 whitespace-pre-wrap break-words">{error}</p>
         </details>
@@ -246,7 +317,7 @@ export function ClaudeAuthRecoveryCard({
               variant="ghost"
               className="gap-2"
               disabled={afterSignIn.disabled}
-              onClick={afterSignIn.run}
+              onClick={retryNow}
             >
               <RefreshCw aria-hidden="true" className="size-4" />
               {afterSignIn.pending ? "Retrying…" : afterSignIn.label}

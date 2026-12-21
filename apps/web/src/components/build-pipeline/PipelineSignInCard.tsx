@@ -1,3 +1,5 @@
+import { useContainerLoginScope } from "@/hooks/useContainerLoginScope";
+import { MachineAuthRecovery } from "@/components/native-agent/MachineAuthRecovery";
 import {
   useEffect,
   useEffectEvent,
@@ -45,12 +47,12 @@ export interface PipelineSignInCardProps {
  * shown under the failure, on the machine the pipeline runs on, with the
  * step's retry once the login is back.
  *
- * Claude has its own card. The others sign in the way their tabs do: Codex
- * and Cursor from the card through their bridge, OpenCode through the refused
- * model provider's own sign-in, and Grok, Pi and Antigravity in a terminal
- * running their fixed login command.
+ * Shared containers use their machine's sign-in. Local and isolated sessions
+ * retain bridge and terminal sign-in where supported.
  */
 export function PipelineSignInCard({ retry, ...props }: PipelineSignInCardProps) {
+  const loginScope = useContainerLoginScope(props.containerId, props.platform);
+  const backend = useScopeBackend();
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const [pending, setPending] = useState(false);
@@ -82,6 +84,16 @@ export function PipelineSignInCard({ retry, ...props }: PipelineSignInCardProps)
     }
   };
 
+  const verifyCodex = async () => {
+    const status = await backend
+      .getNativeAgentAuthStatus({
+        environmentId: props.environmentId,
+        agent: "codex",
+        logicalSessionKey: props.sessionKey,
+      })
+      .catch(() => null);
+    return status?.state === "signed-in" && !status.pendingSignIn;
+  };
   const recovery = {
     label: retry.label,
     disabled: Boolean(retry.disabled || pending),
@@ -89,9 +101,25 @@ export function PipelineSignInCard({ retry, ...props }: PipelineSignInCardProps)
     error,
     run,
   };
+  if (
+    props.containerId &&
+    loginScope === "shared" &&
+    props.platform !== "claude" &&
+    !(props.platform === "opencode" && props.need.openCodeProviderId)
+  )
+    return (
+      <MachineAuthRecovery
+        platform={props.platform}
+        containerId={props.containerId}
+        error={props.need.text}
+        failureAt={props.need.failureAt}
+        retry={{ ...recovery, verify: verifyCodex }}
+      />
+    );
   if (props.platform === "claude") {
     return (
       <ClaudeAuthRecoveryCard
+        isolated={loginScope === "isolated"}
         error={props.need.text}
         failureAt={props.need.failureAt}
         containerId={props.containerId}
@@ -99,7 +127,15 @@ export function PipelineSignInCard({ retry, ...props }: PipelineSignInCardProps)
       />
     );
   }
-  return <AgentSignInRecoveryCard {...props} retry={recovery} />;
+  return (
+    <AgentSignInRecoveryCard
+      {...props}
+      need={
+        loginScope === "isolated" ? { ...props.need, openCodeProviderId: undefined } : props.need
+      }
+      retry={recovery}
+    />
+  );
 }
 
 type SignInMethod = "in-card" | "opencode-provider" | "terminal" | "settings";
@@ -299,7 +335,7 @@ function AgentSignInRecoveryCard({
   const intro =
     method === "opencode-provider"
       ? containerId
-        ? "After signing in here, restart this environment’s container to pick up the login, then retry this step."
+        ? "Signing in updates the shared provider login. Retry when this container picks it up."
         : "Once you sign in here, this step is retried automatically."
       : method === "in-card"
         ? `Sign in here, and the step retries as soon as ${label} confirms the new login. You can also retry it yourself.`
@@ -325,7 +361,7 @@ function AgentSignInRecoveryCard({
           containerId={containerId}
           onSignedIn={retry.run}
           signedInText="Signed in."
-          containerSignedInText="Signed in. Restart this environment’s container, then retry this step."
+          containerSignedInText="Signed in. Retry once the container receives the login. If it stays signed out, restart the environment."
         />
       </div>
     );

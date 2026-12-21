@@ -16,9 +16,11 @@ import { useConfigStore } from "@/stores/configStore";
  * renders nothing there and the caller's hint stands.
  */
 export function ClaudeAccountSignInAction({
+  platform = "claude",
   containerId,
   onSignedIn,
 }: {
+  platform?: "claude" | "codex";
   containerId?: string;
   /** Lets the caller re-read the account state once a sign-in here finishes. */
   onSignedIn?: () => void;
@@ -26,8 +28,10 @@ export function ClaudeAccountSignInAction({
   const useHostClaudeCredentials = useConfigStore(
     (state) => state.config.global.useHostClaudeCredentials ?? true,
   );
-  const isolatedContainer = Boolean(containerId) && !useHostClaudeCredentials;
-  const reauth = useAgentAccountReauth("claude", !isolatedContainer);
+  const isolatedContainer =
+    platform === "claude" && Boolean(containerId) && !useHostClaudeCredentials;
+  const label = platform === "claude" ? "Claude" : "Codex";
+  const reauth = useAgentAccountReauth(platform, !isolatedContainer);
   // The backend keeps the last sign-in's result for every card to recover. One
   // that finished before this action appeared says nothing about the login the
   // caller just reported as missing, so only a newer success counts.
@@ -52,7 +56,7 @@ export function ClaudeAccountSignInAction({
     return (
       <p role="status" className="flex items-center gap-2 text-xs text-success">
         <Check aria-hidden="true" className="size-3.5" />
-        Signed in to Claude.
+        Signed in to {label}.
       </p>
     );
   }
@@ -79,7 +83,7 @@ export function ClaudeAccountSignInAction({
         ) : (
           <LogIn aria-hidden="true" className="size-3.5" />
         )}
-        Sign in to Claude
+        Sign in to {label}
       </Button>
       {reauth.error ? (
         <p role="alert" className="text-xs text-failure">

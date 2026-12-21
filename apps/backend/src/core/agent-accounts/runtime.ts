@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 
 import type { AgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
 import type { PlanUsageSnapshot } from "@orkestrator/protocol/plan-usage";
@@ -170,6 +171,8 @@ export class AgentAccountsRuntime {
   private readonly options: AgentAccountsRuntimeOptions;
   private readonly clearedCoordinatorKeychainHomes = new Set<string>();
   private mutation: Promise<void> = Promise.resolve();
+  /** The tail of each Codex home's lock, keyed by resolved path. */
+  private readonly codexHomeLocks = new Map<string, Promise<void>>();
   /**
    * The single in-flight sign-in. One at a time across platforms: both CLIs
    * are human-paced browser flows and a second one would only confuse which
@@ -215,9 +218,38 @@ export class AgentAccountsRuntime {
     return asked(this.options.hostClaudeLoginRefresher?.());
   }
 
-  /** Renews the Codex login in `home`; `false` when there was nothing to ask. */
+  /**
+   * Renews the Codex login in `home`; `false` when there was nothing to ask.
+   * Runs under the home's lock (`withCodexHome`), so a refresh that read the
+   * previous login finishes before a reauthentication installs the new one,
+   * rather than persisting its rotated copy of the old login over it.
+   */
   refreshLocalCodexLogin(home: string): Promise<boolean> {
-    return asked(this.options.localCodexLoginRefresher?.(home));
+    return this.withCodexHome(home, () => asked(this.options.localCodexLoginRefresher?.(home)));
+  }
+
+  /**
+   * Runs `run` once every earlier holder of the same Codex home is done. Taken
+   * by refreshes, by promoting a renewed login into the home and by a
+   * container delivery that rechecks the file before writing it. Never call
+   * `refreshLocalCodexLogin` from inside `run`: the lock is not reentrant.
+   */
+  async withCodexHome<T>(home: string, run: () => Promise<T>): Promise<T> {
+    const key = path.resolve(home);
+    const previous = this.codexHomeLocks.get(key) ?? Promise.resolve();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => held);
+    this.codexHomeLocks.set(key, tail);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.codexHomeLocks.get(key) === tail) this.codexHomeLocks.delete(key);
+    }
   }
 
   /** Runs `run` after every account mutation already queued, one at a time. */

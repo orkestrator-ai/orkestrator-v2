@@ -1,3 +1,5 @@
+import { useContainerLoginScope } from "@/hooks/useContainerLoginScope";
+import { MachineAuthRecovery } from "@/components/native-agent/MachineAuthRecovery";
 import { forkTab } from "@/lib/tab-actions";
 import { AgentInfoPermissionRules } from "./AgentInfoPermissionRules";
 import { useAccountPlanUsage } from "./useAccountPlanUsage";
@@ -387,6 +389,7 @@ export function AgentInfoPopover({
     environmentContainerId ??
     undefined;
   // A build stage or a reviewer: its workflow drives it, so the panel only reports.
+  const loginScope = useContainerLoginScope(sessionContainerId, activeSession?.provider ?? "");
   const isWorkflowSession = Boolean(
     activeSession?.buildPipelineId || activeSession?.multiReviewReviewer,
   );
@@ -1726,7 +1729,9 @@ export function AgentInfoPopover({
                         >
                           Sign out
                         </Button>
-                      ) : auth.signIn?.kind !== "none" && auth.signIn?.kind !== "terminal" ? (
+                      ) : loginScope !== "shared" &&
+                        auth.signIn?.kind !== "none" &&
+                        auth.signIn?.kind !== "terminal" ? (
                         <Button
                           size="sm"
                           className="h-7"
@@ -1791,14 +1796,25 @@ export function AgentInfoPopover({
                         </Button>
                       ) : null}
                     </div>
-                    {activeSession.provider === "claude" && auth.state !== "signed-in" ? (
+                    {sessionContainerId &&
+                    loginScope === "shared" &&
+                    auth.state !== "signed-in" &&
+                    activeSession.provider !== "claude" ? (
+                      <MachineAuthRecovery
+                        platform={activeSession.provider}
+                        containerId={sessionContainerId}
+                        error="Sign-in needed"
+                      />
+                    ) : activeSession.provider === "claude" &&
+                      loginScope !== "isolated" &&
+                      auth.state !== "signed-in" ? (
                       // Claude's route is the backend-driven account login, not
                       // a bridge sign-in, so it has its own action.
                       <div className="mt-2">
                         <ClaudeAccountSignInAction containerId={sessionContainerId} />
                       </div>
                     ) : null}
-                    {auth.signIn?.hint && auth.state !== "signed-in" ? (
+                    {loginScope !== "shared" && auth.signIn?.hint && auth.state !== "signed-in" ? (
                       <p className="mt-2 leading-relaxed text-muted-foreground">
                         {auth.signIn.hint}
                       </p>

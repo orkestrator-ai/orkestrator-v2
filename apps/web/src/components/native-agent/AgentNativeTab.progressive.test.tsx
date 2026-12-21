@@ -1949,6 +1949,42 @@ describe("AgentNativeTab progressive controller", () => {
     },
   );
 
+  test("a shared Codex refusal offers one machine sign-in inline, including after reload", async () => {
+    const store = appCommandStore(environmentStore);
+    store.setState({
+      environments: store
+        .getState()
+        .environments.map((env) => ({ ...env, containerId: "container-1" })),
+    });
+    const prompt: TestMessage = { ...message("user-1", "hello"), role: "user" };
+    for (const visit of ["first", "reload"]) {
+      transcriptUpdates = [async () => transcriptSnapshot(visit, [prompt])];
+      stateUpdates = [
+        async () =>
+          stateSnapshot("refused-" + visit, {
+            turn: { phase: "error", error: "Sign-in needed" },
+            notices: [
+              {
+                kind: "auth",
+                state: "needs-auth",
+                message: "Sign-in needed",
+                occurrenceId: "refusal",
+              },
+            ],
+          }),
+      ];
+      authStatusRead = async () => ({ state: "signed-out", signIn: { kind: "device-code" } });
+      const view = renderTab();
+      const action = await screen.findByRole("button", { name: "Sign in to Codex" });
+      expect(screen.getByTestId("transcript-region").contains(action)).toBe(true);
+      expect(screen.getByText(/updates this Codex account/)).toBeTruthy();
+      expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+      view.unmount();
+      appCommandStore(nativeAgentProjectionStore).getState().reset();
+      resetNativeAgentSyncCapabilityForTests();
+    }
+  });
+
   test("shows a refused Codex turn's error row and sign-in banner after a reload", async () => {
     const refused =
       "unexpected status 401 Unauthorized: Incorrect API key provided: sk-fake***1234.";

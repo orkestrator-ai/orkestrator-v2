@@ -1,3 +1,5 @@
+import { useContainerLoginScope } from "@/hooks/useContainerLoginScope";
+import { MachineAuthRecovery } from "@/components/native-agent/MachineAuthRecovery";
 import { visit } from "@/lib/open-timing";
 import { APPROVE_PLAN_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { focusedVisitTrace } from "@/lib/focused-visit-trace";
@@ -1516,6 +1518,8 @@ export function SharedNativeAgentController({
         notice.state === "expired" ||
         notice.state === "signed-out"),
   );
+  const loginScope = useContainerLoginScope(data.containerId, platform);
+  const sharedLogin = loginScope === "shared" && platform !== "claude";
   const codexAuthNotice = platform === "codex" ? signInAuthNotice : undefined;
   // A Claude login that stops working mid-turn ends the turn with an ordinary
   // reply ("Failed to authenticate. API Error: 401 …"), not a terminal error
@@ -1550,11 +1554,13 @@ export function SharedNativeAgentController({
         ? { message: codexAuthNotice.message, signIn: undefined }
         : null;
   const authenticationRequired = authenticationReadiness !== null;
+  // Keep Codex account reads active until the new stored login clears the notice.
   // Read legacy sign-in routes on demand. Codex also exposes its live device
   // login here, so recover that snapshot even when readiness already names
   // the route. Account reads stay outside the routine projection path.
   const readinessSignIn = authenticationReadiness?.signIn;
-  const signInReadNeeded = authenticationRequired && (!readinessSignIn || platform === "codex");
+  const signInReadNeeded =
+    authenticationRequired && (platform === "codex" || (!sharedLogin && !readinessSignIn));
   const [signInPending, setSignInPending] = useState(false);
   const [signInDetails, setSignInDetails] = useState<{
     url?: string;
@@ -4335,11 +4341,39 @@ export function SharedNativeAgentController({
     claudeLoginRefusal !== null
       ? latestAssistantMessage?.createdAt
       : (authRequiredSince ?? claudeAuthNoticeSeen?.at ?? undefined);
+  const machineSignInInline =
+    !!signInAuthNotice ||
+    (authenticationRequired &&
+      transcriptTail.lastUserTurnIndex >= 0 &&
+      transcriptTail.authFailureSinceLastUserTurn);
+  const machineSignInCard = useMemo(
+    () =>
+      sharedLogin && data.containerId && (authenticationRequired || machineSignInInline) ? (
+        <MachineAuthRecovery
+          key={`login-${platform}-${data.containerId}`}
+          platform={platform}
+          containerId={data.containerId}
+          error={authenticationReadiness?.message ?? signInAuthNotice?.message ?? "Sign-in needed"}
+          failureAt={authRequiredSince ?? undefined}
+        />
+      ) : null,
+    [
+      sharedLogin,
+      data.containerId,
+      authenticationRequired,
+      machineSignInInline,
+      platform,
+      authenticationReadiness?.message,
+      signInAuthNotice?.message,
+      authRequiredSince,
+    ],
+  );
   const claudeSignInCard = useMemo(
     () =>
       platform === "claude" && (authenticationRequired || claudeSignInInline) ? (
         <ClaudeAuthRecoveryCard
           key="claude-not-logged-in"
+          isolated={loginScope === "isolated"}
           placement="pinned"
           error={claudeSignInError}
           failureAt={claudeSignInFailureAt}
@@ -4349,6 +4383,7 @@ export function SharedNativeAgentController({
       ) : null,
     [
       authenticationRequired,
+      loginScope,
       claudeSignInError,
       claudeSignInFailureAt,
       claudeSignInInline,
@@ -4387,9 +4422,12 @@ export function SharedNativeAgentController({
           )}
         </NativeInteractionAnchor>
       )),
+      ...(machineSignInCard && machineSignInInline ? [machineSignInCard] : []),
       ...(claudeSignInCard !== null && claudeSignInInline ? [claudeSignInCard] : []),
     ],
     [
+      machineSignInCard,
+      machineSignInInline,
       claudeSignInCard,
       claudeSignInInline,
       data.environmentId,
@@ -4791,7 +4829,8 @@ export function SharedNativeAgentController({
     // A sign-in the transcript does not explain (the composer locked before any
     // turn ran) stays above the composer; see `claudeSignInCard`.
     claudeSignInCard !== null && !claudeSignInInline ? claudeSignInCard : null,
-    authenticationRequired && platform !== "claude" ? (
+    machineSignInCard && !machineSignInInline ? machineSignInCard : null,
+    authenticationRequired && !sharedLogin && platform !== "claude" ? (
       <div
         key="authentication-required"
         role="status"
@@ -4799,12 +4838,13 @@ export function SharedNativeAgentController({
       >
         <div className="min-w-0 space-y-1">
           <p>{authenticationReadiness.message}</p>
+          {loginScope === "isolated" && <p>Signing in here only affects this container.</p>}
           {currentSignInStatus?.state === "ready" && !inlineSignInAvailable ? (
             <>
               {currentSignInStatus.hint ? (
                 <p className="text-amber-100/70">{currentSignInStatus.hint}</p>
               ) : null}
-              {terminalSignInCommand && data.containerId ? (
+              {terminalSignInCommand && data.containerId && loginScope !== "isolated" ? (
                 <p className="text-amber-100/70">
                   A sign-in made in this container lasts until it restarts. Sign in on this computer
                   to keep it.

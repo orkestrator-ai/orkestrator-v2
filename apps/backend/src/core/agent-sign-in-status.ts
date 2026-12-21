@@ -58,7 +58,7 @@ export const SETTINGS_SIGN_IN_ROUTES: Readonly<Record<AgentPlatform, NativeAgent
   claude: { kind: "terminal", hint: "Sign the active Claude account in again from this card." },
   codex: {
     kind: "device-code",
-    hint: "Sign in from a Codex tab, or add an account below and make it active.",
+    hint: "Sign in to the active Codex account here, or add another account below.",
   },
   cursor: { kind: "browser-url" },
   grok: { kind: "device-code" },

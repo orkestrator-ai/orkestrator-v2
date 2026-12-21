@@ -78,9 +78,12 @@ async function openFilesPanel(page: Page) {
 /**
  * The commands the Files panel's 5 s poll sends. Only this page's requests are
  * recorded, so another client of the profile (the headless Electron window)
- * cannot make or hide a poll.
+ * cannot make or hide a poll. The poll is one combined
+ * `get_files_panel_snapshot` request (#2781); the separate reads remain for a
+ * backend that does not serve it.
  */
 const FILES_PANEL_POLL_COMMANDS = new Set([
+  "get_files_panel_snapshot",
   "get_git_status",
   "get_file_tree",
   "get_file_subtree",

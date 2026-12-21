@@ -37,3 +37,19 @@ export function enqueueContainerBridgeOperation<T>(
     operation,
   );
 }
+
+/**
+ * Queue a bridge operation under the container's persisted ID. Every start,
+ * stop and login delivery for one container must share a key, or a caller
+ * that passed Docker's abbreviated ID would run beside one that passed the
+ * full ID. The operation receives the resolved ID.
+ */
+export async function enqueuePersistedContainerBridgeOperation<T>(
+  context: Pick<CommandContext, "runtime" | "storage">,
+  agent: LocalServerKind,
+  containerId: string,
+  operation: (operationId: string) => Promise<T>,
+): Promise<T> {
+  const operationId = await containerBridgeOperationId(context, containerId);
+  return enqueueContainerBridgeOperation(context, agent, operationId, () => operation(operationId));
+}

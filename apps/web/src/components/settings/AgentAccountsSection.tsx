@@ -8,7 +8,7 @@
  * idle, so nothing running is interrupted. Entries of one login are shown once
  * (`groupAgentAccountLogins`).
  *
- * A signed-out Claude account is signed in again in place, without becoming
+ * A signed-out account is signed in again in place, without becoming
  * the active account, and each signed-in account's usage can be read afresh
  * on demand (a forced probe, which still waits out a provider rate limit).
  */
@@ -352,14 +352,6 @@ interface AccountSignIn {
   onError: (message: string) => void;
 }
 
-/**
- * Only Claude renews an account in place. A Codex login keeps refreshing
- * itself, and one that has lapsed is removed and added again.
- */
-function canSignInAgain(platform: AgentAccountPlatform): boolean {
-  return platform === "claude";
-}
-
 function AccountRow({
   login,
   busy,
@@ -399,7 +391,7 @@ function AccountRow({
   );
   const identity = describeIdentity(account);
   const signingIn = signIn.progress !== null;
-  const offerSignIn = !account.signedIn && canSignInAgain(account.platform);
+  const offerSignIn = !account.signedIn;
 
   return (
     <li
@@ -443,14 +435,6 @@ function AccountRow({
                 <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
                   Signed out
                 </span>
-              ) : null}
-              {!account.signedIn && !canSignInAgain(account.platform) ? (
-                <InfoHint label={`About signing ${account.label} in`}>
-                  <p>
-                    A signed-out Codex account cannot be signed in again in place. Remove it and add
-                    it again with Add account.
-                  </p>
-                </InfoHint>
               ) : null}
             </p>
           )}

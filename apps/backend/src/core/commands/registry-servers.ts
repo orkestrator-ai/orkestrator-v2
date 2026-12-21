@@ -1,3 +1,4 @@
+import { deliverContainerCursorCredentials } from "./cursor-bridge-credentials.js";
 import { claudeModelCatalogUpdatedEvent } from "@orkestrator/protocol/contract/domains/events";
 import {
   getClaudeModelCatalogCommand,
@@ -38,6 +39,7 @@ import {
   boundedTailCommand,
   bridgeLogEnvironmentExports,
   containerBridgeOperationId,
+  enqueuePersistedContainerBridgeOperation,
   keepPreviousLogCommand,
   persistentStateExports,
   previousContainerLogFile,
@@ -75,18 +77,12 @@ import {
   normalizeOpenCodeModelProviders,
 } from "@orkestrator/protocol/native-agent";
 import type { ClaudeModelCatalogSnapshot } from "../models.js";
-import {
-  CONTAINER_CURSOR_SDK_AUTH_FILE,
-  cursorSdkStoredApiKey,
-  syncContainerCursorSdkCredentials,
-} from "../cursor-sdk-bridge.js";
+import { CONTAINER_CURSOR_SDK_AUTH_FILE } from "../cursor-sdk-bridge.js";
 import {
   CONTAINER_CURSOR_API_KEY_FILE,
   CONTAINER_CURSOR_API_KEY_FINGERPRINT_FILE,
   CONTAINER_CURSOR_CREDENTIAL_DIR,
   asString,
-  resolveCursorApiKey,
-  cursorApiKeyFingerprint,
   asNonBlankString,
   quoteShell,
   getHostPort,
@@ -97,7 +93,6 @@ import {
   enqueueContainerBridgeOperation,
   claudeBridgeAuthHeaders,
   agentToolConnectionFingerprint,
-  syncContainerCursorApiKey,
   startContainerServer,
   startContainerClaudeServer,
   isFreshClaudeModelCatalog,
@@ -286,7 +281,7 @@ export function registerServerCommands(
   });
   register(stopClaudeServerCommand, ({ containerId }, context) => {
     const id = asString(containerId, "containerId");
-    return enqueueContainerBridgeOperation(context, "claude", id, () =>
+    return enqueuePersistedContainerBridgeOperation(context, "claude", id, () =>
       // The bracketed pattern keeps pkill from matching the `bash -lc` shell that
       // carries it, which would kill the shell before `rm -f` runs.
       dockerExec(
@@ -376,7 +371,9 @@ export function registerServerCommands(
   });
   registerBridgeStart(startCodexServerCommand, "codex", ({ containerId }, context) => {
     const id = asString(containerId, "containerId");
-    return enqueueContainerBridgeOperation(context, "codex", id, async () => {
+    // The persisted ID, as the login watcher, terminals and revocation use:
+    // an abbreviated ID must not let a start run beside a login delivery.
+    return enqueuePersistedContainerBridgeOperation(context, "codex", id, async () => {
       await reconcileContainerAgentAccount(
         context,
         id,
@@ -485,7 +482,7 @@ export function registerServerCommands(
   });
   register(stopCodexServerCommand, ({ containerId }, context) => {
     const id = asString(containerId, "containerId");
-    return enqueueContainerBridgeOperation(context, "codex", id, () =>
+    return enqueuePersistedContainerBridgeOperation(context, "codex", id, () =>
       // The bracketed pattern keeps pkill from matching the `bash -lc` shell that
       // carries it, which would kill the shell before `rm -f` runs.
       dockerExec(
@@ -534,19 +531,14 @@ export function registerServerCommands(
       async ({ containerId }, context) => {
         const id = asString(containerId, "containerId");
         probeContainerAgentTools(context, id);
-        const operationId =
-          provider === "grok" ? await containerBridgeOperationId(context, id) : id;
+        const operationId = await containerBridgeOperationId(context, id);
         return enqueueContainerBridgeOperation(context, provider, operationId, async () => {
           const bridgeConfig = await context.storage.loadConfig();
-          const cursorApiKey =
-            provider === "cursor" ? resolveCursorApiKey(bridgeConfig.global).apiKey : undefined;
           const useCursorSdk = provider === "cursor";
-          const expectedCredentialFingerprint =
-            provider === "cursor" ? `sdk:${cursorApiKeyFingerprint(cursorApiKey)}` : undefined;
-          if (provider === "cursor") {
-            await syncContainerCursorApiKey(id, cursorApiKey);
-            await syncContainerCursorSdkCredentials(id, await cursorSdkStoredApiKey(context));
-          }
+          // A revoked container has earlier deliveries removed, not just skipped.
+          const expectedCredentialFingerprint = useCursorSdk
+            ? await deliverContainerCursorCredentials(context, bridgeConfig.global, id, operationId)
+            : undefined;
           if (provider === "grok") await syncContainerLoginUnlocked(context, "grok", id);
           const hostPort = await getHostPort(id, containerPort);
           if (hostPort && (await checkHttpHealth(hostPort))) {
@@ -628,8 +620,9 @@ export function registerServerCommands(
     );
     register(ACP_SERVER_COMMANDS[provider].stop, async ({ containerId }, context) => {
       const id = asString(containerId, "containerId");
-      const operationId = provider === "grok" ? await containerBridgeOperationId(context, id) : id;
-      return enqueueContainerBridgeOperation(context, provider, operationId, () =>
+      // The same persisted key as the start, so a stop by abbreviated ID
+      // cannot remove credentials while a start is launching the bridge.
+      return enqueuePersistedContainerBridgeOperation(context, provider, id, () =>
         dockerExec(
           id,
           `pkill -f '${bridgePattern}' || true; rm -f ${tokenFile}` +

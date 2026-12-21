@@ -38,12 +38,12 @@ function context(
 }
 
 describe("containerSignInGuidance", () => {
-  test("tells a container that imports the host login to renew it on the host and restart", async () => {
+  test("tells a container that imports the host login to renew it on the owning machine", async () => {
     const codex = await containerSignInGuidance(context({}), "env-1", "codex");
-    expect(codex).toContain("Run codex on the host");
-    expect(codex).toContain("restart this environment");
+    expect(codex).toContain("Sign in to Codex on this machine");
+    expect(codex).not.toContain("restart");
     const grok = await containerSignInGuidance(context({}), "env-1", "grok");
-    expect(grok).toContain("Run grok on the host");
+    expect(grok).toContain("Sign in to Grok on this machine");
     const account = await containerSignInGuidance(
       context({}, { activeCodex: "11111111-2222-4333-8444-555555555555" }),
       "env-1",

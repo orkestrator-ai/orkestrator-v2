@@ -17,12 +17,7 @@ import { Button } from "@/components/ui/button";
 import { writeText } from "@/lib/native/clipboard";
 import { openInBrowser } from "@/lib/backend";
 import { useAccountMachine } from "@/components/settings/account-machine";
-import {
-  cursorSdkLoginCancel,
-  cursorSdkLoginStart,
-  cursorSdkLoginStatus,
-  cursorSdkLogout,
-} from "@/lib/backend";
+import { useScopeBackend } from "@/hooks/useScopeBackend";
 import type { CursorSdkLoginProgress } from "@/types";
 import { SettingsSectionHeader } from "../SettingsPageLayout";
 
@@ -30,6 +25,7 @@ import { SettingsSectionHeader } from "../SettingsPageLayout";
 const POLL_INTERVAL_MS = 1_500;
 
 interface CursorSdkSignInProps {
+  recovery?: boolean;
   /** Changes after a stored API key is saved or cleared. */
   credentialRevision: string;
   /**
@@ -45,7 +41,11 @@ function credentialStateKey(progress: CursorSdkLoginProgress | null): string {
   return auth?.authenticated ? `authenticated:${auth.source}:${auth.email ?? ""}` : "signed-out";
 }
 
-export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: CursorSdkSignInProps) {
+export function CursorSdkSignIn({
+  recovery = false,
+  credentialRevision,
+  onCredentialChange,
+}: CursorSdkSignInProps) {
   const [progress, setProgress] = useState<CursorSdkLoginProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,12 +89,13 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
   // while the document is hidden. Closing settings removes this observation
   // only; the backend owns the login until its deadline or a cancel.
   const loginPending = progress?.state === "pending";
+  const nodeBackend = useScopeBackend();
   const { machine } = useAccountMachine();
   const status = useCoordinatedRead<CursorSdkLoginProgress | null>({
     key: { resource: "cursor-sdk-login", target: machine ?? "backend" },
     readOnSubscribe: false,
     demand: { intervalMs: loginPending ? POLL_INTERVAL_MS : null, priority: "standard" },
-    read: () => cursorSdkLoginStatus(machine),
+    read: () => nodeBackend.cursorSdkLoginStatus(machine),
     onState: (state) => {
       if (state.status === "current") apply(state.value);
       else if (state.status === "error" && mounted.current) {
@@ -121,7 +122,7 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
       // Opened here rather than by the backend's login child, which may run on
       // another machine. `openInBrowser` uses the desktop shell or this
       // browser, never `window.open` from the desktop window.
-      const { loginUrl } = await cursorSdkLoginStart(machine);
+      const { loginUrl } = await nodeBackend.cursorSdkLoginStart(machine);
       await refresh();
       if (loginUrl) {
         await openInBrowser(loginUrl).catch((cause: unknown) => {
@@ -150,7 +151,7 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
     setBusy(true);
     setError(null);
     try {
-      await cursorSdkLogout(machine);
+      await nodeBackend.cursorSdkLogout(machine);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -160,7 +161,7 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
   };
 
   const cancel = async () => {
-    await cursorSdkLoginCancel(machine).catch(() => undefined);
+    await nodeBackend.cursorSdkLoginCancel(machine).catch(() => undefined);
     await refresh();
   };
 
@@ -169,10 +170,12 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
 
   return (
     <div className="space-y-3">
-      <SettingsSectionHeader icon={<LogIn className="h-4 w-4" />} title="Cursor sign-in">
-        The SDK bridge signs in through your browser and stores a Cursor API key that Orkestrator
-        owns. A Cursor API key above, if set, is used instead.
-      </SettingsSectionHeader>
+      {!recovery && (
+        <SettingsSectionHeader icon={<LogIn className="h-4 w-4" />} title="Cursor sign-in">
+          The SDK bridge signs in through your browser and stores a Cursor API key that Orkestrator
+          owns. A Cursor API key above, if set, is used instead.
+        </SettingsSectionHeader>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         {auth?.authenticated ? (
@@ -206,7 +209,7 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
           )}
           {auth?.source === "stored-login" ? "Sign in again" : "Sign in with Cursor"}
         </Button>
-        {auth?.source === "stored-login" && (
+        {!recovery && auth?.source === "stored-login" && (
           <Button type="button" variant="ghost" size="sm" onClick={signOut} disabled={busy}>
             <LogOut className="mr-1.5 h-3.5 w-3.5" />
             Sign out
@@ -257,10 +260,12 @@ export function CursorSdkSignIn({ credentialRevision, onCredentialChange }: Curs
       )}
       {error && <p className="text-xs text-amber-500">{error}</p>}
 
-      <p className="text-xs text-muted-foreground">
-        Signing out forgets the key here only. It stays valid until it expires unless you revoke it
-        from Cursor&apos;s dashboard.
-      </p>
+      {!recovery && (
+        <p className="text-xs text-muted-foreground">
+          Signing out forgets the key here only. It stays valid until it expires unless you revoke
+          it from Cursor&apos;s dashboard.
+        </p>
+      )}
     </div>
   );
 }

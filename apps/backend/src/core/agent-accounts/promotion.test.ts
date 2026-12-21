@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import * as shell from "../shell.js";
 import { claudeKeychainService } from "./homes.js";
-import { promoteClaudeLogin } from "./promotion.js";
+import { promoteClaudeLogin, promoteCodexLogin } from "./promotion.js";
 
 let root: string;
 let source: string;
@@ -127,3 +127,18 @@ test.skipIf(process.platform !== "darwin")(
     }
   },
 );
+
+test("a failed account commit rolls back only the Codex login", async () => {
+  const next = path.join(source, "auth.json");
+  const file = path.join(destination, "auth.json");
+  await fs.writeFile(next, '{"test":"new"}');
+  await fs.writeFile(file, '{"test":"old"}');
+  await expect(
+    promoteCodexLogin(source, destination, async (promote) => {
+      await promote();
+      expect(await fs.readFile(file, "utf8")).toBe('{"test":"new"}');
+      throw new Error("metadata failure");
+    }),
+  ).rejects.toThrow("metadata failure");
+  expect(await fs.readFile(file, "utf8")).toBe('{"test":"old"}');
+});

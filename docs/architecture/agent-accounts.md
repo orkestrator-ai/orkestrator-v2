@@ -208,25 +208,24 @@ The same driver signs in the host GitHub CLI (kind `"github"`; see
 
 ### Signing an account in again
 
-`start_agent_account_login` with `reauthenticate: true` (Claude only) renews
+`start_agent_account_login` with `reauthenticate: true` (Claude and Codex) renews
 the **active** account, host login or added, instead of creating one.
 `reauthenticate_agent_account` (`platform`, `accountId`) renews the named
 account the same way without making it active; Settings offers it as "Sign in"
-on a signed-out Claude account's row and shows the browser step on that row. It
+on a signed-out Claude or Codex account's row and shows the browser step on that row. It
 is a separate command rather than an `accountId` on `start_agent_account_login`
 because a node that predates it would ignore the key and renew the active
 account; it answers this command `unknown-command` instead, which the client
 reports as "update this machine". A renewal already running for one account
 answers a repeat request for the same account and refuses one for another.
-Codex accounts are not renewed in place: a lapsed one is removed and added
-again.
+Codex uses its device code flow for both default and added accounts.
 
-1. `claude auth login` runs against a temporary directory,
+1. `claude auth login` or `codex login --device-auth` runs against a temporary directory,
    `<dataDir>/agent-accounts/.reauth/<operationId>`, so a failed or cancelled
    attempt never touches the existing login.
 2. The new login must be signed in, carry an identity, and not belong to the
    host or another listed account.
-3. `promoteClaudeLogin` writes the credential and `oauthAccount` into the
+3. `promoteCodexLogin` atomically replaces only `auth.json` in the owning home and restores the previous file on a failed registry commit. `promoteClaudeLogin` writes the credential and `oauthAccount` into the
    account (its `.credentials.json`, its `.claude.json`, and its Keychain
    entry when one exists) under the registry lock. If persisting the registry
    fails, the previous login is restored.
@@ -239,7 +238,7 @@ read the host login its harness granted.
 
 Every bridge that may hold the previous login is then flagged:
 
-- Live local Claude bridges are flagged (`LocalServerRuntime.markLoginStale`).
+- Live local Claude and Codex bridges are flagged (`LocalServerRuntime.markLoginStale`).
   `localBridgeIsOnActiveAccount` treats a flagged bridge as being on another
   account, so it is replaced the next time it is used while idle; a busy one
   finishes first.
@@ -314,9 +313,10 @@ it is visible.
 | Provider | Sign-in in the card | Retry |
 | --- | --- | --- |
 | Claude | `ClaudeAuthRecoveryCard`, renewing the machine's active account | Automatic for the successful account login started from that card. A terminal sign-in or an account login started elsewhere uses the Retry button |
-| Codex, Cursor | The tab's in-card sign-in through the step's bridge (`begin_native_agent_sign_in` with the step's session key; device code on a remote connection) | Automatic after a confirmed signed-out, needs-auth or expired status changes to signed in with no pending operation. Use Retry if the bridge cannot confirm the change |
-| OpenCode | The refused model provider's own sign-in (`OpenCodeAuthRecoveryAction`); without a known provider, Settings locally or `opencode auth login` in a container's terminal | Automatic after a local provider sign-in. For a container, restart it to pick up the login, then use Retry |
-| Grok, Pi, Antigravity | A terminal tab in the environment running the fixed login command (`agentTerminalSignInCommand`) | Use Retry after signing in |
+| Shared containers other than Claude | Machine login as described below | Manual, except Codex after its sign-in and bridge check |
+| Codex, Cursor (local or isolated) | The tab's in-card sign-in through the step's bridge (`begin_native_agent_sign_in` with the step's session key; device code on a remote connection) | Automatic after a confirmed signed-out, needs-auth or expired status changes to signed in with no pending operation. Use Retry if the bridge cannot confirm the change |
+| OpenCode | The refused model provider's own sign-in (`OpenCodeAuthRecoveryAction`); without a known provider, Settings locally or `opencode auth login` in a container's terminal | Automatic after a local provider sign-in. For a container, retry after delivery |
+| Grok, Pi, Antigravity (local or isolated) | A terminal tab in the environment running the fixed login command (`agentTerminalSignInCommand`) | Use Retry after signing in |
 
 Every card keeps the Retry button. Pipeline controls share a pending state, and
 a failed retry keeps its error and the retry action in the card. When an in-card
@@ -324,12 +324,44 @@ login expires, the card clears its link and code and offers a fresh sign-in.
 Moving to another step leaves the sign-in on its machine and ends the previous
 card's automatic follow-up.
 
+### Shared container recovery
+
+Chat, pipeline steps and Agent Info consult the environment on the owning node.
+For containers sharing a login, Codex renews the active machine account,
+Cursor uses its machine SDK login, and Grok and Pi use Settings’ machine
+login operations. OpenCode keeps the refused provider’s action when known
+and routes to provider settings otherwise. Claude retains its existing
+account card and automatic resend rules. A revoked provider uses the
+container flow. No shared credential is imported from a container.
+
+A refusal during a turn places recovery in the transcript. A readiness lock
+before the first turn keeps it above the composer. A successful machine login
+does not prove that replaying a prompt is safe. For Codex the user resends
+the message. A pipeline retry initiated by the Codex card checks for a
+signed-in bridge with no pending login first. It asks every few seconds
+(`FOLLOW_UP_VERIFY_POLL_MS`) for up to three minutes
+(`FOLLOW_UP_VERIFY_TIMEOUT_MS`), because the container receives the login on
+the next watcher pass, and retries at most once per sign-in. Pressing Retry
+after the sign-in replaces the automatic retry. When the container never
+confirms, the card says so and leaves the retry to the button; a new sign-in
+promises the automatic retry again. The Grok and Pi cards report that the
+machine login changed only for a sign-in that succeeded while the card was
+shown, never for a failed attempt or a success the machine held before.
+
+Claude counts as isolated in every container while the owning machine's
+`useHostClaudeCredentials` is off (`useContainerLoginScope`), so Agent Info
+shows the container's terminal sign-in rather than the machine's.
+
+A Cursor bridge start in a container that does not share Cursor removes the
+API key and SDK credential an earlier start delivered
+(`deliverContainerCursorCredentials`), rather than only skipping the write.
+
 ## Sign-in readiness
 
 Every platform reports a missing login before a send as
 `readiness: { state: "authentication-required", message, signIn }` on its
 session status (`NativeAgentReadiness`). The tab locks the send button and
-shows the message with the route `signIn` names: an in-tab sign-in for
+uses machine recovery for shared containers. Otherwise it shows the message with the route `signIn` names: an in-tab sign-in for
 `browser-url` and `device-code` (Codex, Cursor), and otherwise the hint plus a
 terminal tab running the platform's login command (`agent-sign-in.ts`; the
 commands are fixed in the renderer, never taken from a bridge). Claude shows
@@ -492,6 +524,8 @@ How each tab shows it:
 
 ### Codex in-tab sign-in: browser or device code
 
+Shared containers use the account flow above. The following applies to direct bridge logins.
+
 Codex's browser sign-in finishes on a callback app-server serves on its own
 loopback (`127.0.0.1:1455`), so it works only when the browser runs on the
 same machine as the bridge. `begin_native_agent_sign_in` therefore asks for a
@@ -525,8 +559,7 @@ hand to bridges:
 
 - Claude and Codex: the active account's login, as `listAgentAccounts` reports
   it. The card sits above the accounts list. Claude is signed in again from it
-  (`ClaudeAccountSignInAction`); Codex points to the tab's in-app sign-in and
-  to adding an account.
+  (`ClaudeAccountSignInAction`); Codex uses the same account action with a device code.
 - Cursor: the credential `cursorSdkAuthStatus` resolves. The card wraps
   `CursorSdkSignIn`, which keeps its own sign-in and sign-out.
 - Grok: the bridge's checks before `authenticate` (a stored login,
@@ -592,8 +625,7 @@ from OpenCode's `auth.json`
 after each change the provider's entry there is brought in step with the
 database (`exportOpenCode2Logins`), and while a host server runs, a login
 OpenCode has refreshed replaces the file's older copy of the same login
-(`exportOpenCode2Refreshes`). A container copies `auth.json` in when it
-starts, so it needs a restart.
+(`exportOpenCode2Refreshes`). Running containers also receive changes through the login watcher and a mirror into the container server database. Restart only if the running server does not pick up the change.
 
 Development profiles have their own databases and can share the user's
 `auth.json`, so a refresh is exported only onto an entry provably of the same

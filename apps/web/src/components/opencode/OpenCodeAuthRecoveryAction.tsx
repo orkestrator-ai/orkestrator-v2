@@ -1,3 +1,4 @@
+import { useContainerLoginScope } from "@/hooks/useContainerLoginScope";
 import { useState } from "react";
 import { Check, Loader2, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ export function OpenCodeAuthRecoveryAction({
   signedInText?: string;
   containerSignedInText?: string;
 }) {
+  const loginScope = useContainerLoginScope(containerId, "opencode");
   const nodeBackend = useScopeBackend();
   const [provider, setProvider] = useState<OpenCodeProviderAuthEntry | null>(null);
   const [loading, setLoading] = useState(false);
@@ -62,13 +64,19 @@ export function OpenCodeAuthRecoveryAction({
     }
   };
 
+  if (loginScope === "isolated")
+    return (
+      <p className="text-xs text-muted-foreground">
+        This container keeps its own login. Run <code>opencode auth login</code> in its terminal.
+      </p>
+    );
   if (signedIn) {
     return (
       <p role="status" className="flex items-center gap-2 text-xs text-success">
         <Check aria-hidden="true" className="size-3.5" />
         {containerId
           ? (containerSignedInText ??
-            `Signed in to ${label}. This environment's container copies the login in when it starts, so restart it before resending.`)
+            `Signed in to ${label}. Resend once the container receives the login. If it stays signed out, restart the environment.`)
           : (signedInText ?? `Signed in to ${label}. Resend your message to continue.`)}
       </p>
     );
@@ -76,13 +84,17 @@ export function OpenCodeAuthRecoveryAction({
 
   return (
     <div className="space-y-2">
+      {loginScope === "shared" && (
+        <p className="text-xs text-muted-foreground">
+          This updates the shared {label} login on this machine.
+        </p>
+      )}
       {provider ? (
         <OpenCodeProviderSignIn
           provider={provider}
           onSignedIn={() => {
             setSignedIn(true);
-            // A container only picks the login up when it restarts, so a
-            // retry now would be refused again.
+            // Container delivery is asynchronous. Let the user retry once it lands.
             if (!containerId) onSignedIn?.();
           }}
           onCancel={() => setProvider(null)}

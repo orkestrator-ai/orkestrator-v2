@@ -53,6 +53,8 @@ export async function readSessionAgentAccount(
     running =
       environment.status === "running" &&
       (await readContainerRunning(environment.containerId, platform));
+    if (environment.revokedInputProviders?.includes(platform))
+      return { platform, source: "container", running };
     if (platform === "claude") {
       const { global } = await context.storage.loadConfig();
       // An isolated container is signed in from a terminal inside it.

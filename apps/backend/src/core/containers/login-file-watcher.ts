@@ -2,7 +2,11 @@ import { renewOpenCodeContainerHandoff } from "../opencode2/index.js";
 import { promises as fs } from "node:fs";
 
 import type { CommandContext } from "../commands/index.js";
+import type { Environment } from "../models.js";
 import {
+  type CodexContainerSnapshot,
+  codexContainerSnapshot,
+  deliverCodexContainerLogin,
   PUSHED_LOGIN_PROVIDERS,
   pushedLoginHostFile,
   type PushedLoginProvider,
@@ -14,7 +18,9 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 const log = createLogger("docker");
 
 /**
- * Hands running containers the host's renewed Grok, OpenCode and Pi logins.
+ * Hands running containers the machine's renewed Codex, Grok, OpenCode and Pi logins.
+ * Codex refreshes through its owning account home before delivery. Its account
+ * generation and source contents identify a snapshot across atomic file writes.
  *
  * Those containers hold the logins access-only, so a bridge session that
  * outlives an access token (about six hours for xAI, eight for Anthropic)
@@ -56,6 +62,10 @@ export interface ContainerLoginFileWatcherOptions {
   /** A file's identity, or `absent`; any change triggers a push. */
   fingerprint?: (file: string) => Promise<string>;
   syncContainer?: (provider: PushedLoginProvider, containerId: string) => Promise<unknown>;
+  /** The active Codex login as containers receive it (tests). */
+  codexSnapshot?: () => Promise<CodexContainerSnapshot | undefined>;
+  /** Deliver a Codex snapshot to one container; `true` acknowledges it (tests). */
+  deliverCodex?: (environment: Environment, snapshot: CodexContainerSnapshot) => Promise<boolean>;
   /** Renew the OpenCode file from the 2.x store before it is fingerprinted. */
   renewOpenCodeLogins?: () => Promise<unknown>;
   timers?: {
@@ -162,11 +172,37 @@ export class ContainerLoginFileWatcher {
     const { global } = await storage.loadConfig();
     const active = new Set(
       environments.flatMap((environment) =>
-        PUSHED_LOGIN_PROVIDERS.map((provider) => `${provider}:${environment.containerId}`),
+        ["codex", ...PUSHED_LOGIN_PROVIDERS].map(
+          (provider) => `${provider}:${environment.containerId}`,
+        ),
       ),
     );
     for (const key of Array.from(this.delivered.keys())) {
       if (!active.has(key)) this.delivered.delete(key);
+    }
+    const codexTargets = environments.filter((env) => {
+      if (providerCredentialsAllowed(this.context, global.enabledAgentPlatforms, env, "codex"))
+        return true;
+      this.delivered.delete(`codex:${env.containerId}`);
+      return false;
+    });
+    if (codexTargets.length) {
+      const snapshot = await (
+        this.options.codexSnapshot ?? (() => codexContainerSnapshot(this.context))
+      )().catch(() => undefined);
+      const deliver =
+        this.options.deliverCodex ??
+        ((env: Environment, current: CodexContainerSnapshot) =>
+          deliverCodexContainerLogin(this.context, env, current));
+      if (snapshot)
+        for (const env of codexTargets) {
+          if (this.halted) return changed;
+          const key = `codex:${env.containerId}`;
+          if (this.delivered.get(key) === snapshot.fingerprint) continue;
+          // A busy, failed or superseded delivery stays pending for the next pass.
+          if (await deliver(env, snapshot).catch(() => false))
+            this.delivered.set(key, snapshot.fingerprint);
+        }
     }
     const sync =
       this.options.syncContainer ??

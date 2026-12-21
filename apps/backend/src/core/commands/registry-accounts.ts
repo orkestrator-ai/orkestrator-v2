@@ -328,6 +328,8 @@ export function registerAgentAccountCommands(
       async (ok) => {
         if (ok && action === "logout" && isAgentAccountPlatform(platform))
           await retireHostLogin(context, platform);
+        if (ok && (platform === "pi" || platform === "grok"))
+          context.runtime.localServers.markLoginStale(platform);
         context.runtime.localServers.catalogSeeds.resetCooldown(platform);
         context.emit(agentAccountsChangedEvent, { platform });
       },

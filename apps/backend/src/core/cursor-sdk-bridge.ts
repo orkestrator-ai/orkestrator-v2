@@ -127,6 +127,7 @@ export async function cursorSdkStoredApiKey(context: CommandContext): Promise<st
  * them, through the command node's relay for a leaf) to re-read Cursor's.
  */
 export function announceCursorCredentialChanged(context: CommandContext): void {
+  context.runtime.localServers.markLoginStale("cursor");
   context.emit?.(agentAccountsChangedEvent, { platform: "cursor" });
 }
 

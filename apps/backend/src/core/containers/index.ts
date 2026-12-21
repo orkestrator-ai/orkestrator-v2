@@ -70,6 +70,7 @@ export {
   containerBridgeOperationId,
   containerBridgeOperationIdIn,
   enqueueContainerBridgeOperation,
+  enqueuePersistedContainerBridgeOperation,
 } from "./bridge-operations.js";
 export { DockerCleanupGrants } from "./cleanup-grants.js";
 export { isDockerDaemonUnreachable } from "./cli-errors.js";

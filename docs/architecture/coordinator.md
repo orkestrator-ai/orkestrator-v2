@@ -1188,10 +1188,14 @@ places the user acts:
   whatever the conversation's state.
 - **Side agents.** **New side agent**'s tooltip and a side composer's hint
   say that a side agent can read the project and talk to the main but cannot
-  launch workers. A side composer has its own placeholder ("Ask a question
+  launch workers. On desktop a side composer has its own placeholder ("Ask a question
   about this project. …") rather than the main's "What would you like to get
   done? …", and no starter prompts.
-- **`@` and `!`.** Every project coordinator composer's placeholder ends with "Type
+- **`@` and `!`.** On mobile (up to 767px), main and side chats use the shared
+  chat placeholder "@ to mention, ! to run a command" once an agent is
+  assigned; before that the hint is "@ to mention a file", because a first
+  message cannot be a `!` command (below). On desktop, each
+  project coordinator placeholder ends with "Type
   @ to mention a file or environment, or start with ! to run a command
   yourself.", so the guidance shows in the empty box and is out of the way
   once the user types. The `@` menu lists the project's environments above

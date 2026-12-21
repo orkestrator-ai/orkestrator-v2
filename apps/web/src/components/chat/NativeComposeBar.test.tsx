@@ -2,6 +2,8 @@ import { createRef } from "react";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
+  MOBILE_CHAT_PLACEHOLDER,
+  MOBILE_FIRST_MESSAGE_PLACEHOLDER,
   NativeComposeBar,
   type NativeComposeAttachment,
   type NativeComposeQueueState,
@@ -337,5 +339,73 @@ describe("NativeComposeBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove missing.png" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
     expect(onRemove.mock.calls).toEqual([["missing"], ["file"]]);
+  });
+});
+
+describe("NativeComposeBar mobile placeholder", () => {
+  const realMatchMedia = window.matchMedia;
+  afterEach(() => {
+    cleanup();
+    window.matchMedia = realMatchMedia;
+  });
+
+  function renderAtWidth(
+    mobile: boolean,
+    props: { preservePlaceholder?: boolean; mobilePlaceholder?: string } = {},
+  ) {
+    window.matchMedia = ((query: string) => ({
+      matches: mobile && query === "(max-width: 767px)",
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    render(
+      <NativeComposeBar
+        attachments={[]}
+        onRemoveAttachment={() => {}}
+        inputRef={createRef<MentionableInputRef>()}
+        inputContainerRef={createRef<HTMLDivElement>()}
+        text=""
+        mentions={[]}
+        onTextAndMentionsChange={() => {}}
+        onCursorPositionChange={() => {}}
+        onKeyDown={() => {}}
+        placeholder="Restarting the backend…"
+        primaryControls={null}
+        onSend={() => {}}
+        {...props}
+      />,
+    );
+    // The accessible name stays the full instruction at every width.
+    return screen.getByRole("textbox", { name: "Restarting the backend…" });
+  }
+
+  test("desktop width shows the full placeholder", () => {
+    const input = renderAtWidth(false);
+    expect(input.getAttribute("aria-placeholder")).toBe("Restarting the backend…");
+  });
+
+  test("mobile width shows the command hint by default", () => {
+    const input = renderAtWidth(true);
+    expect(input.getAttribute("aria-placeholder")).toBe(MOBILE_CHAT_PLACEHOLDER);
+  });
+
+  test("a preserved placeholder keeps a held or owner reason at mobile width", () => {
+    const input = renderAtWidth(true, { preservePlaceholder: true });
+    expect(input.getAttribute("aria-placeholder")).toBe("Restarting the backend…");
+  });
+
+  test("a preserved placeholder wins over a composer-specific mobile hint", () => {
+    const input = renderAtWidth(true, {
+      preservePlaceholder: true,
+      mobilePlaceholder: MOBILE_FIRST_MESSAGE_PLACEHOLDER,
+    });
+    expect(input.getAttribute("aria-placeholder")).toBe("Restarting the backend…");
+  });
+
+  test("a composer that refuses commands shows its own mobile hint", () => {
+    const input = renderAtWidth(true, { mobilePlaceholder: MOBILE_FIRST_MESSAGE_PLACEHOLDER });
+    expect(input.getAttribute("aria-placeholder")).toBe(MOBILE_FIRST_MESSAGE_PLACEHOLDER);
+    expect(input.getAttribute("aria-placeholder")).not.toContain("!");
   });
 });

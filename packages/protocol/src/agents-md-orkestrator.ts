@@ -76,6 +76,13 @@ export interface AgentsMdChange {
   replaces?: string;
   /** For duplicate remove/replace targets only, counted from 1 in section order. */
   occurrence?: number;
+  /**
+   * With `occurrence`: a fingerprint of the matching entries the occurrence
+   * was counted against ({@link bindAgentsMdOccurrences}). Approval binds it
+   * to the section the user previewed, so reapplying to a base whose matching
+   * entries changed is a conflict instead of editing a different copy.
+   */
+  matchDigest?: string;
 }
 
 export type AgentsMdErrorCode = "invalid-input" | "conflict" | "ambiguous-section" | "too-large";
@@ -139,6 +146,21 @@ export function validateAgentsMdEntry(value: unknown, field = "text"): string {
   return text;
 }
 
+const MATCH_DIGEST_LENGTH = 16;
+const MATCH_DIGEST = /^[0-9a-f]{16}$/;
+
+/** 64-bit FNV-1a, as hex: a change detector for one section, not a security boundary. */
+function fnv1a64(text: string): string {
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let index = 0; index < text.length; index++) {
+    hash ^= BigInt(text.charCodeAt(index));
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(MATCH_DIGEST_LENGTH, "0");
+}
+
 function invalid(message: string): AgentsMdSectionError {
   return new AgentsMdSectionError("invalid-input", message);
 }
@@ -152,14 +174,18 @@ export function parseAgentsMdChanges(value: unknown): AgentsMdChange[] {
     throw invalid("changes must be a non-empty list");
   if (value.length > MAX_AGENTS_MD_CHANGES)
     throw invalid(`At most ${MAX_AGENTS_MD_CHANGES} changes per proposal`);
-  const touched = new Set<string>();
   const changes = value.map((raw, index): AgentsMdChange => {
     const where = `changes[${index}]`;
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       throw invalid(`${where} must be an object`);
     const fields = raw as Record<string, unknown>;
     const unexpected = Object.keys(fields).find(
-      (key) => key !== "action" && key !== "text" && key !== "replaces" && key !== "occurrence",
+      (key) =>
+        key !== "action" &&
+        key !== "text" &&
+        key !== "replaces" &&
+        key !== "occurrence" &&
+        key !== "matchDigest",
     );
     if (unexpected) throw invalid(`${where} has an unexpected field: ${unexpected}`);
     const action = fields.action;
@@ -172,7 +198,17 @@ export function parseAgentsMdChanges(value: unknown): AgentsMdChange[] {
       if (typeof occurrence !== "number" || !Number.isSafeInteger(occurrence) || occurrence < 1)
         throw invalid(`${where}.occurrence must be a positive integer`);
     }
-    const target = occurrence === undefined ? {} : { occurrence };
+    const { matchDigest } = fields;
+    if (matchDigest !== undefined) {
+      if (occurrence === undefined)
+        throw invalid(`${where}.matchDigest is only for changes with an occurrence`);
+      if (typeof matchDigest !== "string" || !MATCH_DIGEST.test(matchDigest))
+        throw invalid(`${where}.matchDigest must be ${MATCH_DIGEST_LENGTH} lowercase hex digits`);
+    }
+    const target =
+      occurrence === undefined
+        ? {}
+        : { occurrence, ...(matchDigest === undefined ? {} : { matchDigest }) };
     if (action !== "replace") {
       if (fields.replaces !== undefined)
         throw invalid(`${where}.replaces is only for replace changes`);
@@ -183,15 +219,32 @@ export function parseAgentsMdChanges(value: unknown): AgentsMdChange[] {
       throw invalid(`${where} replaces an entry with the same text`);
     return { action, text, replaces, ...target };
   });
+  // Sources (what a remove or replace edits) are scoped by occurrence, so one
+  // proposal can edit different copies of one entry. An unnumbered source
+  // claims every copy. Destinations (what an add or replace writes) stay
+  // unscoped: two changes never introduce the same entry, and no change
+  // writes an entry another one edits.
+  const sources = new Map<string, Set<number | "*">>();
+  const destinations = new Set<string>();
+  const clash = (index: number) =>
+    invalid(`changes[${index}] touches an entry another change already touches`);
   for (const [index, change] of changes.entries()) {
-    const keys =
-      change.action === "replace"
-        ? [agentsMdEntryKey(change.replaces!), agentsMdEntryKey(change.text)]
-        : [agentsMdEntryKey(change.text)];
-    for (const key of keys) {
-      if (touched.has(key))
-        throw invalid(`changes[${index}] touches an entry another change already touches`);
-      touched.add(key);
+    if (change.action !== "add") {
+      const key = agentsMdEntryKey(change.action === "replace" ? change.replaces! : change.text);
+      const slot = change.occurrence ?? "*";
+      const claimed = sources.get(key);
+      if (
+        destinations.has(key) ||
+        (claimed && (slot === "*" || claimed.has("*") || claimed.has(slot)))
+      )
+        throw clash(index);
+      if (claimed) claimed.add(slot);
+      else sources.set(key, new Set([slot]));
+    }
+    if (change.action !== "remove") {
+      const key = agentsMdEntryKey(change.text);
+      if (destinations.has(key) || sources.has(key)) throw clash(index);
+      destinations.add(key);
     }
   }
   return changes;
@@ -379,6 +432,55 @@ export interface AgentsMdSection {
   entries: string[];
 }
 
+type EntryBlock = Extract<Block, { kind: "entry" }>;
+
+/** The section's entries grouped by comparison key, each group in section order. */
+function entriesByKey(entries: readonly EntryBlock[]): Map<string, EntryBlock[]> {
+  const byKey = new Map<string, EntryBlock[]>();
+  for (const entry of entries) {
+    const matches = byKey.get(entry.key);
+    if (matches) matches.push(entry);
+    else byKey.set(entry.key, [entry]);
+  }
+  return byKey;
+}
+
+/** Fingerprint of the matching entries an occurrence counts, exactly as written. */
+function matchesDigest(matches: readonly EntryBlock[]): string {
+  return fnv1a64(JSON.stringify(matches.map((entry) => entry.lines.map((line) => line.text))));
+}
+
+/**
+ * Bind every numbered change to the matching entries of `content` (a whole
+ * AGENTS.md or just its section; null: none), by setting its `matchDigest`.
+ * Called with the section the user previewed, so the approved occurrence
+ * means the copy the user saw: if those entries differ when the change is
+ * reapplied, {@link mergeOrkestratorSection} reports a conflict.
+ */
+export function bindAgentsMdOccurrences(
+  content: string | null,
+  changes: readonly AgentsMdChange[],
+): AgentsMdChange[] {
+  const byKey = entriesByKey(sectionEntryBlocks(content));
+  return changes.map((change) => {
+    if (change.action === "add" || change.occurrence === undefined) return { ...change };
+    const source = change.action === "remove" ? change.text : change.replaces!;
+    return {
+      ...change,
+      matchDigest: matchesDigest(byKey.get(agentsMdEntryKey(source)) ?? []),
+    };
+  });
+}
+
+function sectionEntryBlocks(content: string | null): EntryBlock[] {
+  if (content === null) return [];
+  const document = parseDocument(content);
+  if (document.headingIndex === -1) return [];
+  return parseBody(document.lines.slice(document.headingIndex + 1, document.endIndex)).filter(
+    (block): block is EntryBlock => block.kind === "entry",
+  );
+}
+
 /** Read the section from a file's content (null: the file does not exist). */
 export function readOrkestratorSection(content: string | null): AgentsMdSection {
   if (content === null) return { exists: false, text: null, entries: [] };
@@ -424,6 +526,14 @@ export interface AgentsMdMergeResult {
 export function mergeOrkestratorSection(
   content: string | null,
   changes: readonly AgentsMdChange[],
+  options: {
+    /**
+     * Refuse a numbered change with no `matchDigest`: set where an approved
+     * proposal is reapplied, so an occurrence never edits a copy that was not
+     * the one previewed.
+     */
+    requireBoundOccurrences?: boolean;
+  } = {},
 ): AgentsMdMergeResult {
   const original = content ?? "";
   if (original.length > MAX_AGENTS_MD_BYTES)
@@ -433,15 +543,10 @@ export function mergeOrkestratorSection(
   const exists = document.headingIndex !== -1;
   const sectionLines = exists ? lines.slice(document.headingIndex, document.endIndex) : [];
   const blocks = exists ? parseBody(sectionLines.slice(1)) : [];
-  const entries = blocks.filter(
-    (block): block is Extract<Block, { kind: "entry" }> => block.kind === "entry",
-  );
-  const byKey = new Map<string, typeof entries>();
-  for (const entry of entries) {
-    const matches = byKey.get(entry.key);
-    if (matches) matches.push(entry);
-    else byKey.set(entry.key, [entry]);
-  }
+  const entries = blocks.filter((block): block is EntryBlock => block.kind === "entry");
+  // Every occurrence is counted against the section as it was, before any
+  // edit, so several changes to one entry's copies do not shift each other.
+  const byKey = entriesByKey(entries);
   // Keep block identity through the write. A normalized key can name several
   // bullets, including ones with different spelling or continuation lines.
   const edits = new Map<Block, AgentsMdChange>();
@@ -470,6 +575,20 @@ export function mergeOrkestratorSection(
         result: "conflict",
         detail: `Cannot target duplicate occurrence ${occurrence} of “${originalText}” with ${matches.length} matching entries. Check the current section.`,
       };
+    if (occurrence !== undefined) {
+      if (change.matchDigest !== undefined && change.matchDigest !== matchesDigest(matches))
+        return {
+          change,
+          result: "conflict",
+          detail: `The entries matching “${originalText}” changed since occurrence ${occurrence} was reviewed, so it may now name a different copy. Review the proposal again.`,
+        };
+      if (change.matchDigest === undefined && options.requireBoundOccurrences)
+        return {
+          change,
+          result: "conflict",
+          detail: `Occurrence ${occurrence} of “${originalText}” was not approved against a reviewed section. Review the proposal again.`,
+        };
+    }
     if (target) {
       edits.set(target, change);
       return { change, result: "applied" };

@@ -213,7 +213,7 @@ export function registerCoordinatorSurfaceTools(
               occurrence: Schema.optionalKey(
                 describe(
                   int({ min: 1 }),
-                  "Required only for duplicate remove or replace targets. Count matching bullets from 1 in section order, ignoring case, spacing and trailing periods or semicolons. Omit for unique entries.",
+                  "Required only for duplicate remove or replace targets. Count matching bullets from 1 in section order, ignoring case, spacing and trailing periods or semicolons, before any change in this call applies. Several changes may target different occurrences of one entry. Omit for unique entries.",
                 ),
               ),
               replaces: Schema.optionalKey(

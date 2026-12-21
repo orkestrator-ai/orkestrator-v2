@@ -6,6 +6,7 @@ import {
   ORKESTRATOR_SECTION_NOTE,
   PREVIOUS_ORKESTRATOR_SECTION_NOTES,
   agentsMdEntryKey,
+  bindAgentsMdOccurrences,
   describeAgentsMdChange,
   diffAgentsMdLines,
   mergeOrkestratorSection,
@@ -205,6 +206,78 @@ describe("mergeOrkestratorSection", () => {
     expect(result.content).toBe("## Orkestrator\n- old\n- other\n* New.\n");
   });
 
+  test("one proposal can edit several copies; occurrences count the section before any edit", () => {
+    const source = "## Orkestrator\n- a\n- keep\n- A.\n- a\n";
+    const both = parseAgentsMdChanges([
+      { ...remove("a"), occurrence: 1 },
+      { ...remove("a"), occurrence: 3 },
+    ]);
+    expect(mergeOrkestratorSection(source, both).content).toBe("## Orkestrator\n- keep\n- A.\n");
+    const mixed = parseAgentsMdChanges([
+      { ...replace("a", "b"), occurrence: 1 },
+      { ...remove("a"), occurrence: 2 },
+    ]);
+    expect(mergeOrkestratorSection(source, mixed).content).toBe(
+      "## Orkestrator\n- b\n- keep\n- a\n",
+    );
+  });
+
+  test("an approved occurrence is bound to the copies the user reviewed", () => {
+    const previewed = "## Orkestrator\n- Rule\n- RULE.\n- rule\n";
+    const [bound] = bindAgentsMdOccurrences(previewed, [{ ...remove("rule"), occurrence: 2 }]);
+    expect(bound?.matchDigest).toMatch(/^[0-9a-f]{16}$/);
+    // Unnumbered and add changes are left as they are.
+    expect(bindAgentsMdOccurrences(previewed, [add("x"), remove("y")])).toEqual([
+      add("x"),
+      remove("y"),
+    ]);
+    // The digest survives parsing, so it reaches the pull request unchanged.
+    expect(parseAgentsMdChanges([bound])).toEqual([bound!]);
+    const required = { requireBoundOccurrences: true };
+    expect(mergeOrkestratorSection(previewed, [bound!], required).content).toBe(
+      "## Orkestrator\n- Rule\n- rule\n",
+    );
+    // Upstream removed, inserted or reordered a matching copy: occurrence 2
+    // would now name another bullet, so nothing is applied.
+    for (const upstream of [
+      "## Orkestrator\n- RULE.\n- rule\n",
+      "## Orkestrator\n- Rule\n- RULE.\n- rule\n- rule\n",
+      "## Orkestrator\n- rule\n- RULE.\n- Rule\n",
+      "## Orkestrator\n- Rule\n- Rule.\n- rule\n",
+    ]) {
+      const result = mergeOrkestratorSection(upstream, [add("c"), bound!], required);
+      expect(result.changed).toBe(false);
+      expect(result.content).toBe(upstream);
+      expect(result.conflicts.map((outcome) => outcome.detail)).toEqual([
+        expect.stringContaining("changed since occurrence 2 was reviewed"),
+      ]);
+    }
+    // Unrelated edits elsewhere in the section do not invalidate it.
+    expect(
+      mergeOrkestratorSection(
+        "## Orkestrator\n- New one\n- Rule\n- RULE.\n- other\n- rule\n",
+        [bound!],
+        required,
+      ).content,
+    ).toBe("## Orkestrator\n- New one\n- Rule\n- other\n- rule\n");
+    // Reapplying requires a binding; the preview merge does not.
+    const unbound = { ...remove("rule"), occurrence: 2 };
+    expect(mergeOrkestratorSection(previewed, [unbound]).conflicts).toEqual([]);
+    expect(mergeOrkestratorSection(previewed, [unbound], required).conflicts[0]?.detail).toContain(
+      "was not approved against a reviewed section",
+    );
+  });
+
+  test("matchDigest is lowercase hex and only accompanies an occurrence", () => {
+    for (const matchDigest of ["", "ABCDEF0123456789", "0123", 7, null])
+      expect(
+        errorCode(() => parseAgentsMdChanges([{ ...remove("a"), occurrence: 2, matchDigest }])),
+      ).toBe("invalid-input");
+    expect(
+      errorCode(() => parseAgentsMdChanges([{ ...remove("a"), matchDigest: "0123456789abcdef" }])),
+    ).toBe("invalid-input");
+  });
+
   test("occurrence is a positive integer only for remove and replace", () => {
     for (const occurrence of [0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1])
       expect(errorCode(() => parseAgentsMdChanges([{ ...remove("a"), occurrence }]))).toBe(
@@ -377,6 +450,28 @@ describe("parseAgentsMdChanges", () => {
       "invalid-input",
     );
     expect(errorCode(() => parseAgentsMdChanges([replace("a", "a.")]))).toBe("invalid-input");
+  });
+
+  test("different occurrences of one entry may share a proposal; the same copy may not", () => {
+    const at = (change: AgentsMdChange, occurrence?: number) =>
+      occurrence === undefined ? change : { ...change, occurrence };
+    expect(
+      parseAgentsMdChanges([at(remove("a"), 2), at(remove("A."), 3), at(replace("a", "b"), 1)]),
+    ).toHaveLength(3);
+    for (const changes of [
+      // The same copy twice.
+      [at(remove("a"), 2), at(replace("a", "b"), 2)],
+      // An unnumbered change claims every copy.
+      [at(remove("a"), 2), remove("a")],
+      [remove("a"), at(remove("a"), 2)],
+      // Two changes writing the same entry, or writing one another edits.
+      [at(replace("a", "c"), 1), at(replace("a", "c"), 2)],
+      [at(replace("a", "c"), 1), add("c")],
+      [at(replace("a", "b"), 1), at(remove("b"), 2)],
+      [at(remove("b"), 2), at(replace("a", "b"), 1)],
+      [add("a"), at(remove("a"), 2)],
+    ])
+      expect(errorCode(() => parseAgentsMdChanges(changes))).toBe("invalid-input");
   });
 
   test("keys ignore case, spacing and a final full stop", () => {

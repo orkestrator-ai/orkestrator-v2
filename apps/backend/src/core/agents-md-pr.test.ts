@@ -12,7 +12,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ORKESTRATOR_SECTION_NOTE } from "@orkestrator/protocol/agents-md-orkestrator";
+import {
+  ORKESTRATOR_SECTION_NOTE,
+  bindAgentsMdOccurrences,
+  readOrkestratorSection,
+} from "@orkestrator/protocol/agents-md-orkestrator";
 import {
   AGENTS_MD_GENERATED_BY,
   AgentsMdPrError,
@@ -177,10 +181,64 @@ describe("openAgentsMdPullRequest", () => {
       const text = "Keep the quality standard.";
       const anchor = "- Never touch ports 34121/34122.\n";
       const first = `- ${text}\n${anchor}`;
-      await pushSeed({ "AGENTS.md": AGENTS.replace(anchor, `${first}- ${text}\n`) }, "duplicate");
-      const result = await open([{ action: "remove", text, occurrence: 2 }]);
+      const previewed = AGENTS.replace(anchor, `${first}- ${text}\n`);
+      await pushSeed({ "AGENTS.md": previewed }, "duplicate");
+      const changes = bindAgentsMdOccurrences(readOrkestratorSection(previewed).text, [
+        { action: "remove", text, occurrence: 2 },
+      ]);
+      const result = await open(changes);
       expect(await remoteFile(result.branch)).toBe(AGENTS.replace(anchor, first));
       expect(prs[0]!.body).toContain(`Remove occurrence 2: ${text}`);
+      expect(result.outcomes[0]?.change).toEqual(changes[0]!);
+    },
+    TIMEOUT,
+  );
+
+  for (const [name, upstream] of [
+    ["removed the first copy", "- Never touch ports 34121/34122.\n- RULE.\n- rule\n"],
+    [
+      "inserted a copy above",
+      "- rule\n- Rule\n- Never touch ports 34121/34122.\n- RULE.\n- rule\n",
+    ],
+    ["reordered the copies", "- RULE.\n- Never touch ports 34121/34122.\n- Rule\n- rule\n"],
+  ] as const)
+    test(
+      `an approved occurrence is a conflict when upstream ${name} after the preview`,
+      async () => {
+        const anchor = "- Never touch ports 34121/34122.\n";
+        const previewed = AGENTS.replace(anchor, `- Rule\n${anchor}- RULE.\n- rule\n`);
+        await pushSeed({ "AGENTS.md": previewed }, "duplicates");
+        // The user reviewed occurrence 2 ("RULE.") against this section.
+        const changes = bindAgentsMdOccurrences(readOrkestratorSection(previewed).text, [
+          { action: "remove", text: "rule", occurrence: 2 },
+        ]);
+        await pushSeed({ "AGENTS.md": AGENTS.replace(anchor, upstream) }, "upstream edit");
+        const error = await open(changes).catch((caught) => caught);
+        expect((error as AgentsMdPrError).code).toBe("conflict");
+        expect((error as Error).message).toContain("changed since occurrence 2 was reviewed");
+        expect(await git(checkout, "ls-remote", "--heads", "origin", agentsMdBranchName(KEY))).toBe(
+          "",
+        );
+        expect(prs).toHaveLength(0);
+      },
+      TIMEOUT,
+    );
+
+  test(
+    "an occurrence that was never bound to a reviewed section is refused",
+    async () => {
+      const text = "Keep the quality standard.";
+      const anchor = "- Never touch ports 34121/34122.\n";
+      await pushSeed(
+        { "AGENTS.md": AGENTS.replace(anchor, `- ${text}\n${anchor}- ${text}\n`) },
+        "duplicate",
+      );
+      const error = await open([{ action: "remove", text, occurrence: 2 }]).catch(
+        (caught) => caught,
+      );
+      expect((error as AgentsMdPrError).code).toBe("conflict");
+      expect((error as Error).message).toContain("was not approved against a reviewed section");
+      expect(prs).toHaveLength(0);
     },
     TIMEOUT,
   );

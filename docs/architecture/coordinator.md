@@ -4690,12 +4690,16 @@ project's copy on another node, and 1 to 20 `changes`, each
 replace matches several bullets, supply `occurrence` counting matching bullets
 from 1 in section order. For example, `{"action":"remove","text":"Use Bun.","occurrence":2}`
 removes only the second match. Omit it for a unique target. Additions reject
-`occurrence`. Each entry is one plain line of at most 500
+`occurrence`. Occurrences count the section before any change applies, so one
+proposal can edit several copies of an entry (remove occurrences 1 and 3, or
+replace occurrence 1 and remove occurrence 2). Each entry is one plain line of at most 500
 characters. It cannot start another Markdown block (a heading, quote, list,
 fence, table, HTML or thematic break) or contain a line break, an HTML comment,
 a control character or a bidirectional override, so it cannot escape the
 section; there is no path parameter and unknown fields are refused. Two
-changes may not touch the same entry. The tool creates an `update-agents-md`
+changes may not edit the same copy (an unnumbered remove or replace claims
+every copy of its entry), and no two changes may write the same entry or write
+one another change edits. The tool creates an `update-agents-md`
 node action request and returns at once (`delivery: "async"`); it writes
 nothing. A retry with the same `requestId` returns the same request with its
 current `state` and, once opened, `prUrl`.
@@ -4709,7 +4713,10 @@ the node owning the project copy (`preview_agents_md_update` →
 computed by the same merge the backend runs. The user can edit each entry's
 text or drop it, and approves or declines. Approval stays disabled until the
 preview has loaded and the merge succeeded; a failed read offers a retry and
-still permits declining. A replacement whose original is no longer in the section shows as a conflict and blocks approval until it is
+still permits declining. A remove or replace with an occurrence is labelled
+with it (`Remove occurrence 2`). Approval binds each numbered change to the
+copies the user reviewed: `bindAgentsMdOccurrences` adds a `matchDigest`, a
+fingerprint of the matching bullets as written in the previewed section. A replacement whose original is no longer in the section shows as a conflict and blocks approval until it is
 dropped; a proposal the section already satisfies says no pull request is
 needed. Nothing happens without approval; the outcome is mailed to the
 coordinator, which wakes it.
@@ -4730,7 +4737,11 @@ are refused by name):
    A duplicate without an occurrence, a numbered target with fewer than two
    matches or an out-of-range occurrence blocks the whole proposal at preview
    and on reapplication. This protects the last copy if another change removed
-   a duplicate. A missing replacement source also blocks the proposal unless
+   a duplicate. A numbered change must carry the `matchDigest` approval gave
+   it, and the base's matching bullets must still produce it: if a copy was
+   inserted, removed, reordered or reworded upstream since the review, the
+   occurrence could name a different copy, so the proposal is a conflict and
+   nothing is pushed. Edits to other entries do not affect it. A missing replacement source also blocks the proposal unless
    the new text is already present.
 5. If an earlier attempt already pushed the branch, it must change only
    `AGENTS.md` and its file must match that fresh merge byte for byte. A

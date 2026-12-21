@@ -139,6 +139,24 @@ describe("update-agents-md approval", () => {
     instance.collector.dispose();
   });
 
+  test("an approved occurrence and its reviewed digest reach the pull request command", async () => {
+    const { calls, instance, input } = await setup({ invoke: async () => opened });
+    const proposed = { action: "remove", text: "Use bun.", occurrence: 2 };
+    const request = await instance.createActionRequest({
+      ...input(),
+      agentsMd: { changes: [proposed] },
+    });
+    expect(request.agentsMd?.changes).toEqual([proposed] as never);
+    const approved = { ...proposed, matchDigest: "0123456789abcdef" };
+    await instance.actions.resolve(
+      request.requestId,
+      "approve",
+      parseNodeActionApproval({ changes: [approved] }),
+    );
+    expect(calls.map((call) => call.args.changes)).toEqual([[approved]]);
+    instance.collector.dispose();
+  });
+
   test("a decline never runs anything and tells the coordinator", async () => {
     const { world, calls, instance, input } = await setup({ invoke: async () => opened });
     const notice = spyOn(world.storage, "sendAgentMail");

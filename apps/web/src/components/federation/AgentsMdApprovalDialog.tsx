@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  bindAgentsMdOccurrences,
   diffAgentsMdLines,
   mergeOrkestratorSection,
   parseAgentsMdChanges,
@@ -167,7 +168,16 @@ export function AgentsMdApprovalDialog({
       const resolved = await resolveNodeActionRequest(
         request.requestId,
         decision,
-        decision === "approve" && "changes" in proposal ? { changes: proposal.changes } : undefined,
+        decision === "approve" && "changes" in proposal && preview
+          ? {
+              // Bind each numbered change to the copies shown in this preview,
+              // so a base that moves before the pull request cannot shift it.
+              changes: bindAgentsMdOccurrences(
+                preview.section.exists ? preview.section.text : null,
+                proposal.changes,
+              ),
+            }
+          : undefined,
         request.owner,
       );
       if (decision === "approve") {
@@ -250,6 +260,9 @@ export function AgentsMdApprovalDialog({
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                       <span className="font-medium text-foreground">
                         {ACTION_LABEL[row.change.action]}
+                        {row.change.occurrence === undefined
+                          ? null
+                          : ` occurrence ${row.change.occurrence}`}
                       </span>
                       {row.change.replaces ? (
                         <span className="truncate">“{row.change.replaces}” with</span>

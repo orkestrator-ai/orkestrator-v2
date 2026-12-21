@@ -2784,7 +2784,7 @@ export function parseIpTokens(output: string): string[] {
  * Repair persisted container host routing before handing an agent a backend
  * tools URL. Linux Engine needs a host-gateway alias, while Docker Desktop must
  * use its built-in DNS rather than an explicit Linux bridge-gateway override.
- * Returns false when an inconclusive check leaves a loopback alias in place.
+ * Returns false when the destination still needs verification.
  */
 export async function ensureContainerAgentToolsHost(
   containerId: string,
@@ -2801,7 +2801,7 @@ export async function ensureContainerAgentToolsHost(
   );
 
   // A nested worker inherits the outer Docker Desktop DNS. Its verified
-  // RootlessKit address takes precedence, including when restoring an alias
+  // gateway or RootlessKit address takes precedence, including when restoring an alias
   // removed by an earlier backend. Only direct Desktop needs the DNS repair.
   const desktopGateway = hostAddress
     ? ""
@@ -2814,7 +2814,9 @@ export async function ensureContainerAgentToolsHost(
       );
   if (parseIpTokens(desktopGateway).length > 0) {
     // Until discovery finishes, don't send worker credentials to the outer host.
-    if (portableWorker() || (await detectDockerTopology()).rootless) return false;
+    if (portableWorker()) return false;
+    const topology = await detectDockerTopology();
+    if (topology.rootless || topology.kind === "unavailable") return false;
     const explicitHostEntry = await dockerExec(
       containerId,
       `grep -E '^[^#]*[[:space:]]${CONTAINER_AGENT_TOOLS_HOST.replaceAll(".", "\\.")}([[:space:]]|$)' /etc/hosts 2>/dev/null || true`,

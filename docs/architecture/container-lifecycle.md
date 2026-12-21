@@ -1787,11 +1787,14 @@ check; leftovers are reaped by the next one. Every step is logged with the
 probe URL carries no credential. Commands: `get_container_host_reachability`,
 `check_container_host_reachability`.
 
-On a rootless daemon (`dockerRootless`) `host-gateway` names a bridge inside
-RootlessKit's network namespace, where nothing of the host listens. When
-those probes do not all answer, the check probes again through RootlessKit's
-host loopback addresses (`ROOTLESSKIT_HOST_LOOPBACK_ADDRESSES`), one per
-network driver, in this order:
+On a rootless daemon (`dockerRootless`), including a portable worker, the
+check reads the IPv4 address Docker assigned to `host-gateway` in each
+probe container's `/etc/hosts`. It probes that address directly. Both
+networks must report the same address and authenticate the agent tools
+server with fresh challenges. The gateway usually names a bridge inside
+RootlessKit's network namespace. If it cannot be verified, the check
+tries RootlessKit's host loopback addresses
+(`ROOTLESSKIT_HOST_LOOPBACK_ADDRESSES`), one per network driver, in this order:
 
 | Driver | Host loopback address |
 | --- | --- |
@@ -1815,8 +1818,10 @@ host-service rule names it. Alias repair uses the selected address even
 when a portable worker inherits `gateway.docker.internal` from Docker
 Desktop. In that case Desktop DNS points outside the worker. Without a
 verified address, a portable worker or rootless daemon seeing that DNS
-answer defers repair and tool access. Otherwise a completed blocked verdict
-replaces an old explicit loopback alias with the network gateway.
+answer defers repair and tool access. If Docker topology is unavailable,
+the same DNS answer leaves the alias untouched and tool access deferred.
+Without Desktop DNS, a completed blocked verdict replaces an old explicit
+loopback alias with the network gateway.
 During inconclusive discovery the alias is
 preserved and credential-bearing callers wait for verification or fail the
 preparation. If none answers, the verdict is `blocked` with a

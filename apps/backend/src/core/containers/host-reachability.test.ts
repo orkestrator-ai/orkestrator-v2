@@ -1177,16 +1177,73 @@ describe("rootless Docker", () => {
     expect(svc.containerHostAddress()).toBeNull();
   });
 
-  test("a rootless daemon whose host-gateway answers keeps host-gateway and skips the loopback probes", async () => {
-    const runner = fakeRunner({ probeOutput: () => BUSYBOX_HTTP_405 });
-    const { svc } = service({ runner, detectTopology: rootless });
+  test("pins Docker's host-gateway when it proves its identity on both networks", async () => {
+    const runner = fakeRunner({
+      probeOutput: (args) => "ORK_GATEWAY=172.17.0.1\n" + signedLoopbackResponse(args),
+    });
+    const { svc } = service({ runner, detectTopology: rootless, signLoopbackProbe });
     const result = await svc.check("boot");
-    expect(result).toMatchObject({ status: "reachable", dockerRootless: true });
-    expect(result.hostAddress ?? null).toBeNull();
+    expect(result).toMatchObject({
+      status: "reachable",
+      dockerRootless: true,
+      hostAddress: "172.17.0.1",
+    });
+    expect(await svc.resolveContainerHostAddress()).toBe("172.17.0.1");
+    expect(result.probes).toHaveLength(2);
+    expect(result.probes.every((probe) => probe.detail === null)).toBe(true);
     expect(runner.calls.some(viaLoopback)).toBe(false);
     expect(runner.calls.some(viaGvisorLoopback)).toBe(false);
     expect(runner.calls.some(viaVpnkitLoopback)).toBe(false);
+
+    // Execute the actual probe prelude with a fixture hosts file and a curl
+    // stand-in. No DNS lookup or external network request is needed.
+    const args = runner.calls.find((call) => call[1] === "run")!;
+    const script = args[args.indexOf("-c") + 1]!;
+    const probe = spawnSync(
+      "sh",
+      [
+        "-c",
+        'curl() { for arg do last=$arg; done; printf "%s\\n" "$last"; }\n' +
+          script.replace("/etc/hosts", "/dev/stdin"),
+        "probe",
+        "http://host.docker.internal:43123/mcp/loopback-probe?challenge=test",
+        "5",
+        "-",
+      ],
+      { input: "127.0.0.1 localhost\n172.17.0.1 host.docker.internal\n", encoding: "utf8" },
+    );
+    expect(probe.status).toBe(0);
+    expect(probe.stdout).toStartWith("ORK_GATEWAY=172.17.0.1\n");
+    expect(probe.stdout).toContain("http://172.17.0.1:43123/mcp/loopback-probe?challenge=test");
   });
+
+  test.each(["unsigned", "mismatched", "invalid", "missing network"] as const)(
+    "continues to RootlessKit when the gateway evidence is %s",
+    async (failure) => {
+      const runner = fakeRunner({
+        networkCreate: failure === "missing network" ? "fail" : "ok",
+        probeOutput: (args) => {
+          if (viaLoopback(args)) return signedLoopbackResponse(args);
+          if (!args.includes("host.docker.internal:host-gateway")) return ROOTLESS_GATEWAY_REFUSED;
+          const ip =
+            failure === "invalid"
+              ? "999.0.0.1"
+              : failure === "mismatched" && args.includes("bridge")
+                ? "172.18.0.1"
+                : "172.17.0.1";
+          return (
+            `ORK_GATEWAY=${ip}\n` +
+            (failure === "unsigned" ? BUSYBOX_HTTP_405 : signedLoopbackResponse(args))
+          );
+        },
+      });
+      const { svc } = service({ runner, detectTopology: rootless, signLoopbackProbe });
+      const result = await svc.check("boot");
+      expect(runner.calls.some(viaLoopback)).toBe(true);
+      if (failure === "missing network") expect(result.status).toBe("blocked");
+      else expect(result).toMatchObject({ status: "reachable", hostAddress: "10.0.2.2" });
+    },
+  );
 
   test("a rootful daemon never probes RootlessKit's address", async () => {
     const runner = fakeRunner({ probeOutput: () => BUSYBOX_TIMEOUT });

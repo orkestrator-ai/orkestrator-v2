@@ -5489,6 +5489,7 @@ export function SharedNativeAgentController({
           onAttachFile={handleWorkspaceFileAttach}
           onUploadFile={isBugReport ? undefined : handleUploadFile}
           placeholder={sendingHeldReason ?? composerPlaceholder ?? `Message ${label}`}
+          preservePlaceholder={isBugReport}
           isLoading={isTurnActive}
           onSend={sendFromComposer}
           cycleMode={cycleMode}

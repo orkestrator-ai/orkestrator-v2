@@ -1173,7 +1173,9 @@ places the user acts:
   about this project. …") rather than the main's "What would you like to get
   done? …", and no starter prompts.
 - **`@` and `!`.** On mobile (up to 767px), main and side chats use the shared
-  chat placeholder "@ to mention, ! to run a command". On desktop, each
+  chat placeholder "@ to mention, ! to run a command" once an agent is
+  assigned; before that the hint is "@ to mention a file", because a first
+  message cannot be a `!` command (below). On desktop, each
   project coordinator placeholder ends with "Type
   @ to mention a file or environment, or start with ! to run a command
   yourself.", so the guidance shows in the empty box and is out of the way

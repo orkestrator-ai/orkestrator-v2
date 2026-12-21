@@ -102,7 +102,8 @@ test("coordinator placeholder stays above controls and recovers after clearing",
   };
   const expected =
     testInfo.project.name === "mobile-chromium"
-      ? "@ to mention, ! to run a command"
+      ? // A first message refuses `!` commands, so the fresh conversation's hint omits them.
+        "@ to mention a file"
       : COORDINATOR_COMPOSER_PLACEHOLDER;
   await expect(placeholder).toHaveText(expected);
   await expect(input).toHaveAttribute("aria-placeholder", expected);

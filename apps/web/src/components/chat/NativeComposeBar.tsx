@@ -29,6 +29,8 @@ import {
 } from "@/lib/chat/transcript-annotations";
 
 export const MOBILE_CHAT_PLACEHOLDER = "@ to mention, ! to run a command";
+/** The mobile hint before an agent is assigned: a first message refuses `!` commands. */
+export const MOBILE_FIRST_MESSAGE_PLACEHOLDER = "@ to mention a file";
 
 export const COMPOSE_FRAME_CLASS_NAME =
   "rounded-xl border border-border/70 bg-compose-surface p-3 shadow-xl shadow-black/20 transition-colors duration-150 has-[.native-compose-input:focus]:border-zinc-700 has-[textarea:focus]:border-zinc-700";
@@ -72,6 +74,8 @@ export interface NativeComposeBarProps {
   placeholder: string;
   /** Keep a status or task-specific instruction in place of the mobile chat hint. */
   preservePlaceholder?: boolean;
+  /** The short hint shown at mobile width; only name what this composer accepts. */
+  mobilePlaceholder?: string;
   disabled?: boolean;
   isSending?: boolean;
   isLoading?: boolean;
@@ -119,6 +123,7 @@ export function NativeComposeBar({
   keyboardMenuOpen = false,
   placeholder,
   preservePlaceholder = false,
+  mobilePlaceholder = MOBILE_CHAT_PLACEHOLDER,
   disabled = false,
   isSending = false,
   isLoading = false,
@@ -352,7 +357,7 @@ export function NativeComposeBar({
               onKeyDown={handleInputKeyDown}
               comboboxAria={inputComboboxAria}
               ariaLabel={placeholder}
-              placeholder={isMobile && !preservePlaceholder ? MOBILE_CHAT_PLACEHOLDER : placeholder}
+              placeholder={isMobile && !preservePlaceholder ? mobilePlaceholder : placeholder}
               disabled={disabled || isSending}
               minHeight={COMPOSE_MIN_INPUT_HEIGHT}
               maxHeight={COMPOSE_MAX_INPUT_HEIGHT}

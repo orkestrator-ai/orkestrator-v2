@@ -31,7 +31,10 @@ import {
 import { FileMentionMenu } from "@/components/chat/FileMentionMenu";
 import type { MentionableInputRef } from "@/components/chat/MentionableInput";
 import { NativeAttachmentMenu } from "@/components/chat/NativeAttachmentMenu";
-import { NativeComposeBar } from "@/components/chat/NativeComposeBar";
+import {
+  MOBILE_FIRST_MESSAGE_PLACEHOLDER,
+  NativeComposeBar,
+} from "@/components/chat/NativeComposeBar";
 import { NativeComposeDock } from "@/components/chat/NativeComposeDock";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import {
@@ -1092,6 +1095,9 @@ export function UnassignedNativeAgentComposer({
           }}
           placeholder={placeholder ?? "Ask an agent anything…"}
           preservePlaceholder={disabledByOwner || isBugReportRuntime}
+          // The first message refuses a `!` command (FIRST_MESSAGE_COMMAND_RULE),
+          // so the hint must not offer one until an agent is assigned.
+          mobilePlaceholder={MOBILE_FIRST_MESSAGE_PLACEHOLDER}
           disabled={disabled}
           menus={
             <FileMentionMenu

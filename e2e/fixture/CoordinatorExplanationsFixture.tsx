@@ -1,6 +1,9 @@
 import { useRef, useState } from "react";
 import { NativeComposeDock } from "../../apps/web/src/components/chat/NativeComposeDock";
-import { NativeComposeBar } from "../../apps/web/src/components/chat/NativeComposeBar";
+import {
+  MOBILE_FIRST_MESSAGE_PLACEHOLDER,
+  NativeComposeBar,
+} from "../../apps/web/src/components/chat/NativeComposeBar";
 import type { MentionableInputRef } from "../../apps/web/src/components/chat/MentionableInput";
 import { AgentModelPicker } from "../../apps/web/src/components/chat/AgentModelPicker";
 import { COORDINATOR_COMPOSER_PLACEHOLDER } from "../../apps/web/src/components/projects/CoordinatorPanelNotices";
@@ -62,6 +65,8 @@ export function CoordinatorExplanationsFixture() {
             attachments={[]}
             onRemoveAttachment={() => {}}
             placeholder={COORDINATOR_COMPOSER_PLACEHOLDER}
+            // A fresh conversation has no agent yet, as UnassignedNativeAgentComposer.
+            mobilePlaceholder={MOBILE_FIRST_MESSAGE_PLACEHOLDER}
             primaryControls={
               <AgentModelPicker
                 models={[{ platform: "codex", id: "model", label: "Fixture model" }]}

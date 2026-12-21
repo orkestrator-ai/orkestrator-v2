@@ -171,10 +171,12 @@ export interface EnvironmentResourcePolicy {
 }
 
 export interface DockerCapacity {
-  /** The daemon's view: on Docker Desktop, the VM, not the backend host. */
+  /** The daemon's capacity, capped by the outer worker when portable. */
   scope: "docker-daemon";
   cpus: number | null;
   memoryBytes: number | null;
+  /** Shared outer cgroup. A missing axis is unknown, null is unrestricted. */
+  workerLimits?: { cpus?: number | null; memoryBytes?: number | null; pids?: number | null };
   operatingSystem: string | null;
   rootless: boolean;
   cgroupVersion: string | null;

@@ -2081,7 +2081,15 @@ exit status, deduplicated within 5 s, stale after 15 s, capped at 128
 containers. CPU is cores (Docker's per-core percentage ÷ 100, not clamped).
 An unreachable daemon yields `null`, never zero. Capacity is `docker info`
 (the daemon — on Docker Desktop, its VM — never `os.totalmem()`), cached 60 s;
-disk is `docker system df` by kind (images counted once), cached 5 minutes and
+on a [portable worker](portable-worker.md#worker-limits), CPU and memory
+capacity are capped at the shared outer cgroup limits before computing the
+built-in default. The optional `workerLimits` reports that cgroup's CPU,
+memory and process caps, with `null` for unrestricted and unreadable axes
+omitted. Unreadable CPU or memory caps make the respective total unknown.
+On cgroup v2 the backend resolves its membership relative to the mounted
+hierarchy and takes the tightest visible cap for each resource, including
+parent groups in a host cgroup namespace.
+Disk is `docker system df` by kind (images counted once), cached 5 minutes and
 unknown when Docker will not say. `get_docker_system_stats` keeps its numeric
 shape for older renderers and adds scoped fields (`cpuCoresUsed`, `sampledAt`,
 `stale`, `diskKnown`).

@@ -160,6 +160,13 @@ export const DockerCapacitySchema = Schema.Struct({
   scope: Schema.Literal("docker-daemon"),
   cpus: nullableNumber,
   memoryBytes: nullableNumber,
+  workerLimits: Schema.optional(
+    Schema.Struct({
+      cpus: Schema.optional(nullableNumber),
+      memoryBytes: Schema.optional(nullableNumber),
+      pids: Schema.optional(nullableNumber),
+    }),
+  ),
   operatingSystem: nullableString,
   rootless: Schema.Boolean,
   cgroupVersion: nullableString,

@@ -66,6 +66,46 @@ afterEach(() => {
   invoke.mockImplementation(() => Promise.resolve());
 });
 
+test("No limits on a portable worker still shows shared capacity and where to change it", async () => {
+  const workerLimits = { cpus: 2, memoryBytes: 4 * 1024 ** 3, pids: 4096 };
+  install({ ...capacity, cpus: 2, memoryBytes: workerLimits.memoryBytes, workerLimits });
+  renderInAppCommandScope(<Settings />);
+  await screen.findByText("Worker has 4 GB");
+  fireEvent.click(screen.getByRole("button", { name: "No limits" }));
+  expect(screen.getByText(/no individual resource limits/)).toBeTruthy();
+  expect(screen.getByText("Worker has 2")).toBeTruthy();
+  expect(screen.getByText("Worker allows 4096")).toBeTruthy();
+  expect(screen.getByText("ork-worker limits")).toBeTruthy();
+});
+
+test("a partially capped worker shows the finite axis alongside daemon capacity", async () => {
+  install({ ...capacity, cpus: 1.5, workerLimits: { cpus: 1.5, memoryBytes: null, pids: null } });
+  renderInAppCommandScope(<Settings />);
+  await screen.findByText("Worker has 1.5");
+  expect(screen.getByText("Worker has 16 GB")).toBeTruthy();
+  expect(screen.queryByText(/Worker allows/) === null).toBe(true);
+  expect(screen.getByText("ork-worker limits")).toBeTruthy();
+});
+
+test("an unlimited worker still shares the daemon capacity", async () => {
+  install({ ...capacity, workerLimits: { cpus: null, memoryBytes: null, pids: null } });
+  renderInAppCommandScope(<Settings />);
+  await screen.findByText("Worker has 8");
+  expect(screen.getByText("Worker has 16 GB")).toBeTruthy();
+  expect(screen.getByText(/All environments share/)).toBeTruthy();
+  expect(screen.queryByText("ork-worker limits") === null).toBe(true);
+  expect(screen.queryByText(/Worker allows/) === null).toBe(true);
+});
+
+test("unreadable worker controllers show unknown totals without inventing limits", async () => {
+  install({ ...capacity, cpus: null, memoryBytes: null, workerLimits: {} });
+  renderInAppCommandScope(<Settings />);
+  await screen.findByText("Worker's CPU count is unknown");
+  expect(screen.getByText("Worker's memory is unknown")).toBeTruthy();
+  expect(screen.queryByText(/Worker allows|Worker has/) === null).toBe(true);
+  expect(screen.queryByText("ork-worker limits") === null).toBe(true);
+});
+
 test("saved Custom, No limits and Built-in default survive remounts from the same store", async () => {
   install();
   let view = renderInAppCommandScope(<Settings />);

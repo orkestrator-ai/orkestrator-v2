@@ -59,6 +59,8 @@ A lock left by a run that no longer exists is replaced automatically.
 
 - `ork-worker doctor` prints the same pasteable diagnostics as a failed
   launch. Share only the delimited block. Unrecognized log lines are filtered.
+- `ork-worker limits` shows the saved [worker limits](#worker-limits) and how
+  to change them.
 - `ork-worker stop` shuts down the container and keeps its home. After
   restarting, pair the existing machine under **Address and connection**.
 - `ork-worker update` pulls the newest published worker release **including
@@ -76,8 +78,7 @@ the local image store. This trusts the site and registry. To select a digest
 independently, follow the manual reference below.
 
 The private directory `~/.config/ork-worker/` holds the digest, sandbox mode,
-installation label, limits (2 CPUs or 1 on a single-CPU engine, 4 GiB RAM,
-4096 processes), last probe results and, for relaxed mode, `seccomp.json`.
+installation label, limits, last probe results and, for relaxed mode, `seccomp.json`.
 Keep this directory and the dedicated `ork-worker-home` Docker volume.
 Relaunch reuses the running or stopped container, resumes a paused one, or
 recreates a missing or dead one, or one whose image differs from the saved
@@ -93,6 +94,49 @@ For an approved unattended setup, append `-s -- --accept-relaxed` to the
 first command's `sh`. Without an interactive terminal the launcher never
 asks for approval, signs in or prints a code. Run `ork-worker` interactively
 to finish pairing.
+
+## Worker limits
+
+The worker, its private Docker engine and all its environments share one
+budget. New workers default to unlimited CPU, memory and processes within
+Docker's available capacity. Existing workers keep their saved limits across
+restarts and updates. To remove an older worker's 4 GiB cap, run
+`ork-worker limits default` on its host while idle.
+
+**Settings → Container → No limits** removes the
+individual environment budget only. The capacity shown there accounts for
+the worker's shared limits.
+
+Run these commands on the Docker host. If the installed launcher predates
+`limits`, refresh it first with
+`curl -fsSL https://orkestrator.dev/worker.sh | sh -s -- limits`.
+This displays the saved limits without restarting the worker.
+
+| Command | Shared worker budget |
+| --- | --- |
+| `ork-worker limits unlimited` | Omit all three caps. The worker can use the Docker engine's available resources. |
+| `ork-worker limits 8 24g 8192` | 8 CPUs, 24 GiB of RAM and 8192 processes |
+| `ork-worker limits unlimited 16384m 4096` | No CPU cap, 16 GiB of RAM and 4096 processes |
+| `ork-worker limits default` | Restore the unlimited default for all three resources |
+
+Each value accepts `unlimited` or a positive whole number. CPU cores range
+from 1 to 512, memory from 512 MiB to 4096 GiB (append `m` or `g`), and
+processes from 256 to 4194304. You can also pass the limits command to
+the installer on first setup.
+
+**Change limits while idle.** Changing the budget restarts the worker and
+interrupts its sessions. Before stopping the worker, the launcher probes the
+pinned image with the saved sandbox. A capped worker needs a private cgroup
+namespace. The probe and the replacement both check each requested finite
+limit against the kernel's cgroup files. If Docker ignores a cap or the
+probe cannot read it, the launcher reports `limit-not-enforced` and leaves
+the current worker running.
+
+The launcher keeps the home volume and restores the previous worker if boot
+or saving the settings fails. After an interruption it checks the replacement's
+image and limits against the saved settings, even if the previous container
+was missing. After the restart, pair the existing machine again
+under **Address and connection**.
 
 ## Manual reference
 

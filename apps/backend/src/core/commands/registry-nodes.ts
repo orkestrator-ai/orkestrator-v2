@@ -33,6 +33,7 @@ import {
   listNodeSshPromptsCommand,
   listNodesCommand,
   listProjectCopiesCommand,
+  openNodeMediaRelayCommand,
   openNodeWorkspaceCommand,
   previewAgentsMdUpdateCommand,
   previewCommandHandoverCommand,
@@ -299,6 +300,17 @@ export function registerNodeCommands(register: CommandRegistrar): void {
   register(dismissNodeOutcomeCommand, async (args, context) => {
     if (typeof args.outcomeId !== "string") throw new Error("Expected outcomeId.");
     return { dismissed: await portal(context).outcomes.dismiss(args.outcomeId) };
+  });
+
+  register(openNodeMediaRelayCommand, async (args, context) => {
+    const owner = portal(context);
+    if (
+      !isBackendId(args.nodeId) ||
+      !owner.relayTarget(args.nodeId) ||
+      typeof args.path !== "string"
+    )
+      throw new Error("Node media unavailable");
+    return owner.mediaRelays.mint(args.nodeId, args.path);
   });
 
   register(openNodeWorkspaceCommand, async (args, context) => {

@@ -1010,3 +1010,43 @@ Logs carry identifiers, kinds, sizes, durations and reason codes only. Never
 source, prompts, arguments, capability URLs, console text or captures.
 `service.metrics.snapshot()` counts blocked loads, deadlines, worker deaths,
 repairs, cache evictions and receipt mismatches.
+
+## Video across nodes
+
+Opening a WebM, MP4, M4V, MOV, OGV or MKV file from a workspace link or
+the file tree opens a read-only player. A diff still opens on the recorded
+hunks. The extension selects the viewer. The owning node verifies the bytes
+and the client must have a decoder for the codec. No transcoding takes place.
+
+Both the file tab and transcript video preview use `videoPlaybackUrl`.
+The owning node first mints a normal media capability through the authenticated
+`transcript_media_open_stream` command. For a command-node file the player
+can use its local desktop or hosted HTTPS content origin, or read the same
+capability at `/__orkestrator/media/<key>` on the command gateway. A browser
+whose page and command gateway are both on loopback keeps the loopback
+content origin, so it still streams from a command backend that predates the
+gateway route.
+
+For a leaf file, the renderer passes the leaf ID and only the `/m/<key>`
+path to the command node's admin command `open_node_media_relay`. The
+command node issues a random alias for `/__orkestrator/media-relay/<alias>`.
+It resolves the connected route on each request and forwards GET or HEAD and
+the requested range to the leaf's media gateway. Both nodes need this feature.
+A playback URL grants access to one file. Treat it as a secret. Neither
+gateway requires the media element to supply a session cookie or token.
+The relay cannot select a caller-provided origin, follow redirects or forward
+arbitrary response headers. Only recognized video types pass through.
+
+The command node keeps at most 256 aliases in memory for up to two hours.
+The leaf enforces the original stream's shorter idle expiry, confinement and
+file identity on every read. Closing the stream invalidates playback through
+its alias. The relay limits concurrent responses to 16 total and four per
+alias, aborts a stalled transfer after 30 seconds and cancels upstream on
+disconnect. It forwards an empty `Range` header as sent, so both routes answer
+it 416. Gateway metrics count these requests in the `media` and `media-relay`
+route buckets, never under `static` and never by key. The file tab releases its stream on deactivation, restores its
+position when reactivated while mounted and reopens after reconnect. A
+failed source gets one automatic retry before the user can retry manually.
+While a source is assigned but its metadata has not loaded, the tab shows a
+Play button: some browsers defer even a metadata preload until a user
+gesture, and Play reveals the native player and starts the fetch.

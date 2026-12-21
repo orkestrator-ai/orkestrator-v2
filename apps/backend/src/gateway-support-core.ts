@@ -96,6 +96,8 @@ export type GatewayRouteKey =
   | "metrics"
   | "client-metrics"
   | "proxy-loopback"
+  | "media"
+  | "media-relay"
   | "static";
 
 export const GATEWAY_COMPRESSION_MODES = ["off", "body", "on"] as const;
@@ -166,6 +168,13 @@ export interface GatewayNodeHooks {
    * returns the unsubscribe; `null` when the token proves no grant held here.
    */
   onGrantRevoked?(token: string, listener: () => void): (() => void) | null;
+  /** Media capabilities minted on this node and aliases issued for leaves. */
+  mediaServer?():
+    | Pick<import("./core/transcript-artifacts/index.js").ArtifactContentServer, "serveMedia">
+    | undefined;
+  mediaRelay?(
+    key: string,
+  ): { nodeId: import("@orkestrator/protocol/federation").BackendId; capability: string } | null;
   /** Where `/__orkestrator/nodes/<id>/…` relays to; `null` while that node is not connected. */
   relayTarget?(nodeId: import("@orkestrator/protocol/federation").BackendId): {
     baseUrl: string;
@@ -986,6 +995,10 @@ export function classifyGatewayRoute(pathname: string): GatewayRouteKey {
   if (pathname === `${API_PREFIX}/metrics`) return "metrics";
   if (pathname === `${API_PREFIX}/client-metrics`) return "client-metrics";
   if (pathname.startsWith(`${API_PREFIX}/proxy/loopback/`)) return "proxy-loopback";
+  // Video streams are large and long-lived: keep them out of the static
+  // bucket. The capability in the path never becomes a label.
+  if (pathname.startsWith(`${API_PREFIX}/media/`)) return "media";
+  if (pathname.startsWith(`${API_PREFIX}/media-relay/`)) return "media-relay";
   return "static";
 }
 

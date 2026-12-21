@@ -1,3 +1,4 @@
+import { videoPlaybackUrl } from "@/lib/video-stream";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Download, FileSymlink, FileText, Play, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
@@ -554,7 +555,8 @@ function FilePreviewDialog({
     streamTarget !== null &&
     (environmentId !== null || streamTarget.containerId === undefined) &&
     typeof window !== "undefined" &&
-    mediaStreamingAvailable(contentOrigin, window.location);
+    ((kind === "video" && Boolean(contentOrigin)) ||
+      mediaStreamingAvailable(contentOrigin, window.location));
 
   useEffect(() => {
     if (loaded.status !== "loading" || !streamable) return;
@@ -563,6 +565,17 @@ function FilePreviewDialog({
       .openTranscriptMediaStream({
         ...(environmentId !== null ? { environmentId } : {}),
         ...streamTarget!,
+      })
+      .then(async (stream) => {
+        if (cancelled || !stream.mimeType.startsWith("video/")) return stream;
+        try {
+          return { ...stream, url: await videoPlaybackUrl(mediaScope, stream.url) };
+        } catch (error) {
+          void nodeBackend
+            .closeTranscriptMediaStream({ streamId: stream.streamId })
+            .catch(() => undefined);
+          throw error;
+        }
       })
       .then(
         (stream) => {
@@ -598,7 +611,7 @@ function FilePreviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [environmentId, loaded.status, streamTarget, streamable, nodeBackend]);
+  }, [environmentId, loaded.status, streamTarget, streamable, nodeBackend, mediaScope]);
 
   useEffect(() => {
     if (loaded.status !== "loading" || streamable) return;

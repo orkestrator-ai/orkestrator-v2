@@ -1,5 +1,6 @@
 import { nodeOutcomesChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { BackendEmit } from "../backend-emit.js";
+import { MediaRelays } from "./media-relay.js";
 import { randomUUID } from "node:crypto";
 
 import { parseBackendProfile } from "@orkestrator/protocol/backend-profile";
@@ -84,6 +85,7 @@ export class NodePortal {
   readonly grants: ClientGrantService;
   /** The opt-in "keep leaves on this node's version" policy (plan item 5006). */
   readonly fleetUpdates: FleetUpdatePolicyRunner;
+  readonly mediaRelays = new MediaRelays();
   private readonly workspaces = new Map<string, NodeWorkspace>();
   /** Runs after a routed command succeeded (environment seed files after create_environment). */
   afterRouted:
@@ -169,6 +171,7 @@ export class NodePortal {
     this.events.stop();
     this.fleetUpdates.stop();
     this.grants.revokeAll();
+    this.mediaRelays.clear();
     this.workspaces.clear();
   }
 

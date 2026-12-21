@@ -435,14 +435,12 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   (pending, blocked, denied, unavailable with Retry, too large, unsupported
   or over the 40-megapixel decode ceiling, decode failed) and failures keep
   the alt text and permitted actions. File-preview video and audio read no
-  bytes until **Load video** / **Load audio**. Activation then opens a
-  range-capable stream when the backend reports a `contentOrigin` this
-  renderer can reach (`mediaStreamingAvailable`: a hosted content origin,
-  or a loopback one from a loopback page or the packaged desktop renderer):
-  `transcript_media_open_stream` returns a short-lived capability URL on the
-  artifact content origin that the `<video>`/`<audio>` element (native
-  controls, `preload="metadata"`, no autoplay) reads with single byte
-  ranges. Streamed media is bounded by the backend's maxima (2 GiB host,
+  bytes until **Load video** / **Load audio**. Activation requests a
+  short-lived capability with `transcript_media_open_stream`. Audio needs a
+  reachable content origin. Video can also stream through the command gateway
+  (see [Video across nodes](transcript-artifacts-runtime.md#video-across-nodes)).
+  The player uses native controls, `preload="metadata"`, no autoplay and single
+  byte ranges. Streamed media is bounded by the backend's maxima (2 GiB host,
   512 MiB container; `STREAMED_MEDIA_MAX_BYTES`), not the 8 MiB inline
   bound. Destroying the viewer pauses the element and closes the capability
   (`transcript_media_close_stream`); nothing else is cancelled. Only files

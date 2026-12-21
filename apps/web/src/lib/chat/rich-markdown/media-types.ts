@@ -38,6 +38,7 @@ const EXTENSION_MIME: Record<string, string> = {
   tif: "image/tiff",
   mp4: "video/mp4",
   m4v: "video/mp4",
+  mkv: "video/x-matroska",
   webm: "video/webm",
   mov: "video/quicktime",
   ogv: "video/ogg",

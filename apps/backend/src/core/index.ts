@@ -3630,6 +3630,8 @@ export class OrkestratorBackend {
         this.nodes.listControllers().some((entry) => entry.controllerId === id),
       authenticateGrant: (token) => this.nodePortal.grants.authenticate(token)?.expiresAt ?? null,
       onGrantRevoked: (token, listener) => this.nodePortal.grants.onRevoke(token, listener),
+      mediaServer: () => this.transcriptArtifacts.runtime().contentServer,
+      mediaRelay: (key) => this.nodePortal.mediaRelays.resolve(key),
       relayTarget: (nodeId) => this.nodePortal.relayTarget(nodeId),
       relayWorkspaceOpen: (workspaceId, nodeId) =>
         this.nodePortal.workspaceOpenFor(workspaceId, nodeId),

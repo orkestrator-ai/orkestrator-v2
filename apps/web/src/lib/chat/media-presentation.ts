@@ -53,7 +53,7 @@ export const STREAMED_MEDIA_MAX_BYTES = {
   container: TRANSCRIPT_MEDIA_STREAM_MAX_CONTAINER_BYTES,
 } as const;
 
-function isLoopbackHost(hostname: string): boolean {
+export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }

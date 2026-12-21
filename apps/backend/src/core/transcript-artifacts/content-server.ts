@@ -391,6 +391,13 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
     return this.media.mint(this.baseOrigin, input);
   }
 
+  /** Shared with the gateway. Only the media table can answer on that origin. */
+  async serveMedia(request: IncomingMessage, response: ServerResponse, key: string) {
+    await this.media.serve(request, response, key, BASE_HEADERS, (status, message, extra) =>
+      this.error(response, status, message, extra),
+    );
+  }
+
   revokeMedia(generation: string): void {
     this.media.revoke(generation);
   }
@@ -545,13 +552,7 @@ export class LoopbackArtifactContentServer implements ArtifactContentServer {
     const target = request.url ?? "";
     const mediaMatch = MEDIA_CAPABILITY_PATTERN.exec(target);
     if (mediaMatch) {
-      await this.media.serve(
-        request,
-        response,
-        mediaMatch[1]!,
-        BASE_HEADERS,
-        (status, message, extra) => this.error(response, status, message, extra),
-      );
+      await this.serveMedia(request, response, mediaMatch[1]!);
       return;
     }
     const shellMatch = SHELL_PATTERN.exec(target);

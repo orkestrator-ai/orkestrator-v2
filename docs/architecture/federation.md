@@ -993,7 +993,9 @@ button):
   network-bytes 2016). The command node bounds each machine to 10 s, so a slow
   machine fails only its own figure. If the command is unknown or its reply
   lacks a nodes array, the window reads each machine with `invoke_on_node`.
-  The full sidebar also shows the bound machine’s tile when there are no peers.
+  The full sidebar loads the tiles on demand when it has a machine to show,
+  reserving their space while the code loads. It also shows the bound
+  machine’s tile when there are no peers.
   A machine that is not connected or has no current sample is dimmed and
   shows "—", never an old figure. The machine on screen is read on its own
   scope, so its tile follows that scope's answers even when the command

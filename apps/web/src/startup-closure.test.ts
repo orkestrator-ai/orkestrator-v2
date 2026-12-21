@@ -25,6 +25,8 @@ const ON_DEMAND_MODULES = [
   // Shell features behind a trigger, preloaded when idle (plan item 3003).
   "components/bug-report/BugReportSheet.tsx",
   "components/debug-build/DebugBuildDialog.tsx",
+  // Only the expanded sidebar needs the carousel and per-machine CPU reads.
+  "components/federation/MachineTiles.tsx",
   "components/federation/ProjectCopyDialog.tsx",
   // Node action review dialogs show only while such a request is pending.
   "components/federation/AgentsMdApprovalDialog.tsx",

@@ -34,7 +34,7 @@ import {
 } from "@/components/chat/VirtualizedMessageList";
 import type { NativeMessageProps } from "@/components/chat/NativeMessage.shared";
 import { ConversationPreviewContext, type PreviewRow } from "./ConversationBoundary";
-import { MessageRenderBoundary } from "./MessageRenderBoundary";
+import { MessageRenderBoundary, messageRenderResetKey } from "./MessageRenderBoundary";
 import { userPromptPresentation } from "@/lib/chat/user-prompt-display";
 import { NativeMessage } from "@/components/chat/NativeMessage";
 import { TranscriptPromptNavigator } from "@/components/chat/TranscriptPromptNavigator";
@@ -43,9 +43,10 @@ import { getNativeMessageSearchText } from "@/components/chat/native-message-sea
 import { formatElapsed } from "@/lib/format-elapsed";
 import { AgentTurnStatusRow } from "@/components/chat/AgentTurnStatusRow";
 import type { NativeMessage as NativeMessageType } from "@/lib/chat/native-message-types";
-import type {
-  NativeAgentAsyncQuestionResponse,
-  NativeAgentToolDetails,
+import {
+  isNativeInlineErrorMessageId,
+  type NativeAgentAsyncQuestionResponse,
+  type NativeAgentToolDetails,
 } from "@orkestrator/protocol/native-agent";
 import { findPreviousNativeMessage } from "@/lib/chat/native-message-adapters";
 import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
@@ -53,11 +54,20 @@ import type { ConversationTargetHighlight } from "@/lib/transcript-scroll/conver
 
 // The recovery view must work without the rich renderers, tool payloads,
 // or interactive controls. Keep the same prompt filtering as a text bubble.
+// Inline error rows are assistant-shaped but carry provider diagnostics that
+// the live view collapses into a failure alert; the fallback labels every
+// non-user row as a reply, so it leaves them out rather than print them as one.
 function recentText(messages: readonly NativeMessageType[]): PreviewRow[] {
   const rows: PreviewRow[] = [];
   for (const message of messages) {
     try {
-      if (message.role === "system" || message.peerMail || message.goalTurn) continue;
+      if (
+        message.role === "system" ||
+        message.peerMail ||
+        message.goalTurn ||
+        isNativeInlineErrorMessageId(message.id)
+      )
+        continue;
       const parts = message.parts.filter((part) => part.type === "text");
       const source = parts.length
         ? parts.map((part) => part.content).join("\n\n")
@@ -501,8 +511,12 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   const renderMessage = useCallback(
     (_index: number, message: TMessage, previous: TMessage | null) => (
       // TranscriptRowIdentity preserves unchanged live rows. A replacement,
-      // even a same-length correction, should retry just this row.
-      <MessageRenderBoundary resetKey={message}>
+      // even a same-length correction, should retry just this row. A saved
+      // transcript preview is decoded afresh each time and skips that
+      // stabilization, so it retries only when the row's content moves.
+      <MessageRenderBoundary
+        resetKey={previewingTranscript ? messageRenderResetKey(message) : message}
+      >
         <LiveMessage
           message={message}
           previousMessage={previous}

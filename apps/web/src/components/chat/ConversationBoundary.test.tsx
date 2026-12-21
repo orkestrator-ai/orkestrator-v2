@@ -58,6 +58,15 @@ test("a wider failure shows only recent text, retries once and leaves manual rec
             ],
             createdAt: "2026-12-21",
           },
+          // A provider's inline error row is assistant-shaped, but it is a
+          // failure alert, not a reply: the fallback must not label it one.
+          {
+            id: "error-opencode-failed",
+            role: "assistant",
+            content: "Provider diagnostic 401",
+            parts: [{ type: "text", content: "Provider diagnostic 401" }],
+            createdAt: "2026-12-21",
+          },
         ]}
       />
     );
@@ -83,7 +92,8 @@ test("a wider failure shows only recent text, retries once and leaves manual rec
     expect(screen.getByText(/Restoring chat/)).toBeTruthy();
     expect(screen.getByText("Visible")).toBeTruthy();
     expect(screen.getByText("Answer")).toBeTruthy();
-    expect(screen.queryByText(/hidden thinking|private/) === null).toBe(true);
+    expect(screen.queryByText(/hidden thinking|private|Provider diagnostic/) === null).toBe(true);
+    expect(screen.getAllByText("Coordinator")).toHaveLength(1);
     expect(screen.queryByRole("textbox") === null).toBe(true);
     act(() => {
       expect(timer.advance()).toBe(1);

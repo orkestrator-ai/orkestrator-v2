@@ -18,7 +18,8 @@ interface MessageRenderBoundaryProps {
    * re-derives every message, so object identity changes on every refresh even
    * when nothing about the message did, and a row that fails for a *content*
    * reason would re-throw and re-log on every interval forever. Live chat
-   * stabilizes equal rows with TranscriptRowIdentity and can use the row itself.
+   * stabilizes equal rows with TranscriptRowIdentity and can use the row itself;
+   * its saved-transcript preview skips that stabilization and uses the key.
    */
   resetKey: unknown;
 }

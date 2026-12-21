@@ -10,6 +10,8 @@ import {
 } from "react";
 import { Virtuoso, type ListRange, type VirtuosoHandle } from "react-virtuoso";
 import { ChevronRight, Layers, Timer, Wrench } from "lucide-react";
+import { isTicketCreation } from "@/lib/chat/ticket-creation";
+import { CreatedTicketLink } from "./CreatedTicketLink";
 import { cn } from "@/lib/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { formatAgentDurationMs } from "@/lib/chat/native-agent-duration";
@@ -582,6 +584,14 @@ export function ToolGroupPart({
       >
         <ToolGroupBody entries={part.parts} containerId={containerId} partKey={partKey} />
       </CollapsibleContent>
+      {/* The folded body is unmounted. Keep each ticket reachable here until
+          its own row takes over when the reader expands the group. */}
+      {!open &&
+        part.parts.map((child, index) =>
+          child.type === "tool-invocation" && isTicketCreation(child) ? (
+            <CreatedTicketLink key={toolGroupEntryKey(child, index)} part={child} />
+          ) : null,
+        )}
     </Collapsible>
   );
 }

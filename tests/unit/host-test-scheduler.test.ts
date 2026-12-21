@@ -764,6 +764,15 @@ test("a startup Run request admits only a multi-group suite's first group, howev
     "0:" + (Date.now() + VALIDATION_RUN_NOW_MS + 20_000),
   );
   const blocked = new Map(["second", "late"].map((name) => [name, Promise.withResolvers<void>()]));
+  // A queued group reads the wall clock on every admission poll, so counting
+  // reads proves polls happened without guessing how long they take.
+  let clockReads = 0;
+  let pollsSeen: { target: number; resolve: () => void } | undefined;
+  const afterClockReads = (count: number) => {
+    const seen = Promise.withResolvers<void>();
+    pollsSeen = { target: clockReads + count, resolve: seen.resolve };
+    return seen.promise;
+  };
   const admission = createTestAdmission(
     directory,
     {
@@ -776,7 +785,17 @@ test("a startup Run request admits only a multi-group suite's first group, howev
       )?.[1];
       if (name) blocked.get(name)?.resolve();
     },
-    { queuePollMs: 20 },
+    {
+      queuePollMs: 20,
+      now: () => {
+        clockReads += 1;
+        if (pollsSeen && clockReads >= pollsSeen.target) {
+          pollsSeen.resolve();
+          pollsSeen = undefined;
+        }
+        return Date.now();
+      },
+    },
   );
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
@@ -804,7 +823,7 @@ test("a startup Run request admits only a multi-group suite's first group, howev
     // The other group stays queued over several polls although the startup
     // request is still valid.
     await blocked.get("second")!.promise;
-    await Bun.sleep(200);
+    await afterClockReads(10);
     expect(starts).toHaveLength(1);
     finish.resolve();
     expect(await Promise.race(groups)).toMatchObject({ status: 0 });

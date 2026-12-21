@@ -3240,6 +3240,7 @@ describe("NativeAgentService", () => {
     });
 
     test.each([
+      ["current Sonnet", "Start with the new model", "claude-sonnet-5-6"],
       ["initial-prompt dispatch", "Start with the configured defaults", "claude-sonnet-5-5"],
       ["older Sonnet preference", "Start with the older model choice", "claude-sonnet-5"],
       ["prompt-less ensure", undefined, "claude-sonnet-5-5"],

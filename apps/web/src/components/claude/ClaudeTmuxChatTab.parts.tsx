@@ -96,6 +96,7 @@ import {
 import { transferTmuxPrompt } from "@/lib/prompt-transfer";
 import { moveAgentPrompt, removeAgentPrompt } from "@/lib/prompt-queue-sources";
 import { composerOccupiedError } from "@/lib/prompt-queue-errors";
+import { resolveCatalogModelId } from "@orkestrator/protocol/model-id";
 import { fallbackReasoningId } from "@orkestrator/protocol/native-agent";
 import type { FileCandidate, FileMention } from "@/types";
 import { createLogger, formatLogError } from "@/lib/logger";
@@ -124,8 +125,6 @@ export const LEGACY_TMUX_MODEL_ALIASES: Record<string, string> = {
   "claude-opus-4-8": "default",
   "claude-opus-4-7": "default",
   "claude-opus-4-6": "default",
-  "claude-sonnet-5-5": "sonnet",
-  "claude-sonnet-5": "sonnet",
   "claude-sonnet-4-6": "sonnet",
   "claude-haiku-5-5": "haiku",
   "claude-haiku-4-5": "haiku",
@@ -157,8 +156,12 @@ export function resolveTmuxModelPreference(
 }
 
 function normalizeTmuxModelId(modelId: string, models: ClaudeModel[]): string {
-  if (models.some((model) => model.id === modelId)) return modelId;
-  return LEGACY_TMUX_MODEL_ALIASES[modelId] ?? modelId;
+  const legacy = LEGACY_TMUX_MODEL_ALIASES[modelId];
+  return (
+    resolveCatalogModelId("claude", models, modelId) ??
+    (legacy && resolveCatalogModelId("claude", models, legacy)) ??
+    modelId
+  );
 }
 
 /** Whether `modelId` is one this catalog can actually honour. */
@@ -241,7 +244,7 @@ export const TMUX_BUILTIN_SLASH_COMMANDS: SlashCommand[] = parseSlashCommands([
   "/doctor - Diagnose installation issues",
   "/bug - Report a bug",
   "/release-notes - View release notes",
-  "/fast - Toggle fast mode (Opus with faster output)",
+  "/fast - Toggle fast mode on supported models",
 ]);
 export interface StartScreenProps {
   onStartFresh: () => void;

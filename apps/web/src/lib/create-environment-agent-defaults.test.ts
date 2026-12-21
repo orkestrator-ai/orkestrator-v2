@@ -234,7 +234,7 @@ describe("resolveCreateEnvironmentAgentDefaults", () => {
   });
 
   /**
-   * Pins the shipped default. `global.claudeModel` defaults to `claude-sonnet-5-5`
+   * Pins the shipped default. `global.claudeModel` defaults to `claude-sonnet-5-6`
    * and the fallback catalog lists that model under the id `sonnet`, so the
    * create dialog must preselect `sonnet` — the same answer the review, multi-
    * review and build launchers already give for the same preference. It must not
@@ -245,7 +245,7 @@ describe("resolveCreateEnvironmentAgentDefaults", () => {
     const shippedClaudeModel =
       appCommandStore(configStore).getInitialState().config.global.agentSettings?.platforms?.claude
         ?.model;
-    expect(shippedClaudeModel).toBe("claude-sonnet-5-5");
+    expect(shippedClaudeModel).toBe("claude-sonnet-5-6");
 
     const shippedCatalog = buildReviewModelCatalog(
       appCommandStore(agentModelCatalogStore).getState(),

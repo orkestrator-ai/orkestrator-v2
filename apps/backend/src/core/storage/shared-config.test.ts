@@ -67,7 +67,7 @@ describe("defaultConfig", () => {
     // Unset: OpenCode's connected, allowlisted default, which no fixed id matches
     // for every login.
     expect(platforms?.opencode).toEqual({ mode: "terminal" });
-    expect(platforms?.claude?.model).toBe("claude-sonnet-5-5");
+    expect(platforms?.claude?.model).toBe("claude-sonnet-5-6");
     expect(platforms?.codex?.model).toBe("gpt-6.1-sol");
     expect(platforms?.codex?.reasoningEffort).toBe("high");
   });

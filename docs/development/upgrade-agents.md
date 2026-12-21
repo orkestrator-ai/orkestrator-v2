@@ -7,7 +7,7 @@ used by Orkestrator. These integrations do not share one upgrade mechanism:
 
 | Agent | SDK integration | CLI integration | Current pins |
 | --- | --- | --- | --- |
-| Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.353`, Anthropic SDK `1.23.0`, CLI `2.1.353` |
+| Claude | `@anthropic-ai/claude-agent-sdk` drives native sessions; `@anthropic-ai/sdk` supplies message content types | The Agent SDK is pointed at Orkestrator's separately managed `claude` executable | Agent SDK `0.3.354`, Anthropic SDK `1.24.0`, CLI `2.1.354` |
 | Codex | No runtime `@openai/codex-sdk` dependency. The bridge speaks JSON-RPC to `codex app-server` using generated types | The pinned `codex` executable is the app-server and is also used by isolated `codex exec` helpers | CLI and generated protocol `0.179.0` |
 | OpenCode | No SDK: the backend's own 2.x client (`apps/backend/src/core/opencode2/`) | The pinned `opencode2` executable (OpenCode 2.x) runs `opencode serve` | CLI `2.6.6` (`@opencode/cli`) |
 | Cursor | `cursor-bridge` drives `@cursor/sdk` in process | No CLI; Cursor is SDK-only | SDK `1.6.1` |
@@ -42,6 +42,12 @@ at `1.32.3` and the GitHub CLI at `2.108.0`.
   each such escalation. No item pages are reused across resumes using the
   optional `itemsRevision`. The generated protocol also describes site and
   automation metadata. Generating those types grants no tools or permissions.
+- Claude 2.1.354 with Agent SDK 0.3.354 and Anthropic SDK 1.24.0
+  reports Opus and Sonnet 5.6, Fable 5.2 and Haiku 5.5 in a signed-out
+  Linux probe. Prefer the live catalogue for account-specific availability
+  and fast mode. An interrupted Grep or Glob can return partial output with
+  both `timedOut` and `stoppedByMessage`. The bridge distinguishes these
+  from a timeout and treats schema enforcement failures as invalid output.
 - Claude's API retry notice reports account reset times. The SDK includes
   failed-backup skips in the real rewind's existing `skippedLinks` count.
   Preserve that total to avoid counting the same skipped file twice.

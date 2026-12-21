@@ -4,7 +4,7 @@ import { FALLBACK_CLAUDE_MODELS } from "@/lib/claude-fallback-models";
 import { CLAUDE_FALLBACK_MODEL_CATALOG } from "@orkestrator/protocol/claude-model-catalog";
 
 // These are the Claude models offered in the settings UI when no bridge server
-// is reachable. They mirror what Claude Code 2.1.280's supportedModels()
+// is reachable. They mirror what Claude Code 2.1.354's supportedModels()
 // reports. The bridge and renderer both project the same protocol constant;
 // this test guards the renderer projection as well as the shipped contents.
 describe("FALLBACK_CLAUDE_MODELS", () => {
@@ -15,15 +15,15 @@ describe("FALLBACK_CLAUDE_MODELS", () => {
   test("offers the current Claude model line-up in priority order", () => {
     expect(FALLBACK_CLAUDE_MODELS.map((m) => m.id)).toEqual([
       "default",
-      "opus[1m]",
-      "claude-fable-5-1[1m]",
+      "opus",
+      "fable",
       "sonnet",
       "haiku",
     ]);
   });
 
   test("reasoning-capable models expose the full low..max effort ladder", () => {
-    for (const id of ["default", "opus[1m]", "claude-fable-5-1[1m]", "sonnet", "haiku"]) {
+    for (const id of ["default", "opus", "fable", "sonnet", "haiku"]) {
       const model = FALLBACK_CLAUDE_MODELS.find((m) => m.id === id);
       expect(model?.supportsEffort).toBe(true);
       expect(model?.supportedEffortLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
@@ -36,10 +36,10 @@ describe("FALLBACK_CLAUDE_MODELS", () => {
     expect(haiku?.supportsEffort).toBe(true);
   });
 
-  test("identifies Opus 5.5 in both the recommended and explicit Opus entries", () => {
-    for (const id of ["default", "opus[1m]"]) {
+  test("identifies Opus 5.6 in both the recommended and explicit Opus entries", () => {
+    for (const id of ["default", "opus"]) {
       const model = FALLBACK_CLAUDE_MODELS.find((m) => m.id === id);
-      expect(model?.description).toContain("Opus 5.5 with 1M context");
+      expect(model?.description).toContain("Opus 5.6 with 1M context");
       expect(model?.supportsFastMode).toBe(true);
     }
   });
@@ -52,10 +52,10 @@ describe("FALLBACK_CLAUDE_MODELS", () => {
     // options with every other assertion in this file still green. Mirrors
     // bridges/claude-bridge/src/services/session-manager-interactions.ts.
     expect(Object.fromEntries(FALLBACK_CLAUDE_MODELS.map((m) => [m.id, m.resolvedModel]))).toEqual({
-      default: "claude-opus-5-5[1m]",
-      "opus[1m]": "claude-opus-5-5[1m]",
-      "claude-fable-5-1[1m]": "claude-fable-5-1",
-      sonnet: "claude-sonnet-5-5",
+      default: "claude-opus-5-6",
+      opus: "claude-opus-5-6",
+      fable: "claude-fable-5-2",
+      sonnet: "claude-sonnet-5-6",
       haiku: "claude-haiku-5-5",
     });
   });

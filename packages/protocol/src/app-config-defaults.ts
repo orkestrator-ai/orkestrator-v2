@@ -39,7 +39,7 @@ export const DEFAULT_TERMINAL_SCROLLBACK = 1000;
 export const DEFAULT_ENV_FILE_PATTERNS: readonly string[] = Object.freeze([".env", ".env.local"]);
 
 /** The stored Claude model for a new install. */
-export const DEFAULT_CLAUDE_MODEL_ID = "claude-sonnet-5-5";
+export const DEFAULT_CLAUDE_MODEL_ID = "claude-sonnet-5-6";
 
 export function createDefaultGlobalConfig() {
   return {

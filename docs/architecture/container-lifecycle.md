@@ -430,7 +430,7 @@ as unknown rather than unsent.
 
 Re-traced on 2026-12-21 against `PROVIDER_STATE_TRACED_VERSIONS` using
 the binaries, SDK storage code, bundled guides and a signed-out Grok probe.
-Claude 2.1.353 uses `projects` and `file-history`. Codex 0.179.0 retains
+Claude 2.1.354 uses `projects` and `file-history`. Codex 0.179.0 retains
 `sessions`, `archived_sessions` and `CODEX_SQLITE_HOME` (including its
 message-board database). OpenCode 2.6.6 respects `OPENCODE_DB`. Pi 1.10.0
 uses the configured sessions directory. Cursor 1.6.1 uses the supplied

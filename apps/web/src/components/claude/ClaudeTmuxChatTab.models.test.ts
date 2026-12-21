@@ -16,9 +16,7 @@ describe("tmux Claude model preferences", () => {
 
   test("maps Opus 5.5 concrete ids onto the catalogue's aliases", () => {
     expect(resolveTmuxModelPreference("claude-opus-5-5", TMUX_FALLBACK_MODELS)).toBe(DEFAULT_MODEL);
-    expect(resolveTmuxModelPreference("claude-opus-5-5[1m]", TMUX_FALLBACK_MODELS)).toBe(
-      "opus[1m]",
-    );
+    expect(resolveTmuxModelPreference("claude-opus-5-5[1m]", TMUX_FALLBACK_MODELS)).toBe("opus");
     expect(tmuxModelIsAvailable("claude-opus-5-5[1m]", TMUX_FALLBACK_MODELS)).toBe(true);
   });
 
@@ -29,16 +27,12 @@ describe("tmux Claude model preferences", () => {
 
   test("still maps the previous Opus ids", () => {
     expect(resolveTmuxModelPreference("claude-opus-5", TMUX_FALLBACK_MODELS)).toBe(DEFAULT_MODEL);
-    expect(resolveTmuxModelPreference("claude-opus-5[1m]", TMUX_FALLBACK_MODELS)).toBe("opus[1m]");
+    expect(resolveTmuxModelPreference("claude-opus-5[1m]", TMUX_FALLBACK_MODELS)).toBe("opus");
   });
 
-  test("upgrades a saved Fable 5 selection to Fable 5.1", () => {
-    expect(resolveTmuxModelPreference("claude-fable-5", TMUX_FALLBACK_MODELS)).toBe(
-      "claude-fable-5-1[1m]",
-    );
-    expect(resolveTmuxModelPreference("claude-fable-5[1m]", TMUX_FALLBACK_MODELS)).toBe(
-      "claude-fable-5-1[1m]",
-    );
+  test("upgrades a saved Fable 5 selection to Fable 5.2", () => {
+    expect(resolveTmuxModelPreference("claude-fable-5", TMUX_FALLBACK_MODELS)).toBe("fable");
+    expect(resolveTmuxModelPreference("claude-fable-5[1m]", TMUX_FALLBACK_MODELS)).toBe("fable");
     const launchCatalog: AgentModelCatalog = {
       claude: FALLBACK_CLAUDE_MODELS.map((model) => ({
         ...model,

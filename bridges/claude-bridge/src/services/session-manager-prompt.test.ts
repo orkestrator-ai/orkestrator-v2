@@ -4504,6 +4504,27 @@ describe("sendPrompt", () => {
       error: { code: "malformed_output", retryable: true },
     });
 
+    const invalidSession = createSession("invalid-schema");
+    track(invalidSession.id);
+    const invalid = sendPrompt(invalidSession.id, "review", {
+      outputSchema,
+      requestId: "schema-failure",
+    });
+    const invalidCall = await nextQueryCall();
+    invalidCall.push({
+      type: "result",
+      subtype: "success",
+      stop_reason: "schema_enforcement_failed",
+      structured_output: { partial: true },
+    });
+    invalidCall.finish();
+    await expect(invalid).rejects.toThrow("could not enforce");
+    expect(invalidSession.structuredOutput).toMatchObject({
+      ok: false,
+      requestId: "schema-failure",
+      error: { code: "malformed_output", retryable: true },
+    });
+
     const exhaustedSession = createSession("exhausted");
     track(exhaustedSession.id);
     const exhausted = sendPrompt(exhaustedSession.id, "review", {

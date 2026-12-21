@@ -375,3 +375,48 @@ describe("a sub-agent's model", () => {
     expect(tracker.getTool("task-1")?.subagentModelId).toBe("claude-haiku");
   });
 });
+
+describe("partial Claude search results", () => {
+  function search(name: string, field: string, stoppedByMessage: boolean, extra: unknown[] = []) {
+    const tracker = new ToolTracker();
+    parseMessageContent(
+      sdkMessage("call", "2026-12-21T10:00:00Z", [
+        { type: "tool_use", id: "search", name, input: {} },
+      ]),
+      tracker,
+    );
+    const parsed = parseMessageContent(
+      {
+        type: "user",
+        [field]: { timedOut: true, stoppedByMessage },
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "search", content: "a.ts" }, ...extra],
+        },
+      },
+      tracker,
+    );
+    expect(parsed.interrupted).toBe(false);
+    return tracker.getTool("search");
+  }
+
+  test.each(["Grep", "Glob"])(
+    "%s keeps partial output and distinguishes interruption from timeout",
+    (name) => {
+      for (const field of ["tool_use_result", "toolUseResult"]) {
+        expect(search(name, field, true)).toMatchObject({
+          toolState: "failure",
+          toolOutput: "a.ts",
+          toolError: expect.stringContaining("new message"),
+        });
+        expect(search(name, field, false)?.toolError).toContain("timed out");
+      }
+    },
+  );
+  test("does not attribute unkeyed flags to another tool or a batch", () => {
+    expect(search("Bash", "tool_use_result", true)?.toolState).toBe("success");
+    expect(
+      search("Grep", "tool_use_result", true, [{ type: "tool_result", tool_use_id: "other" }])
+        ?.toolState,
+    ).toBe("success");
+  });
+});

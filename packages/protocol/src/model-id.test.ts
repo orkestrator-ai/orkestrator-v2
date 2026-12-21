@@ -3,6 +3,7 @@ import {
   isRootAssistantRecord,
   normalizeBackendModelId,
   reportsSessionDefault,
+  resolveCatalogModelId,
   sessionDefaultModel,
 } from "@orkestrator/protocol/model-id";
 
@@ -65,4 +66,18 @@ test("only Pi reports its session default, so only Pi treats an unmarked catalog
   expect(reportsSessionDefault("pi")).toBe(true);
   expect(reportsSessionDefault("claude")).toBe(false);
   expect(reportsSessionDefault("codex")).toBe(false);
+});
+
+describe("Claude model upgrades", () => {
+  test("an account still on 5.5 selects Sonnet instead of falling through to default Opus", () => {
+    const models = [{ id: "default" }, { id: "sonnet", resolvedModel: "claude-sonnet-5-5" }];
+    expect(resolveCatalogModelId("claude", models, "claude-sonnet-5-6")).toBe("sonnet");
+    expect(resolveCatalogModelId("cursor", models, "claude-sonnet-5-6")).toBeUndefined();
+  });
+  test("only follows a saved preference when the exact release is gone", () => {
+    const models = [{ id: "sonnet", resolvedModel: "claude-sonnet-5-6" }];
+    const saved = "claude-sonnet-5-5";
+    expect(resolveCatalogModelId("claude", [...models, { id: saved }], saved)).toBe(saved);
+    expect(resolveCatalogModelId("claude", models, saved)).toBe("sonnet");
+  });
 });

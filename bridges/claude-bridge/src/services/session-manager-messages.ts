@@ -962,6 +962,11 @@ export function parseMessageContent(
   // Handle message.message.content array (from Anthropic SDK format)
   const contentBlocks: any[] = Array.isArray(rawContent) ? rawContent : [];
 
+  // The CLI writes camel case in the rollout and the SDK sends snake case.
+  // Only one result per message can safely own these unkeyed flags.
+  const search = isUserRecord ? (message.tool_use_result ?? message.toolUseResult) : undefined;
+  const partialSearchId = search?.timedOut === true ? exclusiveToolResultId(message) : undefined;
+
   // Track the most recent Task tool use ID within this message
   // This is used for the positional heuristic: tools following a Task belong to it
   let currentTaskUseId: string | undefined;
@@ -1090,6 +1095,14 @@ export function parseMessageContent(
         // the registry cannot parse yields no snapshot at all — the renderer
         // then shows the raw call instead of a list nothing vouches for.
         const pendingTool = toolTracker.getTool(block.tool_use_id);
+        const partialSearchError =
+          partialSearchId === block.tool_use_id &&
+          !pendingTool?.isMcpTool &&
+          (pendingTool?.toolName === "Grep" || pendingTool?.toolName === "Glob")
+            ? search.stoppedByMessage === true
+              ? "A new message interrupted the search. Results may be incomplete."
+              : "The search timed out. Results may be incomplete."
+            : undefined;
         const taskSnapshot =
           block.is_error || !isTaskListTool(pendingTool?.toolName)
             ? undefined
@@ -1100,9 +1113,9 @@ export function parseMessageContent(
         toolTracker.updateToolResult(block.tool_use_id, {
           ...applyToolResultBudget({
             output: block.is_error ? undefined : resultContent,
-            error: block.is_error ? resultContent : undefined,
+            error: block.is_error ? resultContent : partialSearchError,
           }),
-          state: block.is_error ? "failure" : "success",
+          state: block.is_error || partialSearchError ? "failure" : "success",
           taskSnapshot,
           // Prefer the record's own clock. Older emitters have none, so the
           // caller supplies one clock for this record and reuses it for the
@@ -1362,7 +1375,7 @@ export function correlatedBashToolResults(
 }
 
 /**
- * The id of the single Bash `tool_result` that `tool_use_result` can describe.
+ * The id of the single successful `tool_result` that `tool_use_result` can describe.
  *
  * `tool_use_result` is one flat object per message and never names the block it
  * belongs to, so it may only be read when the message carries exactly one
@@ -1371,10 +1384,7 @@ export function correlatedBashToolResults(
  * Bash result. A failed or malformed block disqualifies the whole message
  * rather than being skipped, which would silently promote some other block.
  */
-export function exclusiveBashToolResultId(
-  message: SDKUserMessage,
-  toolTracker: ToolTracker,
-): string | undefined {
+function exclusiveToolResultId(message: SDKUserMessage): string | undefined {
   const content = (message.message as { content?: unknown } | undefined)?.content;
   const toolUseIds: string[] = [];
   if (Array.isArray(content)) {
@@ -1395,7 +1405,15 @@ export function exclusiveBashToolResultId(
     }
   }
   if (toolUseIds.length !== 1) return undefined;
-  const only = toolUseIds[0]!;
+  return toolUseIds[0];
+}
+
+export function exclusiveBashToolResultId(
+  message: SDKUserMessage,
+  toolTracker: ToolTracker,
+): string | undefined {
+  const only = exclusiveToolResultId(message);
+  if (!only) return undefined;
   return toolTracker.getTool(only)?.toolName === "Bash" ? only : undefined;
 }
 

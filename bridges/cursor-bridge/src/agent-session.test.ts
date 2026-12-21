@@ -40,6 +40,10 @@ const created: Array<Record<string, unknown>> = [];
 const resumed: string[] = [];
 const resumedOptions: Array<Record<string, unknown>> = [];
 let storedRuns: Array<Record<string, unknown>> = [];
+/** A further page of stored runs, which the checkpoint fallback must refuse. */
+let storedRunsCursor: string | undefined;
+/** Makes the checkpoint read itself fail. */
+let checkpointFailure: Error | undefined;
 const deletedRunBatches: string[][] = [];
 let updatedAgent: Record<string, unknown> | undefined;
 const configuredStores: unknown[] = [];
@@ -81,7 +85,7 @@ class FakeJsonlLocalAgentStore {
   };
   readonly checkpoints = {};
   readonly runs = {
-    list: async () => ({ items: storedRuns, nextCursor: undefined }),
+    list: async () => ({ items: storedRuns, nextCursor: storedRunsCursor }),
     delete: async ({ filter }: { filter: { runIds: string[] } }) => {
       deletedRunBatches.push(filter.runIds);
     },
@@ -115,7 +119,12 @@ const createTestPlatform = async (options: Record<string, unknown>) => {
 
 let checkpointMessages: unknown[] = [];
 const testAgentShape = {
-  messages: { list: async () => checkpointMessages },
+  messages: {
+    list: async () => {
+      if (checkpointFailure) throw checkpointFailure;
+      return checkpointMessages;
+    },
+  },
   create: async (options: Record<string, unknown>) => {
     created.push(options);
     return fakeSdkAgent("created-agent");
@@ -225,6 +234,8 @@ beforeEach(async () => {
   resumed.length = 0;
   resumedOptions.length = 0;
   storedRuns = [];
+  storedRunsCursor = undefined;
+  checkpointFailure = undefined;
   checkpointMessages = [];
   deletedRunBatches.length = 0;
   updatedAgent = undefined;
@@ -2076,6 +2087,70 @@ describe("resumeSession", () => {
       ["30", "from stream"],
     ]);
     expect(state.messages.filter((m) => m.role === "assistant")).toHaveLength(5);
+  });
+
+  describe("a checkpoint fallback that cannot complete keeps the run steps and adds no prompt", () => {
+    const checkpoint = (startedAtMs: bigint, text: string) => ({
+      type: "user",
+      agent_id: "agent-1",
+      message: {
+        turn: { case: "agentConversationTurn", value: { userMessage: { startedAtMs, text } } },
+      },
+    });
+    function seedPromptlessRun() {
+      storedRuns = [{ agentId: "agent-1", runId: "10", startedAt: 10, endedAt: 19 }];
+      checkpointMessages = [checkpoint(12n, "original")];
+      runs = {
+        items: [
+          {
+            ...conversationRun([
+              {
+                type: "agentConversationTurn",
+                turn: { steps: [{ type: "assistantMessage", message: { text: "kept" } }] },
+              },
+            ]),
+            id: "10",
+            status: "finished",
+          },
+        ],
+      };
+    }
+    async function rebuilt() {
+      const state = await resumeSession("agent-1", undefined);
+      return {
+        users: state.messages.filter((m) => m.role === "user").map((m) => m.content),
+        assistants: state.messages.filter((m) => m.role === "assistant").map((m) => m.content),
+      };
+    }
+
+    test("the control: a complete read fills the prompt", async () => {
+      seedPromptlessRun();
+      expect(await rebuilt()).toEqual({ users: ["original"], assistants: ["kept"] });
+    });
+
+    test("a paginated run list", async () => {
+      seedPromptlessRun();
+      storedRunsCursor = "more";
+      expect(await rebuilt()).toEqual({ users: [], assistants: ["kept"] });
+    });
+
+    test("a failed checkpoint read", async () => {
+      seedPromptlessRun();
+      checkpointFailure = new Error("checkpoint unreadable");
+      expect(await rebuilt()).toEqual({ users: [], assistants: ["kept"] });
+    });
+
+    test("a checkpoint history longer than one read", async () => {
+      seedPromptlessRun();
+      checkpointMessages = Array.from({ length: 2001 }, () => checkpoint(12n, "original"));
+      expect(await rebuilt()).toEqual({ users: [], assistants: ["kept"] });
+    });
+
+    test("a prompt larger than one message may be", async () => {
+      seedPromptlessRun();
+      checkpointMessages = [checkpoint(12n, "x".repeat(2 * 1024 * 1024 + 1))];
+      expect(await rebuilt()).toEqual({ users: [], assistants: ["kept"] });
+    });
   });
 
   test("replays steered historic user messages from the conversation record", async () => {

@@ -38,6 +38,7 @@ import {
 import { assertOk, boundedJson, bridgeFetch } from "./transport.js";
 import { acpBridgeLabel, isAcpBridgeAgent } from "./bridge-agents.js";
 import { acpQuestionAnswerRequest } from "./acp-question-answer.js";
+import { renderedFileChanges, renderedFilePaths } from "./approval-file-changes.js";
 import type { HttpBridgeStateReads } from "./state-revision.js";
 import { acpRuleDetail, claudeRuleDetail, codexRuleDetail } from "../permission-rules/index.js";
 import { createLogger } from "@orkestrator/protocol/logger";
@@ -110,9 +111,6 @@ function forwardedMarkers(
     ...(toolHints ? { toolHints } : {}),
   };
 }
-
-const MAX_RENDERED_FILE_CHANGES = 48;
-const MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH = 256;
 
 /** One option preview, in characters; longer ones end in an ellipsis. */
 const CLAUDE_QUESTION_PREVIEW_MAX_LENGTH = 4_096;
@@ -398,9 +396,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
     const toolName = nonEmptyString(request.toolName);
     const command = nonEmptyString(request.command);
     const rawPaths = Array.isArray(request.paths) ? request.paths : [];
-    const paths = rawPaths
-      .slice(0, MAX_RENDERED_FILE_CHANGES)
-      .map((path) => truncatedText(path, "File", MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH));
+    const paths = renderedFilePaths(rawPaths);
     if (
       !toolName ||
       (kind === "command-approval" && !command) ||
@@ -485,23 +481,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
     const grantRoot = nonEmptyString(request.grantRoot);
     const networkHost = nonEmptyString(request.networkHost);
     const rawChanges = Array.isArray(request.changes) ? request.changes : [];
-    const changes = rawChanges.slice(0, MAX_RENDERED_FILE_CHANGES).map((rawChange) => {
-      const change = asRecord(rawChange);
-      const path = nonEmptyString(change?.path);
-      if (!change || !path) {
-        throw new ProviderUnavailableError("Bridge returned a malformed file change");
-      }
-      const changeKind = nonEmptyString(change.kind) ?? "update";
-      return truncatedText(
-        `${changeKind}: ${path}`,
-        "File change",
-        // A single change can show its entire path in the card body.
-        rawChanges.length === 1
-          ? AGENT_INTERACTION_LIMITS.maxFileChangePathLength + 16
-          : MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH,
-      );
-    });
-    const hiddenChangeCount = rawChanges.length - changes.length;
+    const { changes, hiddenChangeCount } = renderedFileChanges(rawChanges);
     const permissions = asRecord(request.permissions);
     const requestedPermissions = permissions
       ? [
@@ -609,9 +589,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       request.kind === "file-change" && Array.isArray(request.paths)
         ? request.paths.filter((path): path is string => nonEmptyString(path) !== null)
         : [];
-    const paths = rawPaths
-      .slice(0, MAX_RENDERED_FILE_CHANGES)
-      .map((path) => truncatedText(path, "File", MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH));
+    const paths = renderedFilePaths(rawPaths);
     const kind = command ? "command-approval" : paths.length > 0 ? "file-approval" : "permission";
     // One compact diff per change the bridge sent (Antigravity 1.5.22+ sends
     // one per hunk), bounded again here. Display only: whether the request may

@@ -19,6 +19,15 @@ import {
   type FollowableRun,
 } from "./prompt.js";
 import { newSessionState } from "./agent-session.js";
+import {
+  answerApproval,
+  approvalOptions,
+  approvalsBody,
+  denyApprovals,
+  hasApprovals,
+  holdApproval,
+} from "./approvals.js";
+import { PROMPT_TIMEOUT_MS } from "./config.js";
 import { publicActivity, publicContextUsage, publicRuntime } from "./public.js";
 import { IDLE_DETACH_MS, idleDetachDue } from "./idle-detach.js";
 import { CURSOR_RECONNECTING_NOTICE_ID } from "./runtime-notices.js";
@@ -2534,5 +2543,69 @@ describe("interruption rows", () => {
     broken.finish({ status: "error" });
     await failing;
     expect(interruptionRows(failed)).toEqual([]);
+  });
+});
+
+describe("parked approvals and the turn that owns them", () => {
+  const ask = {
+    id: "interactive-host",
+    sandbox: "none",
+    approvals: "ask",
+    projectResources: false,
+    networkAccess: "full",
+  } as const;
+  const shell = { kind: "shell", command: "echo hi", workingDirectory: "/workspace" } as const;
+
+  function askingSession(): SessionState {
+    const state = runningSession();
+    state.policy = ask;
+    state.turnStartedAt = Date.now();
+    return state;
+  }
+
+  test("a turn timeout records the pending cancel and denies what is parked", async () => {
+    const state = askingSession();
+    const { onToolApproval } = approvalOptions(state, state.promptSequence);
+    const decision = onToolApproval!(shell, { signal: new AbortController().signal });
+    expect(hasApprovals(state)).toBe(true);
+    const run = controlledRun();
+    const completion = followRun(state, run, state.promptSequence, { prompt: "x", images: [] }, 5);
+    await waitFor(() => run.cancels() === 1);
+    expect(state.pendingCancelPromptSequence).toBe(state.promptSequence);
+    expect(await decision).toMatchObject({ kind: "rejected" });
+    expect(hasApprovals(state)).toBe(false);
+    // Nothing new can park for a turn that is being cancelled.
+    expect(await onToolApproval!(shell, { signal: new AbortController().signal })).toMatchObject({
+      kind: "rejected",
+    });
+    run.finish();
+    await completion;
+  });
+
+  test("a callback from an earlier run is refused while a newer run is active", async () => {
+    const state = askingSession();
+    const { onToolApproval: earlier } = approvalOptions(state, state.promptSequence);
+    state.promptSequence += 1;
+    const { onToolApproval: current } = approvalOptions(state, state.promptSequence);
+    const signal = new AbortController();
+    expect(await earlier!(shell, { signal: signal.signal })).toMatchObject({ kind: "rejected" });
+    expect(hasApprovals(state)).toBe(false);
+    const parked = current!(shell, { signal: signal.signal });
+    expect(hasApprovals(state)).toBe(true);
+    denyApprovals(state);
+    expect(await parked).toMatchObject({ kind: "rejected" });
+  });
+
+  test("an approval at the turn limit cannot be held past it", async () => {
+    const state = askingSession();
+    // Fifty milliseconds of turn budget left: the request expires with the turn.
+    state.turnStartedAt = Date.now() - PROMPT_TIMEOUT_MS + 50;
+    const { onToolApproval } = approvalOptions(state, state.promptSequence);
+    const decision = onToolApproval!(shell, { signal: new AbortController().signal });
+    const [entry] = approvalsBody(state).approvals;
+    expect(entry!.expiresAt).toBeLessThanOrEqual(state.turnStartedAt + PROMPT_TIMEOUT_MS);
+    expect(holdApproval(state, entry!.approvalId, true).status).toBe("unavailable");
+    expect(await decision).toMatchObject({ kind: "rejected" });
+    expect(answerApproval(state, entry!.approvalId, true)).toBe("missing");
   });
 });

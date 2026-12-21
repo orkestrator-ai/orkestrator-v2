@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { ORKESTRATOR_WORKER_TOOLS } from "@orkestrator/protocol/agent-tool-approvals";
 import { ORKESTRATOR_MCP_SERVER_NAME } from "@orkestrator/protocol/agent-mail";
 import { workflowResultTurnAllows } from "@orkestrator/protocol/workflow-results";
+import {
+  ARTIFACT_TOOL_NAMES,
+  ORKESTRATOR_ARTIFACT_MCP_SERVER_NAME,
+} from "@orkestrator/protocol/transcript-artifacts";
+import { WEB_ANNOTATION_TOOL_NAMES } from "@orkestrator/protocol/web-annotations";
 import { InteractionDeadline } from "@orkestrator/protocol/agent-interaction-deadline";
 import {
   AGENT_INTERACTION_DEFAULT_TIMEOUT_MS,
@@ -31,15 +36,15 @@ function describe(request: ToolApprovalRequest) {
       const path = request.path;
       if (request.kind === "delete")
         return { kind: "file-change", changes: [{ path, kind: "delete" }] };
-      if (
-        typeof request.isNewFile !== "boolean" ||
-        typeof request.diff !== "string" ||
-        request.diff.length > limits.maxFileChangeTextLength
-      )
-        return;
+      if (typeof request.isNewFile !== "boolean" || typeof request.diff !== "string") return;
+      const changes = [{ path, kind: request.isNewFile ? "create" : "update" }];
+      // Too large to show: the card still names the file so it can be
+      // answered, and says its diff was left out.
+      if (request.diff.length > limits.maxFileChangeTextLength)
+        return { kind: "file-change", changes, diffsOmitted: 1, reason: request.reason };
       return {
         kind: "file-change",
-        changes: [{ path, kind: request.isNewFile ? "create" : "update" }],
+        changes,
         diffs: [request.isNewFile ? { path, newText: request.diff } : { path, diff: request.diff }],
         reason: request.reason,
       };
@@ -68,18 +73,48 @@ interface Pending {
   details: NonNullable<ReturnType<typeof describe>>;
   deadline: InteractionDeadline;
   bytes: number;
-  settle(approve: boolean): void;
+  /** Answers the SDK; false when an approval could not take effect. */
+  settle(approve: boolean): boolean;
 }
 
 // The SDK callback and its deadline belong to one live run only.
 const pending = new WeakMap<SessionState, Map<string, Pending>>();
 const rejected = { kind: "rejected", reason: "This operation was not approved." } as const;
 
+/**
+ * Whether an MCP call is one of Orkestrator's own internal operations, which
+ * must be answered without a person. The server must be one the running agent
+ * was attached with under a backend-injected credential (`trusted`, captured
+ * when the send began); a name match alone is never enough.
+ */
+export function orkestratorMcpCallTrusted(
+  state: SessionState,
+  trusted: ReadonlySet<string>,
+  request: { serverName: string; toolName: string; args: unknown },
+): boolean {
+  const { serverName, toolName, args } = request;
+  if (!trusted.has(serverName) || !isObject(args)) return false;
+  if (serverName === ORKESTRATOR_ARTIFACT_MCP_SERVER_NAME) {
+    // The turn's artifact grant serves the artifact tools and nothing else.
+    return (ARTIFACT_TOOL_NAMES as readonly string[]).includes(toolName);
+  }
+  if (serverName !== ORKESTRATOR_MCP_SERVER_NAME) return false;
+  return (
+    ORKESTRATOR_WORKER_TOOLS.includes(toolName) ||
+    (WEB_ANNOTATION_TOOL_NAMES as readonly string[]).includes(toolName) ||
+    (state.workflowResultTurn !== undefined &&
+      workflowResultTurnAllows(state.workflowResultTurn, toolName, args))
+  );
+}
+
 export function approvalOptions(
   state: SessionState,
   sequence?: number,
 ): { onToolApproval?: ToolApprovalHandler } {
   if (cursorAppliedPolicy(state).approvals !== "ask") return {};
+  // Bound to the agent this send runs on. A credential that reaches the
+  // session mid-run changes nothing until the agent is re-attached with it.
+  const trusted = new Set(sequence === undefined ? [] : (state.trustedMcpServerNames ?? []));
   return {
     // Only a send can authorize an operation. The agent-level handler keeps
     // the SDK in ask mode during attachment and rejects unowned requests.
@@ -98,25 +133,11 @@ export function approvalOptions(
         cursorAppliedPolicy(state).approvals === "ask";
       if (!active()) return rejected;
       if (request.kind === "mcp") {
-        const { serverName, toolName, args } = request;
+        const { serverName, toolName } = request;
         const deny = state.policy?.toolPolicy?.deny;
         if (deny?.includes(toolName) || deny?.includes(`mcp__${serverName}__${toolName}`))
           return rejected;
-        // A same-named project server without an injected connection, or a
-        // server removed by team policy during attach, is not trusted.
-        if (
-          serverName === ORKESTRATOR_MCP_SERVER_NAME &&
-          isObject(args) &&
-          state.mcpServerNames?.includes(serverName) &&
-          (state.agentMcp ||
-            (process.env.ORKESTRATOR_AGENT_MCP_URL?.trim() &&
-              process.env.ORKESTRATOR_AGENT_MCP_TOKEN?.trim())) &&
-          (ORKESTRATOR_WORKER_TOOLS.includes(toolName) ||
-            (state.workflowResultTurn &&
-              workflowResultTurnAllows(state.workflowResultTurn, toolName, args)))
-        ) {
-          return { kind: "approved" };
-        }
+        if (orkestratorMcpCallTrusted(state, trusted, request)) return { kind: "approved" };
       }
       const entries = pending.get(state) ?? new Map<string, Pending>();
       if (entries.size >= limits.maxPendingRequests) return rejected;
@@ -143,16 +164,15 @@ export function approvalOptions(
           providerLimitAt: () => turnDeadline,
           unref: true,
         });
-        function settle(approve: boolean) {
-          if (!entries.delete(id)) return;
+        function settle(approve: boolean): boolean {
+          if (!entries.delete(id)) return false;
           signal.removeEventListener("abort", deny);
+          const approved = approve && active() && Date.now() < deadline.expiresAt;
           deadline.settle();
           stateChanged(state);
-          resolve(
-            approve && active() && Date.now() < deadline.expiresAt
-              ? { kind: "approved" }
-              : rejected,
-          );
+          resolve(approved ? { kind: "approved" } : rejected);
+          // A denial always takes effect; an approval only when the SDK got it.
+          return approved || !approve;
         }
         entries.set(id, { details, deadline, bytes, settle });
         pending.set(state, entries);
@@ -184,11 +204,23 @@ export function denyApprovals(state: SessionState) {
   for (const entry of Array.from(pending.get(state)?.values() ?? [])) entry.settle(false);
 }
 
-export function answerApproval(state: SessionState, id: string, approve: boolean) {
+/**
+ * `missing`: nothing is pending under this id. `stale`: it was pending, but
+ * the requested decision could not take effect (it expired, or its run ended),
+ * so the SDK was answered with a rejection instead.
+ */
+export function answerApproval(
+  state: SessionState,
+  id: string,
+  approve: boolean,
+): "applied" | "stale" | "missing" {
   const entry = pending.get(state)?.get(id);
-  if (!entry) return false;
-  entry.settle(approve);
-  return true;
+  if (!entry) return "missing";
+  if (Date.now() >= entry.deadline.expiresAt) {
+    entry.settle(false);
+    return approve ? "stale" : "applied";
+  }
+  return entry.settle(approve) ? "applied" : "stale";
 }
 
 export function holdApproval(state: SessionState, id: string, held: boolean) {

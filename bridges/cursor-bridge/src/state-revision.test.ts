@@ -161,22 +161,42 @@ describe("the state revision moves with every state change", () => {
       for (const result of await Promise.all(decisions)) expect(result.kind).toBe("rejected");
       expect(approvalsBody(state).approvals).toEqual([]);
       const fresh = new AbortController();
-      const mail = {
-        kind: "mcp",
-        serverName: "orkestrator",
-        toolName: "send_message",
-        args: {},
-      } as const;
+      // A write whose diff is too large to show is still asked about, by path.
+      const large = approve(
+        { kind: "write", path: "big", isNewFile: false, diff: "x".repeat(70_000) },
+        fresh,
+      );
+      expect(approvalsBody(state).approvals).toMatchObject([
+        { kind: "file-change", changes: [{ path: "big", kind: "update" }], diffsOmitted: 1 },
+      ]);
+      const largeId = approvalsBody(state).approvals[0]!.approvalId;
+      expect((await post(`${base}/${largeId}`, { decision: "approve" })).status).toBe(200);
+      expect((await large).kind).toBe("approved");
+      // Past its deadline but before its timer ran: approving answers 409 and
+      // the SDK is told no, so the backend never reports it applied.
+      const late = approve(shell, fresh);
+      const lateId = approvalsBody(state).approvals[0]!.approvalId;
+      const realNow = Date.now;
+      const expiresAt = approvalsBody(state).approvals[0]!.expiresAt;
+      Date.now = () => expiresAt + 1;
+      try {
+        expect((await post(`${base}/${lateId}`, { decision: "approve" })).status).toBe(409);
+      } finally {
+        Date.now = realNow;
+      }
+      expect((await late).kind).toBe("rejected");
+      expect(approvalsBody(state).approvals).toEqual([]);
+      // Trust comes only from the attach (`approvals-mcp-trust.test.ts`): this
+      // fake attach injected nothing, so a same-named server still asks.
+      const spoof = new AbortController();
       state.agentMcp = { url: "http://localhost", token: "fixture" };
       state.mcpServerNames = ["orkestrator"];
-      expect((await approve(mail, fresh)).kind).toBe("approved");
-      const spoof = new AbortController();
-      const foreign = approve({ ...mail, serverName: "other" }, spoof);
-      state.mcpServerNames = [];
-      const blocked = approve(mail, spoof);
-      expect(approvalsBody(state).approvals).toHaveLength(2);
+      const blocked = approve(
+        { kind: "mcp", serverName: "orkestrator", toolName: "send_message", args: {} },
+        spoof,
+      );
+      expect(approvalsBody(state).approvals).toHaveLength(1);
       spoof.abort();
-      expect((await foreign).kind).toBe("rejected");
       expect((await blocked).kind).toBe("rejected");
       expect((await approve({ ...shell, command: "a".repeat(20000) }, fresh)).kind).toBe(
         "rejected",

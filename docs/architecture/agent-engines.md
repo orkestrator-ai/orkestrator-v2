@@ -1484,9 +1484,17 @@ network restriction it would hold are reported as unsandboxed with a note;
 Grok reports project resources as on, because its own folder trust decides;
 Cursor's `ask` policy routes SDK requests through `approvals.ts`. A sandboxed
 run asks about operations the sandbox would refuse. A run without a sandbox
-asks about each covered operation. Custom tools never ask. A pending request
+asks about each covered operation. Custom tools never ask. Orkestrator's own
+internal MCP tools (mail, goals, suborks, annotations, a workflow result, and
+the artifact tools on a turn's `orkestrator-artifacts` grant) are approved
+without a person only on a server the running agent was attached with under a
+backend-injected credential, recorded at attach and captured per send; a
+same-named project server, or a credential that arrives mid-run, is not
+trusted. A write whose diff is too large to show is asked about by path with
+`diffsOmitted`. A pending request
 appears on `/approvals`, reports waiting activity and moves the state revision.
-Cancellation, close, timeout and stale or malformed replies cannot grant access. Codex honours project
+Cancellation, close, timeout and stale or malformed replies cannot grant access;
+an approval that arrives after its deadline answers 409. Codex honours project
 resources off: every thread it starts, resumes or forks pins its cwd untrusted
 (a nested `projects` table in the thread config; Codex ignores a dotted
 `projects."<path>"` key there) and disables each repo-scope skill from

@@ -65,6 +65,7 @@ import {
   cursorUserMcpServerFilter,
   hostOrkestratorCustomTools,
   hostResearchCustomTools,
+  injectedMcpServerNames,
   mcpConnectionKey,
   retireMcpObservations,
   type AgentMcpConnection,
@@ -560,6 +561,12 @@ async function attach(state: SessionState): Promise<SDKAgent> {
     ...(research?.serverNames ?? []),
     ...(skills ? [COORDINATOR_SKILLS_SERVER] : []),
   ];
+  // Trust is bound to what this agent actually receives: a project server that
+  // shares the reserved name without the injected credential is not trusted,
+  // even if a credential arrives later in the run.
+  state.trustedMcpServerNames = hosted
+    ? ["orkestrator"]
+    : injectedMcpServerNames(state.agentMcp).filter((name) => httpMcpServerNames.includes(name));
   state.attachedMcpKey = mcpConnectionKey(state.agentMcp);
   const settingSources = cursorSettingSources(policy, {
     readOnly,
@@ -738,6 +745,11 @@ function withoutInlineMcpServers(
   if (state.mcpServerNames) {
     state.mcpServerNames = state.mcpServerNames.filter((name) => !names.includes(name));
   }
+  if (state.trustedMcpServerNames) {
+    state.trustedMcpServerNames = state.trustedMcpServerNames.filter(
+      (name) => !names.includes(name),
+    );
+  }
 }
 
 /**
@@ -792,6 +804,7 @@ export async function detachAgent(state: SessionState): Promise<void> {
   // `/status` reports the agent as detached (`runtime.state`).
   if (agent) stateChanged(state);
   state.attachedMcpKey = undefined;
+  state.trustedMcpServerNames = undefined;
   attachedConfigKeys.delete(state);
   attachedConfigRevisions.delete(state);
   state.workspaceWarmRelease = undefined;

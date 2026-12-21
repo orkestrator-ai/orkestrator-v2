@@ -768,8 +768,17 @@ async function routeSession(
       answerApproval(state, subject, false);
       throw error;
     });
-    if (!answerApproval(state, subject, !clientSignal.aborted && body.decision === "approve")) {
+    const answered = answerApproval(
+      state,
+      subject,
+      !clientSignal.aborted && body.decision === "approve",
+    );
+    if (answered === "missing") {
       return json(response, 404, { error: "Approval is no longer pending" });
+    }
+    // Expired or its run ended: the SDK was told no, so the approval did not apply.
+    if (answered === "stale") {
+      return json(response, 409, { error: "Approval expired before it could be applied" });
     }
     return json(response, 200, { resolved: true });
   }

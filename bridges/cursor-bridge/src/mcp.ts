@@ -132,6 +132,21 @@ export function cursorSettingSources(
 }
 
 /**
+ * The servers `cursorMcpServers` fills from the backend's own credentials:
+ * Orkestrator's agent tools (tab connection, or the process environment) and
+ * a workflow turn's artifact grant. Only these may be trusted by name; any
+ * other entry, however it is named, came from a settings file.
+ */
+export function injectedMcpServerNames(agentMcp?: AgentMcpConnection): string[] {
+  const url = agentMcp?.url.trim() || process.env.ORKESTRATOR_AGENT_MCP_URL?.trim();
+  const token = agentMcp?.token.trim() || process.env.ORKESTRATOR_AGENT_MCP_TOKEN?.trim();
+  return [
+    ...(url && token ? [AGENT_MCP_SERVER] : []),
+    ...(agentMcp && agentMcp.artifacts?.token ? [ORKESTRATOR_ARTIFACT_MCP_SERVER_NAME] : []),
+  ];
+}
+
+/**
  * Resolve the MCP launch set handed to Cursor's SDK.
  *
  * Project configuration (`.cursor/mcp.json`) is read only when the session's

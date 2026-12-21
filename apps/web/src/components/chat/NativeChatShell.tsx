@@ -10,6 +10,7 @@ import {
 } from "@/components/projects/coordinator-action-cards";
 import {
   Children,
+  useContext,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -32,6 +33,9 @@ import {
   type TranscriptListScrollProps,
 } from "@/components/chat/VirtualizedMessageList";
 import type { NativeMessageProps } from "@/components/chat/NativeMessage.shared";
+import { ConversationPreviewContext, type PreviewRow } from "./ConversationBoundary";
+import { MessageRenderBoundary, messageRenderResetKey } from "./MessageRenderBoundary";
+import { userPromptPresentation } from "@/lib/chat/user-prompt-display";
 import { NativeMessage } from "@/components/chat/NativeMessage";
 import { TranscriptPromptNavigator } from "@/components/chat/TranscriptPromptNavigator";
 import { useChatColumnShiftStyle } from "@/components/chat/chat-column-shift";
@@ -39,13 +43,53 @@ import { getNativeMessageSearchText } from "@/components/chat/native-message-sea
 import { formatElapsed } from "@/lib/format-elapsed";
 import { AgentTurnStatusRow } from "@/components/chat/AgentTurnStatusRow";
 import type { NativeMessage as NativeMessageType } from "@/lib/chat/native-message-types";
-import type {
-  NativeAgentAsyncQuestionResponse,
-  NativeAgentToolDetails,
+import {
+  isNativeInlineErrorMessageId,
+  type NativeAgentAsyncQuestionResponse,
+  type NativeAgentToolDetails,
 } from "@orkestrator/protocol/native-agent";
 import { findPreviousNativeMessage } from "@/lib/chat/native-message-adapters";
 import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
 import type { ConversationTargetHighlight } from "@/lib/transcript-scroll/conversation-target-highlight";
+
+// The recovery view must work without the rich renderers, tool payloads,
+// or interactive controls. Keep the same prompt filtering as a text bubble.
+// Inline error rows are assistant-shaped but carry provider diagnostics that
+// the live view collapses into a failure alert; the fallback labels every
+// non-user row as a reply, so it leaves them out rather than print them as one.
+function recentText(messages: readonly NativeMessageType[]): PreviewRow[] {
+  const rows: PreviewRow[] = [];
+  for (const message of messages) {
+    try {
+      if (
+        message.role === "system" ||
+        message.peerMail ||
+        message.goalTurn ||
+        isNativeInlineErrorMessageId(message.id)
+      )
+        continue;
+      const parts = message.parts.filter((part) => part.type === "text");
+      const source = parts.length
+        ? parts.map((part) => part.content).join("\n\n")
+        : message.parts.length === 0
+          ? message.content
+          : "";
+      if (!source) continue;
+      const text =
+        message.role === "user"
+          ? userPromptPresentation(source, message.promptPresentation).displayText
+          : source;
+      if (text.trim())
+        rows.push({
+          role: message.role,
+          text: text.length > 4000 ? text.slice(0, 4000) + "…" : text,
+        });
+    } catch {
+      // A malformed message must not take down the fallback as well.
+    }
+  }
+  return rows;
+}
 
 export type NativeConnectionState = "connecting" | "connected" | "error";
 
@@ -222,6 +266,19 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
   conversationHighlight?: ConversationTargetHighlight | null;
 }
 
+// Resolve actions inside the row boundary too. A failed action builder
+// should not throw from the virtual list's itemContent callback.
+function LiveMessage<T extends NativeMessageType>({
+  messageActions,
+  message,
+  ...props
+}: Omit<NativeMessageProps, "message" | "actions"> & {
+  message: T;
+  messageActions?: (message: T) => ReactNode;
+}) {
+  return <NativeMessage {...props} message={message} actions={messageActions?.(message)} />;
+}
+
 const messageItemKey = (_index: number, message: NativeMessageType) => message.id;
 
 /**
@@ -296,6 +353,12 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   onMarkCoordinatorAction,
   conversationHighlight = null,
 }: NativeChatShellProps<TMessage>) {
+  const remember = useContext(ConversationPreviewContext);
+  useLayoutEffect(() => {
+    if (!remember) return;
+    const tail = messages.slice(-40);
+    remember(() => recentText(tail));
+  }, [messages, remember]);
   const [visibleEnd, setVisibleEnd] = useState<number | null>(null);
   const loadedIds = useMemo(() => new Set(messages.map((message) => message.id)), [messages]);
   const derivedActionCards = useMemo(
@@ -449,22 +512,30 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   // for any other reason does not render the visible rows again.
   const renderMessage = useCallback(
     (_index: number, message: TMessage, previous: TMessage | null) => (
-      <NativeMessage
-        message={message}
-        previousMessage={previous}
-        assistantLabel={agentLabel}
-        containerId={containerId}
-        agentExpansionScope={agentExpansionScope}
-        actions={previewingTranscript ? undefined : messageActions?.(message)}
-        resolveModelLabel={resolveModelLabel}
-        loadToolDetails={previewingTranscript ? undefined : loadToolDetails}
-        stopBackgroundTask={previewingTranscript ? undefined : stopBackgroundTask}
-        asyncQuestionResponses={asyncQuestionResponses}
-        asyncQuestionResponsesCurrent={asyncQuestionResponsesCurrent}
-        dismissAsyncQuestion={previewingTranscript ? undefined : dismissAsyncQuestion}
-        respondToAsyncQuestion={previewingTranscript ? undefined : respondToAsyncQuestion}
-        platform={platform}
-      />
+      // TranscriptRowIdentity preserves unchanged live rows. A replacement,
+      // even a same-length correction, should retry just this row. A saved
+      // transcript preview is decoded afresh each time and skips that
+      // stabilization, so it retries only when the row's content moves.
+      <MessageRenderBoundary
+        resetKey={previewingTranscript ? messageRenderResetKey(message) : message}
+      >
+        <LiveMessage
+          message={message}
+          previousMessage={previous}
+          assistantLabel={agentLabel}
+          containerId={containerId}
+          agentExpansionScope={agentExpansionScope}
+          messageActions={previewingTranscript ? undefined : messageActions}
+          resolveModelLabel={resolveModelLabel}
+          loadToolDetails={previewingTranscript ? undefined : loadToolDetails}
+          stopBackgroundTask={previewingTranscript ? undefined : stopBackgroundTask}
+          asyncQuestionResponses={asyncQuestionResponses}
+          asyncQuestionResponsesCurrent={asyncQuestionResponsesCurrent}
+          dismissAsyncQuestion={previewingTranscript ? undefined : dismissAsyncQuestion}
+          respondToAsyncQuestion={previewingTranscript ? undefined : respondToAsyncQuestion}
+          platform={platform}
+        />
+      </MessageRenderBoundary>
     ),
     [
       agentExpansionScope,

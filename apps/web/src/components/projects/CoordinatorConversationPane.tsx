@@ -12,7 +12,7 @@ import {
   type CoordinatorSnapshot,
 } from "@orkestrator/protocol/coordinator";
 import { AgentMailBanner } from "@/components/agent-mail/AgentMailBanner";
-import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
+import { ConversationBoundary } from "@/components/chat/ConversationBoundary";
 import { LazyAgentNativeTab } from "@/components/native-agent/LazyAgentNativeTab";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,6 +20,7 @@ import {
   FloatingNoticeLayer,
   TRANSCRIPT_COLUMN_REM,
 } from "@/components/ui/floating-notice";
+import { createSessionKey } from "@/lib/utils";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { useConfigStore } from "@/stores";
 import type { AgentPlatformBadge } from "@/components/chat/AgentModelPicker";
@@ -282,14 +283,14 @@ export function CoordinatorConversationPane({
           deliveryHeldReason={heldReason}
         />
         <div className="relative min-h-0 flex-1">
-          <LazyLoadBoundary
+          <ConversationBoundary
+            sessionKey={createSessionKey(data.environmentId, conversation.tabId)}
             loadingFallback={
               <div role="status" className="grid h-full place-items-center">
                 <Loader2 className="size-6 animate-spin text-muted-foreground" aria-hidden="true" />
                 <span className="sr-only">Loading conversation</span>
               </div>
             }
-            renderError={(details) => <LazyLoadInlineErrorFallback {...details} />}
           >
             <LazyAgentNativeTab
               tabId={conversation.tabId}
@@ -345,7 +346,7 @@ export function CoordinatorConversationPane({
                   }
                 : {})}
             />
-          </LazyLoadBoundary>
+          </ConversationBoundary>
         </div>
       </FloatingNoticeLayer>
     </div>

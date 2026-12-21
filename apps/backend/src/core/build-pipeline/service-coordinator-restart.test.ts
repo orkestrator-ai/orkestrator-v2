@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { failedStepTarget } from "./restart-targets.js";
 import { isCancelledBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
+import { CLAUDE_FALLBACK_MODEL_CATALOG } from "@orkestrator/protocol/claude-model-catalog";
 import type { BuildPipelineService } from "./service.js";
 import type { StorageService } from "../storage/service.js";
 import { TEST_ADDRESS_FINDINGS_RESULT, TEST_REVIEW_PREPARATION } from "./test-fixtures.js";
@@ -69,6 +70,11 @@ const failCurrentStep = (storage: StorageService, id: string, error: string) =>
     snapshot.error = error;
     snapshot.phase = "failed";
   });
+
+/** The release the `sonnet` alias resolves to in the shipped Claude catalogue. */
+const SONNET_RELEASE = CLAUDE_FALLBACK_MODEL_CATALOG.find(
+  (model) => model.id === "sonnet",
+)!.resolvedModel;
 
 describe("restart_build_pipeline_step at the service", () => {
   test("restarts the Fix a pipeline failed in and keeps the earlier round", async () => {
@@ -237,11 +243,11 @@ test.each(["building", "reworking", "reviewing"] as const)(
         "durable-request",
       );
       expect(first.pipeline.sessions.at(-1)?.model).toBe(
-        phase === "reviewing" ? "claude-sonnet-5-5" : "sonnet",
+        phase === "reviewing" ? SONNET_RELEASE : "sonnet",
       );
       if (phase === "reviewing") expect(first.pipeline.steps?.review?.model).toBe("sonnet");
       expect(provider.created.at(-1)?.options).toMatchObject({
-        model: phase === "reviewing" ? "claude-sonnet-5-5" : "sonnet",
+        model: phase === "reviewing" ? SONNET_RELEASE : "sonnet",
       });
       for (const session of earlier)
         expect(first.pipeline.sessions.find((s) => s.sessionKey === session.sessionKey)).toEqual(

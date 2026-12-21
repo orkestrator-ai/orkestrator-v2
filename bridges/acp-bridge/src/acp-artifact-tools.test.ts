@@ -119,6 +119,31 @@ function settle(toolCallId: string, isError: boolean) {
   };
 }
 
+test("a wrapped remote shell call never puts typed or printed text in the transcript", () => {
+  const state = runningState();
+  const call = grokUseToolCall("shell-1", { action: "write", input: "marker-typed" });
+  applySessionUpdate(state, {
+    ...call,
+    title: "orkestrator__remote_shell",
+    rawInput: { ...call.rawInput, tool_name: "orkestrator__remote_shell" },
+  });
+  expect(JSON.stringify(state.messages)).not.toContain("marker");
+  applySessionUpdate(state, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "shell-1",
+    status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "marker-printed" } }],
+    rawOutput: { text: "marker-printed" },
+  });
+  // These messages are what the bridge saves to disk.
+  expect(JSON.stringify(state.messages)).not.toContain("marker");
+  expect(toolPart(state, "shell-1")).toMatchObject({
+    toolName: "orkestrator__remote_shell",
+    toolState: "success",
+    toolArgs: { action: "write", input: "[redacted]" },
+  });
+});
+
 describe("Grok use_tool artifact calls", () => {
   test("surface the wrapped tool's name and arguments", () => {
     const state = runningState();

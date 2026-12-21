@@ -64,6 +64,7 @@ export type CommandContext = {
       target: "host" | "container",
       tabId?: string,
       options?: { credentialsDisabled: true },
+      conversation?: string | null,
     ): AgentToolConnection;
     workflowResultConnection?(
       environmentId: string,

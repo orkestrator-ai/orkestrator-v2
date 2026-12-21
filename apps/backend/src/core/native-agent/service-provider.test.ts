@@ -1359,6 +1359,7 @@ describe("NativeAgentService", () => {
             "project-1",
             "tab-1",
             "host",
+            null,
           );
           expect(stub.createSession).toHaveBeenCalledWith(
             "build",

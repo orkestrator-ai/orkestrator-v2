@@ -192,6 +192,12 @@ export type AgentToolScope = {
   workflowResultBroker?: boolean;
   credentialsDisabled?: true;
   readOnlyTurn?: true;
+  /**
+   * The native conversation this credential belongs to: its provider session,
+   * null while that session is being created, absent for anything else (a
+   * terminal agent, a pipeline worker). See {@link AgentToolsServer.connection}.
+   */
+  conversation?: string | null;
 };
 
 type StoredCredential = AgentToolScope & {
@@ -1101,6 +1107,7 @@ async function createAgentToolServer(
       environmentId: scope.environmentId,
       projectId: scope.projectId,
       tabId: scope.tabId,
+      conversation: scope.conversation,
     };
     server.registerTool(
       "remote_shell",
@@ -1384,12 +1391,23 @@ export class AgentToolsServer {
     return this.port ?? null;
   }
 
+  /**
+   * The environment's or tab's own connection, cached until it is revoked.
+   *
+   * `conversation` is given for a native tab: its provider session, or null
+   * while one is being created. A tab outlives its conversations, so a
+   * credential handed to one must not work for the next. Asking for another
+   * conversation revokes the old credential and mints a new one. The one
+   * minted for a session's creation becomes that session's at its first
+   * dispatch, so the ordinary first prompt keeps the token it started with.
+   */
   connection(
     environmentId: string,
     projectId: string,
     target: "host" | "container",
     tabId?: string,
     options?: { credentialsDisabled: true },
+    conversation?: string | null,
   ): AgentToolConnection {
     if (!this.server || !this.port) throw new Error("Agent tools server is not running");
     const tabKey = tabId ? `${environmentId}\0${tabId}` : environmentId;
@@ -1399,11 +1417,22 @@ export class AgentToolsServer {
       this.revokeEnvironment(environmentId);
       credential = undefined;
     }
+    if (credential && tabId && credential.conversation !== conversation) {
+      const scope = this.scopesByDigest.get(credentialDigest(credential.token));
+      if (credential.conversation === null && conversation && scope) {
+        credential.conversation = scope.conversation = conversation;
+      } else {
+        this.credentialsByEnvironment.delete(credentialKey);
+        this.removeCredentialDigests(credential);
+        credential = undefined;
+      }
+    }
     if (!credential) {
       credential = {
         environmentId,
         projectId,
         ...(tabId ? { tabId } : {}),
+        ...(tabId && conversation !== undefined ? { conversation } : {}),
         ...options,
         token: mintAgentToolsToken(),
         readOnlyToken: mintAgentToolsToken(),
@@ -1413,6 +1442,7 @@ export class AgentToolsServer {
         environmentId,
         projectId,
         ...(tabId ? { tabId } : {}),
+        ...(tabId && conversation !== undefined ? { conversation } : {}),
         ...options,
       };
       this.scopesByDigest.set(credentialDigest(credential.token), scope);

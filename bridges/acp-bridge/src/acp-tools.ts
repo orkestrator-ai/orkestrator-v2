@@ -1,3 +1,4 @@
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import {
   MAX_ACTIVE_SUBAGENTS_PER_SESSION,
   MAX_CHILD_PARTS_PER_CALL,
@@ -537,6 +538,15 @@ export function renderAcpToolSource(part: BridgeToolPart, source: AcpToolSourceS
   );
   setOptionalPartField(part, "toolDiff", diff);
   setOptionalPartField(part, "commandChanges", source.commandChanges);
+
+  // The source keeps the call for later frames, in memory only. The part is
+  // what is shown and saved.
+  const safe = redactRemoteShellPart(part);
+  if (safe !== part) {
+    for (const key of Object.keys(part))
+      if (!Object.hasOwn(safe, key)) delete (part as unknown as Record<string, unknown>)[key];
+    Object.assign(part, safe);
+  }
 }
 
 export function acpSubagentState(

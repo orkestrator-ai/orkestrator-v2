@@ -28,7 +28,50 @@ export type ShellAudit = {
   targetId: string;
   agent: string;
   outcome: string;
+  /** `machine`, or `container:<environment id>`. */
+  scope?: string;
+  /** Correlates one session's events across both machines; not its id. */
+  ref?: string;
+  /** Repeats of the same attempt folded into this event, the last at `lastAt`. */
+  count?: number;
+  lastAt?: number;
 };
+/** Attempts have their own budget, so a noisy agent cannot push out who had access. */
+const SHELL_AUDIT_ATTEMPTS = 100;
+const SHELL_AUDIT_ACCESS = 400;
+const SHELL_AUDIT_FOLD_MS = 60_000;
+const isShellAttempt = (event: ShellAudit) =>
+  event.outcome === "requested" || event.outcome === "refused";
+
+/** Appends one event in place, folding repeated attempts and trimming each budget. */
+export function appendShellAudit(events: ShellAudit[], entry: ShellAudit) {
+  const attempt = isShellAttempt(entry);
+  const repeated =
+    attempt &&
+    !entry.ref &&
+    events.findLast(
+      (event) =>
+        !event.ref &&
+        event.outcome === entry.outcome &&
+        event.sourceId === entry.sourceId &&
+        event.targetId === entry.targetId &&
+        event.agent === entry.agent &&
+        event.scope === entry.scope &&
+        entry.at - event.at < SHELL_AUDIT_FOLD_MS,
+    );
+  if (repeated) {
+    repeated.count = (repeated.count ?? 1) + 1;
+    repeated.lastAt = entry.at;
+    return;
+  }
+  events.push(entry);
+  const limit = attempt ? SHELL_AUDIT_ATTEMPTS : SHELL_AUDIT_ACCESS;
+  if (events.filter((event) => isShellAttempt(event) === attempt).length > limit)
+    events.splice(
+      events.findIndex((event) => isShellAttempt(event) === attempt),
+      1,
+    );
+}
 const defaultPolicy = (): ShellPolicy => ({ mode: "off", disabled: [], revision: 0 });
 
 const log = createLogger("storage");
@@ -109,10 +152,7 @@ export class NodesRepository {
     this.context.updateStore(
       this.shellAuditFile(),
       (): { events: ShellAudit[] } => ({ events: [] }),
-      (current) => {
-        current.events.push(entry);
-        if (current.events.length > 500) current.events.splice(0, current.events.length - 500);
-      },
+      (current) => appendShellAudit(current.events, entry),
     );
   }
   private nodeRegistryFile(): string {

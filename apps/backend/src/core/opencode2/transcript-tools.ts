@@ -14,6 +14,7 @@
  * mid-turn). Bodies are bounded like the 1.x display read (200 kB per value);
  * the projection moves them behind detail references.
  */
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { redactArtifactGrantArgs } from "@orkestrator/protocol/transcript-artifacts";
 import { toolDiffFromOpenCodeToolState } from "@orkestrator/protocol/tool-diff";
 import { asRecord, nonEmptyString } from "../agent-provider-runtime.js";
@@ -211,10 +212,10 @@ export function openCode2ToolPart(raw: unknown): Record<string, unknown> | null 
       output: toolOutput,
     }) as Record<string, unknown> | undefined,
   );
-  return {
+  return redactRemoteShellPart<Record<string, unknown>>({
     type: "tool-invocation",
     content: toolName,
     ...common,
     ...(toolDiff ? { toolDiff } : {}),
-  };
+  });
 }

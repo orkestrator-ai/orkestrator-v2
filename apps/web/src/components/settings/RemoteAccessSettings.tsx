@@ -47,7 +47,9 @@ function AccessPanel({ machine, name }: { machine?: BackendId; name: string | nu
             ? view
               ? "Connection lost. These settings may be out of date."
               : "Remote access unavailable. Check the connection and both app versions."
-            : "Could not confirm this change. Check the current settings."}
+            : failure?.action === "terminate"
+              ? "Could not confirm that the shell stopped. Check Active sessions on both machines."
+              : "Could not confirm this change. Check the current settings."}
           <Button variant="outline" size="sm" onClick={refresh}>
             Refresh
           </Button>
@@ -154,6 +156,11 @@ function AccessPanel({ machine, name }: { machine?: BackendId; name: string | nu
                     <div>{row.agent}</div>
                     <div>{row.scope}</div>
                     <div>Started {new Date(row.startedAt).toLocaleString()}</div>
+                    {row.state === "closing" && (
+                      <div className="text-amber-400">
+                        Access has ended, but the process is not confirmed stopped.
+                      </div>
+                    )}
                   </div>
                   <Button
                     size="sm"
@@ -161,7 +168,7 @@ function AccessPanel({ machine, name }: { machine?: BackendId; name: string | nu
                     disabled={saving}
                     onClick={() => void change({ action: "terminate", id: row.id })}
                   >
-                    Terminate
+                    {row.state === "closing" ? "Retry stop" : "Terminate"}
                   </Button>
                 </div>
               ))

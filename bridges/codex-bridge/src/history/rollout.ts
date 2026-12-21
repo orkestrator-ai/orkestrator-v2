@@ -11,6 +11,7 @@
  * disk, so full reads cost ~5.3GB of retained heap against a 1.6GB Codex home.
  * Full reads are reserved for hydrating one specific thread.
  */
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { createHash } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -1064,14 +1065,14 @@ function createPersistedToolParts(
     parsedPatchParts.length > 0
       ? parsedPatchParts
       : [
-          {
+          redactRemoteShellPart<NormalizedPart>({
             type: "tool-invocation",
             content: toolName,
             toolName,
             toolArgs: normalizeTranscriptToolArgs(toolName, rawArgs),
             toolState,
             toolTitle: toolName,
-          },
+          }),
         ];
   const parts = callId ? builtParts.map((part) => ({ ...part, toolUseId: callId })) : builtParts;
 

@@ -1,3 +1,4 @@
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
 import * as shared from "./service-shared.js";
@@ -547,7 +548,8 @@ export class NativeAgentProjectionParts {
     settled = false,
   ): unknown {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
-    const part = raw as Record<string, unknown>;
+    // Before any detail is cached: a shell's content must not become one.
+    const part = redactRemoteShellPart(raw as Record<string, unknown>);
     const projected: Record<string, unknown> = { ...part };
     // A summary locator is provider-internal: it becomes a session-scoped
     // backend reference here and never reaches a renderer.

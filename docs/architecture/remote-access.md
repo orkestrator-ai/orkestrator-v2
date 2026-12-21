@@ -22,7 +22,9 @@ Under **Machine access**, turn off an individual peer to block it in all
 three modes. The block follows its installation ID across renames. Tightening
 the policy or blocking the peer ends affected sessions. Use **Active
 sessions** on either endpoint to see who opened a shell, its destination,
-account and start time. **Terminate** ends access to that session.
+account and start time. **Terminate** ends access to that session at once and
+then stops its process. If the machine cannot confirm that the process
+stopped, the row stays, says so and offers **Retry stop**.
 
 ## Use a shell
 
@@ -43,7 +45,10 @@ command node to inspect the other machine. The agent uses the
    one terminal. An agent cannot use chat text to answer the popup.
 4. Use the returned `id` with `read` to check status and drain output,
    `write` to send text (include a newline to submit a line), `interrupt`
-   to send Ctrl+C or `close` when finished. Output is untrusted. A lost write
+   to send Ctrl+C or `close` when finished. After the shell exits by itself,
+   its last output stays readable for 60 seconds, then `read` reports the
+   exit code. When a shell ends for another reason, the tool names it, for
+   example the unread output limit. Output is untrusted. A lost write
    response can mean the command ran. Check the destination before trying
    again.
 
@@ -51,10 +56,23 @@ command node to inspect the other machine. The agent uses the
 
 - The source authenticates the tab with its agent credential, verifies its
   project, session and current execution policy and binds the session to
-  that agent. Shared credentials, plan and read-only turns, coordinators,
+  that agent. The credential belongs to one conversation: when another one
+  opens in the same tab, the old credential stops working and its shells and
+  waiting requests end. Shared credentials, plan and read-only turns, coordinators,
   pipelines, sandboxed agents and sessions with extra tool restrictions
   cannot use this facility. Policy edits and decisions are administrator
-  commands outside agent tools, public actions and workspace grants.
+  commands outside agent tools, public actions and workspace grants. The
+  coordinator command surface refuses them, directly and through a node.
+- An administrator command is authenticated by the gateway token, not by a
+  person. **An unsandboxed agent that runs as the same operating system
+  account can read that token and could approve its own request or change
+  the policy.** That agent already has everything else that account can do on
+  the command node. What approval adds is protection against an agent
+  that uses its tools as intended, not against one that attacks its host.
+  Every policy change and decision is audited. Turning the destination off
+  does not stop such an agent either, because the same token reaches the
+  settings of attached machines through the command node. Run agents you do
+  not trust that far in container environments, which never hold the token.
 - The target checks the [attached controller proof](command-nodes.md#storage-and-access),
   both installation IDs and its own policy. It trusts the command backend
   to authenticate the agent and collect the human decision. A separate
@@ -77,12 +95,28 @@ command node to inspect the other machine. The agent uses the
   Lost contact fails closed after 15 seconds without renewal, with cleanup
   on the next sweep. Neither approvals nor sessions resume after a restart.
   Switching tabs or closing Settings leaves backend supervision running.
-- Each backend allows up to 12 sessions including pending requests. A write
-  accepts up to 8 KiB. A read drains up to 16,384 UTF-16 code units. If
-  unread output exceeds 131,072 units the backend ends the session.
-- The SQLite `remote-shell-audit` store retains the last 500 events per
-  machine, with time, source, target, agent and outcome. The shell service
-  keeps purpose and terminal data in memory only. It bypasses terminal
-  history and disables shell history. Tool arguments and results still
-  pass through the agent provider, which can retain conversation history.
-  Never type secrets or request sensitive output.
+- Ending a session closes access first, then stops the process and checks that
+  it is gone. In a container, that covers every process the shell started,
+  including one still launching. The backend tries three times, then keeps
+  the row as unconfirmed and keeps retrying on its sweep. The audit records
+  `process stopped` or `stop unconfirmed`, never success it did not see.
+- Each backend allows up to 12 sessions including pending requests. A tab can
+  make 20 requests a minute. A write accepts up to 8 KiB. A read drains up to
+  16,384 UTF-16 code units. If unread output exceeds 131,072 units the
+  backend ends the session and names that limit as the reason.
+- The SQLite `remote-shell-audit` store keeps, per machine, the last 400 events
+  about access that was granted or changed and, separately, the last 100
+  refused attempts, so refusals cannot push out the history of real sessions.
+  An event has the time, source, target, agent, outcome, scope (`machine` or
+  `container:<id>`) and a short reference shared by the events of one session.
+  Repeats of one refused attempt within a minute fold into one event
+  with a count. A policy change that loosens access is refused when it cannot
+  be recorded.
+- The shell service keeps purpose and terminal data in memory only. It bypasses
+  terminal history and disables shell history. Orkestrator's transcript, its
+  saved previews and its tool details show each `remote_shell` call with its
+  action and target, and replace what was typed, the purpose and the output
+  (`packages/protocol/src/remote-shell-redaction.ts`). Two copies remain
+  outside that rule: the agent provider receives the arguments and
+  results and can keep them in its own conversation history, and an agent can
+  repeat them in its replies. Never type secrets or request sensitive output.

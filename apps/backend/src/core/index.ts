@@ -1641,7 +1641,13 @@ export class OrkestratorBackend {
             ...(input.policy ? { policy: input.policy } : {}),
           });
         },
-        resolveAgentToolConnection: async (environmentId, projectId, tabId, target) => {
+        resolveAgentToolConnection: async (
+          environmentId,
+          projectId,
+          tabId,
+          target,
+          conversation,
+        ) => {
           if (target === "container" && this.containerHostReachability) {
             const environment = await storage.getEnvironment(environmentId);
             if (!environment?.containerId) throw new Error("Container is unavailable");
@@ -1654,7 +1660,14 @@ export class OrkestratorBackend {
               this.agentTools.servicePort?.() ?? null,
             );
           }
-          return this.agentTools.connection(environmentId, projectId, target, tabId);
+          return this.agentTools.connection(
+            environmentId,
+            projectId,
+            target,
+            tabId,
+            undefined,
+            conversation,
+          );
         },
         artifactLedger,
         artifactDispatch,

@@ -1,131 +1,14 @@
-import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { RemoteShellMode, ShellExchange } from "@orkestrator/protocol/contract/domains/nodes";
-import { OrkestratorGateway } from "../../gateway.js";
+import type { ShellExchange } from "@orkestrator/protocol/contract/domains/nodes";
 import { AgentToolsServer } from "../agent-tools.js";
-import { registrarFrom } from "../commands/registry-contracts.js";
-import { registerNodeCommands } from "../commands/registry-nodes.js";
-import type { CommandHandler, CommandContext } from "../commands/context.js";
-import { createStorage, addEnvironment } from "../native-agent/service-projection-test-support.js";
-import { nativeAgentSessionStorageKey } from "../native-agent/session-key.js";
-import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
+import { addEnvironment } from "../native-agent/service-projection-test-support.js";
 import { readStoredValue } from "../storage/test-support.js";
-import { RemoteAccess } from "./remote-access.js";
+import { caller, clean, pair, policy, request, stopPairs } from "./remote-access-test-support.js";
 import { grantAdmits } from "./workspace-grant-test-support.js";
 import { isNodeRoutingExcludedCommand } from "./node-routing.js";
-import { stopTestNodeNetworks, TestNodeNetwork } from "./node-network-test-support.js";
 
-const clean: Array<() => Promise<unknown> | void> = [];
-afterEach(async () => {
-  for (const stop of clean.splice(0).reverse()) await stop();
-  await stopTestNodeNetworks();
-});
-const caller = { environmentId: "env-1", projectId: "project-1", tabId: "tab-1" };
-const request = {
-  action: "request",
-  targetId: "bk_leaf",
-  purpose: "Inspect test runtime",
-} as const;
-async function policy(service: RemoteAccess, mode: RemoteShellMode, disabled: string[] = []) {
-  const { nodeId, revision } = await service.view();
-  await service.manage({ nodeId, action: "policy", revision, mode, disabled });
-}
-async function pair() {
-  let clock = Date.now();
-  const dir = await mkdtemp(join(tmpdir(), "ork-shell-test-"));
-  clean.push(() => rm(dir, { recursive: true, force: true }));
-  const local = await createStorage(join(dir, "source"));
-  const remote = await createStorage(join(dir, "target"));
-  clean.push(
-    () => local.close(),
-    () => remote.close(),
-  );
-  await addEnvironment(local, { networkAccessMode: "full", worktreePath: dir });
-  for (const tab of ["tab-1", "tab-2", "plan"]) {
-    const logicalSessionKey = "env-env-1:" + tab;
-    await local.getOrCreateNativeAgentSession(
-      {
-        key: nativeAgentSessionStorageKey("env-1", "codex", logicalSessionKey),
-        logicalSessionKey,
-        environmentId: "env-1",
-        agent: "codex",
-        origin: "interactive-native",
-        owner: { kind: "environment", environmentId: "env-1", projectId: "project-1" },
-        policy: resolveNativeAgentExecutionPolicy(
-          { environmentType: "local", networkAccessMode: "full" },
-          "interactive-native",
-        ),
-        controls: { mode: tab === "plan" ? "plan" : "build" },
-      },
-      async () => "test-" + tab,
-    );
-  }
-  const network = new TestNodeNetwork();
-  const leaf = await network.add("leaf");
-  const target = new RemoteAccess(leaf.service, remote, () => clock);
-  const context = { nodes: leaf.service, remoteAccess: target, storage: remote } as CommandContext;
-  const commands = new Map<string, CommandHandler>();
-  registerNodeCommands(registrarFrom((key, handler) => commands.set(key, handler)));
-  const gateway = new OrkestratorGateway({
-    backend: {
-      invoke: async <T>(key: string, args = {}, invocation?: Parameters<CommandHandler>[2]) => {
-        const handler = commands.get(key);
-        if (!handler) throw unknownCommand(key, invocation?.domain);
-        return (await handler(args, context, invocation)) as T;
-      },
-      hasCommand: (key) => commands.has(key),
-      commandAccess: () => "internal",
-    },
-    dataDir: remote.getDataDir(),
-    rendererRoot: dir,
-    bindAddress: "127.0.0.1",
-    port: 0,
-    controlBindAddress: "127.0.0.1",
-    controlPort: 0,
-    allowNonTailscaleBind: true,
-  });
-  clean.push(
-    () => gateway.stop(),
-    () => target.dispose(),
-  );
-  const info = (await gateway.start())!;
-  leaf.token = info.token;
-  // Real gateway authentication and single invokes on loopback, fixture hello
-  // and event stream. The route has no SSH adapter or fallback.
-  const desk = await network.add("desk", {
-    forceRegistration: true,
-    extra: {
-      fetchImpl: (async (input, init) => {
-        if (String(input).endsWith("/invoke"))
-          return fetch(info.browserUrl + "__orkestrator/invoke", init);
-        return network.fetch(input, init);
-      }) as typeof fetch,
-    },
-  });
-  const node = await desk.service.addNode({
-    routes: [{ id: "route", kind: "https", enabled: true, origin: leaf.origin }],
-    token: info.token,
-  });
-  const link = desk.service.link(node.nodeId)!;
-  const source = new RemoteAccess(desk.service, local, () => clock);
-  clean.push(() => source.dispose());
-  const decide = (id: string, action: "approve" | "deny" | "terminate" = "approve") =>
-    source.manage({ nodeId: "bk_desk", action, id });
-  return {
-    source,
-    gatewayUrl: info.browserUrl + "__orkestrator/invoke",
-    target,
-    link,
-    local,
-    remote,
-    commands,
-    decide,
-    advance: (ms: number) => (clock += ms),
-  };
-}
+afterEach(stopPairs);
+
 test("both endpoints default off, either override vetoes always, stale settings and unsupported peers fail closed", async () => {
   const { source, target, commands } = await pair();
   expect((await source.view()).mode).toBe("off");
@@ -168,7 +51,12 @@ test("trusted approval cannot be reused, crossed between tabs, self-approved, or
   const id = await pending();
   await expect(source.manage({ nodeId: "bk_wrong", action: "approve", id })).rejects.toThrow();
   expect(
-    (await source.tool({ ...caller, tabId: "tab-2" }, { action: "read", id })).error,
+    (
+      await source.tool(
+        { ...caller, tabId: "tab-2", conversation: "test-tab-2" },
+        { action: "read", id },
+      )
+    ).error,
   ).toBeDefined();
   const results = await Promise.allSettled([decide(id), decide(id)]);
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
@@ -176,8 +64,12 @@ test("trusted approval cannot be reused, crossed between tabs, self-approved, or
   expect((await source.view(true)).sessions).toHaveLength(0);
   expect((await source.view()).sessions[0]?.purpose).toBeUndefined();
   expect(
-    (await source.tool({ ...caller, tabId: "tab-2" }, { action: "write", id, input: "ignored" }))
-      .error,
+    (
+      await source.tool(
+        { ...caller, tabId: "tab-2", conversation: "test-tab-2" },
+        { action: "write", id, input: "ignored" },
+      )
+    ).error,
   ).toBeDefined();
   await expect(decide(id)).rejects.toThrow();
   const who = { sourceId: "bk_desk", targetId: "bk_leaf", agent: "agent-1" };
@@ -236,7 +128,14 @@ test("agent MCP through authenticated node invokes to a real PTY, interrupt, clo
   server.setRemoteAccess(source);
   await server.start(0);
   clean.push(() => server.stop());
-  const { url, token, readOnlyToken } = server.connection("env-1", "project-1", "host", "tab-1");
+  const { url, token, readOnlyToken } = server.connection(
+    "env-1",
+    "project-1",
+    "host",
+    "tab-1",
+    undefined,
+    "test-tab-1",
+  );
   async function call(args: Record<string, unknown>, name = "remote_shell", credential = token) {
     const res = await fetch(url, {
       method: "POST",
@@ -266,19 +165,32 @@ test("agent MCP through authenticated node invokes to a real PTY, interrupt, clo
   }
   for (const key of ["get_remote_access", "manage_remote_access", "remote_shell_exchange"]) {
     expect(grantAdmits(key)).toBe(false);
-    const attempt = await fetch(gatewayUrl, {
-      method: "POST",
-      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-      body: JSON.stringify({ command: key, args: { action: "approve" } }),
-    });
-    expect(attempt.status).toBe(401);
-    await attempt.body?.cancel();
+    const args = { action: "approve" };
+    // Directly, and routed to another node; with an agent's credential, or none.
+    for (const body of [
+      { command: key, args },
+      { command: "invoke_on_node", args: { nodeId: "bk_leaf", command: key, args } },
+    ])
+      for (const credential of [token, readOnlyToken, undefined]) {
+        const attempt = await fetch(gatewayUrl, {
+          method: "POST",
+          headers: {
+            ...(credential ? { authorization: "Bearer " + credential } : {}),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        expect(attempt.status).toBe(401);
+        await attempt.body?.cancel();
+      }
     expect(await call({ action: "approve" }, key)).toBeUndefined();
   }
   expect(isNodeRoutingExcludedCommand("remote_shell_exchange")).toBe(true);
   expect(await call(request, "remote_shell", readOnlyToken)).toBeUndefined();
   expect(await call({ action: "approve" })).toBeUndefined();
-  expect((await source.tool({ ...caller, tabId: "plan" }, request)).error).toBeDefined();
+  expect(
+    (await source.tool({ ...caller, tabId: "plan", conversation: "test-plan" }, request)).error,
+  ).toBeDefined();
   expect(await call({ action: "policy", mode: "always" })).toBeUndefined();
   const result = await call(request);
   expect(result?.state).toBe("open");

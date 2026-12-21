@@ -13,7 +13,13 @@ export function useRemoteAccess(machine?: BackendId, pendingOnly = false) {
   const [error, setError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((n) => n + 1), []);
+  /** The change that could not be confirmed, until the user acts again. */
+  const [failure, setFailure] = useState<Omit<RemoteAccessChange, "nodeId"> | null>(null);
+  const reread = useCallback(() => setRevision((n) => n + 1), []);
+  const refresh = useCallback(() => {
+    setFailure(null);
+    reread();
+  }, [reread]);
   useEffect(() => {
     if (saving) return;
     let live = true;
@@ -39,19 +45,18 @@ export function useRemoteAccess(machine?: BackendId, pendingOnly = false) {
       clearTimeout(timer);
     };
   }, [machine, pendingOnly, saving, revision]);
-  const [failure, setFailure] = useState(false);
   const change = async (update: Omit<RemoteAccessChange, "nodeId">) => {
     if (!view || saving) return;
     setSaving(true);
-    setFailure(false);
+    setFailure(null);
     try {
       await remoteAccessApi(machine).manage_remote_access({ ...update, nodeId: view.nodeId });
       if (pendingOnly) setView(undefined);
     } catch {
-      setFailure(true);
+      setFailure(update);
     } finally {
       setSaving(false);
-      refresh();
+      reread();
     }
   };
   return { view, error, saving, change, refresh, failure };

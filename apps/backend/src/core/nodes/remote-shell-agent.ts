@@ -12,6 +12,8 @@ export interface ShellCaller {
   environmentId: string;
   projectId: string;
   tabId: string;
+  /** The provider session the credential was issued to; unset means none, so no shell. */
+  conversation?: string | null;
 }
 export interface ShellToolInput {
   action: "list" | "request" | "read" | "write" | "interrupt" | "close";

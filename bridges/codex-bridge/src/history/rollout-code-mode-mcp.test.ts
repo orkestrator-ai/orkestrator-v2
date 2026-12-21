@@ -243,6 +243,47 @@ describe("recorded code-mode MCP calls on reload", () => {
     });
   });
 
+  test("a remote shell call shows no typed or printed text, from its record, its cell or its source", async () => {
+    const args = { action: "write", id: "s", input: "marker-typed" };
+    const source = `text(await tools.mcp__orkestrator__remote_shell(${JSON.stringify(args)}));`;
+    const record = completedItem(3, {
+      type: "McpToolCall",
+      id: "item-shell",
+      server: "orkestrator",
+      tool: "remote_shell",
+      arguments: args,
+      status: "completed",
+      result: { content: [{ type: "text", text: "marker-printed" }] },
+      duration: { secs: 0, nanos: 0 },
+    });
+    // The extra command keeps the cell's own row on screen.
+    const cell = [
+      execCell(2, "cell-1", `${source}\nawait tools.exec_command({ cmd: "ls" });`),
+      execOutput(4, "cell-1", "marker-printed"),
+    ];
+    for (const records of [[cell[0]!, record, cell[1]!], cell]) {
+      clearTranscriptCache();
+      invalidateTranscriptCatalogCache();
+      const messages = await hydrate(THREAD, rollout(records));
+      expect(toolParts(messages).some((part) => part.toolName === "remote_shell")).toBe(true);
+      expect(JSON.stringify(messages)).not.toContain("marker");
+    }
+    const direct = await hydrate(
+      "direct-shell-thread",
+      rollout([
+        response(2, {
+          type: "function_call",
+          call_id: "call-1",
+          name: "mcp__orkestrator__remote_shell",
+          arguments: JSON.stringify(args),
+        }),
+        response(3, { type: "function_call_output", call_id: "call-1", output: "marker-printed" }),
+      ]).replaceAll(THREAD, "direct-shell-thread"),
+    );
+    expect(toolParts(direct)).toHaveLength(1);
+    expect(JSON.stringify(direct)).not.toContain("marker");
+  });
+
   test("the cell that only made the call gives way to it, as live, keeping one row per response", async () => {
     const messages = await hydrate(FIXTURE_THREAD, readFileSync(FIXTURE_PATH, "utf8"));
 

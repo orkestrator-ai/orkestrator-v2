@@ -15,7 +15,8 @@ const session = S.Struct({
   source: S.String,
   target: S.String,
   scope: S.String,
-  state: S.Literals(["pending", "open"]),
+  // `closing`: access has ended, but the process is not confirmed stopped.
+  state: S.Literals(["pending", "open", "closing"]),
   purpose: text,
   startedAt: S.Number,
   expiresAt: S.Number,
@@ -86,11 +87,22 @@ export const remoteShellExchangeCommand = defineCommand({
     input: text,
   }),
   result: S.Struct({
-    state: S.Literals(["pending", "open", "closed", "off", "disabled", "refused"]),
+    // `exited`: only unread output is left. `closing`: the stop is unconfirmed.
+    state: S.Literals([
+      "pending",
+      "open",
+      "exited",
+      "closing",
+      "closed",
+      "off",
+      "disabled",
+      "refused",
+    ]),
     id: text,
     scope: text,
     output: text,
-    expiresAt: S.optionalKey(S.Number),
+    reason: text,
+    exitCode: S.optionalKey(S.Int),
   }),
   critical: [],
 });

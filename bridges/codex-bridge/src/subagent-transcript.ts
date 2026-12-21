@@ -1,3 +1,4 @@
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import {
   moderationNoticeText,
   type NativeAgentModeration,
@@ -547,14 +548,14 @@ function createActionPart(
 ): TranscriptActionPart {
   const toolArgs = normalizeTranscriptToolArgs(toolName, rawArgs);
 
-  return {
+  return redactRemoteShellPart<TranscriptActionPart>({
     type: "tool-invocation",
     content: toolName,
     toolName,
     toolArgs,
     toolState: state,
     toolTitle: toolName,
-  };
+  });
 }
 
 /**
@@ -583,12 +584,12 @@ export function applyTranscriptToolOutput<
   const serializedOutput = stringifyTranscriptToolOutput(output);
   const nextState = state === null ? undefined : state;
 
-  return {
+  return redactRemoteShellPart({
     ...part,
     toolState: nextState,
     toolOutput: nextState === "failure" ? undefined : serializedOutput,
     toolError: nextState === "failure" ? (serializedOutput ?? "Tool failed") : undefined,
-  };
+  });
 }
 
 function isExplicitSubagentFailureEvent(eventType: string | undefined): boolean {

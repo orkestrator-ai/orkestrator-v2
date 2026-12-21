@@ -175,4 +175,4 @@ export { promptQueueMessageMatches } from "./prompt-queue-store.js";
 export { transferTarget } from "./prompt-transfer.js";
 export type { GitHubDelivery, GitHubIntent, GitHubTarget } from "./github-delivery.js";
 
-export type { ShellPolicy } from "./nodes.js";
+export type { ShellAudit, ShellPolicy } from "./nodes.js";

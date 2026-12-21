@@ -1801,6 +1801,7 @@ export class NativeAgentPromptDispatch {
           durable.owner.projectId,
           tabId,
           environment.environmentType === "local" ? "host" : "container",
+          durable.providerSessionId,
         );
       };
       let dispatchAgentMcp: ProviderSendOptions["agentMcp"];

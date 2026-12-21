@@ -12,6 +12,7 @@
  *  - It charges every byte it appends against the transcript budget, so a long
  *    turn is bounded by `boundTranscript` rather than by hope.
  */
+import { redactRemoteShellPart } from "@orkestrator/protocol/remote-shell-redaction";
 import { randomBytes } from "node:crypto";
 import {
   newContextGeneration,
@@ -1306,7 +1307,8 @@ export function replayNestedToolCalls(
         MAX_TOOL_TITLE_BYTES,
       );
     }
-    message.parts.push(part);
+    // `call.error` came from the record, not from the rendering above.
+    message.parts.push(redactRemoteShellPart(part));
   }
 }
 

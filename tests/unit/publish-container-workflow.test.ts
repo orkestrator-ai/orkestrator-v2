@@ -120,6 +120,21 @@ describe("portable worker publishing", () => {
     expect(promote.env).toMatchObject({ IMAGE: expect.any(String), DIGEST: expect.any(String) });
   });
 
+  test("a serialized job moves the Beta channel's tag, never for an alpha", () => {
+    const promote = worker.jobs["promote-beta"]!;
+    expect(promote.needs).toEqual(["prepare", "publish"]);
+    expect(promote.concurrency).toEqual({
+      group: "publish-worker-beta",
+      "cancel-in-progress": false,
+    });
+    expect(promote.if).toBe(
+      "needs.prepare.outputs.version != '' && !contains(needs.prepare.outputs.version, '-alpha')",
+    );
+    const run = promote.steps?.flatMap((step) => (step.run ? [step.run.trim()] : [])).join("\n");
+    expect(run).toBe("bash scripts/worker-release-tags.sh promote beta");
+    expect(promote.env).toMatchObject({ IMAGE: expect.any(String), DIGEST: expect.any(String) });
+  });
+
   test("only one serialized job moves latest, after the release's own tags exist", () => {
     for (const step of publish.steps ?? []) expect(step.run ?? "").not.toContain(":latest");
     const promote = worker.jobs["promote-latest"]!;
@@ -276,7 +291,14 @@ describe("worker tag promotion against a stub registry", () => {
         }).exitCode;
       expect(git("init", "-q")).toBe(0);
       expect(git("commit", "-q", "--allow-empty", "-m", "x")).toBe(0);
-      for (const tag of ["1.0.0", "v1.1.0", "1.2.0-beta.1", "worker-test-x", "3.0.0-rc.1"])
+      for (const tag of [
+        "1.0.0",
+        "v1.1.0",
+        "1.2.0-beta.1",
+        "1.3.0-alpha.1",
+        "worker-test-x",
+        "3.0.0-rc.1",
+      ])
         expect(git("tag", tag)).toBe(0);
       mkdirSync(path.join(stubDir, "published"), { recursive: true });
       writeFileSync(path.join(stubDir, "docker"), stub, { mode: 0o755 });
@@ -352,6 +374,25 @@ describe("worker tag promotion against a stub registry", () => {
       expect(run.moved).toEqual([]);
       run = promote("latest", "1.1.0", digest(2));
       expect(run.moved).toEqual(moveTo("latest", digest(2)));
+    });
+  });
+
+  test("beta takes beta and stable releases, and an alpha neither moves nor blocks it", () => {
+    withRegistry(({ promote, publish }) => {
+      publish("1.3.0-alpha.1", digest(4));
+      let run = promote("beta", "1.3.0-alpha.1", digest(4));
+      expect(run.code).toBe(0);
+      expect(run.moved).toEqual([]);
+      publish("1.1.0", digest(2));
+      run = promote("beta", "1.1.0", digest(2));
+      expect(run.out).toContain("Skipping 1.2.0-beta.1");
+      expect(run.moved).toEqual(moveTo("beta", digest(2)));
+      publish("1.2.0-beta.1", digest(3));
+      run = promote("beta", "1.2.0-beta.1", digest(3));
+      expect(run.moved).toEqual(moveTo("beta", digest(3)));
+      run = promote("beta", "1.1.0", digest(2));
+      expect(run.out).toContain("the newer worker 1.2.0-beta.1 is already published");
+      expect(run.moved).toEqual([]);
     });
   });
 

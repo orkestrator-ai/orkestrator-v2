@@ -204,6 +204,41 @@ jobs:
       - name: Promote only the newest published stable release
         run: bash scripts/worker-release-tags.sh promote latest
 
+  promote-beta:
+    name: Move beta to the newest beta or stable worker
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.version != '' && !contains(needs.prepare.outputs.version, '-alpha')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # One promotion at a time across every release: the newest-version check
+    # and the tag move happen while holding this lock, so a slower earlier
+    # release or a rerun of an old one never moves `beta` backwards.
+    concurrency:
+      group: publish-worker-beta
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # `ork-worker update` follows this tag on the Beta update channel.
+      - name: Promote only the newest published beta or stable release
+        run: bash scripts/worker-release-tags.sh promote beta
+
   promote-release:
     name: Move release to the newest worker including prereleases
     needs: [prepare, publish]

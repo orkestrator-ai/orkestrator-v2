@@ -28,7 +28,10 @@ limits_label=dev.orkestrator.worker-limits
 name=ork-worker
 # Holds the stopped old container while an update starts its replacement.
 previous=ork-worker-previous
+# Short administration steps on the volume, only while no worker runs on it.
+task=ork-worker-task
 volume=ork-worker-home
+command_file=$HOME/.local/bin/ork-worker
 milestone='Starting the backend. Run worker-login with docker exec -it to join the tailnet.'
 probing=no
 standard=skipped
@@ -44,6 +47,11 @@ worker_limits=
 locked=no
 work=
 replacement_logs=
+channel=
+release_version=
+full_updates=no
+update_id=
+incomplete=
 interactive=no
 ssh_enabled=false
 if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then interactive=yes; fi
@@ -93,6 +101,11 @@ log_tail() {
     case $line in
       'Rootless namespace check passed.'|'Private engine ran an isolated container.'|\
       'No inner cgroups. Set resource limits on the outer worker.'|\
+      'No saved Tailscale sign-in. Run ork-worker to sign in.'|\
+      'The saved Tailscale sign-in could not be used. Run ork-worker to sign in again.'|\
+      'No saved pairing. Run ork-worker to pair.'|\
+      'The saved pairing token could not be used. Run ork-worker to pair again.'|\
+      'Cannot save the sign-in and pairing on the worker volume. The next start needs them again.'|\
       "$milestone"|'A worker service exited. Stopping this session.') say "  $line" ;;
       *) say "  [filtered: $(classify "$line")]" ;;
     esac
@@ -299,7 +312,8 @@ take_lock() {
 
 cleanup() {
   if [ -n "$work" ]; then
-    rm -f "$work/status" "$work/profile" "$work/settings" "$work/pending"
+    rm -f "$work/status" "$work/profile" "$work/settings" "$work/pending" "$work/update" \
+      "$work/environments" "$work/command"
     rmdir "$work" 2>/dev/null || :
   fi
   if [ "$locked" = yes ] && [ "$(readlink "$lock" 2>/dev/null)" = "$$" ]; then rm -f "$lock"; fi
@@ -312,30 +326,151 @@ capture() {
   [ "$(cat "$work/status")" = 0 ]
 }
 
-pull_release() {
-  say 'Pulling the portable worker…'
-  # Read this pull's manifest digest, never the first RepoDigest of a
-  # possibly retagged local image. Keep just the small final status lines.
-  tag=release
-  if ! capture docker pull "$repo:$tag"; then
+# Read this pull's manifest digest, never the first RepoDigest of a possibly
+# retagged local image. Keep just the small final status lines.
+pull_tag() {
+  if ! capture docker pull "$repo:$1"; then
     reason=$(classify "$output")
-    # Bootstrap before the first release that publishes the moving tag.
-    if [ "$reason" != not-found ]; then
-      fail "Could not pull the worker from GHCR ($reason)."
-    fi
-    tag=2.42.1-beta
-    say "Release tag unavailable. Checking the bootstrap version $tag."
-    capture docker pull "$repo:$tag" ||
-      fail "Could not pull the bootstrap worker from GHCR ($(classify "$output"))."
+    return 1
   fi
   resolved=$(printf '%s\n' "$output" | awk '/^Digest: sha256:/ {print $2}')
   if ! valid_digest "$resolved" || ! quiet image inspect "$repo@$resolved"; then
     fail 'Docker could not verify the pulled worker digest.'
   fi
-  if [ "$tag" != release ] && [ -n "$owner" ] && [ "$resolved" != "$digest" ]; then
-    fail 'The release tag is unavailable. Keeping your current worker.'
+}
+
+# First setup has no update channel yet, so it takes the newest release.
+pull_release() {
+  say 'Pulling the portable worker…'
+  if ! pull_tag release; then
+    # Bootstrap before the first release that publishes the moving tag.
+    if [ "$reason" != not-found ]; then
+      fail "Could not pull the worker from GHCR ($reason)."
+    fi
+    say 'Release tag unavailable. Checking the bootstrap version 2.42.1-beta.'
+    pull_tag 2.42.1-beta || fail "Could not pull the bootstrap worker from GHCR ($reason)."
   fi
   say "Worker image: $repo@$resolved"
+}
+
+valid_version() {
+  printf '%s\n' "$1" | awk 'NR == 1 && length <= 64 &&
+    /^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)(\.[0-9]+)?)?$/ { ok = 1 } END { exit !(ok && NR == 1) }'
+}
+
+# The backend's own order: numeric, then alpha < beta < stable, with a bare
+# prerelease before its numbered successors.
+newer() {
+  printf '%s %s\n' "$1" "$2" | awk '
+    function key(text, out, parts, core, suffix) {
+      split(text, parts, "-")
+      split(parts[1], core, ".")
+      out[1] = core[1] + 0; out[2] = core[2] + 0; out[3] = core[3] + 0
+      out[4] = 2; out[5] = -1
+      if (parts[2] != "") {
+        split(parts[2], suffix, ".")
+        out[4] = (suffix[1] == "beta" ? 1 : 0)
+        if (suffix[2] != "") out[5] = suffix[2] + 0
+      }
+    }
+    { key($1, a); key($2, b)
+      for (i = 1; i <= 5; i++) if (a[i] != b[i]) exit !(a[i] > b[i])
+      exit 1 }'
+}
+
+# A channel also accepts every more stable release.
+allowed() {
+  case $channel:$1 in
+    unstable:*) return 0 ;;
+    *-alpha*) return 1 ;;
+    beta:*) return 0 ;;
+    *-*) return 1 ;;
+  esac
+  return 0
+}
+
+# What an image bundles, and whether it can activate that release and keep a
+# sign-in. Images from before full updates answer with their version only.
+read_release() {
+  release_version=
+  full_updates=no
+  answer=$(docker run --rm --pull=never --network none "$repo@$1" sh -c '
+    jq -r .version /opt/seed/node_modules/orkestrator/package.json
+    if [ -s /usr/local/share/ork-worker-command ]; then echo full-updates; fi
+  ' 2>/dev/null) || return 1
+  release_version=${answer%%
+*}
+  valid_version "$release_version" || return 1
+  case $answer in *'
+full-updates') full_updates=yes ;; esac
+}
+
+# One administration step at a time, and never beside a running worker.
+run_task() {
+  docker run --rm --pull=never --network none --name "$task" --label "$label=$owner" "$@"
+}
+
+admin_task() {
+  image=$1
+  shift
+  answer=$(run_task --mount "type=volume,src=$volume,dst=/home/bun" "$repo@$image" worker-admin "$@" 2>/dev/null)
+}
+
+# Settings live in the worker's own store. Read it directly: any release's
+# backend keeps it there, and it is readable while the backend is down. Only
+# one of the three channel names may leave the container.
+channel_query='
+  const { Database } = require("bun:sqlite"), { readlinkSync } = require("node:fs");
+  const data = process.env.HOME + "/worker";
+  const db = new Database(data + "/orkestrator.sqlite", { readonly: true });
+  db.run("PRAGMA busy_timeout = 5000");
+  const row = db.query("SELECT document FROM stores WHERE name = ?").get("host-maintenance");
+  const saved = JSON.parse(row.document).updateChannel;
+  // A host that never chose follows the release it runs, as its updater does.
+  const suffix = readlinkSync(data + "/backend/current").split("-").at(-1).split(".")[0];
+  console.log(saved ?? { alpha: "unstable", beta: "beta" }[suffix] ?? "stable");
+'
+read_channel() {
+  if [ "$state" = running ]; then
+    channel=$(docker exec -w /opt/seed "$id" bun --no-env-file -e "$channel_query" 2>/dev/null) || channel=
+  else
+    channel=$(run_task -w /opt/seed --mount "type=volume,src=$volume,dst=/home/bun" "$repo@$digest" \
+      bun --no-env-file -e "$channel_query" 2>/dev/null) || channel=
+  fi
+  case $channel in
+    stable) say 'Update channel: Stable.' ;;
+    beta) say 'Update channel: Beta.' ;;
+    unstable) say 'Update channel: Unstable.' ;;
+    *)
+      channel=stable
+      say "Could not read this machine's update channel. Checking Stable releases only." ;;
+  esac
+}
+
+# The moving tags name the newest release of each channel: latest (Stable),
+# beta (Beta and Stable) and release (all). A missing tag falls back to one
+# whose release the channel still accepts. Never trust a tag for that: check
+# the version inside the image.
+find_release() {
+  case $channel in
+    unstable) tags=release ;;
+    beta) tags='beta release latest' ;;
+    *) tags=latest ;;
+  esac
+  say 'Pulling the portable worker…'
+  for tag in $tags; do
+    if ! pull_tag "$tag"; then
+      [ "$reason" = not-found ] || fail "Could not pull the worker from GHCR ($reason)."
+      continue
+    fi
+    read_release "$resolved" || fail 'Could not read the release of the pulled worker image.'
+    if allowed "$release_version"; then
+      say "Newest worker release for this channel: $release_version ($repo@$resolved)"
+      return 0
+    fi
+    say "Skipping $release_version, which this update channel does not accept."
+  done
+  return 1
 }
 
 # Docker can silently discard unsupported flags. Check the kernel's values
@@ -503,24 +638,100 @@ matches_settings() {
     { [ -z "$worker_limits" ] || [ "$worker_limits" = "$cpu:$memory:$pids" ]; }
 }
 
-# An update that stopped before it finished leaves the old worker set aside.
-recover() {
-  inspect_named "$previous"
-  [ -n "$found_id" ] || return 0
-  aside=$found_id
-  inspect_worker
-  if [ -n "$id" ] && matches_settings; then
+# What an unfinished update was doing: "id old-digest new-digest version".
+# It exists from before the backend changes until the update is committed.
+read_update() {
+  update_id=
+  [ -f "$config/update" ] || return 1
+  read -r update_id update_from update_to update_version <"$config/update" || :
+  case $update_id in ''|*[!a-zA-Z0-9]*) update_id= ;; esac
+  if [ -z "$update_id" ] || ! valid_digest "$update_from" || ! valid_digest "$update_to" ||
+     ! valid_version "$update_version"; then
+    fail "The record of an unfinished update is damaged. Inspect $config/update before removing it."
+  fi
+}
+
+begin_update() {
+  update_id=${work##*.}
+  printf '%s %s %s %s\n' "$update_id" "$1" "$2" "$3" >"$work/update" &&
+    mv -f "$work/update" "$config/update"
+}
+
+# With no worker running: point the volume back at the backend release from
+# before this update. Repeating it is safe.
+restore_backend() {
+  quiet image inspect "$repo@$1" || quiet pull "$repo@$1" || return 1
+  admin_task "$1" restore "$update_id" || return 1
+  rm -f "$config/update"
+  update_id=
+}
+
+# Drop what only an unfinished update still needed. The seccomp policy and
+# this command belong to the committed image.
+settle_update() {
+  if [ "$mode" = relaxed ]; then
+    extract_profile || fail 'Could not extract the worker seccomp policy.'
+    keep_profile
+  fi
+  if [ "$digest" != "$update_to" ]; then
+    digest=$update_to
+    save_settings || fail 'Could not save worker settings.'
+  fi
+  if [ -n "$aside" ]; then
     quiet rm -f "$aside" || fail 'Could not remove the worker left by an interrupted update.'
+  fi
+  refresh_command || :
+  rm -f "$config/update"
+  update_id=
+  say "Finished an interrupted update to $update_version."
+}
+
+# Leave one worker, on either the old or the new release, whatever moment the
+# previous run stopped at.
+recover() {
+  inspect_named "$task"
+  if [ -n "$found_id" ]; then
+    quiet rm -f "$found_id" || fail 'Could not remove an unfinished administration step.'
+  fi
+  inspect_named "$previous"
+  aside=$found_id
+  updating=no
+  if read_update; then updating=yes; fi
+  if [ -z "$aside" ] && [ "$updating" = no ]; then return 0; fi
+  inspect_worker
+  if [ -z "$id" ] && [ "$state" != missing ]; then
+    fail 'Cannot verify ownership of ork-worker. Check for an existing container with that name.'
+  fi
+  if [ "$updating" = no ]; then
+    if [ -n "$id" ] && matches_settings; then
+      quiet rm -f "$aside" || fail 'Could not remove the worker left by an interrupted update.'
+      return 0
+    fi
+  elif [ "$update_from" != "$update_to" ] && [ "$digest" = "$update_to" ]; then
+    # Saving the new digest committed it. Only tidying up was left.
+    settle_update
+    return 0
+  elif [ -n "$id" ] && [ "$state" = running ] && [ "$worker_image" = "$repo@$update_to" ] &&
+       { [ -z "$worker_limits" ] || [ "$worker_limits" = "$cpu:$memory:$pids" ]; } &&
+       docker exec "$id" worker-admin ready 5 "$update_version" >/dev/null 2>&1; then
+    # The run stopped, but its update finished without it.
+    settle_update
     return 0
   fi
   if [ -n "$id" ]; then
-    quiet rm -f "$id" || fail 'Could not remove an unfinished replacement worker.'
-  elif [ "$state" != missing ]; then
-    fail 'Cannot verify ownership of ork-worker. Check for an existing container with that name.'
+    if [ -z "$aside" ] && [ "$worker_image" = "$repo@$digest" ]; then
+      quiet stop "$id" || fail 'Docker could not stop the worker.'
+    else
+      quiet rm -f "$id" || fail 'Could not remove an unfinished replacement worker.'
+    fi
   fi
-  quiet rename "$aside" "$name" || fail 'Could not restore the worker after an interrupted update.'
+  if [ "$updating" = yes ]; then
+    restore_backend "$update_to" || fail 'Could not restore the previous backend release. Run ork-worker to retry.'
+  fi
+  if [ -n "$aside" ]; then
+    quiet rename "$aside" "$name" || fail 'Could not restore the worker after an interrupted update.'
+  fi
   say 'Restored the previous worker after an interrupted update.'
-  inspect_worker
 }
 
 # Wait for this boot's own milestone. Never report an exited worker as started.
@@ -568,19 +779,168 @@ launch() {
   boot_ok || fail "$boot_error"
 }
 
-# Check the candidate first, keep the old container until its replacement has
-# booted, and restore it otherwise. The two never run on the volume together.
-update() {
-  pull_release
-  if [ "$resolved" = "$digest" ]; then
-    say 'The worker already uses the newest release.'
-    launch
-    return
+# Remember which container environments run, by ID, until they run again. The
+# private engine does not restart them by itself.
+record_environments() {
+  [ "$state" = running ] || return 0
+  if ! list=$(docker exec "$id" docker ps --filter label=environment-id \
+    --format '{{.Label "environment-id"}}' 2>/dev/null); then
+    say 'Could not list the running environments. Check them after this.'
+    return 0
   fi
-  replace_worker
+  # Keep those an interrupted run still owes, and accept only plain IDs.
+  if ! { if [ -f "$config/environments" ]; then cat "$config/environments"; fi; printf '%s\n' "$list"; } |
+      awk '/^[A-Za-z0-9_-]+$/ && length <= 100 && !seen[$0]++' >"$work/environments" ||
+     ! mv -f "$work/environments" "$config/environments"; then
+    fail 'Could not record the running environments.'
+  fi
 }
 
+restart_environments() {
+  [ -f "$config/environments" ] || return 0
+  if [ -s "$config/environments" ]; then
+    set --
+    while IFS= read -r environment; do set -- "$@" "$environment"; done <"$config/environments"
+    say "Starting the $# container environment(s) that were running…"
+    answer=$(docker exec "$id" worker-admin start-environments "$@" 2>/dev/null)
+    status=$?
+    case $status:$answer in
+      0:*) say 'Container environments are running again.' ;;
+      1:failed=*)
+        incomplete="${answer#failed=} of $# container environments did not start again. Start them in Orkestrator." ;;
+      # An image from before full updates has no such step.
+      126:*|127:*) say 'This release cannot start container environments again by itself. Start them in Orkestrator.' ;;
+      *) incomplete='Container environments that were running are stopped. Start them in Orkestrator.' ;;
+    esac
+  fi
+  rm -f "$config/environments"
+}
+
+# A new release may first download its agent tools. The launcher's own
+# evidence ends the wait early when the backend cannot start. Older images
+# have no such check: exec then reports a missing command.
+backend_ready() {
+  say 'Waiting for the worker backend. A new release may download agent tools first…'
+  docker exec "$id" worker-admin ready 1800 "$@" >/dev/null 2>&1
+  case $? in
+    0|126|127) return 0 ;;
+  esac
+  boot_error='The worker backend did not become ready.'
+  return 1
+}
+
+# Replace this command with the one in the verified image. The running shell
+# keeps reading the old file, which the rename leaves intact.
+refresh_command() {
+  docker run --rm --pull=never --network none "$repo@$digest" \
+    cat /usr/local/share/ork-worker-command >"$work/command" 2>/dev/null || return 1
+  # Only a complete launcher: marker first, its final call last.
+  # shellcheck disable=SC2016
+  last='main "$@"'
+  if [ "$(sed -n 2p "$work/command")" != '# Orkestrator portable worker launcher' ] ||
+     [ "$(tail -n 1 "$work/command")" != "$last" ] || ! sh -n "$work/command" 2>/dev/null; then
+    return 1
+  fi
+  if [ -e "$command_file" ]; then
+    grep -qxF '# Orkestrator portable worker launcher' "$command_file" || return 1
+    if cmp -s "$work/command" "$command_file"; then return 0; fi
+  fi
+  staged=$(mktemp "${command_file%/*}/.ork-worker.XXXXXXXX") || return 1
+  if cat "$work/command" >"$staged" && chmod 700 "$staged" && mv -f "$staged" "$command_file"; then
+    say 'Updated the ork-worker command.'
+    return 0
+  fi
+  rm -f "$staged"
+  return 1
+}
+
+# Bring the container, the backend and this command to one release. Each part
+# is compared on its own, so a run that finds one of them behind updates it.
+update() {
+  if [ "$state" = paused ]; then
+    quiet unpause "$id" || fail 'Docker could not resume the paused worker.'
+    inspect_worker
+  fi
+  ensure_image
+  read_release "$digest" || fail 'Could not read the release of the current worker image.'
+  current_version=$release_version
+  current_full=$full_updates
+  read_channel
+  if ! find_release; then
+    say 'No worker release is published for this channel yet. Keeping the current one.'
+    resolved=$digest
+  elif [ "$resolved" != "$digest" ] && newer "$current_version" "$release_version"; then
+    say "The worker container already runs $current_version. It is never downgraded."
+    resolved=$digest
+  elif [ "$resolved" = "$digest" ]; then
+    say 'The worker container already uses the newest release for this channel.'
+  fi
+  if [ "$resolved" = "$digest" ]; then
+    release_version=$current_version
+    full_updates=$current_full
+    launch
+    [ "$full_updates" = yes ] || return 0
+    update_backend
+  else
+    if [ "$full_updates" = no ]; then
+      say "$release_version predates full updates. Only the container changes. The backend keeps its own updater."
+    elif [ "$current_full" = no ]; then
+      say 'This worker has no saved sign-in. After this update it needs one last sign-in and pairing.'
+      say 'Later updates and restarts need neither.'
+    fi
+    replace_worker "$full_updates"
+    [ "$full_updates" = yes ] || return 0
+  fi
+  refresh_command ||
+    fail "The worker runs $release_version, but the ork-worker command could not be updated. Rerun ork-worker update."
+  if [ "$backend_version" = "$release_version" ]; then
+    say "The container, backend and ork-worker command are on $release_version."
+  else
+    say "The container and ork-worker command are on $release_version. The backend keeps $backend_version."
+  fi
+}
+
+read_backend() {
+  case $answer in backend=*) backend_version=${answer#backend=} ;; *) return 1 ;; esac
+  valid_version "$backend_version"
+}
+
+# The container is current. Activate its bundled release if the backend on
+# the volume is older, in the same container.
+update_backend() {
+  if ! answer=$(docker exec "$id" worker-admin backend 2>/dev/null) || ! read_backend; then
+    fail 'Could not read the release of the worker backend.'
+  fi
+  if ! newer "$release_version" "$backend_version"; then return; fi
+  if ! allowed "$release_version"; then
+    say "The backend stays on $backend_version: this update channel does not accept $release_version."
+    return
+  fi
+  say "Updating the backend from $backend_version to $release_version…"
+  before=$backend_version
+  record_environments
+  begin_update "$digest" "$digest" "$release_version" || fail 'Could not record the update.'
+  if quiet stop "$id" && admin_task "$digest" activate "$update_id" && read_backend &&
+     quiet start "$id" && boot_ok && backend_ready "$backend_version"; then
+    rm -f "$config/update"
+    update_id=
+    return
+  fi
+  inspect_worker
+  if [ -n "$id" ]; then replacement_logs=$(log_tail "$id"); fi
+  if [ -n "$id" ] && quiet stop "$id" && restore_backend "$digest" && quiet start "$id" && boot_ok; then
+    if backend_ready "$before"; then restart_environments; fi
+    [ -z "$incomplete" ] || say "$incomplete" >&2
+    fail "The backend did not start on $release_version. Restored $before."
+  fi
+  fail "The backend did not start on $release_version, and $before could not be restored. Run ork-worker to retry."
+}
+
+# Check the candidate first, keep the old container until its replacement and
+# its backend are ready, and restore both otherwise. The two never run on the
+# volume together. With "yes", the replacement's bundled backend goes with it.
 replace_worker() {
+  activate=$1
   current=$digest
   digest=$resolved
   if [ "$mode" = relaxed ] && [ "$digest" != "$current" ] && ! extract_profile; then
@@ -592,6 +952,7 @@ replace_worker() {
     seccomp=$profile
     fail "The new worker failed the $mode sandbox check (${result#failed-}). Keeping your current worker."
   fi
+  record_environments
   aside=
   if [ -n "$id" ]; then
     if ! quiet stop "$id"; then
@@ -606,31 +967,56 @@ replace_worker() {
     aside=$id
   fi
   state=missing
-  if create_worker && boot_ok; then
-    if save_settings; then
+  id=
+  failure_reason='The new worker did not start.'
+  backend_version=
+  if activate_backend && create_worker && boot_ok; then
+    # shellcheck disable=SC2086
+    if ! backend_ready $backend_version; then
+      failure_reason='The new worker backend did not become ready.'
+    elif save_settings; then
       if [ "$mode" = relaxed ] && [ "$digest" != "$current" ]; then keep_profile; fi
       if [ -n "$aside" ]; then quiet rm "$aside" || :; fi
+      rm -f "$config/update"
+      update_id=
       say "Updated the worker to $repo@$digest. CPUs=$cpu memory=$memory pids=$pids"
       return
+    else
+      failure_reason='Could not save worker settings.'
     fi
-    failure_reason='Could not save worker settings.'
-  else
-    failure_reason='The new worker did not start.'
   fi
   inspect_worker
   if [ -n "$id" ]; then
     replacement_logs=$(log_tail "$id")
     quiet rm -f "$id" || :
   fi
+  failed=$digest
   digest=$current
   seccomp=$profile
+  if [ -n "$update_id" ] && ! restore_backend "$failed"; then
+    fail "$failure_reason The previous backend release could not be restored. Run ork-worker to retry."
+  fi
   if [ -n "$aside" ]; then
     if quiet rename "$aside" "$name" && quiet start "$aside"; then
-      fail "$failure_reason Restored the previous worker."
+      # Limits are staged. The restored worker still has the saved ones.
+      load_settings || :
+      if boot_ok && backend_ready; then restart_environments; fi
+      [ -z "$incomplete" ] || say "$incomplete" >&2
+      advice=
+      if [ "${current_full:-yes}" = no ]; then advice=' Run ork-worker to sign in and pair again.'; fi
+      fail "$failure_reason Restored the previous worker.$advice"
     fi
     fail "$failure_reason The previous worker could not be restored. Run ork-worker to retry."
   fi
   fail "$failure_reason Your saved worker image was kept."
+}
+
+activate_backend() {
+  [ "$activate" = yes ] || return 0
+  begin_update "$current" "$digest" "$release_version" || return 1
+  if admin_task "$digest" activate "$update_id" && read_backend; then return 0; fi
+  failure_reason='The new backend release could not be installed.'
+  return 1
 }
 
 ssh_help() {
@@ -661,11 +1047,10 @@ configure_ssh() {
     running|created|exited|dead|missing) ;;
     *) fail 'Wait for the worker to be running or stopped before changing SSH.' ;;
   esac
-  work=$(mktemp -d "$config/run.XXXXXXXXXXXX") || fail 'Cannot stage worker settings.'
   ssh_enabled=$1
   save_settings || fail 'Could not save the SSH setting.'
   if [ "$state" != running ]; then
-    say "Tailscale SSH requested: $ssh_enabled. Takes effect at the next interactive worker sign-in."
+    say "Tailscale SSH requested: $ssh_enabled. Takes effect when the worker next starts."
     return
   fi
   # Change the owned daemon in place. Never re-pair, restart or recover a
@@ -680,6 +1065,79 @@ configure_ssh() {
   else
     say 'Tailscale SSH disabled.'
   fi
+}
+
+# A saved sign-in comes back with the worker, so apply the SSH choice, which
+# may have changed while it was stopped, and ask only for what is missing.
+finish() {
+  if [ -f "$config/environments" ]; then
+    backend_ready || fail "$boot_error"
+    restart_environments
+  fi
+  identity=$(docker exec "$id" worker-admin identity 2>/dev/null) || identity=
+  case $identity in
+    'signin=saved pairing='*|'signin=offline pairing='*)
+      # shellcheck disable=SC2016
+      docker exec "$id" sh -ec '
+        timeout 15 tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" set --ssh="$1"
+      ' worker-ssh "$ssh_enabled" >/dev/null 2>&1 ||
+        fail 'The worker started, but its Tailscale SSH setting was not confirmed. Run ork-worker to retry.' ;;
+  esac
+  case $identity in
+    'signin=saved pairing=saved')
+      say 'The worker kept its Tailscale sign-in and pairing. The command node reconnects by itself.'
+      say 'To pair another command node, run ork-worker pair.' ;;
+    'signin=offline pairing=saved')
+      say 'The worker kept its Tailscale sign-in and pairing, but Tailscale has not connected yet.'
+      say 'Check the network of this host if the command node does not reconnect.' ;;
+    *) pair ;;
+  esac
+  [ -z "$incomplete" ] || fail "$incomplete"
+}
+
+confirm_reset() {
+  say 'Reset removes the saved Tailscale sign-in and pairing token and restarts the worker, which'
+  say 'interrupts running agents. Command nodes lose access until you sign in and pair again.'
+  say 'Projects, settings and provider sign-ins stay.'
+  if [ "$1" = --yes ]; then return 0; fi
+  answer=
+  if [ "$interactive" = yes ]; then
+    printf 'Reset access to this worker? [y/N] '
+    IFS= read -r answer </dev/tty || answer=
+    say ''
+  fi
+  case $answer in y|Y|yes|YES|Yes) return 0 ;; esac
+  say 'Nothing was changed. Confirm in a terminal, or pass ork-worker reset --yes.'
+  return 1
+}
+
+# The request outlives an interruption: the next run finishes it before the
+# worker can come back with the old token.
+reset_access() {
+  : >"$config/reset" || fail 'Could not record the reset.'
+  if [ "$state" = paused ]; then quiet unpause "$id" || :; inspect_worker; fi
+  if [ "$state" = running ]; then
+    record_environments
+    # Best effort. It ends this device's key in the tailnet when online.
+    # shellcheck disable=SC2016
+    docker exec "$id" sh -ec '
+      timeout 15 tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" logout
+    ' >/dev/null 2>&1 || :
+  fi
+  case $state in
+    missing|exited|created|dead) ;;
+    *) quiet stop "$id" || fail 'Docker could not stop the worker. Run ork-worker to finish the reset.' ;;
+  esac
+  inspect_worker
+  ensure_image
+  read_release "$digest" || fail 'Could not read the worker image. Run ork-worker to finish the reset.'
+  # An older image keeps both in memory, so its restart is the whole reset.
+  if [ "$full_updates" = yes ] && ! admin_task "$digest" forget; then
+    fail 'Could not remove the saved sign-in and pairing. Run ork-worker to finish the reset.'
+  fi
+  rm -f "$config/reset"
+  say 'Removed the saved Tailscale sign-in and pairing token. The old token no longer works.'
+  say 'The device may still be listed in your tailnet. Remove it in the Tailscale admin console under Machines.'
 }
 
 pair() {
@@ -747,7 +1205,7 @@ pair() {
   say ''
   say 'On the trusted command node, open Settings → Machines.'
   say '- New worker: choose Add machine → Tailscale / HTTPS and paste both values.'
-  say '- Worker already added (after a restart or update): open that machine and, under'
+  say '- Worker already added: open that machine and, under'
   say '  Address and connection, save this address and code as its Connection token'
   say '  together. Adding it again would spend the code and be refused.'
   say "Machine name or HTTPS address: https://$dns"
@@ -759,13 +1217,18 @@ pair() {
 limits_help() {
   say 'Usage: ork-worker limits unlimited | default | CPUS MEMORY PIDS'
   say 'Example: ork-worker limits 8 24g 8192 (each value can be unlimited).'
-  say 'Changing limits restarts the worker. Run when idle, then pair again.'
+  say 'Changing limits restarts the worker. Run it when idle.'
 }
 
 main() {
   accept=no
   action=${1:-start}
-  if [ "$action" != limits ] && [ "$action" != ssh ] && [ "$#" -gt 1 ]; then action=invalid; fi
+  reset_answer=ask
+  if [ "$action" = reset ] && [ "$#" = 2 ] && [ "$2" = --yes ]; then
+    reset_answer=--yes
+  elif [ "$action" != limits ] && [ "$action" != ssh ] && [ "$#" -gt 1 ]; then
+    action=invalid
+  fi
   case $action in
     --accept-relaxed) action=start; accept=yes ;;
     ssh)
@@ -786,11 +1249,11 @@ main() {
       elif [ "$#" != 4 ] || ! valid_limits "$2" "$3" "$4"; then
         action=invalid
       fi ;;
-    start|doctor|update|stop) ;;
+    start|doctor|update|stop|pair|reset) ;;
     *) action=invalid ;;
   esac
   if [ "$action" = invalid ]; then
-    say 'Usage: ork-worker [--accept-relaxed | doctor | update | stop]' >&2
+    say 'Usage: ork-worker [--accept-relaxed | doctor | update | pair | reset [--yes] | stop]' >&2
     ssh_help >&2
     limits_help >&2
     exit 2
@@ -810,6 +1273,7 @@ main() {
   command -v docker >/dev/null 2>&1 || fail 'Docker is missing. Install Docker Desktop or Docker Engine.'
   quiet info --format '{{.ServerVersion}}' ||
     fail 'Cannot reach Docker. Start Docker and check your access.'
+  work=$(mktemp -d "$config/run.XXXXXXXXXXXX") || fail 'Cannot stage worker settings.'
   if [ -n "$owner" ] && [ "$action" != ssh ]; then recover; fi
   inspect_worker
   if [ "$state" != missing ] && [ -z "$id" ]; then
@@ -837,7 +1301,6 @@ main() {
     inspect_worker
   fi
 
-  work=$(mktemp -d "$config/run.XXXXXXXXXXXX") || fail 'Cannot stage worker settings.'
   saved_limits=${cpu:-}:${memory:-}:${pids:-}
   if [ "$action" = limits ]; then
     cpu=$2 memory=$3 pids=$4
@@ -845,7 +1308,7 @@ main() {
     cpu=unlimited memory=unlimited pids=unlimited
   fi
   if [ -z "$owner" ]; then
-    [ "$action" != update ] || fail 'Run ork-worker to set up this host first.'
+    case $action in update|pair|reset) fail 'Run ork-worker to set up this host first.' ;; esac
     standard=skipped
     relaxed=skipped
     probing=yes
@@ -858,16 +1321,20 @@ main() {
   if [ "$mode" = relaxed ] && [ ! -s "$profile" ]; then
     fail 'The saved seccomp profile is missing. Restore it before starting the worker.'
   fi
+  if [ "$action" = reset ] || [ -f "$config/reset" ]; then
+    if [ ! -f "$config/reset" ] && ! confirm_reset "$reset_answer"; then exit 1; fi
+    reset_access
+  fi
   if [ "$action" = update ]; then
     update
   elif [ "$saved_limits" != "$cpu:$memory:$pids" ]; then
     ensure_image
     resolved=$digest
-    replace_worker
+    replace_worker no
   else
     launch
   fi
-  pair
+  if [ "$action" = pair ]; then pair; else finish; fi
 }
 
 main "$@"

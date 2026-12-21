@@ -6,15 +6,19 @@ const root = path.resolve(import.meta.dir, "../..");
 
 // Exercise curl | sh with a controlling terminal. The fixture owns PATH, HOME
 // and every Docker response. The PTYs and shell processes put this in the slow tier.
-test("the portable worker installer and saved command work against a fake engine", () => {
-  const result = Bun.spawnSync(["sh", "tests/unit/portable-worker/check.sh"], {
-    cwd: root,
-    env: { PATH: process.env.PATH ?? "" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
-}, 60_000);
+test.each(["setup", "updates"])(
+  "ork-worker works against a fake engine: %s",
+  (part) => {
+    const result = Bun.spawnSync(["sh", "tests/unit/portable-worker/check.sh", part], {
+      cwd: root,
+      env: { PATH: process.env.PATH ?? "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+  },
+  60_000,
+);
 
 // The repository has no shell lint task, so check these files here. ShellCheck
 // cannot follow into a quoted here-document, so the launcher is checked on its own.
@@ -26,6 +30,7 @@ test.skipIf(!shellcheck)(
       "apps/web-public/public/worker.sh",
       "scripts/worker-release-tags.sh",
       "tests/unit/portable-worker/check.sh",
+      "tests/unit/portable-worker/update-checks.sh",
       "tests/unit/portable-worker/docker",
     ];
     const whole = Bun.spawnSync([shellcheck!, ...files], {

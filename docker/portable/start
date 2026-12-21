@@ -49,8 +49,37 @@ unset ORKESTRATOR_GATEWAY_TOKEN
 data=$HOME/worker
 root=$data/backend
 worker-seed
-tailscaled --tun=userspace-networking --state=mem: --statedir="$run/ts" --socket="$run/ts.sock" > /dev/null 2>&1 &
-children+=("$!")
+# The sign-in lives on the volume, so a new container is the same device. When
+# the volume cannot keep it safely, it lasts for this session only.
+if [[ -e $run/identity-unsaved ]]; then
+  tailscale_state=(--state=mem: --statedir="$run/ts")
+else
+  tailscale_state=(--state="$HOME/.ork-worker/tailscale/tailscaled.state" --statedir="$HOME/.ork-worker/tailscale")
+fi
+start_tailscaled() {
+  tailscaled --tun=userspace-networking "${tailscale_state[@]}" --socket="$run/ts.sock" > /dev/null 2>&1 &
+  tailscaled=$!
+}
+# Tailscale exits on some damaged state and ignores the rest. Without a network
+# a usable sign-in still reports its node key.
+sign_in_loaded() {
+  for _ in {1..50}; do
+    kill -0 "$tailscaled" 2>/dev/null || return 1
+    if timeout 5 tailscale --socket="$run/ts.sock" status --json 2>/dev/null | jq -e .HaveNodeKey >/dev/null 2>&1; then return 0; fi
+    sleep .2
+  done
+  return 1
+}
+start_tailscaled
+children+=("$tailscaled")
+if grep -qx signin=login "$run/identity" && ! sign_in_loaded; then
+  kill -TERM "$tailscaled" 2>/dev/null || :
+  wait "$tailscaled" || :
+  worker-admin discard-sign-in || tailscale_state=(--state=mem: --statedir="$run/ts")
+  echo 'The saved Tailscale sign-in could not be used. Run ork-worker to sign in again.' >&2
+  start_tailscaled
+  children+=("$tailscaled")
+fi
 bun --no-env-file "$root/launcher.js" "$data" &
 children+=("$!")
 echo 'Starting the backend. Run worker-login with docker exec -it to join the tailnet.'

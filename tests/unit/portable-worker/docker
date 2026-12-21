@@ -2,8 +2,29 @@
 # Only installed on the fixture PATH. Track Docker state in a disposable home:
 # c.<name> holds "id status started image owner [limits]" and v.<name> a volume's label.
 # Files named after a failure (offline, bootfail, ...) inject that failure.
+# r.<digest> holds the "version [full]" an image bundles, t.<tag> the digest a
+# tag names (sha otherwise), none.<tag> marks a missing one. The volume's own
+# state is backend (release), journal, token, signin, paired and running.
 set -eu
 cd "$HOME"
+# Kill ork-worker, like a lost session or a power cut, before or after a call.
+# A read changes nothing, so a kill after it repeats the one before it.
+kill_here() {
+  [ -f killat ] && [ -L .config/ork-worker/lock ] || return 1
+  read -r left when <killat
+  case $when:$1 in after:--version|after:info|after:image|after:container|after:ps|after:logs) return 1 ;; esac
+}
+if kill_here "$1"; then
+  echo "$((left - 1)) $when" >killat
+  if [ "$left" = 1 ]; then
+    rm killat
+    if [ "$when" = before ]; then kill -9 "$(readlink .config/ork-worker/lock)"; exit 1; fi
+    status=0
+    "$0" "$@" || status=$?
+    kill -9 "$(readlink .config/ork-worker/lock)"
+    exit "$status"
+  fi
+fi
 printf '%s\n' "$*" >> calls
 by_id() {
   for file in c.*; do
@@ -16,7 +37,79 @@ by_id() {
 set_status() {
   file=$(by_id "$1") || exit 1
   read -r cid _ started image owner <"$file"
-  echo "$cid $2 $started $image $owner" >"$file"
+  echo "$cid $2 $started $image $owner" >"$file.new"
+  mv "$file.new" "$file"
+}
+# The release of an image, as "version [full]".
+release() {
+  if [ -f "r.${1##*:}" ]; then cat "r.${1##*:}"; else echo 2.42.0-beta; fi
+}
+full() { case $(release "$1") in *' full') return 0 ;; esac; return 1; }
+# Nothing may use the volume beside a running worker.
+alone() {
+  for file in c.*; do
+    [ -f "$file" ] || continue
+    read -r other active _ <"$file"
+    if [ "$active" = running ] && [ "$other" != "${1:-}" ]; then echo "$*" >>shared; fi
+  done
+}
+# What the worker does with the volume at each start.
+boot() {
+  alone "$1"
+  rm -f inner
+  if [ ! -f backend ]; then
+    bundled=$(release "$2")
+    echo "${bundled% full}" >backend
+  fi
+  if full "$2"; then
+    if [ ! -f token ]; then
+      echo x >>mints
+      echo "orkworker_secret-canary$(grep -c x mints)" >token
+      rm -f paired
+    fi
+  else
+    # Older images keep the sign-in and pairing in memory only.
+    rm -f signin paired
+  fi
+}
+in_worker() {
+  image=$1
+  shift
+  full "$image" || exit 127
+  case $1 in
+    backend) echo "backend=$(cat backend)" ;;
+    activate)
+      if [ -f activatefail ]; then exit 1; fi
+      bundled=$(release "$image")
+      if [ ! -f keepnewer ]; then
+        echo "$2 $(cat backend)" >journal
+        echo "${bundled% full}" >backend
+      fi
+      echo "backend=$(cat backend)" ;;
+    restore)
+      if [ -f journal ]; then
+        read -r update from <journal
+        if [ "$update" = "$2" ]; then echo "$from" >backend; rm journal; fi
+      fi
+      echo "backend=$(cat backend)" ;;
+    ready)
+      if [ -f backendfail ] && [ "$(cat backendfail)" = "$(cat backend)" ]; then exit 1; fi
+      [ "$(cat backend)" = "${3:-$(cat backend)}" ] ;;
+    identity)
+      signin=needed pairing=needed
+      if [ -f signin ]; then signin=$(cat signin); fi
+      if [ -f paired ]; then pairing=saved; fi
+      echo "signin=$signin pairing=$pairing" ;;
+    forget)
+      [ ! -f forgetfail ] || exit 1
+      rm -f token signin paired ;;
+    start-environments)
+      if [ -f envfail ]; then echo failed=1; exit 1; fi
+      shift
+      printf '%s\n' "$@" >inner
+      echo failed=0 ;;
+    *) exit 2 ;;
+  esac
 }
 # Execute the real in-container check against the flags the engine honored.
 verify_flags() {
@@ -69,6 +162,8 @@ case "$1" in
   pull)
     if [ -f unavailable ]; then echo 'denied secret-canary' >&2; exit 1; fi
     if [ -f bootstrap ] && [ "${2##*:}" = release ]; then echo 'manifest unknown'; exit 1; fi
+    if [ -f "none.${2##*:}" ]; then echo 'manifest unknown'; exit 1; fi
+    if [ -f "t.${2##*:}" ]; then echo "Digest: sha256:$(cat "t.${2##*:}")"; exit 0; fi
     if [ "${2##*:}" = 2.42.1-beta ] && [ -f bootstrap-sha ]; then echo "Digest: sha256:$(cat bootstrap-sha)"; exit 0; fi
     echo "Digest: sha256:$(cat sha)" ;;
   image) [ "$2" = inspect ] ;;
@@ -91,7 +186,32 @@ case "$1" in
       *) exit 1 ;;
     esac ;;
   run)
+    for arg in "$@"; do case $arg in *@sha256:*) image=$arg; break ;; esac; done
     case "$*" in
+      *'--name ork-worker-task '*)
+        [ ! -f c.ork-worker-task ] || { echo 'name already in use' >&2; exit 1; }
+        alone
+        case $* in
+          *'src=ork-worker-home,dst=/home/bun '*) ;;
+          *) exit 1 ;;
+        esac
+        case $* in
+          *bun:sqlite*)
+            [ ! -f nochannel ] || { echo 'unreadable secret-canary' >&2; exit 1; }
+            cat channel 2>/dev/null || echo unstable ;;
+          *' worker-admin '*)
+            while [ "$1" != worker-admin ]; do shift; done
+            shift
+            in_worker "$image" "$@" ;;
+          *) exit 1 ;;
+        esac ;;
+      *'orkestrator/package.json'*)
+        bundled=$(release "$image")
+        echo "${bundled% full}"
+        if full "$image"; then echo full-updates; fi ;;
+      *'cat /usr/local/share/ork-worker-command')
+        full "$image" || exit 1
+        if [ -f cutcommand ]; then sed -n 1,40p released-command; else cat released-command; fi ;;
       *'cat /usr/local/share/worker-seccomp.json')
         if [ ! -f noprofile ]; then echo '{"defaultAction":"SCMP_ACT_ERRNO"}'; fi ;;
       *'start --check')
@@ -128,11 +248,16 @@ case "$1" in
         echo $(($(cat nextid) + 1)) >nextid
         status=running
         if [ -f bootfail ]; then status=exited; fi
+        if [ "$status" = running ]; then boot "$cid" "$image"; fi
         echo "$cid $status 2026-12-18T12:00:00.000000000Z $image $owner $limits" >c.ork-worker
         echo "$cid" ;;
       *) exit 1 ;;
     esac ;;
-  start) set_status "$2" running ;;
+  start)
+    file=$(by_id "$2") || exit 1
+    read -r _ _ _ image _ <"$file"
+    boot "$2" "$image"
+    set_status "$2" running ;;
   unpause) set_status "$2" running ;;
   stop) set_status "$2" exited ;;
   rename)
@@ -164,6 +289,16 @@ case "$1" in
     # Like Docker, a TTY carries the process's stderr on stdout.
     case $2 in -t|-it) exec 2>&1 ;; esac
     case $* in
+      *bun:sqlite*)
+        [ ! -f nochannel ] || { echo 'unreadable secret-canary' >&2; exit 1; }
+        cat channel 2>/dev/null || echo unstable ;;
+      *' docker ps '*) if [ -f inner ]; then cat inner; fi ;;
+      *' worker-admin '*)
+        file=$(by_id "$2") || exit 1
+        read -r _ _ _ image _ <"$file"
+        shift 3
+        in_worker "$image" "$@" ;;
+      *' logout'*) rm -f signin ;;
       *'ts.sock"'*'sleep 1'*) : ;;
       *' up --hostname='*) shift 5; XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
       # Run the launcher's real query (pipefail, jq filter) against the

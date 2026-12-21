@@ -1,5 +1,6 @@
 // The supervisor, rather than any installed release, owns these files. An
-// upgrade keeps them. A new container lifetime starts with empty private tmpfs.
+// upgrade keeps them. A new container starts with empty private tmpfs, which
+// the supervisor fills from the volume (`../portable-worker/identity.ts`).
 import { createHash, randomBytes } from "node:crypto";
 import { linkSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";

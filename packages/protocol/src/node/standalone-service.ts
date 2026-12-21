@@ -559,7 +559,8 @@ export async function installRelease(
   return target;
 }
 
-async function pointLink(link: string, target: string): Promise<void> {
+/** Points `link` at `target` by one rename. */
+export async function pointLink(link: string, target: string): Promise<void> {
   const temporary = `${link}.${process.pid}.${Date.now()}.tmp`;
   await rm(temporary, { force: true });
   await symlink(target, temporary);

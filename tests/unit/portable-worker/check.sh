@@ -1,14 +1,17 @@
 #!/bin/sh
 # Run from the repository root. No real client, daemon, network or shell rc.
+# With `setup` or `updates`, run only that half. The default is both.
 set -eu
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
+part=${1:-all}
 export HOME="$fixture/test home" SHELL=/bin/zsh
 export installer="$PWD/apps/web-public/public/worker.sh"
 export login="$PWD/docker/portable/worker-login"
 bin=$fixture/bin
 mkdir "$bin" "$HOME"
 cp tests/unit/portable-worker/docker "$bin/"
+updates=$PWD/tests/unit/portable-worker/update-checks.sh
 cat >"$bin/curl" <<'CURL'
 #!/bin/sh
 if [ ! -f attempted ]; then touch attempted; exit 1; fi
@@ -50,7 +53,7 @@ printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
 # Keep even the missing-Docker test isolated from system binaries in PATH.
 # jq runs the launcher's real in-worker SSH status filter.
-for tool in awk bash cat chmod grep hostname jq ln mkdir mktemp mv readlink rm rmdir seq sh tail touch tr uname; do
+for tool in awk bash cat chmod cmp grep hostname jq ln mkdir mktemp mv readlink rm rmdir sed seq sh sort tail touch tr uname; do
   tool_path=$(command -v "$tool") || { echo "FAILED: the fixture needs $tool on PATH"; exit 1; }
   ln -s "$tool_path" "$bin/$tool"
 done
@@ -96,7 +99,8 @@ fresh() {
   rm -rf .config .local .zshrc .bashrc .bash_profile .profile
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
     unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
-    prefs prefsfail upfail
+    prefs prefsfail upfail t.* r.* none.* mints backend journal token signin paired inner channel nochannel \
+    killat shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command
   : >calls
   : >ts-calls
 }
@@ -153,6 +157,13 @@ worker_login() {
   in_pty '' login-run
   [ "$(cat status)" = "$expected" ] || abort "worker-login $* exited $(cat status)"
 }
+
+# Full updates, recovery, saved identity and reset, with the same helpers.
+if [ "$part" != setup ]; then
+  # shellcheck source=tests/unit/portable-worker/update-checks.sh
+  . "$updates"
+fi
+if [ "$part" = updates ]; then exit 0; fi
 
 fresh
 mv "$bin/docker" "$bin/disabled"
@@ -281,7 +292,7 @@ done
 field 2 exited
 : >calls
 "$command" ssh on >output 2>&1
-has output 'next interactive worker sign-in'
+has output 'Takes effect when the worker next starts.'
 lacks calls 'exec '
 lacks calls 'start '
 field 2 running
@@ -301,7 +312,7 @@ lacks calls 'run '
 lacks calls 'pull '
 lacks calls 'start abcdef'
 has calls 'worker-pair'
-has output 'Worker already added (after a restart or update)'
+has output 'Worker already added: open that machine'
 has output 'Address and connection'
 "$command" stop >output 2>&1
 has calls 'stop abcdef'
@@ -314,7 +325,8 @@ rm c.ork-worker
 "$command" >output 2>&1
 has calls "src=ork-worker-home,dst=/home/bun $first"
 lacks calls 'start --check'
-lacks calls 'exec '
+lacks calls 'exec -'
+lacks calls 'worker-pair'
 lacks calls 'pull '
 safe
 echo 'ok - repeat while running, stopped and missing, with no pairing when redirected'
@@ -525,19 +537,17 @@ safe
 echo 'ok - failed pull preserves worker, update pins new digest on same volume'
 
 : >calls
-touch bootstrap
-printf '%064d\n' 1 >bootstrap-sha
-if "$command" update >output 2>&1; then abort 'bootstrap rollback'; fi
-failure
-has output 'The release tag is unavailable. Keeping your current worker.'
+touch none.release
+"$command" update >output 2>&1
+has output 'No worker release is published for this channel yet. Keeping the current one.'
 lacks calls 'stop '
+lacks calls 'worker:2.42.1-beta'
 has "$config/settings" "relaxed sha256:$(cat sha)"
-cat sha >bootstrap-sha
+rm none.release
 "$command" update >output 2>&1
 has output 'already uses the newest release'
 lacks calls 'rename '
-rm bootstrap bootstrap-sha
-echo 'ok - update refuses a bootstrap rollback and accepts the same bootstrap digest'
+echo 'ok - update keeps the worker when its channel has no release, or none newer'
 
 : >calls
 id=$(cid)

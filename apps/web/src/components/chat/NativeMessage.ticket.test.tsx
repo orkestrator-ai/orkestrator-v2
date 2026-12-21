@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { normalizeNativeMessages } from "@/lib/chat/native-message-adapters";
 import type { NativeToolInvocationPart } from "@/lib/chat/native-message-types";
 import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
@@ -155,4 +155,86 @@ test("unconfirmed, unrelated and malformed results do not link", () => {
     />,
   );
   expect(screen.queryAllByRole("link")).toHaveLength(0);
+});
+
+test("a large result Pi cut short still links its ticket", async () => {
+  const toolOutput = JSON.stringify({
+    ticket: { ...ticket, projectId: "project", description: "x".repeat(60_000) },
+  }).slice(0, 50_000);
+  renderInAppCommandScope(
+    <NativeMessage
+      message={message([{ ...call, toolTitle: undefined, detailRef: "pi-truncated" }])}
+      loadToolDetails={async (detailRef) => ({ detailRef, toolOutput })}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("link", { name: "open-317 — Animate wildlife" }));
+  expect(appCommandStore(kanbanStore).getState().openTicketRequest).toEqual({
+    projectId: "project",
+    ticketId: "uuid-1",
+  });
+});
+
+test("a deferred result that loads as an error does not link", async () => {
+  let loaded = false;
+  renderInAppCommandScope(
+    <NativeMessage
+      message={message([{ ...call, detailRef: "error-detail" }])}
+      loadToolDetails={async (detailRef) => {
+        loaded = true;
+        return {
+          detailRef,
+          toolError: "Project not found",
+          toolOutput: JSON.stringify({ ticket: { ...ticket, projectId: "project" } }),
+        };
+      }}
+    />,
+  );
+  await waitFor(() => expect(loaded).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.queryAllByRole("link")).toHaveLength(0);
+});
+
+test("a ticket with only a title or only a number still links", () => {
+  renderInAppCommandScope(
+    <NativeMessage
+      message={message([
+        {
+          ...call,
+          toolUseId: "title",
+          toolOutput: JSON.stringify({ ticket: { id: "t", projectId: "p", title: "Only title" } }),
+        },
+        {
+          ...call,
+          toolUseId: "number",
+          toolOutput: JSON.stringify({ ticket: { id: "n", projectId: "p", ticketNumber: "n-1" } }),
+        },
+      ])}
+    />,
+  );
+  expect(screen.getByRole("link", { name: "Only title" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "n-1" })).toBeTruthy();
+});
+
+test("a failed deferred load shows no link and retries when the row mounts again", async () => {
+  const toolOutput = JSON.stringify({ ticket: { ...ticket, projectId: "project" } });
+  let attempts = 0;
+  const loadToolDetails = async (detailRef: string) => {
+    attempts += 1;
+    if (attempts === 1) throw new Error("unavailable");
+    return { detailRef, toolOutput };
+  };
+  const view = () => (
+    <NativeMessage
+      message={message([{ ...call, detailRef: "retry-detail" }])}
+      loadToolDetails={loadToolDetails}
+    />
+  );
+  const first = renderInAppCommandScope(view());
+  await waitFor(() => expect(attempts).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.queryAllByRole("link")).toHaveLength(0);
+  first.unmount();
+  renderInAppCommandScope(view());
+  expect(await screen.findByRole("link", { name: "open-317 — Animate wildlife" })).toBeTruthy();
+  expect(attempts).toBe(2);
 });

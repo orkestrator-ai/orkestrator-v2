@@ -164,6 +164,30 @@ describe("agentMailToolCall", () => {
     });
   });
 
+  test("never reads a message out of an error result", () => {
+    const message = {
+      id: "m3",
+      from: sender,
+      toEnvironmentId: "env-2",
+      subject: "Hi",
+      body: "Hello there",
+    };
+    for (const output of [
+      { isError: true, structuredContent: { message } },
+      { isError: true, content: [{ type: "text", text: JSON.stringify({ message }) }] },
+    ]) {
+      expect(
+        agentMailToolCall(
+          toolPart(
+            "mcp__orkestrator__read_message",
+            { messageId: "m3" },
+            { toolOutput: JSON.stringify(output) },
+          ),
+        ),
+      ).toEqual({ tool: "read_message", direction: "in", messageId: "m3" });
+    }
+  });
+
   test("leaves failed calls, other servers' tools and malformed arguments as tool rows", () => {
     const args = { requestId: "r", toEnvironmentId: "env-2", body: "x" };
     expect(agentMailToolCall(toolPart("send_message", args, { toolError: "rate-limited" }))).toBe(

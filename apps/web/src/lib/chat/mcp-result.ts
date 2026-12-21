@@ -8,7 +8,7 @@ function unwrapResult(value: unknown, depth = 0): Record<string, unknown> | null
   if (Array.isArray(value)) {
     for (const item of value) {
       if (record(item) && item.type === "text" && typeof item.text === "string") {
-        const parsed = parseJson(item.text);
+        const parsed = parseJsonText(item.text);
         const unwrapped = parsed === undefined ? null : unwrapResult(parsed, depth + 1);
         if (unwrapped) return unwrapped;
       }
@@ -21,7 +21,8 @@ function unwrapResult(value: unknown, depth = 0): Record<string, unknown> | null
   return value;
 }
 
-function parseJson(value: string): unknown {
+/** Parsed JSON text, or undefined when it is not JSON. */
+export function parseJsonText(value: string): unknown {
   try {
     return JSON.parse(value);
   } catch {
@@ -30,5 +31,5 @@ function parseJson(value: string): unknown {
 }
 
 export function mcpResult(output: string | undefined): Record<string, unknown> | null {
-  return output ? unwrapResult(parseJson(output)) : null;
+  return output ? unwrapResult(parseJsonText(output)) : null;
 }

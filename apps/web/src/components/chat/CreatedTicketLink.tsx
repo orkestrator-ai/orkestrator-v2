@@ -1,7 +1,7 @@
 import { Ticket } from "lucide-react";
-import { mcpResult } from "@/lib/chat/mcp-result";
 import type { NativeToolInvocationPart } from "@/lib/chat/native-message-types";
 import { useRichTranscriptScope } from "@/lib/chat/rich-identity";
+import { createdTicket } from "@/lib/chat/ticket-creation";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { openTicketOnScopeBoard } from "@/lib/open-ticket-on-board";
 import { useEnvironmentStore } from "@/stores/environmentStore";
@@ -21,17 +21,11 @@ export function CreatedTicketLink({ part }: { part: NativeToolInvocationPart }) 
   );
   const { details } = useToolDetails(part.detailRef, true);
   if (details?.toolError) return null;
-  const result = mcpResult(details?.toolOutput ?? part.toolOutput);
-  const ticket = result?.ticket;
-  if (!ticket || typeof ticket !== "object" || !("id" in ticket)) return null;
-  const id = text(ticket.id);
-  const number = "ticketNumber" in ticket && text(ticket.ticketNumber);
-  const title = "title" in ticket && text(ticket.title);
-  const projectId =
-    ("projectId" in ticket && text(ticket.projectId)) ||
-    text(part.toolArgs?.projectId) ||
-    environmentProject;
-  if (!id || !projectId || (!number && !title)) return null;
+  const ticket = createdTicket(details?.toolOutput ?? part.toolOutput);
+  if (!ticket) return null;
+  const { id, ticketNumber: number, title } = ticket;
+  const projectId = ticket.projectId || text(part.toolArgs?.projectId) || environmentProject;
+  if (!projectId || (!number && !title)) return null;
   return (
     <button
       type="button"

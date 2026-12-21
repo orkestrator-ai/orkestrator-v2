@@ -100,7 +100,8 @@ echo 'Userspace Tailscale started offline with no login'
 # Exercise the bundled daemon as bun. Keep preferences inside this container.
 for enabled in true false; do
   tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" set --ssh="$enabled"
-  tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs | jq -e ".RunSSH == $enabled" >/dev/null
+  # The launcher's status filter: the daemon must report a JSON boolean.
+  [ "$(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs | jq -r '.RunSSH | booleans')" = "$enabled" ]
 done
 echo 'Tailscale SSH enabled and disabled offline'
 

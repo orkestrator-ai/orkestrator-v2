@@ -644,10 +644,12 @@ configure_ssh() {
   if [ "$1" = status ]; then
     say "Tailscale SSH requested: $ssh_enabled"
     if [ "$state" = running ]; then
-      # Only the boolean may leave the worker. Preferences are private.
-      live=$(docker exec "$id" sh -ec '
+      # Only a JSON boolean may leave the worker. Preferences are private, and
+      # jq -r prints the string "false" like the boolean, so select booleans.
+      # pipefail: a failed or timed-out query is unknown even if it printed.
+      live=$(docker exec "$id" bash -eo pipefail -c '
         timeout 15 tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs |
-          jq -r ".RunSSH"
+          jq -r ".RunSSH | booleans"
       ' 2>/dev/null) || live=unknown
       case $live in true|false) ;; *) live=unknown ;; esac
       say "Tailscale SSH in running worker: $live"

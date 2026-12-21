@@ -342,7 +342,10 @@ No port is published on the Docker host.
 The launcher reapplies the saved choice at each interactive sign-in, including
 after an update. `ork-worker ssh` and `ork-worker doctor` report the saved
 preference. On a running worker, `ork-worker ssh` also checks the daemon's
-current setting. If a live change fails, the preference is still saved. Retry the
+current setting. Only a JSON boolean from a query that succeeded counts: any
+other answer, or a query that failed or timed out, is reported as `unknown`,
+and nothing else from the daemon's preferences leaves the worker. If a live
+change fails, the preference is still saved. Retry the
 command and treat access as potentially still open until disabling succeeds.
 Enabling SSH does not change your tailnet policy.
 
@@ -571,8 +574,9 @@ unclean stop, since removal may be delayed.
 
 ## Offline verification
 
-To exercise the installer, terminal prompts, relaunch and diagnostics against
-a fake Docker client, run
+To exercise the installer, terminal prompts, relaunch, diagnostics, the
+`ork-worker ssh` switch and status query, and `worker-login` argument handling
+against a fake Docker client and fake Tailscale, run
 `mise run test:logged -- --name worker-shell --show-output -- sh tests/unit/portable-worker/check.sh`.
 
 From a checkout with the built image, run
@@ -588,4 +592,7 @@ on the same home. A second container runs `start` past preflight with only
 the nested engine replaced by shims, and checks that losing a supervised
 service, or a stop request, ends the session and stops the backend and
 Tailscale. A successful nested environment, live tailnet and real release
-upgrade still require a suitable test host.
+upgrade still require a suitable test host. So does Tailscale SSH beyond the
+offline preference switch: an authorized `bun` session over the tailnet, the
+rejection of a user the policy does not allow, and new connections failing
+after `ork-worker ssh off`.

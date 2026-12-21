@@ -556,19 +556,39 @@ volume. Local setup then stops with
 3. Open the failed environment and choose **Retry setup**. It does not need
    to be recreated.
 
-Each start checks the cache before the backend launches. A root-owned one is
-renamed, for example to `~/.bun.root-owned-<id>`, and Bun creates a new cache
-on the next install. `docker logs ork-worker` reports the move. The worker
-stays unprivileged and nothing else in the home changes. A cache that already
-works, a symbolic link, or a root-owned directory that also holds files of
-another user is left alone. The log says when a repair was not possible.
+Each start checks the cache before the backend launches. The highest
+root-owned directory among `~/.bun`, `~/.bun/install` and
+`~/.bun/install/cache` is renamed in place, for example to
+`~/.bun.root-owned-<id>`, and Bun creates a new cache on the next install.
+`docker logs ork-worker` reports the exact path. The worker stays unprivileged
+and nothing else in the home changes.
+
+Only a root-owned tree that holds nothing beside the cache is moved. An
+unwritable cache in any other layout stays where it is: one behind a symbolic
+link, beside other files, or with files of another user. The log then says
+`Left the unwritable Bun cache … alone` and why. Inspect the named path as
+root, correct its owner or move the other files out, then restart the worker.
 
 The old copy (about 35 MB) is unused, and `bun` cannot delete it. To reclaim
-the space, run this on the Docker host:
+the space, find the path that this worker logged and look inside it on the
+Docker host:
 
 ```sh
-docker exec --user root ork-worker sh -c 'rm -rf -- /home/bun/.bun.root-owned-*'
+docker logs ork-worker 2>&1 | grep 'Moved a root-owned Bun cache aside to'
+aside='<the exact path from that line>'
+docker exec ork-worker find "$aside" -maxdepth 3
 ```
+
+It should hold only the cache: `install/cache`, `cache` or the cached packages
+themselves, depending on which directory was renamed. If so, delete that one
+path:
+
+```sh
+docker exec --user root ork-worker rm -rf -- "$aside"
+```
+
+Do not use a wildcard, which could match your own files. If the log line is
+gone, for example after another image update, leave the copy in place.
 
 ### Automatic naming and deletion
 
@@ -623,8 +643,10 @@ the nested engine replaced by shims, and checks that losing a supervised
 service, or a stop request, ends the session and stops the backend and
 Tailscale. It runs on a fresh home volume and on one with a root-owned Bun
 cache. After a start and a restart on each, a real `bun install` of a local
-package must write to the cache as `bun`. A successful nested environment, live tailnet and real release
-upgrade still require a suitable test host. So does Tailscale SSH beyond the
+package must write to the cache as `bun`. Homes with other layouts (links,
+other files or owners) must stay unchanged, with the reason in the log. A
+successful nested environment, live tailnet and real release upgrade still
+require a suitable test host. So does Tailscale SSH beyond the
 offline preference switch: an authorized `bun` session over the tailnet, the
 rejection of a user the policy does not allow, and new connections failing
 after `ork-worker ssh off`.

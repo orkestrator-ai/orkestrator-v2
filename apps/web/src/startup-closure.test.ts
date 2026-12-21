@@ -96,6 +96,7 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/multi-review/index.ts",
   "../../../packages/protocol/src/contract/domains/pipelines/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
+  "../../../packages/protocol/src/contract/domains/ticket-sync/index.ts",
   "../../../packages/protocol/src/contract/domains/transcripts/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
   // The design client and its domain load when a design surface is first used;

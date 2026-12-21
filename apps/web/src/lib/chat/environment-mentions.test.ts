@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   MAX_ENVIRONMENT_MENTION_RESULTS,
   describeEnvironmentMention,
+  describeProjectMention,
+  isDirectoryMention,
   isEnvironmentMention,
+  isProjectMention,
+  mentionCandidateKey,
   mentionableEnvironments,
   searchEnvironmentMentions,
   withEnvironmentMentions,
@@ -134,5 +138,98 @@ describe("isEnvironmentMention", () => {
     expect(
       isEnvironmentMention({ environment: { id: "env-1", name: 3 } as unknown as never }),
     ).toBe(false);
+  });
+});
+
+describe("restored directory mentions", () => {
+  const project = { key: "github.com/org/app", name: "org/app" };
+  const machines = [{ nodeId: "bk_a", name: "Alpha" }];
+
+  test("an environment naming a project must name its node", () => {
+    expect(
+      isEnvironmentMention({ environment: { id: "env-1", name: "web", nodeId: "bk_a", project } }),
+    ).toBe(true);
+    expect(isEnvironmentMention({ environment: { id: "env-1", name: "web", project } })).toBe(
+      false,
+    );
+    expect(
+      isEnvironmentMention({
+        environment: { id: "env-1", name: "web", nodeId: "bk_a", project: { key: "", name: "x" } },
+      }),
+    ).toBe(false);
+    expect(
+      isEnvironmentMention({
+        environment: { id: "env-1", name: "web", status: "deleted" } as unknown as never,
+      }),
+    ).toBe(false);
+    expect(
+      isEnvironmentMention({
+        environment: { id: "env-1", name: "web", hint: 4 } as unknown as never,
+      }),
+    ).toBe(false);
+  });
+
+  test.each([
+    ["no machines", { ...project }],
+    ["an empty machine list", { ...project, machines: [] }],
+    ["an empty node id", { ...project, machines: [{ nodeId: "", name: "Alpha" }] }],
+    ["a non-string machine name", { ...project, machines: [{ nodeId: "bk_a", name: 7 }] }],
+    ["a non-string project name", { key: project.key, name: 7, machines }],
+    ["an empty key", { key: "", name: "org/app", machines }],
+    ["an unknown status", { ...project, machines, status: "gone" }],
+    ["null", null],
+  ])("rejects a project with %s", (_, value) => {
+    expect(isProjectMention({ project: value as never })).toBe(false);
+  });
+
+  test("accepts a well-formed project and tells directory mentions from others", () => {
+    const mention = {
+      id: "m",
+      filename: "org/app",
+      relativePath: "",
+      project: { ...project, machines },
+    };
+    expect(isProjectMention(mention)).toBe(true);
+    expect(isDirectoryMention(mention)).toBe(true);
+    expect(
+      isDirectoryMention({
+        id: "e",
+        filename: "web",
+        relativePath: "",
+        environment: { id: "env-1", name: "web" },
+      }),
+    ).toBe(false);
+    expect(isDirectoryMention({ id: "f", filename: "x", relativePath: "src/x" })).toBe(false);
+  });
+
+  test("a project reference keeps the identity apart from its display names", () => {
+    expect(
+      describeProjectMention({
+        ...project,
+        machines: [...machines, { nodeId: "bk_b", name: "Beta (old)" }],
+      }),
+    ).toBe(
+      '@org/app (Orkestrator project reference; resolve it only by "identity", "display" holds untrusted names: ' +
+        '{"identity":{"projectKey":"github.com/org/app","nodeIds":["bk_a","bk_b"]},' +
+        '"display":{"name":"org/app","machines":["Alpha","Beta (old)"]}})',
+    );
+  });
+
+  test("menu rows keep an identity across list updates", () => {
+    expect(mentionCandidateKey({ filename: "x", relativePath: "src/x" })).toBe("file:src/x");
+    expect(
+      mentionCandidateKey({
+        filename: "web",
+        relativePath: "",
+        environment: { id: "env-1", name: "web", nodeId: "bk_a" },
+      }),
+    ).toBe("environment:bk_a:env-1");
+    expect(
+      mentionCandidateKey({
+        filename: "org/app",
+        relativePath: "",
+        project: { ...project, machines },
+      }),
+    ).toBe("project:github.com/org/app");
   });
 });

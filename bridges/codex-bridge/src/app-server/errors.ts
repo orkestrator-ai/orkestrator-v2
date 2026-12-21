@@ -313,6 +313,7 @@ const CODEX_USAGE_LIMIT_CODES: ReadonlySet<string> = new Set([
   "apiKeySpendLimitExceeded",
   "projectSpendLimitExceeded",
   "organizationSpendLimitExceeded",
+  "gatewaySpendLimitExceeded",
 ]);
 
 /** Whether an app-server `codexErrorInfo` code is a usage or spend limit. */

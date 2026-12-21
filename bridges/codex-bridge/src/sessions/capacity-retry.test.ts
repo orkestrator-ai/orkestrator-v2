@@ -57,6 +57,7 @@ describe("isModelCapacityError", () => {
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
     "rateLimitExceeded",
     "sessionBudgetExceeded",
     "flexUnavailable",

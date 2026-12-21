@@ -149,7 +149,9 @@ async function steerWhileParked(
       ...(origin ? { origin } : {}),
     }),
   ).toEqual({ outcome: "applied", requestId });
-  expect(await p.steerStatus(id, requestId)).toBe("dispatched");
+  // Only user steers can still be withdrawn on Stop. Their receipt remains
+  // unknown until they enter history or the provider confirms withdrawal.
+  expect(await p.steerStatus(id, requestId)).toBe(origin === "user" ? "unknown" : "dispatched");
   // Held behind the card: still parked, still waiting, not yet with the model.
   await Bun.sleep(1_500);
   expect((await client().listInbox(id)).map((item) => item.payload?.text)).toEqual([steer]);

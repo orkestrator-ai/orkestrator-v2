@@ -34,9 +34,7 @@ export const PROVIDER_REPLAY_CAPABILITIES: Record<
   },
   cursor: {
     "basic-turn": yes,
-    "approval-denial": no(
-      "the Cursor SDK exposes no approval callback; the bridge answers /approvals and /interactions with []",
-    ),
+    "approval-denial": yes,
     interruption: yes,
     "late-background-output": no(
       "the SDK reports output only through the run's own updates, so nothing can arrive after the run settles; children are settled as detached at run end",

@@ -51,8 +51,7 @@ afterEach(async () => {
   restoreModels();
 });
 
-// Cursor reports `ask` as the auto-approved mode it really runs, so `deny` is the
-// only stricter approvals step, and the sandbox carries the rest of the axes.
+// Exercise a stricter approval policy and a wider sandbox independently.
 const livePolicy: NativeAgentExecutionPolicy = {
   id: "interactive-container",
   sandbox: "provider",

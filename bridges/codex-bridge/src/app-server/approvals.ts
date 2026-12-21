@@ -224,11 +224,16 @@ function commandActionsText(value: unknown): string | undefined {
 }
 
 /**
- * A v2 command approval app-server says only a person may answer, with a
- * one-time decision (`CommandExecutionApprovalKind` `humanCommand`).
+ * A sandbox retry retains the original item id but has a new callback id.
+ * Never reuse a rule or session grant across that boundary. A subcommand
+ * can carry the same shape, so require a fresh decision there too.
  */
 function isHumanCommand(method: InteractiveApprovalMethod, params: Record<string, unknown>) {
-  return method === "item/commandExecution/requestApproval" && params.kind === "humanCommand";
+  return (
+    method === "item/commandExecution/requestApproval" &&
+    (params.kind === "humanCommand" ||
+      ((params.kind === "command" || params.kind == null) && params.approvalId != null))
+  );
 }
 
 /**

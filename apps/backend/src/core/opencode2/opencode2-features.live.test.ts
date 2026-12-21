@@ -92,9 +92,15 @@ liveTest(
     expect(state.composer?.selectedReasoningId).toBe("high");
     expect(JSON.stringify(state.composer)).not.toContain("test-key");
     let calls = await turn(sessionId, "effort high", { model: "fixture/fixture", effort: "high" });
-    expect(calls[0]?.reasoningEffort).toBe("high");
+    // 2.6.6 can generate the session title first, at its own effort. Identify
+    // the actual prompt on both requests, regardless of the title's timing.
+    expect(calls.find((call) => call.userTexts.at(-1) === "effort high")?.reasoningEffort).toBe(
+      "high",
+    );
     calls = await turn(sessionId, "effort low", { model: "fixture/fixture", effort: "low" });
-    expect(calls[0]?.reasoningEffort).toBe("low");
+    expect(calls.find((call) => call.userTexts.at(-1) === "effort low")?.reasoningEffort).toBe(
+      "low",
+    );
     await expect(
       p.send(sessionId, "x", { requestId: "bad-variant", model: "fixture/fixture", effort: "max" }),
     ).rejects.toThrow('no "max" reasoning level');

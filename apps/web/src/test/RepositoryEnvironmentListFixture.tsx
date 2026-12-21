@@ -21,6 +21,7 @@ import {
 } from "@orkestrator/protocol/portal-layout";
 import { FederationProvider, usePortalSelfId } from "@/components/federation/FederationProvider";
 import { MachineTiles } from "@/components/federation/MachineTiles";
+import { createLazyMachineTiles } from "@/components/federation/LazyMachineTiles";
 import { RepositoryEnvironmentList } from "@/components/federation/RepositoryEnvironmentList";
 import { useRemoteMachineViews } from "@/components/federation/useMachineViews";
 import { useRevealMachineProject } from "@/components/federation/useRevealMachineProject";
@@ -44,6 +45,8 @@ import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
  * - `?offline=<machine>`: that machine is unavailable (its tile dims, its rows go).
  * - `?machine-updates`: older releases across the full machine tile palette.
  * - `?delete-failed`: release-notes has a failed delete and still shows counts.
+ * - `?hold-tiles`: the tiles load on demand, as in the sidebar, and their code
+ *   arrives only when the test calls `window.releaseMachineTiles()`.
  *
  * The fake command node records portal layout writes (`updates`) and writes
  * routed to a machine (`reorders`); it answers each machine's CPU read.
@@ -509,7 +512,27 @@ function install() {
   return state;
 }
 
+/** The tiles as the sidebar loads them, with their code held until released. */
+function heldMachineTiles() {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  (window as unknown as { releaseMachineTiles: () => void }).releaseMachineTiles = release;
+  return createLazyMachineTiles(async () => {
+    await gate;
+    return MachineTiles;
+  });
+}
+
+let HeldMachineTiles: ReturnType<typeof createLazyMachineTiles> | undefined;
+
 function SidebarColumn() {
+  const [Tiles] = useState(() =>
+    new URLSearchParams(location.search).has("hold-tiles")
+      ? (HeldMachineTiles ??= heldMachineTiles())
+      : MachineTiles,
+  );
   const remote = useRemoteMachineViews();
   const layout = usePortalLayout();
   const selfId = usePortalSelfId();
@@ -543,7 +566,7 @@ function SidebarColumn() {
           onSelectMachineProject={reveal}
         />
       </div>
-      <MachineTiles machines={machines} />
+      <Tiles machines={machines} />
       <div data-sidebar-scroll className="min-h-0 flex-1 overflow-y-auto">
         <RepositoryEnvironmentList
           machines={machines}

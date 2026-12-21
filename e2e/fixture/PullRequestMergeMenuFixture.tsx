@@ -2,15 +2,15 @@ import type {
   GitHubPullRequestDetail,
   GitHubPullRequestRef,
 } from "@orkestrator/protocol/github-pull-requests";
-import { MergeButton } from "@/components/pull-requests/PullRequestHeader";
+import { PullRequestHeader } from "@/components/pull-requests/PullRequestHeader";
 
 /**
- * The pull request viewer's Merge split button, right-aligned in a header bar
- * as `PullRequestHeader` places it, for `e2e/PullRequestMergeMenu.spec.ts`.
+ * The pull request header with both its Merge and More actions menus
+ * for `e2e/PullRequestMergeMenu.spec.ts`.
  * No environment owns the head branch, so the menu always explains why the
  * branch is kept; `?fork` makes it a cross-repository pull request.
  */
-const ref: GitHubPullRequestRef = { owner: "acme", repo: "widget", number: 42 };
+const ref: GitHubPullRequestRef = { owner: "acme", repo: "widget-dashboard", number: 42 };
 
 function detail(fork: boolean): GitHubPullRequestDetail {
   return {
@@ -18,7 +18,7 @@ function detail(fork: boolean): GitHubPullRequestDetail {
     nodeId: "PR_node",
     title: "feat: add usage history tab",
     body: "",
-    htmlUrl: "https://github.com/acme/widget/pull/42",
+    htmlUrl: "https://github.com/acme/widget-dashboard/pull/42",
     state: "open",
     isDraft: false,
     author: { login: "ada" },
@@ -30,7 +30,7 @@ function detail(fork: boolean): GitHubPullRequestDetail {
     baseRef: "main",
     headRef: "feature/usage",
     headSha: "abc1234def5678",
-    headRepositoryFullName: fork ? "grace/widget" : null,
+    headRepositoryFullName: fork ? "grace/widget-dashboard" : null,
     isCrossRepository: fork,
     additions: 1,
     deletions: 0,
@@ -55,12 +55,12 @@ export function PullRequestMergeMenuFixture() {
   const fork = new URLSearchParams(window.location.search).has("fork");
   return (
     <main className="min-h-dvh bg-background text-foreground">
-      <header className="flex items-center gap-2 border-b border-border px-3 py-2">
-        <span className="truncate text-sm">feat: add usage history tab</span>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <MergeButton pullRequest={ref} detail={detail(fork)} />
-        </div>
-      </header>
+      <PullRequestHeader
+        pullRequest={ref}
+        detail={detail(fork)}
+        onRefresh={() => {}}
+        refreshing={false}
+      />
     </main>
   );
 }

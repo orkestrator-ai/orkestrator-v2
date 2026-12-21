@@ -3,8 +3,8 @@ import path from "node:path";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 /**
- * The pull request viewer's Merge options menu in a real browser
- * (`e2e/fixture/PullRequestMergeMenuFixture.tsx`). The menu prefers 384px
+ * The pull request viewer's header menus in a real browser
+ * (`e2e/fixture/PullRequestMergeMenuFixture.tsx`). Merge options prefers 384px
  * (`w-96`) but never leaves the 8px collision margin, and every row stays on
  * one line: text that does not fit ends in an ellipsis, and the branch
  * explanation keeps its full text in a title. The unit test in
@@ -33,9 +33,9 @@ async function preview(page: Page, testInfo: TestInfo, name: string) {
   });
 }
 
-async function openMenu(page: Page, query: string) {
+async function openMenu(page: Page, query: string, name = "Merge options") {
   await page.goto(`/pull-request-merge-menu${query}`);
-  await page.getByRole("button", { name: "Merge options" }).click();
+  await page.getByRole("button", { name }).click();
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
   // The open animation scales the menu; measure it once it has settled.
@@ -82,6 +82,23 @@ async function expectSingleLineRows(menu: Locator) {
     expect(line.ellipsis).toBe(true);
   }
 }
+
+test("More actions keeps the checkout command on one line and only truncates at the viewport limit", async ({
+  page,
+}) => {
+  const menu = await openMenu(page, "", "More actions");
+  const command = "gh pr checkout 42 --repo acme/widget-dashboard";
+  const item = menu.getByRole("menuitem", { name: `Copy ${command}` });
+  const text = item.getByText(command);
+  await expect(text).toHaveAttribute("title", command);
+  const box = await menuBox(menu);
+  expect(box.left).toBeGreaterThanOrEqual(COLLISION_PADDING - 1);
+  expect(box.right).toBeLessThanOrEqual(box.viewport - COLLISION_PADDING + 1);
+  const line = await lineOf(text);
+  expect(line.singleLine).toBe(true);
+  expect(line.ellipsis).toBe(true);
+  if (line.overflows) expect(box.width).toBe(box.viewport - 2 * COLLISION_PADDING);
+});
 
 for (const { name, query, reason } of VARIANTS) {
   test(`the ${name} merge menu is wider than before and stays inside the viewport`, async ({

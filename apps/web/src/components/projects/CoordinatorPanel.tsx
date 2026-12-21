@@ -1,6 +1,6 @@
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { toast } from "sonner";
-import { RestartBackendDialog } from "@/components/RestartBackendDialog";
+import { LazyRestartBackendDialog } from "@/components/layout/LazyConfirmationDialogs";
 import { flushSync } from "react-dom";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Loader2, Pause, Play, Plus, RotateCcw } from "lucide-react";
@@ -663,7 +663,7 @@ export function CoordinatorPanel({ projectId }: CoordinatorPanelProps) {
         </FloatingNoticeLayer>
 
         {restartId && conversationById.has(restartId) && (
-          <RestartBackendDialog
+          <LazyRestartBackendDialog
             name={conversationById.get(restartId)!.title}
             target="conversation"
             disabled={conversationBusy || snapshot.workspace.lifecycleState !== "ready"}

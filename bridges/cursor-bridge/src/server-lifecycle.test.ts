@@ -13,6 +13,7 @@ const { newSessionState } = await import("./agent-session.js");
 const { settleIdleDetaches } = await import("./idle-detach.js");
 const { attachFake } = await import("./testing/fake-agent.js");
 const { sessions } = await import("./state.js");
+const { approvalOptions, hasApprovals } = await import("./approvals.js");
 
 /**
  * One lifecycle per module: the bridge's registries are module-global and
@@ -68,6 +69,22 @@ describe("Cursor bridge server lifecycle", () => {
 
   test("parent death runs one shutdown, releases every agent, then exits once", async () => {
     const attached = seedSession(Date.now());
+    // A turn waiting on a person: shutdown must deny it, never leave it parked.
+    attached.status = "running";
+    attached.promptSequence = 1;
+    attached.turnStartedAt = Date.now();
+    attached.policy = {
+      id: "interactive-host",
+      sandbox: "none",
+      approvals: "ask",
+      projectResources: false,
+      networkAccess: "full",
+    };
+    const parked = approvalOptions(attached, 1).onToolApproval!(
+      { kind: "shell", command: "echo hi", workingDirectory: "/workspace" },
+      { signal: new AbortController().signal },
+    );
+    expect(hasApprovals(attached)).toBe(true);
 
     parentAlive = false;
     timers.tick(5_000);
@@ -76,6 +93,9 @@ describe("Cursor bridge server lifecycle", () => {
     await Promise.resolve();
 
     expect(attached.agent).toBeNull();
+    expect(await parked).toMatchObject({ kind: "rejected" });
+    expect(hasApprovals(attached)).toBe(false);
+    expect(attached.pendingCancelPromptSequence).toBe(1);
     expect(exits).toEqual([0]);
     expect(server.listening).toBe(false);
     // Nothing the lifecycle armed survives the shutdown.

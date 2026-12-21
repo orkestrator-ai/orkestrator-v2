@@ -55,7 +55,7 @@ export const ASK_QUESTION_SUPPORT: Readonly<Record<AgentPlatform, AskQuestionSup
     pi: { unavailable: "Pi raises no question interactions, so its coordinator cannot ask" },
     antigravity: { unavailable: "Antigravity is not qualified to run a coordinator" },
     cursor: {
-      unavailable: "the Cursor SDK bridge raises no interactions, so its coordinator cannot ask",
+      unavailable: "the Cursor SDK bridge raises no questions, so its coordinator cannot ask",
     },
   });
 

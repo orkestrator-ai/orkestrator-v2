@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { useSortable } from "@dnd-kit/sortable";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { DeleteProjectDialog } from "@/components/projects/DeleteProjectDialog";
+import { LazyDeleteProjectDialog } from "@/components/layout/LazyConfirmationDialogs";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import type { Project, Environment, EnvironmentType } from "@/types";
 import { cn } from "@/lib/utils";
@@ -202,7 +202,7 @@ export function SortableProjectGroup({
       </div>
 
       {/* Delete Confirmation Dialog */}
-      <DeleteProjectDialog
+      <LazyDeleteProjectDialog
         open={showDeleteDialog}
         onOpenChange={setShowDeleteDialog}
         projectName={project.name}

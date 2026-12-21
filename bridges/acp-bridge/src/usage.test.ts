@@ -12,6 +12,40 @@ import {
 const UPDATED_AT = "2026-08-14T18:00:00.000Z";
 
 describe("parseAcpTurnUsage", () => {
+  test("Antigravity fills token gaps only on its own usage notifications", () => {
+    const _meta = {
+      antigravity: {
+        turnUsage: {
+          inputTokens: 9,
+          outputTokens: 2,
+          totalTokens: 11,
+          thoughtTokens: 1,
+          cachedReadTokens: 4,
+          cachedWriteTokens: 3,
+          costUsd: 88,
+          contextWindow: 123,
+        },
+      },
+    };
+    const update = { sessionUpdate: "usage_update", used: 48, size: 1000, outputTokens: 3, _meta };
+    const source = { provider: "antigravity", carrier: "notification" } as const;
+    expect(parseAcpTurnUsage(update, source)).toEqual({
+      contextUsedTokens: 48,
+      contextWindow: 1000,
+      inputTokens: 9,
+      outputTokens: 3,
+      totalTokens: 11,
+      reasoningTokens: 1,
+      cacheReadTokens: 4,
+      cacheWriteTokens: 3,
+    });
+    expect(parseAcpTurnUsage({ _meta }, source)).toBeNull();
+    expect(parseAcpTurnUsage(update, { ...source, provider: "grok" })?.inputTokens).toBeUndefined();
+    expect(
+      parseAcpTurnUsage(update, { ...source, carrier: "prompt-result" })?.inputTokens,
+    ).toBeUndefined();
+  });
+
   test("reads the camelCase breakdown Grok sends with turn_completed", () => {
     expect(
       parseAcpTurnUsage(

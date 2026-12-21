@@ -29,6 +29,26 @@ const questionRow = (rows: readonly NormalizedMessage[], id: string) =>
     row.parts.some((part) => part.type === "async-question" && part.asyncQuestion?.itemId === id),
   )!;
 
+/**
+ * Holds the ambiguous-dispatch backstop's child restart until the returned
+ * release is called. The backstop fires `ambiguousRecoveryTimeoutMs` (20 ms in
+ * these tests) after the dispatch turns ambiguous, which a loaded run can
+ * spend before the test even sees the dispatch answer; a restart while
+ * `thread/read` still fails settles recovery as failed before the test has
+ * looked at it.
+ */
+function holdBackstopRestart(h: Awaited<ReturnType<typeof harness>>): () => void {
+  const supervisor = h.engine.getSupervisor();
+  const restartNow = supervisor.restartNow.bind(supervisor);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  supervisor.restartNow = async (...args: Parameters<typeof restartNow>) => {
+    await released;
+    return restartNow(...args);
+  };
+  return release;
+}
+
 async function conversation(
   coordinator = true,
   script: Script = {},
@@ -388,6 +408,7 @@ for (const outcome of ["ran", "absent"] as const) {
     };
     // The write's answer is lost and the first reconciliation fails too, so
     // the dispatch stays recovering until the backstop replaces the child.
+    const releaseRestart = holdBackstopRestart(h);
     const startTurn = h.engine.startTurn.bind(h.engine);
     h.engine.startTurn = async () => {
       throw new AppServerTimeoutError("turn/start", 100);
@@ -402,6 +423,7 @@ for (const outcome of ["ran", "absent"] as const) {
     expect(ids()).toEqual(["first-question"]);
     h.engine.startTurn = startTurn;
     readable = true;
+    releaseRestart();
     await waitUntil(
       () => registry.getThreadForSession(sessionId)?.phase !== "recovering",
       "recovery never settled",
@@ -429,6 +451,7 @@ test("a targeted answer recovered late from an ambiguous dispatch keeps its sibl
     if (!readable) throw new Error("thread/read unavailable");
     return turns({ id: "turn-9", status: "completed", items: [user(answer)] });
   };
+  const releaseRestart = holdBackstopRestart(h);
   const startTurn = h.engine.startTurn.bind(h.engine);
   h.engine.startTurn = async () => {
     throw new AppServerTimeoutError("turn/start", 100);
@@ -438,6 +461,7 @@ test("a targeted answer recovered late from an ambiguous dispatch keeps its sibl
   expect(registry.getThreadForSession(sessionId)?.phase).toBe("recovering");
   h.engine.startTurn = startTurn;
   readable = true;
+  releaseRestart();
   await waitUntil(
     () => registry.getThreadForSession(sessionId)?.phase !== "recovering",
     "recovery never settled",

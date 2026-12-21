@@ -25,6 +25,8 @@ const ON_DEMAND_MODULES = [
   // Shell features behind a trigger, preloaded when idle (plan item 3003).
   "components/bug-report/BugReportSheet.tsx",
   "components/debug-build/DebugBuildDialog.tsx",
+  // Only the expanded sidebar needs the carousel and per-machine CPU reads.
+  "components/federation/MachineTiles.tsx",
   "components/federation/ProjectCopyDialog.tsx",
   // Sidebar and row dialogs shown only once their action is chosen.
   "components/projects/AddToFolderDialog.tsx",
@@ -58,6 +60,11 @@ const ON_DEMAND_MODULES = [
   "components/layout/NonTargetBranchConfirmation.tsx",
   "components/layout/OpenFileSearchDialog.tsx",
   "components/launch/AgentLaunchDialog.tsx",
+  // Confirmation dialogs behind a menu choice share the shell features' chunk.
+  "components/RestartBackendDialog.tsx",
+  "components/projects/AddToFolderDialog.tsx",
+  "components/projects/DeleteProjectDialog.tsx",
+  "components/sidebar/BulkRestartDialog.tsx",
   // Add project and its GitHub picker share the shell features' lazy chunk.
   "components/projects/AddProjectDialog.tsx",
   "components/projects/GitHubRepositoryPicker.tsx",
@@ -200,6 +207,18 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * key module), measuring 889 modules and 7,633,868 bytes on main at
  * 689ae27c2. Merged with main at 0c4e608fa (both repairs), the graph measures
  * 879 modules and 7,605,976 bytes, under the unchanged budget.
+ * Loading the sidebar's machine tiles on demand (`MachineTiles.tsx`, dnd-kit's
+ * sortable presets and the per-machine CPU reads) leaves two small modules on
+ * the startup path: `LazyMachineTiles.tsx`, the boundary and the placeholder
+ * that reserves the row, and `machine-tile-row.ts`, the row layout the
+ * placeholder shares with the live tiles. The budget is main's, unchanged:
+ * the merged branch passes it, but its exact figures were not recorded.
+ * The inline question dismissal branch separately loaded the delete project
+ * and the coordinator's restart backend confirmations with the on-demand
+ * shell features (`LazyConfirmationDialogs.tsx`). Merged with main at
+ * ce24f806a, the graph measures 879 modules and 7,600,383 bytes, and merged
+ * again with main at 716407c83 (with the machine tiles change), 878 modules
+ * and 7,590,840 bytes, both under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

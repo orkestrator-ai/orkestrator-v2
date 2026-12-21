@@ -497,7 +497,11 @@ async function foldedGroupAtTop(page: import("@playwright/test").Page, query: UR
   await page.goto(`/transcript-paging?${query}`);
   const list = page.locator("[data-transcript-scroller]");
   await expect(list).toBeVisible();
-  await list.hover();
+  // The compose dock overlays the bottom of the scroller, and in a short touch
+  // viewport (300 px, 40 px touch buttons) it covers the scroller's centre.
+  // Hover near the top-left corner, which the dock never reaches, so the
+  // wheel below still lands on the transcript.
+  await list.hover({ position: { x: 20, y: 20 } });
   const load = page.getByRole("button", { name: "Load earlier messages", exact: true });
   await expect
     .poll(async () => {
@@ -507,13 +511,21 @@ async function foldedGroupAtTop(page: import("@playwright/test").Page, query: UR
         list.boundingBox(),
         list.evaluate((el) => el.scrollTop),
       ]);
-      return (
+      if (!(
         top <= 1 &&
         button !== null &&
         viewport !== null &&
         button.y >= viewport.y &&
         button.y + button.height <= viewport.y + viewport.height
-      );
+      )) {
+        return false;
+      }
+      // The button is reachable: nothing (the compose dock above all) covers it.
+      return await load.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return hit !== null && el.contains(hit);
+      });
     })
     .toBe(true);
   await expect(list.getByRole("button", { name: /^Show 100 tool calls:/ })).toBeVisible();
@@ -740,7 +752,7 @@ test("native: the automatic opening page keeps following subsequent live rows", 
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(before);
 });
 
-test("coarse-pointer targets preserve dock and transcript row heights", async ({
+test("coarse-pointer targets keep the composer gap and preserve transcript row heights", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile-chromium", "touch layout");
@@ -762,7 +774,9 @@ test("coarse-pointer targets preserve dock and transcript row heights", async ({
     row: element.closest("[data-chat-message-key]")!.getBoundingClientRect().height,
     dock: document.querySelector('[data-testid="compose-dock"]')!.getBoundingClientRect().height,
   }));
-  for (const button of await page.locator("[data-native-compose-toolbar] button").all()) {
+  const toolbar = dock.locator("[data-native-compose-toolbar]");
+  await expect(toolbar).toHaveCSS("padding-top", "12px");
+  for (const button of await toolbar.locator("button").all()) {
     const box = await button.boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(40);
     expect(box!.width).toBeGreaterThanOrEqual(40);
@@ -795,7 +809,6 @@ test("coarse-pointer targets preserve dock and transcript row heights", async ({
   // Compare against the mouse-size geometry without changing content or font.
   await page.addStyleTag({
     content: `
-    [data-native-compose-toolbar] { padding-top: 12px !important; }
     [data-native-compose-toolbar] button { min-height: 0 !important; min-width: 0 !important; }
     [data-message-actions] button { min-width: 0 !important; }
   `,
@@ -807,7 +820,8 @@ test("coarse-pointer targets preserve dock and transcript row heights", async ({
   }));
   expect(before.height).toBe(after.height);
   expect(before.row).toBe(after.row);
-  expect(before.dock).toBe(after.dock);
+  // Only the taller touch buttons (40px instead of 28px) grow the dock.
+  expect(before.dock).toBe(after.dock + 12);
 });
 
 // A cold tab paints a bounded first window (native-sessions 9), then forces

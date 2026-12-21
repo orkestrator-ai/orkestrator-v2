@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { NativeMessage } from "../../apps/web/src/components/chat/NativeMessage";
 
 export function NativeMessageSpacingFixture() {
+  const [dismissed, setDismissed] = useState<string>();
   return (
     <main className="mx-auto max-w-3xl p-4">
       {[
@@ -50,6 +52,47 @@ export function NativeMessageSpacingFixture() {
             }}
           />
         </div>
+      </section>
+      <section data-testid="dismiss-batch">
+        <NativeMessage
+          assistantLabel="Codex"
+          respondToAsyncQuestion={async () => {}}
+          dismissAsyncQuestion={async (id) => setDismissed(id)}
+          asyncQuestionResponses={
+            dismissed
+              ? [
+                  {
+                    itemId: dismissed,
+                    requestId: "async-question:pending-batch",
+                    state: "dismissed",
+                  },
+                ]
+              : []
+          }
+          message={{
+            id: "pending-batch",
+            role: "assistant",
+            content: "",
+            createdAt: "2026-10-28T12:00:00Z",
+            parts: [
+              {
+                type: "async-question",
+                content: "",
+                asyncQuestion: {
+                  itemId: "pending-batch",
+                  questions: [
+                    { id: "label", title: "What should the placeholder say?", options: [] },
+                    {
+                      id: "scope",
+                      title: "Where should the change apply?",
+                      options: ["Main chat only", "All chats"],
+                    },
+                  ],
+                },
+              },
+            ],
+          }}
+        />
       </section>
       <section data-testid="answered-batch">
         <NativeMessage

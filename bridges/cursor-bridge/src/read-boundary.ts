@@ -33,7 +33,7 @@ import {
  * shell, and without this nothing checked their paths: it could read
  * `control-mcp.json`, `config.json`, the database and every account's login,
  * Cursor's own credential included. `@cursor/sdk` has no per-call hook that
- * sees a built-in tool's path, so the read, grep (which also serves glob) and
+ * sees every built-in tool path, so the read, grep (which also serves glob) and
  * ls executors are replaced (`local.resourceProviderOptions`) with ones that
  * check the path and delegate to the bridge's own implementation
  * (`read-tools.ts`). The read executor also serves the `$file:` arguments of

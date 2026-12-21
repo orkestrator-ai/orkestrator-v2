@@ -1,0 +1,6 @@
+{"replay":1,"bridge":"cursor","scenario":"approval-denial","source":"synthetic","provider":"@cursor/sdk","providerVersion":"1.6.1","description":"A local run waits for a shell approval and receives a refusal."}
+{"action":"prompt","policy":"ask"}
+{"action":"request-approval"}
+{"action":"observe","label":"pending"}
+{"action":"deny"}
+{"action":"end","status":"finished"}

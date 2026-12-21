@@ -281,6 +281,16 @@ test.describe("live close retention", () => {
 
         await page.getByRole("button", { name: new RegExp(`^Close ${label}\\b`) }).click();
         await expect(composer).toHaveCount(0);
+        // Closing hides the composer before the debounced layout save lands.
+        // Reload only once the authoritative layout has lost the tab.
+        await expect
+          .poll(async () => {
+            const layout = await invoke<{ root: LayoutNode }>("get_pane_layout", {
+              environmentId: environment.id,
+            });
+            return agentTabs(layout.root).map((tab) => tab.id);
+          })
+          .not.toContain(firstTab);
         await page.reload();
         await openEnvironment(environment.name);
         await expect(

@@ -3369,8 +3369,8 @@ catalogue's order; arrow keys following the rendered order across groups and
 clamping at both ends; a command file added on disk appearing after a refresh;
 and the new row surviving a hard reload. It sends no prompt. On Pi it first
 checks that the planted templates are listed before the session attaches,
-with no refresh and no turn, as a `stale` list marked `attachPending` whose
-picker says more commands load when the session starts (todo 0069). It needs
+with no refresh and no turn. The catalogue is ready because the bridge excludes
+discovered extensions under every policy. It needs
 `ORKESTRATOR_AGENT_TEST_LIVE_SLASH=1`; `ORKESTRATOR_AGENT_TEST_SLASH_PROVIDERS`
 picks from `claude` (default), `pi` and `grok`.
 `ORKESTRATOR_AGENT_TEST_SLASH_ENVIRONMENT=container` runs it in a
@@ -4473,7 +4473,7 @@ two more minutes per case.
    harness. A `failed`, `cancelled` or `fix-failed` notice ends the wait
    early. An interactive Fix ends at `fix-done`: only a structured Fix
    reaches `completed`, which `address_multi_review` does not start.
-2. **Approval** (every platform but Cursor, which never asks). The harness
+2. **Approval** (platforms advertising approvals). The harness
    creates an ordinary local environment whose execution policy is
    `approvals: "ask"` (Codex also keeps its provider sandbox on, since it asks
    only to leave it) and lets its startup agent answer once and go idle. A

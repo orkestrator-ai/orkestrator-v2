@@ -136,7 +136,7 @@ A bridge that predates the marker keeps asking.
 | Pi | `bash` with a command; `edit`/`write` with a path (resolved against its working directory) | `powershell`, custom tools |
 | Grok (ACP) | a command sent as one string, a file change with every path, and only with an explicit `allow_once` option | an argv array, truncated detail, no `allow_once` |
 | OpenCode | `bash` only from the full `metadata.command` when it is the single pattern; `edit`/`write` by `metadata.filepath` or a single pattern; `webfetch` by URL | compound commands, a multi-file patch, anything else |
-| Cursor | none (the SDK bridge raises no approvals) | |
+| Cursor | None | SDK tool approvals are one-time decisions only |
 
 OpenCode 1.19.4 (`ShellTool.ask`, read from the 1.x binary; not re-read on 2.x) sent one
 `bash` pattern per tree-sitter `command` node: the node's trimmed text, with

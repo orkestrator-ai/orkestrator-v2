@@ -4504,8 +4504,11 @@ published under a line tag (electron-builder 26 publishes under `v26`).
   `@modelcontextprotocol/client` pins in backend, cursor-bridge and pi-bridge
   (and `node`/`server`, which peer on each other); `@playwright/test`,
   `playwright`, both `playwright-core` pins and `PLAYWRIGHT_VERSION` in both
-  Dockerfiles (drift-tested, also refresh the package hashes, browser paths
-  and both architectures’ hashes in `docker/portable/install-playwright.sh`);
+  Dockerfiles (drift-tested, also refresh `pinned_version`, the sha512 package
+  hashes from `bun.lock`, the Chromium version and ffmpeg revision from
+  `playwright-core`'s `browsers.json`, and both architectures’ archive hashes
+  in `docker/portable/install-playwright.sh`; the drift test checks all but
+  the archive hashes, which only the image build verifies);
   `sharp` in backend and CLI; every `@radix-ui/react-*`
   (they must dedupe to one copy of their shared layers); `vite` with
   `@vitejs/plugin-react`; mise in `config/mise-version.json` and the

@@ -1,20 +1,32 @@
 #!/usr/bin/env bash
 # The Node stage supplies only node. Install the two pinned packages without
-# npm, and give the Playwright installer only checksum-verified archives.
+# npm (checked against the sha512 integrity bun.lock records), and give the
+# Playwright installer only checksum-verified archives.
 set -euo pipefail
 version=${1:?missing Playwright version}
+# Every digest and browser revision below belongs to this one release.
+# tests/unit/version-drift.test.ts ties it to the Dockerfile pin, the npm
+# integrity in bun.lock and playwright-core's browsers.json; refresh them all
+# together on a Playwright bump.
+pinned_version=1.65.1
+chromium_version=159.0.8154.6
+ffmpeg_revision=1013
+if [ "$version" != "$pinned_version" ]; then
+  echo "install-playwright.sh pins Playwright $pinned_version, not $version" >&2
+  exit 1
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 install_package() {
   local name=$1 digest=$2
   curl -fsSL --retry 3 "https://registry.npmjs.org/$name/-/$name-$version.tgz" -o package.tgz
-  printf '%s  package.tgz\n' "$digest" | sha256sum -c -
+  printf '%s  package.tgz\n' "$digest" | sha512sum -c -
   mkdir -p "/opt/playwright/node_modules/$name"
   tar -xzf package.tgz --strip-components=1 --no-same-owner -C "/opt/playwright/node_modules/$name"
 }
-install_package playwright e2ebec5abb40f511c7a4442e83042fd8a4e654c3367e120b76e94a61a8f91e01
-install_package playwright-core 6f5a60be62a4fddfbe7d10c448d8fbd54547da3358f2f8a04211440471ee863e
+install_package playwright bc9d45ba83ab37038a1d421512f4adde34f52fec238c3a7087022cb4ab5fbd387c5c81b8146e1b205baf35d3318bcd4b19f02152051995e54568e2d8e1121453
+install_package playwright-core 86a3e9cfb6e548c3f1595768784d728814b35ec2a254e77693e9230af994cb00f618f3b60ddf477dc5a7abd34dd061db3590c5819f497c116bf97e7f04ba34ab
 ln -s /opt/playwright/node_modules/playwright/cli.js /usr/local/bin/playwright
 playwright --version
 
@@ -38,9 +50,9 @@ archive() {
   curl -fsSL --retry 3 "https://cdn.playwright.dev/builds/$1" -o "builds/$1"
   printf '%s  %s\n' "$2" "builds/$1" | sha256sum -c -
 }
-archive "cft/159.0.8154.6/$platform/chrome-$platform.zip" "$chrome_sha"
-archive "cft/159.0.8154.6/$platform/chrome-headless-shell-$platform.zip" "$shell_sha"
-archive "ffmpeg/1013/ffmpeg-$ffmpeg.zip" "$ffmpeg_sha"
+archive "cft/$chromium_version/$platform/chrome-$platform.zip" "$chrome_sha"
+archive "cft/$chromium_version/$platform/chrome-headless-shell-$platform.zip" "$shell_sha"
+archive "ffmpeg/$ffmpeg_revision/ffmpeg-$ffmpeg.zip" "$ffmpeg_sha"
 
 # Playwright takes an HTTP mirror, not local files. Keep the mirror alive
 # only during install so Playwright owns extraction and its cache layout.

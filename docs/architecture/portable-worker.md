@@ -279,8 +279,8 @@ and check the restricted environment actually starts before sending data.
 ### Tools for local environments
 
 Local setup runs directly on the worker as `bun`. In a checkout you trust,
-run `mise trust` from the project root, then `mise install` and
-`mise run install` if the project defines that task. The worker links its
+run `mise trust` from the project root, then `mise install` and the
+project's own install task if it defines one. The worker links its
 bundled Bun into mise and activates mise in interactive zsh. There is no
 blanket trust for the home volume or other projects.
 

@@ -2,7 +2,7 @@ import { describe, test, expect } from "bun:test";
 import { releaseBunPins } from "../../packages/cli/scripts/bun-pins";
 import { semver } from "bun";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   CODEX_RELEASE_BASE,
   GH_RELEASE_BASE,
@@ -1138,6 +1138,62 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     expect(worker).toContain(
       `MISE_DATA_DIR=/usr/local/share/mise mise link bun@${getMiseToolVersion("bun")} /opt/bun`,
     );
+  });
+
+  test("portable worker's Playwright installer pins match the resolved Playwright release", () => {
+    // install-playwright.sh hardcodes digests and browser paths that belong to
+    // one Playwright release, so a bump that moves only PLAYWRIGHT_VERSION has
+    // to fail here rather than in the multi-architecture publish build.
+    const script = read("docker/portable/install-playwright.sh");
+    const assignment = (name: string) => script.match(new RegExp(`^${name}=(\\S+)$`, "m"))?.[1];
+    const pin = getDockerfileArg("PLAYWRIGHT_VERSION");
+    expect(assignment("pinned_version")).toBe(pin);
+    expect(script).toContain('if [ "$version" != "$pinned_version" ]; then');
+
+    // The npm tarballs are checked against the sha512 integrity bun.lock
+    // recorded for the same release.
+    const lock = Bun.JSONC.parse(read("bun.lock")) as { packages: Record<string, unknown[]> };
+    for (const name of ["playwright", "playwright-core"]) {
+      const entry = lock.packages[name] ?? [];
+      expect(entry[0]).toBe(`${name}@${pin}`);
+      const integrity = entry[3];
+      expect(typeof integrity === "string" && integrity.startsWith("sha512-")).toBe(true);
+      const hex = Buffer.from((integrity as string).slice("sha512-".length), "base64").toString(
+        "hex",
+      );
+      expect(script.split("\n")).toContain(`install_package ${name} ${hex}`);
+    }
+
+    // Browser paths come from the browsers.json of the playwright-core the
+    // repo resolves at that same version.
+    const core = dirname(Bun.resolveSync("playwright-core", join(repoRoot, "apps/backend")));
+    expect(
+      (JSON.parse(readFileSync(join(core, "package.json"), "utf8")) as { version: string }).version,
+    ).toBe(pin);
+    const browsers = (
+      JSON.parse(readFileSync(join(core, "browsers.json"), "utf8")) as {
+        browsers: { name: string; revision: string; browserVersion?: string }[];
+      }
+    ).browsers;
+    const browser = (name: string) => browsers.find((b) => b.name === name);
+    expect(assignment("chromium_version")).toBe(browser("chromium")?.browserVersion);
+    expect(browser("chromium-headless-shell")?.browserVersion).toBe(
+      browser("chromium")?.browserVersion,
+    );
+    expect(assignment("ffmpeg_revision")).toBe(browser("ffmpeg")?.revision);
+    for (const path of [
+      'archive "cft/$chromium_version/$platform/chrome-$platform.zip"',
+      'archive "cft/$chromium_version/$platform/chrome-headless-shell-$platform.zip"',
+      'archive "ffmpeg/$ffmpeg_revision/ffmpeg-$ffmpeg.zip"',
+    ]) {
+      expect(script).toContain(path);
+    }
+    for (const arch of ["amd64", "arm64"]) {
+      const branch = script.match(new RegExp(`^  ${arch}\\)\\n([\\s\\S]*?);;`, "m"))?.[1] ?? "";
+      for (const name of ["chrome_sha", "shell_sha", "ffmpeg_sha"]) {
+        expect(branch).toMatch(new RegExp(`\\b${name}=[a-f0-9]{64}\\b`));
+      }
+    }
   });
 
   test("mise: Docker version and Linux checksums match the independent pin", () => {

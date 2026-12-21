@@ -415,3 +415,20 @@ state at failure plus the missing per-owner results from the interrupted run. Th
 focused selection did not recreate a whole-suite deadline. The 17-spec Chromium
 run used five workers and zero retries (223 passed, 32 skipped, one failure in
 10326).
+
+## Recurrence 2026-12-21 (dismiss inline questions review validation)
+
+`dismiss-inline-questions-ff7d91a03b04-r1`, review validation of
+`2cd4ea6dbc27ab7fdafa7ba47d50267d7945af8c` against `main` at merge base
+`689ae27c2059fe5664834304fe7c064b526186fb`. The branch adds a Dismiss action to
+Codex inline question cards and treats dismissed cards like sent ones for
+coordinator action cards; it does not change the mail pill or its jump glow.
+`cd '.' && mise run test:browser` did not finish (exit 130 after about 29
+minutes); in it `e2e/CoordinatorActions.spec.ts` "with reduced motion the jump
+glow shows without fading and is removed" expected one glow and found none
+after 30 seconds. Review triage: undetermined. The complete unchanged owner
+passed alone on the same branch (`bun scripts/loopback-network.ts --free-port
+ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts
+e2e/CoordinatorActions.spec.ts`, 60.0 s). `mise run flaky:recurrence -- 9924
+--base 689ae27c2059fe5664834304fe7c064b526186fb` reported `open`. No
+assertion, deadline, retry or skip changed.

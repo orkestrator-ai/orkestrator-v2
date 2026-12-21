@@ -7,6 +7,7 @@ import { Cause, Effect, Exit, Fiber } from "effect";
 import type { BackendEmit } from "../backend-emit.js";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import {
   ROOTLESSKIT_HOST_LOOPBACK_ADDRESSES,
@@ -25,6 +26,7 @@ import {
   DOCKER_LABEL_RESOURCE_ROLE,
 } from "../constants.js";
 import type { ProbeCreator } from "./host-reachability-creator.js";
+import { portableWorker } from "../portable-worker.js";
 import { runCommand } from "../shell.js";
 import { reportDockerNetworkChange } from "./network-changes.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -47,14 +49,10 @@ const probeFailures = new WeakMap<ContainerHostProbe, CommandFailureFields>();
  * default on many Linux desktops) otherwise only surfaces when a workflow
  * agent silently fails to submit its result many minutes later.
  *
- * Under rootless Docker `host-gateway` names a bridge inside RootlessKit's
- * network namespace, where nothing of the host listens. The only way back to
- * the host is RootlessKit's host loopback address, which the daemon refuses
- * unless it runs with host loopback enabled. On a rootless daemon the check
- * therefore also probes through each driver's address; when one answers with
- * a fresh proof signed by this agent tools server on both probe networks,
- * new containers' `host.docker.internal` names it (`hostAddress`). When none
- * does, the remediation is the daemon's host loopback setting.
+ * Under rootless Docker the gateway usually names a bridge inside
+ * RootlessKit's network namespace. Check that address first, then try
+ * each driver's host loopback. Only pin an address when this instance
+ * signs a fresh challenge through it on both probe networks.
  *
  * Three checks share one parser:
  * - at startup (Linux), from a throwaway ~1 MB busybox container on the
@@ -131,6 +129,17 @@ export const CONTAINER_HOST_PROBE_SCRIPT = [
   "  printf 'ORK_PROBE_TOOL=none\\nORK_PROBE_RC=127\\n'",
   "fi",
   "exit 0",
+].join("\n");
+
+// Use Docker's --add-host entry directly. The environment network's own
+// gateway can differ, and DNS in a nested daemon can point at the outer host.
+// Emit the candidate before any HTTP output and probe that exact IPv4 address.
+const GATEWAY_PROBE_SCRIPT = [
+  `gateway=$(awk '$2 == "host.docker.internal" && $1 ~ /^[0-9.]+$/ { print $1; exit }' /etc/hosts)`,
+  '[ -n "$gateway" ] || exit 1',
+  'printf "ORK_GATEWAY=%s\\n" "$gateway"',
+  'set -- "http://$gateway:${1#http://host.docker.internal:}" "$2" "$3"',
+  CONTAINER_HOST_PROBE_SCRIPT,
 ].join("\n");
 
 export type ProbeClassification = {
@@ -593,9 +602,8 @@ export class ContainerHostReachabilityService {
   }
 
   /**
-   * The address containers' `host.docker.internal` should name when it is
-   * not Docker's `host-gateway` (RootlessKit's host loopback), from the last
-   * check. Null means `host-gateway`.
+   * The gateway or RootlessKit address authenticated by the last rootless
+   * check. Null leaves Docker to select its default.
    */
   containerHostAddress(): string | null {
     return this.state.status === "reachable" ? (this.state.hostAddress ?? null) : null;
@@ -929,7 +937,9 @@ export class ContainerHostReachabilityService {
           ? this.deps.detectTopology()
           : import("./image.js").then((module) => module.detectDockerTopology()),
       );
-      const rootless = topology.rootless === true;
+      // Portable workers run a nested rootless daemon even if Docker omits
+      // the rootless security option from its info response.
+      const rootless = topology.rootless === true || portableWorker();
       log.info("topology.detected", { kind: topology.kind, rootless });
       if (topology.kind === "unavailable") {
         return this.finish(startedAt, {
@@ -981,9 +991,9 @@ export class ContainerHostReachabilityService {
       // Shutdown began while the image was pulled: create nothing it must remove.
       yield* this.stopIfClosing;
 
-      const hostGateway = topology.kind !== "desktop" ? "host-gateway" : null;
+      const hostGateway = rootless || topology.kind !== "desktop" ? "host-gateway" : null;
       // The scope closes, removing the network, before the verdict is published.
-      const { probes, loopbackProbes, loopbackAddress } = yield* Effect.scoped(
+      const { probes, loopbackProbes, verifiedAddress } = yield* Effect.scoped(
         this.probeHost(image, port, hostGateway, rootless, subnets, cleanup),
       );
       return this.finishProbes(startedAt, base, {
@@ -994,7 +1004,7 @@ export class ContainerHostReachabilityService {
         rootless,
         probes,
         loopbackProbes,
-        loopbackAddress,
+        verifiedAddress,
       });
     });
   }
@@ -1025,6 +1035,7 @@ export class ContainerHostReachabilityService {
               "bridge",
               port,
               hostTarget,
+              rootless,
               subnets,
               cleanup,
             ),
@@ -1036,6 +1047,7 @@ export class ContainerHostReachabilityService {
                     network.name,
                     port,
                     hostTarget,
+                    rootless,
                     network.subnet ? [network.subnet] : [],
                     cleanup,
                   ),
@@ -1044,25 +1056,35 @@ export class ContainerHostReachabilityService {
           ],
           { concurrency: "unbounded" },
         );
-      const probes = (yield* probeBoth(hostGateway)).map(({ probe }) => probe);
+      const gateway = yield* probeBoth(hostGateway);
+      const probes = gateway.map(({ probe }) => probe);
       const loopbackProbes: ContainerHostProbe[] = [];
-      let loopbackAddress: string | null = null;
+      // A successful transport check alone cannot identify a nested worker.
+      // Pin the actual Docker host-gateway only when both networks prove it.
+      const [bridge, environment] = gateway;
+      let verifiedAddress =
+        bridge && bridge.verifiedAddress === environment?.verifiedAddress
+          ? bridge.verifiedAddress
+          : null;
       // Rootless: host-gateway is inside RootlessKit's namespace; try its
       // host loopback addresses (slirp4netns's and pasta's, gvisor-tap-vsock's,
       // then VPNKit's) before calling the path blocked, and keep the first
       // through which the agent tools server itself answers.
-      if (rootless && !probes.every((probe) => probe.outcome === "reachable")) {
+      if (rootless && !verifiedAddress) {
         for (const address of ROOTLESSKIT_HOST_LOOPBACK_ADDRESSES) {
           yield* this.stopIfClosing;
           const attempt = yield* probeBoth(address);
           loopbackProbes.push(...attempt.map(({ probe }) => probe));
-          if (attempt.length === 2 && attempt.every(({ verified }) => verified)) {
-            loopbackAddress = address;
+          if (
+            attempt.length === 2 &&
+            attempt.every((result) => result.verifiedAddress === address)
+          ) {
+            verifiedAddress = address;
             break;
           }
         }
       }
-      return { probes, loopbackProbes, loopbackAddress };
+      return { probes, loopbackProbes, verifiedAddress };
     });
   }
 
@@ -1078,16 +1100,16 @@ export class ContainerHostReachabilityService {
       rootless: boolean;
       probes: ContainerHostProbe[];
       loopbackProbes: ContainerHostProbe[];
-      /** The RootlessKit host loopback address every loopback probe reached through. */
-      loopbackAddress: string | null;
+      /** The gateway or RootlessKit address authenticated on both networks. */
+      verifiedAddress: string | null;
     },
   ): ContainerHostReachability {
-    const { firewall, subnets, image, port, rootless, probes, loopbackProbes, loopbackAddress } =
+    const { firewall, subnets, image, port, rootless, probes, loopbackProbes, verifiedAddress } =
       scan;
     const allSubnets = [
       ...new Set([...subnets, ...probes.map((probe) => probe.subnet).filter(isString)]),
     ];
-    if (rootless && !probes.every((probe) => probe.outcome === "reachable")) {
+    if (rootless) {
       return this.finishRootless(startedAt, {
         ...base,
         firewall,
@@ -1097,7 +1119,7 @@ export class ContainerHostReachabilityService {
         dockerRootless: true,
         port,
         loopbackProbes,
-        loopbackAddress,
+        verifiedAddress,
       });
     }
 
@@ -1148,24 +1170,24 @@ export class ContainerHostReachabilityService {
     });
   }
 
-  /** The verdict on a rootless daemon whose `host-gateway` probes did not all answer. */
+  /** The verdict on a rootless daemon, including a verified Docker gateway. */
   private finishRootless(
     startedAt: number,
     input: ContainerHostReachability & {
       port: number;
       loopbackProbes: ContainerHostProbe[];
-      loopbackAddress: string | null;
+      verifiedAddress: string | null;
     },
   ): ContainerHostReachability {
-    const { loopbackProbes, loopbackAddress, ...common } = input;
+    const { loopbackProbes, verifiedAddress, ...common } = input;
     const { port } = input;
-    if (loopbackAddress) {
+    if (verifiedAddress) {
       return this.finish(startedAt, {
         ...common,
         status: "reachable",
         reason: null,
-        hostAddress: loopbackAddress,
-        summary: `Docker containers can reach Orkestrator's agent tools server on port ${port} through RootlessKit's host loopback (${loopbackAddress}).`,
+        hostAddress: verifiedAddress,
+        summary: `Docker containers can reach Orkestrator's agent tools server on port ${port} through ${loopbackProbes.length ? "RootlessKit's host loopback" : "Docker's host gateway"} (${verifiedAddress}).`,
       });
     }
     // Every loopback probe failed to run: nothing is known about the path.
@@ -1305,12 +1327,13 @@ export class ContainerHostReachabilityService {
     port: number,
     /** `--add-host` target for the probe host name: `host-gateway`, an address, or none. */
     hostTarget: string | null,
+    rootless: boolean,
     subnets: readonly string[],
     cleanup: ProbeCleanup,
-  ): Effect.Effect<{ probe: ContainerHostProbe; verified: boolean }> {
+  ): Effect.Effect<{ probe: ContainerHostProbe; verifiedAddress: string | null }> {
     return Effect.gen({ self: this }, function* () {
-      const loopback = hostTarget !== null && hostTarget !== "host-gateway";
-      const challenge = loopback ? randomBytes(16).toString("hex") : null;
+      const verifyGateway = rootless && hostTarget === "host-gateway";
+      const challenge = rootless ? randomBytes(16).toString("hex") : null;
       const expected = challenge ? this.deps.signLoopbackProbe?.(challenge) : undefined;
       const url = challenge
         ? `http://${CONTAINER_AGENT_TOOLS_PROBE_HOST}:${port}${AGENT_TOOLS_LOOPBACK_PROBE_PATH}?challenge=${challenge}`
@@ -1334,7 +1357,7 @@ export class ContainerHostReachabilityService {
         "sh",
         image,
         "-c",
-        CONTAINER_HOST_PROBE_SCRIPT,
+        verifyGateway ? GATEWAY_PROBE_SCRIPT : CONTAINER_HOST_PROBE_SCRIPT,
         "orkestrator-probe",
         url,
         String(PROBE_CONNECT_TIMEOUT_SECONDS),
@@ -1353,7 +1376,7 @@ export class ContainerHostReachabilityService {
       );
       let classification: ProbeClassification;
       let failure: CommandFailureFields | undefined;
-      let verified = false;
+      let verifiedAddress: string | null = null;
       if ("error" in run) {
         classification = {
           outcome: "error",
@@ -1365,10 +1388,20 @@ export class ContainerHostReachabilityService {
         const output = `${run.output.stdout}\n${run.output.stderr}`;
         classification = classifyProbeOutput(output);
         if (challenge) {
-          verified = expected !== undefined && hasLoopbackProof(output, expected);
+          const target = verifyGateway
+            ? /^ORK_GATEWAY=([0-9.]+)\r?\n/.exec(run.output.stdout)?.[1]
+            : hostTarget;
+          if (
+            target &&
+            isIPv4(target) &&
+            expected !== undefined &&
+            hasLoopbackProof(output, expected)
+          ) {
+            verifiedAddress = target;
+          }
           // Response headers and challenges are private to the probe.
           classification.detail =
-            classification.outcome === "reachable" && !verified
+            classification.outcome === "reachable" && !verifiedAddress
               ? "HTTP response did not authenticate as Orkestrator's agent tools server"
               : null;
         }
@@ -1391,7 +1424,7 @@ export class ContainerHostReachabilityService {
         ...(hostTarget && hostTarget !== "host-gateway" ? { hostAddress: hostTarget } : {}),
       };
       if (failure) probeFailures.set(probe, failure);
-      return { probe, verified };
+      return { probe, verifiedAddress };
     });
   }
 

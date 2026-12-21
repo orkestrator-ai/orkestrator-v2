@@ -89,7 +89,7 @@ import {
   RepositoryEnvironmentList,
   type BoundEnvironmentRendering,
 } from "@/components/federation/RepositoryEnvironmentList";
-import { MachineTiles } from "@/components/federation/MachineTiles";
+import { LazyMachineTiles } from "@/components/federation/LazyMachineTiles";
 import type { PortalState } from "@/lib/portal/portal-store";
 import { useBoundCollapseSync } from "@/components/federation/useBoundCollapseSync";
 import { useMachineViews } from "@/components/federation/useMachineViews";
@@ -1552,7 +1552,7 @@ export function HierarchicalSidebar() {
         )}
       </div>
 
-      {compactActive ? null : <MachineTiles machines={machineViews} />}
+      {compactActive ? null : <LazyMachineTiles machines={machineViews} />}
       <OrkestratorButton sidebar compact={compactActive} subtitle={orkestratorTotals} />
 
       {/* Projects List */}

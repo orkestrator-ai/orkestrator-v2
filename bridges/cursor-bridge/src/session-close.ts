@@ -1,3 +1,4 @@
+import { denyApprovals } from "./approvals.js";
 /**
  * Permanently closing a session: the one operation after which nothing this
  * session owned may start, or keep running unobserved.
@@ -48,6 +49,7 @@ export async function closeSessionPermanently(
   ackTimeoutMs: number = CLOSE_ACK_TIMEOUT_MS,
 ): Promise<CloseOutcome> {
   state.closed = true;
+  denyApprovals(state);
   if (!state.closing) {
     sessionChanged(state);
     const operation = runClose(state);

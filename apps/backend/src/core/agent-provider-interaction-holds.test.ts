@@ -6,6 +6,7 @@ import {
 import {
   answerResolution,
   codexConnection,
+  cursorConnection,
   grokConnection,
   httpProvider,
   piConnection,
@@ -66,6 +67,55 @@ function claudeQuestion(overrides: Record<string, unknown> = {}): Record<string,
 }
 
 describe("pausing an interaction's deadline through the HTTP bridges", () => {
+  test("Cursor file approvals keep the diff, hold and one-time answer on the same request", async () => {
+    const requestedAt = Date.now();
+    const path = "src/example.ts";
+    const diffs = [{ path, diff: "-old\n+new" }];
+    const bridge = holdingBridge(
+      {
+        approvals: [
+          {
+            approvalId: "write",
+            kind: "file-change",
+            requestedAt,
+            expiresAt: requestedAt + 300_000,
+            hold: { available: true },
+            changes: [{ path, kind: "update" }],
+            diffs,
+          },
+        ],
+        interactions: [],
+      },
+      "approvalId",
+    );
+    let answer: unknown;
+    const { provider } = httpProvider(async (url, init) => {
+      if (
+        new URL(url).pathname === "/session/session-1/approvals/write" &&
+        init.method === "POST"
+      ) {
+        answer = JSON.parse(String(init.body));
+        return Response.json({ resolved: true });
+      }
+      return bridge.handler(url, init);
+    }, cursorConnection);
+    const interactions = provider.interactions!;
+    const [request] = (await interactions.listPendingInteractions("session-1")).requests;
+    expect(request).toMatchObject({
+      kind: "file-approval",
+      presentation: { fileChanges: diffs, confirmDisabled: false },
+    });
+    expect(request!.presentation.approveForSessionLabel).toBeUndefined();
+    expect(await interactions.holdInteraction!("session-1", request!.id, true)).toMatchObject({
+      result: "applied",
+    });
+    expect(bridge.holds).toEqual([
+      { path: "/session/session-1/approvals/write/hold", body: { held: true } },
+    ]);
+    await interactions.resolveInteraction("session-1", request!.id, answerResolution(request!));
+    expect(answer).toEqual({ decision: "approve" });
+  });
+
   test("Claude: publishes the bridge's hold, pauses on the bridge, and still answers", async () => {
     const families = {
       questions: [claudeQuestion()],

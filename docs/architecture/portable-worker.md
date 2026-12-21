@@ -320,6 +320,22 @@ Create a Docker environment on the worker as usual. Its engine stores its
 own images, networks and volumes. Start with a disposable public project
 and check the restricted environment actually starts before sending data.
 
+### Tools for local environments
+
+Local setup runs directly on the worker as `bun`. In a checkout you trust,
+run `mise trust` from the project root, then `mise install` and the
+project's own install task if it defines one. The worker links its
+bundled Bun into mise and activates mise in interactive zsh. There is no
+blanket trust for the home volume or other projects.
+
+- Playwright includes Chromium, its headless shell and system libraries.
+  Projects using the matching Playwright version share `/ms-playwright`.
+  Other versions may need to download their own browser revision.
+- The shell uses Starship and `en_US.UTF-8`. The image includes ripgrep,
+  fzf, git-delta, less, man-db, nano, vim, dnsutils and inotify-tools.
+- Installers can use xz-utils, unzip, wget and gnupg2. The sudo package is
+  installed without granting `bun` passwordless root access.
+
 ### GitHub access
 
 A fresh pairing has no GitHub access. Only enable it on a host you trust.
@@ -368,7 +384,12 @@ no login is transferred, so an untrusted worker keeps its own SSH remotes and
 credential helpers, and they return after removal. Local Git and `gh` use the
 login for fetch, push and pipeline pull request work, including creation,
 checks and conflict resolution. **Share with containers** is separate and
-off by default. Turn it on for private container clones, pushes and pull
+off by default in Settings. When copying a github.com project to an
+untrusted worker, the copy dialog offers the same per-worker setting with
+container sharing preselected. **Trust host and copy** saves it and waits
+for sync before cloning. **Copy without sharing** tries the clone without
+granting access. Manage or revoke either choice in Settings → Machines.
+Turn sharing on for private container clones, pushes and pull
 request steps. It selects the worker's `host-cli` container credential. Every
 agent in those containers can read the token. See [GitHub CLI](github-cli.md)
 for container delivery and credential selection.
@@ -516,7 +537,9 @@ a fake Docker client, run
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
 It uses a disposable container with networking disabled and the standard
-sandbox. It checks the profile against its baseline, probe diagnostics,
+sandbox. It runs a local mise setup offline, checks interactive zsh and
+trust isolation, checks the tools and locale, and launches Chromium as
+`bun`. It also checks the profile against its baseline, probe diagnostics,
 refusal before setup, offline Tailscale, pairing and replay,
 leaf status, the standalone updater, launcher restart, the Bun record after
 an image change, and rejection of the old token after reseeding the worker

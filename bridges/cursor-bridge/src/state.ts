@@ -424,6 +424,12 @@ export interface SessionState {
   recoveringRun?: Promise<void>;
   /** MCP names only. Launch configuration can contain credentials and is never persisted. */
   mcpServerNames?: string[];
+  /**
+   * The servers of the current attach that carry a backend-injected
+   * credential (or are hosted in-process from one), after team filtering.
+   * Approvals trust these names only, captured per send. Never persisted.
+   */
+  trustedMcpServerNames?: string[];
   /** The coordinator research servers hosted in-process on the current attach. */
   researchMcpServerNames?: string[];
   /**

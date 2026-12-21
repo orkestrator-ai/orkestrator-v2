@@ -585,7 +585,7 @@ describe("NativeAsyncQuestionCard", () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
-  type DeliveryState = "queued" | "dispatching" | "sent" | "failed";
+  type DeliveryState = "dismissed" | "queued" | "dispatching" | "sent" | "failed";
   type Respond = (
     itemId: string,
     response: string,
@@ -602,6 +602,7 @@ describe("NativeAsyncQuestionCard", () => {
     return { respond, pending };
   }
   function questionCard(options: {
+    dismiss?: (itemId: string) => Promise<void>;
     respond?: Respond;
     current?: boolean;
     state?: DeliveryState;
@@ -612,6 +613,7 @@ describe("NativeAsyncQuestionCard", () => {
       <AsyncQuestionResponseContext.Provider
         value={{
           draftScope: "env-env-1:tab-question",
+          dismiss: options.dismiss,
           respond: options.respond,
           ...(options.current === undefined ? {} : { current: options.current }),
           responses: options.state
@@ -638,6 +640,32 @@ describe("NativeAsyncQuestionCard", () => {
   const constraintsField = () =>
     screen.getByLabelText("Custom answer for Any constraints?") as HTMLTextAreaElement;
   const drafts = () => appCommandStore(promptDraftStore).getState().drafts;
+
+  test("dismissal waits for current state, preserves drafts on failure and never sends answers", async () => {
+    const respond = mock<Respond>(async () => {});
+    const dismiss = mock(async (_id: string) => {});
+    dismiss.mockRejectedValueOnce(new Error("Could not dismiss"));
+    const view = renderInAppCommandScope(questionCard({ dismiss, respond, current: false }));
+    const button = () => screen.getByRole("button", { name: "Dismiss" }) as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+    view.rerender(questionCard({ dismiss, respond }));
+    fireEvent.change(constraintsField(), { target: { value: "my draft" } });
+    fireEvent.click(button());
+    expect(targetDisabled()).toBe(true);
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not dismiss");
+    expect(constraintsField().value).toBe("my draft");
+    fireEvent.click(button());
+    expect(dismiss).toHaveBeenCalledWith("item-1");
+    view.rerender(questionCard({ dismiss, respond, state: "dismissed" }));
+    await waitFor(() => expect(drafts().size).toBe(0));
+    expect(screen.getByText("Codex questions dismissed")).toBeTruthy();
+    // The offered choices stay readable, but not as controls.
+    expect(screen.getByText("Staging")).toBeTruthy();
+    expect(screen.getByText("Production")).toBeTruthy();
+    expect(screen.queryAllByRole("radio")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Send answers" }) === null).toBe(true);
+    expect(respond).not.toHaveBeenCalled();
+  });
 
   test("keeps a submitted choice through draft cleanup and a fresh mount", async () => {
     const { respond, pending } = deferredRespond();

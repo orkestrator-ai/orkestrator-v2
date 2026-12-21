@@ -6,9 +6,9 @@
  * so the worktree is measured around the command instead (see
  * `@orkestrator/protocol/node/workspace-change-probe`).
  *
- * Cursor has no pre-execution hook — the bridge learns of a command from the
- * interaction stream once it is already running — so windows open in the
- * probe's baseline mode: the "before" is the snapshot {@link
+ * Cursor only asks for approval on some calls. The first reliable signal
+ * is the interaction stream after execution starts, so measurement uses
+ * the baseline snapshot {@link
  * CommandChangeTracker} primes at turn start, or the "after" of the previous
  * measured or noted call. Edit tools are noted rather than measured, so an
  * edit between two commands refreshes that baseline instead of being charged

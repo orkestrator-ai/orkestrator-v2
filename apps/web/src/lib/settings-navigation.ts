@@ -153,3 +153,23 @@ export function onMachineUpdateRequest(listener: () => void): () => void {
   window.addEventListener(MACHINE_UPDATE_REQUEST_EVENT, listener);
   return () => window.removeEventListener(MACHINE_UPDATE_REQUEST_EVENT, listener);
 }
+
+let githubWorker: string | null = null;
+const WORKER_GITHUB_REQUEST = "orkestrator:worker-github-settings";
+
+export function requestWorkerGitHubSettings(nodeId: string) {
+  githubWorker = nodeId;
+  window.dispatchEvent(new Event(WORKER_GITHUB_REQUEST));
+  requestGlobalSettings("machines", null);
+}
+
+export function takeWorkerGitHubRequest() {
+  const pending = githubWorker;
+  githubWorker = null;
+  return pending;
+}
+
+export function onWorkerGitHubRequest(listener: () => void) {
+  window.addEventListener(WORKER_GITHUB_REQUEST, listener);
+  return () => window.removeEventListener(WORKER_GITHUB_REQUEST, listener);
+}

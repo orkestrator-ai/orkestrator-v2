@@ -231,7 +231,7 @@ export function openCode2CoordinatorLaunchEnv(input: {
           // OpenCode's home-folder discovery (`~/.claude`, `~/.agents`) and
           // XDG config read empty private directories; the Claude Code
           // compatibility prompt and skills are off (names checked against
-          // the pinned 2.5.1 binary).
+          // the 2.5.1 binary).
           OPENCODE_TEST_HOME: isolation.home,
           XDG_CONFIG_HOME: isolation.xdgConfig,
           OPENCODE_DISABLE_CLAUDE_CODE: "1",

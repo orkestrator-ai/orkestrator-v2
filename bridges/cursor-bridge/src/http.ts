@@ -1,3 +1,4 @@
+import { approvalsBody, answerApproval, holdApproval, denyApprovals } from "./approvals.js";
 import { BRIDGE_LOG_POLICY_ROUTE } from "@orkestrator/protocol/log-policy";
 import { applyBridgeLogPolicy } from "@orkestrator/protocol/node/bridge-log-policy";
 import { humanPromptObservation } from "@orkestrator/protocol/human-prompts";
@@ -462,7 +463,7 @@ async function startLogin(response: ServerResponse): Promise<void> {
 
 const TRANSCRIPT_GENERATION = randomBytes(16).toString("hex");
 const SESSION_ROUTE =
-  /^\/session\/([^/]+)(?:\/(messages|transcript|status|usage|activity|human-prompts|prompt|attach|dispatch|cancel|abort|hard-abort|steer|structured-output|interactions|config|approvals|runtime-health|commands|mcp|rewind-messages|compact|close))?(?:\/([^/]+))?$/;
+  /^\/session\/([^/]+)(?:\/(messages|transcript|status|usage|activity|human-prompts|prompt|attach|dispatch|cancel|abort|hard-abort|steer|structured-output|interactions|config|approvals|runtime-health|commands|mcp|rewind-messages|compact|close))?(?:\/([^/]+))?(?:\/(hold))?$/;
 
 async function routeSession(
   request: IncomingMessage,
@@ -472,6 +473,9 @@ async function routeSession(
 ): Promise<void> {
   const match = SESSION_ROUTE.exec(url.pathname);
   if (!match) return json(response, 404, { error: "Not found" });
+  if (match[4] && (match[2] !== "approvals" || !match[3] || request.method !== "POST")) {
+    return json(response, 404, { error: "Not found" });
+  }
   const state = sessions.get(match[1]!);
   if (match[2] === "human-prompts" && request.method === "GET") {
     return json(response, 200, humanPromptObservation(state?.messages));
@@ -748,8 +752,36 @@ async function routeSession(
       structuredOutput: state.structured.get(requestId) ?? null,
     });
   }
-  // Answering with an empty list keeps the backend's reconciliation loop
-  // correct instead of making it treat a 404 as a fault (`approvalsBody`).
+  if (action === "approvals" && request.method === "POST" && subject) {
+    if (match[4]) {
+      const { held } = await readJson(request);
+      if (typeof held !== "boolean")
+        return json(response, 400, { error: "Expected a hold decision" });
+      const result = holdApproval(state, subject, held);
+      return json(
+        response,
+        result.status === "stale" ? 409 : result.status === "unavailable" ? 422 : 200,
+        result,
+      );
+    }
+    const body = await readJson(request).catch((error) => {
+      answerApproval(state, subject, false);
+      throw error;
+    });
+    const answered = answerApproval(
+      state,
+      subject,
+      !clientSignal.aborted && body.decision === "approve",
+    );
+    if (answered === "missing") {
+      return json(response, 404, { error: "Approval is no longer pending" });
+    }
+    // Expired or its run ended: the SDK was told no, so the approval did not apply.
+    if (answered === "stale") {
+      return json(response, 409, { error: "Approval expired before it could be applied" });
+    }
+    return json(response, 200, { resolved: true });
+  }
   if (action === "approvals" && request.method === "GET") {
     return json(response, 200, approvalsBody(state));
   }
@@ -991,6 +1023,7 @@ async function handleConfig(
 }
 
 async function handleCancel(response: ServerResponse, state: SessionState): Promise<void> {
+  denyApprovals(state);
   const cancel = state.cancelTurn;
   if (cancel) {
     await cancel();
@@ -1296,6 +1329,7 @@ async function dispatchClaimedPrompt(
   state.status = "running";
   state.error = undefined;
   state.promptSequence += 1;
+  state.turnCancelRequested = undefined;
   state.turnStartedAt = Date.now();
   state.currentRunUsage = undefined;
   state.currentTurnOutputTokenEstimate = undefined;
@@ -1542,15 +1576,6 @@ function appendUserMessage(
   });
   chargeTranscript(state, Buffer.byteLength(prompt) + 256 * (images.length + 1));
   return messageId;
-}
-
-/**
- * The SDK runs headless and approves its own tool calls, so there is never a
- * parked approval or interaction. `revision` is the transcript token; the
- * state revision leaves it out (state-revision.ts).
- */
-function approvalsBody(state: SessionState): Record<string, unknown> {
-  return { approvals: [], revision: state.revision };
 }
 
 function interactionsBody(state: SessionState): Record<string, unknown> {

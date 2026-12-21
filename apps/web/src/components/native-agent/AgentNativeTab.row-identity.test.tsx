@@ -12,15 +12,18 @@
  *
  * Rows are counted the way `memo(NativeMessage)` decides to render: the list
  * stub calls the row renderer for every row on every render, as Virtuoso's
- * `itemContent` does, and counts a row only when the element's props differ
- * shallowly from the ones that row last rendered with. A React Profiler
- * cannot count this: it reports a commit for its subtree even when the
- * memoised row inside bails out.
+ * `itemContent` does, and counts a row only when the props its message card
+ * receives differ shallowly from the ones that row last rendered with. The row
+ * element is the shell's `MessageRenderBoundary`, whose child is a new element
+ * on every call, so the probe looks inside it and resolves the row's actions
+ * as the shell's renderer does before comparing. A React Profiler cannot
+ * count this: it reports a commit for its subtree even when the memoised row
+ * inside bails out.
  *
  * `ROW_IDENTITY_REPORT=1` prints the counters, the figures item 2004 records.
  */
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { Profiler, isValidElement, type ComponentProps, type ReactNode } from "react";
+import { Profiler, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
@@ -52,6 +55,7 @@ import { nativeComposeStore } from "@/stores/nativeComposeStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { reportRenderCapture, resetRenderProbe } from "@/test/react-render-probe";
+import { nativeChatRowMessage, resolveNativeChatRowProps } from "@/test/native-chat-row";
 import {
   resetTranscriptPassCounters,
   transcriptPassCounters,
@@ -90,7 +94,8 @@ function probeRow(rowKey: string, message: NativeMessage, element: ReactNode): v
   const seen = rowObjects.get(rowKey) ?? [];
   if (seen.at(-1) !== message) seen.push(message);
   rowObjects.set(rowKey, seen);
-  const props = isValidElement(element) ? (element.props as Record<string, unknown>) : {};
+  const row = nativeChatRowMessage(element);
+  const props: Record<string, unknown> = row ? { ...resolveNativeChatRowProps(row.props) } : {};
   const previous = rowProps.get(rowKey);
   if (previous && shallowEqual(previous, props)) return;
   rowProps.set(rowKey, props);

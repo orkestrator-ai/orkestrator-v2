@@ -16,11 +16,13 @@ import {
 import {
   COMPOSE_FRAME_CLASS_NAME,
   COMPOSE_COLUMN_CLASS_NAME,
+  MOBILE_CHAT_PLACEHOLDER,
 } from "@/components/chat/NativeComposeBar";
 import {
   COMPOSE_MAX_INPUT_HEIGHT,
   COMPOSE_MIN_INPUT_HEIGHT,
 } from "@/components/chat/compose-metrics";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -920,7 +922,7 @@ export function TmuxComposeBar({
   const inputContainerRef = useRef<HTMLDivElement>(null);
   const prevFileMentionMenuOpen = useRef(false);
   const pendingCursorPositionRef = useRef<number | null>(null);
-  const isMobile = useMediaQuery("(max-width: 767px)");
+  const isMobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   const [queueDialogOpen, setQueueDialogOpen] = useState(false);
   const [queueSubmitting, setQueueSubmitting] = useState(false);
   const queueSubmittingRef = useRef(false);
@@ -1373,7 +1375,11 @@ export function TmuxComposeBar({
             }
           }}
           placeholder={
-            disabled ? "Session not running" : "Ask Claude anything… (@ to mention, / for commands)"
+            disabled
+              ? "Session not running"
+              : isMobile
+                ? MOBILE_CHAT_PLACEHOLDER
+                : "Ask Claude anything… (@ to mention, / for commands)"
           }
           disabled={disabled || settingsSwitching}
           // A disabled textarea drops focus, so an in-flight send only locks

@@ -725,7 +725,9 @@ export class NativeAgentFullProjection {
           await this.host.recordAsyncQuestionAttention(
             input.environmentId,
             resolved.session.key,
-            attentionItemIds,
+            attentionItemIds.filter(
+              (id) => !resolved.session.dismissedAsyncQuestionIds?.includes(id),
+            ),
             resolved.session.logicalSessionKey,
             resolved.session.agent,
           );

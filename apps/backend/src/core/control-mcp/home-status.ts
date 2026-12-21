@@ -73,8 +73,7 @@ function pipeline(row: JsonRecord) {
     environmentId: text(row.environmentId),
     title: text(snapshot.taskTitle),
     phase: text(snapshot.phase),
-    // Agents in flight. A stalled or setting-up build is still ongoing
-    // (`active`) but not working.
+    // A quiet transcript can carry a warning while background work continues.
     working: isWorkingPipelineRecord({ snapshot }),
     stalled: snapshot.stallWarning !== undefined,
     updatedAt: text(row.updatedAt),

@@ -11,14 +11,10 @@ import {
   COORDINATOR_CONTROL_TOOL_NAMES,
   HOME_CONTROL_TOOL_NAMES,
 } from "@orkestrator/protocol/coordinator";
-import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
-import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
-import { AGENT_SUBORK_TOOL_NAMES } from "@orkestrator/protocol/suborks";
-import { AGENT_AUTO_PIPELINE_TOOL_NAMES } from "@orkestrator/protocol/auto-pipeline-tool";
+import { ORKESTRATOR_WORKER_TOOLS } from "@orkestrator/protocol/agent-tool-approvals";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { boundedWait, boundedWaitOrThrow } from "@orkestrator/protocol/node/bounded-wait";
 import { ARTIFACT_TOOL_NAMES } from "@orkestrator/protocol/transcript-artifacts";
-import { RICH_INTERACTION_TOOL_NAMES } from "@orkestrator/protocol/rich-interaction-tools";
 import {
   agentInteractionToolHintsFromMcpAnnotations,
   type AgentInteractionToolHints,
@@ -203,12 +199,7 @@ export function publicPiMcpServers(state: SessionState): NativeAgentMcpServer[] 
 export function isOrkestratorMailTool(state: SessionState, toolName: string): boolean {
   return (
     runtimes.get(state)?.orkestratorToolNames.has(toolName) === true &&
-    ((AGENT_MAIL_TOOL_NAMES as readonly string[]).includes(toolName) ||
-      (ARTIFACT_TOOL_NAMES as readonly string[]).includes(toolName) ||
-      (RICH_INTERACTION_TOOL_NAMES as readonly string[]).includes(toolName) ||
-      (AGENT_GOAL_TOOL_NAMES as readonly string[]).includes(toolName) ||
-      (AGENT_SUBORK_TOOL_NAMES as readonly string[]).includes(toolName) ||
-      (AGENT_AUTO_PIPELINE_TOOL_NAMES as readonly string[]).includes(toolName))
+    ORKESTRATOR_WORKER_TOOLS.includes(toolName)
   );
 }
 

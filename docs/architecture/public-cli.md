@@ -317,7 +317,7 @@ not advertise at its version before sending it.
 | `pr thread-reply ENV --thread-id T` / `pr thread-resolve ENV --thread-id T [--unresolve]` / `pr file-viewed ENV --path P [--unviewed]` | `pr.thread.reply` / `pr.thread.resolve` / `pr.file.viewed` | the viewer's thread and file controls | external |
 | `pr reviewers ENV [--add L] [--remove L]` / `pr label ENV --name N [--remove]` | `pr.reviewers` / `pr.label` | the viewer's reviewers and labels | external |
 | `node list` | `node.list` | the command node's registry and links (never routes or credentials) | read |
-| `attention [--follow --jsonl]` | `attention.list` | pending interactions of sessions observed waiting, one non-blocking item per session with unanswered inline questions, the caller's settled runs, finished setups | read |
+| `attention [--follow --jsonl]` | `attention.list` | pending interactions of sessions observed waiting, one non-blocking item per session with open inline questions, the caller's settled runs, finished setups | read |
 | `ticket list/get` | `ticket.list/get` | Kanban storage | read |
 | `ticket create/update/comment` | `ticket.create/update/comment` | Kanban storage; the operation ID is the store's request key. Create and update accept [`--priority`](tickets.md#priority). `--label` (repeatable) sets the labels; `update --clear-labels` removes them | metadata |
 | `ticket labels --project P` | `ticket.labels` | The project's label catalogue plus every label in use, with ticket counts ([tickets.md](tickets.md#labels)) | read |

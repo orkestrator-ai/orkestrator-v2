@@ -42,7 +42,7 @@ export const EXECUTION_POLICY_NARROWINGS: Record<
     "host-deny": {
       observed: "refused",
       reason:
-        "The Cursor SDK has no approval callback, so a non-coordinator `deny` session is refused before attach rather than run unenforced.",
+        "The Cursor SDK only asks about some operations, so a non-coordinator `deny` session is refused before attach rather than run unenforced.",
     },
     "container-full-provider": {
       observed: { restrictsNetwork: true },

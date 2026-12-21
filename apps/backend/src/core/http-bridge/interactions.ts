@@ -38,6 +38,7 @@ import {
 import { assertOk, boundedJson, bridgeFetch } from "./transport.js";
 import { acpBridgeLabel, isAcpBridgeAgent } from "./bridge-agents.js";
 import { acpQuestionAnswerRequest } from "./acp-question-answer.js";
+import { renderedFileChanges, renderedFilePaths } from "./approval-file-changes.js";
 import type { HttpBridgeStateReads } from "./state-revision.js";
 import { acpRuleDetail, claudeRuleDetail, codexRuleDetail } from "../permission-rules/index.js";
 import { createLogger } from "@orkestrator/protocol/logger";
@@ -110,9 +111,6 @@ function forwardedMarkers(
     ...(toolHints ? { toolHints } : {}),
   };
 }
-
-const MAX_RENDERED_FILE_CHANGES = 48;
-const MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH = 256;
 
 /** One option preview, in characters; longer ones end in an ellipsis. */
 const CLAUDE_QUESTION_PREVIEW_MAX_LENGTH = 4_096;
@@ -398,9 +396,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
     const toolName = nonEmptyString(request.toolName);
     const command = nonEmptyString(request.command);
     const rawPaths = Array.isArray(request.paths) ? request.paths : [];
-    const paths = rawPaths
-      .slice(0, MAX_RENDERED_FILE_CHANGES)
-      .map((path) => truncatedText(path, "File", MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH));
+    const paths = renderedFilePaths(rawPaths);
     if (
       !toolName ||
       (kind === "command-approval" && !command) ||
@@ -453,7 +449,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
     return mapped;
   }
 
-  private mapCodexApproval(sessionId: string, raw: unknown): AgentInteractionRequest {
+  private mapToolApproval(sessionId: string, raw: unknown): AgentInteractionRequest {
     const request = asRecord(raw);
     const providerRequestId = nonEmptyString(request?.approvalId);
     const requestedAt = request?.requestedAt;
@@ -464,7 +460,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       !Number.isSafeInteger(requestedAt) ||
       !Number.isSafeInteger(expiresAt)
     ) {
-      throw new ProviderUnavailableError("Codex returned a malformed approval request");
+      throw new ProviderUnavailableError("Bridge returned a malformed approval request");
     }
     const providerKind = request?.kind;
     const kind =
@@ -475,30 +471,17 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
           : providerKind === "permissions" || providerKind === "permission"
             ? "permission"
             : null;
-    // `permission` (singular) is a Pi extension's own confirmation dialog
-    // (pi-bridge `extension-dialogs.ts`): it names no operation, only its words.
+    // A singular permission carries the question as title and reason
+    // (Pi dialogs, Cursor external reads and MCP calls).
     const dialog = providerKind === "permission";
-    if (!kind) throw new ProviderUnavailableError("Codex returned an unknown approval kind");
+    if (!kind) throw new ProviderUnavailableError("Bridge returned an unknown approval kind");
     const command = nonEmptyString(request.command);
     const cwd = nonEmptyString(request.cwd);
     const reason = nonEmptyString(request.reason);
     const grantRoot = nonEmptyString(request.grantRoot);
     const networkHost = nonEmptyString(request.networkHost);
     const rawChanges = Array.isArray(request.changes) ? request.changes : [];
-    const changes = rawChanges.slice(0, MAX_RENDERED_FILE_CHANGES).map((rawChange) => {
-      const change = asRecord(rawChange);
-      const path = nonEmptyString(change?.path);
-      if (!change || !path) {
-        throw new ProviderUnavailableError("Codex returned a malformed file change");
-      }
-      const changeKind = nonEmptyString(change.kind) ?? "update";
-      return truncatedText(
-        `${changeKind}: ${path}`,
-        "File change",
-        MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH,
-      );
-    });
-    const hiddenChangeCount = rawChanges.length - changes.length;
+    const { changes, hiddenChangeCount } = renderedFileChanges(rawChanges);
     const permissions = asRecord(request.permissions);
     const requestedPermissions = permissions
       ? [
@@ -552,6 +535,9 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
         confirmLabel: "Approve",
         declineLabel: "Deny",
         confirmDisabled: !actionable,
+        ...(kind === "file-approval"
+          ? agentInteractionFileChanges(request.diffs, request.diffsOmitted)
+          : {}),
         ...(request.supportsApproveForSession === true && !markers.humanRequired
           ? { approveForSessionLabel: "Approve for session" }
           : {}),
@@ -569,11 +555,11 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
 
   private mapAcpApproval(sessionId: string, raw: unknown): AgentInteractionRequest {
     const request = asRecord(raw);
-    // Older ACP bridges exposed the same approval envelope as Codex. Keep the
+    // Cursor and older ACP bridges use the same approval envelope as Codex. Keep the
     // read boundary compatible while normalizing both generations to the
     // shared interaction contract.
     if (nonEmptyString(request?.approvalId)) {
-      return this.mapCodexApproval(sessionId, raw);
+      return this.mapToolApproval(sessionId, raw);
     }
     const providerRequestId = nonEmptyString(request?.id);
     const title = nonEmptyString(request?.title);
@@ -603,9 +589,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       request.kind === "file-change" && Array.isArray(request.paths)
         ? request.paths.filter((path): path is string => nonEmptyString(path) !== null)
         : [];
-    const paths = rawPaths
-      .slice(0, MAX_RENDERED_FILE_CHANGES)
-      .map((path) => truncatedText(path, "File", MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH));
+    const paths = renderedFilePaths(rawPaths);
     const kind = command ? "command-approval" : paths.length > 0 ? "file-approval" : "permission";
     // One compact diff per change the bridge sent (Antigravity 1.5.22+ sends
     // one per hunk), bounded again here. Display only: whether the request may
@@ -1065,7 +1049,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       // mappers below are named for where the shape came from, not for the one
       // agent that produces it.
       for (const request of firstRequests) {
-        mapRequest(request, (raw) => this.mapCodexApproval(sessionId, raw));
+        mapRequest(request, (raw) => this.mapToolApproval(sessionId, raw));
       }
       for (const request of secondRequests) {
         mapRequest(request, (raw) => this.mapCodexInteraction(sessionId, raw));
@@ -1425,7 +1409,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       request.kind === "file-approval" ||
       request.kind === "permission"
     ) {
-      // Never an amendment decision: see `mapCodexApproval`.
+      // Never an amendment decision: see `mapToolApproval`.
       return {
         path: `${base}/approvals/${encodeURIComponent(providerRequestId)}`,
         method: "POST",

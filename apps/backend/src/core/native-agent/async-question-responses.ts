@@ -1,4 +1,5 @@
 import {
+  nativeAsyncQuestionRequestId,
   nativeAsyncQuestionItemId,
   type NativeAgentAsyncQuestionResponse,
   type NativeAsyncQuestionSelections,
@@ -34,6 +35,44 @@ export function queuedQuestionAttempt(message: unknown) {
   return message && typeof message === "object" && "asyncQuestionAttempt" in message
     ? questionAttempt(message.asyncQuestionAttempt)
     : undefined;
+}
+
+/**
+ * Dismissed inline-question IDs kept on a session. Several times the bounded
+ * history a provider reports (64 cards) plus the evicted cards the activity
+ * sweep remembers (64), so dismissing cards in any order keeps every card the
+ * sweep can still check dismissed.
+ */
+export const MAX_DISMISSED_ASYNC_QUESTION_IDS = 256;
+
+/**
+ * Append a dismissal, oldest first. Over the bound, the oldest dismissals the
+ * activity sweep no longer checks (`retainIds`) go first; only when every kept
+ * ID is still checked does the oldest dismissal go regardless.
+ */
+export function dismissedAsyncQuestionIdsWith(
+  previous: readonly string[],
+  itemId: string,
+  retainIds: readonly string[] = [],
+  limit = MAX_DISMISSED_ASYNC_QUESTION_IDS,
+): string[] {
+  const next = [...previous.filter((id) => id !== itemId), itemId];
+  let excess = next.length - limit;
+  if (excess <= 0) return next;
+  const retained = new Set(retainIds);
+  retained.add(itemId);
+  const dropped = new Set<number>();
+  for (let index = 0; index < next.length && excess > 0; index += 1) {
+    if (retained.has(next[index]!)) continue;
+    dropped.add(index);
+    excess -= 1;
+  }
+  for (let index = 0; index < next.length && excess > 0; index += 1) {
+    if (dropped.has(index) || next[index] === itemId) continue;
+    dropped.add(index);
+    excess -= 1;
+  }
+  return next.filter((_, index) => !dropped.has(index));
 }
 
 /** The full transcript and progressive session reads must agree even mid-dispatch. */
@@ -87,6 +126,10 @@ export function projectedAsyncQuestionResponses(
     );
   }
   record(queue?.dispatchError?.messageId, "failed");
+  // An answer from another window always takes priority over a dismissal.
+  for (const id of session.dismissedAsyncQuestionIds ?? []) {
+    record(nativeAsyncQuestionRequestId(id), "dismissed");
+  }
   return [...responses.values()];
 }
 
@@ -102,6 +145,7 @@ export async function pendingAsyncQuestionIds(
   readQueue: (key: string) => Promise<PersistedPromptQueue | null>,
 ): Promise<string[]> {
   const pending = new Set(itemIds);
+  for (const id of session.dismissedAsyncQuestionIds ?? []) pending.delete(id);
   for (const requestId of session.dispatchedRequestIds ?? []) {
     const id = nativeAsyncQuestionItemId(requestId);
     if (id) pending.delete(id);

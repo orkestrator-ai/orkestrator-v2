@@ -42,6 +42,7 @@ interface MachineViewState {
    * (`toggleMachineFilter`); revealing a project on a hidden machine clears it.
    */
   machineFilter: string[];
+  machineTileLayout: "scroll" | "wrap";
   /** The full repository list, or compact. */
   grouping: Exclude<SidebarGrouping, "activity">;
   /** How each repository's environments are ordered across machines. */
@@ -81,6 +82,7 @@ interface MachineViewState {
   openedRepository: OpenedRepository | null;
   /** `[]` (or `"all"`) shows every machine; a machine identity shows only it. */
   setMachineFilter: (filter: readonly string[] | string) => void;
+  setMachineTileLayout: (layout: MachineViewState["machineTileLayout"]) => void;
   setEnvironmentOrdering: (ordering: EnvironmentOrdering) => void;
   setGrouping: (grouping: Exclude<SidebarGrouping, "activity">) => void;
   setCompactMachineLabels: (compact: boolean) => void;
@@ -138,6 +140,9 @@ export function sanitizePersisted(persisted: unknown): Partial<MachineViewState>
   const { groupingBeforeCompact: _dropped, ...stored } = persisted as Record<string, unknown>;
   const result: Record<string, unknown> = { ...stored };
   if ("machineFilter" in stored) result.machineFilter = machineFilterValue(stored.machineFilter);
+  if ("machineTileLayout" in stored) {
+    result.machineTileLayout = stored.machineTileLayout === "wrap" ? "wrap" : "scroll";
+  }
   if ("grouping" in stored) {
     result.grouping = stored.grouping === "compact" ? "compact" : "repository";
   }
@@ -151,6 +156,7 @@ export const useMachineViewStore = create<MachineViewState>()(
   persist(
     (set) => ({
       machineFilter: [],
+      machineTileLayout: "scroll",
       grouping: "repository",
       environmentOrdering: "machine",
       compactMachineLabels: false,
@@ -164,6 +170,7 @@ export const useMachineViewStore = create<MachineViewState>()(
       revealedProject: null,
       openedRepository: null,
       setMachineFilter: (filter) => set({ machineFilter: machineFilterValue(filter) }),
+      setMachineTileLayout: (machineTileLayout) => set({ machineTileLayout }),
       setEnvironmentOrdering: (environmentOrdering) => set({ environmentOrdering }),
       setGrouping: (grouping) => set({ grouping }),
       setCompactMachineLabels: (compactMachineLabels) => set({ compactMachineLabels }),
@@ -240,6 +247,7 @@ export const useMachineViewStore = create<MachineViewState>()(
       merge: (persisted, current) => ({ ...current, ...sanitizePersisted(persisted) }),
       partialize: (state) => ({
         machineFilter: state.machineFilter,
+        machineTileLayout: state.machineTileLayout,
         grouping: state.grouping,
         environmentOrdering: state.environmentOrdering,
         compactMachineLabels: state.compactMachineLabels,

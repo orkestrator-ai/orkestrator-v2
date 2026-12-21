@@ -727,6 +727,115 @@ describe("NativeChatShell", () => {
     ).toBe(true);
   });
 
+  test("a broken live message leaves its neighbours and the draft mounted until a new version heals it", () => {
+    const message: NativeMessage = {
+      id: "bad",
+      role: "assistant",
+      content: "First",
+      parts: [],
+      createdAt: "2026-12-21",
+      modelId: "broken",
+    };
+    const view = (row: NativeMessage) => (
+      <NativeChatShell
+        {...shellProps()}
+        messages={[{ ...message, id: "good", modelId: "ok", content: "Still here" }, row]}
+        resolveModelLabel={(id) => {
+          if (id === "broken") throw new Error("failed to render");
+          return id;
+        }}
+      />
+    );
+    const { rerender } = renderInAppCommandScope(view({ ...message, modelId: "ok" }));
+    const draft = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.input(draft, { target: { value: "Unsent" } });
+    rerender(view(message));
+    expect(screen.getByText(/One message could not be displayed/)).toBeTruthy();
+    expect(screen.getByText("Still here")).toBeTruthy();
+    expect(screen.getByRole("textbox")).toBe(draft);
+    expect(draft.value).toBe("Unsent");
+    rerender(view({ ...message, modelId: "ok" }));
+    expect(screen.getByText("First")).toBeTruthy();
+  });
+
+  test("a throwing action builder fails only its own row and keeps the draft", () => {
+    const good: NativeMessage = {
+      id: "good",
+      role: "assistant",
+      content: "Still here",
+      parts: [],
+      createdAt: "2026-12-21",
+    };
+    const bad: NativeMessage = { ...good, id: "bad", content: "Broken actions" };
+    let failing = false;
+    const messageActions = (message: NativeMessage) => {
+      if (failing && message.id === "bad") throw new Error("failed to build actions");
+      return <button type="button">{`Fork ${message.id}`}</button>;
+    };
+    const view = (row: NativeMessage) => (
+      <NativeChatShell {...shellProps()} messages={[good, row]} messageActions={messageActions} />
+    );
+    const { rerender } = renderInAppCommandScope(view(bad));
+    const draft = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.input(draft, { target: { value: "Unsent" } });
+    failing = true;
+    rerender(view({ ...bad }));
+    expect(screen.getByText(/One message could not be displayed/)).toBeTruthy();
+    expect(screen.queryByText("Broken actions") === null).toBe(true);
+    expect(screen.getByText("Still here")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fork good" })).toBeTruthy();
+    expect(screen.getByRole("textbox")).toBe(draft);
+    expect(draft.value).toBe("Unsent");
+    failing = false;
+    rerender(view({ ...bad }));
+    expect(screen.getByText("Broken actions")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fork bad" })).toBeTruthy();
+  });
+
+  test("a failing saved-transcript preview row retries only when its content changes", () => {
+    const resolveModelLabel = mock((id: string) => {
+      if (id === "broken") throw new Error("failed to render");
+      return id;
+    });
+    const brokenAttempts = () =>
+      resolveModelLabel.mock.calls.filter(([id]) => id === "broken").length;
+    const good: NativeMessage = {
+      id: "good",
+      role: "assistant",
+      content: "Still here",
+      parts: [],
+      createdAt: "2026-12-21",
+      modelId: "ok",
+    };
+    // A preview is decoded afresh on every read, so each row is a new object.
+    const bad = (content: string, modelId = "broken"): NativeMessage => ({
+      ...good,
+      id: "bad",
+      content,
+      modelId,
+    });
+    const view = (row: NativeMessage) => (
+      <NativeChatShell
+        {...shellProps()}
+        previewingTranscript
+        messages={[{ ...good }, row]}
+        resolveModelLabel={resolveModelLabel}
+      />
+    );
+    const { rerender } = renderInAppCommandScope(view(bad("First")));
+    expect(screen.getByText(/One message could not be displayed/)).toBeTruthy();
+    expect(screen.getByText("Still here")).toBeTruthy();
+    const attempts = brokenAttempts();
+    expect(attempts).toBeGreaterThan(0);
+    rerender(view(bad("First")));
+    rerender(view(bad("First")));
+    expect(brokenAttempts()).toBe(attempts);
+    expect(screen.getByText(/One message could not be displayed/)).toBeTruthy();
+    rerender(view(bad("First, revised", "ok")));
+    expect(screen.getByText("First, revised")).toBeTruthy();
+    expect(screen.queryByText(/One message could not be displayed/) === null).toBe(true);
+  });
+
   test("forwards the model-label resolver to each rendered message", () => {
     const resolveModelLabel = mock(() => "Friendly Model");
     const message = {

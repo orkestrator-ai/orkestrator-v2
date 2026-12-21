@@ -810,6 +810,17 @@ final class RemoteWebViewPolicyTests: XCTestCase {
             <div contenteditable="true"><span>Draft</span></div>
             <button><span>Send</span></button>
             <textarea>Other draft</textarea>
+            <label>Name</label>
+            <section data-keyboard-owner="">
+              <div class="terminal xterm">
+                <div class="xterm-screen"><span>output</span></div>
+                <textarea class="xterm-helper-textarea"></textarea>
+              </div>
+            </section>
+            <div class="monaco-editor">
+              <textarea class="inputarea"></textarea>
+              <div class="view-line"><span>const a = 1;</span></div>
+            </div>
             <main>Transcript</main>
             """, baseURL: nil)
         for _ in 0..<100 {
@@ -819,28 +830,54 @@ final class RemoteWebViewPolicyTests: XCTestCase {
         }
         let result = try await webView.evaluateJavaScript("""
             (() => {
-              const tap = (selector, distance = 0) => {
-                const target = document.querySelector(selector);
-                const options = { bubbles: true, pointerType: "touch", isPrimary: true };
-                target.dispatchEvent(new PointerEvent("pointerdown", options));
-                target.dispatchEvent(new PointerEvent("pointerup", { ...options, clientY: distance }));
+              const event = (type, init, time) => {
+                const created = new PointerEvent(type, init);
+                Object.defineProperty(created, "timeStamp", { value: time });
+                return created;
               };
-              const editor = document.querySelector("div");
+              const tap = (selector, distance = 0, extra = {}) => {
+                const target = document.querySelector(selector);
+                const options = { bubbles: true, pointerType: "touch", isPrimary: true, pointerId: 1 };
+                const down = { ...options, ...(extra.down ?? {}) };
+                target.dispatchEvent(event("pointerdown", down, 1000));
+                if (extra.cancel) target.dispatchEvent(event("pointercancel", down, 1010));
+                target.dispatchEvent(event("pointerup", { ...down, clientY: distance }, 1000 + (extra.held ?? 50)));
+              };
+              const editor = document.querySelector("div[contenteditable]");
               editor.focus();
-              tap("div span");
+              tap("div[contenteditable] span");
               tap("button span");
+              tap("label");
               tap("main", 50);
-              if (document.activeElement !== editor) return false;
+              tap("main", 0, { held: 600 });
+              tap("main", 0, { cancel: true });
+              tap("main", 0, { down: { isPrimary: false } });
+              tap("main", 0, { down: { pointerType: "mouse" } });
+              if (document.activeElement !== editor) return "editor lost focus to a non-tap";
               tap("main");
-              if (document.activeElement === editor || editor.textContent !== "Draft") return false;
+              if (document.activeElement === editor || editor.textContent !== "Draft") return "editor kept focus";
               const other = document.querySelector("textarea");
               other.focus();
-              if (document.activeElement !== other) return false;
+              if (document.activeElement !== other) return "textarea did not focus";
               tap("main");
-              return document.activeElement !== other && other.value === "Other draft";
+              if (document.activeElement === other || other.value !== "Other draft") return "textarea kept focus";
+              // xterm.js and Monaco focus a hidden helper beside their visible surface.
+              const helper = document.querySelector(".xterm-helper-textarea");
+              helper.focus();
+              tap(".xterm-screen span");
+              tap("section[data-keyboard-owner]");
+              if (document.activeElement !== helper) return "terminal surface dismissed the keyboard";
+              tap("main");
+              if (document.activeElement === helper) return "terminal kept focus";
+              const input = document.querySelector(".inputarea");
+              input.focus();
+              tap(".view-line span");
+              if (document.activeElement !== input) return "editor line dismissed the keyboard";
+              tap("main");
+              return document.activeElement !== input ? "ok" : "editor input kept focus";
             })()
             """)
-        XCTAssertEqual(result as? Bool, true)
+        XCTAssertEqual(result as? String, "ok")
     }
 
     func testPlatformMappingAndInjectedScriptsAreOrderedAndMainFrameOnly() throws {

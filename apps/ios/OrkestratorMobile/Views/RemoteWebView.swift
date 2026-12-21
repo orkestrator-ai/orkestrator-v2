@@ -40,37 +40,49 @@ struct RemoteWebView: UIViewRepresentable {
         return webView
     }
 
+    /// Blurs the focused field after a short, still tap outside it. Kept as
+    /// its own constant so `tests/unit/ios-keyboard-dismissal.test.ts` can run
+    /// it in a DOM on every platform; the XCTest covers it inside WebKit.
+    static let keyboardDismissalScript = #"""
+        (() => {
+          // A widget that keeps focus in a hidden helper (xterm.js and Monaco
+          // focus an offscreen textarea) draws its visible surface beside that
+          // helper. A tap on the surface moves the caret or refocuses the
+          // helper, so it is inside the field, not outside it. Pages mark any
+          // other such widget with data-keyboard-owner.
+          const ownerOf = field =>
+            field.closest("[data-keyboard-owner]") ?? field.closest(".xterm, .monaco-editor") ?? field;
+          let tap;
+          const cancel = () => { tap = undefined; };
+          document.addEventListener("pointerdown", event => {
+            cancel();
+            if (event.pointerType !== "touch" || !event.isPrimary) return;
+            const field = document.activeElement;
+            if (!field || !(field.isContentEditable || field.matches("input, textarea"))) return;
+            const target = event.target;
+            if (!(target instanceof Element) || ownerOf(field).contains(target)) return;
+            if (target.closest("input, textarea, select, label, [contenteditable], button, a, [role=button], [role=option], [role=menuitem]")) return;
+            tap = { field, id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp };
+          }, true);
+          document.addEventListener("pointercancel", cancel, true);
+          document.addEventListener("pointerup", event => {
+            const start = tap;
+            cancel();
+            if (!start || start.id !== event.pointerId || document.activeElement !== start.field) return;
+            // Leave scrolling, text selection and long presses to WebKit.
+            if (event.timeStamp - start.time < 500 &&
+                Math.hypot(event.clientX - start.x, event.clientY - start.y) < 10) {
+              start.field.blur();
+            }
+          }, true);
+        })();
+        """#
+
     static func makeWorkspaceWebView(configuration: WKWebViewConfiguration) -> WKWebView {
         // The workspace scrolls inside nested panes. Give users a way to
         // dismiss the keyboard even when the outer scroll view cannot drag.
         configuration.userContentController.addUserScript(WKUserScript(
-            source: #"""
-            (() => {
-              let tap;
-              const cancel = () => { tap = undefined; };
-              document.addEventListener("pointerdown", event => {
-                cancel();
-                if (event.pointerType !== "touch" || !event.isPrimary) return;
-                const field = document.activeElement;
-                if (!field || !(field.isContentEditable || field.matches("input, textarea"))) return;
-                const target = event.target;
-                if (!(target instanceof Element) || field.contains(target)) return;
-                if (target.closest("input, textarea, select, label, [contenteditable], button, a, [role=button], [role=option], [role=menuitem]")) return;
-                tap = { field, id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp };
-              }, true);
-              document.addEventListener("pointercancel", cancel, true);
-              document.addEventListener("pointerup", event => {
-                const start = tap;
-                cancel();
-                if (!start || start.id !== event.pointerId || document.activeElement !== start.field) return;
-                // Leave scrolling, text selection and long presses to WebKit.
-                if (event.timeStamp - start.time < 500 &&
-                    Math.hypot(event.clientX - start.x, event.clientY - start.y) < 10) {
-                  start.field.blur();
-                }
-              }, true);
-            })();
-            """#,
+            source: keyboardDismissalScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true,
             in: .defaultClient

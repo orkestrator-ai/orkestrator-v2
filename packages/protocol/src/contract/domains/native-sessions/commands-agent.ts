@@ -682,6 +682,18 @@ export const resolveNativeAgentInteractionCommand = defineCommand({
   critical: [],
 });
 
+/** Dismiss a nonblocking Codex question without sending a prompt. */
+export const dismissNativeAsyncQuestionCommand = defineCommand({
+  domain: nativeSessionsDomain,
+  name: "dismiss_native_async_question",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({ ...sessionKey, providerSessionId: Schema.String, itemId: Schema.String }),
+  result: Schema.Struct({ ok: Schema.Literal(true) }),
+  critical: [],
+});
+
 /** Pauses or resumes an interaction's countdown. */
 export const holdNativeAgentInteractionCommand = defineCommand({
   domain: nativeSessionsDomain,
@@ -769,6 +781,7 @@ export const NATIVE_AGENT_COMMANDS = [
   cancelNativeAgentSignInCommand,
   signOutNativeAgentCommand,
   resolveNativeAgentInteractionCommand,
+  dismissNativeAsyncQuestionCommand,
   holdNativeAgentInteractionCommand,
   stopNativeAgentSuborksCommand,
   nativeAgentSuborkTranscriptCommand,

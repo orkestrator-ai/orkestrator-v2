@@ -24,6 +24,7 @@ import {
   getNativeAgentToolDetailsCommand,
   getNativeAgentToolOutputCommand,
   getNativeAgentTranscriptUpdateCommand,
+  dismissNativeAsyncQuestionCommand,
   holdNativeAgentInteractionCommand,
   listNativeAgentBranchesCommand,
   listNativeAgentSessionActivityCommand,
@@ -729,6 +730,13 @@ export function registerNativeAgentCommands(
       resolution:
         resolution as unknown as import("@orkestrator/protocol/agent-interactions").AgentInteractionResolution,
     });
+  });
+
+  register(dismissNativeAsyncQuestionCommand, async (args, context) => {
+    if (!context.nativeAgents) throw new Error("Native agent service is unavailable");
+    if (args.agent !== "codex") throw new Error("Only Codex supports asynchronous questions");
+    await context.nativeAgents.dismissAsyncQuestion({ ...args, agent: "codex" });
+    return { ok: true as const };
   });
 
   register(holdNativeAgentInteractionCommand, async (args, context) => {

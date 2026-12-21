@@ -2587,6 +2587,19 @@ export class NativeAgentService {
     return this.sessionOperations.approveProjectionInteractionAndRemember(input);
   }
 
+  async dismissAsyncQuestion(
+    input: NativeAgentProjectionInput & { providerSessionId: string; itemId: string },
+  ): Promise<void> {
+    this.assertProjectionInput(input);
+    const key = nativeAgentSessionStorageKey(
+      input.environmentId,
+      input.agent,
+      input.logicalSessionKey,
+    );
+    await this.storage.dismissNativeAsyncQuestion(key, input.providerSessionId, input.itemId);
+    this.projections.invalidateProjection(key);
+  }
+
   holdProjectionInteraction(
     input: NativeAgentProjectionInput & { interactionId: string; held: boolean },
   ): Promise<AgentInteractionApplyOutcome> {

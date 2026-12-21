@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1182,
-    "defined": 1182,
+    "commands": 1183,
+    "defined": 1183,
     "untyped": 0,
     "events": 49
   },
@@ -322,7 +322,7 @@
       "read": false,
       "critical": ["executionProfileId", "expectedProviderSessionId", "interactionPolicy"],
       "argsDigest": "sha256:d0b2eb336ad3835362b1321dec8dc8153c4457778c79b7c868222b0817d1cbdb",
-      "resultDigest": "sha256:cd8cbd24c2eb8f5493081f728e833f4a8791a2740ea589563e9fe8965f2b78d5"
+      "resultDigest": "sha256:5a60e1bc731f22f14dd3938083a00097b2a631b604464db4d5610181ab5ce8cc"
     },
     "allow_controller": {
       "domain": "nodes",
@@ -2705,6 +2705,15 @@
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
       "resultDigest": "sha256:70f2e9d952297c291ff59c6839cf625619758735649cf42b906c58f6dc1b76fd"
     },
+    "dismiss_native_async_question": {
+      "domain": "native-sessions",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:4c02db7047143320f2de37b45e522cb4c9166c124885a87350cc182556c270a2",
+      "resultDigest": "sha256:a07dc8fa82ec1f22de290ac6f9553cad179ae8feb17b3ea199cb8f662ee1da1a"
+    },
     "dismiss_node_outcome": {
       "domain": "nodes",
       "since": 1,
@@ -2768,7 +2777,7 @@
         "schema"
       ],
       "argsDigest": "sha256:8f66c5770b2b1c5c0f1f9c592229cb52771b7abcc0b1d7d60b2daaef9f552923",
-      "resultDigest": "sha256:bbcf8b8b9d75482f0c526e28e590e314b22c3fad3693f80bcb447b9ab783f65e"
+      "resultDigest": "sha256:6f5086c2ce47a0fe2d58092c95314b63991d5bff493a0f64538faf87a4041516"
     },
     "docker_cleanup_execute": {
       "domain": "docker",
@@ -2885,7 +2894,7 @@
       "read": false,
       "critical": ["executionProfileId", "interactionPolicy"],
       "argsDigest": "sha256:3576b4142c833df64f049cd2edf63e9686e4373962904a67a6c61655f4f3b35a",
-      "resultDigest": "sha256:8c7cf38edb8db394dc1089ed1c10bc2fa97cb1ecb6945e8cb6deaf9d60ccfe8e"
+      "resultDigest": "sha256:eb9ecf5dc125bc5c27c6bf333c22ec17cb429b10f81a4d824d3af637d59c6a89"
     },
     "ensure_project_coordinator": {
       "domain": "coordinator",
@@ -4586,7 +4595,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:c0468c73ee34dd5490bea392f081c45747c92b68b54a7ac3c77013107fe5415b",
-      "resultDigest": "sha256:9e9e78b9be822d4eec9f4d5d5d501c112b3860617e38fbc7262af78d978dd633"
+      "resultDigest": "sha256:4c2cbb0a8572832131fe8396226a2d80d386a49e14894d017e50535a71506d1a"
     },
     "get_native_agent_session_account": {
       "domain": "accounts",

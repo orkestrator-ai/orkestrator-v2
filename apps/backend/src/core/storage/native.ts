@@ -1,3 +1,4 @@
+import { SESSION_ACTIVITY_BATCH_LIMITS } from "@orkestrator/protocol/session-activity-batch";
 import { turnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import * as shared from "./shared.js";
 import path from "node:path";
@@ -878,6 +879,43 @@ export class NativeAgentSessionsRepository {
       await this.saveNativeAgentSession(key, updated);
       this.announceNativeAgentRecord(updated, "record-goal");
       return updated;
+    });
+  }
+
+  async dismissNativeAsyncQuestion(
+    key: string,
+    providerSessionId: string,
+    itemId: string,
+  ): Promise<void> {
+    if (
+      !itemId.trim() ||
+      itemId.length > SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIdLength ||
+      // A lone surrogate cannot be encoded in a question request ID.
+      /[\uD800-\uDFFF]/u.test(itemId)
+    ) {
+      throw new Error("Invalid Codex question identifier");
+    }
+    await this.enqueueNativeAgentSessionMutation(key, async () => {
+      const session = await this.readNativeAgentSessionUnderLease(key);
+      if (
+        !session ||
+        session.agent !== "codex" ||
+        session.providerSessionId !== providerSessionId
+      ) {
+        throw new Error("The Codex session has changed");
+      }
+      const ids = session.dismissedAsyncQuestionIds ?? [];
+      if (ids.includes(itemId)) return;
+      // Match the bounded question history reported by the activity sweep.
+      const updated = {
+        ...session,
+        dismissedAsyncQuestionIds: [...ids, itemId].slice(
+          -SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds,
+        ),
+        updatedAt: nowIso(),
+      };
+      await this.saveNativeAgentSession(key, updated);
+      this.announceNativeAgentRecord(updated, "record-notice");
     });
   }
 

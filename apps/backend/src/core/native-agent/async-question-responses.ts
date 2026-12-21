@@ -1,4 +1,5 @@
 import {
+  nativeAsyncQuestionRequestId,
   nativeAsyncQuestionItemId,
   type NativeAgentAsyncQuestionResponse,
   type NativeAsyncQuestionSelections,
@@ -87,6 +88,10 @@ export function projectedAsyncQuestionResponses(
     );
   }
   record(queue?.dispatchError?.messageId, "failed");
+  // An answer from another window always takes priority over a dismissal.
+  for (const id of session.dismissedAsyncQuestionIds ?? []) {
+    record(nativeAsyncQuestionRequestId(id), "dismissed");
+  }
   return [...responses.values()];
 }
 
@@ -102,6 +107,7 @@ export async function pendingAsyncQuestionIds(
   readQueue: (key: string) => Promise<PersistedPromptQueue | null>,
 ): Promise<string[]> {
   const pending = new Set(itemIds);
+  for (const id of session.dismissedAsyncQuestionIds ?? []) pending.delete(id);
   for (const requestId of session.dispatchedRequestIds ?? []) {
     const id = nativeAsyncQuestionItemId(requestId);
     if (id) pending.delete(id);

@@ -191,6 +191,7 @@ interface NativeChatShellProps<TMessage extends NativeMessageType> {
   stopBackgroundTask?: (taskId: string) => Promise<boolean>;
   asyncQuestionResponses?: readonly NativeAgentAsyncQuestionResponse[];
   asyncQuestionResponsesCurrent?: NativeMessageProps["asyncQuestionResponsesCurrent"];
+  dismissAsyncQuestion?: NativeMessageProps["dismissAsyncQuestion"];
   respondToAsyncQuestion?: NativeMessageProps["respondToAsyncQuestion"];
   /**
    * Extra content in the dock's top strip, beside the scroll-to-bottom button
@@ -270,6 +271,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
   stopBackgroundTask,
   asyncQuestionResponses,
   asyncQuestionResponsesCurrent,
+  dismissAsyncQuestion,
   respondToAsyncQuestion,
   topAccessory,
   statusAccessory,
@@ -305,7 +307,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
               : messages,
             new Set(
               asyncQuestionResponses
-                ?.filter((response) => response.state === "sent")
+                ?.filter((response) => response.state === "sent" || response.state === "dismissed")
                 .map((response) => response.itemId),
             ),
             coordinatorInteractions,
@@ -459,6 +461,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
         stopBackgroundTask={previewingTranscript ? undefined : stopBackgroundTask}
         asyncQuestionResponses={asyncQuestionResponses}
         asyncQuestionResponsesCurrent={asyncQuestionResponsesCurrent}
+        dismissAsyncQuestion={previewingTranscript ? undefined : dismissAsyncQuestion}
         respondToAsyncQuestion={previewingTranscript ? undefined : respondToAsyncQuestion}
         platform={platform}
       />
@@ -474,6 +477,7 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
       previewingTranscript,
       platform,
       resolveModelLabel,
+      dismissAsyncQuestion,
       respondToAsyncQuestion,
       stopBackgroundTask,
     ],

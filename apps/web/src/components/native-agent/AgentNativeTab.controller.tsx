@@ -686,6 +686,7 @@ export function SharedNativeAgentController({
     dismissSuggestedPrompt,
     updateControls,
     resolveInteraction,
+    dismissAsyncQuestion,
     holdInteraction,
     approveInteractionAndRemember,
     enqueue,
@@ -2044,6 +2045,13 @@ export function SharedNativeAgentController({
       }
     },
     [stopBackgroundTask],
+  );
+  const dismissQuestion = useCallback(
+    (itemId: string) => {
+      if (!projectedSessionId) return Promise.reject(new Error("Codex session unavailable"));
+      return dismissAsyncQuestion(projectedSessionId, itemId);
+    },
+    [dismissAsyncQuestion, projectedSessionId],
   );
   const respondToAsyncQuestion = useCallback(
     async (
@@ -5304,6 +5312,9 @@ export function SharedNativeAgentController({
       // Without a current state read, a missing response is unknown, not a
       // removal: the card must not reopen an answered question.
       asyncQuestionResponsesCurrent={sessionStateAuthoritative}
+      dismissAsyncQuestion={
+        platform === "codex" && projectedSessionId ? dismissQuestion : undefined
+      }
       respondToAsyncQuestion={platform === "codex" ? respondToAsyncQuestion : undefined}
       // The opening prompt is on screen before its turn exists; the indicator
       // says the response is on its way rather than leaving the prompt inert.

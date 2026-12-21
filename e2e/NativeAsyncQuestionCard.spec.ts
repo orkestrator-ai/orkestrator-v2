@@ -64,3 +64,17 @@ test("a collapsed question in an answered batch expands read-only", async ({ pag
     strategy.getByRole("textbox", { name: "Custom answer for Strategy" }),
   ).toBeDisabled();
 });
+
+test("Dismiss skips an incomplete batch and leaves the questions readable", async ({ page }) => {
+  await page.goto("/native-message-spacing");
+  const batch = page.getByTestId("dismiss-batch");
+  await expect(batch.getByRole("button", { name: "Send answers" })).toBeDisabled();
+  const dismiss = batch.getByRole("button", { name: "Dismiss" });
+  await dismiss.focus();
+  await page.keyboard.press("Enter");
+  await expect(batch.getByText("Codex questions dismissed")).toBeVisible();
+  await expect(batch.getByRole("radio")).toHaveCount(0);
+  await expect(batch.getByText("What should the placeholder say?")).toBeHidden();
+  await batch.getByText("Codex questions dismissed").click();
+  await expect(batch.getByText("What should the placeholder say?")).toBeVisible();
+});

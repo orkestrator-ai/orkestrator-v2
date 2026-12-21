@@ -116,6 +116,7 @@ export const NativeMessage = memo(function NativeMessage({
   platform,
   asyncQuestionResponses = [],
   asyncQuestionResponsesCurrent = true,
+  dismissAsyncQuestion,
   respondToAsyncQuestion,
 }: NativeMessageProps) {
   const localDay = useLocalDay();
@@ -460,6 +461,7 @@ export const NativeMessage = memo(function NativeMessage({
             value={{
               responses: asyncQuestionResponses,
               current: asyncQuestionResponsesCurrent,
+              dismiss: dismissAsyncQuestion,
               respond: respondToAsyncQuestion,
               draftScope: stableAgentExpansionScope,
             }}

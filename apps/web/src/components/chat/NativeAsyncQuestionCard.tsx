@@ -117,17 +117,18 @@ export function NativeAsyncQuestionCard({ part }: { part: NativeAsyncQuestionPar
 }
 
 interface Attempt {
-  /** Opaque token sent with the answer; the backend echoes the accepted one. */
+  dismissing: boolean;
+  /** Local attempt ID. For answers, the backend echoes the accepted one. */
   id: string;
   answers: Record<string, Answer>;
-  /** The enqueue and the session read that follows it have both resolved. */
+  /** The submission and the session read that follows it have both resolved. */
   acknowledged: boolean;
   /** A current session-state read has shown a response for this question. */
   seen: boolean;
 }
 
 function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draftKey?: string }) {
-  const { responses, current = true, respond } = useContext(AsyncQuestionResponseContext);
+  const { responses, current = true, dismiss, respond } = useContext(AsyncQuestionResponseContext);
   const questions = part.asyncQuestion.questions;
   // Keep the fieldset legend as the question's accessible label and show only
   // context the agent added beyond restating the questions and options.
@@ -158,7 +159,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
   const response = live ?? (current ? undefined : retained);
   if (response !== retained) setRetained(response);
   const unknown = !current && !response;
-  // The enqueue promise and the session snapshot can arrive in either order.
+  // The submission promise and the session snapshot can arrive in either order.
   // The attempt keeps the submitted form across draft cleanup, including local
   // free text, and scopes the promise's completion to this submission.
   const [form, setForm] = useState<{ attempt: Attempt | null; error: string | null }>({
@@ -184,7 +185,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
   const owned = Boolean(response?.attempt && attempt && response.attempt === attempt.id);
   const answeredElsewhere = Boolean(response?.attempt && attempt && !owned);
   const status = useMemo(() => {
-    if (!response) return null;
+    if (!response || response.state === "dismissed") return null;
     const subject = answeredElsewhere ? "the answer from another window" : "your answer";
     const Subject = subject[0]!.toUpperCase() + subject.slice(1);
     if (response.state === "queued") return `${Subject} is queued for Codex.`;
@@ -194,20 +195,33 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
   }, [answeredElsewhere, response]);
   const disabled = Boolean(response || attempt || unknown);
 
-  const submit = () => {
-    if (!respond || !canSubmit || disabled) return;
+  const submit = (dismissing = false) => {
+    if (disabled) return;
     const id = crypto.randomUUID();
-    const selections = questions.map((question) => answers[question.id]?.optionIndex ?? null);
-    setForm({ attempt: { id, answers, acknowledged: false, seen: false }, error: null });
+    const request = dismissing
+      ? dismiss?.(part.asyncQuestion.itemId)
+      : canSubmit &&
+        respond?.(
+          part.asyncQuestion.itemId,
+          serializeAsyncQuestionAnswers(questions, answers),
+          questions.map((question) => answers[question.id]?.optionIndex ?? null),
+          id,
+        );
+    if (!request) return;
+    setForm({
+      attempt: {
+        id,
+        dismissing,
+        answers: dismissing ? {} : answers,
+        acknowledged: false,
+        seen: false,
+      },
+      error: null,
+    });
     // A removal can reopen the form before this settles. A stale completion
     // must not touch the next attempt, and the draft is cleared only once a
     // response is visible (the effect below), never on resolution alone.
-    void respond(
-      part.asyncQuestion.itemId,
-      serializeAsyncQuestionAnswers(questions, answers),
-      selections,
-      id,
-    ).then(
+    void request.then(
       () =>
         setForm((previous) =>
           previous.attempt?.id === id
@@ -215,7 +229,12 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
             : previous,
         ),
       (reason: unknown) => {
-        const message = reason instanceof Error ? reason.message : "Failed to queue answer";
+        const message =
+          reason instanceof Error
+            ? reason.message
+            : dismissing
+              ? "Failed to dismiss questions"
+              : "Failed to queue answer";
         setForm((previous) =>
           previous.attempt?.id === id ? { attempt: null, error: message } : previous,
         );
@@ -226,6 +245,22 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
   useEffect(() => {
     if (response && draftKey) drafts.getState().clearDraft(draftKey);
   }, [draftKey, drafts, response]);
+
+  if (response?.state === "dismissed") {
+    return (
+      <details className="my-2 rounded-lg border border-border p-3 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+        <summary className="cursor-pointer">
+          {questions.length === 1 ? "Codex question dismissed" : "Codex questions dismissed"}
+        </summary>
+        {showContent && <p className="mt-2 whitespace-pre-wrap">{part.content}</p>}
+        {questions.map((question) => (
+          <p key={question.id} className="mt-2">
+            {question.title}
+          </p>
+        ))}
+      </details>
+    );
+  }
 
   return (
     // ⌘↵ / Ctrl+Enter anywhere in the card (the text field or a picked
@@ -415,7 +450,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
           {status}
         </p>
       ) : null}
-      {form.error ? (
+      {form.error && !response ? (
         <p role="alert" className="mt-3 text-xs text-failure">
           {form.error}
         </p>
@@ -427,15 +462,32 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
               {defaults} {defaults === 1 ? "default" : "defaults"} unreviewed
             </span>
           )}
-          <Button
-            type="button"
-            size="sm"
-            disabled={!respond || !canSubmit || disabled}
-            aria-keyshortcuts="Meta+Enter Control+Enter"
-            onClick={submit}
-          >
-            {attempt ? "Sending…" : questions.length > 1 ? "Send answers" : "Send answer"}
-          </Button>
+          <div className="flex flex-wrap justify-end gap-2">
+            {dismiss && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() => submit(true)}
+              >
+                {attempt?.dismissing ? "Dismissing…" : "Dismiss"}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              disabled={!respond || !canSubmit || disabled}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+              onClick={() => submit()}
+            >
+              {attempt && !attempt.dismissing
+                ? "Sending…"
+                : questions.length > 1
+                  ? "Send answers"
+                  : "Send answer"}
+            </Button>
+          </div>
         </div>
       ) : null}
     </div>

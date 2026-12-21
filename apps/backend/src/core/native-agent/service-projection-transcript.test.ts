@@ -314,6 +314,42 @@ describe("NativeAgentService transcript projection", () => {
     );
   });
 
+  test("dismissal survives both session reads without dispatching an answer", async () => {
+    const stub = createProviderStub("codex", {
+      interactiveSnapshot: async () => ({ status: "idle", messages: [] }),
+    });
+    await withService(
+      { prefix: "orkestrator-native-dismiss-", provider: async () => stub.provider },
+      async ({ storage, service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "env-env-1:tab-dismiss",
+        };
+        await service.ensureSession(identity);
+        const key = nativeAgentSessionStorageKey("env-1", "codex", identity.logicalSessionKey);
+        const session = (await storage.getNativeAgentSession(key))!;
+        const itemId = "question/1";
+        const input = { ...identity, providerSessionId: session.providerSessionId, itemId };
+        await expect(
+          service.dismissAsyncQuestion({ ...input, providerSessionId: "stale" }),
+        ).rejects.toThrow("session has changed");
+        await service.dismissAsyncQuestion(input);
+        await service.dismissAsyncQuestion(input);
+        const saved = await storage.getNativeAgentSession(key);
+        expect(saved?.dismissedAsyncQuestionIds).toEqual([itemId]);
+        expect(saved?.dispatchedRequestIds).toEqual(session.dispatchedRequestIds);
+        const expected = [
+          { itemId, requestId: nativeAsyncQuestionRequestId(itemId), state: "dismissed" as const },
+        ];
+        expect((await service.getProjection(identity))?.asyncQuestionResponses).toEqual(expected);
+        const state = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+        if (state.status !== "snapshot") throw new Error("expected session state");
+        expect(state.value.asyncQuestionResponses).toEqual(expected);
+      },
+    );
+  });
+
   test("rehydrates a sent async-question response from the dispatch journal", async () => {
     const itemId = "question-2";
     const requestId = nativeAsyncQuestionRequestId(itemId);

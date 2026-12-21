@@ -674,6 +674,16 @@ export function createWorkflowsApi(client: BackendClient) {
     return asWebModel(native().resolve_native_agent_interaction(input));
   }
 
+  async function dismissNativeAsyncQuestion(input: {
+    environmentId: string;
+    agent: NativeAgentClientPlatform;
+    logicalSessionKey: string;
+    providerSessionId: string;
+    itemId: string;
+  }): Promise<void> {
+    await native().dismiss_native_async_question(input);
+  }
+
   /** Pause (`held`) or resume an interaction's countdown where the agent enforces it. */
   async function holdNativeAgentInteraction(input: {
     environmentId: string;
@@ -1090,6 +1100,7 @@ export function createWorkflowsApi(client: BackendClient) {
     cancelNativeAgentSignIn,
     signOutNativeAgent,
     resolveNativeAgentInteraction,
+    dismissNativeAsyncQuestion,
     holdNativeAgentInteraction,
     dispatchNativeAgentIntent,
     retryNativeAgentDispatch,
@@ -1161,6 +1172,7 @@ export const {
   cancelNativeAgentSignIn,
   signOutNativeAgent,
   resolveNativeAgentInteraction,
+  dismissNativeAsyncQuestion,
   holdNativeAgentInteraction,
   dispatchNativeAgentIntent,
   retryNativeAgentDispatch,

@@ -653,6 +653,48 @@ describe("NativeAgentService", () => {
     );
   });
 
+  test("dismissing a card clears inactive-tab attention across reload without stopping the turn", async () => {
+    const { provider } = createProviderStub("codex", {
+      observeActivity: async () => ({ state: "working", asyncQuestionItemIds: ["one", "two"] }),
+    });
+    await withService(
+      { prefix: "ork-inline-dismiss-", provider: async () => provider },
+      async ({ service, storage }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "tab",
+          providerSessionId: "session",
+        };
+        await storage.adoptNativeAgentSession({
+          ...identity,
+          key: nativeAgentSessionStorageKey("env-1", "codex", "tab"),
+        });
+        const dismiss = createCommandRegistry().get("dismiss_native_async_question")!;
+        const context = { storage, nativeAgents: service } as CommandContext;
+        await service.reconcileAgentActivity();
+        await dismiss({ ...identity, itemId: "one" }, context);
+        await service.reconcileAgentActivity();
+        expect(service.sessionInlineQuestion("env-1", "codex", "tab")).toMatchObject({
+          interactionId: "async-question:two",
+          count: 1,
+        });
+        await dismiss({ ...identity, itemId: "two" }, context);
+        const reloaded = new NativeAgentService(storage, refusingInvoke, {
+          provider: async () => provider,
+        });
+        try {
+          await reloaded.reconcileAgentActivity();
+          const environment = await storage.getEnvironment("env-1");
+          expect(environment?.hasWaitingNativeTab).toBeUndefined();
+          expect(environment?.agentActivityState).toBe("working");
+        } finally {
+          await reloaded.shutdown();
+        }
+      },
+    );
+  });
+
   test("inline attention survives reload, follows each answer and never parks the turn", async () => {
     let ids = ["one", "two"];
     let state: ProviderActivityState = "working";

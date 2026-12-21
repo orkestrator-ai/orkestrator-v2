@@ -1058,8 +1058,8 @@ main and side agents alike.
 
 A parked provider request waits until the provider releases it. For Codex,
 an inline question also asks for attention while its card is active. The
-observer excludes queued or sent answers and questions marked done in
-Actions; clearing a Done mark shows its card again. An ordinary user prompt
+observer excludes queued or sent answers, dismissed cards and questions marked
+done in Actions. Clearing a Done mark only restores a still-open card. An ordinary user prompt
 or steer supersedes the inline questions above it once its delivery is
 proven: on acceptance, or when an ambiguous dispatch or steer is later
 reconciled as delivered (including a steer that only a status read confirms,

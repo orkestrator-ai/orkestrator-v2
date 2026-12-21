@@ -13,6 +13,19 @@ const queue = (fields: Partial<PersistedPromptQueue>) =>
   ({ messages: [], ...fields }) as PersistedPromptQueue;
 
 describe("async question selections", () => {
+  test("dismissed questions leave attention without hiding another window's answer", async () => {
+    const saved = session({ dismissedAsyncQuestionIds: ["a", "b"] });
+    expect(await pendingAsyncQuestionIds(["a", "b", "c"], saved, async () => null)).toEqual(["c"]);
+    const responses = projectedAsyncQuestionResponses(
+      saved,
+      queue({ messages: [{ id: "async-question:a", text: "reply" }] }),
+    );
+    expect(responses.map(({ itemId, state }) => [itemId, state])).toEqual([
+      ["a", "queued"],
+      ["b", "dismissed"],
+    ]);
+  });
+
   test.each([
     ["more than 16 answers", Array.from({ length: 17 }, () => 0)],
     ["a negative index", [-1]],

@@ -497,7 +497,11 @@ async function foldedGroupAtTop(page: import("@playwright/test").Page, query: UR
   await page.goto(`/transcript-paging?${query}`);
   const list = page.locator("[data-transcript-scroller]");
   await expect(list).toBeVisible();
-  await list.hover();
+  // The compose dock overlays the bottom of the scroller, and in a short touch
+  // viewport (300 px, 40 px touch buttons) it covers the scroller's centre.
+  // Hover near the top-left corner, which the dock never reaches, so the
+  // wheel below still lands on the transcript.
+  await list.hover({ position: { x: 20, y: 20 } });
   const load = page.getByRole("button", { name: "Load earlier messages", exact: true });
   await expect
     .poll(async () => {
@@ -507,13 +511,21 @@ async function foldedGroupAtTop(page: import("@playwright/test").Page, query: UR
         list.boundingBox(),
         list.evaluate((el) => el.scrollTop),
       ]);
-      return (
+      if (!(
         top <= 1 &&
         button !== null &&
         viewport !== null &&
         button.y >= viewport.y &&
         button.y + button.height <= viewport.y + viewport.height
-      );
+      )) {
+        return false;
+      }
+      // The button is reachable: nothing (the compose dock above all) covers it.
+      return await load.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return hit !== null && el.contains(hit);
+      });
     })
     .toBe(true);
   await expect(list.getByRole("button", { name: /^Show 100 tool calls:/ })).toBeVisible();

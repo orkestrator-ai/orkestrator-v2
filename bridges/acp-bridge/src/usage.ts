@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_PROVIDER_ID, antigravityTurnUsage } from "./antigravity-acp.js";
 import type {
   NativeAgentContextUsage,
   NativeAgentCostSource,
@@ -237,7 +238,17 @@ export function parseAcpTurnUsage(
     ? parseAcpTurnUsageObject(value._meta, kind, carriesTicks)
     : null;
   const fromValue = parseAcpTurnUsageObject(value, kind, carriesTicks);
-  const merged = { ...fromMeta, ...fromValue };
+  const turn =
+    source?.provider === ANTIGRAVITY_PROVIDER_ID &&
+    source.carrier === "notification" &&
+    kind === "usage_update"
+      ? antigravityTurnUsage(value._meta)
+      : undefined;
+  const merged = {
+    ...(turn && parseAcpTurnUsageObject(turn, "", false)),
+    ...fromMeta,
+    ...fromValue,
+  };
   return Object.keys(merged).length > 0 ? merged : null;
 }
 

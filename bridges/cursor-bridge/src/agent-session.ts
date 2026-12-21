@@ -35,6 +35,8 @@ import {
   type SDKAgentInfo,
   type ToolName,
 } from "@cursor/sdk";
+import { approvalOptions } from "./approvals.js";
+import { checkpointPrompts } from "./checkpoint-prompts.js";
 import { workingDirectory } from "./config.js";
 import { CURSOR_AUTHENTICATION_REQUIRED_MESSAGE, resolveCredential } from "./credentials.js";
 import { noteAgentContextDropped } from "./instructions-delivery.js";
@@ -566,7 +568,7 @@ async function attach(state: SessionState): Promise<SDKAgent> {
   // Without `project` the SDK skips AGENTS.md; `cursorPromptText` sends it.
   state.loadsProjectRules = settingSources.includes("project");
   // A coordinator's reading tools may not reach the data directory: the SDK
-  // has no per-call hook for a built-in tool's path, so read, grep (and glob)
+  // has no hook covering every built-in path, so read, grep (and glob)
   // and ls run on executors that check it (`read-boundary.ts`).
   const readBoundary = readOnly ? cursorCoordinatorReadBoundary(workingDirectory) : null;
   const options: AgentOptions = {
@@ -580,6 +582,7 @@ async function attach(state: SessionState): Promise<SDKAgent> {
       // same `mcp` capability the allowlist has to grant for delegation.
       settingSources,
       sandboxOptions: { enabled: policy.sandbox === "provider" },
+      ...approvalOptions(state),
       autoReview: policy.sandbox === "provider" && policy.approvals === "auto-approve",
       // The SDK's transport retry, reported so a reconnect pauses idle
       // detaching and shows a notice. Not persisted by the SDK, so it is set
@@ -1256,10 +1259,8 @@ const sessionResumesByAgentId = new Map<
 /**
  * Rebuild the transcript from the SDK's own record of past runs.
  *
- * Runs are read rather than messages: `Agent.messages.list` reports only the
- * user and assistant text, which would silently drop every tool call from a
- * resumed session. A run's conversation carries the full step list, and its
- * tool calls are the same shape a live turn emits, so they render identically.
+ * Use runs for the full step list and checkpoints only to fill missing
+ * prompts. Run tool calls render exactly as they do during a live turn.
  */
 async function hydrateHistory(
   state: SessionState,
@@ -1267,6 +1268,7 @@ async function hydrateHistory(
 ): Promise<void> {
   if (!state.agentId) return;
   const runs = await listAllRuns(state.agentId);
+  let prompts: Map<string, string> | undefined;
   for (const run of runs) {
     // A still-running run is rebuilt from its replay-and-tail stream. Hydrating
     // it here and then replaying the same events would duplicate every row.
@@ -1274,7 +1276,19 @@ async function hydrateHistory(
     if (!run.supports("conversation")) continue;
     const turns = await run.conversation().catch(() => []);
     for (const turn of turns) {
-      appendHistoricTurn(state, turn, run.id);
+      if (!isObject(turn) || !isObject(turn.turn)) continue;
+      const userTexts = historicUserTexts(turn.turn);
+      if (
+        turns.length === 1 &&
+        turn.type === "agentConversationTurn" &&
+        run.status === "finished" &&
+        userTexts.length === 0
+      ) {
+        prompts ??= await checkpointPrompts(state.agentId).catch(() => new Map<string, string>());
+        const prompt = prompts.get(run.id);
+        if (prompt) userTexts.push(prompt);
+      }
+      appendHistoricTurn(state, turn, run.id, userTexts);
       // A long history is rebuilt across many awaits; bound it as it grows
       // rather than holding every run in memory until the end.
       boundTranscriptDuringStreaming(state);
@@ -1403,14 +1417,18 @@ function applyRecoveredStreamEvent(
   applyInteractionUpdate(state, update);
 }
 
-function appendHistoricTurn(state: SessionState, turn: unknown, runId: string): void {
+function appendHistoricTurn(
+  state: SessionState,
+  turn: unknown,
+  runId: string,
+  userTexts: string[],
+): void {
   if (!isObject(turn) || !isObject(turn.turn)) return;
   if (turn.type === "shellConversationTurn") {
     appendHistoricShellTurn(state, turn.turn);
     return;
   }
   const body = turn.turn;
-  const userTexts = historicUserTexts(body);
   for (const userText of userTexts) {
     pushMessage(state, "user", userText, [], undefined, { runId });
   }

@@ -685,6 +685,8 @@ test("dispatch records the SDK run identity on its exact user message", async ()
 
 test("dispatch repeats hosted workflow tools on the SDK run", async () => {
   const state = runningSession();
+  // Only read-only workers host these tools in-process. They never prompt.
+  state.readOnly = true;
   const submit = {
     description: "Submit the review report",
     execute: async () => "accepted",

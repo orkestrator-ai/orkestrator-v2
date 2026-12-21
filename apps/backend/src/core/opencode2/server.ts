@@ -51,7 +51,7 @@ const log = createLogger("native-agent.opencode2");
 
 export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
 /**
- * Every 2.5.1 feature flag, on or off by name (`packages/schema/src/config/flag.ts`).
+ * Every 2.6.6 feature flag, on or off by name (`packages/schema/src/config/flag.ts`).
  * An unknown name is ignored, so a flag a release removed must be dropped
  * here rather than left behind. A flag named here beats the same key under
  * `experimental` in any configuration file, the user's included.
@@ -80,6 +80,9 @@ export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
  *   (company sign-ins and token commands as bearer tokens), `rich_media`
  *   (TUI video), `mcp_apps` (MCP App frames in OpenCode's desktop app) and
  *   the opt-in-only `env_secrets`: all off.
+ * - 2.6.6 no longer gates MCP skills, LiteLLM or identities. Keep the
+ *   new experiments off, particularly idle_compaction (may spend tokens
+ *   while idle) and subagent_join (changes when background work reports).
  * - 2.3.1 removed `shell_timeout_background`: a foreground shell still
  *   running when its timeout expires now always moves to the background and
  *   reports to its session when it ends, waking it. The provider treats it as
@@ -122,25 +125,32 @@ export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
 export const OPENCODE2_FLAGS = [
   "todo",
   "-media_blob",
+  "-session_asset",
   "-artifacts",
   "-console_watches",
+  "-model_promotions",
   "-model_speeds",
   "-full_codemode",
+  "-codemode_wait",
+  "-subagent_join",
+  "-codemode_repl",
+  "-codemode_shell_timeout",
   "-codemode_agents",
   "-machines",
   "-home_memory",
   "-project_overlay",
   "-opencode_api",
-  "-mcp_skills",
+  "-idle_compaction",
   "-compaction_jobs",
   "-sqlite_fts",
+  "-portkey",
+  "-bifrost",
+  "-identity_status",
   "-browser_stream_tunnel",
-  "-model_promotions",
-  "-codemode_repl",
-  "-litellm",
-  "-identities",
   "-rich_media",
   "-mcp_apps",
+  "-no_project",
+  "-sidebar_multi_select",
   "-env_secrets",
 ].join(",");
 /**

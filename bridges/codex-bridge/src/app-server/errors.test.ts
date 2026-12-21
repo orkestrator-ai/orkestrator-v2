@@ -245,6 +245,7 @@ describe("app-server error taxonomy", () => {
       "apiKeySpendLimitExceeded",
       "projectSpendLimitExceeded",
       "organizationSpendLimitExceeded",
+      "gatewaySpendLimitExceeded",
     ]) {
       expect(isCodexUsageLimitCode(code)).toBe(true);
       expect(codexFailureReason(code)).toBe("usage-limit");

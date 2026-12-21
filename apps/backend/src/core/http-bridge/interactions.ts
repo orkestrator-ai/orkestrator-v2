@@ -453,7 +453,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
     return mapped;
   }
 
-  private mapCodexApproval(sessionId: string, raw: unknown): AgentInteractionRequest {
+  private mapToolApproval(sessionId: string, raw: unknown): AgentInteractionRequest {
     const request = asRecord(raw);
     const providerRequestId = nonEmptyString(request?.approvalId);
     const requestedAt = request?.requestedAt;
@@ -464,7 +464,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       !Number.isSafeInteger(requestedAt) ||
       !Number.isSafeInteger(expiresAt)
     ) {
-      throw new ProviderUnavailableError("Codex returned a malformed approval request");
+      throw new ProviderUnavailableError("Bridge returned a malformed approval request");
     }
     const providerKind = request?.kind;
     const kind =
@@ -475,10 +475,10 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
           : providerKind === "permissions" || providerKind === "permission"
             ? "permission"
             : null;
-    // `permission` (singular) is a Pi extension's own confirmation dialog
-    // (pi-bridge `extension-dialogs.ts`): it names no operation, only its words.
+    // A singular permission carries the question as title and reason
+    // (Pi dialogs, Cursor external reads and MCP calls).
     const dialog = providerKind === "permission";
-    if (!kind) throw new ProviderUnavailableError("Codex returned an unknown approval kind");
+    if (!kind) throw new ProviderUnavailableError("Bridge returned an unknown approval kind");
     const command = nonEmptyString(request.command);
     const cwd = nonEmptyString(request.cwd);
     const reason = nonEmptyString(request.reason);
@@ -489,13 +489,16 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       const change = asRecord(rawChange);
       const path = nonEmptyString(change?.path);
       if (!change || !path) {
-        throw new ProviderUnavailableError("Codex returned a malformed file change");
+        throw new ProviderUnavailableError("Bridge returned a malformed file change");
       }
       const changeKind = nonEmptyString(change.kind) ?? "update";
       return truncatedText(
         `${changeKind}: ${path}`,
         "File change",
-        MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH,
+        // A single change can show its entire path in the card body.
+        rawChanges.length === 1
+          ? AGENT_INTERACTION_LIMITS.maxFileChangePathLength + 16
+          : MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH,
       );
     });
     const hiddenChangeCount = rawChanges.length - changes.length;
@@ -552,6 +555,9 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
         confirmLabel: "Approve",
         declineLabel: "Deny",
         confirmDisabled: !actionable,
+        ...(kind === "file-approval"
+          ? agentInteractionFileChanges(request.diffs, request.diffsOmitted)
+          : {}),
         ...(request.supportsApproveForSession === true && !markers.humanRequired
           ? { approveForSessionLabel: "Approve for session" }
           : {}),
@@ -569,11 +575,11 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
 
   private mapAcpApproval(sessionId: string, raw: unknown): AgentInteractionRequest {
     const request = asRecord(raw);
-    // Older ACP bridges exposed the same approval envelope as Codex. Keep the
+    // Cursor and older ACP bridges use the same approval envelope as Codex. Keep the
     // read boundary compatible while normalizing both generations to the
     // shared interaction contract.
     if (nonEmptyString(request?.approvalId)) {
-      return this.mapCodexApproval(sessionId, raw);
+      return this.mapToolApproval(sessionId, raw);
     }
     const providerRequestId = nonEmptyString(request?.id);
     const title = nonEmptyString(request?.title);
@@ -1065,7 +1071,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       // mappers below are named for where the shape came from, not for the one
       // agent that produces it.
       for (const request of firstRequests) {
-        mapRequest(request, (raw) => this.mapCodexApproval(sessionId, raw));
+        mapRequest(request, (raw) => this.mapToolApproval(sessionId, raw));
       }
       for (const request of secondRequests) {
         mapRequest(request, (raw) => this.mapCodexInteraction(sessionId, raw));
@@ -1425,7 +1431,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       request.kind === "file-approval" ||
       request.kind === "permission"
     ) {
-      // Never an amendment decision: see `mapCodexApproval`.
+      // Never an amendment decision: see `mapToolApproval`.
       return {
         path: `${base}/approvals/${encodeURIComponent(providerRequestId)}`,
         method: "POST",

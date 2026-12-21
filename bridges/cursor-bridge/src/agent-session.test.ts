@@ -113,7 +113,9 @@ const createTestPlatform = async (options: Record<string, unknown>) => {
   };
 };
 
+let checkpointMessages: unknown[] = [];
 const testAgentShape = {
+  messages: { list: async () => checkpointMessages },
   create: async (options: Record<string, unknown>) => {
     created.push(options);
     return fakeSdkAgent("created-agent");
@@ -223,6 +225,7 @@ beforeEach(async () => {
   resumed.length = 0;
   resumedOptions.length = 0;
   storedRuns = [];
+  checkpointMessages = [];
   deletedRunBatches.length = 0;
   updatedAgent = undefined;
   prewarmOptions.length = 0;
@@ -611,7 +614,7 @@ describe("ensureAgent", () => {
     }
   });
 
-  test("reports unsupported approval semantics and fails deny-mode escalation closed", async () => {
+  test("preserves interactive approvals and fails deny-mode escalation closed", async () => {
     const ask = resolveCursorExecutionPolicy({
       id: "interactive-host",
       sandbox: "provider",
@@ -619,20 +622,8 @@ describe("ensureAgent", () => {
       projectResources: false,
       networkAccess: "full",
     });
-    expect(ask.approvals).toBe("auto-approve");
-    expect(ask.note).toContain("cannot surface interactive approvals");
-    expect(ask.note).toContain("auto-review is used");
-    // Auto-review runs only inside the provider sandbox; without it the note
-    // must not claim a reviewer that `attach` never turns on.
-    const unsandboxedAsk = resolveCursorExecutionPolicy({
-      id: "interactive-host",
-      sandbox: "none",
-      approvals: "ask",
-      projectResources: false,
-      networkAccess: "full",
-    });
-    expect(unsandboxedAsk.note).toContain("runs without asking");
-    expect(unsandboxedAsk.note).not.toContain("auto-review");
+    expect(ask.approvals).toBe("ask");
+    expect(resolveCursorExecutionPolicy({ ...ask, sandbox: "none" }).approvals).toBe("ask");
 
     const denied = newSessionState(undefined, {
       id: "interactive-host",
@@ -2038,6 +2029,53 @@ describe("resumeSession", () => {
       false,
       false,
     ]);
+  });
+
+  test("fills only missing prompts with a unique checkpoint in the same completed run", async () => {
+    const sent = cursorPromptText(newSessionState(), { prompt: "original" });
+    const checkpoint = (startedAtMs: bigint, text: string) => ({
+      type: "user",
+      agent_id: "agent-1",
+      message: {
+        turn: { case: "agentConversationTurn", value: { userMessage: { startedAtMs, text } } },
+      },
+    });
+    checkpointMessages = [
+      checkpoint(22n, "duplicate"),
+      checkpoint(12n, sent),
+      checkpoint(24n, "ambiguous"),
+      checkpoint(35n, "redundant"),
+      checkpoint(46n, "overlap"),
+    ];
+    storedRuns = [10, 20, 30, 40, 45].map((startedAt) => ({
+      agentId: "agent-1",
+      runId: String(startedAt),
+      startedAt,
+      endedAt: startedAt + 9,
+    }));
+    runs = {
+      items: storedRuns.map(({ runId }) => ({
+        ...conversationRun([
+          {
+            type: "agentConversationTurn",
+            turn: {
+              ...(runId === "30" ? { userMessage: { text: "from stream" } } : {}),
+              steps: [{ type: "assistantMessage", message: { text: "ok" } }],
+            },
+          },
+        ]),
+        id: runId,
+        status: "finished",
+      })),
+    };
+    const state = await resumeSession("agent-1", undefined);
+    expect(
+      state.messages.filter((m) => m.role === "user").map((m) => [m.runId, m.content]),
+    ).toEqual([
+      ["10", "original"],
+      ["30", "from stream"],
+    ]);
+    expect(state.messages.filter((m) => m.role === "assistant")).toHaveLength(5);
   });
 
   test("replays steered historic user messages from the conversation record", async () => {

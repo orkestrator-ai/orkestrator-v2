@@ -287,7 +287,7 @@ export function workflowResultCallRefusal(
  * Host Orkestrator MCP tools in-process for a sandboxed coordinator attach.
  *
  * Cursor's SDK rejects HTTP MCP calls on a provider-sandbox + approvals-deny
- * session: there is no approval callback, so those calls fail closed. Custom
+ * session: the deny policy installs no approval callback, so those calls fail closed. Custom
  * tools run in this process and do not need that approval. Agent MCP down is
  * a notice, not a failed attach — the session can still inspect the checkout.
  */

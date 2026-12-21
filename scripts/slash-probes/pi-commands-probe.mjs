@@ -114,10 +114,7 @@ const bridge = spawn("bun", [join(repoRoot, "bridges", "pi-bridge", "src", "inde
   },
   stdio: ["ignore", "ignore", "pipe"],
 });
-let bridgeErr = "";
-bridge.stderr.on("data", (chunk) => {
-  bridgeErr = (bridgeErr + chunk).slice(-4000);
-});
+bridge.stderr.resume();
 
 async function call(path, init = {}) {
   const response = await fetch(`${base}${path}`, {
@@ -163,7 +160,7 @@ const summarizeRows = (rows) =>
 
 let lastStatus;
 async function idle(id) {
-  return waitFor(
+  const status = await waitFor(
     async () => {
       const { body } = await call(`/session/${id}/status`);
       lastStatus = body;
@@ -172,6 +169,8 @@ async function idle(id) {
     180_000,
     "idle",
   );
+  if (status.status === "error") throw new Error("Pi turn failed");
+  return status;
 }
 
 async function transcriptText(id) {
@@ -272,36 +271,18 @@ try {
     NONCE.shadowTemplate,
   );
 
-  // 3. Headless extension completion, selected with arguments.
-  started = Date.now();
-  sent = await post(`/session/${id}/prompt`, {
-    prompt: "/probe-ext alpha beta",
-    requestId: "probe-ext-1",
-    command: selection(rows, "/probe-ext", "alpha beta"),
-  });
-  await idle(id);
-  result.extension = {
-    dispatch: sent.status,
-    local: sent.body?.local === true,
-    ms: Date.now() - started,
-    ranWithArguments: readMarker("ext") === `${NONCE.extension}:alpha beta`,
-    outputInTranscript: (await transcriptText(id)).includes(NONCE.extension),
-  };
+  // Project extensions cannot run in the shared bridge. Even a command
+  // with the same name as a template must leave the template in control.
+  if (
+    rows.some((row) => row.name === "/probe-ext" || row.name === "/probe-ui") ||
+    result.precedence.extensionRan ||
+    !result.precedence.templateReachedModel ||
+    result.precedence.rowsNamedProbeShadow !== 1
+  ) {
+    throw new Error("Pi template precedence or project extension isolation failed");
+  }
 
-  // 4. An extension command that needs a UI answer.
-  sent = await post(`/session/${id}/prompt`, {
-    prompt: "/probe-ui",
-    requestId: "probe-ui-1",
-    command: selection(rows, "/probe-ui", ""),
-  });
-  await idle(id);
-  result.uiExtension = {
-    dispatch: sent.status,
-    error: typeof sent.body?.error === "string" ? sent.body.error.slice(0, 200) : undefined,
-    marker: readMarker("ui") ? JSON.parse(readMarker("ui")) : null,
-  };
-
-  // 5. A template with arguments runs a model turn.
+  // 3. A template with arguments runs a model turn.
   started = Date.now();
   sent = await post(`/session/${id}/prompt`, {
     prompt: "/probe-tpl zeta",
@@ -315,7 +296,7 @@ try {
     nonceWithArgumentInReply: (await transcriptText(id)).includes(`${NONCE.template}:zeta`),
   };
 
-  // 6. Literal opt-out, in a fresh session so the model has never seen the
+  // 4. Literal opt-out, in a fresh session so the model has never seen the
   // template's text: neither the extension nor the template may run. Tool
   // calls are denied there: with tools the model reads `.pi/` itself and
   // imitates the command, which would leak the nonce without any expansion.
@@ -368,7 +349,7 @@ try {
     `${NONCE.template}:omega`,
   );
 
-  // 7. Refresh while a turn runs, with a command added on disk meanwhile.
+  // 5. Refresh while a turn runs, with a command added on disk meanwhile.
   sent = await post(`/session/${id}/prompt`, {
     prompt: "/probe-slow",
     requestId: "probe-slow-1",
@@ -407,7 +388,7 @@ try {
     statusAfterTurn: afterTurn?.body?.status,
   };
 
-  // 8. Idle refresh after removing a template.
+  // 6. Idle refresh after removing a template.
   rmSync(join(repo, ".pi", "prompts", "probe-tpl.md"));
   const idleRefresh = await post(`/session/${id}/commands/refresh`);
   const afterRemoval = await call(`/session/${id}/commands`);
@@ -424,15 +405,26 @@ try {
     command: selection(rows, "/probe-tpl", "stale"),
   });
   result.staleSelection = { dispatch: sent.status, kind: sent.body?.kind };
+  if (
+    !result.template.nonceWithArgumentInReply ||
+    result.literal.extensionRan ||
+    result.literal.templateExpanded ||
+    !result.literal.typedInterpretedControlExpanded ||
+    !result.refreshMidTurn.turnCompleted ||
+    !result.refreshMidTurn.addedListedAfterTurn ||
+    result.refreshIdle.removedStillListed ||
+    sent.status !== 422
+  ) {
+    throw new Error("Pi command qualification failed");
+  }
 } catch (error) {
   result.error = error instanceof Error ? error.message : String(error);
   result.lastStatus = lastStatus && {
     status: lastStatus.status,
     dispatching: lastStatus.dispatching,
-    error: typeof lastStatus.error === "string" ? lastStatus.error.slice(0, 300) : undefined,
     keys: Object.keys(lastStatus),
   };
-  result.bridgeStderrTail = bridgeErr.slice(-1500);
+  if (process.env.PI_PROBE_LIST_MODELS !== "1") process.exitCode = 1;
 } finally {
   bridge.kill();
   rmSync(root, { recursive: true, force: true });

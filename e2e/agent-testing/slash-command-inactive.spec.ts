@@ -741,7 +741,11 @@ for (const provider of LIVE_OPT_IN ? selectedProviders() : (["codex"] as Provide
           await page.reload();
           await openEnvironment(target.name);
           await expect(input).toHaveText(typed, { timeout: 90_000 });
-          const warning = page.getByText(retired.retiredDispatch!.message, { exact: true });
+          // The same warning can still be leaving the notification region.
+          // Check the durable composer warning and the toast separately.
+          const warning = page
+            .getByTestId("compose-dock")
+            .getByText(retired.retiredDispatch!.message, { exact: true });
           await expect(warning).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole("button", { name: "Retry send" })).toHaveCount(0);
           await expect(

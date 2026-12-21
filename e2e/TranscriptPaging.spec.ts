@@ -740,7 +740,7 @@ test("native: the automatic opening page keeps following subsequent live rows", 
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(before);
 });
 
-test("coarse-pointer targets preserve dock and transcript row heights", async ({
+test("coarse-pointer targets keep the composer gap and preserve transcript row heights", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile-chromium", "touch layout");
@@ -762,7 +762,9 @@ test("coarse-pointer targets preserve dock and transcript row heights", async ({
     row: element.closest("[data-chat-message-key]")!.getBoundingClientRect().height,
     dock: document.querySelector('[data-testid="compose-dock"]')!.getBoundingClientRect().height,
   }));
-  for (const button of await page.locator("[data-native-compose-toolbar] button").all()) {
+  const toolbar = dock.locator("[data-native-compose-toolbar]");
+  await expect(toolbar).toHaveCSS("padding-top", "12px");
+  for (const button of await toolbar.locator("button").all()) {
     const box = await button.boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(40);
     expect(box!.width).toBeGreaterThanOrEqual(40);
@@ -795,7 +797,6 @@ test("coarse-pointer targets preserve dock and transcript row heights", async ({
   // Compare against the mouse-size geometry without changing content or font.
   await page.addStyleTag({
     content: `
-    [data-native-compose-toolbar] { padding-top: 12px !important; }
     [data-native-compose-toolbar] button { min-height: 0 !important; min-width: 0 !important; }
     [data-message-actions] button { min-width: 0 !important; }
   `,
@@ -807,7 +808,8 @@ test("coarse-pointer targets preserve dock and transcript row heights", async ({
   }));
   expect(before.height).toBe(after.height);
   expect(before.row).toBe(after.row);
-  expect(before.dock).toBe(after.dock);
+  // Only the taller touch buttons (40px instead of 28px) grow the dock.
+  expect(before.dock).toBe(after.dock + 12);
 });
 
 // A cold tab paints a bounded first window (native-sessions 9), then forces

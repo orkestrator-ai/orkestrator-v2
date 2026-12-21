@@ -432,3 +432,16 @@ ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts
 e2e/CoordinatorActions.spec.ts`, 60.0 s). `mise run flaky:recurrence -- 9924
 --base 689ae27c2059fe5664834304fe7c064b526186fb` reported `open`. No
 assertion, deadline, retry or skip changed.
+
+### Recurrence (2026-12-21) during cross-node video review preparation
+
+`cross-node-video-8fa100f697d9-r1` at `566fc882e`, merge base
+`77d76352d90917e813dd5aed5aa68243131905df`. The branch streams workspace
+videos across nodes and does not change the mail pill or its jump glow.
+`cd '.' && mise run test:browser` stopped at its global deadline (exit 130).
+Desktop `e2e/CoordinatorActions.spec.ts:319` "with reduced motion the jump
+glow shows without fading and is removed" failed in `measureJumpGlow`
+(`:217`, `getBoundingClientRect` of a missing glow element) and passed on
+Playwright's retry. Review triage: unrelated (`passed-on-retry`).
+`mise run flaky:recurrence -- 9924 --base 77d76352d90917e813dd5aed5aa68243131905df`
+reported `open`. No assertion, deadline, retry or skip changed.

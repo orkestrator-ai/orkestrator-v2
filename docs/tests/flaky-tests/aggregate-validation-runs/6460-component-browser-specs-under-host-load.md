@@ -366,3 +366,23 @@ reported this case open.
   had 19 passed, 20 skipped and one failed (6.1 and 3.8 minutes).
   The provider changed between runs while the duplicate answer remained.
   The case stays open.
+
+## Recurrence (2026-12-21) during cross-node video review preparation
+
+On `cross-node-video-8fa100f697d9-r1` at `566fc882e`, merge base
+`77d76352d90917e813dd5aed5aa68243131905df`,
+`mise run flaky:recurrence -- 6460 --base 77d76352d90917e813dd5aed5aa68243131905df`
+reported this case open.
+
+- Review preparation's `cd '.' && mise run test:browser` on Linux stopped at
+  its 1,738 s global deadline (exit 130): 2,169 passed, 177 skipped, 122 did
+  not run, four flaky. Desktop `closing a Cursor tab …` and `closing a Grok tab
+  keeps the conversation; resume restores it and the next prompt continues it`
+  (`e2e/CloseRetention.spec.ts:327`) and `a Cursor transcript shed from
+  persistence comes back truncated after a bridge restart, on the same
+  conversation` (`:834`) each hit the same strict mode violation: `getByText`
+  for the restored answer resolved to two elements. Each passed on
+  Playwright's retry. Review triage: unrelated (`passed-on-retry`).
+- The branch changes the video viewer, media gateway routes and the nodes
+  contract; no CloseRetention code or test changed. No isolated rerun was made
+  by this stage. No assertion, deadline, retry or skip changed.

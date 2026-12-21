@@ -84,11 +84,11 @@ test.each([
     // Nothing in it takes input or keyboard focus.
     expect(placeholderClasses.has("pointer-events-none")).toBe(true);
     expect(placeholder.getAttribute("tabindex")).toBe("-1");
-    expect(screen.queryByTestId("machine-tiles")).toBeNull();
+    expect(screen.queryByTestId("machine-tiles") === null).toBe(true);
 
     await act(async () => held.resolve(LoadedTiles));
     expect(await screen.findByTestId("machine-tiles")).toBeTruthy();
-    expect(screen.queryByRole("status", { name: "Loading machine tiles" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading machine tiles" }) === null).toBe(true);
     expect(screen.getAllByRole("button", { name: /^bk_/ })).toHaveLength(machines.length);
   },
 );
@@ -108,7 +108,7 @@ test("a failed load shows an inline error in the row and leaves the list usable"
   } finally {
     console.error = originalError;
   }
-  expect(screen.queryByRole("status", { name: "Loading machine tiles" })).toBeNull();
+  expect(screen.queryByRole("status", { name: "Loading machine tiles" }) === null).toBe(true);
   // In the flow, not an overlay over the sidebar.
   expect(screen.getByRole("alert").parentElement?.classList.contains("absolute")).toBe(false);
   const row = screen.getByRole("button", { name: "Project row (0)" });
@@ -120,6 +120,6 @@ test("with no machine to show, nothing loads and nothing is reserved", () => {
   const load = mock(() => new Promise<Tiles>(() => {}));
   const Lazy = createLazyMachineTiles(load);
   render(<Lazy machines={[]} />);
-  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.queryByRole("status") === null).toBe(true);
   expect(load).not.toHaveBeenCalled();
 });

@@ -189,6 +189,41 @@ test.each([
   expect(useMachineViewStore.getState().machineFilter).toEqual([]);
 });
 
+test("only Wrap list stops touch panning on the tiles, so a touch drag can reorder", async () => {
+  renderTiles();
+  await waitFor(() => expect(tiles()).toHaveLength(4));
+  const row = screen.getByTestId("machine-tiles");
+  expect(row.getAttribute("data-layout")).toBe("scroll");
+  for (const button of tiles()) expect(button.classList.contains("touch-none")).toBe(false);
+  act(() => useMachineViewStore.getState().setMachineTileLayout("wrap"));
+  expect(row.getAttribute("data-layout")).toBe("wrap");
+  expect(row.classList.contains("flex-wrap")).toBe(true);
+  for (const button of tiles()) expect(button.classList.contains("touch-none")).toBe(true);
+  act(() => useMachineViewStore.getState().setMachineTileLayout("scroll"));
+  for (const button of tiles()) expect(button.classList.contains("touch-none")).toBe(false);
+});
+
+test("a vertical wheel scrolls the Scroll row sideways and leaves Wrap list alone", async () => {
+  renderTiles();
+  await waitFor(() => expect(tiles()).toHaveLength(4));
+  const row = screen.getByTestId("machine-tiles");
+  let scrolled = 0;
+  Object.defineProperty(row, "scrollLeft", {
+    configurable: true,
+    get: () => scrolled,
+    set: (value: number) => {
+      scrolled = value;
+    },
+  });
+  fireEvent.wheel(row, { deltaY: 30, deltaMode: 0 });
+  expect(scrolled).toBe(30);
+  fireEvent.wheel(row, { deltaY: 30, deltaX: 4, deltaMode: 0 });
+  expect(scrolled).toBe(30);
+  act(() => useMachineViewStore.getState().setMachineTileLayout("wrap"));
+  fireEvent.wheel(row, { deltaY: 30, deltaMode: 0 });
+  expect(scrolled).toBe(30);
+});
+
 test("the tiles follow a filter set in the store, and clearing it shows them all", async () => {
   renderTiles();
   await waitFor(() => expect(tiles()).toHaveLength(4));

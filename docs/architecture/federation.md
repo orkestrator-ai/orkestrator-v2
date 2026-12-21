@@ -993,8 +993,10 @@ button):
   network-bytes 2016). The command node bounds each machine to 10 s, so a slow
   machine fails only its own figure. If the command is unknown or its reply
   lacks a nodes array, the window reads each machine with `invoke_on_node`.
-  The full sidebar loads the tiles on demand when it has a machine to show,
-  reserving their space while the code loads. It also shows the bound
+  The full sidebar loads the tiles on demand when it has a machine to show
+  (`LazyMachineTiles`). While the code loads, a placeholder with the row's own
+  layout (`machine-tile-row.ts`, Scroll's overflow and scrollbar included)
+  reserves their space, so the list below does not move. It also shows the bound
   machine’s tile when there are no peers.
   A machine that is not connected or has no current sample is dimmed and
   shows "—", never an old figure. The machine on screen is read on its own
@@ -1012,7 +1014,9 @@ button):
   **Scroll** or **Wrap list**. The client saves
   this choice in `machineViewStore.machineTileLayout`. Dragging a tile with
   the mouse (8 px before a press becomes a drag) reorders the machines
-  (`PortalLayout.machineOrder`). Touch dragging reorders in **Wrap list**.
+  (`PortalLayout.machineOrder`). Touch dragging reorders in **Wrap list**,
+  whose tiles set `touch-action: none` so the browser cannot take the
+  gesture as a pan and cancel the drag; in **Scroll** they leave panning on.
   Keyboard users can reorder in Settings > Machines.
 - Changing the filter is presentation only. It never closes a transport or
   a node scope.

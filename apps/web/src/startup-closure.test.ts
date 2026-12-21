@@ -180,8 +180,14 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-account-platforms.ts` took the accounts module off the startup path
  * (measured with the home-delegation branch it was repaired on, on main at
  * 319aa7682: 888 modules and 7,609,902 bytes).
+ * Loading the sidebar's machine tiles on demand (`MachineTiles.tsx`, dnd-kit's
+ * sortable presets and the per-machine CPU reads) leaves two small modules on
+ * the startup path: `LazyMachineTiles.tsx`, the boundary and the placeholder
+ * that reserves the row, and `machine-tile-row.ts`, the row layout the
+ * placeholder shares with the live tiles. On main at 689ae27c2 that measures
+ * 891 modules and 7,646,616 bytes; the budget is that figure plus one module.
  */
-const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
+const STARTUP_BUDGET = { modules: 892, sourceBytes: 7_650_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

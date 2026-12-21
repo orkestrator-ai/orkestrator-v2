@@ -90,7 +90,7 @@ import {
   RepositoryEnvironmentList,
   type BoundEnvironmentRendering,
 } from "@/components/federation/RepositoryEnvironmentList";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LazyMachineTiles } from "@/components/federation/LazyMachineTiles";
 import type { PortalState } from "@/lib/portal/portal-store";
 import { useBoundCollapseSync } from "@/components/federation/useBoundCollapseSync";
 import { useMachineViews } from "@/components/federation/useMachineViews";
@@ -130,11 +130,7 @@ import { cn } from "@/lib/utils";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { sidebarCollisionDetection } from "@/lib/sidebar-collision";
 import { withoutProjectHomes } from "@/lib/project-home";
-import {
-  LazyDialogLoadingFallback,
-  LazyLoadBoundary,
-  LazyLoadInlineErrorFallback,
-} from "@/components/LazyLoadBoundary";
+import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import {
   useDockerAvailability,
   useDockerAvailabilityReady,
@@ -165,27 +161,6 @@ const selectPortalLoaded = (state: PortalState) => state.loaded;
 const LazyRepositorySettings = lazyWithPreload(
   async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
 );
-const MachineTiles = lazyWithPreload(
-  async () => (await import("@/components/federation/MachineTiles")).MachineTiles,
-);
-
-function MachineTilesSkeleton({ machines }: { machines: readonly MachineView[] }) {
-  const wrap = useMachineViewStore((state) => state.machineTileLayout === "wrap");
-  return (
-    <div
-      role="status"
-      aria-label="Loading machine tiles"
-      className={cn(
-        "flex shrink-0 gap-1.5 overflow-hidden border-b border-border/50 px-2.5 py-2",
-        wrap && "flex-wrap",
-      )}
-    >
-      {machines.map((machine) => (
-        <Skeleton key={machine.connectionId} className="size-10 shrink-0 rounded-lg" />
-      ))}
-    </div>
-  );
-}
 
 /**
  * What kind of row a drag started on. Projects and folders both resolve
@@ -1542,14 +1517,7 @@ export function HierarchicalSidebar() {
         )}
       </div>
 
-      {!compactActive && machineViews.length > 0 && (
-        <LazyLoadBoundary
-          loadingFallback={<MachineTilesSkeleton machines={machineViews} />}
-          renderError={(details) => <LazyLoadInlineErrorFallback {...details} inFlow />}
-        >
-          <MachineTiles machines={machineViews} />
-        </LazyLoadBoundary>
-      )}
+      {compactActive ? null : <LazyMachineTiles machines={machineViews} />}
       <OrkestratorButton sidebar compact={compactActive} />
 
       {/* Projects List */}

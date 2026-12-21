@@ -47,6 +47,11 @@ import { useMachineViewStore } from "@/stores/machineViewStore";
 import { usePortalSelfId } from "./FederationProvider";
 import { machineStatusText } from "./MachineDot";
 import { useMachineCpu, useMachineScopeLookup } from "./useMachineCpu";
+import {
+  MACHINE_TILE_SIZE_CLASS,
+  machineTileRowClassName,
+  scrollTileRowByWheel,
+} from "./machine-tile-row";
 
 const TILE_DRAG_PREFIX = "machine-tile:";
 
@@ -57,7 +62,8 @@ const TILE_DRAG_PREFIX = "machine-tile:";
  * (`machineFilter`): with every machine
  * shown a click shows only that machine, after that a click adds or removes
  * one, and removing the last one shows them all again. Mouse drags reorder
- * machines (`PortalLayout.machineOrder`). Touch swipes scroll the row.
+ * machines (`PortalLayout.machineOrder`). In Scroll, touch swipes scroll the
+ * row; in Wrap list, where nothing scrolls sideways, touch drags reorder.
  */
 export function MachineTiles({ machines }: { machines: readonly MachineView[] }) {
   const filter = useMachineViewStore((state) => state.machineFilter);
@@ -71,7 +77,8 @@ export function MachineTiles({ machines }: { machines: readonly MachineView[] })
   // No keyboard sensor: Space and Enter toggle a tile. Keyboard users reorder
   // machines in Settings → Machines.
   // Leave touch pans to the browser in scroll mode. Wrapped tiles can still
-  // be reordered by touch.
+  // be reordered by touch; they set `touch-action: none` so the browser does
+  // not claim the gesture and cancel the drag part-way (see MachineTile).
   const sensors = useSensors(
     useSensor(wrap ? PointerSensor : MouseSensor, { activationConstraint: { distance: 8 } }),
   );
@@ -110,21 +117,11 @@ export function MachineTiles({ machines }: { machines: readonly MachineView[] })
               aria-label="Machines shown in the list"
               data-testid="machine-tiles"
               data-filtered={filtered || undefined}
-              className={cn(
-                "flex shrink-0 gap-1.5 border-b border-border/50 px-2.5 py-2 select-none",
-                wrap
-                  ? "flex-wrap"
-                  : "overflow-x-auto overflow-y-hidden overscroll-x-contain scroll-px-2.5 [scrollbar-width:thin] pointer-coarse:[scrollbar-width:none]",
-              )}
+              data-layout={tileLayout}
+              className={machineTileRowClassName(wrap)}
               onWheel={(event) => {
                 // A vertical mouse wheel can reach the offscreen machines too.
-                // Leave horizontal gestures, Shift+wheel and zoom to the browser.
-                if (wrap || event.deltaX || event.shiftKey || event.ctrlKey || event.metaKey)
-                  return;
-                const row = event.currentTarget;
-                const unit =
-                  event.deltaMode === 2 ? row.clientWidth : event.deltaMode === 1 ? 16 : 1;
-                row.scrollLeft += event.deltaY * unit;
+                scrollTileRowByWheel(event.currentTarget, event, wrap);
               }}
             >
               {machines.map((machine) => (
@@ -132,6 +129,7 @@ export function MachineTiles({ machines }: { machines: readonly MachineView[] })
                   key={machine.connectionId}
                   machine={machine}
                   scope={scopeOf(machine)}
+                  touchReorder={wrap}
                   state={!filtered ? "all" : shown.has(machine.connectionId) ? "selected" : "faded"}
                   onToggle={() =>
                     setMachineFilter(toggleMachineFilter(machines, filter, machine.connectionId))
@@ -159,10 +157,17 @@ function MachineTile({
   machine,
   scope,
   state,
+  touchReorder,
   onToggle,
 }: {
   machine: MachineView;
   scope: NodeScope | null;
+  /**
+   * Wrap list: a touch drag reorders, so the browser must not pan from the
+   * tile. A pan would cancel the pointer stream (`pointercancel`) and end
+   * the drag without saving the order. Scroll leaves panning on.
+   */
+  touchReorder: boolean;
   /** Every machine shown; this one picked by the filter; or filtered out. */
   state: "all" | "selected" | "faded";
   onToggle: () => void;
@@ -255,7 +260,9 @@ function MachineTile({
         onToggle();
       }}
       className={cn(
-        "relative flex size-10 shrink-0 cursor-pointer flex-col overflow-hidden rounded-lg outline-none transition-[opacity,filter,box-shadow]",
+        "relative flex cursor-pointer flex-col overflow-hidden outline-none transition-[opacity,filter,box-shadow]",
+        MACHINE_TILE_SIZE_CLASS,
+        touchReorder && "touch-none",
         "focus-hairline",
         "forced-colors:border forced-colors:border-[CanvasText]",
         state === "selected" && "ring-2 ring-foreground/85 ring-offset-2 ring-offset-sidebar",

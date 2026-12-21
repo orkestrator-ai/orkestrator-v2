@@ -2,7 +2,6 @@ import { DESIGN_EXPORT_NAME, DESIGN_EXPORT_PATH_MAX } from "./design-export-path
 import { toast } from "sonner";
 import type { CreatableTabType, CreateTabOptions } from "@/contexts/TerminalContext";
 import type { DesignV2Api } from "@/lib/design-client";
-import { failureOf } from "@/lib/design-failure";
 
 export const isDesignFilePath = (filePath: string) =>
   filePath.length <= DESIGN_EXPORT_PATH_MAX && DESIGN_EXPORT_NAME.test(filePath);
@@ -30,6 +29,11 @@ export async function openDesignFile(
     if (!createTab("design-canvas", { canvasId, designPlacement: "current" }))
       reportError("The design could not be opened in this layout. Close a tab and try again.");
   } catch (error) {
-    reportError(failureOf(error).message);
+    // The failure classifier loads only when an open fails (startup closure, WEB-9).
+    const message = await import("@/lib/design-failure").then(
+      ({ failureOf }) => failureOf(error).message,
+      () => (error instanceof Error ? error.message : String(error)),
+    );
+    reportError(message);
   }
 }

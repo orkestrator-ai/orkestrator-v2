@@ -18,7 +18,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SDKAgent } from "@cursor/sdk";
+import type { SDKAgent, ToolApprovalHandler, ToolApprovalDecision } from "@cursor/sdk";
 import { parseProviderReplayFixture } from "../../../tests/conformance/provider-replay/fixture.js";
 import {
   readProviderReplayFixture,
@@ -47,9 +47,10 @@ for (const [key, value] of previousEnv) {
 const { mcpConnectionKey } = await import("./mcp.js");
 const { drainPersistence, loadPersistedState, reopenPersistenceForTests } =
   await import("./persistence.js");
+const { approvalsBody } = await import("./approvals.js");
 const { publicActivity } = await import("./public.js");
 const { clientSessionKeys, closingTombstones, sessions } = await import("./state.js");
-const { startRouterHarness, waitFor } = await import("./testing/router-harness.js");
+const { defaultPolicy, startRouterHarness, waitFor } = await import("./testing/router-harness.js");
 const { cursorTranscriptSource } = await import("./transcript-source.js");
 
 afterAll(async () => {
@@ -58,6 +59,7 @@ afterAll(async () => {
 });
 
 interface ReplayRun {
+  approve?: ToolApprovalHandler;
   awaitProvider?: boolean;
   deliver(update: unknown): void;
   settle(outcome: { status: string; result?: string; error?: { message: string } } | Error): void;
@@ -68,7 +70,13 @@ function replayAgent(runs: ReplayRun[]): SDKAgent {
   const agent = {
     agentId: "replay-agent",
     model: undefined,
-    async send(_message: unknown, options: { onDelta?: (args: { update: unknown }) => void } = {}) {
+    async send(
+      _message: unknown,
+      options: {
+        local?: { onToolApproval?: ToolApprovalHandler };
+        onDelta?: (args: { update: unknown }) => void;
+      } = {},
+    ) {
       let settle!: ReplayRun["settle"];
       const outcome = new Promise<Exclude<Parameters<ReplayRun["settle"]>[0], Error>>(
         (resolve, reject) => {
@@ -77,6 +85,7 @@ function replayAgent(runs: ReplayRun[]): SDKAgent {
       );
       let settled = false;
       runs.push({
+        approve: options.local?.onToolApproval,
         deliver: (update) => options.onDelta?.({ update }),
         settle: (value) => {
           if (settled) return;
@@ -129,6 +138,7 @@ const adapter: ProviderReplayAdapter = {
     const harness: RouterHarness = await startRouterHarness();
     const runs: ReplayRun[] = [];
     let sessionId: string | undefined;
+    let decision: Promise<ToolApprovalDecision> | undefined;
     let requests = 0;
     let current: ReplayRun | undefined;
     const state = () => {
@@ -147,7 +157,11 @@ const adapter: ProviderReplayAdapter = {
         switch (step.action) {
           case "prompt": {
             if (!sessionId) {
-              const created = await harness.createSession();
+              const created = await harness.createSession(
+                step.args.policy === "ask"
+                  ? { policy: { ...defaultPolicy, approvals: "ask" } }
+                  : {},
+              );
               sessionId = created.id;
               attach(created, runs);
             }
@@ -165,6 +179,25 @@ const adapter: ProviderReplayAdapter = {
             }
             await waitFor(() => runs.length > before, 10_000);
             current = runs.at(-1);
+            return;
+          }
+          case "request-approval": {
+            if (!current?.approve) throw new Error("no handler for this run");
+            decision = current.approve(
+              { kind: "shell", command: "echo replay", workingDirectory: "/workspace" },
+              { signal: new AbortController().signal },
+            );
+            return;
+          }
+          case "deny": {
+            const pending = approvalsBody(state()).approvals[0];
+            if (!pending) throw new Error("no pending approval");
+            const response = await harness.call(
+              `/session/${state().id}/approvals/${pending.approvalId}`,
+              { method: "POST", body: JSON.stringify({ decision: "deny" }) },
+            );
+            expect(response.status).toBe(200);
+            expect((await decision)?.kind).toBe("rejected");
             return;
           }
           case "interrupt": {
@@ -232,8 +265,7 @@ const adapter: ProviderReplayAdapter = {
             status: current.status,
             ...(current.error ? { error: current.error } : {}),
           },
-          // Cursor parks nothing: its SDK has no approval callback.
-          pending: [],
+          pending: approvalsBody(current).approvals.map(({ kind }) => ({ kind })),
           drift: current.health.drift(),
         };
       },

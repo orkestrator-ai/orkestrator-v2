@@ -477,3 +477,33 @@ test("two owners' requests with the same ID are each decided on their own owner"
     args: { requestId: "same", decision: "reject" },
   });
 });
+
+for (const decision of ["approve", "reject"]) {
+  test(`one batch decision goes to its owner even when the first target is here (${decision})`, async () => {
+    remote = [
+      {
+        ...nextRequest,
+        requestId: "batch",
+        kind: "delete-environments",
+        targets: [command, leaf].map((nodeId) => ({
+          nodeId,
+          nodeName: nodeId === command ? "Desk" : "Build box",
+          environmentId: "e",
+          environmentName: "Worker",
+          projectName: "Website",
+          deletion: { running: true, openPr: true, uncommitted: true },
+        })),
+      },
+    ];
+    mount();
+    await screen.findByTestId("node-action-request");
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getAllByText("Uncommitted changes")).toHaveLength(2);
+    fireEvent.click(
+      screen.getByRole("button", { name: decision === "approve" ? "Confirm deletion" : "Cancel" }),
+    );
+    await waitFor(() =>
+      expect(decisions).toEqual([{ node: leaf, args: { requestId: "batch", decision } }]),
+    );
+  });
+}

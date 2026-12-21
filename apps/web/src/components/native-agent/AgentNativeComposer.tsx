@@ -121,6 +121,7 @@ export interface AgentNativeComposerProps {
    */
   mentionProjectId?: string | undefined;
   mentionRemoteEnvironments?: boolean;
+  mentionHomeDirectory?: boolean;
   /** This tab's own environment, left out of the `@` menu. */
   mentionExcludeEnvironmentId?: string | undefined;
   fileMenuOpen: boolean;
@@ -175,6 +176,7 @@ export function AgentNativeComposer({
   fileSearch,
   mentionProjectId,
   mentionRemoteEnvironments = false,
+  mentionHomeDirectory = false,
   mentionExcludeEnvironmentId,
   fileMenuOpen,
   onFileMenuOpenChange,
@@ -222,6 +224,7 @@ export function AgentNativeComposer({
   const searchMentions = useEnvironmentMentionSearch(fileSearch.searchFiles, {
     projectId: mentionProjectId,
     includeRemote: mentionRemoteEnvironments,
+    homeDirectory: mentionHomeDirectory && fileMenuOpen,
     excludeEnvironmentId: mentionExcludeEnvironmentId,
   });
   const mentionMenu = useFileMentions({
@@ -451,6 +454,7 @@ export function AgentNativeComposer({
         launchOwnsDraft ? null : (
           <>
             <FileMentionMenu
+              homeDirectory={mentionHomeDirectory}
               open={mentionMenu.isMenuOpen}
               files={mentionMenu.filteredFiles}
               loading={fileSearch.isLoading}

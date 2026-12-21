@@ -463,7 +463,7 @@ for prerequisites and how to batch them with other provider runs.
     `ready` once (attention, or success when clean), the coordinator's one
     `address_multi_review` after it, `fix-done` once (success), no state
     twice, no polling (`get_multi_review` included), nobody answering.
-    Approval part (not Cursor, which never asks): a worker on
+    Approval part (platforms advertising approvals): a worker on
     `approvals: "ask"`, delegated by `send_prompt_to_tab`, has its approval
     held by the harness; exactly one `waiting` notice (attention) must arrive
     at least 18 s after the approval was first seen and before it is
@@ -827,9 +827,9 @@ Made on 2026-10-25 while adding the `status` scenario and the tile checks.
   status wakes apply); (c) a question instead of an approval (not every
   provider has a question tool). Chose (b). Codex asks only to leave its
   sandbox, so its environment also keeps `sandbox: "provider"` and the task
-  writes outside the workspace with escalation. Cursor never asks, so the
-  part does not run there (`approvalWaitApplies`); its summary records
-  `approvalWaitApplies: 0` rather than a pass. Cons: Codex asking for
+  writes outside the workspace with escalation. The harness checks the platform's
+  interaction kinds before scheduling this part (`approvalWaitApplies`).
+  Cursor participates from SDK 1.6.1. Cons: Codex asking for
   escalation is model-driven and unproven live.
 - **The harness holds, then denies.** The watch normally denies every worker
   interaction at once and fails the case; `holdWorkerInteractions` leaves one

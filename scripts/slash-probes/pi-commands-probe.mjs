@@ -19,6 +19,7 @@ import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { accepted, piCommandQualificationFailures } from "./pi-commands-verdict.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const authFile = process.env.PI_PROBE_AUTH_FILE ?? join(homedir(), ".pi", "agent", "auth.json");
@@ -114,10 +115,7 @@ const bridge = spawn("bun", [join(repoRoot, "bridges", "pi-bridge", "src", "inde
   },
   stdio: ["ignore", "ignore", "pipe"],
 });
-let bridgeErr = "";
-bridge.stderr.on("data", (chunk) => {
-  bridgeErr = (bridgeErr + chunk).slice(-4000);
-});
+bridge.stderr.resume();
 
 async function call(path, init = {}) {
   const response = await fetch(`${base}${path}`, {
@@ -163,7 +161,7 @@ const summarizeRows = (rows) =>
 
 let lastStatus;
 async function idle(id) {
-  return waitFor(
+  const status = await waitFor(
     async () => {
       const { body } = await call(`/session/${id}/status`);
       lastStatus = body;
@@ -172,11 +170,37 @@ async function idle(id) {
     180_000,
     "idle",
   );
+  if (status.status === "error") throw new Error("Pi turn failed");
+  return status;
 }
 
 async function transcriptText(id) {
   const { body } = await call(`/session/${id}/messages`);
   return JSON.stringify(body);
+}
+
+async function assistantRows(id) {
+  const { body } = await call(`/session/${id}/messages`);
+  return (body?.messages ?? []).filter((row) => row.role === "assistant").length;
+}
+
+/**
+ * A literal (uninterpreted) prompt is a model turn of its own. It counts as
+ * proof only once the bridge accepted it and a new assistant reply appeared:
+ * a refused prompt, or an idle session with no new rows, proves nothing.
+ */
+async function literalTurn(id, prompt, requestId) {
+  const before = await assistantRows(id);
+  const sent = await post(`/session/${id}/prompt`, {
+    prompt,
+    requestId,
+    allowProviderCommands: false,
+  });
+  if (!accepted(sent.status))
+    throw new Error(`literal prompt ${requestId} was refused: ${sent.status}`);
+  await waitFor(async () => (await assistantRows(id)) > before, 180_000, `${requestId} reply`);
+  await idle(id);
+  return { dispatch: sent.status, newAssistantRows: (await assistantRows(id)) - before };
 }
 
 function selection(rows, name, args) {
@@ -272,36 +296,18 @@ try {
     NONCE.shadowTemplate,
   );
 
-  // 3. Headless extension completion, selected with arguments.
-  started = Date.now();
-  sent = await post(`/session/${id}/prompt`, {
-    prompt: "/probe-ext alpha beta",
-    requestId: "probe-ext-1",
-    command: selection(rows, "/probe-ext", "alpha beta"),
-  });
-  await idle(id);
-  result.extension = {
-    dispatch: sent.status,
-    local: sent.body?.local === true,
-    ms: Date.now() - started,
-    ranWithArguments: readMarker("ext") === `${NONCE.extension}:alpha beta`,
-    outputInTranscript: (await transcriptText(id)).includes(NONCE.extension),
-  };
+  // Project extensions cannot run in the shared bridge. Even a command
+  // with the same name as a template must leave the template in control.
+  if (
+    rows.some((row) => row.name === "/probe-ext" || row.name === "/probe-ui") ||
+    result.precedence.extensionRan ||
+    !result.precedence.templateReachedModel ||
+    result.precedence.rowsNamedProbeShadow !== 1
+  ) {
+    throw new Error("Pi template precedence or project extension isolation failed");
+  }
 
-  // 4. An extension command that needs a UI answer.
-  sent = await post(`/session/${id}/prompt`, {
-    prompt: "/probe-ui",
-    requestId: "probe-ui-1",
-    command: selection(rows, "/probe-ui", ""),
-  });
-  await idle(id);
-  result.uiExtension = {
-    dispatch: sent.status,
-    error: typeof sent.body?.error === "string" ? sent.body.error.slice(0, 200) : undefined,
-    marker: readMarker("ui") ? JSON.parse(readMarker("ui")) : null,
-  };
-
-  // 5. A template with arguments runs a model turn.
+  // 3. A template with arguments runs a model turn.
   started = Date.now();
   sent = await post(`/session/${id}/prompt`, {
     prompt: "/probe-tpl zeta",
@@ -315,7 +321,7 @@ try {
     nonceWithArgumentInReply: (await transcriptText(id)).includes(`${NONCE.template}:zeta`),
   };
 
-  // 6. Literal opt-out, in a fresh session so the model has never seen the
+  // 4. Literal opt-out, in a fresh session so the model has never seen the
   // template's text: neither the extension nor the template may run. Tool
   // calls are denied there: with tools the model reads `.pi/` itself and
   // imitates the command, which would leak the nonce without any expansion.
@@ -328,28 +334,21 @@ try {
   const literalId = literalSession.body.id;
   await post(`/session/${literalId}/attach`, {});
   const extBefore = readMarker("ext");
-  sent = await post(`/session/${literalId}/prompt`, {
-    prompt: "/probe-ext literal-arg",
-    requestId: "probe-literal-ext",
-    allowProviderCommands: false,
-  });
-  await idle(literalId);
+  const literalExtension = await literalTurn(
+    literalId,
+    "/probe-ext literal-arg",
+    "probe-literal-ext",
+  );
   const literalExtensionRan = readMarker("ext") !== extBefore;
-  sent = await post(`/session/${literalId}/prompt`, {
-    prompt: "/probe-tpl omega",
-    requestId: "probe-literal-tpl",
-    allowProviderCommands: false,
-  });
-  await idle(literalId);
+  const literalTemplate = await literalTurn(literalId, "/probe-tpl omega", "probe-literal-tpl");
   const literalTranscript = JSON.parse(await transcriptText(literalId));
   result.literal = {
-    dispatch: sent.status,
+    dispatch: [literalExtension.dispatch, literalTemplate.dispatch],
     extensionRan: literalExtensionRan,
     templateExpanded: JSON.stringify(literalTranscript).includes(NONCE.template),
     // An extension command is handled without a model turn; literal text is
-    // a model turn of its own.
-    assistantRows: (literalTranscript.messages ?? []).filter((row) => row.role === "assistant")
-      .length,
+    // a model turn of its own, so each literal prompt adds a reply.
+    newAssistantRows: [literalExtension.newAssistantRows, literalTemplate.newAssistantRows],
   };
   // Control: the same typed text, interpreted, does expand in a fresh session.
   const controlSession = await post("/session/create", {
@@ -359,16 +358,17 @@ try {
   });
   const controlId = controlSession.body.id;
   await post(`/session/${controlId}/attach`, {});
-  await post(`/session/${controlId}/prompt`, {
+  const control = await post(`/session/${controlId}/prompt`, {
     prompt: "/probe-tpl omega",
     requestId: "probe-control-tpl",
   });
+  if (!accepted(control.status)) throw new Error(`control prompt was refused: ${control.status}`);
   await idle(controlId);
   result.literal.typedInterpretedControlExpanded = (await transcriptText(controlId)).includes(
     `${NONCE.template}:omega`,
   );
 
-  // 7. Refresh while a turn runs, with a command added on disk meanwhile.
+  // 5. Refresh while a turn runs, with a command added on disk meanwhile.
   sent = await post(`/session/${id}/prompt`, {
     prompt: "/probe-slow",
     requestId: "probe-slow-1",
@@ -407,7 +407,7 @@ try {
     statusAfterTurn: afterTurn?.body?.status,
   };
 
-  // 8. Idle refresh after removing a template.
+  // 6. Idle refresh after removing a template.
   rmSync(join(repo, ".pi", "prompts", "probe-tpl.md"));
   const idleRefresh = await post(`/session/${id}/commands/refresh`);
   const afterRemoval = await call(`/session/${id}/commands`);
@@ -417,22 +417,34 @@ try {
       (row) => row.name === "/probe-tpl",
     ),
   };
-  // A selection of the removed command is refused, nothing sent.
+  // A selection of the removed command is refused as unavailable, nothing
+  // sent. Any other 422 (a prompt refusal) is not this proof.
+  const rowsBeforeStale = await assistantRows(id);
   sent = await post(`/session/${id}/prompt`, {
     prompt: "/probe-tpl stale",
     requestId: "probe-stale",
     command: selection(rows, "/probe-tpl", "stale"),
   });
-  result.staleSelection = { dispatch: sent.status, kind: sent.body?.kind };
+  await sleep(2_000);
+  const statusAfterStale = (await call(`/session/${id}/status`)).body?.status;
+  result.staleSelection = {
+    dispatch: sent.status,
+    kind: sent.body?.kind,
+    statusAfter: statusAfterStale,
+    newAssistantRows: (await assistantRows(id)) - rowsBeforeStale,
+  };
+  result.failures = piCommandQualificationFailures(result);
+  if (result.failures.length > 0) {
+    throw new Error("Pi command qualification failed");
+  }
 } catch (error) {
   result.error = error instanceof Error ? error.message : String(error);
   result.lastStatus = lastStatus && {
     status: lastStatus.status,
     dispatching: lastStatus.dispatching,
-    error: typeof lastStatus.error === "string" ? lastStatus.error.slice(0, 300) : undefined,
     keys: Object.keys(lastStatus),
   };
-  result.bridgeStderrTail = bridgeErr.slice(-1500);
+  if (process.env.PI_PROBE_LIST_MODELS !== "1") process.exitCode = 1;
 } finally {
   bridge.kill();
   rmSync(root, { recursive: true, force: true });

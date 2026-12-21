@@ -42,6 +42,116 @@ describe("FileMentionMenu", () => {
     expect(status.textContent).toBe("");
   });
 
+  test("keeps home directory entries selectable across file loading, failure and recovery", () => {
+    const identity = { name: "org/app", key: "github.com/org/app" };
+    const project = {
+      filename: identity.name,
+      relativePath: "",
+      project: { ...identity, machines: [{ name: "Mini", nodeId: "bk_mini" }] },
+    };
+    const worker = {
+      filename: "build",
+      relativePath: "",
+      environment: {
+        id: "env",
+        name: "build",
+        project: identity,
+        nodeName: "Mini",
+        nodeId: "bk_mini",
+      },
+    };
+    const onSelect = mock(() => {});
+    const props = {
+      homeDirectory: true,
+      files: [project, worker],
+      selectedIndex: 0,
+      onSelect,
+      onClose: () => {},
+    };
+    const { rerender } = render(<FileMentionMenu {...props} loading />);
+    expect(screen.getByText("Projects")).toBeTruthy();
+    expect(screen.getByText("Environments")).toBeTruthy();
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Mini");
+    fireEvent.mouseDown(screen.getByRole("option", { name: "Project org/app on Mini" }), {
+      button: 0,
+    });
+    expect(onSelect).toHaveBeenCalledWith(project);
+
+    rerender(<FileMentionMenu {...props} onRetry={() => {}} selectedIndex={1} />);
+    expect(screen.getByRole("button", { name: "Retry" }).title).toBe("Retry");
+    const selected = screen.getByRole("option", { selected: true });
+    expect(selected.textContent).toContain("org/app · Mini");
+    fireEvent.click(selected);
+    expect(onSelect).toHaveBeenCalledWith(worker);
+
+    rerender(<FileMentionMenu {...props} files={[project, worker, ...files]} selectedIndex={2} />);
+    expect(screen.getByText("Files & Folders")).toBeTruthy();
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Button.tsx");
+  });
+
+  test("tells same-name directory entries apart by sight and by accessible name", () => {
+    const tools = (projectId: string) => ({
+      filename: "Tools",
+      relativePath: "",
+      project: {
+        key: `["bk_s","project","${projectId}"]`,
+        name: "Tools",
+        machines: [{ name: "Studio", nodeId: "bk_s" }],
+        hint: `project ${projectId}`,
+      },
+    });
+    const build = (id: string, branch: string, hint?: string) => ({
+      filename: "Tools",
+      relativePath: "",
+      environment: {
+        id,
+        name: "Tools",
+        branch,
+        nodeId: "bk_s",
+        nodeName: "Studio",
+        project: { key: "k", name: "Tools" },
+        ...(hint ? { hint } : {}),
+      },
+    });
+    const rows = [
+      tools("a"),
+      tools("b"),
+      build("w1", "main", "id w1"),
+      build("w2", "main", "id w2"),
+      build("w3", "fix/x"),
+      {
+        ...build("w4", "old"),
+        environment: { ...build("w4", "old").environment, status: "unconfirmed" as const },
+      },
+    ];
+    render(
+      <FileMentionMenu
+        homeDirectory
+        files={rows}
+        selectedIndex={0}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.getAttribute("aria-label"))).toEqual([
+      "Project Tools on Studio (project a)",
+      "Project Tools on Studio (project b)",
+      "Environment Tools in Tools on Studio (branch main, id w1)",
+      "Environment Tools in Tools on Studio (branch main, id w2)",
+      "Environment Tools in Tools on Studio (branch fix/x)",
+      "Environment Tools in Tools on Studio (branch old, last known)",
+    ]);
+    expect(options.map((option) => option.textContent)).toEqual([
+      "ToolsStudio · project a",
+      "ToolsStudio · project b",
+      "ToolsTools · Studio · main · id w1",
+      "ToolsTools · Studio · main · id w2",
+      "ToolsTools · Studio · fix/x",
+      "ToolsTools · Studio · old · last known",
+    ]);
+  });
+
   test("selects a file on left mouse down without waiting for blur-prone click", () => {
     const onSelect = mock(() => {});
 

@@ -66,7 +66,7 @@ export function resolveCaptureExecutor(
  * What a Cursor binding can establish, and why:
  * - turns: the bridge itself dispatches (`controlled-dispatch`) and follows the
  *   run to `wait()`'s terminal result (`terminal-observed`);
- * - tools: Cursor has no pre-execution hook, so a call is seen once it is
+ * - tools: the approval hook covers only some calls. Every call is seen once it is
  *   running (`observed-after-start`) and its completion arrives on the stream;
  * - history: the bridge's persisted transcript keeps native call ids, the
  *   SDK-rebuilt one does not (`partial`);

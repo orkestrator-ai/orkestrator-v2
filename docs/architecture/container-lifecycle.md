@@ -428,26 +428,16 @@ their provider's transcripts, because the host's provider session id cannot
 be resolved without them, and an ambiguous dispatch survives reconstruction
 as unknown rather than unsent.
 
-Traced against the versions in `PROVIDER_STATE_TRACED_VERSIONS` (Claude CLI
-2.1.341, re-traced 2026-12-11: nothing moved; Codex 0.177.1, OpenCode 2.5.1, Pi 1.9.1, `@cursor/sdk` 1.5.7, Grok
-1.0.106; re-traced 2026-12-03, nothing moved: the new files those versions
-write are preferences, caches, logs or notices, which a rebuild may drop; Pi
-1.9.1 re-traced 2026-12-11, its `sessions.md`, `environment-variables.md` and
-`session-manager.js` unchanged from 1.8.0; OpenCode 2.5.1 re-traced
-2026-12-11, its database path rule (`database/path.ts`) unchanged and its new
-migrations inside the same database), by reading the pinned binaries' strings and bundled docs.
-Cursor was again re-traced at 1.5.7 on 2026-12-11, and nothing moved: the new
-files it writes are preferences, caches, logs, notices or Git locks in the
-SDK's own plugin clones, which a rebuild may drop.
-Codex 0.177.1 was re-traced on 2026-12-11 by a loopback turn with
-`CODEX_SQLITE_HOME` set: its one new database, `turn_metadata_1.sqlite`, is
-written there with the others (`goals_1`, `logs_2`, `memories_1`, `queue_1`,
-`state_5`, `thread_history_1`), and rollouts stay under `sessions/`. Grok
-1.0.106 was re-traced the same day signed out, beside 1.0.100 in throwaway
-homes: `session/new` writes the same files (`sessions/<cwd>/<id>/summary.json`
-and `sessions/session_search.sqlite` among them), and the bundled guide's
-"Storage Layout" is unchanged; its new history tree is opt-in and runs only
-on the daemon route the bridge does not use. A pin bump
+Re-traced on 2026-12-21 against `PROVIDER_STATE_TRACED_VERSIONS` using
+the binaries, SDK storage code, bundled guides and a signed-out Grok probe.
+Claude 2.1.353 uses `projects` and `file-history`. Codex 0.179.0 retains
+`sessions`, `archived_sessions` and `CODEX_SQLITE_HOME` (including its
+message-board database). OpenCode 2.6.6 respects `OPENCODE_DB`. Pi 1.10.0
+uses the configured sessions directory. Cursor 1.6.1 uses the supplied
+store root for its JSONL store and run events. Grok 1.0.116 writes its
+session data and `session_search.sqlite` under `sessions`. The existing
+mounts cover these locations. Antigravity has no container bridge.
+A pin bump
 fails `apps/backend/tests/container-state-layout.test.ts` until the layout is
 re-traced ([upgrading agents](../development/upgrade-agents.md#re-trace-preserved-provider-state)).
 OpenCode's CLI is the toolchain's `opencode2` (OpenCode 2.x), whose sessions

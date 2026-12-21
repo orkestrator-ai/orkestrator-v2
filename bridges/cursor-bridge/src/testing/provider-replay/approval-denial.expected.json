@@ -1,0 +1,56 @@
+[
+  {
+    "label": "pending",
+    "activity": "waiting",
+    "completion": {
+      "status": "running"
+    },
+    "pending": [
+      {
+        "kind": "command"
+      }
+    ],
+    "rows": [
+      {
+        "role": "user",
+        "text": "Provider replay",
+        "textLength": 15,
+        "parts": [
+          {
+            "type": "text",
+            "text": "Provider replay"
+          }
+        ]
+      }
+    ],
+    "liveTail": {
+      "startIndex": 0,
+      "revisedOutsideTail": []
+    }
+  },
+  {
+    "label": "end",
+    "activity": "idle",
+    "completion": {
+      "status": "idle"
+    },
+    "pending": [],
+    "rows": [
+      {
+        "role": "user",
+        "text": "Provider replay",
+        "textLength": 15,
+        "parts": [
+          {
+            "type": "text",
+            "text": "Provider replay"
+          }
+        ]
+      }
+    ],
+    "liveTail": {
+      "startIndex": 0,
+      "revisedOutsideTail": []
+    }
+  }
+]

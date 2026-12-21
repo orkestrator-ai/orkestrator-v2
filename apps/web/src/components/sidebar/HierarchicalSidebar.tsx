@@ -40,7 +40,6 @@ import { SortableProjectFolder } from "./SortableProjectFolder";
 import { SidebarRootDropZone } from "./SidebarRootDropZone";
 import { LazyAddProjectDialog } from "@/components/projects/LazyAddProjectDialog";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
-import { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
 import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import { toast } from "sonner";
 import {
@@ -90,17 +89,16 @@ import {
   RepositoryEnvironmentList,
   type BoundEnvironmentRendering,
 } from "@/components/federation/RepositoryEnvironmentList";
-import { MachineTiles } from "@/components/federation/MachineTiles";
+import { LazyMachineTiles } from "@/components/federation/LazyMachineTiles";
 import type { PortalState } from "@/lib/portal/portal-store";
 import { useBoundCollapseSync } from "@/components/federation/useBoundCollapseSync";
 import { useMachineViews } from "@/components/federation/useMachineViews";
-import { filterMachines, type MachineView } from "@/lib/federation/aggregate";
+import { filterMachines, orkestratorSubtitle, type MachineView } from "@/lib/federation/aggregate";
 import { isMachineShown } from "@/lib/federation/sidebar-layout";
 import {
   isSelectedEnvironmentReachable,
   type SelectedEnvironment,
 } from "@/lib/federation/selected-environments";
-import { BulkRestartDialog } from "./BulkRestartDialog";
 import { applySidebarModifierSelection } from "@/lib/sidebar-selection";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import {
@@ -158,8 +156,19 @@ const log = createLogger("web.sidebar");
 const NO_ENVIRONMENTS: Environment[] = [];
 const NO_MACHINES: MachineView[] = [];
 const selectPortalLoaded = (state: PortalState) => state.loaded;
+/** The roster has been read, or this backend has no portal and so no other machines. */
+const selectPortalRosterKnown = (state: PortalState) =>
+  state.rosterKnown === true || state.unsupported;
 const LazyRepositorySettings = lazyWithPreload(
   async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
+);
+// Each of these shows only once its action is chosen, so it loads then (startup
+// closure, WEB-9).
+const LazyAddToFolderDialog = lazyWithPreload(
+  async () => (await import("@/components/projects/AddToFolderDialog")).AddToFolderDialog,
+);
+const LazyBulkRestartDialog = lazyWithPreload(
+  async () => (await import("./BulkRestartDialog")).BulkRestartDialog,
 );
 
 /**
@@ -390,6 +399,7 @@ export function HierarchicalSidebar() {
   const federation = useFederationScope();
   const portalSelfId = usePortalSelfId();
   const portalLoaded = usePortalState(selectPortalLoaded);
+  const portalRosterKnown = usePortalState(selectPortalRosterKnown);
   const manualOrderAvailability = useManualOrderAvailability();
   const manualOrderNoteId = useId();
   const machineFilter = useMachineViewStore((state) => state.machineFilter);
@@ -448,6 +458,31 @@ export function HierarchicalSidebar() {
   const sidebarEnvironments = useMemo(
     () => withoutProjectHomes(allEnvironments),
     [allEnvironments],
+  );
+  const localEnvironmentsComplete = !(
+    projectsPending ||
+    initialProjectsFailed ||
+    environmentsPending
+  );
+  // Without the portal this machine is the whole roster.
+  const machineRosterKnown = !federation.supported || portalRosterKnown;
+  const orkestratorTotals = useMemo(
+    () =>
+      compactActive
+        ? undefined
+        : orkestratorSubtitle({
+            machines: machineViews,
+            localCount: sidebarEnvironments.length,
+            localComplete: localEnvironmentsComplete,
+            rosterKnown: machineRosterKnown,
+          }),
+    [
+      compactActive,
+      machineViews,
+      sidebarEnvironments.length,
+      localEnvironmentsComplete,
+      machineRosterKnown,
+    ],
   );
   const selectedProjectHomeActive = useMemo(
     () =>
@@ -1517,8 +1552,8 @@ export function HierarchicalSidebar() {
         )}
       </div>
 
-      {compactActive ? null : <MachineTiles machines={machineViews} />}
-      <OrkestratorButton sidebar compact={compactActive} />
+      {compactActive ? null : <LazyMachineTiles machines={machineViews} />}
+      <OrkestratorButton sidebar compact={compactActive} subtitle={orkestratorTotals} />
 
       {/* Projects List */}
       {compactActive && projectsReadError ? (
@@ -1540,7 +1575,7 @@ export function HierarchicalSidebar() {
         <div ref={listScrollRef} data-sidebar-scroll className="min-h-0 flex-1 overflow-y-auto">
           <div
             data-testid="sidebar-list-content"
-            className={environmentSortMode === "activity" && projects.length > 0 ? "pb-2" : "py-2"}
+            className={projects.length > 0 || federation.enabled ? "pb-2" : "py-2"}
           >
             {federatedMode === "activity" ? (
               <FederatedActivityList
@@ -1604,19 +1639,31 @@ export function HierarchicalSidebar() {
       />
 
       {/* Add to Folder Dialog */}
-      <AddToFolderDialog
-        open={folderDialogProject !== null}
-        onOpenChange={(open) => {
-          if (!open) setFolderDialogProjectId(null);
-        }}
-        projectName={folderDialogProject?.name ?? ""}
-        currentFolder={folderDialogProject?.folder ?? null}
-        existingFolders={projectFolderNames}
-        onSubmit={async (folderName) => {
-          if (!folderDialogProject) return;
-          await handleAddToFolder(folderDialogProject.id, folderName);
-        }}
-      />
+      {/* Once loaded it stays mounted, so closing it keeps its exit animation. */}
+      {(folderDialogProject !== null || LazyAddToFolderDialog.isLoaded()) && (
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              isLoading={LazyAddToFolderDialog.isLoading}
+              onCancel={() => setFolderDialogProjectId(null)}
+            />
+          }
+        >
+          <LazyAddToFolderDialog
+            open={folderDialogProject !== null}
+            onOpenChange={(open) => {
+              if (!open) setFolderDialogProjectId(null);
+            }}
+            projectName={folderDialogProject?.name ?? ""}
+            currentFolder={folderDialogProject?.folder ?? null}
+            existingFolders={projectFolderNames}
+            onSubmit={async (folderName) => {
+              if (!folderDialogProject) return;
+              await handleAddToFolder(folderDialogProject.id, folderName);
+            }}
+          />
+        </LazyLoadBoundary>
+      )}
 
       {/* Create Environment Dialog */}
       <LazyCreateEnvironmentFlowDialog
@@ -1630,16 +1677,25 @@ export function HierarchicalSidebar() {
       />
 
       {bulkRestartTargets && (
-        <BulkRestartDialog
-          targets={bulkRestartTargets}
-          showMachines={bulkRestartTargets.some((entry) => entry.remote)}
-          thisMachineName={boundMachineView?.name}
-          onCancel={() => setBulkRestartTargets(null)}
-          onConfirm={(targets) => {
-            setBulkRestartTargets(null);
-            void selection.restartSelected(targets);
-          }}
-        />
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              isLoading={LazyBulkRestartDialog.isLoading}
+              onCancel={() => setBulkRestartTargets(null)}
+            />
+          }
+        >
+          <LazyBulkRestartDialog
+            targets={bulkRestartTargets}
+            showMachines={bulkRestartTargets.some((entry) => entry.remote)}
+            thisMachineName={boundMachineView?.name}
+            onCancel={() => setBulkRestartTargets(null)}
+            onConfirm={(targets) => {
+              setBulkRestartTargets(null);
+              void selection.restartSelected(targets);
+            }}
+          />
+        </LazyLoadBoundary>
       )}
 
       {/* Bulk Delete Confirmation Dialog */}

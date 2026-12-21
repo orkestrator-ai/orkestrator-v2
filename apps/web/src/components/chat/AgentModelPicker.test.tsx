@@ -919,7 +919,7 @@ describe("AgentModelPicker", () => {
       enabledPlatforms: ["codex", "cursor"],
       selectedPlatform: "codex",
       selectedModelId: "codex-model",
-      platformNotes: { cursor: "Cursor exposes no approval callback to verify them." },
+      platformNotes: { cursor: "The Cursor SDK only asks about some operations." },
       platformBadges: {
         codex: {
           label: "Read-only · Enforced",
@@ -950,7 +950,7 @@ describe("AgentModelPicker", () => {
     expect(codexButton.title).toBe("Read-only · Enforced");
 
     const cursorButton = screen.getByRole("button", {
-      name: "cursor models, Read-only · Provider-configured. Cursor exposes no approval callback to verify them.",
+      name: "cursor models, Read-only · Provider-configured. The Cursor SDK only asks about some operations.",
     });
     expect(cursorButton.getAttribute("title")).toContain("Provider-configured");
     fireEvent.click(cursorButton);
@@ -960,7 +960,7 @@ describe("AgentModelPicker", () => {
     expect(pill?.getAttribute("title")).toBe("Told to refuse, not verified.");
     // The caveat is stated once: the pill names the tier, the reason explains it.
     expect(cursorNote?.textContent).toBe(
-      "Read-only · Provider-configuredCursor exposes no approval callback to verify them.",
+      "Read-only · Provider-configuredThe Cursor SDK only asks about some operations.",
     );
   });
 
@@ -977,7 +977,7 @@ describe("AgentModelPicker", () => {
         selectedPlatform: "codex",
         selectedModelId: "codex-model",
         platformNotes: {
-          cursor: "Cursor exposes no approval callback to verify them.",
+          cursor: "The Cursor SDK only asks about some operations.",
           pi: "Pi has no MCP client.",
         },
         platformBadges: {
@@ -995,7 +995,7 @@ describe("AgentModelPicker", () => {
       // Badged and caveated: the dot is the only visible caveat signal before selection.
       expect(
         marker(
-          "cursor models, Read-only · Provider-configured. Cursor exposes no approval callback to verify them.",
+          "cursor models, Read-only · Provider-configured. The Cursor SDK only asks about some operations.",
         )?.className.split(" "),
       ).toEqual(expect.arrayContaining(["bg-amber-400"]));
       // Caveat without a badge keeps its dot.

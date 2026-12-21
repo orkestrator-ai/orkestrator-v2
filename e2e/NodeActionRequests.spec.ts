@@ -99,3 +99,50 @@ test("a review whose code fails to load keeps the request pending", async ({ pag
     ),
   ).toEqual([]);
 });
+
+for (const decision of ["approve", "reject"]) {
+  test(`a mixed-machine deletion has one review and one decision (${decision})`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(() => sessionStorage.setItem("node-action-fixture-scenario", "batch"));
+    await page.goto("/node-action-requests");
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog.getByRole("heading")).toHaveText("Delete 4 environments?");
+    const rows = dialog.getByRole("listitem");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(0)).toContainText("Running");
+    await expect(rows.nth(1)).toContainText("Storefront · Build box");
+    await expect(rows.nth(1)).toContainText("Uncommitted changes");
+    await expect(rows.nth(1)).toContainText("Open PR");
+    await expect(rows.nth(3)).toContainText("Will be skipped");
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    await expect(cancel).toBeFocused();
+    await expect.poll(() => dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    if (decision === "approve" && process.env.ORKESTRATOR_CAPTURE_NODE_ACTION_REQUESTS === "1") {
+      await page.screenshot({
+        path: `output/visual-previews/node-action-batch-review-${info.project.name}.png`,
+        animations: "disabled",
+      });
+    }
+    if (decision === "approve") {
+      await dialog.getByRole("button", { name: "Confirm deletion" }).focus();
+    }
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    if (decision === "approve") {
+      await expect(page.getByText("Deleted 3 of 4 environments.")).toBeVisible();
+      if (process.env.ORKESTRATOR_CAPTURE_NODE_ACTION_REQUESTS === "1") {
+        await page.screenshot({
+          path: `output/visual-previews/node-action-batch-settled-${info.project.name}.png`,
+          animations: "disabled",
+        });
+      }
+    }
+    await page.reload();
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => sessionStorage.getItem("batch-decision"))).toBe(decision);
+    expect(await page.evaluate(() => sessionStorage.getItem("node-action-fixture-decisions"))).toBe(
+      '["batch"]',
+    );
+  });
+}

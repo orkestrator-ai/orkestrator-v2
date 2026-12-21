@@ -400,6 +400,8 @@ export async function handleSystemMessage(turn: TurnState, message: SDKMessage):
     settlePendingApiRetry(session, sessionId, (event) => eventEmitter.emit(event), stream, {
       state: "failure",
     });
+    const reset = retry.usage_limit?.resets_at;
+    const resetTime = typeof reset === "number" ? new Date(reset * 1000) : undefined;
     stream.pendingApiRetryMessageId = appendTranscriptNotice(
       session,
       sessionId,
@@ -407,9 +409,11 @@ export async function handleSystemMessage(turn: TurnState, message: SDKMessage):
       {
         type: "retry",
         content:
-          typeof retry.error_status === "number"
-            ? `The API answered ${retry.error_status}`
-            : "The API request failed",
+          resetTime && Number.isFinite(resetTime.getTime())
+            ? `Waiting for the usage limit to reset at ${resetTime.toISOString()}`
+            : typeof retry.error_status === "number"
+              ? `The API answered ${retry.error_status}`
+              : "The API request failed",
         toolState: "pending",
         ...(typeof retry.attempt === "number" ? { retryAttempt: retry.attempt } : {}),
         createdAt: new Date().toISOString(),

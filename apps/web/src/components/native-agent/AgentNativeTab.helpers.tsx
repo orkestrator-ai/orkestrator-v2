@@ -49,6 +49,8 @@ import {
   useAgentModelFavorites,
 } from "@/hooks/useAgentModelFavorites";
 import { useComposerFileMentions } from "@/hooks/useComposerFileMentions";
+import { useHomeMentionSerializer } from "@/hooks/useHomeMentionDirectory";
+import { isDirectoryMention } from "@/lib/chat/environment-mentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
 import { useNativeComposeBarPaste } from "@/hooks/useNativeComposeBarPaste";
@@ -368,6 +370,7 @@ export function UnassignedNativeAgentComposer({
   onSend,
   onResume,
   projectId,
+  mentionHomeDirectory = false,
   platformFilter,
   platformNotes,
   platformBadges,
@@ -427,6 +430,7 @@ export function UnassignedNativeAgentComposer({
    * conversation would start on the application default instead.
    */
   projectId?: string;
+  mentionHomeDirectory?: boolean;
   /** Narrows the offered platforms further, e.g. to those a coordinator qualifies. */
   platformFilter?: readonly AgentPlatform[];
   /**
@@ -747,13 +751,17 @@ export function UnassignedNativeAgentComposer({
     handleCursorChange: detectFileMention,
     handleKeyDown: handleFileMentionKeyDown,
     closeMenu: closeFileMentionMenu,
-    serializeForLLM,
     createMention,
   } = useComposerFileMentions(containerId, worktreePath, {
     projectId: envProjectId ?? projectId,
     includeRemote: Boolean(projectId),
+    homeDirectory: mentionHomeDirectory,
     excludeEnvironmentId: environmentId,
   });
+  // Project and worker chips are sent as the home directory has them now.
+  const serializeForLLM = useHomeMentionSerializer(
+    mentionHomeDirectory && draft.mentions.some(isDirectoryMention),
+  );
   const platformModels = models.filter((model) => model.platform === platform);
   const configuredModel = configured.model
     ? models.find((model) => model.platform === platform && model.id === configured.model)
@@ -1101,6 +1109,7 @@ export function UnassignedNativeAgentComposer({
           disabled={disabled}
           menus={
             <FileMentionMenu
+              homeDirectory={mentionHomeDirectory}
               open={fileMentionMenuOpen && !promptSent}
               files={filteredFiles}
               loading={fileSearch.isLoading}

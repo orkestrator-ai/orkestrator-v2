@@ -278,6 +278,13 @@ commands, `compact` first; agy lists its commands only in a signed-in
 session. The signed-in re-qualification at all three pins is an item on the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 
+On 2026-12-21 the inactive-command browser scenario passed on Claude
+2.1.353 and Codex 0.179.0, including reload and restart. The Codex disabled-skills
+probe again distinguished user configuration from ignored project entries.
+Pi 1.10.0 passed the pre-attach picker, refresh and reload checks without a
+model turn. Its signed-in command probe could not refresh the login. Grok
+1.0.116 did not populate the picker in the test profile.
+
 The picker itself (source groups, keyboard order, a command file added on
 disk reaching the menu after a refresh, the row surviving a reload) passed
 live on Claude CLI 2.1.309, Pi 1.4.0 and Grok 1.0.67 on 2026-10-24, with no
@@ -298,7 +305,7 @@ unavailable with a reason. Re-qualify on every pin change
 | Codex templates | Bounded scan of `.codex/prompts` and `~/.codex/prompts` | Relative path | `bridge-template`: `$ARGUMENTS` expansion only | Scan errors reported as truncation |
 | Codex built-ins | Bridge | `/help`, `/models` | `bridge-local` | — |
 | OpenCode | One `GET /api/command` for the session's directory; refresh re-reads it | Exact server key, case-sensitive, no aliases | `provider-command` via `POST /api/session/:id/command` | List errors fail the read; an empty list stays empty |
-| Pi | One builder over templates, skills and extensions (`sourceInfo` origin); before attach, the same builder over a resource-only read (templates and skills) | Template `/name`, skill `/skill:name`, extension invocation name | `provider-prompt` via `session.prompt({source:"rpc"})` | Before attach: `stale` with `attachPending` when the policy loads extensions, otherwise `ready`; a persisted list is `stale` after restart |
+| Pi | One builder over templates, skills and extensions (`sourceInfo` origin); before attach, the same builder over a resource-only read (templates and skills) | Template `/name`, skill `/skill:name`, extension invocation name | `provider-prompt` via `session.prompt({source:"rpc"})` | Before attach: `ready` with discovered extensions disabled; a persisted list is `stale` after restart |
 | Grok | ACP `available_commands_update` (push only) | Name as sent; `input.hint` as argument hint | `provider-prompt` via `session/prompt` | `ready` once this process received a list, even an empty one; restored rows are `stale` and not executable |
 | Cursor | None | — | — | `unsupported` |
 | Orkestrator | Backend | `/steer`, `/compact`, `/goal` | `session-action` | — |
@@ -413,11 +420,8 @@ catalogue read cannot let `/clear` reach the CLI.
   `packageManager.resolve` is given a `skip` handler; pinned against the real
   SDK in `command-preview.test.ts`). Session create starts the read, and the
   first catalogue read waits up to 5 s for it; it never attaches or touches
-  `lastAccessed`. The list is `stale` with `attachPending` when the policy
-  lets extensions load, since extension commands and resources an extension
-  adds through `resources_discover` exist only after attach. When the policy
-  excludes extensions (host sessions without project resources, read-only
-  sessions) nothing can add a command at attach, so the read is `ready`. Rows
+  `lastAccessed`. The resource list is `ready`. The bridge excludes discovered
+  extensions under every policy and its own factories add no commands. Rows
   an attach read (live, kept across an idle detach, or restored) are never
   replaced by a preview, and an attach that lands first wins over a late one.
   A read that finishes while an attach is in flight, after its policy
@@ -471,9 +475,8 @@ answers a session that has not run a turn from one control-only CLI probe
 flight, so a new tab only ever shows its own session's rows. The
 probe sends no message (`controlOnlyQuery`): the Agent SDK drops
 `maxTurns: 0`, so a `prompt: ""` probe used to start a real turn. The Pi
-bridge answers one from a resource-only read of its templates and skills,
-marked `attachPending` when extensions will add commands at attach (see the
-Pi provider note).
+bridge returns a ready catalogue from a resource-only read of its templates
+and skills. Its extension policy also applies after attachment.
 
 There is no global catalogue. The legacy routes (`/plugins/commands` on the
 Claude and Pi bridges, `/global/slash-commands` on Codex and Cursor) and the

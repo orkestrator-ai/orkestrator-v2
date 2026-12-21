@@ -4496,17 +4496,20 @@ published under a line tag (electron-builder 26 publishes under `v26`).
   (`PINNED_BUN` and nine SHA-256s from the release's `SHASUMS256.txt`: the
   four above plus the `-baseline` and `-musl` archives; this Bun is what a new
   standalone host gets, and the change deploys with the site), both `oven/bun` base images and version checks in
-  `docker/Dockerfile`, and the `@types/bun` ranges. `version-drift.test.ts`
+  `docker/Dockerfile`, the base image and Bun link in `docker/portable/Dockerfile`,
+  and the `@types/bun` ranges. `version-drift.test.ts`
   enforces them, `mise run docker:check-base` resolves the new base digest,
   and `.github/workflows/validate-bun-runtime.yml` runs on the change.
 - **Pins that move together.** The `@tiptap/*` exact pins; the
   `@modelcontextprotocol/client` pins in backend, cursor-bridge and pi-bridge
   (and `node`/`server`, which peer on each other); `@playwright/test`,
-  `playwright`, both `playwright-core` pins and Dockerfile `PLAYWRIGHT_VERSION`
-  (drift-tested); `sharp` in backend and CLI; every `@radix-ui/react-*`
+  `playwright`, both `playwright-core` pins and `PLAYWRIGHT_VERSION` in both
+  Dockerfiles (drift-tested, also refresh the package hashes, browser paths
+  and both architectures’ hashes in `docker/portable/install-playwright.sh`);
+  `sharp` in backend and CLI; every `@radix-ui/react-*`
   (they must dedupe to one copy of their shared layers); `vite` with
   `@vitejs/plugin-react`; mise in `config/mise-version.json` and the
-  Dockerfile (drift-tested, with SHA-256s).
+  two Dockerfiles (drift-tested, with SHA-256s).
 - **`@types/node` follows the runtime.** Bridges, backend, toolchain and root
   tests run under Bun, so they use the Node major Bun reports. `apps/desktop`
   runs on Electron's Node and matches the `@types/node` Electron depends on.

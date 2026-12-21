@@ -276,6 +276,22 @@ Create a Docker environment on the worker as usual. Its engine stores its
 own images, networks and volumes. Start with a disposable public project
 and check the restricted environment actually starts before sending data.
 
+### Tools for local environments
+
+Local setup runs directly on the worker as `bun`. In a checkout you trust,
+run `mise trust` from the project root, then `mise install` and
+`mise run install` if the project defines that task. The worker links its
+bundled Bun into mise and activates mise in interactive zsh. There is no
+blanket trust for the home volume or other projects.
+
+- Playwright includes Chromium, its headless shell and system libraries.
+  Projects using the matching Playwright version share `/ms-playwright`.
+  Other versions may need to download their own browser revision.
+- The shell uses Starship and `en_US.UTF-8`. The image includes ripgrep,
+  fzf, git-delta, less, man-db, nano, vim, dnsutils and inotify-tools.
+- Installers can use xz-utils, unzip, wget and gnupg2. The sudo package is
+  installed without granting `bun` passwordless root access.
+
 ### GitHub access
 
 A fresh pairing has no GitHub access. Only enable it on a host you trust.
@@ -472,7 +488,9 @@ a fake Docker client, run
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
 It uses a disposable container with networking disabled and the standard
-sandbox. It checks the profile against its baseline, probe diagnostics,
+sandbox. It runs a local mise setup offline, checks interactive zsh and
+trust isolation, checks the tools and locale, and launches Chromium as
+`bun`. It also checks the profile against its baseline, probe diagnostics,
 refusal before setup, offline Tailscale, pairing and replay,
 leaf status, the standalone updater, launcher restart, the Bun record after
 an image change, and rejection of the old token after reseeding the worker

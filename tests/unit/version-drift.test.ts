@@ -1123,6 +1123,23 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
     expect(dockerfile).toContain("ENV OPENCODE_DISABLE_AUTOUPDATE=1");
   });
 
+  test("portable worker shares tool versions, both architecture digests and the system Bun link", () => {
+    const worker = read("docker/portable/Dockerfile");
+    for (const tool of ["GIT_DELTA", "STARSHIP", "MISE", "PLAYWRIGHT"]) {
+      const arg = tool + "_VERSION";
+      expect(worker.split("\n")).toContain(`ARG ${arg}=${getDockerfileArg(arg)}`);
+      if (tool === "PLAYWRIGHT") continue;
+      for (const arch of ["x64", "arm64"] as const) {
+        const digest = getDockerfileArchitectureDigest(tool + "_SHA", arch);
+        const branch = arch === "x64" ? "amd64" : arch;
+        expect(worker).toMatch(new RegExp(`${branch}\\).* ${tool}_SHA=${digest} ;;`));
+      }
+    }
+    expect(worker).toContain(
+      `MISE_DATA_DIR=/usr/local/share/mise mise link bun@${getMiseToolVersion("bun")} /opt/bun`,
+    );
+  });
+
   test("mise: Docker version and Linux checksums match the independent pin", () => {
     const config = JSON.parse(read("config/mise-version.json")) as {
       version: string;

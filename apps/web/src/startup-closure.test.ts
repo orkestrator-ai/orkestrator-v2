@@ -31,9 +31,11 @@ const ON_DEMAND_MODULES = [
   "components/federation/RootChangesApprovalDialog.tsx",
   "components/federation/WorkerQuestionApprovalDialog.tsx",
   "../../../packages/protocol/src/agents-md-orkestrator.ts",
-  // `worker-question-relay.ts` is not listed: the action request watcher
-  // (`lib/portal/action-request-rows.ts`) parses each pending relay at startup
-  // so a malformed one is announced and never offered to its dialog.
+  // The action request watcher and its row parsers (the worker question and
+  // project-home message checks) load just after first paint; the dialog
+  // still parses every pending row before offering it.
+  "lib/portal/action-requests.ts",
+  "lib/portal/action-request-rows.ts",
   "components/files-panel/FilesPanel.tsx",
   "components/github/GitHubCliSetup.tsx",
   "components/host-path/HostPathPickerDialog.tsx",
@@ -178,6 +180,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * `agent-account-platforms.ts` took the accounts module off the startup path
  * (measured with the home-delegation branch it was repaired on, on main at
  * 319aa7682: 888 modules and 7,609,902 bytes).
+ * Main at 689ae27c2 was over both figures at 892 modules and about 7,656,400
+ * bytes (the batch deletion branch's 7,660,864 less the 4,471 bytes it added;
+ * window alerts, restart dialogs and ticket priority arrived since). Loading the action request watcher and its row parsers after first
+ * paint (about 28 KB in four modules, for one 0.6 KB key module) left 889
+ * modules and 7,633,868 bytes with the batch deletion review, under the
+ * unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 889, sourceBytes: 7_650_000 };
 

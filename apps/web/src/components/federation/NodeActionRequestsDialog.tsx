@@ -15,16 +15,16 @@ import { Label } from "@/components/ui/label";
 import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLoadBoundary";
 import { lazyWithPreload, type PreloadableLazy } from "@/components/lazy-with-preload";
 import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
-import {
-  actionKey,
-  watchActionRequests,
-  type ActionQueueSnapshot,
-  type ActionRequestNotice,
+import { actionKey } from "@/lib/portal/action-request-key";
+import type {
+  ActionQueueSnapshot,
+  ActionRequestNotice,
+  ActionRequestWatcher,
 } from "@/lib/portal/action-requests";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 
-export { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "@/lib/portal/action-requests";
+export { NODE_ACTION_REQUESTS_CHANGED_EVENT } from "@/lib/portal/action-request-key";
 
 type EditorProps = { request: NodeActionRequestView; onSettled: () => void };
 type EditorKind =
@@ -259,16 +259,34 @@ export function NodeActionRequestsDialog() {
   }));
   const [, setEditorGeneration] = useState(0);
 
-  const watcher = useRef<ReturnType<typeof watchActionRequests> | null>(null);
+  const watcher = useRef<ActionRequestWatcher | null>(null);
   useEffect(() => {
     if (kind === "none") return;
-    const subscription = watchActionRequests((snapshot) => {
-      setQueue((current) => updatePending(current, snapshot));
-    });
-    watcher.current = subscription;
+    let stopped = false;
+    let subscription: ActionRequestWatcher | null = null;
+    // The watcher and its row parsers load after first paint
+    // (startup-closure.test.ts); pending requests are read when it starts.
+    void import("@/lib/portal/action-requests").then(
+      ({ watchActionRequests }) => {
+        if (stopped) return;
+        subscription = watchActionRequests((snapshot) => {
+          setQueue((current) => updatePending(current, snapshot));
+        });
+        watcher.current = subscription;
+      },
+      () => {
+        if (stopped) return;
+        toast.error("Approval requests could not load", {
+          id: "node-action-requests-unavailable",
+          description: "Reload Orkestrator to review requests from coordinators.",
+          duration: Infinity,
+        });
+      },
+    );
     return () => {
+      stopped = true;
       watcher.current = null;
-      subscription.stop();
+      subscription?.stop();
     };
   }, [kind]);
 

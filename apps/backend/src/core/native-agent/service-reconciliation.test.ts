@@ -1,5 +1,6 @@
 import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
 import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
+import { MAX_DISMISSED_ASYNC_QUESTION_IDS } from "./async-question-responses.js";
 import { projectionInternals } from "./service-test-collaborators.js";
 import { launchSelectionReport } from "../control-shared-actions.js";
 import { describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
@@ -972,6 +973,65 @@ describe("NativeAgentService", () => {
           interactionId: "async-question:q-5",
           count: 1,
         });
+      },
+    );
+  });
+
+  test("dismissals out of arrival order keep a full history quiet across reload", async () => {
+    const limit = SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds;
+    const history = (from: number) =>
+      Array.from({ length: limit }, (_, index) => `q-${from + index}`);
+    let ids = history(0);
+    const { provider } = createProviderStub("codex", {
+      observeActivity: async () => ({ state: "working", asyncQuestionItemIds: ids }),
+    });
+    await withService(
+      { prefix: "ork-inline-dismiss-order-", provider: async () => provider },
+      async ({ storage, service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "tab",
+          providerSessionId: "session",
+        };
+        await storage.adoptNativeAgentSession({
+          ...identity,
+          key: nativeAgentSessionStorageKey("env-1", "codex", "tab"),
+        });
+        const dismiss = createCommandRegistry().get("dismiss_native_async_question")!;
+        const context = { storage, nativeAgents: service } as CommandContext;
+        await service.reconcileAgentActivity();
+        // q-0 is pushed out of the full history but is still open.
+        ids = history(1);
+        await service.reconcileAgentActivity();
+        expect(service.sessionInlineQuestion("env-1", "codex", "tab")).toMatchObject({
+          count: limit + 1,
+        });
+        // Dismiss every reported card first, the evicted oldest one last.
+        for (let index = 1; index <= limit; index += 1) {
+          await dismiss({ ...identity, itemId: `q-${index}` }, context);
+        }
+        await dismiss({ ...identity, itemId: "q-0" }, context);
+        await service.reconcileAgentActivity();
+        expect(service.sessionInlineQuestion("env-1", "codex", "tab")).toBeUndefined();
+        expect((await storage.getEnvironment("env-1"))?.hasWaitingNativeTab).toBeUndefined();
+        // Hundreds of later dismissals of cards the sweep no longer checks
+        // never push out a card the provider still reports.
+        for (let index = 0; index < MAX_DISMISSED_ASYNC_QUESTION_IDS; index += 1) {
+          await dismiss({ ...identity, itemId: `old-${index}` }, context);
+        }
+        const reloaded = new NativeAgentService(storage, refusingInvoke, {
+          provider: async () => provider,
+        });
+        try {
+          await reloaded.reconcileAgentActivity();
+          expect(reloaded.sessionInlineQuestion("env-1", "codex", "tab")).toBeUndefined();
+          const environment = await storage.getEnvironment("env-1");
+          expect(environment?.hasWaitingNativeTab).toBeUndefined();
+          expect(environment?.agentActivityState).toBe("working");
+        } finally {
+          await reloaded.shutdown();
+        }
       },
     );
   });

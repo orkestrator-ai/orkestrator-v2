@@ -2707,7 +2707,7 @@
     },
     "dismiss_native_async_question": {
       "domain": "native-sessions",
-      "since": 1,
+      "since": 9,
       "access": "workspace",
       "read": false,
       "critical": [],

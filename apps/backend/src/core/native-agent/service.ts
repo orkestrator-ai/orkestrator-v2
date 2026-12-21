@@ -2596,7 +2596,12 @@ export class NativeAgentService {
       input.agent,
       input.logicalSessionKey,
     );
-    await this.storage.dismissNativeAsyncQuestion(key, input.providerSessionId, input.itemId);
+    await this.storage.dismissNativeAsyncQuestion(
+      key,
+      input.providerSessionId,
+      input.itemId,
+      this.launches.inlineQuestionCandidateIds(key, input.providerSessionId),
+    );
     this.projections.invalidateProjection(key);
   }
 

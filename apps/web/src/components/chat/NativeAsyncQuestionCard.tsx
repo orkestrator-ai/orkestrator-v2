@@ -254,9 +254,17 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
         </summary>
         {showContent && <p className="mt-2 whitespace-pre-wrap">{part.content}</p>}
         {questions.map((question) => (
-          <p key={question.id} className="mt-2">
-            {question.title}
-          </p>
+          <div key={question.id} className="mt-2">
+            <p>{question.title}</p>
+            {/* The choices Codex offered, read-only: the card's content may omit them. */}
+            {question.options.length > 0 && (
+              <ul className="mt-1 list-disc pl-5">
+                {question.options.map((option, index) => (
+                  <li key={index}>{option}</li>
+                ))}
+              </ul>
+            )}
+          </div>
         ))}
       </details>
     );

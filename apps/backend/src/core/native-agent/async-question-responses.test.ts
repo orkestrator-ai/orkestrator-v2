@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PersistedNativeAgentSession, PersistedPromptQueue } from "../models.js";
 import {
+  dismissedAsyncQuestionIdsWith,
   pendingAsyncQuestionIds,
   projectedAsyncQuestionResponses,
   queuedQuestionAttempt,
@@ -24,6 +25,42 @@ describe("async question selections", () => {
       ["a", "queued"],
       ["b", "dismissed"],
     ]);
+  });
+
+  test("a sent or dispatching answer outranks a dismissal of the same card", () => {
+    const responses = projectedAsyncQuestionResponses(
+      session({
+        dismissedAsyncQuestionIds: ["sent", "dispatching", "failed", "only"],
+        dispatchedRequestIds: ["async-question:sent"],
+      }),
+      queue({
+        inFlight: {
+          requestId: "async-question:dispatching",
+          message: { text: "x" },
+        } as PersistedPromptQueue["inFlight"],
+        messages: [{ id: "async-question:failed", text: "y" }],
+        dispatchError: {
+          messageId: "async-question:failed",
+        } as PersistedPromptQueue["dispatchError"],
+      }),
+    );
+    expect(responses.map(({ itemId, state }) => [itemId, state])).toEqual([
+      ["sent", "sent"],
+      ["dispatching", "dispatching"],
+      ["failed", "failed"],
+      ["only", "dismissed"],
+    ]);
+  });
+
+  test("dismissal history keeps still-checked cards over the bound", () => {
+    expect(dismissedAsyncQuestionIdsWith(["a", "b"], "a")).toEqual(["b", "a"]);
+    expect(dismissedAsyncQuestionIdsWith(["a", "b", "c"], "d", ["a"], 3)).toEqual(["a", "c", "d"]);
+    expect(dismissedAsyncQuestionIdsWith(["a", "b", "c"], "d", ["a", "b", "c"], 3)).toEqual([
+      "b",
+      "c",
+      "d",
+    ]);
+    expect(dismissedAsyncQuestionIdsWith(["a", "b", "c"], "d", [], 3)).toEqual(["b", "c", "d"]);
   });
 
   test.each([

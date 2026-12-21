@@ -686,7 +686,7 @@ export const resolveNativeAgentInteractionCommand = defineCommand({
 export const dismissNativeAsyncQuestionCommand = defineCommand({
   domain: nativeSessionsDomain,
   name: "dismiss_native_async_question",
-  since: 1,
+  since: 9,
   access: "workspace",
   read: false,
   args: Schema.Struct({ ...sessionKey, providerSessionId: Schema.String, itemId: Schema.String }),

@@ -30,9 +30,11 @@ or coordinator is not running) or `unknown` (never observed). Each snapshot
 also carries per-environment counts.
 
 An open inline question shows `waiting` even while the turn continues.
-The backend excludes submitted and queued answers and the session's 64 most
-recently dismissed Codex cards. Dismiss skips the whole card without sending
-a prompt. Older backends ignore the optional dismissal list and can show those
+The backend excludes submitted and queued answers and the session's dismissed
+Codex cards. Dismiss skips the whole card without sending a prompt. The
+session keeps up to 256 dismissals; over that, the oldest dismissals of cards
+the activity sweep no longer checks are dropped first, so a card the provider
+still reports stays dismissed whatever order the cards were dismissed in. Older backends ignore the optional dismissal list and can show those
 cards again. The provider's turn state still governs scheduling and mail.
 The environment's persisted aggregate (`agentActivityState`) also keeps the
 turn state, because environment moves, capability holds and restart

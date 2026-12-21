@@ -77,4 +77,8 @@ test("Dismiss skips an incomplete batch and leaves the questions readable", asyn
   await expect(batch.getByText("What should the placeholder say?")).toBeHidden();
   await batch.getByText("Codex questions dismissed").click();
   await expect(batch.getByText("What should the placeholder say?")).toBeVisible();
+  // The offered choices stay readable after dismissal, as text, not radios.
+  await expect(batch.getByText("Main chat only")).toBeVisible();
+  await expect(batch.getByText("All chats")).toBeVisible();
+  await expect(batch.getByRole("radio")).toHaveCount(0);
 });

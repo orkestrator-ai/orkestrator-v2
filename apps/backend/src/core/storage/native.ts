@@ -4,6 +4,7 @@ import * as shared from "./shared.js";
 import path from "node:path";
 import type { NativeSessionInvalidationCause } from "@orkestrator/protocol/native-agent-observation";
 import {
+  dismissedAsyncQuestionIdsWith,
   isNativeAgentDisplayTail,
   type NativeAgentDisplayTail,
   type NativeAgentDisplayTailDeletion,
@@ -886,11 +887,14 @@ export class NativeAgentSessionsRepository {
     key: string,
     providerSessionId: string,
     itemId: string,
+    retainIds: readonly string[] = [],
   ): Promise<void> {
     if (
       !itemId.trim() ||
       itemId.length > SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIdLength ||
-      // A lone surrogate cannot be encoded in a question request ID.
+      // A lone surrogate cannot be encoded in a question request ID. With the
+      // `u` flag a well-formed pair is one astral code point, so only lone
+      // surrogates match.
       /[\uD800-\uDFFF]/u.test(itemId)
     ) {
       throw new Error("Invalid Codex question identifier");
@@ -906,12 +910,11 @@ export class NativeAgentSessionsRepository {
       }
       const ids = session.dismissedAsyncQuestionIds ?? [];
       if (ids.includes(itemId)) return;
-      // Match the bounded question history reported by the activity sweep.
+      // Keep every dismissal the activity sweep still checks, whatever order
+      // the cards were dismissed in, or a dismissed card would ask again.
       const updated = {
         ...session,
-        dismissedAsyncQuestionIds: [...ids, itemId].slice(
-          -SESSION_ACTIVITY_BATCH_LIMITS.maxAsyncQuestionItemIds,
-        ),
+        dismissedAsyncQuestionIds: dismissedAsyncQuestionIdsWith(ids, itemId, retainIds),
         updatedAt: nowIso(),
       };
       await this.saveNativeAgentSession(key, updated);

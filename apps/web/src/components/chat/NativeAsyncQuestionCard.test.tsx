@@ -659,6 +659,10 @@ describe("NativeAsyncQuestionCard", () => {
     view.rerender(questionCard({ dismiss, respond, state: "dismissed" }));
     await waitFor(() => expect(drafts().size).toBe(0));
     expect(screen.getByText("Codex questions dismissed")).toBeTruthy();
+    // The offered choices stay readable, but not as controls.
+    expect(screen.getByText("Staging")).toBeTruthy();
+    expect(screen.getByText("Production")).toBeTruthy();
+    expect(screen.queryAllByRole("radio")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Send answers" }) === null).toBe(true);
     expect(respond).not.toHaveBeenCalled();
   });

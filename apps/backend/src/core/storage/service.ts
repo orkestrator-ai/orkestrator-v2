@@ -1343,11 +1343,13 @@ export class StorageService {
     key: string,
     providerSessionId: string,
     itemId: string,
+    retainIds: readonly string[] = [],
   ): Promise<void> {
     return this.repos.nativeAgentSessions.dismissNativeAsyncQuestion(
       key,
       providerSessionId,
       itemId,
+      retainIds,
     );
   }
 

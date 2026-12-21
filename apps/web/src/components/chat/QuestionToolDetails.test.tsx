@@ -78,6 +78,54 @@ describe("question tool row", () => {
     expect(details.querySelector("pre code")?.textContent).toBe("git status");
   });
 
+  test("a command's wrap and expansion survive the row remounting, per tool call", async () => {
+    const command = Array.from({ length: 40 }, (_, line) => `echo ${line}`).join("\n");
+    const toolArgs = { questions: [{ question: `Try this?\n\`\`\`sh\n${command}\n\`\`\`` }] };
+    const renderMessage = (id: string) =>
+      renderInAppCommandScope(
+        <TerminalProvider>
+          <NativeMessage
+            message={{
+              id,
+              role: "assistant",
+              content: "",
+              createdAt: "2026-10-16T10:00:00.000Z",
+              parts: [questionPart({ toolUseId: `${id}-ask`, toolArgs })],
+            }}
+          />
+        </TerminalProvider>,
+      );
+    const open = async () => {
+      if (screen.queryByTestId("question-tool")) return;
+      await act(async () => {
+        fireEvent.click(screen.getByText("AskUserQuestion"));
+      });
+    };
+    const wrapPressed = () =>
+      within(screen.getByTestId("question-tool"))
+        .getByRole("button", { name: "Wrap lines" })
+        .getAttribute("aria-pressed");
+
+    const first = renderMessage("question-tool-remount");
+    await open();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Wrap lines" }));
+      fireEvent.click(screen.getByRole("button", { name: "Expand code" }));
+    });
+    first.unmount();
+
+    const again = renderMessage("question-tool-remount");
+    await open();
+    expect(wrapPressed()).toBe("true");
+    expect(screen.getByRole("button", { name: "Collapse code" })).toBeTruthy();
+    again.unmount();
+
+    renderMessage("question-tool-other");
+    await open();
+    expect(wrapPressed()).toBe("false");
+    expect(screen.queryByRole("button", { name: "Collapse code" })).toBeNull();
+  });
+
   test("renders questions and marks the chosen answers instead of JSON", () => {
     const { container } = renderParts([questionPart()]);
 

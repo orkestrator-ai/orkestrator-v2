@@ -57,6 +57,25 @@ test("an answered question still lets you wrap and copy the exact command", asyn
   }
 });
 
+test("a question with a command is named by its words alone", async ({ page }) => {
+  await page.goto("/native-message-spacing");
+  const batch = page.getByTestId("answered-batch");
+  // Exact names: no fence markers, code-block toolbar labels or command body.
+  const group = batch.getByRole("group", { name: "Run this?", exact: true });
+  await expect(group).toHaveCount(1);
+  await expect(group.getByRole("radio", { name: "First" })).toBeChecked();
+  const collapse = batch.getByRole("button", { name: "Collapse Run this?", exact: true });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  for (const name of await batch
+    .locator("[aria-label]")
+    .evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("aria-label") ?? ""),
+    )) {
+    expect(name).not.toContain("`");
+    expect(name).not.toContain("echo");
+  }
+});
+
 test("a collapsed question in an answered batch expands read-only", async ({ page }) => {
   await page.goto("/native-message-spacing");
   const batch = page.getByTestId("answered-batch");

@@ -16,6 +16,7 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { QuestionText } from "@/components/chat/QuestionText";
+import { questionPlainText } from "@/lib/chat/question-text";
 import { PromptDeadline } from "@/components/chat/PromptDeadline";
 import { usePromptDeadline } from "@/hooks/usePromptDeadline";
 import { usePromptHold, type PromptHoldHandler } from "@/hooks/usePromptHold";
@@ -219,7 +220,8 @@ export function NativeAgentQuestionCard({
     }
   };
 
-  const responseLabel = `${question.prompt} response`;
+  // The visible prompt formats its code; the field's name keeps only its words.
+  const responseLabel = `${questionPlainText(question.prompt, `Question ${index + 1}`)} response`;
 
   // ⌘↵ / Ctrl+Enter does what the footer's primary button does: Next until
   // the last question, then Submit.
@@ -240,7 +242,9 @@ export function NativeAgentQuestionCard({
       aria-label={interaction.presentation.title}
       aria-busy={submitting || undefined}
       onKeyDown={(event) => {
-        if (!isSubmitShortcut(event)) return;
+        // React bubbles events from portals (a code block's viewer dialog)
+        // through this card; only a shortcut pressed in the card itself acts.
+        if (!isSubmitShortcut(event) || !event.currentTarget.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
         advance();

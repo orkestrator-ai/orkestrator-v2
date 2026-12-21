@@ -745,7 +745,7 @@ export const ToolPart = memo(function ToolPart({
           <div className="overflow-hidden border-l border-border/40 pl-3">
             {/* Input/Command section */}
             {answeredQuestions ? (
-              <QuestionToolDetails questions={answeredQuestions} />
+              <QuestionToolDetails questions={answeredQuestions} expansionKey={expansionKey} />
             ) : wakeup ? (
               <ScheduleWakeupToolDetails
                 call={wakeup}

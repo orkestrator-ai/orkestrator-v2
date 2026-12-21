@@ -9,8 +9,11 @@ import type { QuestionToolAnsweredQuestion } from "@/lib/question-tool";
  */
 export function QuestionToolDetails({
   questions,
+  expansionKey,
 }: {
   questions: readonly QuestionToolAnsweredQuestion[];
+  /** The tool row's persistent identity, so code view state survives a remount. */
+  expansionKey: string;
 }) {
   return (
     <div
@@ -37,7 +40,10 @@ export function QuestionToolDetails({
               </div>
             )}
             <div className="text-sm leading-relaxed text-foreground break-words">
-              <QuestionText text={question.question} />
+              <QuestionText
+                text={question.question}
+                questionId={`${expansionKey}/question:${questionIndex}`}
+              />
             </div>
           </div>
 

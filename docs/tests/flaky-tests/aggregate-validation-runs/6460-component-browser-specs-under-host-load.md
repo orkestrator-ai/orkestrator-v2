@@ -287,6 +287,27 @@ skipped, one failure in 10326).
 - **Status:** stays `open`; the branch changes no CloseRetention code, test or
   transcript list code.
 
+## Recurrence (2026-12-21): touch composer gap review preparation
+
+- **Base:** `689ae27c2059fe5664834304fe7c064b526186fb`;
+  `mise run flaky:recurrence -- 6460 --base 689ae27c2059fe5664834304fe7c064b526186fb`
+  reported the case open and asked for this entry.
+- **Command:** review preparation's `mise run test:browser` at `871c64586`
+  (review package `review-validation-4ea229d7-3d1d-48c5-91fe-b050f79257c6`,
+  `validation-07`), Linux host: 5 failed (TranscriptPaging, fixed on the
+  branch), 1 flaky, 177 skipped, 2257 passed in 21.0 min.
+- **Failure:** `[desktop-chromium] a Cursor transcript shed from persistence comes back truncated after a bridge restart, on the same conversation`
+  (`e2e/CloseRetention.spec.ts:834`) failed after 10.0 s at
+  `CloseRetention.spec.ts:855`: `getByText('Answer to: Turn 3 of the harbour log …')`
+  hit a strict mode violation, resolving to a `p.sr-only` copy and the
+  visible answer `<p>`. Same symptom as the 2026-12-20 entry, now on the
+  Cursor truncation case.
+- **Reruns:** Playwright's retry passed (8.5 s). No isolated rerun was made
+  by this stage.
+- **Status:** stays `open`; the branch changed only a coarse-pointer CSS rule
+  and the TranscriptPaging spec and fixture, and no CloseRetention code or
+  test changed.
+
 ## 2026-12-21 — OpenCode close across reload
 
 On macOS arm64, base `689ae27c2059fe5664834304fe7c064b526186fb`,

@@ -1768,7 +1768,7 @@ describe("ClaudeTmuxChatTab", () => {
       />,
     );
 
-    const mobileInput = screen.getByPlaceholderText(/Ask Claude anything/);
+    const mobileInput = screen.getByPlaceholderText("@ to mention, ! to run a command");
     expect(document.activeElement).not.toBe(mobileInput);
     // The textarea sits in an input container inside the outer compose frame.
     const composeFrame = mobileInput.parentElement?.parentElement;

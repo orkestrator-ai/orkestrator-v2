@@ -1,5 +1,23 @@
 import { expect, test } from "@playwright/test";
 
+test("environment chat switches hints at the mobile breakpoint without losing a draft", async ({
+  page,
+}) => {
+  await page.goto("/native-held-send");
+  const input = page.getByRole("textbox", { name: "Message Codex" });
+  const hint = page.locator("[data-native-compose-placeholder]");
+  await page.setViewportSize({ width: 768, height: 844 });
+  await expect(hint).toHaveText("Message Codex");
+  await input.fill("My draft");
+  await page.setViewportSize({ width: 767, height: 844 });
+  await expect(input).toHaveAttribute("aria-placeholder", "@ to mention, ! to run a command");
+  await expect(input).toHaveText("My draft");
+  await input.clear();
+  await expect(hint).toHaveText("@ to mention, ! to run a command");
+  await page.setViewportSize({ width: 768, height: 844 });
+  await expect(hint).toHaveText("Message Codex");
+});
+
 test("a device code survives browser-open failure, environment switching and renderer reload without another login", async ({
   page,
 }) => {

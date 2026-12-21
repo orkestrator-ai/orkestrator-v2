@@ -63,7 +63,7 @@ for (const [name, route, inputSelector] of [
     "/pipeline-flow?scenario=building",
     'textarea[aria-label="Send a message to the agent"]',
   ],
-  ["tmux", "/tmux-compose-focus", 'textarea[placeholder^="Ask Claude anything"]'],
+  ["tmux", "/tmux-compose-focus", "textarea"],
   ["Features", "/features-compose", "textarea"],
   ["terminal", "/terminal-compose", "[data-compose-bar] textarea"],
 ]) {
@@ -72,6 +72,14 @@ for (const [name, route, inputSelector] of [
   }, testInfo) => {
     await page.goto(route);
     const input = page.locator(inputSelector);
+    if (name === "tmux") {
+      await expect(input).toHaveAttribute(
+        "placeholder",
+        testInfo.project.name === "mobile-chromium"
+          ? "@ to mention, ! to run a command"
+          : "Ask Claude anything… (@ to mention, / for commands)",
+      );
+    }
     const frame = input.locator(
       "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' bg-compose-surface ')][1]",
     );

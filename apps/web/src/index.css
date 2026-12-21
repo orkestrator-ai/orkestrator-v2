@@ -1168,12 +1168,6 @@ body[data-orkestrator-dev-profile]::before {
     min-width: 2.5rem;
   }
 
-  /* Spend the toolbar's existing 12px top gap on the taller controls, so
-     the dock keeps its original height even in a short touch viewport. */
-  [data-native-compose-toolbar] {
-    padding-top: 0;
-  }
-
   [data-message-actions] button {
     min-width: 2.5rem;
     position: relative;

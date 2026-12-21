@@ -6,7 +6,9 @@ USER root
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && apt-get install -y --no-install-recommends \
       busybox-static ca-certificates git gh openssh-client bash curl jq tmux tini zsh \
+      xz-utils unzip wget gnupg2 locales ripgrep fzf less man-db nano vim sudo dnsutils inotify-tools \
       iptables iproute2 slirp4netns uidmap procps libcap2-bin && \
+    sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen && \
     rm -rf /var/lib/apt/lists/* && \
     grep -q '^bun:' /etc/subuid && grep -q '^bun:' /etc/subgid
 # Debian's setuid helpers can lose the capability needed to write the
@@ -14,8 +16,88 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
 RUN chmod 0755 /usr/bin/newuidmap /usr/bin/newgidmap && \
     setcap cap_setuid=ep /usr/bin/newuidmap && \
     setcap cap_setgid=ep /usr/bin/newgidmap
-COPY --from=engine /usr/local/bin/ /opt/engine/
+ENV LANG=en_US.UTF-8 LANGUAGE=en_US:en LC_ALL=en_US.UTF-8 SHELL=/bin/zsh
+
+ARG GIT_DELTA_VERSION=0.21.2
+RUN ARCH=$(dpkg --print-architecture) && \
+  case "$ARCH" in \
+    amd64) GIT_DELTA_SHA=a4e159f91f97ebee8db223b697a81356c0cfedd312af6f1c161bdc4176b03d9d ;; \
+    arm64) GIT_DELTA_SHA=fe53d5a3d07687a8f444e419a0ae4ed1098792658af58e4006b012e5c5c198b0 ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+  esac && \
+  wget "https://github.com/dandavison/delta/releases/download/${GIT_DELTA_VERSION}/git-delta_${GIT_DELTA_VERSION}_${ARCH}.deb" && \
+  printf '%s  %s\n' "$GIT_DELTA_SHA" "git-delta_${GIT_DELTA_VERSION}_${ARCH}.deb" | sha256sum -c - && \
+  dpkg -i "git-delta_${GIT_DELTA_VERSION}_${ARCH}.deb" && \
+  rm "git-delta_${GIT_DELTA_VERSION}_${ARCH}.deb"
+
+# Keep the large browser layer ahead of shell tools, engine and release files.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
+ARG PLAYWRIGHT_VERSION=1.65.1
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+COPY install-playwright.sh /usr/local/share/
+RUN bash /usr/local/share/install-playwright.sh "$PLAYWRIGHT_VERSION" && \
+    chown -R bun:bun /ms-playwright && apt-get clean && rm -rf /var/lib/apt/lists/*
+COPY verify-playwright.cjs /usr/local/share/
+USER bun
+RUN NODE_PATH=/opt/playwright/node_modules node /usr/local/share/verify-playwright.cjs
+USER root
+
+ARG STARSHIP_VERSION=1.27.0
+RUN ARCH="$(dpkg --print-architecture)" && \
+  case "$ARCH" in \
+    amd64) STARSHIP_TARGET=x86_64-unknown-linux-musl; STARSHIP_SHA=10c8eb4cb3b761d9bf59ea828444c2dab36c900b7d69a69e08814b286969df89 ;; \
+    arm64) STARSHIP_TARGET=aarch64-unknown-linux-musl; STARSHIP_SHA=341f5cbf24699fa0b27ec88965ad25f862ea09e15d35a543fd6ffdff1d2aa00d ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+  esac && \
+  STARSHIP_TARBALL="starship-${STARSHIP_TARGET}.tar.gz" && \
+  curl -fsSL "https://github.com/starship/starship/releases/download/v${STARSHIP_VERSION}/${STARSHIP_TARBALL}" -o "/tmp/${STARSHIP_TARBALL}" && \
+  printf '%s  %s\n' "$STARSHIP_SHA" "/tmp/${STARSHIP_TARBALL}" | sha256sum -c - && \
+  tar -xzf "/tmp/${STARSHIP_TARBALL}" -C /usr/local/bin starship --no-same-owner && \
+  chmod 755 /usr/local/bin/starship && \
+  rm -f "/tmp/${STARSHIP_TARBALL}" && \
+  starship --version
+
+ENV MISE_SELF_UPDATE_AVAILABLE=false
+ARG MISE_VERSION=2026.11.12
+RUN ARCH="$(dpkg --print-architecture)" && \
+  case "$ARCH" in \
+    amd64) MISE_ARCH=x64; MISE_SHA=4b029e19afc575875a4962dfe5d5e31cc93ab0317242768d0234adec219d3e14 ;; \
+    arm64) MISE_ARCH=arm64; MISE_SHA=9a125763f8445ea28d2da0e943fe5ad7d81b397d78f173cc07c1cc18ee2bee47 ;; \
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+  esac && \
+  MISE_TARBALL="mise-v${MISE_VERSION}-linux-${MISE_ARCH}.tar.gz" && \
+  curl -fsSL "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/${MISE_TARBALL}" -o "/tmp/${MISE_TARBALL}" && \
+  printf '%s  %s\n' "$MISE_SHA" "/tmp/${MISE_TARBALL}" | sha256sum -c - && \
+  mkdir -p /opt/mise && \
+  tar -xzf "/tmp/${MISE_TARBALL}" -C /opt/mise --strip-components=1 --no-same-owner && \
+  ln -s /opt/mise/bin/mise /usr/local/bin/mise && \
+  chmod 755 /opt/mise/bin/mise && \
+  test "$(/usr/local/bin/bun --version)" = "1.5.0" && \
+  mkdir -p /opt/bun/bin && \
+  ln -s /usr/local/bin/bun /opt/bun/bin/bun && \
+  ln -s bun /opt/bun/bin/bunx && \
+  MISE_DATA_DIR=/usr/local/share/mise mise link bun@1.5.0 /opt/bun && \
+  rm -rf /usr/local/share/mise/shims && \
+  BUN_INSTALL_DIR="$(mise where bun@1.5.0)" && \
+  test -x "$BUN_INSTALL_DIR/bin/bun" && \
+  test "$(readlink -f "$BUN_INSTALL_DIR/bin/bun")" = /usr/local/bin/bun && \
+  mise exec bun@1.5.0 -- bun --version && \
+  rm -rf "/tmp/${MISE_TARBALL}" /root/.cache/mise && \
+  mise --version
+
+# A retained home hides image dotfiles. Activate only for bun, and leave
+# trust to each checkout's explicit mise trust (no shared trusted parent).
+COPY starship.toml /etc/starship.toml
+COPY container-git-aliases.zsh /etc/orkestrator/git-aliases.zsh
+COPY container-zshrc.zsh /etc/orkestrator/zshrc
+ENV STARSHIP_CONFIG=/etc/starship.toml
+RUN printf '%s\n' 'if [[ $EUID == '"$(id -u bun)"' ]]; then' \
+      '  source /etc/orkestrator/zshrc' \
+      '  export HISTFILE=$HOME/.zsh_history' \
+      '  eval "$(/usr/local/bin/mise activate zsh)"' \
+      'fi' >> /etc/zsh/zshrc
+
+COPY --from=engine /usr/local/bin/ /opt/engine/
 COPY --from=tailscale /usr/local/bin/tailscale* /usr/local/bin/
 ENV PATH="/usr/local/bin:/opt/engine:/usr/bin:/bin:/usr/sbin:/sbin" \
     HOME=/home/bun XDG_RUNTIME_DIR=/dev/shm/ork-worker \

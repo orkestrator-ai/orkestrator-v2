@@ -133,6 +133,11 @@ export interface AgentNativeComposerProps {
   primaryControlsLead?: ReactNode;
   primaryControls: ReactNode | null;
   placeholder: string;
+  /**
+   * Keep `placeholder` at mobile width. A bug report has no environment for a
+   * `!` command to run in, so the mobile command hint would offer one that fails.
+   */
+  preservePlaceholder?: boolean;
   isLoading: boolean;
   /** Send what the composer shows. */
   onSend: (text: string, options?: { literal: true }) => void;
@@ -181,6 +186,7 @@ export function AgentNativeComposer({
   primaryControlsLead,
   primaryControls,
   placeholder,
+  preservePlaceholder = false,
   isLoading,
   onSend,
   cycleMode,
@@ -440,6 +446,7 @@ export function AgentNativeComposer({
       inputComboboxAria={commandMenu.inputComboboxAria}
       keyboardMenuOpen={!launchOwnsDraft && (mentionMenu.isMenuOpen || commandMenu.menuOpen)}
       placeholder={placeholder}
+      preservePlaceholder={sendingHeld || preservePlaceholder}
       disabled={queueEditPending || launchOwnsDraft || submissionPending || setupInTranscript}
       isSending={lockedForSubmission}
       isLoading={isLoading}

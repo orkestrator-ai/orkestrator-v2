@@ -50,6 +50,17 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+test("a command in the question is separate from the selectable answers", async () => {
+  await act(async () => {
+    renderCard([
+      { question: "Does this work?\n~~~sh\ngit status\n~~~", options: [{ label: "Yes" }] },
+    ]);
+  });
+  expect(screen.getByText("git status").closest("pre")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(screen.getByRole("button", { name: "Yes" }).getAttribute("aria-pressed")).toBe("true");
+});
+
 describe("QuestionCard multi-question submit", () => {
   test("navigates to the first unanswered question instead of doing nothing", async () => {
     /**

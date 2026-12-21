@@ -16,6 +16,8 @@ import {
   usePromptDraftField,
 } from "@/stores/promptDraftStore";
 import { AsyncQuestionResponseContext } from "./NativeMessage.shared";
+import { QuestionText } from "./QuestionText";
+import { questionPlainText } from "@/lib/chat/question-text";
 import { TextPart } from "./NativeMessage.file-parts";
 
 interface Answer {
@@ -130,8 +132,7 @@ interface Attempt {
 function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draftKey?: string }) {
   const { responses, current = true, dismiss, respond } = useContext(AsyncQuestionResponseContext);
   const questions = part.asyncQuestion.questions;
-  // Keep the fieldset legend as the question's accessible label and show only
-  // context the agent added beyond restating the questions and options.
+  // Show only context the agent added beyond restating the questions and options.
   const showContent =
     part.content.trim().length > 0 &&
     !asyncQuestionContentRepeatsQuestions(part.content, questions);
@@ -252,10 +253,14 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
         <summary className="cursor-pointer">
           {questions.length === 1 ? "Codex question dismissed" : "Codex questions dismissed"}
         </summary>
-        {showContent && <p className="mt-2 whitespace-pre-wrap">{part.content}</p>}
+        {showContent && (
+          <div className="mt-2">
+            <QuestionText text={part.content} questionId={part.asyncQuestion.itemId} />
+          </div>
+        )}
         {questions.map((question) => (
           <div key={question.id} className="mt-2">
-            <p>{question.title}</p>
+            <QuestionText text={question.title} questionId={question.id} />
             {/* The choices Codex offered, read-only: the card's content may omit them. */}
             {question.options.length > 0 && (
               <ul className="mt-1 list-disc pl-5">
@@ -276,7 +281,9 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
     <div
       className="my-2 min-w-0 [overflow-wrap:anywhere] rounded-lg border border-primary/25 bg-primary/[0.035] p-3"
       onKeyDown={(event) => {
-        if (!isSubmitShortcut(event)) return;
+        // React bubbles events from portals (a code block's viewer dialog)
+        // through this card; only a shortcut pressed in the card itself sends.
+        if (!isSubmitShortcut(event) || !event.currentTarget.contains(event.target as Node)) return;
         event.preventDefault();
         event.stopPropagation();
         submit();
@@ -319,6 +326,8 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
           }
           const id = `${formId}-${index}`;
           const multiple = questions.length > 1;
+          // Names stay plain words: no fence markers, toolbar labels or command body.
+          const plainTitle = questionPlainText(question.title, `Question ${index + 1}`);
           const open =
             !multiple || (expanded[question.id] ?? (questions.length <= 3 || index === 0));
           const isDefault = !disabled && selectedIndex != null && !answers[question.id]?.reviewed;
@@ -342,31 +351,35 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
             }));
           };
           return (
-            <fieldset
-              key={question.id}
-              disabled={disabled}
-              aria-labelledby={id}
-              className="min-w-0 py-3"
-            >
-              <legend className="float-left flex w-full items-baseline gap-2 text-sm font-semibold">
+            <div key={question.id} className="min-w-0 py-3">
+              {/* Block content cannot live in a legend. Keep its controls usable
+                  even when the submitted answer fieldset is disabled. */}
+              <div className="flex items-baseline gap-2 text-sm font-semibold [&_figure]:font-normal">
                 {multiple && <span className="text-muted-foreground">{index + 1}.</span>}
-                <span id={id} className="min-w-0 flex-1">
-                  {question.title}
-                </span>
+                <div className="min-w-0 flex-1">
+                  <QuestionText text={question.title} questionId={question.id} />
+                </div>
                 {multiple && (
                   <button
                     type="button"
                     className="focus-hairline rounded px-1 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground"
                     aria-expanded={open}
                     aria-controls={id + "-body"}
-                    aria-label={`${open ? "Collapse" : disabled ? "Expand" : "Edit"} ${question.title}`}
+                    aria-label={`${open ? "Collapse" : disabled ? "Expand" : "Edit"} ${plainTitle}`}
                     onClick={() => setExpanded((current) => ({ ...current, [question.id]: !open }))}
                   >
                     {open ? "Collapse" : disabled ? "Expand" : "Edit"}
                   </button>
                 )}
-              </legend>
-              <div className="clear-both pt-2" id={id + "-body"}>
+              </div>
+              <fieldset
+                disabled={disabled}
+                // Not labelled by the visible title: its code block would put
+                // toolbar labels and the command into the group's name.
+                aria-label={plainTitle}
+                className="min-w-0 pt-2"
+                id={id + "-body"}
+              >
                 {!open ? (
                   <p className="whitespace-pre-wrap text-sm text-muted-foreground">
                     {isDefault && (
@@ -431,7 +444,7 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
                       )}
                     {(!question.options.length || selectedIndex === null) && (
                       <Textarea
-                        aria-label={`Custom answer for ${question.title}`}
+                        aria-label={`Custom answer for ${plainTitle}`}
                         value={freeText}
                         placeholder="Custom answer"
                         rows={2}
@@ -448,8 +461,8 @@ function QuestionForm({ part, draftKey }: { part: NativeAsyncQuestionPart; draft
                     )}
                   </>
                 )}
-              </div>
-            </fieldset>
+              </fieldset>
+            </div>
           );
         })}
       </div>

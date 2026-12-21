@@ -1,4 +1,5 @@
 import { Check, Circle, MessageSquareText } from "lucide-react";
+import { QuestionText } from "./QuestionText";
 import { cn } from "@/lib/utils";
 import type { QuestionToolAnsweredQuestion } from "@/lib/question-tool";
 
@@ -8,8 +9,11 @@ import type { QuestionToolAnsweredQuestion } from "@/lib/question-tool";
  */
 export function QuestionToolDetails({
   questions,
+  expansionKey,
 }: {
   questions: readonly QuestionToolAnsweredQuestion[];
+  /** The tool row's persistent identity, so code view state survives a remount. */
+  expansionKey: string;
 }) {
   return (
     <div
@@ -35,9 +39,12 @@ export function QuestionToolDetails({
                 )}
               </div>
             )}
-            <p className="text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">
-              {question.question}
-            </p>
+            <div className="text-sm leading-relaxed text-foreground break-words">
+              <QuestionText
+                text={question.question}
+                questionId={`${expansionKey}/question:${questionIndex}`}
+              />
+            </div>
           </div>
 
           {question.options.length > 0 && (

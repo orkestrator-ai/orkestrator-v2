@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Profiler } from "react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import {
@@ -276,6 +276,106 @@ describe("NativeAgentQuestionCard", () => {
       expect(onResolve).not.toHaveBeenCalled();
     },
   );
+
+  test("advancement focuses the answer field past a command's toolbar", async () => {
+    renderInAppCommandScope(
+      <NativeAgentQuestionCard
+        interaction={request([
+          question({ id: "q0", options: TWO_OPTIONS }),
+          question({ id: "q1", prompt: "What does this print?\n```sh\npwd\n```" }),
+        ])}
+        onResolve={async () => applied()}
+      />,
+    );
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("button", { name: "TypeScript" }), {
+        key: "Enter",
+        ctrlKey: true,
+      });
+    });
+    expect(screen.getByText("pwd").closest("pre")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+  });
+
+  test("advancement focuses the first option past a command's toolbar", async () => {
+    renderInAppCommandScope(
+      <NativeAgentQuestionCard
+        interaction={request([
+          question({ id: "q0", options: TWO_OPTIONS }),
+          question({
+            id: "q1",
+            prompt: "Which prints the path?\n```sh\npwd\n```",
+            allowFreeText: false,
+            options: [
+              { id: "a", label: "This one", providerValue: "This one" },
+              { id: "b", label: "Neither", providerValue: "Neither" },
+            ],
+          }),
+        ])}
+        onResolve={async () => applied()}
+      />,
+    );
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("button", { name: "TypeScript" }), {
+        key: "Enter",
+        ctrlKey: true,
+      });
+    });
+    expect(screen.getByText("pwd").closest("pre")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "This one" }));
+  });
+
+  test("a fenced prompt's answer field is named by its words only", () => {
+    renderInAppCommandScope(
+      <NativeAgentQuestionCard
+        interaction={request([
+          question({ id: "q0", prompt: "What does `pwd` print?\n```sh\npwd\n```" }),
+        ])}
+        onResolve={async () => applied()}
+      />,
+    );
+    expect(screen.getByRole("textbox").getAttribute("aria-label")).toBe(
+      "What does pwd print? response",
+    );
+  });
+
+  test("a submit shortcut inside the code viewer does not advance or resolve", async () => {
+    const onResolve = mock(async (_resolution: AgentInteractionResolution) => applied());
+    renderInAppCommandScope(
+      <NativeAgentQuestionCard
+        interaction={request([
+          question({ id: "q0", prompt: "Run this?\n```sh\ngit status\n```", options: TWO_OPTIONS }),
+          question({ id: "q1", prompt: "Anything else?" }),
+        ])}
+        onResolve={onResolve}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "TypeScript" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open in viewer" }));
+    });
+    const viewer = within(screen.getByRole("dialog"));
+    for (const shortcut of [{ ctrlKey: true }, { metaKey: true }]) {
+      fireEvent.keyDown(viewer.getByRole("button", { name: "Copy code" }), {
+        key: "Enter",
+        ...shortcut,
+      });
+    }
+    await act(async () => {});
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(screen.getByText("Run this?")).toBeTruthy();
+    expect(screen.queryByText("Anything else?")).toBeNull();
+
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.keyDown(screen.getByRole("button", { name: "TypeScript" }), {
+      key: "Enter",
+      ctrlKey: true,
+    });
+    expect(screen.getByText("Anything else?")).toBeTruthy();
+  });
 
   test.each([false, true])("advancement focuses the next option or panel (empty: %s)", (empty) => {
     renderInAppCommandScope(

@@ -58,6 +58,39 @@ describe("NativeAsyncQuestionCard", () => {
     expect(focus.getState().target).toBeNull();
   });
 
+  test.each(["pending", "sent", "dismissed"] as const)(
+    "renders a %s question's command once with its original whitespace",
+    async (state) => {
+      const command = 'for host in one two; do\n  echo "$host"\ndone';
+      const title = ["Run this in `Terminal 1`?", "", "```sh", command, "```"].join("\n");
+      const questions = [{ id: "item-1:0", title, options: [] }];
+      const { container } = await act(async () =>
+        renderInAppCommandScope(
+          <AsyncQuestionResponseContext.Provider
+            value={{
+              responses:
+                state === "pending" ? [] : [{ itemId: "item-1", requestId: "request", state }],
+            }}
+          >
+            <NativeAsyncQuestionCard
+              part={{
+                ...part,
+                content: title,
+                asyncQuestion: { ...part.asyncQuestion, questions },
+              }}
+            />
+          </AsyncQuestionResponseContext.Provider>,
+        ),
+      );
+      if (state === "dismissed") fireEvent.click(screen.getByText("Codex question dismissed"));
+      expect(container.querySelectorAll("pre code")).toHaveLength(1);
+      expect(container.querySelector("pre code")?.textContent).toBe(command);
+      expect(screen.getByText("Terminal 1").tagName).toBe("CODE");
+      expect(container.textContent).not.toContain("```");
+      expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
+    },
+  );
+
   test("normalizes the question title before suppressing repeated accompanying text", () => {
     renderInAppCommandScope(
       <AsyncQuestionResponseContext.Provider value={{ responses: [] }}>
@@ -905,6 +938,101 @@ describe("NativeAsyncQuestionCard", () => {
     );
 
     expect(screen.getByRole("status").textContent).toContain("could not be sent");
+  });
+
+  test("a submit shortcut inside the code viewer neither answers nor sends", async () => {
+    const respond = mock(async () => {});
+    const title = "Run this?\n```sh\ngit status\n```";
+    renderInAppCommandScope(
+      <AsyncQuestionResponseContext.Provider value={{ responses: [], respond }}>
+        <NativeAsyncQuestionCard
+          part={{
+            ...part,
+            content: "",
+            asyncQuestion: {
+              ...part.asyncQuestion,
+              questions: [{ id: "item-1:0", title, options: ["Yes", "No"] }],
+            },
+          }}
+        />
+      </AsyncQuestionResponseContext.Provider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open in viewer" }));
+    });
+    const viewer = within(screen.getByRole("dialog"));
+    for (const shortcut of [{ ctrlKey: true }, { metaKey: true }]) {
+      fireEvent.keyDown(viewer.getByRole("button", { name: "Copy code" }), {
+        key: "Enter",
+        ...shortcut,
+      });
+    }
+    await act(async () => {});
+    expect(respond).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.keyDown(screen.getByRole("radio", { name: "Yes" }), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+  });
+
+  test("names a code-bearing question by its words, not its fence or toolbar", () => {
+    const title = "Run in `Terminal 1`?\n```sh\nrm -rf build\n```";
+    renderInAppCommandScope(
+      <AsyncQuestionResponseContext.Provider value={{ responses: [] }}>
+        <NativeAsyncQuestionCard
+          part={{
+            ...part,
+            content: "",
+            asyncQuestion: {
+              ...part.asyncQuestion,
+              questions: [
+                { id: "item-1:0", title, options: [] },
+                { id: "item-1:1", title: "```sh\npwd\n```", options: [] },
+              ],
+            },
+          }}
+        />
+      </AsyncQuestionResponseContext.Provider>,
+    );
+    const group = screen.getByRole("group", { name: "Run in Terminal 1?" });
+    expect(within(group).getByRole("textbox", { name: "Custom answer for Run in Terminal 1?" }));
+    expect(screen.getByRole("button", { name: "Collapse Run in Terminal 1?" })).toBeTruthy();
+    // A title that is only code falls back to its position.
+    expect(screen.getByRole("group", { name: "Question 2" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Custom answer for Question 2" })).toBeTruthy();
+    for (const element of document.querySelectorAll("[aria-label]")) {
+      const name = element.getAttribute("aria-label")!;
+      expect(name).not.toContain("`");
+      expect(name).not.toContain("rm -rf");
+    }
+  });
+
+  test("a code-bearing title adds no find root, so options in the row stay searchable", async () => {
+    const { container } = await act(async () =>
+      renderInAppCommandScope(
+        <AsyncQuestionResponseContext.Provider value={{ responses: [] }}>
+          <NativeAsyncQuestionCard
+            part={{
+              ...part,
+              content: "Deploy `api`?\n- Staging\n- Production\n\nAny constraints?",
+              asyncQuestion: {
+                ...part.asyncQuestion,
+                questions: [
+                  { id: "item-1:0", title: "Deploy `api`?", options: ["Staging", "Production"] },
+                  { id: "item-1:1", title: "Any constraints?", options: [] },
+                ],
+              },
+            }}
+          />
+        </AsyncQuestionResponseContext.Provider>,
+      ),
+    );
+    expect(screen.getByText("api").tagName).toBe("CODE");
+    expect(screen.getAllByText("Staging")).toHaveLength(1);
+    expect(container.querySelector("[data-agent-chat-search-content]")).toBeNull();
   });
 });
 

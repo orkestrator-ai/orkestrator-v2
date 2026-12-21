@@ -11,7 +11,7 @@ import {
   type ProjectCopyRecord,
 } from "@orkestrator/protocol/project-copy";
 import type { UnlistenFn } from "@/lib/native/events";
-import { portalNodesApi } from "@/lib/node-scope/domains/nodes";
+import { NO_ARGS, portalNodesApi } from "@/lib/node-scope/domains/nodes";
 import { commandScopeListen } from "./command-scope";
 
 export function getProjectCopyOptions(
@@ -39,4 +39,10 @@ export async function listProjectCopies(): Promise<ProjectCopyRecord[]> {
 /** Any copy changed stage or progress; re-read with `listProjectCopies`. */
 export function listenProjectCopies(onChange: () => void): Promise<UnlistenFn> {
   return commandScopeListen(PROJECT_COPY_CHANGED_EVENT, () => onChange());
+}
+
+/** Read the command node's current policy, including pending removals. */
+export async function getCopyTargetNode(nodeId: string) {
+  const list = await portalNodesApi().list_nodes(NO_ARGS);
+  return list.nodes.find((node) => node.nodeId === nodeId);
 }

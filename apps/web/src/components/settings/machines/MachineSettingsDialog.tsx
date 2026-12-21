@@ -61,6 +61,7 @@ const IDENTITY_TEXT = {
  * device's own connection to it, and forgetting it.
  */
 export function MachineSettingsDialog({
+  focusGitHub,
   machine,
   open,
   onOpenChange,
@@ -69,6 +70,7 @@ export function MachineSettingsDialog({
   snapshot,
   onChanged,
 }: {
+  focusGitHub?: boolean;
   machine: MachineEntry;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -84,6 +86,17 @@ export function MachineSettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         size="2xl"
+        onOpenAutoFocus={(event) => {
+          if (!focusGitHub) return;
+          const control = (event.currentTarget as HTMLElement)?.querySelector<HTMLElement>(
+            "[data-worker-github-trust]",
+          );
+          if (control) {
+            event.preventDefault();
+            control.focus();
+            control.scrollIntoView?.({ block: "center" });
+          }
+        }}
         className={cn(
           "flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:p-0",
           Z_FULLSCREEN_DIALOG,

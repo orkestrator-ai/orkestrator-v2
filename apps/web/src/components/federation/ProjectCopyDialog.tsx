@@ -1,3 +1,8 @@
+import type { NodeView } from "@orkestrator/protocol/command-nodes";
+import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
+import { requestWorkerGitHubSettings } from "@/lib/settings-navigation";
+import { ProjectCopyGitHub } from "./ProjectCopyGitHub";
+import { usePortalNode } from "./FederationProvider";
 import { toast } from "sonner";
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +30,7 @@ import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { resolveNodeActionRequest } from "@/lib/portal/portal-store";
 import {
   copyProjectToNode,
+  getCopyTargetNode,
   getProjectCopyOptions,
   listenProjectCopies,
   listProjectCopies,
@@ -83,6 +89,9 @@ function ProjectCopyDialogBody({
   const [options, setOptions] = useState<ProjectCopyOptions | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [targetId, setTargetId] = useState<string | null>(request.targetNodeId ?? null);
+  const portalTarget = usePortalNode(targetId)?.view;
+  const [worker, setWorker] = useState<NodeView | null>(null);
+  const [declined, setDeclined] = useState(false);
   const [location, setLocation] = useState(request.location ?? "");
   const locationEdited = useRef(Boolean(request.location));
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -223,6 +232,26 @@ function ProjectCopyDialogBody({
       return next;
     });
 
+  const prepareCopy = async () => {
+    if (!target || !options) return;
+    setDeclined(false);
+    if (
+      !target.hasProject &&
+      (!portalTarget || portalTarget.portableWorker) &&
+      options.source.gitUrl &&
+      parseGitHubRepositoryRemote(options.source.gitUrl).ok
+    ) {
+      setBusy(true);
+      const node = await getCopyTargetNode(target.nodeId).catch(() => portalTarget);
+      setBusy(false);
+      if (node?.portableWorker) {
+        setWorker(node);
+        if (!node.workerGitHub) return;
+      }
+    }
+    await submit();
+  };
+
   const submit = async () => {
     if (!options || !target) return;
     setBusy(true);
@@ -272,6 +301,7 @@ function ProjectCopyDialogBody({
       }
     } catch (error) {
       // The selection stays: the request may still be pending to retry.
+      setWorker(null);
       setSubmitError(errorText(error));
     } finally {
       finish?.();
@@ -323,6 +353,17 @@ function ProjectCopyDialogBody({
 
   const projectName = options?.source.projectName ?? "this project";
   const started = tracking !== null;
+  const accessStep = !started && worker && !worker.workerGitHub ? worker : null;
+  const accessFailure =
+    worker &&
+    record?.stage === "failed" &&
+    record.target.nodeId === worker.nodeId &&
+    /No usable GitHub credential|Permission denied \(publickey/i.test(record.error?.message ?? "");
+  const openAccess = () => {
+    if (!worker) return;
+    onClose();
+    requestWorkerGitHubSettings(worker.nodeId);
+  };
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
@@ -333,9 +374,11 @@ function ProjectCopyDialogBody({
             {options ? ` from ${options.source.nodeName}` : ""} to another machine
           </DialogTitle>
           <DialogDescription>
-            {approving
-              ? `The project Coordinator asked for this${request.reason ? `: “${request.reason}”` : "."} Nothing is copied unless you approve it.`
-              : "The repository is cloned there from its Git remote. Pick the files Git does not carry that the copy needs, such as .env files. Dependencies are installed there, not copied."}
+            {accessStep
+              ? "Choose how this worker can clone the repository from GitHub."
+              : approving
+                ? `The project Coordinator asked for this${request.reason ? `: “${request.reason}”` : "."} Nothing is copied unless you approve it.`
+                : "The repository is cloned there from its Git remote. Pick the files Git does not carry that the copy needs, such as .env files. Dependencies are installed there, not copied."}
           </DialogDescription>
         </DialogHeader>
 
@@ -349,7 +392,34 @@ function ProjectCopyDialogBody({
             <Loader2 className="h-4 w-4 animate-spin" /> Reading the project…
           </div>
         ) : started ? (
-          <CopyProgress record={record} />
+          <>
+            <CopyProgress
+              record={record}
+              accessError={
+                accessFailure
+                  ? declined
+                    ? "This worker is not trusted with GitHub access."
+                    : "Check this worker’s GitHub access and credential sync."
+                  : undefined
+              }
+            />
+            {accessFailure && (
+              <Button variant="link" onClick={openAccess}>
+                Settings → Machines → GitHub access
+              </Button>
+            )}
+          </>
+        ) : accessStep && busy ? (
+          <CopyProgress record={null} />
+        ) : accessStep ? (
+          <ProjectCopyGitHub
+            worker={accessStep}
+            onSettings={openAccess}
+            onCopy={(trusted) => {
+              setDeclined(!trusted);
+              void submit();
+            }}
+          />
         ) : (
           <div className="space-y-5">
             <section className="space-y-2">
@@ -520,53 +590,60 @@ function ProjectCopyDialogBody({
           </div>
         )}
 
-        <DialogFooter>
-          {started ? (
-            <>
-              {record?.stage === "completed" && record.target.projectId ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    openMachineWorkspace({
-                      connectionId: record.target.nodeId,
-                      projectId: record.target.projectId!,
-                      title: record.source.projectName,
-                    });
-                    onClose();
-                  }}
-                >
-                  Open on {record.target.nodeName}
+        {!accessStep && (
+          <DialogFooter>
+            {started ? (
+              <>
+                {record?.stage === "completed" && record.target.projectId ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      openMachineWorkspace({
+                        connectionId: record.target.nodeId,
+                        projectId: record.target.projectId!,
+                        title: record.source.projectName,
+                      });
+                      onClose();
+                    }}
+                  >
+                    Open on {record.target.nodeName}
+                  </Button>
+                ) : null}
+                {record?.stage === "failed" ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void retry()}
+                  >
+                    Try again
+                  </Button>
+                ) : null}
+                <Button type="button" onClick={onClose}>
+                  {record?.stage === "completed" || record?.stage === "failed"
+                    ? "Close"
+                    : "Hide (keeps copying)"}
                 </Button>
-              ) : null}
-              {record?.stage === "failed" ? (
+              </>
+            ) : (
+              <>
                 <Button
                   type="button"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => void retry()}
+                  onClick={() => void reject()}
                 >
-                  Try again
+                  {approving ? "Reject" : "Cancel"}
                 </Button>
-              ) : null}
-              <Button type="button" onClick={onClose}>
-                {record?.stage === "completed" || record?.stage === "failed"
-                  ? "Close"
-                  : "Hide (keeps copying)"}
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button type="button" variant="outline" disabled={busy} onClick={() => void reject()}>
-                {approving ? "Reject" : "Cancel"}
-              </Button>
-              <Button type="button" disabled={!canCopy} onClick={() => void submit()}>
-                {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                {approving ? "Approve and copy" : "Copy"}
-              </Button>
-            </>
-          )}
-        </DialogFooter>
+                <Button type="button" disabled={!canCopy} onClick={() => void prepareCopy()}>
+                  {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                  {approving ? "Approve and copy" : "Copy"}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -607,7 +684,13 @@ function CandidateRow({
   );
 }
 
-function CopyProgress({ record }: { record: ProjectCopyRecord | null }) {
+function CopyProgress({
+  record,
+  accessError,
+}: {
+  record: ProjectCopyRecord | null;
+  accessError?: string;
+}) {
   if (!record) {
     return (
       <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
@@ -658,7 +741,7 @@ function CopyProgress({ record }: { record: ProjectCopyRecord | null }) {
       {record.error ? (
         <p role="alert" className="flex items-start gap-2 text-sm text-failure">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          {record.error.message}
+          {accessError ?? record.error.message}
         </p>
       ) : null}
     </div>

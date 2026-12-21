@@ -278,4 +278,19 @@ describe("runRemoteGit credential failure mapping", () => {
     });
     expect(other.error).toBe(other.original);
   });
+
+  test("portable workers direct HTTPS and SSH authentication failures to command node trust", async () => {
+    const previous = process.env.ORKESTRATOR_PORTABLE_WORKER;
+    process.env.ORKESTRATOR_PORTABLE_WORKER = "1";
+    try {
+      for (const stderr of [github, "git@github.com: Permission denied (publickey)."]) {
+        const { error } = await failure(undefined, stderr, { missingGitHubLogin: true });
+        expect((error as Error).message).toContain("Trust this host with GitHub access");
+        expect((error as Error).message).not.toContain("gh auth login");
+      }
+    } finally {
+      if (previous === undefined) delete process.env.ORKESTRATOR_PORTABLE_WORKER;
+      else process.env.ORKESTRATOR_PORTABLE_WORKER = previous;
+    }
+  });
 });

@@ -1,3 +1,4 @@
+import { takeWorkerGitHubRequest } from "@/lib/settings-navigation";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -316,5 +317,150 @@ describe("copying a project to another machine", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Open on Build box" })).toBeTruthy(),
     );
+  });
+});
+
+describe("portable worker GitHub access", () => {
+  const worker = { nodeId: "bk_leaf", displayName: "Build box", portableWorker: true };
+  const policy = { source: "command", containers: true };
+  const calls = (name: string) => invokeMock.mock.calls.filter(([command]) => command === name);
+  async function start(sync: string, revoked = false, portableWorker = true) {
+    const { clock } = installFakeReadCoordinator();
+    let saved = false;
+    invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === "get_project_copy_options") return OPTIONS;
+      if (command === "list_nodes")
+        return {
+          nodes: [
+            saved && !revoked
+              ? {
+                  ...worker,
+                  workerGitHub: policy,
+                  workerGitHubSync: "synced",
+                }
+              : { ...worker, portableWorker },
+          ],
+        };
+      if (command === "set_worker_github_access") {
+        saved = true;
+        return {
+          ...worker,
+          workerGitHub: { source: args.source, containers: args.containers },
+          workerGitHubSync: sync,
+        };
+      }
+      if (command === "copy_project_to_node")
+        return saved
+          ? record("cloning")
+          : {
+              ...record("failed"),
+              error: {
+                code: "clone-failed",
+                message:
+                  "No usable GitHub credential is available on this machine. Run `gh auth login` here.",
+              },
+            };
+    });
+    renderInAppCommandScope(
+      <FederationProvider>
+        <ProjectCopyDialog />
+      </FederationProvider>,
+    );
+    act(() =>
+      useProjectCopyStore.getState().open({ source: { nodeId: "bk_self", projectId: "p1" } }),
+    );
+    await screen.findByLabelText("Location on Build box");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    if (!portableWorker) return clock;
+    await screen.findByText(/admin access to this Docker host/);
+    expect(calls("set_worker_github_access")).toHaveLength(0);
+    expect(calls("copy_project_to_node")).toHaveLength(0);
+    return clock;
+  }
+
+  test("ordinary targets keep their local login advice", async () => {
+    await start("synced", false, false);
+    await screen.findByText(/gh auth login/);
+    expect(calls("set_worker_github_access")).toHaveLength(0);
+  });
+
+  test("a confirmed dedicated credential starts a copy immediately when already synced", async () => {
+    await start("synced");
+    fireEvent.click(screen.getByText("Dedicated token"));
+    fireEvent.change(screen.getByLabelText("GitHub personal access token"), {
+      target: { value: "ghp_fixture" },
+    });
+    fireEvent.click(screen.getByText("Trust host and copy"));
+    await screen.findByText(/Cloning the repository on Build box/);
+    expect(calls("copy_project_to_node")).toHaveLength(1);
+    expect(JSON.stringify(calls("copy_project_to_node"))).not.toContain("ghp_fixture");
+  });
+
+  test("only starts the copy after the command credential syncs", async () => {
+    const clock = await start("pending");
+    expect(
+      screen.getByRole("switch", { name: "Share with containers" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    fireEvent.click(screen.getByText("Trust host and copy"));
+    await screen.findByText(/Waiting for this worker/);
+    expect(calls("set_worker_github_access")[0]?.[1]).toEqual({
+      nodeId: "bk_leaf",
+      trusted: true,
+      ...policy,
+    });
+    expect(calls("copy_project_to_node")).toHaveLength(0);
+    await act(async () => {
+      await clock.advance(2000);
+    });
+    await waitFor(() => expect(calls("copy_project_to_node")).toHaveLength(1));
+    expect(calls("copy_project_to_node")[0]?.[1]).toMatchObject({
+      paths: [".env"],
+      target: { nodeId: "bk_leaf", location: "/srv/projects/site" },
+    });
+  });
+
+  test("revocation while waiting stops the copy", async () => {
+    const clock = await start("pending", true);
+    fireEvent.click(screen.getByText("Trust host and copy"));
+    await screen.findByText(/Waiting for this worker/);
+    await act(async () => {
+      await clock.advance(2000);
+    });
+    await screen.findByText(/GitHub access changed/);
+    expect(calls("copy_project_to_node")).toHaveLength(0);
+  });
+
+  test.each(["failed", "unavailable"])(
+    "a %s sync allows a dedicated token without container sharing",
+    async (sync) => {
+      await start(sync);
+      fireEvent.click(screen.getByText("Dedicated token"));
+      const field = screen.getByLabelText("GitHub personal access token");
+      expect(field.getAttribute("type")).toBe("password");
+      expect((screen.getByText("Trust host and copy") as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.change(field, { target: { value: "ghp_fixture" } });
+      fireEvent.click(screen.getByRole("switch", { name: "Share with containers" }));
+      fireEvent.click(screen.getByText("Trust host and copy"));
+      await screen.findByText(/Sync failed|No usable GitHub/);
+      expect(calls("set_worker_github_access")[0]?.[1]).toEqual({
+        nodeId: "bk_leaf",
+        trusted: true,
+        source: "dedicated",
+        containers: false,
+        token: "ghp_fixture",
+      });
+      expect(calls("copy_project_to_node")).toHaveLength(0);
+      expect(screen.getByTestId("project-copy-dialog").textContent).not.toContain("ghp_fixture");
+    },
+  );
+
+  test("declining tries the clone and replaces old worker advice with a settings link", async () => {
+    await start("synced");
+    fireEvent.click(screen.getByText("Copy without sharing"));
+    await screen.findByText(/not trusted with GitHub access/);
+    expect(screen.getByTestId("project-copy-dialog").textContent).not.toContain("gh auth login");
+    expect(calls("set_worker_github_access")).toHaveLength(0);
+    fireEvent.click(screen.getByText("Settings → Machines → GitHub access"));
+    expect(takeWorkerGitHubRequest()).toBe("bk_leaf");
   });
 });

@@ -1,3 +1,4 @@
+import { mcpResult } from "./mcp-result";
 import {
   AGENT_MAIL_PLACEMENTS,
   ORKESTRATOR_MCP_SERVER_NAME,
@@ -57,37 +58,8 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-/** Providers wrap an MCP result differently; find the tool's own JSON object. */
-function unwrapResult(value: unknown, depth = 0): Record<string, unknown> | null {
-  if (depth > 3) return null;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (record(item) && item.type === "text" && typeof item.text === "string") {
-        const parsed = parseJson(item.text);
-        const unwrapped = parsed === undefined ? null : unwrapResult(parsed, depth + 1);
-        if (unwrapped) return unwrapped;
-      }
-    }
-    return null;
-  }
-  if (!record(value)) return null;
-  if (record(value.structuredContent)) return value.structuredContent;
-  if (Array.isArray(value.content)) return unwrapResult(value.content, depth + 1);
-  return value;
-}
-
-function parseJson(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return undefined;
-  }
-}
-
 function resultMessage(output: string | undefined): Record<string, unknown> | null {
-  if (!output) return null;
-  const parsed = parseJson(output);
-  const result = parsed === undefined ? null : unwrapResult(parsed);
+  const result = mcpResult(output);
   if (!result) return null;
   if (record(result.message)) return result.message;
   return typeof result.id === "string" && record(result.from) ? result : null;

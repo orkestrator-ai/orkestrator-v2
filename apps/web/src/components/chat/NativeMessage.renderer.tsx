@@ -4,6 +4,8 @@ import { RichMessageContext, useRichMessageIdentity } from "@/lib/chat/rich-iden
 import { imageReadFromToolPart, type ImageRead } from "@/lib/chat/image-read";
 import { isPlanTool } from "@/lib/plan-tool";
 import { isTodoTool } from "@/lib/todo-tool";
+import { isTicketCreation } from "@/lib/chat/ticket-creation";
+import { CreatedTicketLink } from "./CreatedTicketLink";
 import { agentMailToolCall } from "@/lib/chat/agent-mail-tool-call";
 import { MailToolPart } from "./MailToolPart";
 import { TodoToolPart } from "@/components/todo/TodoToolPart";
@@ -78,10 +80,11 @@ export function DeferredToolMessagePart({
   const [isOpen] = useMessagePartExpansion(
     toolExpansionKey(part, partKey, expansionScope, transcriptScope),
   );
-  // A mail call is drawn as its message, and a read's message is in the result.
+  // Mail bodies and created ticket links need the result before expansion.
   const isPlan = isPlanTool(part.toolName);
   const eagerDetails = isPlan || agentMailToolCall(part) !== null;
   const wanted = isOpen || eagerDetails;
+  const ticketCreation = isTicketCreation(part);
   /*
    * A call expanded while it runs shows a bounded tail of its output that
    * follows the call (`tool-output`), instead of re-reading the whole body
@@ -96,6 +99,7 @@ export function DeferredToolMessagePart({
     part.toolUseId !== undefined &&
     messageId !== undefined &&
     !eagerDetails &&
+    !ticketCreation &&
     !hasRenderableDiff(part.toolDiff);
   const [tailLatched, setTailLatched] = useState(false);
   if (isOpen && tailEligible && part.toolState === "pending" && !tailLatched) setTailLatched(true);
@@ -108,7 +112,9 @@ export function DeferredToolMessagePart({
   );
   const { details, error: loadError } = useToolDetails(
     part.detailRef,
-    wanted && tail === null && !(tailEligible && tailLatched && tailSource?.active === false),
+    (wanted || ticketCreation) &&
+      tail === null &&
+      !(tailEligible && tailLatched && tailSource?.active === false),
   );
   // The whole input, when the projection sent large values as previews.
   const { details: argsDetails, error: argsError } = useToolDetails(part.toolArgsDetailRef, wanted);
@@ -456,6 +462,14 @@ function MessagePartContent({
           outputTail={outputTail}
         />
       );
+      if (isTicketCreation(part)) {
+        return (
+          <>
+            {toolCard}
+            <CreatedTicketLink part={part} />
+          </>
+        );
+      }
       if (!imageRead || !canLoadImagePreview(imageRead.path, imageRead.fileUrl, containerId)) {
         return toolCard;
       }

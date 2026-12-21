@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PersistedNativeAgentSession, PersistedPromptQueue } from "../models.js";
 import {
+  dismissedAsyncQuestionIdsWith,
   pendingAsyncQuestionIds,
   projectedAsyncQuestionResponses,
   queuedQuestionAttempt,
@@ -13,6 +14,55 @@ const queue = (fields: Partial<PersistedPromptQueue>) =>
   ({ messages: [], ...fields }) as PersistedPromptQueue;
 
 describe("async question selections", () => {
+  test("dismissed questions leave attention without hiding another window's answer", async () => {
+    const saved = session({ dismissedAsyncQuestionIds: ["a", "b"] });
+    expect(await pendingAsyncQuestionIds(["a", "b", "c"], saved, async () => null)).toEqual(["c"]);
+    const responses = projectedAsyncQuestionResponses(
+      saved,
+      queue({ messages: [{ id: "async-question:a", text: "reply" }] }),
+    );
+    expect(responses.map(({ itemId, state }) => [itemId, state])).toEqual([
+      ["a", "queued"],
+      ["b", "dismissed"],
+    ]);
+  });
+
+  test("a sent or dispatching answer outranks a dismissal of the same card", () => {
+    const responses = projectedAsyncQuestionResponses(
+      session({
+        dismissedAsyncQuestionIds: ["sent", "dispatching", "failed", "only"],
+        dispatchedRequestIds: ["async-question:sent"],
+      }),
+      queue({
+        inFlight: {
+          requestId: "async-question:dispatching",
+          message: { text: "x" },
+        } as PersistedPromptQueue["inFlight"],
+        messages: [{ id: "async-question:failed", text: "y" }],
+        dispatchError: {
+          messageId: "async-question:failed",
+        } as PersistedPromptQueue["dispatchError"],
+      }),
+    );
+    expect(responses.map(({ itemId, state }) => [itemId, state])).toEqual([
+      ["sent", "sent"],
+      ["dispatching", "dispatching"],
+      ["failed", "failed"],
+      ["only", "dismissed"],
+    ]);
+  });
+
+  test("dismissal history keeps still-checked cards over the bound", () => {
+    expect(dismissedAsyncQuestionIdsWith(["a", "b"], "a")).toEqual(["b", "a"]);
+    expect(dismissedAsyncQuestionIdsWith(["a", "b", "c"], "d", ["a"], 3)).toEqual(["a", "c", "d"]);
+    expect(dismissedAsyncQuestionIdsWith(["a", "b", "c"], "d", ["a", "b", "c"], 3)).toEqual([
+      "b",
+      "c",
+      "d",
+    ]);
+    expect(dismissedAsyncQuestionIdsWith(["a", "b", "c"], "d", [], 3)).toEqual(["b", "c", "d"]);
+  });
+
   test.each([
     ["more than 16 answers", Array.from({ length: 17 }, () => 0)],
     ["a negative index", [-1]],

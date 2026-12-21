@@ -1339,6 +1339,20 @@ export class StorageService {
     return this.repos.nativeAgentSessions.updateNativeAgentGoal(key, update);
   }
 
+  dismissNativeAsyncQuestion(
+    key: string,
+    providerSessionId: string,
+    itemId: string,
+    retainIds: readonly string[] = [],
+  ): Promise<void> {
+    return this.repos.nativeAgentSessions.dismissNativeAsyncQuestion(
+      key,
+      providerSessionId,
+      itemId,
+      retainIds,
+    );
+  }
+
   updateNativeAgentSessionControls(
     key: string,
     expectedProviderSessionId: string,

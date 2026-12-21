@@ -4173,6 +4173,18 @@ export function useNativeAgentSession<TMessage = unknown>({
     [scope, identity, refresh],
   );
 
+  const dismissAsyncQuestion = useCallback(
+    async (providerSessionId: string, itemId: string) => {
+      await backendForScope(scope).dismissNativeAsyncQuestion({
+        ...identity,
+        providerSessionId,
+        itemId,
+      });
+      await refresh();
+    },
+    [scope, identity, refresh],
+  );
+
   // A pause moves the deadline where the agent enforces it; the refresh brings
   // the moved deadline back, so every client shows the same state.
   const holdInteraction = useCallback(
@@ -4951,6 +4963,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     dismissSuggestedPrompt,
     updateControls,
     resolveInteraction,
+    dismissAsyncQuestion,
     holdInteraction,
     approveInteractionAndRemember,
     enqueue,

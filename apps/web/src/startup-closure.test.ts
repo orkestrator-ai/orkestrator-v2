@@ -60,6 +60,11 @@ const ON_DEMAND_MODULES = [
   "components/layout/NonTargetBranchConfirmation.tsx",
   "components/layout/OpenFileSearchDialog.tsx",
   "components/launch/AgentLaunchDialog.tsx",
+  // Confirmation dialogs behind a menu choice share the shell features' chunk.
+  "components/RestartBackendDialog.tsx",
+  "components/projects/AddToFolderDialog.tsx",
+  "components/projects/DeleteProjectDialog.tsx",
+  "components/sidebar/BulkRestartDialog.tsx",
   // Add project and its GitHub picker share the shell features' lazy chunk.
   "components/projects/AddProjectDialog.tsx",
   "components/projects/GitHubRepositoryPicker.tsx",
@@ -208,6 +213,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * that reserves the row, and `machine-tile-row.ts`, the row layout the
  * placeholder shares with the live tiles. The budget is main's, unchanged:
  * the merged branch passes it, but its exact figures were not recorded.
+ * The inline question dismissal branch separately loaded the delete project
+ * and the coordinator's restart backend confirmations with the on-demand
+ * shell features (`LazyConfirmationDialogs.tsx`). Merged with main at
+ * ce24f806a, the graph measures 879 modules and 7,600,383 bytes, and merged
+ * again with main at 716407c83 (with the machine tiles change), 878 modules
+ * and 7,590,840 bytes, both under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

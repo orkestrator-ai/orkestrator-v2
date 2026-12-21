@@ -1553,7 +1553,7 @@ export interface NativeAgentAsyncQuestionResponse {
   attempt?: string;
   itemId: string;
   requestId: string;
-  state: "queued" | "dispatching" | "sent" | "failed";
+  state: "queued" | "dispatching" | "sent" | "failed" | "dismissed";
 }
 
 /**

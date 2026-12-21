@@ -262,6 +262,31 @@ skipped, one failure in 10326).
   button's classes and the PipelineFlow spec, and no CloseRetention code or
   test changed.
 
+## Recurrence (2026-12-21): inline-question dismissal address-findings rerun
+
+- **Base:** `689ae27c2059fe5664834304fe7c064b526186fb`;
+  `mise run flaky:recurrence -- 6460 --base 689ae27c2059fe5664834304fe7c064b526186fb`
+  reported the case open.
+- **Command:** `mise run test:logged -- --name browser -- mise run test:browser`
+  on branch `dismiss-inline-questions-ff7d91a03b04-r1`, Linux host. The run hit
+  `test:logged`'s 30-minute deadline (1,296 passed, 4 failed, 4 interrupted,
+  1,000 not run).
+- **Failure:** desktop `closing a Pi tab keeps the conversation; resume
+  restores it and the next prompt continues it` (`e2e/CloseRetention.spec.ts:327`)
+  at `:400`: `getByText('Answer to: What did I ask before …')` resolved to the
+  `p.sr-only` copy an inert saved row carries
+  (`VirtualizedMessageList.tsx`, from #2905) and the visible answer. The
+  Cursor case of the same test failed the same way.
+- **Reruns:** the owning spec alone (with TranscriptPaging and
+  CreateEnvironmentDialog) failed the Cursor and OpenCode cases the same way
+  and passed the others; a third run failed only the Pi case. With every
+  `apps/web/src` file the branch changes restored to the base, the Cursor and
+  Pi cases still failed. Not a pass alone, so the case's flake framing is
+  doubtful: the duplicate text looks like a test locator that predates inert
+  rows.
+- **Status:** stays `open`; the branch changes no CloseRetention code, test or
+  transcript list code.
+
 ## Recurrence (2026-12-21): touch composer gap review preparation
 
 - **Base:** `689ae27c2059fe5664834304fe7c064b526186fb`;

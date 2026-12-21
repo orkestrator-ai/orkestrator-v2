@@ -116,6 +116,8 @@ type NativeActivitySourceEntry = {
 type InlineQuestionMemory = {
   providerSessionId: string;
   unansweredIds: readonly string[];
+  /** Every question ID the last sweep checked: reported, plus evicted unanswered. */
+  candidateIds: readonly string[];
   epoch?: string;
 };
 
@@ -1138,6 +1140,7 @@ export class NativeAgentLaunchActivityReconciler {
               this.inlineQuestionMemory.set(session.key, {
                 providerSessionId: session.providerSessionId,
                 unansweredIds: questions.unanswered,
+                candidateIds: questionIds,
                 ...(questionEpoch !== undefined ? { epoch: questionEpoch } : {}),
               });
               const taskInputDeclined =
@@ -1370,6 +1373,17 @@ export class NativeAgentLaunchActivityReconciler {
     if (!cardIds.length) return { unanswered, shown: unanswered };
     const done = new Set(cardIds);
     return { unanswered, shown: unanswered.filter((id) => !done.has(id)) };
+  }
+
+  /**
+   * The inline question IDs the last sweep checked for this provider session
+   * (the provider's reported history plus remembered evicted cards), or none
+   * when no sweep has seen it yet. A dismissal of any of these must outlive
+   * the dismissal bound, or its card would ask for attention again.
+   */
+  inlineQuestionCandidateIds(key: string, providerSessionId: string): readonly string[] {
+    const memory = this.inlineQuestionMemory.get(key);
+    return memory?.providerSessionId === providerSessionId ? memory.candidateIds : [];
   }
 
   /**

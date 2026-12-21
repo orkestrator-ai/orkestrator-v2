@@ -2,8 +2,10 @@
  * The shell features that load on demand behind their triggers (plan item
  * 3003, LA-7): the files panel, the bug-report sheet, and the host folder,
  * project copy and GitHub sign-in dialogs, joined later by the Add project
- * dialog. Each `Lazy*` wrapper imports this one module, so the six are one
- * dynamic chunk rather than six.
+ * dialog and the confirmation dialogs behind menu choices (delete project and
+ * the coordinator's restart backend; `LazyConfirmationDialogs.tsx`).
+ * Each `Lazy*` wrapper imports this one module, so they are one dynamic chunk
+ * rather than one each.
  *
  * Why one: every dynamic boundary that shares modules with the renderer entry
  * makes the bundler split those shared modules (an icon, the dialog
@@ -23,3 +25,5 @@ export { AddProjectDialog } from "@/components/projects/AddProjectDialog";
 export { FilesPanel } from "@/components/files-panel/FilesPanel";
 export { GitHubCliSetup } from "@/components/github/GitHubCliSetup";
 export { HostPathPickerDialog } from "@/components/host-path/HostPathPickerDialog";
+export { RestartBackendDialog } from "@/components/RestartBackendDialog";
+export { DeleteProjectDialog } from "@/components/projects/DeleteProjectDialog";

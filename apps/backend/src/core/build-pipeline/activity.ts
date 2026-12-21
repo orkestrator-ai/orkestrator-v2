@@ -18,6 +18,8 @@
  * a completion, and a cancel, pause, stall or deletion as nothing. A stall is
  * not an end, so a pipeline that stalls and then ends without moving again
  * rings its real end once, keyed by its record (`recordEnvironmentSessionCompletion`).
+ * The same fallback covers a working pipeline whose `working` write never
+ * reached storage: with the stored source still idle, no edge can ring it.
  */
 import type { AgentActivityState } from "@orkestrator/protocol/agent-activity";
 import {
@@ -130,8 +132,12 @@ interface ObservedPipeline {
 interface ObservedEnding {
   environmentId: string;
   end: BuildPipelineEnd;
-  /** It was stalled, so the source had already gone idle without ringing. */
-  fromStall: boolean;
+  /**
+   * No `working -> idle` edge will announce it: the pipeline was stalled, so
+   * the source had already gone idle without ringing, or it was working but
+   * this process never confirmed the source's `working` write in storage.
+   */
+  fromIdleSource: boolean;
   key: string;
 }
 
@@ -160,6 +166,12 @@ export class BuildPipelineActivity {
   private readonly pipelinesByEnvironment = new Map<string, Map<string, ObservedPipeline>>();
   /** Ends not yet announced, by pipeline; cleared when their environment's edge is written. */
   private readonly endings = new Map<string, ObservedEnding>();
+  /**
+   * Environments whose stored `build-pipeline` source this process last read
+   * or wrote as `working`. A failed `working` write leaves an environment out,
+   * so an end seen before a retry lands keeps the keyed fallback.
+   */
+  private readonly confirmedWorking = new Set<string>();
   private readonly dirtyEnvironments = new Set<string>();
   private reconcileTimer: unknown = null;
   private retryTimer: unknown = null;
@@ -382,18 +394,20 @@ export class BuildPipelineActivity {
       return;
     }
     const known = this.endings.get(pipelineId);
-    let fromStall: boolean;
+    let fromIdleSource: boolean;
     if (before && before.end === undefined && (before.working || before.stalled)) {
-      fromStall = before.stalled;
+      // Erring towards `true` cannot ring twice: a source that is in fact
+      // working rings through its edge, which clears the ending first.
+      fromIdleSource = before.stalled || !this.confirmedWorking.has(before.environmentId);
     } else if (known) {
-      fromStall = known.fromStall;
+      fromIdleSource = known.fromIdleSource;
     } else {
       return;
     }
     this.endings.set(pipelineId, {
       environmentId: observed.environmentId,
       end: observed.end,
-      fromStall,
+      fromIdleSource,
       key: `build-pipeline:${pipelineId}:${observed.revision}`,
     });
   }
@@ -403,12 +417,13 @@ export class BuildPipelineActivity {
   }
 
   /**
-   * A stalled pipeline's source already went idle, ringing nothing, so the
-   * edge cannot announce its real end. Ring it once, keyed by the record.
+   * A stalled pipeline's source already went idle, ringing nothing, and a
+   * working pipeline whose `working` write failed never left idle, so no edge
+   * can announce their real ends. Ring each once, keyed by the record.
    */
-  private async announceStalledEnds(environmentId: string): Promise<void> {
+  private async announceIdleSourceEnds(environmentId: string): Promise<void> {
     for (const [pipelineId, ending] of this.endingsFor(environmentId)) {
-      if (ending.fromStall && ending.end !== "quiet") {
+      if (ending.fromIdleSource && ending.end !== "quiet") {
         await this.storage.recordEnvironmentSessionCompletion(
           environmentId,
           this.now(),
@@ -449,6 +464,7 @@ export class BuildPipelineActivity {
   ): Promise<void> {
     const environment = await this.storage.getEnvironment(environmentId);
     if (!environment) {
+      this.confirmedWorking.delete(environmentId);
       this.clearEndings(environmentId);
       return;
     }
@@ -460,9 +476,10 @@ export class BuildPipelineActivity {
       : "idle";
     const source = environment.agentActivitySources?.["build-pipeline"];
     const current = source?.state;
+    this.noteStoredState(environmentId, current);
     if (current === desired || (current === undefined && desired === "idle")) {
       // While the source stays working, an end seen meanwhile waits for its edge.
-      if (desired === "idle") await this.announceStalledEnds(environmentId);
+      if (desired === "idle") await this.announceIdleSourceEnds(environmentId);
       return;
     }
     let completionOutcome: AgentActivityCompletionOutcome | undefined;
@@ -487,6 +504,12 @@ export class BuildPipelineActivity {
       false,
       { completionOutcome },
     );
+    this.noteStoredState(environmentId, desired);
     if (desired === "idle") this.clearEndings(environmentId);
+  }
+
+  private noteStoredState(environmentId: string, state: AgentActivityState | undefined): void {
+    if (state === "working") this.confirmedWorking.add(environmentId);
+    else this.confirmedWorking.delete(environmentId);
   }
 }

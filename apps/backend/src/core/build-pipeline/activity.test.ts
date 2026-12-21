@@ -582,30 +582,32 @@ async function bell(storage: StorageService, environmentId: string) {
 
 const STALL = { stallWarning: { sessionId: "s1", detectedAt: "2026-10-31T00:00:00.000Z" } };
 
+/** A stalled pipeline whose warned session is still waiting on background work, or not. */
+function backgroundWait(awaitingBackgroundWork: boolean): BuildPipeline {
+  return pipeline("p1", "e1", "addressing-findings", {
+    ...STALL,
+    currentSessionIndex: 0,
+    sessions: [
+      {
+        phase: "address-findings",
+        iteration: 0,
+        sessionKey: "address-1",
+        sdkSessionId: "s1",
+        status: "running",
+        label: "Address Findings",
+        startedAt: STALL.stallWarning.detectedAt,
+        awaitingBackgroundWork,
+      },
+    ],
+  });
+}
+
 describe("what a pipeline's end rings", () => {
   test("a quiet background wait restores as working and rings only at completion", async () => {
     const storage = await store();
     const { observer } = watched(storage);
     const attention = captureAttention(storage);
-    await save(
-      storage,
-      pipeline("p1", "e1", "addressing-findings", {
-        ...STALL,
-        currentSessionIndex: 0,
-        sessions: [
-          {
-            phase: "address-findings",
-            iteration: 0,
-            sessionKey: "address-1",
-            sdkSessionId: "s1",
-            status: "running",
-            label: "Address Findings",
-            startedAt: STALL.stallWarning.detectedAt,
-            awaitingBackgroundWork: true,
-          },
-        ],
-      }),
-    );
+    await save(storage, backgroundWait(true));
     await observer.start();
     expect(await activity(storage, "e1")).toEqual({ source: "working", aggregate: "working" });
     expect(await bell(storage, "e1")).toBeNull();
@@ -615,6 +617,101 @@ describe("what a pipeline's end rings", () => {
     expect((await activity(storage, "e1")).aggregate).toBe("idle");
     expect(await bell(storage, "e1")).toBe("agent_finished");
     expect(attention).toHaveBeenCalledTimes(1);
+  });
+
+  test("a background wait that ends under a standing warning rings nothing until the real end", async () => {
+    const storage = await store();
+    const { observer } = watched(storage);
+    const attention = captureAttention(storage);
+    await save(storage, backgroundWait(true));
+    await observer.start();
+    expect((await activity(storage, "e1")).source).toBe("working");
+
+    // The wait clears but the warning stays: working -> stalled is not an end.
+    await save(storage, backgroundWait(false));
+    await observer.observe("p1");
+    expect(await activity(storage, "e1")).toEqual({ source: "idle", aggregate: "idle" });
+    expect(await bell(storage, "e1")).toBeNull();
+    expect(attention).not.toHaveBeenCalled();
+
+    // The real end rings once, through the stalled-end fallback.
+    await save(storage, pipeline("p1", "e1", "complete"));
+    await observer.observe("p1");
+    await observer.observe("p1");
+    await observer.reconcile();
+    expect(await bell(storage, "e1")).toBe("agent_finished");
+    expect(attention).toHaveBeenCalledTimes(1);
+    expect((await storage.getEnvironment("e1"))!.agentAttentionKeys).toHaveLength(1);
+  });
+
+  for (const [label, entering] of [
+    ["a warned background wait", backgroundWait(true)],
+    ["a plain working pipeline", pipeline("p1", "e1", "building")],
+  ] as const) {
+    for (const [end, expected] of [
+      [pipeline("p1", "e1", "complete"), "agent_finished"],
+      [pipeline("p1", "e1", "failed", { error: "Fix stage failed" }), "agent_failed"],
+      [pipeline("p1", "e1", "failed", { error: "Build cancelled" }), null],
+    ] as const) {
+      test(`${label} whose working write failed still rings its end (${end.phase}: ${expected})`, async () => {
+        const storage = await store();
+        const observer = new BuildPipelineActivity(storage, { timers: NO_TIMERS });
+        const attention = captureAttention(storage);
+        // Starts stalled, with the stored source idle.
+        await save(storage, backgroundWait(false));
+        await observer.start();
+        expect((await activity(storage, "e1")).source).toBeUndefined();
+
+        const failing = spyOn(storage, "setEnvironmentAgentActivity").mockRejectedValueOnce(
+          new Error("offline"),
+        );
+        try {
+          await save(storage, entering);
+          await expect(observer.observe("p1")).rejects.toThrow("offline");
+        } finally {
+          failing.mockRestore();
+        }
+        expect((await activity(storage, "e1")).source).toBeUndefined();
+
+        // The pipeline ends before any retry lands the working state.
+        await save(storage, end);
+        await observer.reconcile();
+        await observer.reconcile();
+        expect((await activity(storage, "e1")).aggregate).toBe("idle");
+        expect(await bell(storage, "e1")).toBe(expected);
+        expect(attention).toHaveBeenCalledTimes(expected === null ? 0 : 1);
+        observer.stop();
+      });
+    }
+  }
+
+  test("a working write that lands on retry leaves the end to the edge, ringing once", async () => {
+    const storage = await store();
+    const observer = new BuildPipelineActivity(storage, { timers: NO_TIMERS });
+    const attention = captureAttention(storage);
+    await save(storage, backgroundWait(false));
+    await observer.start();
+    const failing = spyOn(storage, "setEnvironmentAgentActivity").mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    try {
+      await save(storage, backgroundWait(true));
+      await expect(observer.observe("p1")).rejects.toThrow("offline");
+    } finally {
+      failing.mockRestore();
+    }
+    await observer.reconcile();
+    expect((await activity(storage, "e1")).source).toBe("working");
+
+    await save(storage, pipeline("p1", "e1", "complete"));
+    await observer.observe("p1");
+    await observer.reconcile();
+    expect(await activity(storage, "e1")).toEqual({ source: "idle", aggregate: "idle" });
+    expect(await bell(storage, "e1")).toBe("agent_finished");
+    expect(attention).toHaveBeenCalledTimes(1);
+    // The edge rang it, so the keyed fallback recorded no key.
+    expect((await storage.getEnvironment("e1"))!.agentAttentionKeys ?? []).toEqual([]);
+    observer.stop();
   });
 
   async function ended(end: BuildPipeline) {

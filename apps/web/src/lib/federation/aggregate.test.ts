@@ -12,6 +12,7 @@ import {
   duplicateMachineColors,
   filterMachines,
   isMachineFilterActive,
+  orkestratorSubtitle,
   shownMachineIds,
   toggleMachineFilter,
   type MachineView,
@@ -106,6 +107,21 @@ const laptop = machine("laptop", "MacBook Pro", {
 });
 
 describe("aggregate projections", () => {
+  test("Orkestrator counts the local list once, other machines' known rows and no project homes", () => {
+    const leaf = machine("leaf", "Leaf", {
+      environmentsByProject: new Map([
+        ["p1", [environment("bk_leaf", "home", "p1", { isProjectHome: true })]],
+        ["p2", [environment("bk_leaf", "env-1", "p2")]],
+      ]),
+    });
+    const empty = machine("empty", "Empty");
+    expect(orkestratorSubtitle([mini, vps, laptop, leaf, empty], 1)).toBe(
+      "5 machines · 4 environments",
+    );
+    expect(orkestratorSubtitle([leaf], 1)).toBe("2 machines · 2 environments");
+    expect(orkestratorSubtitle([{ ...empty, loadedAt: null }], 0)).toBe("2 machines");
+  });
+
   test("activity puts attention first and breaks ties deterministically", () => {
     const rows = activityRows([mini, vps, laptop]);
     expect(rows.map((row) => `${row.environment.ref.backendId}/${row.environment.name}`)).toEqual([

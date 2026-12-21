@@ -94,7 +94,7 @@ import { MachineTiles } from "@/components/federation/MachineTiles";
 import type { PortalState } from "@/lib/portal/portal-store";
 import { useBoundCollapseSync } from "@/components/federation/useBoundCollapseSync";
 import { useMachineViews } from "@/components/federation/useMachineViews";
-import { filterMachines, type MachineView } from "@/lib/federation/aggregate";
+import { filterMachines, orkestratorSubtitle, type MachineView } from "@/lib/federation/aggregate";
 import { isMachineShown } from "@/lib/federation/sidebar-layout";
 import {
   isSelectedEnvironmentReachable,
@@ -448,6 +448,13 @@ export function HierarchicalSidebar() {
   const sidebarEnvironments = useMemo(
     () => withoutProjectHomes(allEnvironments),
     [allEnvironments],
+  );
+  const awaitingEnvironments = projectsPending || initialProjectsFailed || environmentsPending;
+  const localEnvironmentCount =
+    awaitingEnvironments && sidebarEnvironments.length === 0 ? null : sidebarEnvironments.length;
+  const orkestratorTotals = useMemo(
+    () => (compactActive ? undefined : orkestratorSubtitle(machineViews, localEnvironmentCount)),
+    [compactActive, machineViews, localEnvironmentCount],
   );
   const selectedProjectHomeActive = useMemo(
     () =>
@@ -1518,7 +1525,7 @@ export function HierarchicalSidebar() {
       </div>
 
       {compactActive ? null : <MachineTiles machines={machineViews} />}
-      <OrkestratorButton sidebar compact={compactActive} />
+      <OrkestratorButton sidebar compact={compactActive} subtitle={orkestratorTotals} />
 
       {/* Projects List */}
       {compactActive && projectsReadError ? (
@@ -1540,7 +1547,7 @@ export function HierarchicalSidebar() {
         <div ref={listScrollRef} data-sidebar-scroll className="min-h-0 flex-1 overflow-y-auto">
           <div
             data-testid="sidebar-list-content"
-            className={environmentSortMode === "activity" && projects.length > 0 ? "pb-2" : "py-2"}
+            className={projects.length > 0 || federation.enabled ? "pb-2" : "py-2"}
           >
             {federatedMode === "activity" ? (
               <FederatedActivityList

@@ -63,6 +63,41 @@ export function isMachineWritable(machine: MachineView): boolean {
   return machine.bound || machine.transport === "connected";
 }
 
+export function machineEnvironmentSubtitle(machines: number, environments: number | null): string {
+  const label = `${machines} machine${machines === 1 ? "" : "s"}`;
+  return environments === null
+    ? label
+    : `${label} · ${environments} environment${environments === 1 ? "" : "s"}`;
+}
+
+/**
+ * The local list exists even before this window's machine has an identity.
+ * Count it once, then add every other machine's known rows, regardless of filters.
+ * A pending first read can supply rows later, so don't announce zero yet.
+ */
+export function orkestratorSubtitle(
+  machines: readonly MachineView[],
+  localCount: number | null,
+): string {
+  let machineCount = 1;
+  let environmentCount = localCount ?? 0;
+  let pending = localCount === null;
+  for (const machine of machines) {
+    if (machine.bound) continue;
+    machineCount++;
+    if (machine.loadedAt === null && machine.transport === "connected") pending = true;
+    for (const rows of machine.environmentsByProject.values()) {
+      for (const row of rows) {
+        if (!row.isProjectHome) environmentCount++;
+      }
+    }
+  }
+  return machineEnvironmentSubtitle(
+    machineCount,
+    pending && environmentCount === 0 ? null : environmentCount,
+  );
+}
+
 /** The machines `filter` shows, in their order (`shownMachineIds`). */
 export function filterMachines(
   machines: readonly MachineView[],

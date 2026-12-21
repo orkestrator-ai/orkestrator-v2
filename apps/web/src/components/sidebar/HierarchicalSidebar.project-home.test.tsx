@@ -128,6 +128,8 @@ test("a repository heading stays highlighted while its home is shown, on the com
     const leafRow = await findRepositoryHeading("telegram-scraper", "leaf");
     const localRow = await screen.findByRole("button", { name: /^Open acme\/local-app on / });
     expect(screen.getByTestId("federated-repository-list")).toBeTruthy();
+    const orkestrator = screen.getByRole("button", { name: "Orkestrator" });
+    expect(await within(orkestrator).findByText("2 machines · 2 environments")).toBeTruthy();
     const highlighted = () => ({
       local: localRow.getAttribute("aria-current") === "page",
       leaf: leafRow.getAttribute("aria-current") === "page",
@@ -168,6 +170,9 @@ test("a repository heading stays highlighted while its home is shown, on the com
     act(() => appCommandStore(uiStore).getState().selectProject(localProject.id));
     expect(useRemoteWorkspaceStore.getState().active).toBeNull();
     expect(highlighted()).toEqual({ local: true, leaf: false });
+    act(() => useMachineViewStore.getState().setMachineFilter(["bk_leaf"]));
+    expect(screen.queryByRole("button", { name: /^Open acme\/local-app on / }) === null).toBe(true);
+    expect(orkestrator.getAttribute("aria-description")).toBe("2 machines · 2 environments");
   } finally {
     stopSync();
   }

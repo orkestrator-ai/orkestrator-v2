@@ -695,20 +695,29 @@ describe("HierarchicalSidebar", () => {
     expect(screen.getByTestId("activity-environment-rows").className).toContain("pt-2");
   });
 
-  test("keeps outer vertical padding for project, empty, and loading states", () => {
+  test("keeps the project list close to Orkestrator and pads empty and loading states", () => {
+    environmentsValue = [
+      createdEnvironment,
+      { ...createdEnvironment, id: "home", projectHome: true },
+    ];
     const view = renderInAppCommandScope(<HierarchicalSidebar />);
-    expect(screen.getByTestId("sidebar-list-content").className).toBe("py-2");
+    const home = screen.getByRole("button", { name: "Orkestrator" });
+    expect(within(home).getByText("1 machine · 1 environment")).toBeTruthy();
+    expect(screen.getByTestId("sidebar-list-content").className).toBe("pb-2");
 
     projectsValue = [];
+    environmentsValue = [];
     act(() => useUIChromeStore.getState().setEnvironmentSortMode("activity"));
     view.rerender(<HierarchicalSidebar />);
     expect(screen.getByTestId("sidebar-list-content").className).toBe("py-2");
     expect(screen.getByText("No projects yet")).toBeTruthy();
+    expect(within(home).getByText("1 machine · 0 environments")).toBeTruthy();
 
     projectsLoadingValue = true;
     view.rerender(<HierarchicalSidebar />);
     expect(screen.getByTestId("sidebar-list-content").className).toBe("py-2");
     expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
+    expect(within(home).getByText("1 machine")).toBeTruthy();
   });
 
   test("shows ordered project creation, environment count, and waiting count in the activity bar", async () => {

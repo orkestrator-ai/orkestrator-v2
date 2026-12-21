@@ -1009,6 +1009,10 @@ button):
   The tiles wrap rather than scroll, so a 390 px phone overlay fits them.
 - Changing the filter is presentation only. It never closes a transport or
   a node scope.
+- The fixed **Orkestrator** row in the full sidebar counts all machines and
+  their known environments, including those hidden by the filter. It uses the
+  latest available rows for offline machines and excludes project homes, as
+  repository headings do. The compact sidebar keeps just the icon.
 - **The full list** (`RepositoryEnvironmentList`, design EL01) has one heading
   per repository and every environment listed flat beneath it, whichever
   machine it is on; each row's status marker carries its machine's colour.

@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ -t 1 ]] || { echo 'Use docker exec -it from a private terminal.' >&2; exit 1; }
+case "$#:${1-}" in
+  0:) ssh_enabled=false ;;
+  1:--ssh) ssh_enabled=true ;;
+  *) echo 'Usage: worker-login [--ssh]' >&2; exit 2 ;;
+esac
 ts=(tailscale --socket="$XDG_RUNTIME_DIR/ts.sock")
-"${ts[@]}" up --hostname="$(hostname)" --advertise-tags=tag:ork-worker --accept-dns=false --accept-routes=false
+"${ts[@]}" up --hostname="$(hostname)" --advertise-tags=tag:ork-worker --accept-dns=false --accept-routes=false --ssh="$ssh_enabled"
 "${ts[@]}" serve --bg --https=443 http://127.0.0.1:38443
 worker-pair

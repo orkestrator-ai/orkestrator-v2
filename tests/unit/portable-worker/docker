@@ -165,7 +165,13 @@ case "$1" in
     case $2 in -t|-it) exec 2>&1 ;; esac
     case $* in
       *'ts.sock"'*'sleep 1'*) : ;;
+      *' debug prefs'*)
+        if [ -f live-ssh ]; then cat live-ssh; else echo false; fi ;;
       *' up --hostname='*) shift 5; XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
+      *' set --ssh='*)
+        by_id "$2" >/dev/null || exit 1
+        shift 2
+        XDG_RUNTIME_DIR=/dev/shm/ork-worker "$@" ;;
       *' serve --bg '*) : ;;
       *'curl --silent'*)
         # Run the real wait loop. Only the second request succeeds.

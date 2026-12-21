@@ -16,11 +16,22 @@ CURL
 cat >"$bin/tailscale" <<'TAILSCALE'
 #!/bin/sh
 echo 'orkworker_secret-canary' >&2
+echo "$*" >>ts-calls
+if [ "$2" = set ]; then
+  [ ! -f sshfail ] || exit 1
+  echo "${3#--ssh=}" >live-ssh
+  exit 0
+fi
 if [ ! -f signed-in ]; then
   printf '\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/fixture\n\n' >&2
   touch signed-in
 fi
 TAILSCALE
+cat >"$bin/timeout" <<'TIMEOUT'
+#!/bin/sh
+shift
+exec "$@"
+TIMEOUT
 echo '#!/bin/sh' >"$bin/sleep"
 chmod +x "$bin"/*
 # Keep even the missing-Docker test isolated from system binaries in PATH.
@@ -68,8 +79,9 @@ no_scratch() {
 fresh() {
   rm -rf .config .local .zshrc .bashrc .bash_profile .profile
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
-    unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed
+    unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh
   : >calls
+  : >ts-calls
 }
 # Run the actual pipe under a controlling terminal, also on macOS where
 # script(1) takes a command and arguments instead of a command string.
@@ -155,6 +167,55 @@ lacks calls '--pids-limit'
 [ -f ready ] || abort 'backend readiness'
 [ "$(grep -c 'worker-pair' calls)" = 2 ] || abort 'retry after backend restart'
 echo 'ok - bootstrap, standard sandbox, TTY login, delayed backend and pairing'
+
+has ts-calls '--ssh=false'
+lacks output 'ssh bun@'
+: >calls
+: >ts-calls
+if "$command" ssh yes >output 2>&1; then abort 'invalid ssh switch'; fi
+has output 'Usage: ork-worker ssh'
+[ ! -s calls ] || abort 'invalid ssh command touched Docker'
+"$command" ssh on >output 2>&1
+safe
+has ts-calls '--socket=/dev/shm/ork-worker/ts.sock set --ssh=true'
+has output 'Tailscale SSH enabled'
+lacks calls 'worker-pair'
+lacks calls 'stop '
+lacks calls 'run '
+: >ts-calls
+terminal '' 0
+has ts-calls '--ssh=true'
+has output 'ssh bun@ork-worker.example.ts.net'
+touch sshfail
+if "$command" ssh off >output 2>&1; then abort 'live SSH failure ignored'; fi
+failure
+has output 'live change was not confirmed'
+rm sshfail
+"$command" ssh >output 2>&1
+has output 'Tailscale SSH requested: false'
+has output 'Tailscale SSH in running worker: true'
+echo secret-canary >live-ssh
+"$command" ssh >output 2>&1
+has output 'Tailscale SSH in running worker: unknown'
+safe
+"$command" ssh off >output 2>&1
+has output 'Tailscale SSH disabled'
+has ts-calls 'set --ssh=false'
+safe
+field 2 exited
+: >calls
+"$command" ssh on >output 2>&1
+has output 'next interactive worker sign-in'
+lacks calls 'exec '
+lacks calls 'start '
+field 2 running
+field 5 foreign
+if "$command" ssh on >output 2>&1; then abort 'ssh on an unowned worker'; fi
+failure
+lacks calls 'exec '
+field 5 "$(cat v.ork-worker-home)"
+"$command" ssh off >output 2>&1
+echo 'ok - opt-in SSH settings, relaunch, failed live change and ownership'
 
 : >calls
 terminal '' 0
@@ -533,6 +594,10 @@ has output 'The saved seccomp profile is missing.'
 lacks calls 'run '
 echo '{}' >"$config/seccomp.json"
 cat "$config/settings" >settings.saved
+awk '{ $7 = "secret-canary"; print }' settings.saved >"$config/settings"
+if "$command" ssh on >output 2>&1; then abort 'invalid SSH setting'; fi
+failure
+has output 'Saved worker settings are invalid.'
 echo 'secret-canary relaxed nonsense' >"$config/settings"
 if "$command" doctor >output 2>&1; then abort 'invalid settings in doctor'; fi
 failure

@@ -45,6 +45,7 @@ locked=no
 work=
 replacement_logs=
 interactive=no
+ssh_enabled=false
 if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then interactive=yes; fi
 
 say() { printf '%s\n' "$*"; }
@@ -189,6 +190,7 @@ diagnostics() {
   say "Container: $state"
   if [ -n "$owner" ] && [ -n "$digest" ]; then
     say "Settings: $mode, CPUs=$cpu memory=$memory pids=$pids"
+    say "Tailscale SSH requested: $ssh_enabled"
     say "Image: $digest"
   fi
   if [ -n "$replacement_logs" ]; then
@@ -236,11 +238,14 @@ valid_limits() {
 
 load_settings() {
   # Read fields as data. Never source a configuration file.
-  read -r saved_owner saved_mode saved_digest saved_cpu saved_memory saved_pids < "$config/settings" || return 1
+  read -r saved_owner saved_mode saved_digest saved_cpu saved_memory saved_pids saved_ssh < "$config/settings" || return 1
   case $saved_owner in ''|*[!a-zA-Z0-9]*) return 1 ;; esac
   case $saved_mode in standard|relaxed) ;; *) return 1 ;; esac
   valid_limits "$saved_cpu" "$saved_memory" "$saved_pids" || return 1
   valid_digest "$saved_digest" || return 1
+  # Older installations have six fields. Only an explicit opt-in enables SSH.
+  case $saved_ssh in ''|false|true) ;; *) return 1 ;; esac
+  ssh_enabled=${saved_ssh:-false}
   mode=$saved_mode
   owner=$saved_owner
   digest=$saved_digest
@@ -266,7 +271,7 @@ save_probes() {
 }
 
 save_settings() {
-  printf '%s %s %s %s %s %s\n' "$owner" "$mode" "$digest" "$cpu" "$memory" "$pids" \
+  printf '%s %s %s %s %s %s %s\n' "$owner" "$mode" "$digest" "$cpu" "$memory" "$pids" "$ssh_enabled" \
     >"$work/settings" && mv -f "$work/settings" "$config/settings"
 }
 
@@ -335,6 +340,8 @@ pull_release() {
 
 # Docker can silently discard unsupported flags. Check the kernel's values
 # before running either the probe or the service, even on older pinned images.
+# Keep the case patterns balanced for macOS /bin/sh, which counts closing
+# parentheses even inside a quoted here-document in a command substitution.
 verify_limits=$(cat <<'CHECK_LIMITS'
 root=$1 cpu=$2 memory=$3 pids=$4
 shift 4
@@ -357,8 +364,8 @@ check() {
   fi
   if [ "$memory" != unlimited ]; then
     case $memory in
-      *g) bytes=$((${memory%g} * 1073741824)) ;;
-      *m) bytes=$((${memory%m} * 1048576)) ;;
+      (*g) bytes=$((${memory%g} * 1073741824)) ;;
+      (*m) bytes=$((${memory%m} * 1048576)) ;;
     esac
     read -r actual <"$mem_file" && [ "$actual" = "$bytes" ] || return 1
   fi
@@ -626,6 +633,53 @@ replace_worker() {
   fail "$failure_reason Your saved worker image was kept."
 }
 
+ssh_help() {
+  say 'Usage: ork-worker ssh [on | off]'
+  say 'SSH gives permitted users access to the bun account, worker credentials and all environments.'
+  say 'Restrict TCP 22 and Tailscale SSH to trusted operators and the bun user before enabling.'
+}
+
+configure_ssh() {
+  [ -n "$owner" ] || fail 'Run ork-worker to set up this host first.'
+  if [ "$1" = status ]; then
+    say "Tailscale SSH requested: $ssh_enabled"
+    if [ "$state" = running ]; then
+      # Only the boolean may leave the worker. Preferences are private.
+      live=$(docker exec "$id" sh -ec '
+        timeout 15 tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs |
+          jq -r ".RunSSH"
+      ' 2>/dev/null) || live=unknown
+      case $live in true|false) ;; *) live=unknown ;; esac
+      say "Tailscale SSH in running worker: $live"
+    fi
+    ssh_help
+    return
+  fi
+  case $state in
+    running|created|exited|dead|missing) ;;
+    *) fail 'Wait for the worker to be running or stopped before changing SSH.' ;;
+  esac
+  work=$(mktemp -d "$config/run.XXXXXXXXXXXX") || fail 'Cannot stage worker settings.'
+  ssh_enabled=$1
+  save_settings || fail 'Could not save the SSH setting.'
+  if [ "$state" != running ]; then
+    say "Tailscale SSH requested: $ssh_enabled. Takes effect at the next interactive worker sign-in."
+    return
+  fi
+  # Change the owned daemon in place. Never re-pair, restart or recover a
+  # container as a side effect of toggling SSH.
+  docker exec "$id" sh -ec '
+    timeout 15 tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" set --ssh="$1"
+  ' worker-ssh "$ssh_enabled" >/dev/null 2>&1 ||
+    fail 'SSH setting saved, but the live change was not confirmed. Retry when Tailscale is ready.'
+  if [ "$ssh_enabled" = true ]; then
+    say 'Tailscale SSH enabled. Connect as bun using the Tailscale name of the worker.'
+    say 'Tailnet policy must allow TCP 22 and SSH for trusted operators.'
+  else
+    say 'Tailscale SSH disabled.'
+  fi
+}
+
 pair() {
   if [ "$interactive" != yes ]; then
     say 'Worker started. Run ork-worker in a private terminal to sign in and pair.'
@@ -646,11 +700,11 @@ pair() {
   # tailscale's exit status even when it is already connected and prints nothing.
   docker exec -it "$id" timeout 600 bash -eo pipefail -c '
     tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" up --hostname="$(hostname)" \
-      --advertise-tags=tag:ork-worker --accept-dns=false --accept-routes=false 2>&1 |
+      --advertise-tags=tag:ork-worker --accept-dns=false --accept-routes=false --ssh="$1" 2>&1 |
       while read -r line; do
         if [[ $line =~ ^https://login\.tailscale\.com/[^[:space:]]+$ ]]; then echo "$line"; fi
       done
-  ' </dev/tty 2>/dev/null || fail 'Tailscale sign-in failed. Check the worker tag and tailnet policy.'
+  ' worker-login "$ssh_enabled" </dev/tty 2>/dev/null || fail 'Tailscale sign-in failed. Check the worker tag and tailnet policy.'
   docker exec "$id" sh -ec '
     timeout 60 tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" serve --bg --https=443 http://127.0.0.1:38443
   ' >/dev/null 2>&1 || fail 'Tailscale Serve failed. Check that HTTPS and MagicDNS are enabled.'
@@ -695,6 +749,7 @@ pair() {
   say '  Address and connection, save this address and code as its Connection token'
   say '  together. Adding it again would spend the code and be refused.'
   say "Machine name or HTTPS address: https://$dns"
+  if [ "$ssh_enabled" = true ]; then say "Tailscale SSH: ssh bun@$dns (requires tailnet permission)"; fi
   say "Gateway token of that machine: $code"
   say 'Use this code once within two minutes. Clear “Also save on this device” if shown.'
 }
@@ -708,9 +763,16 @@ limits_help() {
 main() {
   accept=no
   action=${1:-start}
-  if [ "$action" != limits ] && [ "$#" -gt 1 ]; then action=invalid; fi
+  if [ "$action" != limits ] && [ "$action" != ssh ] && [ "$#" -gt 1 ]; then action=invalid; fi
   case $action in
     --accept-relaxed) action=start; accept=yes ;;
+    ssh)
+      case "$#:${2-}" in
+        1:) ssh_request=status ;;
+        2:on) ssh_request=true ;;
+        2:off) ssh_request=false ;;
+        *) ssh_help >&2; exit 2 ;;
+      esac ;;
     limits)
       if [ "$#" = 1 ]; then
         read_state || fail 'Saved worker settings are invalid.'
@@ -727,6 +789,7 @@ main() {
   esac
   if [ "$action" = invalid ]; then
     say 'Usage: ork-worker [--accept-relaxed | doctor | update | stop]' >&2
+    ssh_help >&2
     limits_help >&2
     exit 2
   fi
@@ -745,10 +808,14 @@ main() {
   command -v docker >/dev/null 2>&1 || fail 'Docker is missing. Install Docker Desktop or Docker Engine.'
   quiet info --format '{{.ServerVersion}}' ||
     fail 'Cannot reach Docker. Start Docker and check your access.'
-  if [ -n "$owner" ]; then recover; fi
+  if [ -n "$owner" ] && [ "$action" != ssh ]; then recover; fi
   inspect_worker
   if [ "$state" != missing ] && [ -z "$id" ]; then
     fail 'Cannot verify ownership of ork-worker. Check for an existing container with that name.'
+  fi
+  if [ "$action" = ssh ]; then
+    configure_ssh "$ssh_request"
+    return
   fi
   if [ "$action" = stop ]; then
     case $state in

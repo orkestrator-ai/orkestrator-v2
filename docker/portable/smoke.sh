@@ -97,6 +97,12 @@ done
 tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" status --json | jq -e '.BackendState == "NeedsLogin"' >/dev/null
 test ! -e "$XDG_RUNTIME_DIR/ts/tailscaled.state"
 echo 'Userspace Tailscale started offline with no login'
+# Exercise the bundled daemon as bun. Keep preferences inside this container.
+for enabled in true false; do
+  tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" set --ssh="$enabled"
+  tailscale --socket="$XDG_RUNTIME_DIR/ts.sock" debug prefs | jq -e ".RunSSH == $enabled" >/dev/null
+done
+echo 'Tailscale SSH enabled and disabled offline'
 
 worker-seed
 data=$HOME/worker

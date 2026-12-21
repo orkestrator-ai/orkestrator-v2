@@ -78,8 +78,16 @@ contract, so they were not renamed.
 
 The backend stores the pipeline activity source on each environment. The source
 is working while any of that environment's pipelines has agents in flight.
+A transcript stall warning normally clears the working ring. It stays visible
+when the warned session is running and the supervisor is still waiting for its
+background work or continuation. The stage keeps its transcript warning.
 Completion and failure can raise unread attention when work ends. A cancel,
 pause, stall, or deletion alone does not raise completion attention.
+A pipeline that ends while its stored source is idle rings its end once, keyed
+by its record. The source can be idle because the pipeline was stalled, or
+because its working write never reached storage (the backend remembers which
+environments it confirmed working). When the source did reach working, the
+working-to-idle edge rings instead, so an end never rings twice.
 
 On a debounced pipeline change, the backend reads the changed record and
 reconciles its previous and current environments. A changed record with agents

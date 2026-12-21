@@ -599,17 +599,16 @@ test("resource exclusion, queue bounds, cancellation and frozen budgets", () => 
   scheduler.release(first);
 });
 
-test("forced admission bypasses worker and memory budgets while preserving exclusive resources", () => {
+test("forced admission bypasses worker and memory budgets and exclusive resource conflicts", () => {
   const { scheduler, request } = fixture();
   const holder = scheduler.enqueue({ ...request, resources: ["simulator"] });
   const exclusive = scheduler.enqueue({ ...request, resources: ["simulator"] });
-  expect(scheduler.forceAdmit(exclusive)).toBe(false);
   expect(scheduler.poll(exclusive)).toMatchObject({
     state: "queued",
     blockedOn: ["simulator"],
     queueReason: expect.stringContaining("exclusive resource"),
   });
-  const forced = scheduler.enqueue({ ...request });
+  const forced = scheduler.enqueue({ ...request, resources: ["simulator"] });
   expect(scheduler.poll(forced).state).toBe("queued");
   expect(scheduler.forceAdmit(forced)).toBe(true);
   expect(scheduler.poll(forced)).toMatchObject({
@@ -621,7 +620,7 @@ test("forced admission bypasses worker and memory budgets while preserving exclu
   expect(scheduler.forceAdmit("unknown")).toBe(false);
   scheduler.release(holder);
   // The forced job still holds its reservation and blocks later admission.
-  expect(scheduler.poll(exclusive).state).toBe("queued");
+  expect(scheduler.poll(exclusive).blockedOn).toEqual(["simulator"]);
   scheduler.release(forced);
   expect(scheduler.poll(exclusive).state).toBe("running");
   scheduler.release(exclusive);

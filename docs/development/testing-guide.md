@@ -2092,6 +2092,9 @@ SQLite queue is shared by local worktrees, repositories, agent platforms, and
 terminals for the same OS user. Transactions own admission; no UI or central
 daemon must remain mounted or connected.
 
+The following limits govern automatic admission. The review table’s Run button
+can override them for one queued command as described below.
+
 Aggregate groups reserve a fixed worker count and memory for as long as they
 run (unless adaptive reservation is switched on, below). Worktrees
 take fair turns, with FIFO ordering within a worktree. When the next eligible
@@ -2315,16 +2318,18 @@ skipped, and every other command continues, so the run still completes and its
 partial evidence is packaged for review.
 
 A command shown as "waiting for capacity" also has a run button in its row
-(`run_review_validation_command_now`). Run can override the review's local
-command budget and the host's worker and estimated memory budgets. Workspace
-and host resource locks and prerequisites still apply. A conflicting resource
-leaves the command queued with its existing queue reason. An early start keeps
-its scheduler reservation and counts against later admissions.
+(`run_review_validation_command_now`). Run starts the selected command even
+when the review has no free slots, the host worker or memory budget is full,
+or another job holds a shared workspace or host resource. Commands that use
+the same files, ports or services may then interfere with each other. The
+other job keeps running. Both reservations count against later automatic
+admissions. Prerequisites still apply.
 
 Run writes a short-lived request beside the command's scheduler channel
-(`scheduler-<n>.json.run-now-v2`). If a cooperative suite is already waiting
-inside its own scheduler, its runner can use that request to admit one group
-at its current queue wait. Subsequent groups use normal admission. A runner
+(`scheduler-<n>.json.run-now-v2`). A cooperative suite can use a startup
+request for its first group while the request is valid. A click while the
+suite is already waiting admits one group at that queue wait. Subsequent
+groups use normal admission. A runner
 with an older scheduler channel reports that Run is unavailable and continues
 waiting on normal admission.
 
@@ -2346,7 +2351,7 @@ so every worktree of the repository benefits. The validation table shows each
 command's average cores and the slots it held, which is how to spot commands
 that reserve more than they use.
 
-Slots are elastic. A request carries a floor (`minWorkers` in a profile, or a
+Under automatic admission, slots are elastic. A request carries a floor (`minWorkers` in a profile, or a
 quarter of its size by default) and starts with whatever is free above that
 floor instead of waiting for its whole estimate. Memory and exclusive resources
 are not elastic and must fit whole. Later jobs may backfill around a blocked
@@ -2433,8 +2438,8 @@ a generous first-publish window before it is considered stalled; staleness is
 then measured from its last successful read, not from spawn. A missing or stale
 cooperative heartbeat makes validation incomplete.
 Declared exclusive resources also reach those groups: constituents of one
-command may share them internally, but another command cannot use them while
-an owning group is running.
+command may share them internally, but another command waits while an owning
+group is running unless the user selects Run.
 
 Discovery must use selected entries verbatim as separate commands, choosing the
 smallest non-overlapping set that satisfies the repository requirements. An

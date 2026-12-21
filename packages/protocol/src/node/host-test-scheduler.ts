@@ -4,7 +4,7 @@
  */
 export const VALIDATION_RUN_NOW_SUFFIX = ".run-now-v2";
 
-/** Epoch zero targets the worker. Positive epochs target one cooperative queue wait. */
+/** Epoch zero targets command startup, including the first cooperative admission. Positive epochs target one cooperative queue wait. */
 export function hasValidationRunNowRequest(
   fs: typeof import("node:fs"),
   file: string,
@@ -616,7 +616,7 @@ export function createHostTestScheduler(
     },
     /**
      * Admits one of this process's queued jobs now, at the user's request,
-     * bypassing the budget while honouring exclusive resources. It keeps its preferred size,
+     * bypassing budgets and resource conflicts. It keeps its full reservation,
      * so the host may be oversubscribed until it finishes, and it still counts
      * against later admissions like any running job. Returns whether the job
      * is running afterwards.
@@ -629,8 +629,6 @@ export function createHostTestScheduler(
         if (!job) return false;
         if (job.state !== "queued") return job.state === "running";
         const running = all.filter((candidate) => candidate.state !== "queued");
-        if (running.some((candidate) => blockersOn(job, candidate, hasClaim(job, running)).length))
-          return false;
         claimCohort(job, running);
         db.query("UPDATE jobs SET state='running', admitted=? WHERE id=?").run(Date.now(), id);
         const served = db

@@ -50,13 +50,16 @@ test("waiting for a shared workspace resource is reported as queue time with its
   expect(done.results[1]!.queueReason).toBeUndefined();
 });
 
-test("Run preserves shared workspace resources and rejects a pending dependent", async () => {
+test("Run overrides shared workspace resources and rejects a pending dependent", async () => {
   const { root, run } = await fixture([
     command("build", "while [ ! -f .orkestrator/release-build ]; do sleep 0.05; done", {
       resources: ["dist"],
       timeoutMs: 20_000,
     }),
-    command("check", "touch .orkestrator/check-ran", { resources: ["dist"] }),
+    command("check", "until [ -f .orkestrator/release-build ]; do sleep 0.05; done", {
+      resources: ["dist"],
+      timeoutMs: 20_000,
+    }),
     command("after-check", "exit 0", { dependsOn: ["check"] }),
   ]);
   await control(root, run, "start");
@@ -66,22 +69,19 @@ test("Run preserves shared workspace resources and rejects a pending dependent",
     (next) => next.results[0]?.status === "running" && next.results[1]?.status === "queued",
     5000,
   );
-  await expect(control(root, run, "run-now", {}, "check")).rejects.toThrow("exclusive resource");
+  const started = await control(root, run, "run-now", {}, "check");
+  expect(started.results.map((result) => result.status)).toEqual(["running", "running", "pending"]);
+  expect(started.results[1]!.queueReason).toBeUndefined();
   await expect(control(root, run, "run-now", {}, "after-check")).rejects.toThrow(
     "once the command is waiting for capacity",
   );
-  const waiting = await control(root, run, "status");
-  expect(waiting.results.map((result) => result.status)).toEqual(["running", "queued", "pending"]);
-  expect(waiting.results[1]!.queueReason).toContain("Waiting for build");
-  for (const index of [1, 2]) {
-    const marker = path.join(
-      root,
-      ".orkestrator/review-artifacts",
-      run.id,
-      "scheduler-" + index + ".json" + VALIDATION_RUN_NOW_SUFFIX,
-    );
-    expect(await Bun.file(marker).exists()).toBe(false);
-  }
+  const marker = path.join(
+    root,
+    ".orkestrator/review-artifacts",
+    run.id,
+    "scheduler-2.json" + VALIDATION_RUN_NOW_SUFFIX,
+  );
+  expect(await Bun.file(marker).exists()).toBe(false);
   await writeFile(path.join(root, ".orkestrator", "release-build"), "");
   const done = await completed(root, run);
   expect(done.results.map((r) => r.status)).toEqual(["passed", "passed", "passed"]);
@@ -176,101 +176,114 @@ test("waiting for the local command budget reports queue time and clears its rea
   expect(done.results[2]!.queueReason).toBeUndefined();
 }, 15000);
 
-test("cooperative queue time preserves an earlier local resource wait", async () => {
-  const { root, run, git } = await cooperativeFixture(
-    [
-      command("build", "until [ -f .orkestrator/release-local ]; do sleep 0.02; done", {
-        resources: ["dist"],
-        timeoutMs: 10000,
-      }),
-      command("check", "bun cooperative.ts", {
-        resources: ["dist", "host:cooperative-gate"],
-        timeoutMs: 1000,
-      }),
-    ],
-    {
-      "cooperative.ts": `import { createTestAdmission } from __MODULE__;
+test.each(["local", "host"])(
+  "Run overrides a cooperative %s resource wait",
+  async (queue) => {
+    const { root, run, git } = await cooperativeFixture(
+      [
+        command("build", "until [ -f .orkestrator/release-local ]; do sleep 0.02; done", {
+          resources: ["dist"],
+          timeoutMs: 10000,
+        }),
+        command("check", "bun cooperative.ts", {
+          resources: ["dist", "host:cooperative-gate"],
+          timeoutMs: 1000,
+        }),
+      ],
+      {
+        "cooperative.ts": `import { createTestAdmission } from __MODULE__;
 const admission = createTestAdmission(import.meta.dir, process.env, console.log);
 const result = await admission.run({ name: "fixture", command: "unused", args: [], workers: 1 }, async () => ({ status: 0 }));
 admission.close(); process.exitCode = result.status ?? 1;`,
-    },
-  );
-  // The build must fit beside the external blocker even on a small-memory
-  // host; only the cooperative command should wait on that blocker.
-  await writeFile(
-    path.join(root, ".orkestrator-test-scheduler.json"),
-    JSON.stringify({
-      version: 1,
-      cooperativeCommands: ["bun cooperative.ts"],
-      commandProfiles: {
-        [run.plan.commands[0]!.command]: { workers: 1, memoryMiB: 64 },
       },
-    }),
-  );
-  git("add", ".");
-  git("commit", "-m", "bounded build reservation");
-  run.plan.headRef = git("rev-parse", "HEAD");
-  const scheduler = createHostTestScheduler({
-    directory: path.join(root, ".orkestrator", "scheduler"),
-    workers: 8,
-    memoryMiB: 8192,
-  });
-  const blocker = scheduler.enqueue({
-    owner: "b".repeat(64),
-    workers: 1,
-    memoryMiB: 1,
-    resources: scheduler.resources(scheduler.owner(root), ["host:cooperative-gate"]),
-  });
-  try {
-    await control(root, run, "start");
-    const localWait = await observeUntil(
-      root,
-      run,
-      (next) =>
-        next.results[0]?.status === "running" &&
-        next.results[1]?.status === "queued" &&
-        next.results[1].queueReason?.includes("Waiting for build") === true &&
-        next.results[1].queuedMs! >= 100,
-      5000,
     );
-    await writeFile(path.join(root, ".orkestrator/release-local"), "release");
-    const hostWait = await observeUntil(
-      root,
-      run,
-      (next) =>
-        next.results[0]?.status === "passed" &&
-        next.results[1]?.status === "queued" &&
-        next.results[1].queueReason?.includes("exclusive resource") === true &&
-        next.results[1].queuedMs! >= localWait.results[1]!.queuedMs! + 100,
-      5000,
+    // The build must fit beside the external blocker even on a small-memory
+    // host; only the cooperative command should wait on that blocker.
+    await writeFile(
+      path.join(root, ".orkestrator-test-scheduler.json"),
+      JSON.stringify({
+        version: 1,
+        cooperativeCommands: ["bun cooperative.ts"],
+        commandProfiles: {
+          [run.plan.commands[0]!.command]: { workers: 1, memoryMiB: 64 },
+        },
+      }),
     );
-    expect(hostWait.results[1]!.durationMs).toBe(0);
-    await expect(control(root, run, "run-now", {}, "check")).rejects.toThrow("exclusive resource");
-    expect((await control(root, run, "status")).results[1]).toMatchObject({
-      status: "queued",
-      queueReason: expect.stringContaining("exclusive resource"),
+    git("add", ".");
+    git("commit", "-m", "bounded build reservation");
+    run.plan.headRef = git("rev-parse", "HEAD");
+    const scheduler = createHostTestScheduler({
+      directory: path.join(root, ".orkestrator", "scheduler"),
+      workers: 8,
+      memoryMiB: 8192,
     });
-    scheduler.release(blocker);
-    const done = await completed(root, run);
-    const projection = JSON.parse(
-      await readFile(
-        path.join(root, ".orkestrator/review-artifacts", run.id, "scheduler-1.json"),
-        "utf8",
-      ),
-    ) as { queuedMs: number; executionMs: number };
-    expect(done.results.map((result) => result.status)).toEqual(["passed", "passed"]);
-    expect(projection.queuedMs).toBeGreaterThan(0);
-    expect(done.results[1]!.queuedMs).toBeGreaterThanOrEqual(
-      localWait.results[1]!.queuedMs! + projection.queuedMs,
-    );
-    expect(done.results[1]!.durationMs).toBe(projection.executionMs);
-    expect(done.results[1]!.durationMs).toBeLessThan(done.results[1]!.queuedMs!);
-    expect(done.results[1]!.queueReason).toBeUndefined();
-  } finally {
-    scheduler.release(blocker);
-    scheduler.close();
-  }
-}, 15000);
+    const blocker = scheduler.enqueue({
+      owner: "b".repeat(64),
+      workers: 1,
+      memoryMiB: 1,
+      resources: scheduler.resources(scheduler.owner(root), ["host:cooperative-gate"]),
+    });
+    try {
+      await control(root, run, "start");
+      const localWait = await observeUntil(
+        root,
+        run,
+        (next) =>
+          next.results[0]?.status === "running" &&
+          next.results[1]?.status === "queued" &&
+          next.results[1].queueReason?.includes("Waiting for build") === true &&
+          next.results[1].queuedMs! >= 100,
+        5000,
+      );
+      if (queue === "local") {
+        await control(root, run, "run-now", {}, "check");
+        await observeUntil(
+          root,
+          run,
+          (next) => next.results[0]?.status === "running" && next.results[1]?.status === "passed",
+          5000,
+        );
+        expect(scheduler.poll(blocker).state).toBe("running");
+        await writeFile(path.join(root, ".orkestrator/release-local"), "release");
+        await completed(root, run);
+        return;
+      }
+      await writeFile(path.join(root, ".orkestrator/release-local"), "release");
+      const hostWait = await observeUntil(
+        root,
+        run,
+        (next) =>
+          next.results[0]?.status === "passed" &&
+          next.results[1]?.status === "queued" &&
+          next.results[1].queueReason?.includes("exclusive resource") === true &&
+          next.results[1].queuedMs! >= localWait.results[1]!.queuedMs! + 100,
+        5000,
+      );
+      expect(hostWait.results[1]!.durationMs).toBe(0);
+      await control(root, run, "run-now", {}, "check");
+      const done = await completed(root, run);
+      expect(scheduler.poll(blocker).state).toBe("running");
+      const projection = JSON.parse(
+        await readFile(
+          path.join(root, ".orkestrator/review-artifacts", run.id, "scheduler-1.json"),
+          "utf8",
+        ),
+      ) as { queuedMs: number; executionMs: number };
+      expect(done.results.map((result) => result.status)).toEqual(["passed", "passed"]);
+      expect(projection.queuedMs).toBeGreaterThan(0);
+      expect(done.results[1]!.queuedMs).toBeGreaterThanOrEqual(
+        localWait.results[1]!.queuedMs! + projection.queuedMs,
+      );
+      expect(done.results[1]!.durationMs).toBe(projection.executionMs);
+      expect(done.results[1]!.durationMs).toBeLessThan(done.results[1]!.queuedMs!);
+      expect(done.results[1]!.queueReason).toBeUndefined();
+    } finally {
+      scheduler.release(blocker);
+      scheduler.close();
+    }
+  },
+  15000,
+);
 
 test.each(["current", "legacy"] as const)(
   "Run through the worker handles a %s cooperative admission channel",

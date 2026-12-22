@@ -13,6 +13,16 @@ Another machine's workspace now opens directly in the window, in the window's
 own tree, on desktop, in a browser and in the iOS app, instead of in a separate
 workspace view. Its work keeps running when you switch between machines.
 
+## Pending release note: failed service updates restore the database
+
+Include this note in the next release containing ork-1135:
+
+When an update of the standalone service changes the database and the new
+release does not start, the service now goes back to the previous release with
+the database from before the update, and keeps the failed one for seven days. An
+update does not replace the service launcher that is already running, so this
+starts to apply after you install this release and restart the service once.
+
 ## Update channels
 
 Each host chooses the releases it updates to in **Settings → Machines →

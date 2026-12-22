@@ -151,6 +151,23 @@ describe("database snapshots", () => {
     expect(listStorageSnapshots(directory).map((entry) => entry.file)).toEqual([fresh!]);
   });
 
+  test("ages out the databases a rolled-back update left, and nothing else", async () => {
+    const directory = await dataDir();
+    const now = Date.parse("2026-10-20T00:00:00.000Z");
+    const old = "2026-10-12T00-00-00-000Z";
+    const recent = "2026-10-19T00-00-00-000Z";
+    const names = [
+      `orkestrator.sqlite.failed-${old}-2.0.0-beta`,
+      `change-tracking.sqlite.failed-${old}-2.0.0-beta`,
+      `orkestrator.sqlite.failed-${recent}-2.0.0-beta`,
+      "orkestrator.sqlite.failed-by-hand",
+      "orkestrator.sqlite",
+    ];
+    for (const name of names) await fs.writeFile(path.join(directory, name), "x");
+    purgeStorageSnapshots(directory, now);
+    expect((await fs.readdir(directory)).sort()).toEqual(names.slice(2).sort());
+  });
+
   test("an unreadable newest snapshot is replaced", async () => {
     const directory = await dataDir();
     const database = backend(directory);

@@ -741,6 +741,14 @@ export const serviceCommands: CommandSpec[] = [
               ? `${result.rollback.failedVersion} → ${result.rollback.restoredVersion} at ${result.rollback.at}`
               : "none",
           ],
+          ...(result.rollback?.databases ?? []).map((database): [string, string] => [
+            database.file,
+            database.failedCopy
+              ? `${database.outcome} by the rollback; the failed database is ${database.failedCopy}`
+              : database.reason
+                ? `needs manual recovery if ${result.rollback!.restoredVersion} does not start: ${database.reason}`
+                : database.outcome,
+          ]),
         ]),
       };
     },

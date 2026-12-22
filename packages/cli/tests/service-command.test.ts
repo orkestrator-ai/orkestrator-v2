@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, symlink } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import {
   standaloneLayout,
   releaseDirectory,
@@ -197,3 +197,36 @@ test.each(["1.0.0", "2.0.0"])(
     );
   },
 );
+
+test("service status names what a rollback did to the databases", async () => {
+  const box = await createSandbox();
+  sandboxes.push(box);
+  const dataDir = path.join(box.root, "data");
+  const layout = standaloneLayout(dataDir);
+  await mkdir(layout.root, { recursive: true });
+  const failedCopy = path.join(dataDir, "orkestrator.sqlite.failed-2026-12-01T00-00-00-000Z-2.0.0");
+  await writeFile(
+    layout.stateFile,
+    JSON.stringify({
+      version: 1,
+      rollback: {
+        failedVersion: "2.0.0",
+        restoredVersion: "1.0.0",
+        at: "2026-12-01T00:00:00.000Z",
+        databases: [
+          { file: "orkestrator.sqlite", outcome: "restored", failedCopy },
+          {
+            file: "change-tracking.sqlite",
+            outcome: "manual",
+            needed: true,
+            reason: "no usable snapshot",
+          },
+        ],
+      },
+    }),
+  );
+  const result = await box.run(["service", "status", "--data-dir", dataDir]);
+  expect(result.code).toBe(0);
+  expect(result.out).toContain(`restored by the rollback; the failed database is ${failedCopy}`);
+  expect(result.out).toContain("needs manual recovery if 1.0.0 does not start: no usable snapshot");
+});

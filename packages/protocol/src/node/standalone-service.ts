@@ -13,6 +13,8 @@
  *     service.json                   active and rollback runtimes and arguments
  *     desktop-service                explicit Electron opt-in, removed on uninstall
  *     launcher-state.json            boot attempts, boot failures, rollback evidence
+ *     database-recovery.json         launcher only: what a rollback needs to restore the
+ *                                    databases, until a release is ready
  *     restart-requested              the backend exited to be restarted
  *     .activation-lock/              held while an install or update activates
  *     launcher.js                    the launcher, copied from the release
@@ -108,6 +110,26 @@ export interface StandaloneServiceConfig extends ServiceBun {
   installedAt: string;
 }
 
+/**
+ * What a rollback did to a database whose schema the failed release changed.
+ * A database it left untouched is not listed.
+ */
+export interface RollbackDatabase {
+  file: string;
+  /**
+   * `restored` from its pre-migration snapshot, `removed` because it did not
+   * exist before the update, `unchanged` when it was already replaced by hand,
+   * or left for `manual` recovery.
+   */
+  outcome: "restored" | "removed" | "unchanged" | "manual";
+  /** Where the failed database is kept, when it was replaced. */
+  failedCopy?: string;
+  /** Why it needs manual recovery. */
+  reason?: string;
+  /** False when the launcher could not tell whether the restored release needs it. */
+  needed?: boolean;
+}
+
 export interface LauncherState {
   version: 1;
   /** Install whose boot attempts are recorded. */
@@ -122,6 +144,7 @@ export interface LauncherState {
     restoredVersion: string;
     at: string;
     installGeneration?: string;
+    databases?: RollbackDatabase[];
   } | null;
   /** Boots of one release that this launcher saw exit before readiness, in a row. */
   bootFailure: { version: string; exits: number; at: string; installGeneration?: string } | null;

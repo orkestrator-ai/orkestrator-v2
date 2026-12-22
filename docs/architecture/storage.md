@@ -864,7 +864,17 @@ and its own, daily, best-effort copies (below):
   evidence bodies), so a restored ledger can name bodies that are gone;
   readers report those as expired, as they do for a pruned body.
 
-Restore: stop the app, replace `orkestrator.sqlite` with an `hourly-` or
+A service update that migrates a database and never becomes ready is rolled
+back by the service launcher, which restores the matching pre-migration snapshot
+itself and keeps the failed database as `<file>.failed-<time>-<version>` in the
+data directory. What that restores, what can be lost, when it needs a person and
+why a launcher that is already running does not do it yet are in
+[host-updates.md](host-updates.md#rollback-and-the-databases).
+`purgeStorageSnapshots` deletes those failed databases after the same seven
+days. The launcher repeats the snapshot names, so change them in both places.
+
+Restore by hand: stop the app (`orkestrator service` hosts: stop the unit),
+replace `orkestrator.sqlite` with an `hourly-` or
 `pre-migration-` snapshot and delete `orkestrator.sqlite-wal` and `-shm`. The
 ledger restores the same way and independently: `change-tracking.sqlite` from
 a `change-tracking-` snapshot, deleting its `-wal` and `-shm`. Nothing joins or

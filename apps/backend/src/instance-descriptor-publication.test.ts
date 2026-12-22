@@ -95,3 +95,35 @@ test.each([false, true])(
     }
   },
 );
+
+test("what must precede readiness is done once, and before the descriptor is written", async () => {
+  const steps: string[] = [];
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  let ready = false;
+  const publication = createInstanceDescriptorPublication({
+    subscribe: () => () => undefined,
+    snapshot: () => (ready ? ({} as Parameters<typeof publishInstanceDescriptor>[0]) : null),
+    beforeFirstPublish: async () => {
+      steps.push("before");
+      entered.resolve();
+      await release.promise;
+    },
+    publish: async () => {
+      steps.push("publish");
+      return async () => undefined;
+    },
+    onError: () => undefined,
+  });
+  await publication.refresh();
+  expect(steps).toEqual([]);
+  ready = true;
+  const first = publication.refresh();
+  await entered.promise;
+  expect(steps).toEqual(["before"]);
+  release.resolve();
+  await first;
+  await publication.refresh();
+  expect(steps).toEqual(["before", "publish", "publish"]);
+  await publication.close();
+});

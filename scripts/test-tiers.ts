@@ -231,6 +231,9 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "tests/cli-packaged-backend.test.ts",
     "tests/client-waits.test.ts",
     "tests/launcher.test.ts",
+    // Boots the real launcher and databases, once per interruption point.
+    "tests/launcher-database.test.ts",
+    "tests/launcher-database-faults.test.ts",
   ],
   "packages/protocol": [
     ...LIVE_PATTERNS,

@@ -1,8 +1,7 @@
 import { ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
-import { LOG_LEVELS, type LogLevel } from "@/lib/logger";
-import { logDetailAreas } from "@orkestrator/protocol/log-detail-areas";
+import type { LogLevel } from "@/lib/logger";
 import {
   logDetailIsRaised,
   parseLogDetail,
@@ -10,6 +9,8 @@ import {
   type LogDetail,
 } from "@orkestrator/protocol/log-policy";
 
+import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Label } from "@/components/ui/label";
 import {
@@ -19,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
@@ -28,45 +30,30 @@ import {
   logDetailForPreset,
   matchingLogDetailPreset,
 } from "./log-detail-presets";
+import { INHERIT, LogLevelSelect } from "./LogLevelSelect";
 import { SettingsSectionHeader } from "./SettingsPageLayout";
 
-const LEVEL_LABELS: Readonly<Record<LogLevel, string>> = {
-  error: "Errors",
-  warn: "Warnings",
-  info: "Info",
-  debug: "Debug",
-  trace: "Trace",
-};
+const LogDetailAreaList = lazyWithPreload(
+  async () => (await import("./LogDetailAreaList")).LogDetailAreaList,
+);
 
-const INHERIT = "inherit";
-
-function LevelSelect({
-  id,
-  label,
-  value,
-  inherit,
-  onChange,
-}: {
-  id?: string;
-  label: string;
-  value: LogLevel | typeof INHERIT;
-  inherit?: string;
-  onChange: (value: LogLevel | typeof INHERIT) => void;
-}) {
+function AreaListSkeleton() {
   return (
-    <Select value={value} onValueChange={(next) => onChange(next as LogLevel | typeof INHERIT)}>
-      <SelectTrigger id={id} aria-label={label} className="w-40">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {inherit ? <SelectItem value={INHERIT}>{inherit}</SelectItem> : null}
-        {LOG_LEVELS.map((level) => (
-          <SelectItem key={level} value={level}>
-            {LEVEL_LABELS[level]}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <div
+      role="status"
+      aria-label="Loading levels by area"
+      className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900/40 divide-y divide-zinc-800"
+    >
+      {Array.from({ length: 6 }, (_, index) => (
+        <div key={index} className="flex items-center justify-between gap-4 p-3">
+          <div className="min-w-0 flex-1 space-y-2">
+            <Skeleton className="h-3 w-32" />
+            <Skeleton className="h-3 w-3/5" />
+          </div>
+          <Skeleton className="h-9 w-40 shrink-0" />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -159,7 +146,6 @@ export function LogDetailSettings({
   expirySupported?: boolean;
   onKeepRaisedChange?: (keep: boolean) => void;
 }) {
-  const areas = useMemo(() => logDetailAreas(), []);
   const preset = matchingLogDetailPreset(value);
   const overrideCount = Object.keys(value.areaLevels).length;
   const [areasOpen, setAreasOpen] = useState(overrideCount > 0);
@@ -212,7 +198,7 @@ export function LogDetailSettings({
         <Label htmlFor="log-detail-level" className="text-sm">
           Default level
         </Label>
-        <LevelSelect
+        <LogLevelSelect
           id="log-detail-level"
           label="Default log level"
           value={value.level}
@@ -228,27 +214,12 @@ export function LogDetailSettings({
           {overrideCount > 0 ? <span>({overrideCount} set)</span> : null}
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <ul className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900/40 divide-y divide-zinc-800">
-            {areas.map(({ area, description }) => (
-              <li
-                key={area}
-                className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
-              >
-                <div className="min-w-0">
-                  <p className="font-mono text-xs text-foreground">{area}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{description}</p>
-                </div>
-                <div className="shrink-0">
-                  <LevelSelect
-                    label={`Log level for ${area}`}
-                    value={value.areaLevels[area] ?? INHERIT}
-                    inherit="Inherit"
-                    onChange={(level) => setAreaLevel(area, level)}
-                  />
-                </div>
-              </li>
-            ))}
-          </ul>
+          <LazyLoadBoundary
+            loadingFallback={<AreaListSkeleton />}
+            renderError={(details) => <LazyLoadInlineErrorFallback {...details} inFlow />}
+          >
+            <LogDetailAreaList areaLevels={value.areaLevels} onChange={setAreaLevel} />
+          </LazyLoadBoundary>
         </CollapsibleContent>
       </Collapsible>
       <ExpiryNotice

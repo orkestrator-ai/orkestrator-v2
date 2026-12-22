@@ -36,7 +36,11 @@ import { createInstanceDescriptorPublication } from "./instance-descriptor-publi
 import { PUBLIC_API_SCHEMA_VERSION } from "@orkestrator/protocol/public-api";
 import { leaseActivatedToolchainSet } from "@orkestrator/toolchain/manager";
 import path from "node:path";
-import { readLauncherState, standaloneLayout } from "@orkestrator/protocol/node/standalone-service";
+import {
+  readLauncherState,
+  recordBackendServed,
+  standaloneLayout,
+} from "@orkestrator/protocol/node/standalone-service";
 import { createStandaloneUpdater } from "./host-standalone-updater.js";
 import { createUpdateHelperLink } from "./portable-worker/helper.js";
 import { loadAgentTestHostCursorApiKey } from "./core/agent-test-cursor-credential.js";
@@ -398,6 +402,12 @@ await lifetime.start(
       onError: (error) => {
         log.warn("instance.republish-failed", { error: formatLogError(error) });
       },
+      // The backend is serving by now, so a failure here must not hide that by
+      // holding readiness back: the launcher normally sees the descriptor too.
+      beforeFirstPublish: () =>
+        recordBackendServed(options.dataDir, APP_VERSION).catch((error: unknown) => {
+          log.warn("instance.served-marker-failed", { error: formatLogError(error) });
+        }),
     });
     instancePublication = descriptor;
 

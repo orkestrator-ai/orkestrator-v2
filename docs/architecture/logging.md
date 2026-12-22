@@ -211,6 +211,8 @@ vocabulary are separate modules:
   logs without pulling in the vocabulary.
 - `log-detail-areas.ts` holds `logDetailAreas()`, the list the log-detail settings
   show, which needs every area. `log-policy.ts` no longer imports the vocabulary.
+  Only `LogDetailAreaList.tsx` imports it, loaded when **Levels by area** opens, so
+  the idle Settings preload does not carry the vocabulary.
 
 ### The renderer's vocabulary
 

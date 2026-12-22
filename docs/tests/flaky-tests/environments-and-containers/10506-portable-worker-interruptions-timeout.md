@@ -24,6 +24,28 @@ in 32.8 s and 32.0 s.
 A second `mise run test:full` on the same host and base, later that day, timed
 out the same case at 60,153 ms with the same group counts.
 
+## Recurrence (2026-12-22, Linux)
+
+Linux x64, merge base `8ae5a2a96`, branch commit `dd54e3c6d`, which does not
+touch the test, its scripts or `worker.sh`. `mise run test:full` on a host other
+worktrees were also using (load average 22 at the start) timed out three cases
+of this file at the 60 s limit in the contention-sensitive root group:
+
+- `ork-worker works against a fake engine: updates` (60,089 ms)
+- `ork-worker works against a fake engine under bash: interruptions-before` (60,144 ms)
+- `ork-worker works against a fake engine under bash: helper` (60,136 ms); its
+  last lines were passing checks, then `FAILED: stopped by a signal, such as at
+  the time limit`.
+
+The group's counts were 146 pass, 3 fail, 11 skip across 6 files. The runner then
+ran the owning file alone and it passed in 259.2 s. So the timeout is not
+limited to the interruption parts.
+
+A second `mise run test:full` 35 minutes later (branch commit `f525ec35e`)
+timed out the same three cases (60,074, 60,146 and 60,159 ms) with the same group
+counts, and the owning file then passed alone in 137.3 s. The same cases failing
+twice suggests the group reproduces it on this host.
+
 ## Hypothesis
 
 Load, not a hang. The part runs ten scenarios at once, each killing and

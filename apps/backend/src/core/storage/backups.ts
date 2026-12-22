@@ -52,7 +52,13 @@ const log = createLogger("storage");
  * a restored ledger can name bodies that are gone; readers report those as
  * expired.
  *
- * Every snapshot older than {@link MAX_BACKUP_AGE_MS} is deleted regardless.
+ * The service launcher restores a pre-migration snapshot when a failed update
+ * rolls back (`packages/cli/bin/orkestrator-launcher.js`, which repeats the
+ * snapshot names), and keeps the failed database in the data directory as
+ * `<file>.failed-<stamp>-<version>`.
+ *
+ * Every snapshot and failed database older than {@link MAX_BACKUP_AGE_MS} is
+ * deleted regardless.
  * That bound is also the privacy cost: content deleted from the live database
  * can survive in a snapshot until it ages out.
  *
@@ -132,6 +138,9 @@ const SNAPSHOT =
 /** `.<name>.<pid>.tmp`, and the journal, WAL and shared memory SQLite puts beside it. */
 const TEMPORARY =
   /^\.(?:hourly|pre-migration-v\d+|change-tracking-daily|change-tracking-pre-migration-v\d+)-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.(\d+)\.tmp(?:-journal|-wal|-shm)?$/;
+/** A database the launcher replaced when it rolled a failed update back. */
+const FAILED_UPDATE_DATABASE =
+  /^(?:orkestrator|change-tracking)\.sqlite\.failed-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)-/;
 const TEMPORARY_SIDECARS = ["-journal", "-wal", "-shm"] as const;
 
 function stampOf(now: number): string {
@@ -814,6 +823,27 @@ export function purgeStorageSnapshots(dataDir: string, now = Date.now()): void {
   for (const entry of snapshots) {
     if (!kept.has(entry) || now - entry.takenAt > MAX_BACKUP_AGE_MS) {
       fs.rmSync(entry.file, { force: true });
+    }
+  }
+  purgeFailedUpdateDatabases(dataDir, now);
+}
+
+/** Applies the snapshots' age bound to databases kept after a failed update. Never throws. */
+function purgeFailedUpdateDatabases(dataDir: string, now: number): void {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dataDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const stamp = FAILED_UPDATE_DATABASE.exec(entry.name)?.[1];
+    if (!stamp || !entry.isFile() || now - timeOfStamp(stamp) <= MAX_BACKUP_AGE_MS) continue;
+    try {
+      fs.rmSync(path.join(dataDir, entry.name), { force: true });
+    } catch (error) {
+      // Runs before a migration, which a leftover must not stop.
+      log.warn("snapshot.failed-database-purge-failed", { error: formatLogError(error) });
     }
   }
 }

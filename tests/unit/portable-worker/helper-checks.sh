@@ -228,6 +228,10 @@ asleep
 lacks calls 'pull '
 rm "$config/lock"
 await reported one ready
+# Its step is over once it asks the worker at length again. Until then it
+# rightly clears a lock in its own name.
+: >calls
+await grep -qF 'worker-helper 20 ' calls
 ln -s "helper.$(helper_id).x" "$config/lock"
 if "$command" update >output 2>&1; then abort 'the host ignored the lock of the helper'; fi
 has output 'The update helper is working on this worker.'
@@ -314,6 +318,8 @@ await reported one ready
 ask one yes
 await reported one succeeded
 await grep -qF 'does not work here. Keeping the current one.' helper-log
+# It says so while it still holds the lock.
+await one_helper 1
 [ "$(helper_id)" = "$old" ] || abort 'a broken helper took over'
 # This installer also puts a plain file in place of the link.
 sh "$installer" >output 2>&1

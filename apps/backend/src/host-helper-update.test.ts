@@ -26,13 +26,17 @@ type Request = NonNullable<HelperStatus["request"]>;
 
 /** The helper on the Docker host, as the backend sees it. */
 function fakeHelper() {
-  const state: { request: Request | null; on: boolean; asked: string[] } = {
+  const state: { request: Request | null; on: boolean; asked: string[]; reads: number } = {
     request: null,
     on: true,
     asked: [],
+    reads: 0,
   };
   const link: UpdateHelperLink = {
-    status: () => (state.on ? { request: state.request } : null),
+    status: () => {
+      state.reads += 1;
+      return state.on ? { request: state.request } : null;
+    },
     ask: (id, restart) => void state.asked.push(`${id} ${restart ? "yes" : "no"}`),
     clear: () => void state.asked.push("cleared"),
     reading: () => ({ containerVersion: "2.43.0-beta", helper: state.on }),
@@ -40,7 +44,12 @@ function fakeHelper() {
   const says = (id: string, answer: Partial<Request> & Pick<Request, "state">) => {
     state.request = { id, version: null, message: null, ...answer };
   };
-  return { state, link, says };
+  /** Until the backend has read the current report and gone on to read it again. */
+  const seen = () => {
+    const from = state.reads;
+    return until(() => state.reads >= from + 3);
+  };
+  return { state, link, says, seen };
 }
 
 async function backend(
@@ -114,7 +123,7 @@ test("the job prepares, restarts the worker and settles in the backend that come
   helper.says(job.id, { state: "preparing" });
   await until(() => first.service.job(job.id)?.state === "downloading");
   // Nothing may restart before the helper has checked the new worker.
-  await Bun.sleep(40);
+  await helper.seen();
   expect(helper.state.asked).not.toContain(`${job.id} yes`);
   helper.says(job.id, { state: "ready", version: "2.43.1-beta" });
   await until(() => helper.state.asked.includes(`${job.id} yes`));
@@ -133,7 +142,7 @@ test("the job prepares, restarts the worker and settles in the backend that come
   // The update is not done while the helper can still go back.
   expect(second.service.job(job.id)?.state).toBe("restarting");
   helper.says(job.id, { state: "finishing", version: "2.43.1-beta" });
-  await Bun.sleep(20);
+  await helper.seen();
   expect(second.service.job(job.id)?.state).toBe("restarting");
   helper.says(job.id, {
     state: "succeeded",
@@ -185,8 +194,8 @@ test("a cancel while waiting for idle withdraws the request and replaces nothing
   helper.says(job.id, { state: "ready", version: "2.43.1-beta" });
   await until(() => service.job(job.id)?.state === "waiting-for-idle");
   service.cancelUpdate(job.id);
+  // Withdrawing is the last thing the updater does for a job.
   await until(() => helper.state.asked.at(-1) === "cleared");
-  await Bun.sleep(40);
   expect(helper.state.asked).not.toContain(`${job.id} yes`);
   expect(service.job(job.id)?.state).toBe("cancelled");
 });

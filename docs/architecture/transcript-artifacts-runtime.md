@@ -1094,7 +1094,9 @@ out. The control serves the same bytes with the same CSP and no
 | Firefox 162.0.1 | STUN and TURN over TCP reached from all three frames; no TURN over TLS connection to loopback | the same |
 | WebKit 27.2 | all 9 reached | all 9 reached |
 
-The probe answered yes in Chromium only, matching what the pages did. Lanes 2 and 3 had
+The probe answered yes in Chromium only, matching what the pages did in the same
+test. It answered no in every engine when the block's header was missing, and
+where the page could not observe reports. Lanes 2 and 3 had
 controls that expected a page framed without the shell to navigate itself; the
 header now stops that in Chromium, so those controls serve the document's own CSP
 without the header and must still reach the sink.
@@ -1102,12 +1104,20 @@ without the header and must still reach the sink.
 `packaged-security-electron.spec.ts` ran the same nine attempts in the
 packaged app's `file:` window (Chromium 156.0.8078.159): without the block TURN over
 TCP and over TLS were reached from all three frames and STUN from none
-(`restrictRendererWebRtc`); with it, none of the nine. A page beside the one
-that tried kept running each time, a page opened afterwards ran, and the window still
+(`restrictRendererWebRtc`); with it, none of the nine. The page that tried from its own document kept running
+and said it had tried; the process of a page whose child or nested frame tried
+ended. Each of the three ran again when opened again. A page beside the one
+that tried kept running each time, and the window still
 loaded an image, a request and a WebSocket from another origin on this machine.
 `artifact-host-electron.spec.ts` ran them in the movable host: none was reached with or
-without the block, because of that host's proxy, and a page that adds a
-frame is ended as `navigation-blocked`.
+without the block, because of that host's proxy. The page itself tried and kept running,
+and a page that adds a frame was ended as `navigation-blocked`
+(`nested-frame-navigation`) before that frame could try.
+`service-preview-electron.spec.ts` checks an in-app browser tab: its request and
+WebSocket worked before, during and after a blocked page ran in the same window.
+
+`e2e/InteractiveArtifact.spec.ts` ran in all three engines. CI runs it in
+Chromium and WebKit. The cases that hang a page or end its process need Chromium.
 
 Not run: Linux and Windows desktop builds, released Firefox and Safari, and
 mobile browsers.

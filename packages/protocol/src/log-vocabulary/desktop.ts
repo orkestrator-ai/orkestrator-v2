@@ -204,6 +204,10 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "catalogue.legacy-read-failed": "The previous connection list could not be read to migrate.",
       "catalogue.restored-from-backup": "The device catalogue was unreadable; the backup was used.",
       "restore.failed": "The previous remote connection could not be restored; using Local.",
+      "remote-access.key-not-saved":
+        "The Remote access controller key could not be read or saved, so this run uses a new key.",
+      "remote-access.key-store-timeout":
+        "The credential store did not answer for the Remote access controller key, so this run uses a new key.",
       "secure-storage.waiting": "Startup is waiting on an operating system keychain prompt.",
     },
   },

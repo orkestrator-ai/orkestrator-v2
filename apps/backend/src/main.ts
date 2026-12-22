@@ -18,6 +18,7 @@ import {
   gatewayAllowsNonTailscaleBind,
   gatewayBindAddress,
 } from "./gateway-bind-policy.js";
+import { readControllerKey } from "./controller-key-input.js";
 import { createManagedWebClient } from "./managed-web-client.js";
 import { assertSupportedPlatform, parseOptions } from "./options.js";
 import { createBackendExitHandler } from "./shutdown.js";
@@ -142,6 +143,9 @@ process.on("SIGTERM", () => stop("SIGTERM"));
 // Also cover an explicit process exit on an early startup failure.
 process.once("exit", abortPathDiscovery);
 
+// Started here so the variable is gone before anything is spawned.
+const controllerKey = readControllerKey(process.stdin);
+
 // PATH discovery overlaps ownership and toolchain lease setup.
 const pathReady = fixPath({ signal: pathAbort.signal }).finally(() => {
   process.removeListener("exit", abortPathDiscovery);
@@ -224,7 +228,9 @@ await lifetime.start(
           options.tailscaleServePort,
         )
       : null;
+    const shellSigner = yield* Effect.promise(() => controllerKey);
     const backend = new OrkestratorBackend({
+      ...(shellSigner ? { nodeShellSigner: shellSigner } : {}),
       dataDir: options.dataDir,
       applicationLogging: standaloneLogging,
       toolchainBinDir: options.toolchainBinDir,

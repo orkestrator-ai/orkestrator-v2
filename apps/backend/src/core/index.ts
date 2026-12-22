@@ -668,6 +668,8 @@ export class OrkestratorBackend {
     transcriptArtifactRuntime?: boolean;
     /** `--command-node`: command-node registration is always enabled. */
     commandNode?: boolean;
+    /** The controller key pair the desktop keeps; absent, one is made per process. */
+    nodeShellSigner?: NodeServiceOptions["shellSigner"];
     /** Test seam: node links (fetch, SSH, timers). */
     nodeLinks?: Pick<NodeServiceOptions, "fetchImpl" | "createSsh" | "timers" | "heartbeatMs">;
   }) {
@@ -1089,6 +1091,7 @@ export class OrkestratorBackend {
       emit,
       forceRegistration: options.commandNode === true,
       portable: portableWorker(),
+      ...(options.nodeShellSigner ? { shellSigner: options.nodeShellSigner } : {}),
       resolveGitHub: async () =>
         resolveGitHubTokenStrict((await storage.loadConfig()).global, this.runtime.gitHubCli),
       clearWorkerGitHub: (onlyIf) => this.applyWorkerGitHub(null, false, { onlyIf }),

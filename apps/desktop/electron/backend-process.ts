@@ -1,10 +1,12 @@
 import {
   isRemoteAccessDesktopCommand,
+  REMOTE_ACCESS_CONTROLLER_STDIN_ENV,
   REMOTE_ACCESS_DESKTOP_ENV,
   REMOTE_ACCESS_DESKTOP_TARGET,
 } from "@orkestrator/protocol/command-nodes";
 import {
   BRIDGE_AUTHORITY_HEADER,
+  type BridgeAuthorityKeyPair,
   bridgeAuthorityKeyEnv,
   mintBridgeAuthorityKeyPair,
   signBridgeRequest,
@@ -1639,6 +1641,8 @@ export class BackendProcess {
     inheritedEnv?: NodeJS.ProcessEnv;
     /** Exact agent tools port (`--agent-tools-port`); agent-test profiles only. */
     agentToolsPort?: number;
+    /** The key pair the backend signs remote shell calls with; absent, it makes its own. */
+    controllerKey?: () => Promise<BridgeAuthorityKeyPair>;
     onEvent: (event: string, payload: unknown) => void;
     /** Invalidate the desktop connection immediately, before diagnostics drain. */
     onUnavailable?: (error: Error) => void;
@@ -1770,8 +1774,17 @@ export class BackendProcess {
     // The child gets only the verifier. The signer's lifetime is this child generation.
     const authority = mintBridgeAuthorityKeyPair();
     env[bridgeAuthorityKeyEnv(REMOTE_ACCESS_DESKTOP_ENV)] = authority.publicKey;
-    const child = spawn(bun, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const controllerKey = await options.controllerKey?.();
+    this.startAbort?.signal.throwIfAborted();
+    if (controllerKey) env[REMOTE_ACCESS_CONTROLLER_STDIN_ENV] = "1";
+    const child = spawn(bun, args, {
+      env,
+      stdio: [controllerKey ? "pipe" : "ignore", "pipe", "pipe"],
+    });
     this.child = child;
+    // A child that died first reports it through its exit, not through this pipe.
+    child.stdin?.on("error", () => undefined);
+    if (controllerKey) child.stdin?.end(JSON.stringify(controllerKey));
     options.launchTimeline?.mark("backend-spawned");
     // `exit` can precede the last stdout/stderr lines. Keep the drain wait
     // even after childFailure clears the process state on exit.

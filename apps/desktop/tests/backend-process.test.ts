@@ -11,11 +11,13 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { MAX_GATEWAY_EVENT_FRAME_BYTES } from "@orkestrator/protocol/gateway-event-stream";
+import { mintBridgeAuthorityKeyPair } from "@orkestrator/protocol/node/bridge-authority";
 import { PROCESS_OUTPUT_LINE_LIMIT } from "@orkestrator/protocol/node/bounded-line-splitter";
 import { configureLogger, formatLogError, resetLogger } from "@orkestrator/protocol/logger";
 import { applyPiHostCredentialEnvironment } from "../../backend/src/core/host-agent-credentials";
@@ -1676,6 +1678,7 @@ sleep 5
       directories.push(dataDir);
       const backendProcess = new BackendProcess();
       processes.push(backendProcess);
+      const controllerKey = mintBridgeAuthorityKeyPair();
       const events: string[] = [];
       let freshConnection!: () => void;
       const connected = new Promise<void>((resolve) => {
@@ -1690,6 +1693,7 @@ sleep 5
         gatewayHost: "127.0.0.1",
         gatewayPort: 0,
         allowNonTailscaleBind: true,
+        controllerKey: async () => controllerKey,
         onEvent: (event) => {
           events.push(event);
           if (event === "native-event-stream-connected") freshConnection();
@@ -1713,7 +1717,15 @@ sleep 5
       const auth = JSON.parse(await readFile(info.authFile, "utf8")) as { token: string };
       // The spawned desktop client signs the exact mutation. Reusing its durable
       // gateway token, even on the same loopback control listener, cannot do so.
-      const policy = await client.invoke<{ nodeId: string; revision: number }>("get_remote_access");
+      const policy = await client.invoke<{
+        nodeId: string;
+        revision: number;
+        fingerprint: string;
+      }>("get_remote_access");
+      // The key the desktop keeps, received over the pipe.
+      expect(policy.fingerprint).toBe(
+        createHash("sha256").update(controllerKey.publicKey).digest("hex"),
+      );
       const change = {
         nodeId: policy.nodeId,
         revision: policy.revision,
@@ -1727,6 +1739,14 @@ sleep 5
       );
       await expect(client.invoke("manage_remote_access", change)).resolves.toEqual({ ok: true });
       expect(await bearerOnly.invoke("get_remote_access")).toMatchObject({ mode: "ask" });
+      // Its signer belongs to the child it started, not to where it is pointed next.
+      client.retarget(info.url, auth.token, { preserveCursor: false });
+      const next = { ...change, revision: policy.revision + 1, mode: "off" };
+      await expect(client.invoke("manage_remote_access", next)).rejects.toThrow("local desktop");
+      expect(await client.invoke("get_remote_access")).toMatchObject({
+        mode: "ask",
+        changes: "desktop",
+      });
       const browserResponse = await fetch(new URL("/__orkestrator/invoke", info.browserUrl), {
         method: "POST",
         headers: { authorization: `Bearer ${auth.token}`, "content-type": "application/json" },

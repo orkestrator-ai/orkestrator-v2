@@ -42,6 +42,12 @@ export function isRemoteAccessDesktopCommand(
 
 export const SHELL_KEY_HEADER = "x-orkestrator-shell-public-key";
 export const REMOTE_ACCESS_DESKTOP_ENV = "ORKESTRATOR_REMOTE_ACCESS_DESKTOP";
+/**
+ * `1` when the desktop writes the controller key pair to the backend's stdin,
+ * as one JSON document. A variable or an argument would show a private key to
+ * every process of the same user.
+ */
+export const REMOTE_ACCESS_CONTROLLER_STDIN_ENV = "ORKESTRATOR_REMOTE_ACCESS_CONTROLLER_STDIN";
 export const REMOTE_ACCESS_DESKTOP_TARGET = "/__orkestrator/invoke?desktop-remote-access";
 
 export const NODE_STATUS_CHANGED_EVENT = "node-status-changed";

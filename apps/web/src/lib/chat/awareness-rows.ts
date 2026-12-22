@@ -6,16 +6,17 @@ import { createPeerMailNativeMessage } from "./client-only-messages";
 import type { NativeMessage } from "./native-message-types";
 
 /**
- * Account-switch notices in a mailbox that the transcript cannot show yet.
+ * Awareness notices in a mailbox that the transcript cannot show yet: an
+ * automatic account switch, or a change to a watched pull request.
  *
- * An automatic account switch rides along with the coordinator's next turn
- * instead of starting one, so until other mail wakes it there is no provider
+ * They ride along with the coordinator's next turn instead of starting one, so
+ * until other mail wakes it there is no provider
  * row to draw it from. These rows come from the mailbox instead, which the
  * backend owns, so they appear at once and are there again after a reload.
  * Delivered notices are left to the transcript's own carrier row; muted ones
  * were refused, so they are not shown.
  */
-export function accountSwitchRowsFromMailbox(
+export function awarenessRowsFromMailbox(
   messages: readonly AgentMailMessageSummary[] | undefined,
 ): NativeMessage[] {
   if (!messages?.length) return [];
@@ -24,7 +25,11 @@ export function accountSwitchRowsFromMailbox(
     if (message.from.kind !== "system") continue;
     if (message.placement === "injected" || message.placement === "bounced") continue;
     const notice = normalizeAgentMailNotice(message.notice);
-    if (notice?.resource.kind !== "account-switch") continue;
+    // A pull request notice that wakes the coordinator draws its own row in seconds.
+    const waits =
+      notice?.resource.kind === "account-switch" ||
+      (notice?.resource.kind === "watched-pull-request" && message.rideAlong === true);
+    if (!notice || !waits) continue;
     try {
       rows.push(
         createPeerMailNativeMessage({
@@ -32,8 +37,8 @@ export function accountSwitchRowsFromMailbox(
           from: message.from,
           trust: message.trust,
           ...(message.subject ? { subject: message.subject } : {}),
-          // The one-line row draws from the notice's facts; the body is the
-          // coordinator's, and the summary does not carry it.
+          // The one-line row draws from the notice's facts and the subject; the
+          // body is the coordinator's, and the summary does not carry it.
           body: message.subject ?? "",
           notice,
           createdAt: message.createdAt,
@@ -57,7 +62,7 @@ function timeOf(createdAt: string | undefined): number {
  * twice. When older history is not loaded, a row from before the first loaded
  * row is left out too: it belongs in history that is not on screen.
  */
-export function withAccountSwitchRows(
+export function withAwarenessRows(
   messages: NativeMessage[],
   rows: readonly NativeMessage[],
   options: { earlierHistoryUnloaded?: boolean } = {},

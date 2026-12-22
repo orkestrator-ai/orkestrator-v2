@@ -129,8 +129,12 @@ export function coordinatorActionCards(
       const existing = prs.get(key);
       if (existing) {
         if (prTitle) existing.title = title;
-        existing.state = state;
-        existing.done = done;
+        // GitHub never reopens a merged or deleted pull request, so an update after
+        // that was only delivered late. A closed one can reopen.
+        if (done || !/^(merged|gone)$/.test(existing.state ?? "")) {
+          existing.state = state;
+          existing.done = done;
+        }
       } else {
         const card: CoordinatorActionCard = {
           id: key,

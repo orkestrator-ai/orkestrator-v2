@@ -315,8 +315,11 @@ retried notice keeps its request id at both ends.
 placement reason: its coordinator could not be moved off the limited account, or the
 window already had its wake.
 
-`sendAgentMail`'s `rideAlong` (system senders only) is for awareness that must not cost a
-turn: an automatic account switch. The flag is kept on the message itself
+`sendAgentMail`'s `rideAlong` (system senders, and a leaf's relayed notice) is for awareness
+that must not cost a turn: an automatic account switch, or a watched pull request's change
+short of its end ([Watched pull requests](coordinator.md#watched-pull-requests)). A rider
+carries no `statusBudgetKey`, so any number of them leave the budget for a later notice
+about the same resource, such as the merge. The flag is kept on the message itself
 (`AgentMailMessage.rideAlong`), not on its queue entry, so every placement and transition
 keeps it: mail filed `stored` before a coordinator had an agent and promoted later, a
 batch that was refused and retried, and a dispatch confirmed against the journal. A rider
@@ -331,6 +334,16 @@ worker's report, a usage-limit stop) carries it. A person's Deliver now
 after `RIDE_ALONG_MAX_AGE_MS` (24 hours): the drain's periodic sweep, or the next rider for
 that mailbox, marks it `expired`. A person's own prompt does not carry it.
 
+A notice that gives the whole current state of something carries a `stateReport`
+(`AgentMailStateReport`: a key, when that reporting lifecycle began, and a position in it;
+senders as for `rideAlong`). Accepting one retires, in the same mailbox write, every rider
+still waiting with an older report of the same key (`retireSupersededRiders`: `expired`,
+reason `superseded`). So at most one report per subject waits, a batch's ten places go to
+current states, and nothing follows the notice that ended a subject. Order comes from the
+report, not from arrival: a late notice of an ended watch retires nothing of a newer one.
+A rider being dispatched or confirmed is kept, because it may have arrived, and is retired
+if it comes back to the queue. One a person released with Deliver now is kept too.
+
 The same 24 hours applies to awareness filed `stored`, which is what a coordinator that
 has never started receives: it cannot take mail yet. Awareness means a rider, or an
 automatic switch's notice from an older build that predates the flag (a `system` sender
@@ -340,8 +353,8 @@ and a leaf's switch notice, which must reach every coordinator, then failed on e
 collect. That mailbox refusal is also never raised to the leaf as a failure to retry.
 
 The transcript does not wait for that delivery. A coordinator tab reads its own mailbox
-(`usePendingAccountSwitchRows`) and draws each account-switch notice not yet delivered as
-its one-line row, placed by time (`withAccountSwitchRows`), so the switch shows at once,
+(`usePendingAwarenessRows`) and draws each account-switch or pull request rider not yet
+delivered as its one-line row, placed by time (`withAwarenessRows`), so it shows at once,
 with no turn, and again after a reload. Once a batch carries it, the carrier's own row in
 the transcript replaces it, so it is never drawn twice.
 

@@ -359,6 +359,43 @@ export function nodeMailSenderKey(
   return `node:${actor.nodeId}:${actor.environmentId}:${actor.tabId}`;
 }
 
+/**
+ * The state a notice reports in full, and where it stands among the reports of
+ * the same subject. Ordered by `since`, then `sequence`, never by arrival: a
+ * relayed report can arrive after a newer one.
+ */
+export interface AgentMailStateReport {
+  /** What is reported on, such as one watched pull request. */
+  key: string;
+  /** ISO time the reporting lifecycle began; a pull request watched again starts a new one. */
+  since: string;
+  /** Position within that lifecycle. */
+  sequence: number;
+}
+
+/** The longest `AgentMailStateReport.key` accepted. */
+export const AGENT_MAIL_STATE_REPORT_KEY_MAX_LENGTH = 512;
+
+/** A valid state report, or null; one a leaf relayed is untrusted. */
+export function normalizeAgentMailStateReport(value: unknown): AgentMailStateReport | null {
+  if (!value || typeof value !== "object") return null;
+  const { key, since, sequence } = value as Record<string, unknown>;
+  if (typeof key !== "string" || !key || key.length > AGENT_MAIL_STATE_REPORT_KEY_MAX_LENGTH)
+    return null;
+  if (typeof since !== "string" || since.length > 64 || !Number.isFinite(Date.parse(since)))
+    return null;
+  if (typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence < 0) return null;
+  return { key, since, sequence };
+}
+
+/** Negative when `a` is the older report of the two, zero when neither is. */
+export function compareAgentMailStateReports(
+  a: AgentMailStateReport,
+  b: AgentMailStateReport,
+): number {
+  return Date.parse(a.since) - Date.parse(b.since) || a.sequence - b.sequence;
+}
+
 export interface AgentMailMessage {
   /** Backend-owned explanation of a return to the local coordinator. */
   fallbackNotice?: string;
@@ -396,12 +433,14 @@ export interface AgentMailMessage {
   /** A person asked for this one message to be delivered despite the policy. */
   userReleasedAt?: string;
   /**
-   * Awareness only (`sendAgentMail`'s `rideAlong`, system senders only): it is
+   * Awareness only (`sendAgentMail`'s `rideAlong`; the backend's own notices only): it is
    * delivered inside a batch some other message starts and never starts a turn
    * of its own. Kept on the message, not the queue entry, so every placement
    * and retry keeps it; a person's Deliver now (`userReleasedAt`) overrides it.
    */
   rideAlong?: true;
+  /** Which state this notice reports, so a newer report retires a waiting older rider. */
+  stateReport?: AgentMailStateReport;
   placement: AgentMailPlacement;
   placementReason?: string;
   /** Coordinator delegation whose completion releases this held report. */

@@ -168,7 +168,8 @@ export function pushSteerInput(
   if (turn.runtime!.input.push(message)) return true;
   turn.steerUuids.delete(uuid);
   turn.unansweredSteerUuids.delete(uuid);
-  if (turn.latestSteerUuid === uuid) turn.latestSteerUuid = previous === uuid ? undefined : previous;
+  if (turn.latestSteerUuid === uuid)
+    turn.latestSteerUuid = previous === uuid ? undefined : previous;
   return false;
 }
 

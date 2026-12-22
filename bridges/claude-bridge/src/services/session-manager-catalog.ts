@@ -497,7 +497,7 @@ export async function steerClaudeSession(
     if (pushed !== "capacity-exceeded") await interruptForSteer(session);
   }
   if (pushed !== "capacity-exceeded") {
-    trackWaitingSteer(session, entry, text);
+    trackWaitingSteer(session, entry, text, options.relayed === true);
     pushed = control.pushInput(message);
     if (pushed !== true) untrackWaitingSteer(session, uuid);
   }

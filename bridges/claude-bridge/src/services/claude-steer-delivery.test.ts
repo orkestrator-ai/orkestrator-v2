@@ -50,7 +50,7 @@ async function startTurn(title: string) {
     plugins: [],
   });
   await waitFor(() => session.sdkSessionId === sdkSessionId);
-  const steer = (options?: { interrupt?: boolean }) =>
+  const steer = (options?: { interrupt?: boolean; relayed?: boolean }) =>
     steerClaudeSession(
       session.id,
       "use bun instead",
@@ -208,6 +208,41 @@ describe("a steer waits for Claude's current step", () => {
     turn.result([STEER]);
     await turn.prompt;
     expect(userTexts(turn.session.id)).toEqual(["Run the tests", "use bun instead"]);
+    turn.call.finish();
+  });
+});
+
+// The CLI names relayed text in no result (`claude-steer-priority.json`).
+describe("a relayed steer", () => {
+  test("read inside the turn does not keep it open", async () => {
+    const turn = await startTurn("Relayed, folded");
+    expect(await turn.steer({ relayed: true })).toBe("applied");
+    await turn.input.next();
+    turn.lifecycle("queued");
+    turn.lifecycle("started");
+    turn.lifecycle("completed");
+    turn.reply("msg-1", "noted");
+    turn.result([turn.promptUuid]);
+    await turn.prompt;
+    expect(turn.session.status).toBe("idle");
+    expect(await readClaudeSteerReading(turn.session.id, STEER)).toBe("read");
+    turn.call.finish();
+  });
+
+  test("not read yet holds the turn open for the result that follows it", async () => {
+    const turn = await startTurn("Relayed, own turn");
+    expect(await turn.steer({ relayed: true })).toBe("applied");
+    await turn.input.next();
+    turn.lifecycle("queued");
+    turn.reply("msg-1", "last response");
+    turn.result([turn.promptUuid]);
+    turn.lifecycle("started");
+    turn.reply("msg-2", "reply to the mail");
+    await waitFor(() => turn.session.messages.some((m) => m.content === "reply to the mail"));
+    expect(turn.session.status).toBe("running");
+    turn.result([]);
+    await turn.prompt;
+    expect(turn.session.status).toBe("idle");
     turn.call.finish();
   });
 });

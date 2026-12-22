@@ -37,7 +37,10 @@ const frame = (value: Record<string, unknown>) =>
 const response = (calls: Array<[id: string, name: string]>, id = "msg-1") =>
   frame({
     type: "assistant",
-    message: { id, content: calls.map(([callId, name]) => ({ type: "tool_use", id: callId, name })) },
+    message: {
+      id,
+      content: calls.map(([callId, name]) => ({ type: "tool_use", id: callId, name })),
+    },
     parent_tool_use_id: null,
   });
 const started = (id: string, name = "Bash", fields: Record<string, unknown> = {}) =>

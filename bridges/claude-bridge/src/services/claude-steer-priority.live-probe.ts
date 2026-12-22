@@ -52,6 +52,8 @@ type Scenario = {
   /** What the probe does at `ACT_AT_MS`, while the first command runs. */
   act?: "background" | "interrupt" | "interrupt-cancel-queued";
   disableBackgroundTasks?: true;
+  /** Marked as the bridge marks agent mail, which the user did not write. */
+  relayed?: true;
 };
 
 export type SteerPriorityOutcome = {
@@ -96,6 +98,13 @@ export const STEER_PRIORITY_SCENARIOS = {
     priority: "next",
     act: "background",
     disableBackgroundTasks: true,
+  },
+  "next, relayed": { batch: [slow], priority: "next", relayed: true },
+  "next, relayed, command moved to the background": {
+    batch: [slow],
+    priority: "next",
+    act: "background",
+    relayed: true,
   },
   "next, then interrupt": { batch: [slow], priority: "next", act: "interrupt" },
   "next, then interrupt and cancel queued": {
@@ -159,15 +168,17 @@ function contentBlocks(content: unknown): Block[] {
 }
 
 function normalizedToolResult(content: unknown): string {
-  return contentBlocks(content)
-    .map((block) => String(block.text ?? ""))
-    .join("\n")
-    // The CLI appends its own reminders; a folded steer is one of them.
-    .replace(/<system-reminder>[\s\S]*/, "")
-    .trim()
-    .replace(/ID: \w+/g, "ID: <id>")
-    .replace(/\S*\/tasks\/\S+/g, "<output file>")
-    .slice(0, 120);
+  return (
+    contentBlocks(content)
+      .map((block) => String(block.text ?? ""))
+      .join("\n")
+      // The CLI appends its own reminders; a folded steer is one of them.
+      .replace(/<system-reminder>[\s\S]*/, "")
+      .trim()
+      .replace(/ID: \w+/g, "ID: <id>")
+      .replace(/\S*\/tasks\/\S+/g, "<output file>")
+      .slice(0, 120)
+  );
 }
 
 async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
@@ -247,6 +258,7 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
       parent_tool_use_id: null,
       uuid: uuid as SDKUserMessage["uuid"],
       ...(priority ? { priority, session_id: sessionId } : {}),
+      ...(priority && scenario.relayed ? { isSynthetic: true } : {}),
     });
     wake?.();
   };

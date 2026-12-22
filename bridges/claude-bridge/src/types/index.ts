@@ -1042,6 +1042,8 @@ export interface ClaudeWaitingSteer {
   text: string;
   /** The process that holds it. Nothing else can deliver it. */
   runtime: import("../services/session-manager-runtime.js").ClaudeRuntime | undefined;
+  /** Text the user did not write. The CLI names it in no result. */
+  relayed?: true;
 }
 
 export interface SessionRateLimitWindow {

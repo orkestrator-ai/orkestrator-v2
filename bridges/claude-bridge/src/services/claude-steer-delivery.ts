@@ -116,11 +116,13 @@ export function trackWaitingSteer(
   session: SessionState,
   entry: ClaudeSteerJournalEntry,
   text: string,
+  relayed = false,
 ): void {
   (session.waitingSteers ??= new Map()).set(steerInputUuid(entry), {
     requestId: entry.requestId,
     text,
     runtime: session.claudeRuntime,
+    ...(relayed ? { relayed: true as const } : {}),
   });
 }
 
@@ -170,11 +172,13 @@ function settleSteer(
 export function handleSteerLifecycle(turn: TurnState, message: SDKMessage): void {
   const frame = message as unknown as { command_uuid?: unknown; state?: unknown };
   const { session } = turn;
-  if (typeof frame.command_uuid !== "string" || !session.waitingSteers?.has(frame.command_uuid)) {
-    return;
-  }
-  const uuid = frame.command_uuid;
+  const uuid = typeof frame.command_uuid === "string" ? frame.command_uuid : "";
+  const waiting = session.waitingSteers?.get(uuid);
+  if (!waiting) return;
   if (frame.state === "started" || frame.state === "completed") {
+    // No result ever names relayed text, so the turn stops waiting for one
+    // here: the next result covers it.
+    if (waiting.relayed) turn.unansweredSteerUuids.delete(uuid);
     settleSteer(session, uuid, "read");
   } else if (
     frame.state === "cancelled" ||

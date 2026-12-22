@@ -4,9 +4,7 @@
   "scenarios": {
     "now": {
       "firstCommandFinished": true,
-      "toolResults": [
-        "first-done"
-      ],
+      "toolResults": ["first-done"],
       "steerReadBeforeCommandEnd": false,
       "steerReadInsideToolResult": false,
       "steerCopies": 1,
@@ -14,23 +12,15 @@
         {
           "subtype": "success",
           "terminalReason": "aborted_tools",
-          "answers": [
-            "prompt"
-          ]
+          "answers": ["prompt"]
         },
         {
           "subtype": "success",
           "terminalReason": "completed",
-          "answers": [
-            "steer"
-          ]
+          "answers": ["steer"]
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "started",
-        "completed"
-      ],
+      "steerLifecycle": ["queued", "started", "completed"],
       "reloadShowsSteer": true
     },
     "now, second call in the batch": {
@@ -46,30 +36,20 @@
         {
           "subtype": "success",
           "terminalReason": "aborted_tools",
-          "answers": [
-            "prompt"
-          ]
+          "answers": ["prompt"]
         },
         {
           "subtype": "success",
           "terminalReason": "completed",
-          "answers": [
-            "steer"
-          ]
+          "answers": ["steer"]
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "started",
-        "completed"
-      ],
+      "steerLifecycle": ["queued", "started", "completed"],
       "reloadShowsSteer": true
     },
     "next": {
       "firstCommandFinished": true,
-      "toolResults": [
-        "first-done"
-      ],
+      "toolResults": ["first-done"],
       "steerReadBeforeCommandEnd": false,
       "steerReadInsideToolResult": true,
       "steerCopies": 1,
@@ -77,17 +57,10 @@
         {
           "subtype": "success",
           "terminalReason": "completed",
-          "answers": [
-            "prompt",
-            "steer"
-          ]
+          "answers": ["prompt", "steer"]
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "started",
-        "completed"
-      ],
+      "steerLifecycle": ["queued", "started", "completed"],
       "reloadShowsSteer": true
     },
     "next, command moved to the background": {
@@ -102,10 +75,7 @@
         {
           "subtype": "success",
           "terminalReason": "completed",
-          "answers": [
-            "prompt",
-            "steer"
-          ]
+          "answers": ["prompt", "steer"]
         },
         {
           "subtype": "success",
@@ -113,11 +83,7 @@
           "answers": []
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "started",
-        "completed"
-      ],
+      "steerLifecycle": ["queued", "started", "completed"],
       "reloadShowsSteer": true,
       "act": "true"
     },
@@ -134,10 +100,7 @@
         {
           "subtype": "success",
           "terminalReason": "completed",
-          "answers": [
-            "prompt",
-            "steer"
-          ]
+          "answers": ["prompt", "steer"]
         },
         {
           "subtype": "success",
@@ -145,19 +108,13 @@
           "answers": []
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "started",
-        "completed"
-      ],
+      "steerLifecycle": ["queued", "started", "completed"],
       "reloadShowsSteer": true,
       "act": "true"
     },
     "next, background tasks disabled": {
       "firstCommandFinished": true,
-      "toolResults": [
-        "first-done"
-      ],
+      "toolResults": ["first-done"],
       "steerReadBeforeCommandEnd": false,
       "steerReadInsideToolResult": true,
       "steerCopies": 1,
@@ -165,19 +122,52 @@
         {
           "subtype": "success",
           "terminalReason": "completed",
-          "answers": [
-            "prompt",
-            "steer"
-          ]
+          "answers": ["prompt", "steer"]
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "started",
-        "completed"
-      ],
+      "steerLifecycle": ["queued", "started", "completed"],
       "reloadShowsSteer": true,
       "act": "threw: Background tasks are disabled in this session."
+    },
+    "next, relayed": {
+      "firstCommandFinished": true,
+      "toolResults": ["first-done"],
+      "steerReadBeforeCommandEnd": false,
+      "steerReadInsideToolResult": true,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["prompt"]
+        }
+      ],
+      "steerLifecycle": ["queued", "started", "completed"],
+      "reloadShowsSteer": false
+    },
+    "next, relayed, command moved to the background": {
+      "firstCommandFinished": true,
+      "toolResults": [
+        "Command was manually backgrounded by user with ID: <id>. Output is being written to: <output file> If it is still runnin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": true,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["prompt"]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": []
+        }
+      ],
+      "steerLifecycle": ["queued", "started", "completed"],
+      "reloadShowsSteer": false,
+      "act": "true"
     },
     "next, then interrupt": {
       "firstCommandFinished": false,
@@ -191,31 +181,21 @@
         {
           "subtype": "error_during_execution",
           "terminalReason": "aborted_tools",
-          "answers": [
-            "prompt"
-          ]
+          "answers": ["prompt"]
         },
         {
           "subtype": "success",
           "terminalReason": "completed",
-          "answers": [
-            "steer"
-          ]
+          "answers": ["steer"]
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "started",
-        "completed"
-      ],
+      "steerLifecycle": ["queued", "started", "completed"],
       "reloadShowsSteer": true,
       "act": "still queued: steer; cancelled: none"
     },
     "next, then interrupt and cancel queued": {
       "firstCommandFinished": false,
-      "toolResults": [
-        "(none)"
-      ],
+      "toolResults": ["(none)"],
       "steerReadBeforeCommandEnd": false,
       "steerReadInsideToolResult": false,
       "steerCopies": 0,
@@ -223,15 +203,10 @@
         {
           "subtype": "error_during_execution",
           "terminalReason": "aborted_tools",
-          "answers": [
-            "prompt"
-          ]
+          "answers": ["prompt"]
         }
       ],
-      "steerLifecycle": [
-        "queued",
-        "cancelled"
-      ],
+      "steerLifecycle": ["queued", "cancelled"],
       "reloadShowsSteer": false,
       "act": "still queued: none; cancelled: steer"
     }

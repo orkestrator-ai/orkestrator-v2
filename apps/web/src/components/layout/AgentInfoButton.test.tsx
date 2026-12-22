@@ -4721,6 +4721,7 @@ describe("AgentInfoButton backend-owned steering", () => {
     outcome: "applied" | "idle" | "mismatch" | "unknown";
     requestId?: string;
     deliveredAs?: "new-turn" | "queued";
+    interrupted?: true;
   }) {
     nativeInvokeMock.mockImplementation((command: string) => {
       if (command === "perform_native_agent_session_action") return Promise.resolve(outcome);
@@ -4795,7 +4796,7 @@ describe("AgentInfoButton backend-owned steering", () => {
     codex.unmount();
 
     seedProjection(TAB_ID, "running", "claude");
-    steerOutcome({ outcome: "applied" });
+    steerOutcome({ outcome: "applied", interrupted: true });
     renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
     open();
     fireEvent.change(screen.getByPlaceholderText("Correct or redirect Claude Code"), {

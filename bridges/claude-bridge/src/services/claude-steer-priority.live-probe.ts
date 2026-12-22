@@ -39,6 +39,8 @@ export const STEER_PRIORITY_FIXTURE_PATH = join(
 const PROMPT_UUID = "11111111-1111-4111-8111-111111111111";
 const STEER_UUID = "22222222-2222-4222-8222-222222222222";
 const STEER_TEXT = "STEER-MARK";
+const EARLIER_UUID = "33333333-3333-4333-8333-333333333333";
+const EARLIER_TEXT = "EARLIER-MARK";
 const COMMAND_SECONDS = 8;
 const STEER_AT_MS = 1_000;
 const ACT_AT_MS = 3_500;
@@ -50,7 +52,19 @@ type Scenario = {
   batch: string[];
   priority: "now" | "next";
   /** What the probe does at `ACT_AT_MS`, while the first command runs. */
-  act?: "background" | "interrupt" | "interrupt-cancel-queued";
+  act?:
+    | "background"
+    | "interrupt"
+    | "interrupt-cancel-queued"
+    // "Interrupt and send": the message is written once the interrupt is
+    // answered. `withdraw` first takes back the message written before it.
+    | "interrupt-then-send"
+    | "withdraw-interrupt-then-send";
+  /**
+   * The command runs in the continuation a finished background task starts,
+   * which no message of the client asked for.
+   */
+  continuation?: true;
   disableBackgroundTasks?: true;
   /** Marked as the bridge marks agent mail, which the user did not write. */
   relayed?: true;
@@ -73,6 +87,10 @@ export type SteerPriorityOutcome = {
   steerLifecycle: string[];
   /** The control request's answer, or the error it threw. */
   act?: string;
+  /** With `withdraw`: the CLI's record of the message written before the steer. */
+  earlierLifecycle?: string[];
+  /** With `withdraw`: the most copies of that message any one request held. */
+  earlierCopies?: number;
   /** `getSessionMessages`, the bridge's reload path, returned the message. */
   reloadShowsSteer: boolean;
 };
@@ -111,6 +129,18 @@ export const STEER_PRIORITY_SCENARIOS = {
     batch: [slow],
     priority: "next",
     act: "interrupt-cancel-queued",
+  },
+  "interrupt, then next": { batch: [slow], priority: "next", act: "interrupt-then-send" },
+  "earlier next withdrawn, interrupt, then next": {
+    batch: [slow],
+    priority: "next",
+    act: "withdraw-interrupt-then-send",
+  },
+  "continuation, interrupt, then next": {
+    batch: [slow],
+    priority: "next",
+    act: "interrupt-then-send",
+    continuation: true,
   },
 } satisfies Record<string, Scenario>;
 
@@ -201,7 +231,12 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
     results: [],
     steerLifecycle: [],
     reloadShowsSteer: false,
+    ...(scenario.act === "withdraw-interrupt-then-send"
+      ? { earlierLifecycle: [], earlierCopies: 0 }
+      : {}),
   };
+  let commandAsked = false;
+  let backgroundAsked = false;
   const toolResults = new Map<string, string>();
   let steerSeen = false;
 
@@ -226,13 +261,36 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
       }
       const copies = blocks.filter((block) => JSON.stringify(block).includes(STEER_TEXT));
       outcome.steerCopies = Math.max(outcome.steerCopies, copies.length);
+      if (outcome.earlierCopies !== undefined) {
+        const earlier = blocks.filter((block) => JSON.stringify(block).includes(EARLIER_TEXT));
+        outcome.earlierCopies = Math.max(outcome.earlierCopies, earlier.length);
+      }
       if (copies.length > 0 && !steerSeen) {
         steerSeen = true;
         outcome.steerReadBeforeCommandEnd =
           Date.now() - commandStartedAt < COMMAND_SECONDS * 1_000 - 500;
         outcome.steerReadInsideToolResult = copies.every((block) => block.type === "tool_result");
       }
-      if (!body.messages.some((message) => message.role === "assistant")) {
+      if (scenario.continuation && !backgroundAsked) {
+        backgroundAsked = true;
+        return modelResponse(
+          [
+            {
+              type: "tool_use",
+              id: "toolu_fixture_background",
+              name: "Bash",
+              input: { command: "sleep 2", description: "fixture", run_in_background: true },
+            },
+          ],
+          body.model,
+          calls,
+        );
+      }
+      const askNow = scenario.continuation
+        ? JSON.stringify(blocks).includes("<task-notification>")
+        : true;
+      if (askNow && !commandAsked) {
+        commandAsked = true;
         return modelResponse(
           scenario.batch.map((command, index) => ({
             type: "tool_use",
@@ -291,10 +349,22 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
           {
             hooks: [
               async () => {
-                if (commandStartedAt) return {};
+                // Not the background task that comes before a continuation.
+                if (commandStartedAt || !commandAsked) return {};
                 commandStartedAt = Date.now();
+                const sendsLater = scenario.act?.endsWith("then-send") === true;
+                if (!sendsLater || scenario.act === "withdraw-interrupt-then-send") {
+                  timers.push(
+                    setTimeout(
+                      () =>
+                        sendsLater
+                          ? push(EARLIER_TEXT, EARLIER_UUID, scenario.priority)
+                          : push(STEER_TEXT, STEER_UUID, scenario.priority),
+                      STEER_AT_MS,
+                    ),
+                  );
+                }
                 timers.push(
-                  setTimeout(() => push(STEER_TEXT, STEER_UUID, scenario.priority), STEER_AT_MS),
                   setTimeout(() => void act(), ACT_AT_MS),
                   setTimeout(() => finishObserving(), OBSERVE_MS),
                 );
@@ -327,6 +397,14 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
         outcome.act = String(await control.backgroundTasks("toolu_fixture_0"));
         return;
       }
+      let withdrawn = "";
+      if (scenario.act === "withdraw-interrupt-then-send") {
+        // In the SDK's runtime but not its declarations, like `cancelQueued`.
+        const { cancelAsyncMessage } = control as unknown as {
+          cancelAsyncMessage: (uuid: string) => Promise<boolean>;
+        };
+        withdrawn = `withdrawn: ${String(await cancelAsyncMessage.call(control, EARLIER_UUID))}; `;
+      }
       // `cancelQueued` is in the SDK's runtime but not its declarations.
       const interrupt = control.interrupt.bind(control) as (options?: {
         cancelQueued: boolean;
@@ -335,7 +413,8 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
         scenario.act === "interrupt-cancel-queued" ? { cancelQueued: true } : undefined,
       );
       const names = (uuids?: string[]) => (uuids ?? []).map(inputName).join(",") || "none";
-      outcome.act = `still queued: ${names(receipt?.still_queued)}; cancelled: ${names(receipt?.cancelled)}`;
+      if (scenario.act.endsWith("then-send")) push(STEER_TEXT, STEER_UUID, scenario.priority);
+      outcome.act = `${withdrawn}still queued: ${names(receipt?.still_queued)}; cancelled: ${names(receipt?.cancelled)}`;
     } catch (error) {
       outcome.act = `threw: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -348,6 +427,8 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
         sessionId = frame.session_id;
       if (frame.type === "command_lifecycle") {
         if (frame.command_uuid === STEER_UUID) outcome.steerLifecycle.push(String(frame.state));
+        if (frame.command_uuid === EARLIER_UUID)
+          outcome.earlierLifecycle?.push(String(frame.state));
       } else if (frame.type === "result") {
         const result = frame as { terminal_reason?: string; user_message_uuids?: string[] };
         outcome.results.push({
@@ -383,7 +464,9 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
 }
 
 function inputName(uuid: string): string {
-  return uuid === PROMPT_UUID ? "prompt" : uuid === STEER_UUID ? "steer" : "other";
+  if (uuid === PROMPT_UUID) return "prompt";
+  if (uuid === STEER_UUID) return "steer";
+  return uuid === EARLIER_UUID ? "earlier" : "other";
 }
 
 export async function runSteerPriorityProbe(): Promise<{

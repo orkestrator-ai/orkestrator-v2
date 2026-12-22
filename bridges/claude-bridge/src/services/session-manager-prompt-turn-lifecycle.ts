@@ -156,6 +156,20 @@ export function reserveSteerInput(turn: TurnState, uuid: string): boolean | "cap
   return true;
 }
 
+/**
+ * Count the steer an interrupt is about to be sent for. The interrupted
+ * result is then this steer's doing even when it names no input at all, as in
+ * a continuation the CLI started by itself (`resultInterruptedForSteer`).
+ */
+export function reserveInterruptingSteer(
+  turn: TurnState,
+  uuid: string,
+): boolean | "capacity-exceeded" {
+  const reserved = reserveSteerInput(turn, uuid);
+  if (reserved === true) turn.interruptingSteerUuid = uuid;
+  return reserved;
+}
+
 export function pushSteerInput(
   turn: TurnState,
   message: SDKUserMessage,

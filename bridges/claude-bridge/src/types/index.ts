@@ -484,6 +484,12 @@ export interface ClaudeQueryControl {
    * interrupt sent first cannot settle the turn between the two.
    */
   reserveInput?: (uuid: string) => boolean | "capacity-exceeded";
+  /**
+   * Take back one message the CLI has not read. True when it did, and a
+   * `cancelled` lifecycle frame then follows. In the SDK's runtime, not in its
+   * declarations.
+   */
+  cancelAsyncMessage?: (uuid: string) => Promise<boolean>;
   pushInput?: (
     message: import("@anthropic-ai/claude-agent-sdk").SDKUserMessage,
   ) => boolean | "capacity-exceeded";
@@ -1035,6 +1041,8 @@ export interface ClaudeSteerJournalEntry {
   reading?: NativeAgentSteerReading;
   /** The rollout's size when the steer was handed over: its record lies past it. */
   rolloutOffset?: number;
+  /** "Interrupt and send": the CLI confirmed that it stopped the running step. */
+  interrupted?: true;
 }
 
 export interface ClaudeWaitingSteer {

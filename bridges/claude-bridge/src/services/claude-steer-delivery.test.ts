@@ -16,6 +16,7 @@ import {
 import { claudeProjectsDir } from "./claude-home.js";
 import { currentWorkingDirectory } from "./session-manager-core.js";
 import {
+  claudeSteerInterrupted,
   gracefulInterruptClaudeSession,
   readClaudeSteerDispatch,
   readClaudeSteerReading,
@@ -82,7 +83,9 @@ async function startTurn(title: string) {
   };
 }
 
-async function writeRollout(sdkSessionId: string, lines: unknown[]): Promise<void> {
+const record = (value: unknown) => `${JSON.stringify(value)}\n`;
+
+async function writeRollout(sdkSessionId: string, content: unknown[] | string): Promise<void> {
   const project = join(
     claudeProjectsDir(),
     currentWorkingDirectory().replace(/[^a-zA-Z0-9]/g, "-"),
@@ -90,7 +93,7 @@ async function writeRollout(sdkSessionId: string, lines: unknown[]): Promise<voi
   await mkdir(project, { recursive: true });
   await writeFile(
     join(project, `${sdkSessionId}.jsonl`),
-    lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+    typeof content === "string" ? content : content.map(record).join(""),
   );
 }
 
@@ -361,6 +364,62 @@ describe("a steer the turn never read", () => {
     });
   }
 
+  for (const [name, before, after, reading] of [
+    // The cut can take the uuid with it, so nothing says whose record it was.
+    [
+      "unknown when the last record is cut short",
+      "",
+      `${record(queueLine)}{"type":"user","mess`,
+      "unknown",
+    ],
+    [
+      "unknown when an earlier process's record is cut short",
+      "",
+      `{"type":"us${record(queueLine)}`,
+      "unknown",
+    ],
+    [
+      "read when it is found beside a record cut short",
+      "",
+      `${record({ type: "user", uuid: STEER })}{"type":"assis`,
+      "read",
+    ],
+    // Begun before the steer was handed over, so it cannot be the steer's.
+    [
+      "unread when a record was half written at the hand-over",
+      '{"type":"us',
+      `{"type":"user"}\n${record(queueLine)}`,
+      "unread",
+    ],
+  ] as const) {
+    test(`a killed process leaves it ${name}`, async () => {
+      const turn = await startTurn("Killed mid-write");
+      await writeRollout(turn.sdkSessionId, before);
+      await turn.steer();
+      await writeRollout(turn.sdkSessionId, after);
+      expect(abortSession(turn.session.id)).toBe(true);
+      await turn.prompt;
+      turn.call.finish();
+      await waitFor(() => !turn.session.waitingSteers?.size);
+      expect(await readClaudeSteerReading(turn.session.id, STEER)).toBe(reading);
+    });
+  }
+
+  test("withdrawn before its sender is answered, it is not reported as delivered", async () => {
+    const turn = await startTurn("Withdrawn while saving");
+    setClaudeSteerTestHooks({
+      beforePersistDispatched: async () => {
+        turn.lifecycle("cancelled");
+        await waitFor(() => !turn.session.waitingSteers?.size);
+      },
+    });
+    expect(await turn.steer()).toBe("idle");
+    expect(await readClaudeSteerReading(turn.session.id, STEER)).toBe("unread");
+    turn.result([turn.promptUuid]);
+    await turn.prompt;
+    turn.call.finish();
+  });
+
   test("after a bridge restart only the rollout can say it was read", async () => {
     const turn = await startTurn("Restarted");
     await writeRollout(turn.sdkSessionId, []);
@@ -438,8 +497,152 @@ describe("Interrupt and send", () => {
     });
     expect(await turn.steer({ interrupt: true })).toBe("applied");
     expect(await readClaudeSteerReading(turn.session.id, STEER)).toBe("waiting");
+    // The sender is not told that the step was stopped.
+    expect(claudeSteerInterrupted(turn.session.id, STEER)).toBe(false);
     turn.result([turn.promptUuid, STEER]);
     await turn.prompt;
+    turn.call.finish();
+  });
+
+  // Recorded as "earlier next withdrawn, interrupt, then next".
+  test("goes ahead of a steer that is still waiting, which is withdrawn", async () => {
+    const order: string[] = [];
+    const turn = await startTurn("Urgent first");
+    const earlier = crypto.randomUUID();
+    const run = String(turn.session.latestTurnGeneration);
+    expect(await steerClaudeSession(turn.session.id, "rename it", earlier, run)).toBe("applied");
+    expect((await turn.input.next()).value!.uuid).toBe(earlier);
+    const control = turn.session.queryControl!;
+    const push = control.pushInput!;
+    Object.assign(control, {
+      cancelAsyncMessage: async (uuid: string) => {
+        order.push(`withdraw ${uuid === earlier ? "earlier" : "other"}`);
+        turn.lifecycle("cancelled", uuid);
+        return true;
+      },
+      interrupt: async (options: unknown) => {
+        // Not `cancelQueued`, which also drops a finished command's report.
+        order.push(`interrupt ${JSON.stringify(options)}`);
+        return { still_queued: [] };
+      },
+      pushInput: (message: SDKUserMessage) => {
+        order.push("message");
+        return push(message);
+      },
+    });
+    expect(await turn.steer({ interrupt: true })).toBe("applied");
+    expect(order).toEqual(["withdraw earlier", "interrupt undefined", "message"]);
+    expect(claudeSteerInterrupted(turn.session.id, STEER)).toBe(true);
+    turn.result([turn.promptUuid], {
+      subtype: "error_during_execution",
+      is_error: true,
+      terminal_reason: "aborted_tools",
+    });
+    await waitFor(() => turn.session.waitingSteers?.has(earlier) !== true);
+    expect(await readClaudeSteerReading(turn.session.id, earlier)).toBe("unread");
+    turn.lifecycle("started");
+    turn.result([STEER]);
+    await turn.prompt;
+    expect(turn.session.error).toBeUndefined();
+    expect(userTexts(turn.session.id)).toEqual(["Run the tests", "use bun instead"]);
+    turn.call.finish();
+  });
+
+  test("never touches the turn that replaced the one it was for", async () => {
+    const turn = await startTurn("Replaced");
+    let interrupts = 0;
+    let pushes = 0;
+    const control = turn.session.queryControl!;
+    const push = control.pushInput!;
+    Object.assign(control, {
+      interrupt: async () => {
+        interrupts += 1;
+        return { still_queued: [] };
+      },
+      pushInput: (message: SDKUserMessage) => {
+        pushes += 1;
+        return push(message);
+      },
+    });
+    const run = turn.session.latestTurnGeneration!;
+    setClaudeSteerTestHooks({
+      // The turn ends and the next one starts while the journal is written.
+      afterPersistPrepared: async () => {
+        turn.session.latestTurnGeneration = run + 1;
+      },
+    });
+    expect(await turn.steer({ interrupt: true })).toBe("idle");
+    expect(readClaudeSteerDispatch(turn.session.id, STEER)).toBe("absent");
+    turn.session.latestTurnGeneration = run;
+    const plain = crypto.randomUUID();
+    expect(await steerClaudeSession(turn.session.id, "again", plain, String(run))).toBe("idle");
+    turn.session.latestTurnGeneration = run;
+    setClaudeSteerTestHooks();
+    expect({ interrupts, pushes }).toEqual({ interrupts: 0, pushes: 0 });
+
+    // Replaced while the interrupt is answered: the message is not handed over.
+    const late = crypto.randomUUID();
+    Object.assign(control, {
+      interrupt: async () => {
+        turn.session.latestTurnGeneration = run + 1;
+        return { still_queued: [] };
+      },
+    });
+    expect(
+      await steerClaudeSession(turn.session.id, "late", late, String(run), { interrupt: true }),
+    ).toBe("idle");
+    expect(readClaudeSteerDispatch(turn.session.id, late)).toBe("absent");
+    expect(pushes).toBe(0);
+    turn.session.latestTurnGeneration = run;
+    abortSession(turn.session.id);
+    await turn.prompt;
+    turn.call.finish();
+  });
+
+  // Recorded as "continuation, interrupt, then next": the stopped continuation
+  // names no input, so only the interrupt says whose result it is.
+  test("stops a background continuation without failing the turn", async () => {
+    const turn = await startTurn("Continuation");
+    Object.assign(turn.session.queryControl!, {
+      interrupt: async () => ({ still_queued: [] }),
+    });
+    turn.call.push({
+      type: "system",
+      subtype: "task_started",
+      task_id: "task-1",
+      tool_use_id: "tool-1",
+      description: "build",
+      task_type: "local_bash",
+    });
+    turn.reply("msg-1", "building in the background");
+    turn.result([turn.promptUuid]);
+    await waitFor(() => turn.session.status === "idle");
+    turn.call.push({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "task-1",
+      tool_use_id: "tool-1",
+      status: "completed",
+      summary: "built",
+    });
+    turn.reply("msg-2", "the build is done, testing");
+    await waitFor(() => turn.session.status === "running");
+
+    expect(await turn.steer({ interrupt: true })).toBe("applied");
+    turn.result([], {
+      subtype: "error_during_execution",
+      is_error: true,
+      terminal_reason: "aborted_tools",
+    });
+    turn.lifecycle("started");
+    turn.reply("msg-3", "using bun");
+    await waitFor(() => turn.session.messages.some((m) => m.content === "using bun"));
+    expect(turn.session.status).toBe("running");
+    turn.result([STEER]);
+    await turn.prompt;
+    await waitFor(() => turn.session.status === "idle");
+    expect(turn.session.error).toBeUndefined();
+    expect(userTexts(turn.session.id)).toEqual(["Run the tests", "use bun instead"]);
     turn.call.finish();
   });
 });

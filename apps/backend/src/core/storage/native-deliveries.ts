@@ -25,10 +25,12 @@ import type {
   PersistedNativeAgentPendingSteer,
   PersistedNativeAgentSession,
   PersistedNativeAgentSignInResend,
+  PersistedNativeAgentWaitingSteer,
   PersistedPromptQueue,
 } from "../models.js";
 import {
   type WaitingSteerEvidence,
+  parkedWaitingSteer,
   waitingSteerQueueItem,
   waitingSteersHaveRoom,
   withWaitingSteer,
@@ -888,6 +890,18 @@ export class NativeAgentDeliveries {
     this.repos.nativeAgentSessions.announceNativeAgentRecord(saved, "record-dispatch");
   }
 
+  /** Whether `pending` could join the waiting list. */
+  private hasRoomToWait(
+    session: PersistedNativeAgentSession,
+    pending: PersistedNativeAgentPendingSteer,
+  ): boolean {
+    return waitingSteersHaveRoom(
+      session,
+      pending,
+      this.steerQueueMessage({ ...session, pendingSteer: pending }, pending.requestId),
+    );
+  }
+
   /** The queued message a queue steer reserved, whole. */
   private steerQueueMessage(session: PersistedNativeAgentSession, requestId: string): unknown {
     if (!session.pendingSteer?.sourceQueue) return undefined;
@@ -901,10 +915,11 @@ export class NativeAgentDeliveries {
 
   /**
    * Act on what the provider said became of accepted steers. A read one is
-   * done. An unread one goes back to the front of the queue, in order, and its
-   * delivery is undone. An `unknown` one parks for Retry or Discard, one at a
-   * time. Evidence is matched on the attempt it was read for, so a stale
-   * answer never settles a later one.
+   * done. An unread one goes back to the front of the queue and its delivery is
+   * undone, once every steer beside it is decided: returned one by one, a later
+   * steer would end up ahead of an earlier one. An `unknown` one parks for
+   * Retry or Discard, one at a time. Evidence is matched on the attempt it was
+   * read for, so a stale answer never settles a later one.
    */
   async settleWaitingNativeAgentSteers(
     key: string,
@@ -915,42 +930,60 @@ export class NativeAgentDeliveries {
       const waiting = session?.waitingSteers ?? [];
       if (!session || waiting.length === 0) return { settled: false, remaining: 0 };
       const settled = new Set<string>();
-      const unread: unknown[] = [];
+      const unread: PersistedNativeAgentWaitingSteer[] = [];
+      let undecided = false;
+      let marked = false;
       let next = session;
       for (const steer of waiting) {
         // Its settlement is still being written; `recoverPromptQueueSteer` finishes it.
-        if (session.pendingSteer?.requestId === steer.requestId) continue;
-        const status = evidence.find(
-          (item) =>
-            item.requestId === steer.requestId && item.expectedRunId === steer.expectedRunId,
-        )?.status;
+        if (session.pendingSteer?.requestId === steer.requestId) {
+          undecided = true;
+          continue;
+        }
+        const status = steer.unread
+          ? "absent"
+          : evidence.find(
+              (item) =>
+                item.requestId === steer.requestId && item.expectedRunId === steer.expectedRunId,
+            )?.status;
         if (status === "dispatched") {
           settled.add(steer.requestId);
         } else if (status === "absent") {
-          settled.add(steer.requestId);
-          unread.push(waitingSteerQueueItem(steer));
-          next = withoutSteerDelivery(next, steer.requestId);
-        } else if (status === "unknown" && !next.pendingSteer && !next.pendingDispatch) {
+          unread.push(steer);
+          marked ||= !steer.unread;
+        } else if (
+          status === "unknown" &&
+          !next.pendingSteer &&
+          !next.pendingDispatch &&
+          (await this.reserveParkedSteerSource(session, steer))
+        ) {
           settled.add(steer.requestId);
           next = {
             ...withoutSteerDelivery(next, steer.requestId),
-            pendingSteer: {
-              requestId: steer.requestId,
-              text: steer.text,
-              inputDigest: createHash("sha256").update(steer.text).digest("hex"),
-              expectedRunId: steer.expectedRunId,
-              ...(steer.turnRequestId ? { turnRequestId: steer.turnRequestId } : {}),
-              origin: "user",
-              state: "unknown",
-              createdAt: steer.createdAt,
-            },
+            pendingSteer: parkedWaitingSteer(steer),
           };
+        } else {
+          undecided = true;
         }
       }
-      if (settled.size === 0) return { settled: false, remaining: waiting.length };
-      // The queue first: until the session write below, the drain is held by
-      // the waiting record, and a repeat finds the item already there.
-      if (unread.length > 0) await this.returnUnreadSteers(session, unread);
+      if (undecided) {
+        if (settled.size === 0 && !marked) return { settled: false, remaining: waiting.length };
+        const proven = new Set(unread.map((steer) => steer.requestId));
+        next = {
+          ...next,
+          waitingSteers: waiting.map((steer) =>
+            proven.has(steer.requestId) ? { ...steer, unread: true as const } : steer,
+          ),
+        };
+      } else if (unread.length > 0) {
+        // The queue first: until the session write below, the drain is held by
+        // the waiting record, and a repeat finds the item already there.
+        await this.returnUnreadSteers(session, unread.map(waitingSteerQueueItem));
+        for (const { requestId } of unread) {
+          settled.add(requestId);
+          next = withoutSteerDelivery(next, requestId);
+        }
+      }
       const saved = { ...withoutWaitingSteers(next, settled), updatedAt: nowIso() };
       await this.repos.nativeAgentSessions.saveNativeAgentSession(key, saved);
       for (const requestId of settled) {
@@ -958,8 +991,47 @@ export class NativeAgentDeliveries {
         await this.scrubPendingNativeAgentSteerBackups(key, requestId);
       }
       this.repos.nativeAgentSessions.announceNativeAgentRecord(saved, "record-dispatch");
-      return { settled: true, remaining: saved.waitingSteers?.length ?? 0 };
+      return { settled: settled.size > 0, remaining: saved.waitingSteers?.length ?? 0 };
     });
+  }
+
+  /**
+   * Hold the queue item a parked steer goes back to, as `reservePromptQueueSteer`
+   * does for one taken from the queue: Retry or a proven miss restores it and
+   * Discard drops it. A redirect the user typed has none. False while another
+   * item is in flight; the steer is then parked on a later pass. A crash before
+   * the session write leaves a reservation of a request the session still
+   * counts as delivered, which `recoverPromptQueueSteer` removes.
+   */
+  private async reserveParkedSteerSource(
+    session: PersistedNativeAgentSession,
+    steer: PersistedNativeAgentWaitingSteer,
+  ): Promise<boolean> {
+    if (steer.origin === "user") return true;
+    const queueKey = `${session.agent}\0${session.logicalSessionKey}`;
+    return this.repos.promptQueues.enqueuePromptQueueMutation(async () =>
+      this.repos.promptQueues.updatePromptQueue<boolean>(queueKey, (queue) => {
+        if (queue && (queue.inFlight || queue.environmentId !== session.environmentId))
+          return { result: queue.inFlight?.requestId === steer.requestId };
+        const base =
+          queue ??
+          this.repos.promptQueues.nextPromptQueue(queueKey, session.environmentId, [], undefined);
+        return {
+          result: true,
+          value: {
+            ...base,
+            inFlight: {
+              message: waitingSteerQueueItem(steer),
+              requestId: steer.requestId,
+              reservedAt: nowIso(),
+              steer: true,
+            },
+            updatedAt: nowIso(),
+            revision: base.revision + 1,
+          },
+        };
+      }),
+    );
   }
 
   private async returnUnreadSteers(
@@ -1010,6 +1082,9 @@ export class NativeAgentDeliveries {
       }
       const status = await readStatus();
       if (status === "unknown") return undefined;
+      // It stays parked until the waiting list can hold it.
+      if (status === "waiting" && !this.hasRoomToWait(session, session.pendingSteer))
+        return undefined;
       await this.completePendingSteer(
         session,
         status === "absent" ? "restore" : "applied",
@@ -1121,16 +1196,25 @@ export class NativeAgentDeliveries {
         ) {
           return { outcome: "unknown", requestId: pendingSteer.requestId };
         }
+        // Just reserved from the queue and not sent: the refusal is definite,
+        // and the message goes back to its place. A recovery cannot know that.
+        if (
+          !requirePending &&
+          session.pendingSteer.sourceQueue &&
+          session.pendingSteer.state === "prepared" &&
+          session.waitingSteers?.length &&
+          !this.hasRoomToWait(session, session.pendingSteer)
+        ) {
+          await this.completePendingSteer(session, "restore");
+          return {
+            outcome: "rejected",
+            reason: "steer-capacity-exceeded",
+            requestId: pendingSteer.requestId,
+          };
+        }
       } else {
         if (stillEligible?.() === false) return { outcome: "idle" };
-        if (
-          session.waitingSteers?.length &&
-          !waitingSteersHaveRoom(
-            session,
-            pendingSteer,
-            this.steerQueueMessage({ ...session, pendingSteer }, pendingSteer.requestId),
-          )
-        ) {
+        if (session.waitingSteers?.length && !this.hasRoomToWait(session, pendingSteer)) {
           return {
             outcome: "rejected",
             reason: "steer-capacity-exceeded",
@@ -1163,6 +1247,15 @@ export class NativeAgentDeliveries {
       if (
         outcome.outcome === "rejected" &&
         !isNativeAgentSteerRejectedOutcome(outcome, pendingSteer.requestId)
+      ) {
+        outcome = { outcome: "unknown", requestId: pendingSteer.requestId };
+      }
+      // Room was checked before a new steer was sent; a parked one retried
+      // here can find the list full, and stays parked until it is not.
+      if (
+        outcome.outcome === "applied" &&
+        outcome.reading === "waiting" &&
+        !this.hasRoomToWait(session, pendingSteer)
       ) {
         outcome = { outcome: "unknown", requestId: pendingSteer.requestId };
       }
@@ -1249,7 +1342,8 @@ export class NativeAgentDeliveries {
       if (pending.replacementRequestId)
         return { status: "handoff" as const, pendingSteer: pending };
       const status = await readStatus();
-      if (status === "unknown") return { status: "unknown" as const };
+      if (status === "unknown" || (status === "waiting" && !this.hasRoomToWait(session, pending)))
+        return { status: "unknown" as const };
       if (status === "dispatched" || status === "waiting") {
         await this.completePendingSteer(session, "applied", status === "waiting");
         return { status: "dispatched" as const };

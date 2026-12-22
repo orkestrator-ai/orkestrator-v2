@@ -208,6 +208,8 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
         "A long command was moved to the background so a waiting steer can be read (`attempts`).",
       "steer.command-background-refused":
         "The CLI refused to move a long command to the background; the steer waits for it (`attempts`).",
+      "steer.withdraw-failed":
+        "Taking back the unread messages before an Interrupt and send failed; Claude may read them first. Error class only.",
       "steer.interrupt-failed":
         "Stopping the current step for an Interrupt and send failed; the message waits instead. Error class only.",
     },

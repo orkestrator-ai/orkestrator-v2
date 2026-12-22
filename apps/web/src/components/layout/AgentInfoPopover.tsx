@@ -933,7 +933,6 @@ export function AgentInfoPopover({
         outcome,
         AGENT_PLATFORM_LABELS[activeSession.provider],
         "the active turn",
-        interrupt,
       );
       if (isCurrent()) {
         setSteerState({

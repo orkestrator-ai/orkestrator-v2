@@ -33,8 +33,9 @@ import { markTranscriptChanged } from "./transcript-revision.js";
 // Evidence, in the order it is trusted: the CLI's `command_lifecycle` frame,
 // a result that names the steer, and once the process is gone the rollout,
 // which holds the steer exactly when the conversation does. Absence from the
-// rollout proves nothing unless this bridge saw the process end: after a
-// bridge restart an old CLI may still be finishing, so that stays `unknown`.
+// rollout proves nothing unless this bridge saw the process end and every
+// record since is whole: after a bridge restart an old CLI may still be
+// finishing, so that stays `unknown`.
 
 /** The most of one turn's rollout searched for a steer. */
 const MAX_ROLLOUT_SEARCH_BYTES = 64 * 1024 * 1024;
@@ -223,7 +224,12 @@ export async function settleSteersOfEndedRuntime(runtime: ClaudeRuntime): Promis
   }
 }
 
-/** Whether the conversation holds the steer, or undefined when that cannot be read. */
+/**
+ * Whether the conversation holds the steer, or undefined when that cannot be
+ * read. A record cut short (a killed process leaves one) could be the steer's
+ * own, so a search that met one and found nothing proves nothing: `unread`
+ * sends the steer again.
+ */
 async function rolloutHoldsSteer(
   sessionId: string,
   entry: ClaudeSteerJournalEntry | undefined,
@@ -240,22 +246,36 @@ async function rolloutHoldsSteer(
     const start = entry.rolloutOffset ?? 0;
     if (size < start || size - start > MAX_ROLLOUT_SEARCH_BYTES) return undefined;
     if (size === start) return false;
-    const input = createReadStream(path, { start, end: size - 1 });
+    // From the byte before, so a record that was half written at the hand-over
+    // is what comes first. It predates the steer.
+    const input = createReadStream(path, { start: Math.max(0, start - 1), end: size - 1 });
+    let predatesSteer = start > 0;
+    let incomplete = false;
     try {
       for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-        if (line.includes(uuid) && recordsSteer(line, uuid)) return true;
+        if (predatesSteer) {
+          predatesSteer = false;
+          continue;
+        }
+        if (!line.trim()) continue;
+        const holds = recordsSteer(line, uuid);
+        if (holds) return true;
+        if (holds === undefined) incomplete = true;
       }
     } finally {
       input.destroy();
     }
-    return false;
+    return incomplete ? undefined : false;
   } catch {
     return undefined;
   }
 }
 
-/** A line that puts the steer in the conversation, not one about the CLI's queue. */
-function recordsSteer(line: string, uuid: string): boolean {
+/**
+ * A line that puts the steer in the conversation, not one about the CLI's
+ * queue. Undefined for a line that is not a whole record.
+ */
+function recordsSteer(line: string, uuid: string): boolean | undefined {
   try {
     const record = JSON.parse(line) as {
       type?: unknown;
@@ -269,8 +289,7 @@ function recordsSteer(line: string, uuid: string): boolean {
       record.attachment.source_uuid === uuid
     );
   } catch {
-    // The last line of a killed process can be cut short.
-    return false;
+    return undefined;
   }
 }
 

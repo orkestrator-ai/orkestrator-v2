@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   PersistedNativeAgentPendingSteer,
   PersistedNativeAgentSession,
@@ -50,6 +51,8 @@ function waitingSteer(
     expectedRunId: pending.expectedRunId,
     ...(pending.turnRequestId ? { turnRequestId: pending.turnRequestId } : {}),
     ...(pending.interrupt ? { interrupt: true } : {}),
+    ...(pending.origin ? { origin: pending.origin } : {}),
+    ...(pending.onMissedTurn ? { onMissedTurn: pending.onMissedTurn } : {}),
     ...(queueMessage === undefined ? {} : { queueMessage }),
     createdAt: pending.createdAt,
   };
@@ -131,6 +134,30 @@ export function withoutSteerDelivery(
           ? undefined
           : { ...last, requestId: previous }
         : last,
+  };
+}
+
+/**
+ * The parked record of a steer the provider can no longer account for. A
+ * redirect the user typed keeps its own delivery on Retry. A queued message,
+ * and mail, goes back to the queue whole, so its record holds a queue
+ * reservation (`sourceQueue`) for the caller to make.
+ */
+export function parkedWaitingSteer(
+  steer: PersistedNativeAgentWaitingSteer,
+): PersistedNativeAgentPendingSteer {
+  return {
+    requestId: steer.requestId,
+    text: steer.text,
+    inputDigest: createHash("sha256").update(steer.text).digest("hex"),
+    expectedRunId: steer.expectedRunId,
+    ...(steer.turnRequestId ? { turnRequestId: steer.turnRequestId } : {}),
+    ...(steer.onMissedTurn ? { onMissedTurn: steer.onMissedTurn } : {}),
+    ...(steer.interrupt ? { interrupt: true } : {}),
+    ...(steer.origin ? { origin: steer.origin } : { sourceQueue: true }),
+    accepted: true,
+    state: "unknown",
+    createdAt: steer.createdAt,
   };
 }
 

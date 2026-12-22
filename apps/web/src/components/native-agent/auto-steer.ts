@@ -175,14 +175,15 @@ export type AutoSteerNotice = { tone: "success" | "info"; message: string } | nu
 /**
  * How to report a steer the agent accepted. One that waits for the current
  * step (`reading`) has not been read yet, so its message must not say it was.
+ * Nor may an "Interrupt and send" claim the step was stopped unless the
+ * provider confirmed it (`interrupted`): the message then waits like any other.
  */
 export function deliveredSteerMessage(
-  outcome: { reading?: "waiting" },
+  outcome: { reading?: "waiting"; interrupted?: true },
   label: string,
   delivered: string,
-  interrupt = false,
 ): string {
-  if (interrupt) return `Interrupted ${label}. It reads your message next.`;
+  if (outcome.interrupted) return `Interrupted ${label}. It reads your message next.`;
   return outcome.reading === "waiting"
     ? `${label} will read your message after its current step`
     : delivered;
@@ -197,7 +198,6 @@ export function deliveredSteerMessage(
 export function autoSteerNotice(
   outcome: NativeAgentSessionActionOutcome | null,
   label: string,
-  interrupt = false,
 ): AutoSteerNotice {
   if (outcome === null) {
     return {
@@ -209,12 +209,7 @@ export function autoSteerNotice(
     case "applied":
       return {
         tone: "success",
-        message: deliveredSteerMessage(
-          outcome,
-          label,
-          `Steered the active ${label} turn`,
-          interrupt,
-        ),
+        message: deliveredSteerMessage(outcome, label, `Steered the active ${label} turn`),
       };
     case "unknown":
       return null;
@@ -245,10 +240,13 @@ export function autoSteerNotice(
  * `target` names the turn in the plain case ("the active Codex turn").
  */
 export function directSteerNotice(
-  outcome: { deliveredAs?: NativeAgentSteerDelivery; reading?: "waiting" },
+  outcome: {
+    deliveredAs?: NativeAgentSteerDelivery;
+    reading?: "waiting";
+    interrupted?: true;
+  },
   label: string,
   target = `the active ${label} turn`,
-  interrupt = false,
 ): NonNullable<AutoSteerNotice> {
   switch (outcome.deliveredAs) {
     case "new-turn":
@@ -264,7 +262,7 @@ export function directSteerNotice(
     default:
       return {
         tone: "success",
-        message: deliveredSteerMessage(outcome, label, `Sent to ${target}`, interrupt),
+        message: deliveredSteerMessage(outcome, label, `Sent to ${target}`),
       };
   }
 }

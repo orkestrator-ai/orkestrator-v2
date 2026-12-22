@@ -960,18 +960,28 @@ export class NativeAgentPromptDispatch {
         await this.acknowledgeQueuedAsyncQuestionAnswer(input, input.requestId);
         return { outcome: "accepted", requestId: input.requestId };
       }
-      if (outcome.outcome === "unknown") {
-        return {
-          outcome: "unknown",
-          requestId: input.requestId,
-          error: "The steering instruction is still being reconciled.",
-        };
-      }
       if (outcome.outcome === "rejected") {
         return { outcome: "rejected", error: nativeAgentSteerRejectionMessage(outcome) };
       }
-      missed = outcome.outcome === "mismatch" ? "mismatch" : "idle";
-      missedOnDispatch = true;
+      if (outcome.outcome === "unknown") {
+        const ended = await this.releaseAbandonedSteer(
+          resolved,
+          key,
+          pendingSteer,
+          handOff ? candidate : undefined,
+        );
+        if (!ended) {
+          return {
+            outcome: "unknown",
+            requestId: input.requestId,
+            error: "The steering instruction is still being reconciled.",
+          };
+        }
+        missed = ended;
+      } else {
+        missed = outcome.outcome === "mismatch" ? "mismatch" : "idle";
+        missedOnDispatch = true;
+      }
       if (handOff) replacement = candidate;
     }
     if (pendingSteer.onMissedTurn === "refuse") {
@@ -1029,6 +1039,45 @@ export class NativeAgentPromptDispatch {
       requestId: delivered.requestId!,
       error: "The steering instruction was sent as a new turn and is still being reconciled.",
     };
+  }
+
+  /**
+   * An explicit Retry of a steer the provider accepted and then lost track of:
+   * its bridge restarted, and the conversation does not show the steer. The
+   * journal answers `unknown` for good, so waiting for it would leave Retry
+   * without effect. Once the turn it was for is over nothing can read it any
+   * more, and the user has asked for it to be sent: a typed redirect is handed
+   * to a new turn, a queued message returns to the queue. Answers how the turn
+   * was missed, or undefined while that turn may still be running.
+   */
+  private async releaseAbandonedSteer(
+    { provider, session }: ResolvedProjectionSession,
+    key: string,
+    steer: PersistedNativeAgentPendingSteer,
+    replacementRequestId: string | undefined,
+  ): Promise<"idle" | "mismatch" | undefined> {
+    if (!steer.accepted) return undefined;
+    const active = await provider.activeSteerRun?.(session.providerSessionId);
+    const missed =
+      active?.state === "idle"
+        ? "idle"
+        : active?.state === "running" && active.runId !== steer.expectedRunId
+          ? "mismatch"
+          : undefined;
+    if (!missed) return undefined;
+    if (replacementRequestId === undefined) {
+      if (!(await this.host.storage.clearPendingNativeAgentSteer(key, steer.requestId)))
+        throw new RecoverableDispatchChangedError();
+      return missed;
+    }
+    const settled = await this.host.storage.handOffWithdrawnNativeAgentSteer(
+      key,
+      steer.requestId,
+      replacementRequestId,
+      () => Promise.resolve("absent" as const),
+    );
+    if (settled.status !== "handoff") throw new RecoverableDispatchChangedError();
+    return missed;
   }
 
   /**

@@ -171,6 +171,11 @@ describe("moving a long command out of a waiting steer's way", () => {
     startSteerBackgrounding(session, control);
     await pass(30_000);
     expect(asked).toEqual(["slow"]);
+    // Registering the command changes nothing: the CLI rejects a request it
+    // will never grant, and answers `false` to one it cannot grant yet.
+    frame({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "slow" });
+    await pass(30_000);
+    expect(asked).toEqual(["slow"]);
   });
 
   test("a control that throws at once is a refusal too", async () => {

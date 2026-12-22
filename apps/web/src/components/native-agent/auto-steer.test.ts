@@ -4,6 +4,7 @@ import {
   attachmentsSteerByPath,
   autoSteerNotice,
   queuedPromptSteerable,
+  deliveredSteerMessage,
   directSteerNotice,
   recoveredSteerNotice,
   queuedSteerNote,
@@ -347,15 +348,18 @@ describe("a steer that waits for the current step", () => {
     expect(directSteerNotice(waiting, "Claude")).toEqual({ tone: "success", message });
   });
 
-  test("an interrupting one says the step was stopped", () => {
+  test("an interrupting one says the step was stopped once the provider confirmed it", () => {
     const message = "Interrupted Claude. It reads your message next.";
-    expect(autoSteerNotice(waiting, "Claude", true)?.message).toBe(message);
-    expect(directSteerNotice(waiting, "Claude", undefined, true).message).toBe(message);
+    const interrupted = { ...waiting, interrupted: true } as const;
+    expect(autoSteerNotice(interrupted, "Claude")?.message).toBe(message);
+    expect(directSteerNotice(interrupted, "Claude").message).toBe(message);
+    expect(deliveredSteerMessage(interrupted, "Claude", "Sent")).toBe(message);
+    expect(deliveredSteerMessage({}, "Claude", "Sent")).toBe("Sent");
   });
 
   test("an interrupting one that missed its turn says where it went", () => {
     expect(
-      directSteerNotice({ deliveredAs: "queued" }, "Claude", undefined, true).message,
+      directSteerNotice({ deliveredAs: "queued", interrupted: true }, "Claude").message,
     ).toContain("queued as the next turn");
   });
 });

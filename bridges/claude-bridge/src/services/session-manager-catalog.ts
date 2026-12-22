@@ -38,7 +38,12 @@ import {
 import { idleSteerUserMessageId, recordPromptDispatch } from "./session-manager-lifecycle.js";
 import { diagnosticErrorClass } from "./session-manager-prompt-turn-lifecycle.js";
 import { ultracodeFlagSetting } from "./ultracode.js";
-import type { ClaudeSteerJournalEntry, PermissionMode, SessionState } from "../types/index.js";
+import type {
+  ClaudeQueryControl,
+  ClaudeSteerJournalEntry,
+  PermissionMode,
+  SessionState,
+} from "../types/index.js";
 
 const log = createLogger("bridge.claude");
 
@@ -363,25 +368,51 @@ export async function performSessionMcpAction(
   }
 }
 
-/** How long an "Interrupt and send" waits for the CLI to confirm the interrupt. */
+/** How long an "Interrupt and send" waits for each of the CLI's answers. */
 const STEER_INTERRUPT_WAIT_MS = 2_000;
 
 /**
  * Stop the current step for a steer that is about to be pushed. Best effort:
- * where it fails, the steer waits for the step like any other.
+ * where it fails, the steer waits for the step like any other. Whether the CLI
+ * confirmed it is what the user is told, so a timeout is not a success.
  *
  * Not `priority: "now"`: a running command ignores that and runs to its end,
  * while an interrupt stops it at once (`test-fixtures/claude-steer-priority.json`).
  * The turn is not marked as stopped by the user: the steer continues it, and
  * the interrupted result is skipped as superseded.
  */
-async function interruptForSteer(session: SessionState): Promise<void> {
-  const interrupt = session.queryControl?.interrupt;
-  if (!interrupt) return;
+async function interruptForSteer(control: ClaudeQueryControl): Promise<boolean> {
+  if (!control.interrupt) return false;
   try {
-    await boundedWait(interrupt.call(session.queryControl), STEER_INTERRUPT_WAIT_MS);
+    return (await boundedWait(control.interrupt(), STEER_INTERRUPT_WAIT_MS)).settled;
   } catch (error) {
     log.warn("steer.interrupt-failed", { errorClass: diagnosticErrorClass(error) });
+    return false;
+  }
+}
+
+/**
+ * Take back the steers the CLI has not read, so the urgent one is what Claude
+ * reads next. The CLI reports each as `cancelled`, which makes it `unread`, and
+ * the backend returns it to the queue. One it is already reading stays.
+ *
+ * One at a time by id rather than `interrupt({ cancelQueued: true })`: that
+ * also drops the report of a background command that has just finished, which
+ * a stop can afford and a turn that continues cannot.
+ */
+async function withdrawEarlierSteers(
+  session: SessionState,
+  control: ClaudeQueryControl,
+): Promise<void> {
+  const waiting = Array.from(session.waitingSteers?.keys() ?? []);
+  if (!waiting.length || !control.cancelAsyncMessage) return;
+  try {
+    await boundedWait(
+      Promise.all(waiting.map((uuid) => control.cancelAsyncMessage!(uuid))),
+      STEER_INTERRUPT_WAIT_MS,
+    );
+  } catch (error) {
+    log.warn("steer.withdraw-failed", { errorClass: diagnosticErrorClass(error) });
   }
 }
 
@@ -390,7 +421,8 @@ async function interruptForSteer(session: SessionState): Promise<void> {
  *
  * It waits for the current step (`claude-steer-delivery.ts`), so `applied`
  * means the CLI holds it, not that the model has read it. With `interrupt` the
- * current step is stopped first and the text is what Claude reads next.
+ * current step is stopped first and the text is what Claude reads next: steers
+ * still waiting are withdrawn for it.
  *
  * `relayed` marks text the user did not write: agent mail a backend relays
  * into the turn. Since Claude Code 2.1.332 a mid-turn message counts as the
@@ -430,8 +462,7 @@ export async function steerClaudeSession(
     // Withdrawn unread: this attempt will never be delivered.
     if (previous.reading === "unread") return "idle";
     if (previous.state === "dispatched") {
-      const reading = await readClaudeSteerReading(sessionId, requestId);
-      return reading === "unknown" ? "unknown" : reading === "unread" ? "idle" : "applied";
+      return outcomeOfReading(await readClaudeSteerReading(sessionId, requestId));
     }
     if (previous.state === "absent") return "idle";
     if (previous.state === "capacity-exceeded") return capacityRefusal;
@@ -484,17 +515,29 @@ export async function steerClaudeSession(
     ...(options.relayed === true ? { isSynthetic: true } : {}),
   };
   await steerTestHooks?.beforePushInput?.();
-  const control = session.queryControl;
-  if (!control?.pushInput) {
-    // The turn ended first and nothing was written, so it was never sent.
+  // Every await above and below can outlast the turn. The turn that follows is
+  // another run: it must neither be interrupted nor be handed this steer.
+  const controlOfThisRun = (): ClaudeQueryControl | undefined =>
+    session.status === "running" && String(session.latestTurnGeneration ?? "") === expectedRunId
+      ? session.queryControl
+      : undefined;
+  const neverSent = async (): Promise<"idle"> => {
     entry.state = "absent";
     await persistSteerJournal(session);
     return "idle";
-  }
+  };
+  const control = controlOfThisRun();
+  if (!control?.pushInput) return neverSent();
   let pushed: boolean | "capacity-exceeded" | undefined;
   if (options.interrupt) {
     pushed = control.reserveInput?.(uuid);
-    if (pushed !== "capacity-exceeded") await interruptForSteer(session);
+    if (pushed === false) return neverSent();
+    if (pushed !== "capacity-exceeded") {
+      await withdrawEarlierSteers(session, control);
+      if (controlOfThisRun() !== control) return neverSent();
+      if (await interruptForSteer(control)) entry.interrupted = true;
+      if (controlOfThisRun() !== control) return neverSent();
+    }
   }
   if (pushed !== "capacity-exceeded") {
     trackWaitingSteer(session, entry, text, options.relayed === true);
@@ -520,7 +563,19 @@ export async function steerClaudeSession(
     entry.state = "prepared";
     return "unknown";
   }
-  return "applied";
+  return outcomeOfReading(entry.reading);
+}
+
+/** A steer already settled when its sender is answered must not read as delivered. */
+function outcomeOfReading(
+  reading: ClaudeSteerJournalEntry["reading"],
+): "applied" | "idle" | "unknown" {
+  return reading === "unread" ? "idle" : reading === "unknown" ? "unknown" : "applied";
+}
+
+/** Whether the CLI confirmed the interrupt an "Interrupt and send" asked for. */
+export function claudeSteerInterrupted(sessionId: string, requestId: string): boolean {
+  return sessions.get(sessionId)?.steerJournal?.get(requestId)?.interrupted === true;
 }
 
 /**

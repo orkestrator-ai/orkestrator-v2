@@ -209,6 +209,85 @@
       "steerLifecycle": ["queued", "cancelled"],
       "reloadShowsSteer": false,
       "act": "still queued: none; cancelled: steer"
+    },
+    "interrupt, then next": {
+      "firstCommandFinished": false,
+      "toolResults": [
+        "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_strin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "error_during_execution",
+          "terminalReason": "aborted_tools",
+          "answers": ["prompt"]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["steer"]
+        }
+      ],
+      "steerLifecycle": ["queued", "started", "completed"],
+      "reloadShowsSteer": true,
+      "act": "still queued: none; cancelled: none"
+    },
+    "earlier next withdrawn, interrupt, then next": {
+      "firstCommandFinished": false,
+      "toolResults": [
+        "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_strin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "error_during_execution",
+          "terminalReason": "aborted_tools",
+          "answers": ["prompt"]
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["steer"]
+        }
+      ],
+      "steerLifecycle": ["queued", "started", "completed"],
+      "reloadShowsSteer": true,
+      "earlierLifecycle": ["queued", "cancelled"],
+      "earlierCopies": 0,
+      "act": "withdrawn: true; still queued: none; cancelled: none"
+    },
+    "continuation, interrupt, then next": {
+      "firstCommandFinished": false,
+      "toolResults": [
+        "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_strin"
+      ],
+      "steerReadBeforeCommandEnd": true,
+      "steerReadInsideToolResult": false,
+      "steerCopies": 1,
+      "results": [
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["prompt"]
+        },
+        {
+          "subtype": "error_during_execution",
+          "terminalReason": "aborted_tools",
+          "answers": []
+        },
+        {
+          "subtype": "success",
+          "terminalReason": "completed",
+          "answers": ["steer"]
+        }
+      ],
+      "steerLifecycle": ["queued", "started", "completed"],
+      "reloadShowsSteer": true,
+      "act": "still queued: none; cancelled: none"
     }
   }
 }

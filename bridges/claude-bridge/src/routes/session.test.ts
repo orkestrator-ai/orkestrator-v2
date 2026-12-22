@@ -123,6 +123,7 @@ const mockSteerClaudeSession = mock(async () => "applied" as const);
 const mockAnswerIdleSteerPrompt = mock(async () => "There is no active Claude turn to steer.");
 const mockReadClaudeSteerDispatch = mock(() => "dispatched" as const);
 const mockReadClaudeSteerReading = mock(async () => "waiting" as const);
+const mockClaudeSteerInterrupted = mock(() => false);
 const mockConfigureClaudeSession = mock(async () => undefined);
 const mockAssertClaudeRuntimeAccepts = mock<typeof realSessionManager.assertClaudeRuntimeAccepts>(
   async () => {},
@@ -246,6 +247,7 @@ mock.module("../services/session-manager.js", () => ({
   answerIdleSteerPrompt: mockAnswerIdleSteerPrompt,
   readClaudeSteerDispatch: mockReadClaudeSteerDispatch,
   readClaudeSteerReading: mockReadClaudeSteerReading,
+  claudeSteerInterrupted: mockClaudeSteerInterrupted,
   configureClaudeSession: mockConfigureClaudeSession,
   refreshClaudeContextUsage: mockRefreshClaudeContextUsage,
   assertClaudeRuntimeAccepts: mockAssertClaudeRuntimeAccepts,
@@ -2612,6 +2614,26 @@ describe("session routes", () => {
         "run-1",
         { relayed: false, interrupt: true },
       );
+    });
+
+    test("says whether the interrupt was confirmed, only when one was asked for", async () => {
+      const send = async (interrupt?: true) =>
+        jsonBody(
+          await jsonRequest("POST", "/session/s-1/steer", {
+            input: "Stop and read this",
+            requestId: "steer-now",
+            expectedRunId: "run-1",
+            ...(interrupt ? { interrupt } : {}),
+          }),
+        );
+      expect(await send(true)).toEqual({
+        outcome: "applied",
+        reading: "waiting",
+        interrupted: false,
+      });
+      mockClaudeSteerInterrupted.mockReturnValueOnce(true);
+      expect(await send(true)).toMatchObject({ interrupted: true });
+      expect(await send()).toEqual({ outcome: "applied", reading: "waiting" });
     });
 
     test("says whether a dispatched steer has been read, and that it can interrupt", async () => {

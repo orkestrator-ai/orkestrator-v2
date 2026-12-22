@@ -71,6 +71,7 @@ import {
   answerIdleSteerPrompt,
   readClaudeSteerDispatch,
   readClaudeSteerReading,
+  claudeSteerInterrupted,
   configureClaudeSession,
   gracefulInterruptClaudeSession,
   refreshClaudeContextUsage,
@@ -739,7 +740,14 @@ session.post("/:id/steer", async (c) => {
   });
   if (typeof outcome === "object") return c.json(outcome, NATIVE_AGENT_STEER_REJECTION_HTTP_STATUS);
   if (outcome !== "applied") return c.json({ outcome }, outcome === "unknown" ? 503 : 200);
-  return c.json({ outcome, reading: await readClaudeSteerReading(c.req.param("id"), requestId) });
+  // `interrupted` is present only when an interrupt was asked for.
+  return c.json({
+    outcome,
+    reading: await readClaudeSteerReading(c.req.param("id"), requestId),
+    ...(body.interrupt === true
+      ? { interrupted: claudeSteerInterrupted(c.req.param("id"), requestId) }
+      : {}),
+  });
 });
 
 session.delete("/:id/prompt-suggestion", (c) => {

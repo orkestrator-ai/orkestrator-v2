@@ -146,7 +146,9 @@ export class NativeAgentWaitingSteers {
     if (!(await this.host.environmentRunning(environmentId))) return this.timings.unavailableMs;
     const provider = await this.host.provider({ environmentId, agent, logicalSessionKey });
     const evidence: WaitingSteerEvidence[] = [];
-    for (const { requestId, providerSessionId, expectedRunId } of waiting) {
+    for (const { requestId, providerSessionId, expectedRunId, unread } of waiting) {
+      // Decided. It waits for the steers beside it (`settleWaitingNativeAgentSteers`).
+      if (unread) continue;
       const status =
         (await provider.steerStatus?.(providerSessionId, requestId, expectedRunId)) ?? "unknown";
       const unknown = status === "unknown" ? (watch.unknown.get(requestId) ?? 0) + 1 : 0;
@@ -155,7 +157,7 @@ export class NativeAgentWaitingSteers {
       if (status === "unknown" && unknown < UNKNOWN_READS_BEFORE_PARKING) continue;
       evidence.push({ requestId, expectedRunId, status });
     }
-    if (evidence.length > 0) {
+    if (evidence.length > 0 || waiting.every((steer) => steer.unread)) {
       const { settled, remaining } = await this.host.storage.settleWaitingNativeAgentSteers(
         key,
         evidence,

@@ -554,9 +554,26 @@ describe("AgentNativeTab interrupt and send", () => {
     return view;
   }
 
-  test("a message that would auto-steer can interrupt Claude instead", async () => {
+  test("does not claim a stop Claude never confirmed", async () => {
     setAutoSteer(true);
     steerOutcome = { outcome: "applied", reading: "waiting" };
+    await renderTab("tab-interrupt-unconfirmed", "claude");
+    await act(async () => {
+      fireEvent.click(interruptButton()!);
+    });
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.map((call) => call[0])).toContain(
+        "Claude will read your message after its current step",
+      ),
+    );
+    expect(mockToastSuccess.mock.calls.map((call) => String(call[0])).join()).not.toContain(
+      "Interrupted",
+    );
+  });
+
+  test("a message that would auto-steer can interrupt Claude instead", async () => {
+    setAutoSteer(true);
+    steerOutcome = { outcome: "applied", reading: "waiting", interrupted: true };
     await renderTab("tab-interrupt", "claude");
     await act(async () => {
       fireEvent.click(interruptButton()!);

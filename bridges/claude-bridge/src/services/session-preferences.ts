@@ -195,6 +195,7 @@ export interface ClaudeSteerPreferenceEntry {
   /** See `ClaudeSteerJournalEntry`. */
   reading?: NativeAgentSteerReading;
   rolloutOffset?: number;
+  interrupted?: true;
 }
 
 export interface ClaudeLocalTranscriptEntry {
@@ -727,6 +728,7 @@ function parseSteerJournalEntry(value: unknown): ClaudeSteerPreferenceEntry | un
     ...(Number.isSafeInteger(record.rolloutOffset) && (record.rolloutOffset as number) >= 0
       ? { rolloutOffset: record.rolloutOffset as number }
       : {}),
+    ...(record.interrupted === true ? { interrupted: true as const } : {}),
   };
 }
 

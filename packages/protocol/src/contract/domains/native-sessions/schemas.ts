@@ -521,6 +521,12 @@ export const PendingSteerSchema = openRecord({
   replacementRequestId: optionalString,
   /** "Interrupt and send": stop the running step first, so this is read next. */
   interrupt: Schema.optional(Schema.Literal(true)),
+  /**
+   * The provider accepted it, held it for the agent's next step and can no
+   * longer say what became of it. Once that turn is over, an explicit Retry
+   * sends the text again; nothing else will ever answer for it.
+   */
+  accepted: Schema.optional(Schema.Literal(true)),
   createdAt: Schema.String,
 });
 export type PersistedNativeAgentPendingSteer = Mutable<typeof PendingSteerSchema.Type>;
@@ -538,6 +544,14 @@ export const WaitingSteerSchema = openRecord({
   expectedRunId: Schema.String,
   turnRequestId: optionalString,
   interrupt: Schema.optional(Schema.Literal(true)),
+  /** As on the pending record. Absent for a queued message and for mail. */
+  origin: Schema.optional(Schema.Literal("user")),
+  onMissedTurn: Schema.optional(Schema.Literals(["refuse", "new-turn"])),
+  /**
+   * The provider proved the agent never read it. It is kept until every steer
+   * beside it is decided, so they go back to the queue together, in order.
+   */
+  unread: Schema.optional(Schema.Literal(true)),
   /** The queued message it was, with its settings, when it came from the queue. */
   queueMessage: Schema.optional(Schema.Unknown),
   createdAt: Schema.String,
@@ -762,6 +776,8 @@ export const SessionActionOutcomeSchema = openRecord({
   deliveredAs: optionalString,
   /** `waiting` when an applied steer has been accepted but not read yet. */
   reading: optionalString,
+  /** An "Interrupt and send" whose interrupt the provider confirmed. */
+  interrupted: optionalBoolean,
   /** A `switch-branch` that asked for a summary: whether Pi kept one. */
   summarized: optionalBoolean,
 });

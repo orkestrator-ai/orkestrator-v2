@@ -2040,7 +2040,7 @@ export function SharedNativeAgentController({
       try {
         const outcome = await steerQueued(messageId, { interrupt });
         rememberSteerRefusal(messageId, steerRefusalNote(outcome, label));
-        const notice = autoSteerNotice(outcome, label, interrupt);
+        const notice = autoSteerNotice(outcome, label);
         if (notice?.tone === "success") toast.success(notice.message);
         else if (notice) toast.info(notice.message);
       } catch (error) {
@@ -2875,7 +2875,7 @@ export function SharedNativeAgentController({
             // Also a steer that missed its turn: the backend sent it as a new
             // turn or queued it (`deliveredAs`), so there is nothing to resend.
             clearSent();
-            const notice = directSteerNotice(outcome, label, undefined, submitOptions?.interrupt);
+            const notice = directSteerNotice(outcome, label);
             if (notice.tone === "success") toast.success(notice.message);
             else toast.info(notice.message);
             return true;
@@ -5176,7 +5176,7 @@ export function SharedNativeAgentController({
           if (outcome.outcome === "applied") {
             rememberSteerRefusal(message.id, undefined);
             toast.success(
-              deliveredSteerMessage(outcome, label, `Sent to the active ${label} turn`, interrupt),
+              deliveredSteerMessage(outcome, label, `Sent to the active ${label} turn`),
             );
             return;
           }

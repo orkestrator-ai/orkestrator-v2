@@ -885,12 +885,6 @@ export type NativeAgentDispatchOutcome =
       origin?: "provider" | "transport";
     };
 
-/**
- * A provider may have accepted this request even though Orkestrator did not
- * receive the acknowledgement. The backend retains the exact dispatch and
- * exposes only this content-free descriptor; retrying is a backend intent so
- * every renderer/provider uses the same idempotent recovery path.
- */
 /** A steer the agent accepted and has not read: it waits for the current step. */
 export interface NativeAgentWaitingSteer {
   requestId: string;
@@ -898,6 +892,12 @@ export interface NativeAgentWaitingSteer {
   createdAt: string;
 }
 
+/**
+ * A provider may have accepted this request even though Orkestrator did not
+ * receive the acknowledgement. The backend retains the exact dispatch and
+ * exposes only this content-free descriptor; retrying is a backend intent so
+ * every renderer/provider uses the same idempotent recovery path.
+ */
 export interface NativeAgentRecoverableDispatch {
   requestId: string;
   createdAt: string;
@@ -1503,6 +1503,11 @@ export type NativeAgentSessionActionOutcome =
       deliveredAs?: NativeAgentSteerDelivery;
       /** An applied steer the agent has not read yet: it waits for the current step. */
       reading?: "waiting";
+      /**
+       * An applied "Interrupt and send" whose interrupt the provider confirmed.
+       * Without it the running step may still be going, and the message waits.
+       */
+      interrupted?: true;
       shareUrl?: string;
       preview?: unknown;
       requestId?: string;

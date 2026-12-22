@@ -11,9 +11,11 @@ test "$(id -un)" = bun
 test "$(bun --version)" = "$(jq -er .version /opt/seed/bun-pins.json)"
 test -w "$HOME"
 mountpoint -q "$HOME"
-for tool in xz unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait playwright; do
-  command -v "$tool" >/dev/null
+for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait python3 playwright; do
+  command -v "$tool" >/dev/null || { echo "The image is missing $tool" >&2; exit 1; }
 done
+zip -v >/dev/null
+python3 --version
 if sudo -n true 2>/dev/null; then exit 1; fi
 test "$LANG" = en_US.UTF-8
 test "$LANGUAGE" = en_US:en

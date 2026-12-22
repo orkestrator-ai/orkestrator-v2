@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { Duplex } from "node:stream";
@@ -542,6 +543,44 @@ describe("preview websocket permessage-deflate (client, receive only)", () => {
     const bomb = deflated(Buffer.alloc(100 * 1024));
     expect(bomb.length).toBeLessThan(1024);
     expect(await refusal(AGREED, [frame(0x2, bomb, { mask: false, rsv1: true })])).toBe(1009);
+  });
+
+  test("a message of exactly the payload bound arrives though deflating made it larger", async () => {
+    const maxPayload = 256 * 1024;
+    const payload = randomBytes(maxPayload);
+    const coded = deflated(payload);
+    expect(coded.length).toBeGreaterThan(maxPayload);
+    const rest = { mask: false, fin: false };
+    const { port } = await deflateServer(AGREED, [
+      frame(0x2, coded, { mask: false, rsv1: true }),
+      frame(0x2, coded.subarray(0, 1000), { ...rest, rsv1: true }),
+      frame(0x0, coded.subarray(1000, 200_000), rest),
+      frame(0x0, coded.subarray(200_000), { mask: false }),
+      // The same message again, so nothing of the last one is still counted.
+      frame(0x2, coded, { mask: false, rsv1: true }),
+    ]);
+    const { ws, messages, changed, closeCode } = await inflatingClient(port, true, maxPayload);
+    const received: Buffer[] = [];
+    ws.on("message", (data) => received.push(data));
+    ws.start();
+    await changed.until(() => messages.length === 3 || closeCode() !== null);
+    expect(closeCode()).toBeNull();
+    expect(received.map((data) => data.equals(payload))).toEqual([true, true, true]);
+  });
+
+  test("the room for deflate's overhead admits no larger message", async () => {
+    const whole = (payload: Buffer, rsv1: boolean) => [frame(0x2, payload, { mask: false, rsv1 })];
+    const fragmented = (payload: Buffer, rsv1: boolean) => [
+      frame(0x2, payload.subarray(0, 600), { mask: false, rsv1, fin: false }),
+      frame(0x0, payload.subarray(600), { mask: false }),
+    ];
+    // One byte over the bound, and past what even the wire may carry. A
+    // message that is not deflated has no such room.
+    const sent = [deflated(randomBytes(1025)), deflated(randomBytes(4096))]
+      .flatMap((coded) => [whole(coded, true), fragmented(coded, true)])
+      .concat([whole(randomBytes(1025), false), fragmented(randomBytes(1025), false)]);
+    const codes = await Promise.all(sent.map((frames) => refusal(AGREED, frames)));
+    expect(codes).toEqual(sent.map(() => 1009));
   });
 
   test("corrupt deflate data closes with 1007", async () => {

@@ -14,8 +14,9 @@
  * frame closes the connection. The one extension is `permessage-deflate`
  * (RFC 7692), only when a client asks for it (`inflate`), only for what it
  * receives, and only without context takeover, so each message is inflated
- * alone, under the same payload bound, and no window outlives it. The preview
- * tunnel never asks: it codes its own frames (`preview-tunnel-deflate.ts`).
+ * alone, its inflated size under the same payload bound, and no window outlives
+ * it. The preview tunnel never asks: it codes its own frames
+ * (`preview-tunnel-deflate.ts`).
  */
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -43,6 +44,15 @@ const DEFLATE_EXTENSION = "permessage-deflate";
 const DEFLATE_OFFER = `${DEFLATE_EXTENSION}; server_no_context_takeover; client_no_context_takeover`;
 /** What a sender strips from the end of each deflated message (RFC 7692 §7.2.1). */
 const DEFLATE_TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
+
+/**
+ * The most a message of `maxPayload` bytes takes on the wire once deflated.
+ * Data that does not compress grows: by five bytes per stored block, or up to
+ * an eighth for an encoder that only writes fixed codes.
+ */
+function deflatedWireBytes(maxPayload: number): number {
+  return maxPayload + Math.ceil(maxPayload / 8) + 64;
+}
 
 /**
  * Whether the server agreed to {@link DEFLATE_OFFER}: null when it chose no
@@ -271,6 +281,9 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
         this.options.inflate === true &&
         (opcode === WS_OPCODE.text || opcode === WS_OPCODE.binary);
       if (rsv && !deflated) return this.fail(1002, "reserved bits");
+      const maxBytes = this.maxWireBytes(
+        opcode === WS_OPCODE.continuation ? this.fragmentDeflated : deflated,
+      );
       if (masked !== (this.options.role === "server")) return this.fail(1002, "masking");
       if (length === 126) {
         if (this.buffer.length < 4) return;
@@ -279,13 +292,13 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
       } else if (length === 127) {
         if (this.buffer.length < 10) return;
         const big = this.buffer.readBigUInt64BE(2);
-        if (big > BigInt(this.options.maxPayload)) return this.fail(1009, "message too big");
+        if (big > BigInt(maxBytes)) return this.fail(1009, "message too big");
         length = Number(big);
         offset = 10;
       }
       const control = opcode >= 0x8;
       if (control && (!fin || length > 125)) return this.fail(1002, "control frame");
-      if (!control && length > this.options.maxPayload) return this.fail(1009, "message too big");
+      if (!control && length > maxBytes) return this.fail(1009, "message too big");
       const maskOffset = offset;
       if (masked) offset += 4;
       if (this.buffer.length < offset + length) return;
@@ -297,6 +310,12 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
       this.buffer = this.buffer.subarray(offset + length);
       this.onFrame(fin, opcode, payload, deflated);
     }
+  }
+
+  /** The bound on a message's bytes as received; {@link deliver} bounds the inflated ones. */
+  private maxWireBytes(deflated: boolean): number {
+    const { maxPayload } = this.options;
+    return deflated ? deflatedWireBytes(maxPayload) : maxPayload;
   }
 
   /** Emits one whole message, inflated under the payload bound when it was deflated. */
@@ -355,7 +374,8 @@ export class PreviewWebSocket extends EventEmitter<PreviewWebSocketEvents> {
       case WS_OPCODE.continuation: {
         if (!this.fragments.length) return this.fail(1002, "unexpected continuation");
         this.fragmentBytes += payload.length;
-        if (this.fragmentBytes > this.options.maxPayload) return this.fail(1009, "message too big");
+        if (this.fragmentBytes > this.maxWireBytes(this.fragmentDeflated))
+          return this.fail(1009, "message too big");
         this.fragments.push(payload);
         if (!fin) return;
         const data = Buffer.concat(this.fragments);

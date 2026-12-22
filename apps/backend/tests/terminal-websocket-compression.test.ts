@@ -1,9 +1,11 @@
 /** `permessage-deflate` on the terminal WebSocket (network-bytes 3001). */
 import { describe, expect, mock, test } from "bun:test";
+import { constants as zlibConstants, deflateRawSync } from "node:zlib";
 import { CONTROLLER_HEADER } from "@orkestrator/protocol/command-nodes";
 import {
   decodeTerminalBinaryFrame,
   parseTerminalWebSocketServerControlFrame,
+  TERMINAL_WEBSOCKET_MAX_BINARY_BYTES,
   TERMINAL_WEBSOCKET_SUBPROTOCOL,
 } from "@orkestrator/protocol/terminal-websocket";
 import { connectPreviewWebSocket } from "@orkestrator/protocol/node/preview-websocket";
@@ -35,7 +37,7 @@ async function open(
 ) {
   const output: Output[] = [];
   let ready = false;
-  let subscribed = false;
+  let subscribed = 0;
   let closed = false;
   const connection = await rawWebSocket(
     Number(new URL(info.url).port),
@@ -48,7 +50,7 @@ async function open(
       }
       const control = parseTerminalWebSocketServerControlFrame(data.toString("utf8"));
       if (control.type === "ready") ready = true;
-      else if (control.type === "subscribed") subscribed = true;
+      else if (control.type === "subscribed") subscribed += 1;
     },
     () => (closed = true),
     undefined,
@@ -60,8 +62,8 @@ async function open(
   }
   await waitUntil(() => ready, "The socket never became ready");
   connection.send(JSON.stringify({ type: "subscribe", requestId: 1, sessionId: SESSION }));
-  await waitUntil(() => subscribed, "The terminal never subscribed");
-  return { ...connection, output, closed: () => closed };
+  await waitUntil(() => subscribed > 0, "The terminal never subscribed");
+  return { ...connection, output, closed: () => closed, subscriptions: () => subscribed };
 }
 
 const line = (index: number) =>
@@ -79,6 +81,18 @@ const socketMetrics = async (info: Info) => (await readGatewayMetrics(info)).ter
 /** The server notices a closed socket a moment after its client does. */
 async function untilCompressedOpen(info: Info, count: number) {
   while ((await socketMetrics(info)).compressedOpen !== count) await Bun.sleep(5);
+}
+
+/** One deflated client message; its mask key is zero, so the payload is itself. */
+function deflatedFrame(opcode: 0x1 | 0x2, payload: Buffer): Buffer {
+  const flushed = deflateRawSync(payload, { finishFlush: zlibConstants.Z_SYNC_FLUSH });
+  const coded = flushed.subarray(0, flushed.length - 4);
+  if (coded.length > 0xffff) throw new Error("Too large for this helper");
+  const header = Buffer.alloc(8);
+  header[0] = 0xc0 | opcode;
+  header[1] = 0x80 | 126;
+  header.writeUInt16BE(coded.length, 2);
+  return Buffer.concat([header, coded]);
 }
 
 describe("terminal WebSocket compression", () => {
@@ -110,6 +124,27 @@ describe("terminal WebSocket compression", () => {
     await waitUntil(() => client.output.length === 2, "The large frame never arrived");
     expect(client.output[1]).toEqual({ revision: 2, text: large, deflated: true });
     client.socket.destroy();
+  });
+
+  test("a client's deflated message is read, and one inflating past the bound closes the socket", async () => {
+    const { gateway, info } = await startGateway({ backend });
+    const client = await open(info, { extensions: OFFER });
+    const subscribe = JSON.stringify({ type: "subscribe", requestId: 2, sessionId: "second" });
+    client.socket.write(deflatedFrame(0x1, Buffer.from(subscribe)));
+    // Only a gateway that inflated the subscription sends this terminal's output.
+    await waitUntil(() => client.subscriptions() === 2, "The deflated message was not read");
+    gateway.emit("terminal-output-second", { text: "second", generation: 1, revision: 1 });
+    await waitUntil(() => client.output.length === 1, "The second terminal sent nothing");
+    expect(client.output[0]?.text).toBe("second");
+
+    const received = (await socketMetrics(info)).framedReceivedBytes;
+    const bomb = deflatedFrame(0x2, Buffer.alloc(TERMINAL_WEBSOCKET_MAX_BINARY_BYTES * 4));
+    expect(bomb.length).toBeLessThan(TERMINAL_WEBSOCKET_MAX_BINARY_BYTES / 16);
+    client.socket.write(bomb);
+    await waitUntil(() => client.closed(), "The oversize message was accepted");
+    // It was refused while inflating: the gateway never got a message to count.
+    expect((await socketMetrics(info)).framedReceivedBytes).toBe(received);
+    await untilCompressedOpen(info, 0);
   });
 
   test("a client that offers nothing, or demands a server window, is uncompressed", async () => {

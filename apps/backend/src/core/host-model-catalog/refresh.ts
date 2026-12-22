@@ -335,10 +335,14 @@ function createHostModelCatalogRefresher(
   const flightsByRuntime = new WeakMap<LocalServerRuntime, Map<string, Promise<HostCatalog>>>();
   return async (context, agent) => {
     const localServers = context.runtime.localServers;
+    // A download asked for after a sign-in must not join one the previous
+    // login is still answering.
+    const loginRevision = localServers.catalogSeeds.loginRevision(agent);
     const account = agent === "codex" ? await resolveActiveAgentAccount(context, agent) : undefined;
-    const key = account
+    const login = account
       ? `codex:${agentAccountLoginKey(account.accountId, account.loginGeneration)}`
       : agent;
+    const key = `${login}#${loginRevision}`;
     let flights = flightsByRuntime.get(localServers);
     if (!flights) {
       flights = new Map();

@@ -1,4 +1,5 @@
 import { CODEX_REASONING_EFFORTS } from "@orkestrator/protocol/codex-model-catalog";
+import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import type {
   AgentModelCatalogCache,
@@ -9,12 +10,39 @@ import type {
 import { isNonBlankString, isOneOf, isRecord } from "./shared-core.js";
 
 /**
- * How long a host-wide model catalogue is trusted before a read refreshes it
- * in the background: one day. A provider ships a new model with no signal to
- * this machine, so without an age limit a list seeded once stayed frozen until
- * someone pressed Refresh in Settings for this exact machine.
+ * How long a host model catalogue is trusted while the application stays open
+ * before a picker's read refreshes it in the background: six hours. A provider
+ * ships a new model with no signal to this machine, so without an age limit a
+ * list seeded once stayed frozen until someone pressed Refresh in Settings.
  */
-export const AGENT_MODEL_CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const AGENT_MODEL_CATALOG_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+/** The same limit when the application or the backend has just started: one hour. */
+export const AGENT_MODEL_CATALOG_RESTART_MAX_AGE_MS = 60 * 60 * 1000;
+
+/** The last time this host itself confirmed a platform's catalogue, and with which agent version. */
+export type HostModelCatalogCheck = { version: string; at: string };
+export type HostModelCatalogChecks = Partial<Record<AgentPlatform, HostModelCatalogCheck>>;
+
+export function parseHostModelCatalogChecks(value: unknown): HostModelCatalogChecks {
+  const checks: HostModelCatalogChecks = {};
+  if (!isRecord(value)) return checks;
+  for (const agent of AGENT_PLATFORMS) {
+    const check = value[agent];
+    if (!isRecord(check) || !isNonBlankString(check.version)) continue;
+    if (typeof check.at !== "string" || !Number.isFinite(Date.parse(check.at))) continue;
+    checks[agent] = { version: check.version, at: check.at };
+  }
+  return checks;
+}
+
+/** Who reported a list being saved by `cacheAgentModelCatalog`. */
+export type AgentModelCatalogSource = {
+  /** This host's own agent, at this version. Omitted, the last host check stands. */
+  hostVersion?: string;
+  /** Save only when no list is saved: a container's agent may be an older version. */
+  fillOnly?: boolean;
+};
 
 /**
  * How often an unchanged catalogue re-confirms its `updatedAt`: hourly. Live

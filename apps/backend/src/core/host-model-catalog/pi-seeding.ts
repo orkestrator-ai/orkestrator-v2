@@ -29,7 +29,8 @@ export function discoverHostPiModelCatalog(
   context: CommandContext,
   force = false,
 ): Promise<AgentModel[]> {
-  return context.runtime.localServers.piCatalog.discover(force, () => runDiscovery(context));
+  const { piCatalog, catalogSeeds } = context.runtime.localServers;
+  return piCatalog.discover(force, () => runDiscovery(context), catalogSeeds.loginRevision("pi"));
 }
 
 async function runDiscovery(context: CommandContext): Promise<AgentModel[]> {

@@ -6,7 +6,7 @@ image=${1:?usage: bash docker/portable/build.sh IMAGE [ARCHIVE] or --context DIR
 context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
 bun run --cwd packages/cli build
-cp docker/portable/{Dockerfile,install-playwright.sh,start,worker-seed,worker-admin,worker-login,worker-pair,worker-probe,preflight,seccomp.jq} "$context/"
+cp docker/portable/{Dockerfile,install-playwright.sh,start,worker-seed,worker-admin,worker-helper,worker-login,worker-pair,worker-probe,preflight,seccomp.jq} "$context/"
 # The ork-worker command that `ork-worker update` installs on the Docker host
 # comes from the same verified image as everything else.
 sed -n "/<<'WORKER'\$/,/^WORKER\$/p" apps/web-public/public/worker.sh | sed '1d;$d' > "$context/ork-worker"

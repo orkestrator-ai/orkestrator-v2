@@ -1,7 +1,7 @@
 # useTerminal snapshot retry still shows the old error just after its replay
 
 - **ID:** 10447
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-21
 - **Test:** `useTerminal reconnect behavior > preserves the current view on snapshot failure and retries after reconnect`
 - **File:** `apps/web/src/hooks/useTerminal.test.tsx:1690`
@@ -32,3 +32,14 @@
 - **Next step:** reproduce by delaying `acknowledgeTerminalSnapshot` in a copy
   of the owner. If that is the cause, wait for the cleared error rather than
   reading it once.
+
+## Resolution (2026-12-22)
+
+- **Root cause:** the hypothesis above. The error clears after
+  `acknowledgeTerminalSnapshot` resolves, which follows the replay the test
+  waited for. The hook behaves as designed.
+- **Fix:** the test waits for the cleared error instead of reading it once.
+- **Reproduced:** yes — with the acknowledgement delayed 40 ms the test failed
+  with the recorded message before the fix and passed after it.
+- **Stress:** `bun --cwd=apps/web test src/hooks/useTerminal.test.tsx --isolate --parallel=1 --only-failures --rerun-each=10`
+  passed 1,150 of 1,150, beside seven other owners' stress runs.

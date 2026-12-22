@@ -671,7 +671,7 @@ export interface MultiReviewServiceOptions extends Omit<
   ) => Promise<BuildPipelineProvider>;
   providerDependencies?: Pick<
     ProviderDependencies,
-    "planUsage" | "usageLimitStops" | "openCodeWorkflow"
+    "planUsage" | "claudeDefaultModel" | "usageLimitStops" | "openCodeWorkflow"
   >;
   /**
    * Content-free observe-stream hints from this service's providers: a

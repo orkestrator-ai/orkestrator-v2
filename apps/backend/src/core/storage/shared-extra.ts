@@ -72,8 +72,21 @@ export function normalizeOpenCodeModelCatalogEntries(
 export type PersistedOpenCodeModelCatalogStore = {
   schemaVersion: 2;
   catalogs: Record<string, unknown>;
+  /** Per project, the models the last host download put in its catalogue. */
+  hostModelIds?: Record<string, string[]>;
   legacyUnscoped?: unknown;
 };
+
+/** The recorded host contributions of a persisted store; malformed ones are dropped. */
+export function parseOpenCodeHostModelIds(value: unknown): Record<string, string[]> {
+  const parsed = Object.create(null) as Record<string, string[]>;
+  const recorded = (value as { hostModelIds?: unknown } | null | undefined)?.hostModelIds;
+  if (!recorded || typeof recorded !== "object" || Array.isArray(recorded)) return parsed;
+  for (const [projectId, ids] of Object.entries(recorded)) {
+    if (Array.isArray(ids) && ids.every((id) => typeof id === "string")) parsed[projectId] = ids;
+  }
+  return parsed;
+}
 
 export function normalizeOpenCodeModelCatalogProjectId(projectId: string): string {
   const normalized = projectId.trim();
@@ -136,7 +149,9 @@ export function normalizeOpenCodeConnectedProviderIds(value: unknown): string[] 
 export function parseOpenCodeModelCatalogStore(
   value: unknown,
 ): Record<string, OpenCodeModelCatalogSnapshot> {
-  if (!value || typeof value !== "object") return {};
+  // No prototype: a project may be named like one of its properties.
+  const catalogs = Object.create(null) as Record<string, OpenCodeModelCatalogSnapshot>;
+  if (!value || typeof value !== "object") return catalogs;
   const record = value as Record<string, unknown>;
   // Schema 1 was one host-global catalogue. It is deliberately left
   // unassigned: attaching it to whichever project reads first would leak a
@@ -147,10 +162,9 @@ export function parseOpenCodeModelCatalogStore(
     typeof record.catalogs !== "object" ||
     Array.isArray(record.catalogs)
   ) {
-    return {};
+    return catalogs;
   }
 
-  const catalogs = Object.create(null) as Record<string, OpenCodeModelCatalogSnapshot>;
   for (const [rawProjectId, candidate] of Object.entries(
     record.catalogs as Record<string, unknown>,
   )) {

@@ -83,6 +83,8 @@ export function useTerminalFind(terminal: Terminal, isActive: boolean) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<TerminalFindResults>(NO_RESULTS);
   const [addon, setAddon] = useState<SearchAddon | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const searching = isActive && isOpen;
 
@@ -91,6 +93,12 @@ export function useTerminalFind(terminal: Terminal, isActive: boolean) {
     // Already open: take focus back and select the query, as the chat bar does.
     inputRef.current?.focus();
     inputRef.current?.select();
+  }, []);
+
+  const retry = useCallback(() => {
+    setLoadFailed(false);
+    setAttempt((value) => value + 1);
+    inputRef.current?.focus();
   }, []);
 
   const close = useCallback(() => {
@@ -120,6 +128,8 @@ export function useTerminalFind(terminal: Terminal, isActive: boolean) {
         );
         setAddon(next);
       } catch (error) {
+        if (cancelled) return;
+        setLoadFailed(true);
         log.error("find.load-failed", { error: formatLogError(error) });
       }
     })();
@@ -127,10 +137,11 @@ export function useTerminalFind(terminal: Terminal, isActive: boolean) {
       cancelled = true;
       subscription?.dispose();
       loaded?.clearDecorations();
+      setLoadFailed(false);
       setAddon(null);
       setResults(NO_RESULTS);
     };
-  }, [searching, terminal]);
+  }, [searching, terminal, attempt]);
 
   // Backwards from the end, so the newest output is found first.
   useEffect(() => {
@@ -177,6 +188,7 @@ export function useTerminalFind(terminal: Terminal, isActive: boolean) {
       inputRef,
       query,
       resultLabel: addon ? terminalFindResultLabel(query, results) : "",
+      onRetry: loadFailed ? retry : undefined,
       canMove: results.count > 0,
       onQueryChange,
       onInputKeyDown,

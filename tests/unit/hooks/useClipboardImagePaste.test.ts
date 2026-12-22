@@ -549,6 +549,34 @@ describe("useClipboardImagePaste", () => {
     expect(mockWriteLocalFile).not.toHaveBeenCalled();
   });
 
+  test("ignores an image pasted into Find and still handles paste back in xterm", async () => {
+    const onImageSaved = mock(() => {});
+    render(createElement(HookHarness, { containerId: "container-1", onImageSaved }));
+    const bar = document.createElement("div");
+    bar.setAttribute("role", "search");
+    const input = document.createElement("input");
+    bar.append(input);
+    document.body.append(bar);
+    try {
+      setActiveElement(input);
+      const file = new File(["png"], "find.png", { type: "image/png" });
+      const event = imagePasteEvent(file);
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement === input).toBe(true);
+      expect(mockWriteContainerFile).not.toHaveBeenCalled();
+      expect(mockWriteLocalFile).not.toHaveBeenCalled();
+      expect(onImageSaved).not.toHaveBeenCalled();
+
+      setActiveElement(document.body);
+      document.body.dispatchEvent(imagePasteEvent(file));
+      await waitFor(() => expect(onImageSaved).toHaveBeenCalledTimes(1));
+      expect(mockWriteContainerFile).toHaveBeenCalledTimes(1);
+    } finally {
+      bar.remove();
+    }
+  });
+
   test("leaves compose-bar and dialog paste events to their local handlers", async () => {
     render(createElement(HookHarness, { containerId: "container-1" }));
     const composeInput = document.createElement("textarea");

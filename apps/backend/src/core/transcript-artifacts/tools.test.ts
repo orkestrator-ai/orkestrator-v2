@@ -327,6 +327,32 @@ describe("visual guidance and authoring availability", () => {
     expect(notice).toContain("already published still display");
   });
 
+  test("a browser failure leaves Mermaid available to agents", () => {
+    const status = h.runner.status();
+    h.runner.status = () => ({
+      ...status,
+      available: false,
+      diagramsAvailable: true,
+      reason: "Chromium is missing",
+    });
+    const availability = h.service.authoringAvailability();
+    expect(availability).toMatchObject({
+      preview: false,
+      interactive: false,
+      diagramsAvailable: true,
+    });
+    const notice = artifactAuthoringNotice(availability);
+    expect(notice).toContain("HTML artifacts cannot currently be verified");
+    expect(notice).toContain("Chromium is missing");
+    expect(notice).toContain("Mermaid and chart artifacts still work");
+  });
+
+  test("a diagram outage does not disable HTML", () => {
+    expect(
+      artifactAuthoringNotice({ preview: true, interactive: true, diagramsAvailable: false }),
+    ).toContain("Mermaid artifacts cannot currently be verified");
+  });
+
   test("a host without interactive preparation says only that", () => {
     const notice = artifactAuthoringNotice({ preview: true, interactive: false });
     expect(notice).toContain("html-interactive");

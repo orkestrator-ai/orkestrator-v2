@@ -317,6 +317,17 @@ describe("receipt freshness at publish", () => {
     }
   });
 
+  test("a diagram can be previewed and published without Chromium", async () => {
+    const status = h.runner.status();
+    h.runner.status = () => ({ ...status, available: false, diagramsAvailable: true });
+    const diagram = await receiptFor({
+      title: "Diagram",
+      summary: "Browser-free preview",
+      payload: { kind: "mermaid", source: "graph TD; A-->B" },
+    });
+    expect((await publish(diagram.artifactId, diagram.receiptId)).ok).toBe(true);
+  });
+
   test("a Mermaid receipt names no browser, so a browser update leaves it publishable", async () => {
     const mermaid = await receiptFor({
       title: "M",

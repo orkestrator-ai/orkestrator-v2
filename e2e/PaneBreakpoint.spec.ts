@@ -272,3 +272,39 @@ test("keyboard selection and close let the real terminal retain focus", async ({
     path: `output/visual-previews/tab-focus-after-${testInfo.project.name}.png`,
   });
 });
+
+test("Find from the shell menu owns paste and restores the query across environments", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto("/pane-breakpoint");
+  const shell = page.locator('[data-terminal-tab-id="breakpoint-terminal"] .xterm');
+  await expect(shell).toBeVisible();
+  await page.evaluate(() => window.writeBreakpointTerminal!("warning"));
+  await shell.click();
+  await shell.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Find", exact: true }).click();
+  const input = page.getByRole("textbox", { name: "Find in terminal" });
+  await expect(input).toBeFocused();
+  await input.fill("warning");
+  const bar = page.getByRole("search", { name: "Find in terminal" });
+  await expect(bar).toContainText("1 of 1");
+
+  const accepted = await input.evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["image"], "shot.png", { type: "image/png" }));
+    return element.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+    );
+  });
+  expect(accepted).toBe(true);
+  await expect(input).toBeFocused();
+
+  await page.evaluate(() => window.setBreakpointEnvironmentVisible!(false));
+  await expect(bar).toHaveCount(0);
+  await page.evaluate(() => window.writeBreakpointTerminal!("\r\nwarning"));
+  await page.evaluate(() => window.setBreakpointEnvironmentVisible!(true));
+  await expect(input).toHaveValue("warning");
+  await expect(bar).toContainText("of 2");
+  await expect(page.getByRole("search", { name: "Find in agent chat" })).toHaveCount(0);
+});

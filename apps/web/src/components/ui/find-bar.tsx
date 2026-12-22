@@ -19,6 +19,7 @@ interface FindBarProps {
   onPrevious: () => void;
   onNext: () => void;
   onClose: () => void;
+  onRetry?: () => void;
   /** Which way Enter moves; Shift+Enter moves the other way. */
   enterMoves?: "next" | "previous";
 }
@@ -36,6 +37,7 @@ export function FindBar({
   onPrevious,
   onNext,
   onClose,
+  onRetry,
   enterMoves = "next",
 }: FindBarProps) {
   const nextKeys = enterMoves === "next" ? "Enter" : "Shift+Enter";
@@ -58,36 +60,49 @@ export function FindBar({
         spellCheck={false}
         className="h-8 min-w-0 flex-1 border-0 px-1.5 text-sm shadow-none focus-visible:outline-none"
       />
-      <span
-        aria-live="polite"
-        className="min-w-[4.5rem] shrink-0 text-right text-[11px] tabular-nums text-muted-foreground"
-      >
-        {resultLabel}
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        onClick={onPrevious}
-        disabled={!canMove}
-        aria-label="Previous match"
-        title={`Previous match (${previousKeys})`}
-        className="h-7 w-7"
-      >
-        <ChevronUp className="h-3.5 w-3.5" />
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        onClick={onNext}
-        disabled={!canMove}
-        aria-label="Next match"
-        title={`Next match (${nextKeys})`}
-        className="h-7 w-7"
-      >
-        <ChevronDown className="h-3.5 w-3.5" />
-      </Button>
+      {onRetry ? (
+        <>
+          <span role="alert" className="shrink-0 text-xs text-destructive">
+            Find unavailable
+          </span>
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            Retry
+          </Button>
+        </>
+      ) : (
+        <>
+          <span
+            aria-live="polite"
+            className="min-w-[4.5rem] shrink-0 text-right text-[11px] tabular-nums text-muted-foreground"
+          >
+            {resultLabel}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onPrevious}
+            disabled={!canMove}
+            aria-label="Previous match"
+            title={`Previous match (${previousKeys})`}
+            className="h-7 w-7"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onNext}
+            disabled={!canMove}
+            aria-label="Next match"
+            title={`Next match (${nextKeys})`}
+            className="h-7 w-7"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </Button>
+        </>
+      )}
       <Button
         type="button"
         variant="ghost"

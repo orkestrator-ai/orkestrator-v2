@@ -481,7 +481,11 @@ const findAddon = {
   onDidChangeResults: mock(
     (listener: (event: { resultIndex: number; resultCount: number }) => void) => {
       findResultsListener = listener;
-      return { dispose: mock(() => {}) };
+      return {
+        dispose: () => {
+          if (findResultsListener === listener) findResultsListener = undefined;
+        },
+      };
     },
   ),
   findNext: mock((_term: string) => true),
@@ -6784,21 +6788,21 @@ describe("PersistentTerminal", () => {
   });
 
   describe("find", () => {
-    const renderTerminal = () =>
-      renderInAppCommandScope(
-        <PersistentTerminal
-          terminalData={createTerminalData()}
-          tabId="tab-1"
-          tabType="plain"
-          containerId="container-1"
-          environmentId="env-1"
-          isEnvironmentVisible
-          isActive
-          isFocused
-          isFirstTab={false}
-          paneId="pane-1"
-        />,
-      );
+    const terminalView = (data = createTerminalData(), visible = true) => (
+      <PersistentTerminal
+        terminalData={data}
+        tabId="tab-1"
+        tabType="plain"
+        containerId="container-1"
+        environmentId="env-1"
+        isEnvironmentVisible={visible}
+        isActive
+        isFocused={visible}
+        isFirstTab={false}
+        paneId="pane-1"
+      />
+    );
+    const renderTerminal = () => renderInAppCommandScope(terminalView());
     const press = (init: KeyboardEventInit) => {
       const event = new KeyboardEvent("keydown", { cancelable: true, bubbles: true, ...init });
       const stopPropagation = spyOn(event, "stopPropagation");
@@ -6808,6 +6812,49 @@ describe("PersistentTerminal", () => {
       });
       return { event, handled, stopPropagation };
     };
+
+    it("releases search when the environment hides with its terminal still active", async () => {
+      const data = createTerminalData();
+      const view = renderInAppCommandScope(terminalView(data));
+      press({ key: "f", metaKey: true });
+      await waitFor(() => expect(findResultsListener).toBeDefined());
+      fireEvent.change(screen.getByRole("textbox", { name: "Find in terminal" }), {
+        target: { value: "warning" },
+      });
+      findAddon.clearDecorations.mockClear();
+      view.rerender(terminalView(data, false));
+      expect(findResultsListener).toBeUndefined();
+      expect(findAddon.clearDecorations).toHaveBeenCalledTimes(1);
+      findAddon.findPrevious.mockClear();
+      view.rerender(terminalView(data));
+      await waitFor(() =>
+        expect(findAddon.findPrevious).toHaveBeenCalledWith(
+          "warning",
+          expect.objectContaining({ incremental: true }),
+        ),
+      );
+      expect(findResultsListener).toBeDefined();
+    });
+
+    it("reports an add-on failure and searches the retained query on retry", async () => {
+      renderTerminal();
+      portalTerminal!.loadAddon.mockImplementationOnce(() => {
+        throw new Error("load failed");
+      });
+      press({ key: "f", metaKey: true });
+      const input = screen.getByRole("textbox", { name: "Find in terminal" });
+      fireEvent.change(input, { target: { value: "warning" } });
+      expect((await screen.findByRole("alert")).textContent).toContain("Find unavailable");
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(findAddon.findPrevious).toHaveBeenLastCalledWith(
+          "warning",
+          expect.objectContaining({ incremental: true }),
+        ),
+      );
+      expect(screen.queryByRole("alert") === null).toBe(true);
+      expect(document.activeElement === input).toBe(true);
+    });
 
     it("opens on Cmd+F and Ctrl+Shift+F, and leaves Ctrl+F to the shell", async () => {
       renderTerminal();

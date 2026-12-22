@@ -89,8 +89,12 @@ export function artifactAuthoringNotice(status: ArtifactAuthoringAvailability | 
   if (!status) return "";
   if (!status.preview) {
     const reason = status.previewReason ? ` (${status.previewReason.slice(0, 200)})` : "";
+    if (status.diagramsAvailable)
+      return ` On this host HTML artifacts cannot currently be verified or published${reason}. Mermaid and chart artifacts still work. Artifacts already published still display.`;
     return ` On this host HTML and Mermaid artifacts cannot currently be verified or published${reason}; explain that if it affects your answer and use Markdown, a Mermaid fence, a chart fence or a chart artifact instead. Artifacts already published still display.`;
   }
+  if (status.diagramsAvailable === false)
+    return ` On this host Mermaid${status.interactive ? "" : " and html-interactive"} artifacts cannot currently be verified or published. Static HTML and chart artifacts still work. Artifacts already published still display.`;
   if (!status.interactive)
     return " On this host html-interactive artifacts cannot currently be prepared; html-static, mermaid and chart artifacts still work.";
   return "";

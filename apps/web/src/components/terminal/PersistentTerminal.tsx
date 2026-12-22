@@ -488,7 +488,7 @@ export function PersistentTerminal({
   }, [isComposeBarOpen]);
 
   // Toggle compose bar
-  const find = useTerminalFind(terminal, isActive);
+  const find = useTerminalFind(terminal, isActive && isEnvironmentVisible);
   const openFind = find.open;
 
   const toggleComposeBar = useCallback(() => {

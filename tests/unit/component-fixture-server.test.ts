@@ -64,6 +64,40 @@ describe("fixtureServerMode", () => {
   });
 });
 
+/** Loads the real Vite config in Node, whose resolver, unlike Bun's, adds no extensions. */
+function loadViteConfig(configLoader: "bundle" | "native") {
+  const { VITE_CONFIG_NATIVE_IGNORE_WARNING: _ignore, ...env } = childEnv;
+  return spawnSync(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      `import { loadConfigFromFile } from "vite";
+       const loaded = await loadConfigFromFile(
+         { command: "serve", mode: "development" }, "vite.fixture.config.ts",
+         process.cwd(), "warn", undefined, ${JSON.stringify(configLoader)},
+       );
+       process.stdout.write(loaded.config.plugins[0].name);`,
+    ],
+    { cwd: path.join(root, "apps/web"), env, encoding: "utf8", timeout: 10_000 },
+  );
+}
+
+describe("the fixture's Vite config", () => {
+  test("loads without the native config loader compatibility warning", () => {
+    const run = loadViteConfig("bundle");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe("orkestrator-fixture-server-identity");
+    expect(run.stderr).not.toContain("configLoader: 'native'");
+  });
+
+  test("resolves its local imports under Vite's native config loader", () => {
+    const run = loadViteConfig("native");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe("orkestrator-fixture-server-identity");
+  });
+});
+
 describe("the component suite's fixture server", () => {
   test("fixture renderers mount through the helper that starts renderer logging", () => {
     const fixtures = path.join(root, "e2e/fixture");

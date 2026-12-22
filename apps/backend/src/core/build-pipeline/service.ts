@@ -31,6 +31,7 @@ import { assertDetachedLongCheckPolicy } from "../native-agent/index.js";
 import type { ProvisionalFindingSink } from "../review/index.js";
 import type { CompletedBuildAttempt } from "./completed-build.js";
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import type {
   BuildPipelineCodeRewindPreview,
   BuildPipeline,
@@ -189,6 +190,8 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     coordinatorLaunchId?: string,
     ticketOperationId?: string,
     reservedId?: string,
+    /** The mode of the project another machine started this build for; else the settings decide. */
+    launchReviewTestCoverage?: ReviewTestCoverageMode,
   ): Promise<BuildPipeline> {
     return this.lifecycle.start(
       input,
@@ -196,6 +199,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
       undefined,
       ticketOperationId,
       reservedId,
+      launchReviewTestCoverage,
     );
   }
 

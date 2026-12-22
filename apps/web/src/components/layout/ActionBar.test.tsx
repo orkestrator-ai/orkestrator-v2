@@ -909,7 +909,7 @@ mock.module("@/lib/pane-layout-authoritative", () => ({
 }));
 
 // The hydrator has its own test file. Snapshot and restore per the Bun mock
-// rules in AGENTS.md so a non-isolated run does not leave it faked.
+// rules in the testing guide so a non-isolated run does not leave it faked.
 mock.module("@/stores/filesPanelChromeStore", () => ({
   ...realFilesPanelChromeSnapshot,
   // The mobile Alerts tool opens the real panel through `getState`.

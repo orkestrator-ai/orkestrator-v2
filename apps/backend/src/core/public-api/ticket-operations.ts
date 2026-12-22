@@ -7,6 +7,7 @@ import {
   type StartBuildPipelineInput,
   type TaskSnapshot,
 } from "@orkestrator/protocol/build-pipeline";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   githubIssueBuildTicket,
   linearIssueBuildTicket,
@@ -357,11 +358,12 @@ async function admit(
   operation: OperationHandle,
   start: StartBuildPipelineInput,
   ticketOperationId?: string,
+  reviewTestCoverage?: ReviewTestCoverageMode,
 ) {
   const service = ctx.command.buildPipelines;
   const id = operation.current().resolved?.pipelineId;
   if (!service || typeof id !== "string") throw new Error("Build supervisor unavailable");
-  return service.start(start, undefined, ticketOperationId, id);
+  return service.start(start, undefined, ticketOperationId, id, reviewTestCoverage);
 }
 
 const LEAF_BUILD = "Start ticket builds through the command node";
@@ -554,6 +556,7 @@ async function launchOnOwner(
   ctx: PublicActionContext,
   args: Launch,
   ticketOperationId?: string,
+  reviewTestCoverage?: ReviewTestCoverageMode,
 ): Promise<BuildPipeline> {
   if (
     (args.installationId !== undefined || args.namespace !== undefined) &&
@@ -586,7 +589,7 @@ async function launchOnOwner(
             if (active && incompatibleActiveBuild(active, start))
               return refused(ACTIVE_BUILD_DIFFERS);
             await persistPolicy(ctx, start, input.revision, input.includeComments);
-            admitted = await admit(ctx, operation, start, ticketOperationId);
+            admitted = await admit(ctx, operation, start, ticketOperationId, reviewTestCoverage);
           } catch {
             return refused("Build could not start. Check the ticket and environment setup.");
           }
@@ -623,8 +626,10 @@ export async function launchTicketOnOwner(
   dependencies: RegistryDependencies,
   launch: Launch,
   ticketOperationId: string,
+  reviewTestCoverage?: ReviewTestCoverageMode,
 ): Promise<BuildPipeline> {
-  return launchOnOwner(await ownerContext(command, dependencies), launch, ticketOperationId);
+  const owner = await ownerContext(command, dependencies);
+  return launchOnOwner(owner, launch, ticketOperationId, reviewTestCoverage);
 }
 
 export function registerTicketOperations(
@@ -643,7 +648,7 @@ export function registerTicketOperations(
       throw new Error(response.error.message);
     return snapshot(ctx, args);
   });
-  register(launchTicketBuildCommand, async ({ nodeId, ...launch }, command) => {
+  register(launchTicketBuildCommand, async ({ nodeId, reviewTestCoverage, ...launch }, command) => {
     const ctx = await owner(command);
     const mode = command.nodes?.mode();
     if (isBoardLaunch(launch.source) && mode && mode !== "standalone") {
@@ -655,13 +660,14 @@ export function registerTicketOperations(
         launch,
         nodeId ?? null,
         launch.requestId,
-        (ticketOperationId) => launchOnOwner(ctx, launch, ticketOperationId),
+        (ticketOperationId) => launchOnOwner(ctx, launch, ticketOperationId, reviewTestCoverage),
         launch,
+        reviewTestCoverage,
       );
       return withoutImages(pipeline);
     }
     if (nodeId != null && nodeId !== ctx.installationId)
       throw new Error("Only a command node runs a build on another machine");
-    return launchOnOwner(ctx, launch);
+    return launchOnOwner(ctx, launch, undefined, reviewTestCoverage);
   });
 }

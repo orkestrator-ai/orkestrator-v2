@@ -654,6 +654,7 @@ describe("AgentNativeTab", () => {
         isActive
         ownsGlobalShortcuts
         isReviewTab
+        reviewTestCoverage="strict"
         refreshRequestId={0}
       />,
     );
@@ -664,6 +665,7 @@ describe("AgentNativeTab", () => {
       ),
     );
     expect(screen.queryByText("Recovered provider notice") === null).toBe(true);
+    expect(await screen.findByText("Test coverage: Strict")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Address all" }));
     await waitFor(() =>
       expect(reviewedPromptMock).toHaveBeenCalledWith(

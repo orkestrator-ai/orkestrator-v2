@@ -494,7 +494,7 @@ track the panel and harness findings in the
 
 **Problem.** Conflict recovery and secret replacement have not been driven in a real browser at either width, and the panel's reconnect flow with a healthy and a failing Claude server has not been checked after a reload.
 
-**Context.** The AGENTS.md matrix requires a real-browser path, reload and narrow viewport for layout-affecting interaction changes.
+**Context.** The testing matrix in `docs/development/agent-testing.md` requires a real-browser path, reload and narrow viewport for layout-affecting interaction changes.
 
 **Investigation.** `mcp-apply-inactive.spec.ts` sets only `DESKTOP_VIEWPORT` (`:211`) and has no conflict or secret steps; its "reconnect" refers to the event stream, not the MCP reconnect action. The panel's actions are ordered in `AgentInfoButton.panels.tsx:1302` (`sign-in`, `enable`, `reconnect`, `disable`).
 

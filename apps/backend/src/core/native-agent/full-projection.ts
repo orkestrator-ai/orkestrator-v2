@@ -49,6 +49,7 @@ import {
   type NativeAgentTranscriptProjectionHost,
   type NativeAgentProjectionContext,
   goalProjectionField,
+  usageLimitStopProjectionField,
 } from "./projection-context.js";
 import { projectedAsyncQuestionResponses } from "./async-question-responses.js";
 import { nativeAgentQueueEditingField } from "./queue-editing.js";
@@ -853,6 +854,7 @@ export class NativeAgentFullProjection {
             ? { queue: snapshot.providerQueue }
             : {}),
         ...goalProjectionField(resolved.session),
+        ...usageLimitStopProjectionField(resolved.session),
         ...this.context.parts.suborkProjectionField(resolved.session),
         ...(asyncQuestionResponses.length > 0 ? { asyncQuestionResponses } : {}),
         ...(contextUsage ? { contextUsage } : {}),

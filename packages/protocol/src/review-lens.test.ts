@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  REVIEW_LENS_FRAME_CLOSE,
-  REVIEW_LENS_FRAME_OPEN,
   REVIEW_LENS_INSTRUCTION_MAX_BYTES,
   REVIEW_LENS_LABEL_MAX_CHARS,
   REVIEW_LENS_PRESETS_MAX,
@@ -14,12 +12,16 @@ import {
   resolveReviewLensPresets,
   restoreShippedReviewLensPresets,
   reviewLensFromText,
-  reviewLensSection,
   sanitizeReviewLensPresets,
   shippedReviewLensPresets,
-  withReviewLens,
   type ReviewLensPreset,
 } from "./review-lens";
+import {
+  REVIEW_LENS_FRAME_CLOSE,
+  REVIEW_LENS_FRAME_OPEN,
+  reviewLensSection,
+  withReviewLens,
+} from "./review-lens-prompt";
 import { isReviewerModelSelection, isReviewStepModelSelection } from "./review-fanout";
 import {
   isLaunchMultiReviewActionInput,

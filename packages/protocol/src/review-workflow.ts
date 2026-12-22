@@ -23,6 +23,12 @@ import {
 } from "./validation-failure-triage.js";
 import { isValidationReport, type ValidationReport } from "./validation-report.js";
 import {
+  LENIENT_TEST_COVERAGE_SCOPE_STEP,
+  LENIENT_TEST_COVERAGE_STEPS,
+  REVIEW_TEST_COVERAGE_LABELS,
+  type ReviewTestCoverageMode,
+} from "./review-test-coverage.js";
+import {
   REVIEW_CHANGE_TYPES,
   REVIEW_ISSUE_CATEGORIES,
   REVIEW_OVERALL_RISKS,
@@ -643,6 +649,8 @@ export type ReviewBodyOptions = {
    * Build pipeline review = false (automated, agent must make its own judgment).
    */
   allowClarifyingQuestions: boolean;
+  /** How strongly the review asks for tests; absent is `strict`. */
+  testCoverage?: ReviewTestCoverageMode;
 };
 
 export function resolveReviewInstruction(
@@ -726,7 +734,12 @@ export type ReviewAnalysisOptions = {
   clarifyingStep: string;
   /** How this reviewer uses validation evidence; rendered as the final step. */
   validationStep: string;
+  /** How strongly the review asks for tests; absent is `strict`. */
+  testCoverage?: ReviewTestCoverageMode;
 };
+
+const STRICT_TEST_COVERAGE_STEPS = `3. Verify meaningful coverage for changed behavior, edge cases, error paths, and complex branches.
+4. Report gaps introduced by the change or required to validate affected behavior.`;
 
 /**
  * The code-review rubric and coverage review every native reviewer applies,
@@ -737,6 +750,7 @@ export type ReviewAnalysisOptions = {
  * review of the same change.
  */
 export function buildReviewAnalysisSections(opts: ReviewAnalysisOptions): string {
+  const lenient = opts.testCoverage === "lenient";
   return `${opts.codeReviewHeading}
 
 1. ${opts.scopeStep}
@@ -786,9 +800,8 @@ ${opts.coverageHeading}
 Review coverage for behavior changed or affected by the diff:
 1. Identify changed production behavior, relevant callers, trust boundaries, failure paths, and corresponding tests.
 2. Inspect complete implementation or test files when needed to understand that behavior; do not read every impacted file in full by default.
-3. Verify meaningful coverage for changed behavior, edge cases, error paths, and complex branches.
-4. Report gaps introduced by the change or required to validate affected behavior.
-5. Do not report unrelated pre-existing gaps, and do not require dedicated tests for documentation, generated code, static data, or configuration with no executable behavior.`;
+${lenient ? LENIENT_TEST_COVERAGE_STEPS : STRICT_TEST_COVERAGE_STEPS}
+5. Do not report unrelated pre-existing gaps, and do not require dedicated tests for documentation, generated code, static data, or configuration with no executable behavior.${lenient ? `\n${LENIENT_TEST_COVERAGE_SCOPE_STEP}` : ""}`;
 }
 
 export function buildReviewBody(opts: ReviewBodyOptions): string {
@@ -798,7 +811,9 @@ export function buildReviewBody(opts: ReviewBodyOptions): string {
     preparationMode = "commit",
     allowClarifyingQuestions,
     outputFormat = "structured",
+    testCoverage,
   } = opts;
+  const lenient = testCoverage === "lenient";
 
   // NOTE: `targetBranch` is interpolated literally here, which the interactive
   // review prompts depend on — a human picks that branch, and the placeholder
@@ -879,7 +894,7 @@ Produce the report below in this exact section order. Use Markdown headers so it
 - Files left uncommitted: bullet list with reason (suspected secret, env file, build artifact, unrelated change)
 - Commands run: bullet list, each line \`<command> — <result> (summary)\`
 - Commands not run: bullet list with reason
-- Limitations: bullet list
+- Limitations: bullet list${lenient ? `\n- Test coverage mode: ${REVIEW_TEST_COVERAGE_LABELS.lenient}` : ""}
 
 If a command was not run, say why — do not pretend it ran.
 
@@ -909,7 +924,7 @@ If nothing meets the confidence threshold, say exactly:
 "No high-confidence issues were found in the reviewed scope."
 
 ## Test Coverage Gaps
-- File: path/to/file.ts — changed or affected behaviour that lacks meaningful coverage.
+- File: path/to/file.ts — ${lenient ? "the realistic mistake a test would catch, and why the type checker, linter and existing tests would miss it." : "changed or affected behaviour that lacks meaningful coverage."}
 
 ## Test Results
 - Summarize each validation command and its final result.
@@ -962,6 +977,7 @@ ${buildReviewAnalysisSections({
   clarifyingStep,
   validationStep:
     "Incorporate the validation result from Step 2; do not rerun an unchanged command for the same head.",
+  testCoverage,
 })}
 
 ${outputSection}`;

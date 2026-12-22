@@ -17,7 +17,7 @@
  * Dropping that would fail `bun run typecheck` on this file alone.
  *
  * This assumes `bun test --parallel` (which implies `--isolate`), the mode
- * AGENTS.md mandates: each test file gets a fresh module registry, so this
+ * the testing guide mandates: each test file gets a fresh module registry, so this
  * module is evaluated once per file exactly as the duplicated preambles were.
  */
 import { parseLogRecordLine } from "@orkestrator/protocol/logger";

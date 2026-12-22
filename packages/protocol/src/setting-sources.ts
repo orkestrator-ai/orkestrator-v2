@@ -41,6 +41,7 @@ const CREDENTIAL_KEYS: ReadonlySet<string> = new Set(CREDENTIAL_GLOBAL_SETTING_K
  */
 export const RESETTABLE_GLOBAL_SETTING_KEYS = [
   "autoSteer",
+  "usageLimitAutoResume",
   "preferredEditor",
   "defaultProjectsDirectory",
   "sshAgentSocketPath",
@@ -51,6 +52,7 @@ export const RESETTABLE_GLOBAL_SETTING_KEYS = [
   "terminalLinkDefaultTarget",
   "reviewInstruction",
   "reviewLensPresets",
+  "reviewTestCoverage",
   "addressFindingsRepairsPreExisting",
   "coordinatorWebResearch",
   "coordinatorResearchMcpServers",

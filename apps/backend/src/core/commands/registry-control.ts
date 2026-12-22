@@ -27,6 +27,7 @@ import {
   isTrustedUserPromptPresentation,
   parseCoordinatorDelegatedPrompt,
 } from "@orkestrator/protocol/review-evidence-frames";
+import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import {
   carryCoordinatorDelegationPresentation,
   coordinatorDelegationPresentationFrom,
@@ -133,6 +134,13 @@ async function launchNativeAgentJobInternal(
     throw new Error("reviewTab must be true when given");
   }
   const reviewTab = args.reviewTab === true;
+  const reviewTestCoverage = args.reviewTestCoverage;
+  if (
+    reviewTestCoverage !== undefined &&
+    (!reviewTab || !isReviewTestCoverageMode(reviewTestCoverage))
+  ) {
+    throw new Error("reviewTestCoverage must be strict or lenient, on a reviewTab launch");
+  }
   const tabReuse = options.allowCompletionAction ? args.tabReuse : undefined;
   if (tabReuse !== undefined && !isNativeAgentJobTabReuse(tabReuse)) {
     throw new Error("tabReuse is invalid");
@@ -410,6 +418,7 @@ async function launchNativeAgentJobInternal(
       title,
       activate: args.activateTab === true,
       ...(reviewTab ? { isReviewTab: true } : {}),
+      ...(reviewTestCoverage ? { reviewTestCoverage } : {}),
       ...(completionAction ? { completionAction } : {}),
     });
     const session = await context.nativeAgents.ensureSession({

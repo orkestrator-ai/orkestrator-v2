@@ -516,3 +516,33 @@ describe("runs that ended without an environment", () => {
     expect(left).toContain("old-mock");
   });
 });
+
+describe("review test coverage mode", () => {
+  test("a run without a recorded mode takes the project's setting, else the app's", async () => {
+    const launchedMode = async () => {
+      await service().launch(request(), { requestedBy: "user" });
+      return created.at(-1)!.launch?.reviewTestCoverage;
+    };
+    expect(await launchedMode()).toBeUndefined();
+
+    await fixture.storage.patchGlobalConfig({ reviewTestCoverage: "lenient" });
+    expect(await launchedMode()).toBe("lenient");
+
+    await fixture.storage.patchRepositoryConfig(fixture.projectId, {
+      reviewTestCoverage: "strict",
+    });
+    expect(await launchedMode()).toBeUndefined();
+
+    await fixture.storage.patchGlobalConfig({ reviewTestCoverage: "strict" });
+    await fixture.storage.patchRepositoryConfig(fixture.projectId, {
+      reviewTestCoverage: "lenient",
+    });
+    expect(await launchedMode()).toBe("lenient");
+  });
+
+  test("a recorded mode wins over the settings", async () => {
+    await fixture.storage.patchGlobalConfig({ reviewTestCoverage: "lenient" });
+    await service().launch(request(), { requestedBy: "user", reviewTestCoverage: "strict" });
+    expect(created[0]!.launch?.reviewTestCoverage).toBeUndefined();
+  });
+});

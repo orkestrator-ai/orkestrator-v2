@@ -1315,6 +1315,8 @@ export class OrkestratorBackend {
       bridgeBusy: (environmentId, platform) =>
         this.nativeAgents.hasObservedLiveWork(environmentId, platform),
       notify: async ({ quietProjectId, ...notice }) => {
+        // Work waiting for a reset may have somewhere to continue now.
+        this.nativeAgents.usageLimitResumes.accountMoved(notice.platform);
         await this.coordinators.noticeRouter.deliverAutoSwitch(notice, "this machine", {
           coalesceMs: COORDINATOR_STATUS_COALESCE_MS,
           ...(quietProjectId ? { quietProjectId } : {}),

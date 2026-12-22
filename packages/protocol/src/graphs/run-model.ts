@@ -22,6 +22,7 @@ import type { AgentPlatform } from "../agent-platforms.js";
 import type { PipelineTranscriptReference } from "../build-pipeline.js";
 import type { NativeAgentExecutionPolicy } from "../native-agent.js";
 import type { AddressFindingsPreExistingFailurePolicy } from "../address-findings-pre-existing.js";
+import type { ReviewTestCoverageMode } from "../review-test-coverage.js";
 import { GRAPH_PLAN_BOUNDS, GRAPH_TEMPLATE_BOUNDS } from "./grammar.js";
 import type { CompiledGraphPlan } from "./plan.js";
 import type { GraphMockRunOptions } from "./mock-pins.js";
@@ -208,6 +209,11 @@ export interface GraphRunLaunchInfo {
   ticket?: { taskId: string };
   /** The scheduled job that launched it. */
   scheduleId?: string;
+  /**
+   * How strongly the run's reviews ask for tests, taken at launch
+   * (`review-test-coverage.ts`). Written only for `lenient`.
+   */
+  reviewTestCoverage?: ReviewTestCoverageMode;
 }
 
 export interface GraphRunBindings {

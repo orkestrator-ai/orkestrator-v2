@@ -150,6 +150,7 @@ mock.module("@/components/native-agent", () => ({
     isActive,
     initialPrompt,
     isReviewTab,
+    reviewTestCoverage,
     initialAgentModel,
     initialReasoningEffort,
     agentHandoffId,
@@ -167,6 +168,7 @@ mock.module("@/components/native-agent", () => ({
     isActive: boolean;
     initialPrompt?: string;
     isReviewTab?: boolean;
+    reviewTestCoverage?: string;
     initialAgentModel?: string;
     initialReasoningEffort?: string;
     agentHandoffId?: string;
@@ -196,6 +198,7 @@ mock.module("@/components/native-agent", () => ({
         data-reasoning-effort={initialReasoningEffort}
         data-refresh-request-id={refreshRequestId}
         data-review-tab={String(Boolean(isReviewTab))}
+        data-review-test-coverage={reviewTestCoverage}
         data-owns-global-shortcuts={String(Boolean(ownsGlobalShortcuts))}
         data-hidden-by-layout={String(Boolean(hiddenByLayout))}
       />
@@ -1201,6 +1204,7 @@ describe("PaneLeafContainer", () => {
           id: "tab-claude",
           type: "agent-native" as const,
           isReviewTab: true,
+          reviewTestCoverage: "strict",
           agentHandoffId: "handoff-claude",
           consumedAgentHandoffId: "consumed-claude",
           initialAgentModel: "claude-review",
@@ -1250,6 +1254,7 @@ describe("PaneLeafContainer", () => {
     );
 
     expect((await screen.findByTestId("claude-tab")).dataset.reviewTab).toBe("true");
+    expect(screen.getByTestId("claude-tab").dataset.reviewTestCoverage).toBe("strict");
     expect((await screen.findByTestId("claude-tmux-tab")).dataset.reviewTab).toBe("true");
     expect((await screen.findByTestId("codex-tab")).dataset.reviewTab).toBe("true");
     expect((await screen.findByTestId("opencode-tab")).dataset.reviewTab).toBe("true");

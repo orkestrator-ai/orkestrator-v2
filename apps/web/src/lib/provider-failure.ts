@@ -41,6 +41,16 @@ export function actionableProviderFailureId(
   return last && last.role !== "user" && messageReportsProviderFailure(last) ? last.id : undefined;
 }
 
+/** A time in the reader's own clock, with the date once it is not today. */
+export function formatResetTime(at: number, now: number, locale?: string): string {
+  const sameDay = new Date(at).toDateString() === new Date(now).toDateString();
+  return new Intl.DateTimeFormat(locale, {
+    ...(sameDay ? {} : { weekday: "short", day: "numeric", month: "short" }),
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(at);
+}
+
 /**
  * A provider-reported reset time in the reader's own clock, or undefined when
  * it is not a time or has already passed.
@@ -52,11 +62,5 @@ export function formatProviderFailureReset(
 ): string | undefined {
   if (!resetsAt) return undefined;
   const at = Date.parse(resetsAt);
-  if (!Number.isFinite(at) || at <= now) return undefined;
-  const sameDay = new Date(at).toDateString() === new Date(now).toDateString();
-  return new Intl.DateTimeFormat(locale, {
-    ...(sameDay ? {} : { weekday: "short", day: "numeric", month: "short" }),
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(at);
+  return Number.isFinite(at) && at > now ? formatResetTime(at, now, locale) : undefined;
 }

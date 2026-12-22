@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   isPeerMailCarrierContent,
-  renderAgentMailCarrier,
   type AgentMailMessage,
   type MailActor,
 } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import {
   agentMailSenderLabel,
   createPeerMailNativeMessage,

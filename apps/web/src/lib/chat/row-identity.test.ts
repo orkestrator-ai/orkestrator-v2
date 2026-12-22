@@ -5,7 +5,8 @@
  * object; a replaced source row must still produce a new one.
  */
 import { describe, expect, test } from "bun:test";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { renderGoalCarrier } from "@orkestrator/protocol/native-agent-goal";
 import { renderSuborkRequestCarrier } from "@orkestrator/protocol/suborks";
 import type { ArtifactPublicationView } from "@orkestrator/protocol/transcript-artifact-commands";

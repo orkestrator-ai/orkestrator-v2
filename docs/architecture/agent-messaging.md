@@ -526,7 +526,8 @@ message for the same mailbox into one prompt, in send order, so three
 worker replies do not become three coordinator turns. Over-budget siblings
 are put back (`held` / `batch-full`) for the next pass.
 
-**Carrier.** `renderAgentMailCarrier` wraps JSON in
+**Carrier.** `renderAgentMailCarrier` (`packages/protocol/src/agent-mail-carrier.ts`,
+which only the backend loads) wraps JSON in
 `<orkestrator-peer-message>`. The body is JSON-escaped so a hostile payload
 cannot close the tag. The wrapper states trust, tells the model to use
 `reply_message` / `ack_message`, and says paths refer to the sender’s
@@ -999,7 +1000,8 @@ capability row says so.
 
 | Topic | Path |
 | --- | --- |
-| Protocol, flags, carrier (rendering and reading it back) | `packages/protocol/src/agent-mail.ts` |
+| Protocol, flags, reading a carrier back | `packages/protocol/src/agent-mail.ts` |
+| Rendering a carrier | `packages/protocol/src/agent-mail-carrier.ts` |
 | Persist, send, inject policy | `apps/backend/src/core/storage/agent-mail.ts` |
 | Drain, batch, presence cache | `apps/backend/src/core/agent-mail-service.ts` |
 | Native inject / presence | `apps/backend/src/core/native-agent/service.ts` |

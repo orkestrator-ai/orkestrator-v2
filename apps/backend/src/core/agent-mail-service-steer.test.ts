@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
-import {
-  AGENT_MAIL_MAX_BODY_BYTES,
-  renderAgentMailCarrier,
-} from "@orkestrator/protocol/agent-mail";
+import { AGENT_MAIL_MAX_BODY_BYTES } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { AgentMailService } from "./agent-mail-service.js";
 import { fixture, replaceRecipientTab } from "./agent-mail-service-test-support.js";
 import { createProviderStub } from "./native-agent/service-projection-test-support.js";

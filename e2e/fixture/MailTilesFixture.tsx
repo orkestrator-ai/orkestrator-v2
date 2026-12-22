@@ -1,7 +1,8 @@
 import { VirtualizedMessageList } from "../../apps/web/src/components/chat/VirtualizedMessageList";
 import type { VirtuosoHandle } from "react-virtuoso";
 import { useRef, useState } from "react";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { NativeMessage } from "../../apps/web/src/components/chat/NativeMessage";
 import { MailTile } from "../../apps/web/src/components/chat/MailTile";
 import { createPeerMailNativeMessagesFromCarrier } from "../../apps/web/src/lib/chat/client-only-messages";

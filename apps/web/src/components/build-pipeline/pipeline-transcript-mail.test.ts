@@ -4,11 +4,8 @@
  * the backend really sends, rather than from a hand-written copy of its format.
  */
 import { describe, expect, test } from "bun:test";
-import {
-  renderAgentMailCarrier,
-  type AgentMailMessage,
-  type MailActor,
-} from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage, type MailActor } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";

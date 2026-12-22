@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import type { DelegationMailMessage } from "../../apps/desktop/scripts/dev/coordinator-live-delegation";
 import { evaluateMailTiles } from "./coordinator-mail-tiles";
 

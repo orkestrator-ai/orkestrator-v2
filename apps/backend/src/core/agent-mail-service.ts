@@ -5,9 +5,9 @@ import {
   agentMailRouteWakes,
   isHomeStatusQuestion,
   normalizeAgentMessagingSettings,
-  renderAgentMailCarrier,
   type AgentMessagingSettings,
 } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   isEnvironmentReadyForAgents,

@@ -6,7 +6,8 @@
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import type { BuildPipeline, PipelineSession } from "@/stores/buildPipelineStore";
 import { PEER_MAIL_UNREADABLE_TEXT } from "@/lib/chat/client-only-messages";
 import * as realVirtualizedMessageList from "@/components/chat/VirtualizedMessageList";

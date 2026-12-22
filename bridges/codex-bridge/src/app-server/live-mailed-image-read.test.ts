@@ -29,11 +29,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
-import {
-  AGENT_MAIL_VERSION,
-  renderAgentMailCarrier,
-  type AgentMailMessage,
-} from "@orkestrator/protocol/agent-mail";
+import { AGENT_MAIL_VERSION, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import {
   BRIDGE_ATTACHMENT_ROOT_ENV,

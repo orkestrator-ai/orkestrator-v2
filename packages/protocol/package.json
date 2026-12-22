@@ -150,6 +150,7 @@
     "./agent-interaction-deadline": "./src/agent-interaction-deadline.ts",
     "./agent-tool-approvals": "./src/agent-tool-approvals.ts",
     "./agent-mail": "./src/agent-mail.ts",
+    "./agent-mail-carrier": "./src/agent-mail-carrier.ts",
     "./agent-voice-chat": "./src/agent-voice-chat.ts",
     "./human-prompts": "./src/human-prompts.ts",
     "./keyboard-shortcuts": "./src/keyboard-shortcuts.ts",

@@ -118,6 +118,7 @@ import { AgentDefaultsPane } from "./agent/AgentDefaultsPane";
 import { MultiReviewDefaultsEditor } from "./agent/MultiReviewDefaultsEditor";
 import { ReviewLensPresetsEditor } from "./agent/ReviewLensPresetsEditor";
 import { MultiReviewEngineSetting } from "./agent/MultiReviewEngineSetting";
+import { ReviewTestCoverageSetting } from "./ReviewTestCoverageSetting";
 import { AgentPlatformPane } from "./agent/AgentPlatformPane";
 import { PlanUsageSection } from "./PlanUsageSection";
 import { AgentAccountsSection } from "./AgentAccountsSection";
@@ -383,6 +384,8 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     setReviewLensPresets,
     multiReviewEngine,
     setMultiReviewEngine,
+    reviewTestCoverage,
+    setReviewTestCoverage,
     addressFindingsRepairsPreExisting,
     setAddressFindingsRepairsPreExisting,
     webClientStatus,
@@ -508,6 +511,14 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
         <ReviewLensPresetsEditor
           presets={reviewLensPresets}
           onChange={setReviewLensPresets}
+          disabled={isSaving}
+        />
+      </SettingField>
+
+      <SettingField setting="review.test-coverage">
+        <ReviewTestCoverageSetting
+          value={reviewTestCoverage}
+          onChange={setReviewTestCoverage}
           disabled={isSaving}
         />
       </SettingField>

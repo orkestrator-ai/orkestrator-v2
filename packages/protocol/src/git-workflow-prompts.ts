@@ -10,6 +10,7 @@ import {
   MULTI_REVIEW_IMPLEMENTATION_MODE_INSTRUCTION,
 } from "./multi-review.js";
 import { wrapSystemInstructions } from "./review-evidence-frames.js";
+import type { ReviewTestCoverageMode } from "./review-test-coverage.js";
 import { buildReviewBody, REVIEW_INSTRUCTION_TARGET_BRANCH_TOKEN } from "./review-workflow.js";
 
 /** @deprecated Use REVIEW_INSTRUCTION_TARGET_BRANCH_TOKEN. */
@@ -24,7 +25,11 @@ export const REVIEW_PROMPT_TARGET_BRANCH_TOKEN = REVIEW_INSTRUCTION_TARGET_BRANC
  * safety, workflow and output framing; it may use `{{targetBranch}}`, which is
  * resolved here.
  */
-export function createReviewPrompt(targetBranch: string, reviewInstruction?: unknown): string {
+export function createReviewPrompt(
+  targetBranch: string,
+  reviewInstruction?: unknown,
+  testCoverage?: ReviewTestCoverageMode,
+): string {
   return [
     "You are performing a commit and code review workflow. Fix the review snapshot first, then overlap independent validation and analysis where supported.",
     "",
@@ -37,6 +42,7 @@ export function createReviewPrompt(targetBranch: string, reviewInstruction?: unk
       reviewInstruction,
       allowClarifyingQuestions: true,
       outputFormat: "markdown",
+      testCoverage,
     }),
   ].join("\n");
 }

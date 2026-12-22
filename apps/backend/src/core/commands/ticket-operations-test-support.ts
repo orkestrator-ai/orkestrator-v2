@@ -218,6 +218,7 @@ export async function fleet(count: number) {
           coordinatorLaunchId?: string,
           ticketOperationId?: string,
           reservedId?: string,
+          launchReviewTestCoverage?: BuildPipeline["launchReviewTestCoverage"],
         ) {
           if (leaf.refuse) throw leaf.refuse;
           leaf.started++;
@@ -225,6 +226,7 @@ export async function fleet(count: number) {
             ...(reservedId ? { id: reservedId } : {}),
             ...(ticketOperationId ? { ticketOperationId } : {}),
             ...(coordinatorLaunchId ? { coordinatorLaunchId } : {}),
+            ...(launchReviewTestCoverage ? { launchReviewTestCoverage } : {}),
           });
         },
       },

@@ -194,6 +194,7 @@ describe("pane layout persistence", () => {
           initialReasoningEffort: "xhigh",
           initialExecutionProfileId: "plan",
           hideStructuredOutput: true,
+          reviewTestCoverage: "strict",
           jobCompletionAction: "refresh-pr-after-agent-completion",
           initialCommands: ["do not persist"],
           nativeAgentData: {
@@ -237,6 +238,7 @@ describe("pane layout persistence", () => {
     expect(rehydratedTab?.initialReasoningEffort).toBe("xhigh");
     expect(rehydratedTab?.initialExecutionProfileId).toBe("plan");
     expect(rehydratedTab?.hideStructuredOutput).toBe(true);
+    expect(rehydratedTab?.reviewTestCoverage).toBe("strict");
     expect(rehydratedTab?.jobCompletionAction).toBe("refresh-pr-after-agent-completion");
     expect(rehydratedTab?.initialPrompt).toBeUndefined();
     expect(rehydratedTab?.agentHandoffId).toBe("handoff-1");

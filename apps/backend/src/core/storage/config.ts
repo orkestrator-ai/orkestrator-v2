@@ -24,6 +24,7 @@ import {
   type LogDetailExpiryAction,
 } from "@orkestrator/protocol/log-policy";
 import { isBuildIntent } from "@orkestrator/protocol/environment-interaction";
+import { isReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { isMultiReviewEngine } from "@orkestrator/protocol/multi-review";
 import { normalizeNotificationSoundSettings } from "@orkestrator/protocol/notification-sounds";
 import {
@@ -358,6 +359,7 @@ export class ConfigRepository {
     if (typeof global.addressFindingsRepairsPreExisting !== "boolean") {
       delete global.addressFindingsRepairsPreExisting;
     }
+    if (!isReviewTestCoverageMode(global.reviewTestCoverage)) delete global.reviewTestCoverage;
     // The command node's default agent may not be enabled on this node. An
     // older command node can also still send the former New environments
     // entry, which has to become the build default here exactly as it does
@@ -1270,6 +1272,12 @@ export class ConfigRepository {
       typeof globalConfig.addressFindingsRepairsPreExisting !== "boolean"
     ) {
       throw new Error("Expected addressFindingsRepairsPreExisting to be a boolean");
+    }
+    if (
+      globalConfig.reviewTestCoverage !== undefined &&
+      !isReviewTestCoverageMode(globalConfig.reviewTestCoverage)
+    ) {
+      throw new Error("Expected reviewTestCoverage to be strict or lenient");
     }
     const reviewValidated = validateGlobalReviewInstruction(
       options.preserveInheritedSettings ? withDefaultInheritedSettings(globalConfig) : globalConfig,

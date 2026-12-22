@@ -187,6 +187,7 @@ async function network() {
       ...(await a.storage.getRepositoryConfig(source.id)),
       prBaseBranch: "develop",
       entryPort: 4321,
+      reviewTestCoverage: "lenient",
     },
   });
   return { root, a, b, copies, events, source };
@@ -226,6 +227,7 @@ describe("NodeProjectCopies", () => {
     const settings = await b.storage.getRepositoryConfig(copy!.id);
     expect(settings.prBaseBranch).toBe("develop");
     expect(settings.entryPort).toBe(4321);
+    expect(settings.reviewTestCoverage).toBe("lenient");
     expect([...(settings.filesToCopy ?? [])].sort()).toEqual([
       ".env",
       "config/deep/more.json",

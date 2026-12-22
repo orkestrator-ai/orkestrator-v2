@@ -54,6 +54,7 @@ import {
 } from "../../../agent-interactions.js";
 import type { ProjectGitStatus } from "../../../coordinator.js";
 import type { ReviewLensPreset } from "../../../review-lens.js";
+import { REVIEW_TEST_COVERAGE_MODES } from "../../../review-test-coverage.js";
 import { SESSION_TITLE_GENERATION_POLICIES } from "../../../session-title-generation.js";
 import { TERMINAL_LINK_DEFAULT_TARGETS } from "../../../terminal-link-target.js";
 import type { WebAnnotationRolloutSettings } from "../../../web-annotations.js";
@@ -183,6 +184,8 @@ export const globalSettingsFields = {
   reviewInstruction: optionalString,
   /** Reviewer focus presets; absent means the shipped five. */
   reviewLensPresets: Schema.optional(mutableArray(ownedObject<ReviewLensPreset>())),
+  /** How strongly reviews ask for tests (`review-test-coverage.ts`); strict when absent. */
+  reviewTestCoverage: Schema.optional(Schema.Literals(REVIEW_TEST_COVERAGE_MODES)),
   /**
    * Address Findings also repairs recorded failures that already fail on the
    * base branch (`address-findings-pre-existing.ts`). Off when absent.
@@ -278,6 +281,8 @@ export const RepositoryConfigSchema = openRecord({
   /** The user lets this project's coordinator send work to environments it did not create. */
   coordinatorOtherEnvironments: optionalBoolean,
   authorizedMerge: Schema.optional(Schema.Literals(["off", "on-request", "autonomous"])),
+  /** This project's own test coverage mode for reviews; the app setting when absent. */
+  reviewTestCoverage: Schema.optional(Schema.Literals(REVIEW_TEST_COVERAGE_MODES)),
 });
 export type RepositoryConfig = DeepMutable<typeof RepositoryConfigSchema.Type>;
 

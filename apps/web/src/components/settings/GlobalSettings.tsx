@@ -1,3 +1,4 @@
+import { reviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import * as backend from "@/lib/backend";
@@ -178,6 +179,7 @@ export function storedCoreFields(global: GlobalConfig): CoreFieldsSnapshot {
     reviewInstruction: getSavedReviewInstruction(global.reviewInstruction),
     reviewLensPresets: resolveReviewLensPresets(global.reviewLensPresets),
     multiReviewEngine: global.multiReviewEngine ?? MULTI_REVIEW_DEFAULT_ENGINE,
+    reviewTestCoverage: reviewTestCoverageMode(global.reviewTestCoverage),
     addressFindingsRepairsPreExisting: savedAddressFindingsRepair(global),
   };
 }
@@ -431,6 +433,9 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   const [multiReviewEngine, setMultiReviewEngine] = useState<MultiReviewEngine>(
     global.multiReviewEngine ?? MULTI_REVIEW_DEFAULT_ENGINE,
   );
+  const [reviewTestCoverage, setReviewTestCoverage] = useState(
+    reviewTestCoverageMode(global.reviewTestCoverage),
+  );
   const [addressFindingsRepairsPreExisting, setAddressFindingsRepairsPreExisting] = useState(
     savedAddressFindingsRepair(global),
   );
@@ -595,6 +600,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     sync(setReviewInstruction, (global) => getSavedReviewInstruction(global.reviewInstruction));
     sync(setReviewLensPresets, (global) => resolveReviewLensPresets(global.reviewLensPresets));
     sync(setMultiReviewEngine, (global) => global.multiReviewEngine ?? MULTI_REVIEW_DEFAULT_ENGINE);
+    sync(setReviewTestCoverage, (global) => reviewTestCoverageMode(global.reviewTestCoverage));
     sync(
       setAddressFindingsRepairsPreExisting,
       savedAddressFindingsRepair,
@@ -786,6 +792,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       reviewInstruction,
       reviewLensPresets,
       multiReviewEngine,
+      reviewTestCoverage,
       addressFindingsRepairsPreExisting:
         addressFindingsRepairSupported && addressFindingsRepairsPreExisting,
     }),
@@ -832,6 +839,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       reviewInstruction,
       reviewLensPresets,
       multiReviewEngine,
+      reviewTestCoverage,
       addressFindingsRepairSupported,
       addressFindingsRepairsPreExisting,
     ],
@@ -954,6 +962,11 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       setUsageLimitAutoResume((current) =>
         current === usageLimitAutoResume
           ? (newConfig.global.usageLimitAutoResume ?? false)
+          : current,
+      );
+      setReviewTestCoverage((current) =>
+        current === reviewTestCoverage
+          ? reviewTestCoverageMode(newConfig.global.reviewTestCoverage)
           : current,
       );
       setAddressFindingsRepairsPreExisting((current) =>
@@ -1257,6 +1270,8 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     setReviewLensPresets,
     multiReviewEngine,
     setMultiReviewEngine,
+    reviewTestCoverage,
+    setReviewTestCoverage,
     addressFindingsRepairsPreExisting,
     setAddressFindingsRepairsPreExisting,
     webClientStatus,

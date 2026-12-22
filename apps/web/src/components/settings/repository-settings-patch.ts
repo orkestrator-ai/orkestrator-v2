@@ -12,6 +12,7 @@ const EDITABLE_KEYS = [
   "agentSettings",
   "coordinatorOtherEnvironments",
   "authorizedMerge",
+  "reviewTestCoverage",
 ] as const satisfies readonly (keyof RepositoryConfig)[];
 
 /** A stored record in the exact shape the dialog would save it. */
@@ -32,6 +33,8 @@ export function editableRepositorySettings(config: RepositoryConfig): Repository
     // Off is the absent default, so a save never writes `false` to every record.
     authorizedMerge: config.authorizedMerge === "off" ? undefined : config.authorizedMerge,
     coordinatorOtherEnvironments: config.coordinatorOtherEnvironments === true ? true : undefined,
+    // Absent is "Use app default".
+    reviewTestCoverage: config.reviewTestCoverage,
   };
 }
 

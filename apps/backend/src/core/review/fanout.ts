@@ -1,4 +1,5 @@
 import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
+import type { ReviewTestCoverageMode } from "@orkestrator/protocol/review-test-coverage";
 import { disputedReviewChecks, disputedCheckProjectionBudgetIssues } from "./disputed-checks.js";
 import { reviewChunkCoverageFailure } from "./diff-artifact.js";
 /**
@@ -393,6 +394,8 @@ export interface ReviewFanoutHost {
   readonly workflowId: string;
   readonly targetBranch: string;
   readonly reviewInstruction?: string;
+  /** How strongly the review asks for tests; absent is `strict`. */
+  readonly testCoverage?: ReviewTestCoverageMode;
   /** Names the owner in user-facing failure text. */
   readonly label: string;
   readonly diffChunkCount?: number;
@@ -852,6 +855,7 @@ function reviewBranchHost(host: ReviewFanoutHost): AgentBranchHost<ReviewerRecor
       return createMultiReviewerPrompt({
         targetBranch: host.targetBranch,
         reviewInstruction: host.reviewInstruction,
+        testCoverage: host.testCoverage,
         reviewerNumber: index + 1,
         reviewerCount: count,
         worktree,

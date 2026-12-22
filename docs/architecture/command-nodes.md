@@ -163,8 +163,8 @@ to everything it runs, on every machine it controls.
   excluded from `invoke_on_node`) — keep the command node chosen.
 - **Handed down to leaves.** The command node sends the inherited subset
   of its settings (`@orkestrator/protocol/controller-settings`: agent
-  defaults and models, review instruction, terminal, messaging, Auto-steer and
-  similar preferences) to each leaf when the link connects and whenever its config
+  defaults and models, review instruction and test coverage mode, terminal,
+  messaging, Auto-steer and similar preferences) to each leaf when the link connects and whenever its config
   changes (`sync_controller_settings`, never routable through a workspace
   grant or `invoke_on_node`). The leaf lays them over its own config
   (`ConfigRepository.loadConfig`), so a launch on the leaf that falls back to
@@ -1123,7 +1123,7 @@ when an affected leaf cannot supply enough evidence. The model is in
   dependency and build output (`node_modules`, `.venv`, `target`, `dist`, …)
   is listed but never ticked, because it is installed on each machine. The
   safe repository settings (branches, port mappings, files to copy, agent
-  overrides) are copied too, and the ticked files can be added to the
+  overrides, the review test coverage mode) are copied too, and the ticked files can be added to the
   copy's files to copy. The source is never changed. The command node runs
   every copy (`nodes/node-project-copy.ts`): a background clone on the
   target, then bounded, batched file transfer that never replaces a file the

@@ -806,7 +806,7 @@ export async function sweepPreLedgerDiskState(
       try {
         const removed = await sweepOrphanedProjectGitMirrors(
           context.storage.getDataDir(),
-          await context.storage.loadProjectIdsForCleanup(),
+          () => context.storage.loadProjectIdsForCleanup(),
           ORPHANED_STATE_MIN_AGE_MS,
           () => (options.now ?? (() => new Date()))().getTime(),
         );

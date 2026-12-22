@@ -208,6 +208,13 @@ describe("run records keep launch info and panel lenses", () => {
     };
     expect(validateGraphRun(run).ok).toBe(true);
     expect(validateGraphRun({ ...run, launch: { requestedBy: "robot" } }).ok).toBe(false);
+    for (const [reviewTestCoverage, ok] of [
+      ["lenient", true],
+      ["none", false],
+    ] as const) {
+      const launch = { requestedBy: "user", reviewTestCoverage };
+      expect(validateGraphRun({ ...run, launch }).ok).toBe(ok);
+    }
     expect(validateGraphRun({ ...run, launch: { requestedBy: "user", extra: 1 } }).ok).toBe(false);
   });
 });

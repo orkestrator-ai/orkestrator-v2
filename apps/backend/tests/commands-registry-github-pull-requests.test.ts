@@ -73,6 +73,9 @@ describe("GitHub pull request commands", () => {
       "change_github_pull_request_label",
       "list_github_repository_assignable_users",
       "list_github_repository_labels",
+      "get_github_failed_check_log",
+      "rerun_github_pull_request_failed_checks",
+      "fix_github_pull_request_checks",
     ]) {
       expect(commands.has(name)).toBe(true);
     }

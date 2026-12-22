@@ -4,12 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CircleCheck,
   CircleDashed,
-  CircleDot,
-  CircleMinus,
-  CircleX,
-  ExternalLink,
   Loader2,
   MessageSquare,
   MessageSquareDiff,
@@ -21,9 +16,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
+import { gitHubActionsJobOf } from "@orkestrator/protocol/github-pull-request-checks";
 import { gitHubPullRequestKey } from "@orkestrator/protocol/github-pull-requests";
 import type {
-  GitHubPullRequestCheck,
   GitHubPullRequestCheckConclusion,
   GitHubPullRequestDetail,
   GitHubPullRequestLabel,
@@ -49,21 +44,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
-import { openInBrowser } from "@/lib/backend";
-import { cn } from "@/lib/utils";
 import { usePullRequestsStore } from "@/stores/pullRequestsStore";
+import { PullRequestCheckRow } from "./PullRequestCheckRow";
 import { PullRequestCommentCard } from "./PullRequestCommentCard";
 import { labelChipStyle } from "./pull-request-format";
 import { CommentComposer, MarkdownBody, UserAvatar, errorMessage } from "./pull-request-shared";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 export type SortOrder = "newest" | "oldest";
-
-function openExternal(url: string) {
-  void openInBrowser(url).catch((error) =>
-    toast.error(errorMessage(error, "Could not open the browser.")),
-  );
-}
 
 function MetaRow({
   icon,
@@ -439,56 +427,6 @@ function SectionToggle({
   );
 }
 
-export function CheckConclusionIcon({
-  conclusion,
-  className,
-}: {
-  conclusion: GitHubPullRequestCheckConclusion;
-  className?: string;
-}) {
-  const base = cn("size-3.5 shrink-0", className);
-  switch (conclusion) {
-    case "success":
-      return <CircleCheck className={cn(base, "text-success")} aria-label="Passed" />;
-    case "failure":
-    case "timed-out":
-    case "action-required":
-    case "cancelled":
-      return <CircleX className={cn(base, "text-failure")} aria-label="Failed" />;
-    case "pending":
-      return <CircleDot className={cn(base, "text-amber-400")} aria-label="Pending" />;
-    case "skipped":
-    case "neutral":
-    case "stale":
-      return <CircleMinus className={cn(base, "text-muted-foreground")} aria-label="Skipped" />;
-  }
-}
-
-function CheckRow({ check }: { check: GitHubPullRequestCheck }) {
-  return (
-    <li className="flex items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-muted/40">
-      <CheckConclusionIcon conclusion={check.conclusion} />
-      <span className="min-w-0 flex-1 truncate" title={check.summary || check.name}>
-        <span className="text-foreground">{check.name}</span>
-        {check.context && check.context !== check.name && (
-          <span className="text-muted-foreground"> · {check.context}</span>
-        )}
-      </span>
-      {check.detailsUrl && (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="size-6"
-          aria-label={`Open details for ${check.name}`}
-          onClick={() => openExternal(check.detailsUrl!)}
-        >
-          <ExternalLink className="size-3" />
-        </Button>
-      )}
-    </li>
-  );
-}
-
 const CHECK_ORDER: Record<GitHubPullRequestCheckConclusion, number> = {
   failure: 0,
   "timed-out": 0,
@@ -563,14 +501,22 @@ export function ReviewDialog({
 export function PullRequestSummaryTab({
   pullRequest,
   detail,
+  revealLog = null,
 }: {
   pullRequest: GitHubPullRequestRef;
   detail: GitHubPullRequestDetail;
+  /** Opens the checks and one failed job's log; a new object asks again. */
+  revealLog?: { jobId: number } | null;
 }) {
   const addComment = usePullRequestsStore((state) => state.addComment);
   const [descriptionOpen, setDescriptionOpen] = useState(true);
   const hasProblem = detail.checks.some((check) => CHECK_ORDER[check.conclusion] <= 2);
   const [checksOpen, setChecksOpen] = useState(hasProblem);
+  const [shownReveal, setShownReveal] = useState(revealLog);
+  if (revealLog !== shownReveal) {
+    setShownReveal(revealLog);
+    if (revealLog) setChecksOpen(true);
+  }
   const [commentsOpen, setCommentsOpen] = useState(true);
   const [order, setOrder] = useState<SortOrder>("newest");
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -617,7 +563,21 @@ export function PullRequestSummaryTab({
           ) : (
             <ul className="space-y-0.5" data-testid="pull-request-checks">
               {checks.map((check, index) => (
-                <CheckRow key={`${check.name}:${check.context ?? ""}:${index}`} check={check} />
+                <PullRequestCheckRow
+                  // A re-run has its own link, so its row starts closed. Jobs
+                  // are unique; checks of other systems may share one address.
+                  key={
+                    gitHubActionsJobOf(pullRequest, check)?.jobId ??
+                    `${check.name}:${check.context ?? ""}:${index}`
+                  }
+                  pullRequest={pullRequest}
+                  check={check}
+                  reveal={
+                    revealLog && gitHubActionsJobOf(pullRequest, check)?.jobId === revealLog.jobId
+                      ? revealLog
+                      : null
+                  }
+                />
               ))}
             </ul>
           )}

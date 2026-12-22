@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import { usePullRequestList } from "@/hooks/usePullRequestData";
 import { cn } from "@/lib/utils";
-import { LabelChip, CheckConclusionIcon } from "./PullRequestSummaryTab";
+import { CheckConclusionIcon } from "./PullRequestCheckRow";
+import { PullRequestContextMenu } from "./PullRequestContextMenu";
+import { LabelChip } from "./PullRequestSummaryTab";
 import { PullRequestStateIcon } from "./PullRequestStateIcon";
 import { checksStateLabel } from "./pull-request-format";
 import { ErrorNotice, RelativeTime, SkeletonLines, userLogin } from "./pull-request-shared";
@@ -61,11 +63,15 @@ function ChecksIcon({ state }: { state: GitHubPullRequestChecksState }) {
 }
 
 function PullRequestRow({
+  pullRequest,
+  projectId,
   item,
   layout,
   highlighted,
   onOpen,
 }: {
+  pullRequest: GitHubPullRequestRef;
+  projectId: string;
   item: GitHubPullRequestListItem;
   layout: "sidebar" | "page";
   highlighted: boolean;
@@ -73,58 +79,65 @@ function PullRequestRow({
 }) {
   return (
     <li>
-      <button
-        type="button"
-        onClick={onOpen}
-        data-testid="pull-request-row"
-        data-number={item.number}
-        aria-current={highlighted ? "true" : undefined}
-        className={cn(
-          "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors focus-hairline",
-          highlighted ? "bg-selected/50 ring-1 ring-selected-edge" : "hover:bg-hover/50",
-        )}
+      <PullRequestContextMenu
+        pullRequest={pullRequest}
+        projectId={projectId}
+        item={item}
+        onOpen={onOpen}
       >
-        <PullRequestStateIcon state={item.state} isDraft={item.isDraft} className="mt-0.5" />
-        <span className="min-w-0 flex-1 space-y-0.5">
-          {highlighted && (
-            <span className="block text-[10px] font-medium tracking-wide text-primary uppercase">
-              This environment
-            </span>
+        <button
+          type="button"
+          onClick={onOpen}
+          data-testid="pull-request-row"
+          data-number={item.number}
+          aria-current={highlighted ? "true" : undefined}
+          className={cn(
+            "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors focus-hairline",
+            highlighted ? "bg-selected/50 ring-1 ring-selected-edge" : "hover:bg-hover/50",
           )}
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-sm text-foreground">{item.title}</span>
-            {item.isDraft && (
-              <span className="shrink-0 rounded-full border border-border px-1.5 text-[10px] text-muted-foreground">
-                Draft
+        >
+          <PullRequestStateIcon state={item.state} isDraft={item.isDraft} className="mt-0.5" />
+          <span className="min-w-0 flex-1 space-y-0.5">
+            {highlighted && (
+              <span className="block text-[10px] font-medium tracking-wide text-primary uppercase">
+                This environment
+              </span>
+            )}
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm text-foreground">{item.title}</span>
+              {item.isDraft && (
+                <span className="shrink-0 rounded-full border border-border px-1.5 text-[10px] text-muted-foreground">
+                  Draft
+                </span>
+              )}
+            </span>
+            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
+              <span className="font-mono">#{item.number}</span>
+              <span>·</span>
+              <span className="truncate">{userLogin(item.author)}</span>
+              <span>·</span>
+              <RelativeTime value={item.updatedAt} />
+              {layout === "page" && (
+                <span className="truncate font-mono" title={`${item.headRef} → ${item.baseRef}`}>
+                  · {item.headRef} → {item.baseRef}
+                </span>
+              )}
+              {item.labels.slice(0, layout === "page" ? 4 : 2).map((label) => (
+                <LabelChip key={label.name} label={label} />
+              ))}
+            </span>
+          </span>
+          <span className="mt-0.5 flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+            {item.checksState && <ChecksIcon state={item.checksState} />}
+            {item.commentsCount > 0 && (
+              <span className="flex items-center gap-0.5" title="Comments">
+                <MessageSquare className="size-3" />
+                {item.commentsCount}
               </span>
             )}
           </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
-            <span className="font-mono">#{item.number}</span>
-            <span>·</span>
-            <span className="truncate">{userLogin(item.author)}</span>
-            <span>·</span>
-            <RelativeTime value={item.updatedAt} />
-            {layout === "page" && (
-              <span className="truncate font-mono" title={`${item.headRef} → ${item.baseRef}`}>
-                · {item.headRef} → {item.baseRef}
-              </span>
-            )}
-            {item.labels.slice(0, layout === "page" ? 4 : 2).map((label) => (
-              <LabelChip key={label.name} label={label} />
-            ))}
-          </span>
-        </span>
-        <span className="mt-0.5 flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
-          {item.checksState && <ChecksIcon state={item.checksState} />}
-          {item.commentsCount > 0 && (
-            <span className="flex items-center gap-0.5" title="Comments">
-              <MessageSquare className="size-3" />
-              {item.commentsCount}
-            </span>
-          )}
-        </span>
-      </button>
+        </button>
+      </PullRequestContextMenu>
     </li>
   );
 }
@@ -153,15 +166,6 @@ export function PullRequestList({
     const pinned = items.find((item) => item.number === highlightNumber);
     return pinned ? [pinned, ...items.filter((item) => item !== pinned)] : items;
   }, [highlightNumber, list?.pullRequests]);
-
-  const open = (item: GitHubPullRequestListItem) => {
-    if (!list) return;
-    onOpenPullRequest({
-      owner: list.repository.owner,
-      repo: list.repository.repo,
-      number: item.number,
-    });
-  };
 
   const pageWidth = layout === "page" ? "mx-auto w-full max-w-5xl" : "w-full";
 
@@ -225,17 +229,23 @@ export function PullRequestList({
               {query ? `No pull requests match “${query}”.` : EMPTY_TEXT[filter]}
             </p>
           )}
-          {rows.length > 0 && (
+          {list && rows.length > 0 && (
             <ul className="space-y-0.5" aria-label="Pull requests">
-              {rows.map((item) => (
-                <PullRequestRow
-                  key={item.number}
-                  item={item}
-                  layout={layout}
-                  highlighted={item.number === highlightNumber}
-                  onOpen={() => open(item)}
-                />
-              ))}
+              {rows.map((item) => {
+                const { owner, repo } = list.repository;
+                const pullRequest = { owner, repo, number: item.number };
+                return (
+                  <PullRequestRow
+                    key={item.number}
+                    pullRequest={pullRequest}
+                    projectId={projectId}
+                    item={item}
+                    layout={layout}
+                    highlighted={item.number === highlightNumber}
+                    onOpen={() => onOpenPullRequest(pullRequest)}
+                  />
+                );
+              })}
             </ul>
           )}
           {list?.hasMore && (

@@ -12,6 +12,8 @@ import { scopedStoreHook } from "@/lib/node-scope/scoped-store";
 import {
   gitHubPullRequestComparisonKey,
   gitHubPullRequestKey,
+  type GitHubPullRequestCheck,
+  type GitHubPullRequestChecksState,
   type GitHubPullRequestComment,
   type GitHubPullRequestDetail,
   type GitHubPullRequestFilePatch,
@@ -29,6 +31,13 @@ import {
   type GitHubPullRequestReviewThreadComment,
   type GitHubPullRequestTimeline,
 } from "@orkestrator/protocol/github-pull-requests";
+
+import {
+  gitHubActionsJobOf,
+  isFailingCheck,
+  type GitHubCheckFixResult,
+  type GitHubFailedChecksRerun,
+} from "@orkestrator/protocol/github-pull-request-checks";
 
 /**
  * Renderer cache for the in-app pull request viewer.
@@ -49,6 +58,11 @@ export const PULL_REQUEST_LIST_POLL_MS = 120_000;
 /** Cap on cached per-PR resources; files can carry large diffs. */
 export const MAX_CACHED_PULL_REQUESTS = 30;
 export const MAX_CACHED_PULL_REQUEST_LISTS = 40;
+/**
+ * How long re-run checks are shown as running while GitHub still reports the
+ * attempt that failed. The new attempt has its own job, which ends this early.
+ */
+export const RERUN_CHECKS_PENDING_MS = 3 * 60_000;
 /** Single-file patches kept, by count and by rendered rows (newest always kept). */
 export const MAX_CACHED_FILE_PATCHES = 40;
 export const MAX_CACHED_FILE_PATCH_ROWS = 60_000;
@@ -289,6 +303,10 @@ export interface PullRequestsState {
     label?: GitHubPullRequestLabel,
   ) => Promise<void>;
   setLabels: (ref: GitHubPullRequestRef, labels: string[]) => Promise<void>;
+  /** Runs the failed GitHub Actions jobs again and shows them as running. */
+  rerunFailedChecks: (ref: GitHubPullRequestRef) => Promise<GitHubFailedChecksRerun>;
+  /** Starts (or finds) the environment that fixes the failing checks. */
+  fixChecks: (ref: GitHubPullRequestRef, projectId?: string) => Promise<GitHubCheckFixResult>;
 }
 
 type SetState = (
@@ -473,6 +491,28 @@ function reconcileEntries<T>(
   return [...result, ...changed.values()];
 }
 
+/** Every cached list with this pull request's rolled-up checks replaced. */
+function withListChecksState(
+  lists: Map<string, GitHubPullRequestListResult>,
+  ref: GitHubPullRequestRef,
+  checksState: GitHubPullRequestChecksState,
+): Map<string, GitHubPullRequestListResult> {
+  const next = new Map(lists);
+  for (const [key, list] of lists) {
+    const { owner, repo } = list.repository;
+    const isTouched = (number: number) =>
+      gitHubPullRequestKey({ owner, repo, number }) === gitHubPullRequestKey(ref);
+    if (!list.pullRequests.some((item) => isTouched(item.number))) continue;
+    next.set(key, {
+      ...list,
+      pullRequests: list.pullRequests.map((item) =>
+        isTouched(item.number) ? { ...item, checksState } : item,
+      ),
+    });
+  }
+  return next;
+}
+
 type DetailEdit = (detail: GitHubPullRequestDetail) => GitHubPullRequestDetail;
 
 function patchFiles(
@@ -536,11 +576,34 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
       for (const edit of editing.get(key)?.pending.values() ?? []) detail = edit(detail);
       return detail;
     };
+    // Failed attempts GitHub accepted for a re-run, by their link. Checked when
+    // a snapshot lands, so nothing here needs a timer.
+    const reruns = new Map<string, { attempts: Set<string>; until: number }>();
+    const withReruns = (key: string, detail: GitHubPullRequestDetail) => {
+      const rerun = reruns.get(key);
+      if (!rerun) return detail;
+      const waiting = (check: GitHubPullRequestCheck) =>
+        isFailingCheck(check) &&
+        check.detailsUrl !== undefined &&
+        rerun.attempts.has(check.detailsUrl);
+      if (Date.now() >= rerun.until || !detail.checks.some(waiting)) {
+        reruns.delete(key);
+        return detail;
+      }
+      const checks = detail.checks.map((check) =>
+        waiting(check) ? { ...check, conclusion: "pending" as const, summary: undefined } : check,
+      );
+      return {
+        ...detail,
+        checks,
+        checksState: checks.some(isFailingCheck) ? detail.checksState : ("pending" as const),
+      };
+    };
     const applySnapshot = (key: string, detail: GitHubPullRequestDetail) => {
       baseRefreshPending.delete(key);
       const active = editing.get(key);
       if (active) active.base = detail;
-      return overlay(key, detail);
+      return overlay(key, withReruns(key, detail));
     };
     const toggle = (
       ref: GitHubPullRequestRef,
@@ -1083,6 +1146,40 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
             patchDetail(state, key, (detail) => overlay(key, { ...detail, labels: next })),
           );
           void Promise.all([reloadDetail(ref), reloadTimelineIfLoaded(ref)]);
+        }),
+
+      rerunFailedChecks: (ref) =>
+        runMutation(set, get, `rerun-checks:${gitHubPullRequestKey(ref)}`, async () => {
+          const key = gitHubPullRequestKey(ref);
+          const before = get().details.get(key);
+          const result = await api().rerunGitHubPullRequestFailedChecks(ref);
+          const attempts = new Set<string>();
+          for (const check of [
+            ...(before?.checks ?? []),
+            ...(get().details.get(key)?.checks ?? []),
+          ]) {
+            const job = isFailingCheck(check) ? gitHubActionsJobOf(ref, check) : null;
+            if (job && check.detailsUrl && result.runIds.includes(job.runId)) {
+              attempts.add(check.detailsUrl);
+            }
+          }
+          reruns.set(key, { attempts, until: Date.now() + RERUN_CHECKS_PENDING_MS });
+          set((state) => {
+            const patched = patchDetail(state, key, (detail) => withReruns(key, detail));
+            const checksState = patched.details?.get(key)?.checksState;
+            if (checksState !== "pending") return patched;
+            return { ...patched, lists: withListChecksState(state.lists, ref, checksState) };
+          });
+          void reloadDetail(ref);
+          return result;
+        }),
+
+      fixChecks: (ref, projectId) =>
+        runMutation(set, get, `fix-checks:${gitHubPullRequestKey(ref)}`, async () => {
+          const result = await api().fixGitHubPullRequestChecks(ref, projectId);
+          // The commit or its checks changed since they were shown.
+          if (result.outcome === "not-failing") void reloadDetail(ref);
+          return result;
         }),
     };
   },

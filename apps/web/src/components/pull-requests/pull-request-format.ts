@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { isFailingCheck } from "@orkestrator/protocol/github-pull-request-checks";
 import type {
   GitHubPullRequestCheck,
   GitHubPullRequestChecksState,
@@ -63,22 +64,10 @@ export type ChecksTally = {
 export function tallyChecks(checks: GitHubPullRequestCheck[]): ChecksTally {
   const tally: ChecksTally = { passed: 0, failed: 0, pending: 0, skipped: 0, total: checks.length };
   for (const check of checks) {
-    switch (check.conclusion) {
-      case "success":
-        tally.passed++;
-        break;
-      case "failure":
-      case "timed-out":
-      case "action-required":
-      case "cancelled":
-        tally.failed++;
-        break;
-      case "pending":
-        tally.pending++;
-        break;
-      default:
-        tally.skipped++;
-    }
+    if (isFailingCheck(check)) tally.failed++;
+    else if (check.conclusion === "success") tally.passed++;
+    else if (check.conclusion === "pending") tally.pending++;
+    else tally.skipped++;
   }
   return tally;
 }

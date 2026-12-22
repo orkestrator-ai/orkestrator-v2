@@ -1,14 +1,9 @@
 import type { CreateFeatureBuildResult } from "@orkestrator/protocol/feature-build";
-import * as backend from "@/lib/backend";
-import { backendApiForScope } from "@/lib/backend/client";
-import { createProjectsEnvironmentsApi } from "@/lib/backend/projects-environments";
 import { hydrateBuildPipeline } from "@/lib/build-pipeline-persistence";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { openBackendEnvironment } from "@/lib/open-backend-environment";
 import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
 import { buildPipelineStore, isActiveBuildPhase } from "@/stores/buildPipelineStore";
-import { environmentStore } from "@/stores/environmentStore";
-import { uiStore } from "@/stores/uiStore";
-import { noteNodeSelectionRecents } from "@/stores/windowSelectionStore";
 import { armBuildPipelineTabActivation } from "@/lib/pane-layout-authoritative";
 import { createLogger, formatLogError } from "@/lib/logger";
 
@@ -62,41 +57,18 @@ function activate(
   pipelineId: string,
 ): void {
   armBuildPipelineTabActivation(environmentId, pipelineId, scope);
-  const ui = scope.store(uiStore).getState();
-  ui.setProjectCollapsed(projectId, false);
-  ui.selectProjectAndEnvironment(projectId, environmentId);
-  if (scope.role === "leaf") {
-    noteNodeSelectionRecents({ nodeId: scope.nodeId, projectId, environmentId });
-  }
-
-  // Pipeline environments are created by the backend pipeline rather than by
-  // useEnvironments.createEnvironment(), so they do not pass through the
-  // renderer's optimistic add path. Selecting only the ID leaves App on the
-  // project board until a separate environment-list announcement happens to
-  // arrive. Hydrate the targeted record directly so activation also works
-  // while the sidebar is unmounted or after its live event was missed.
-  const environments = scope.store(environmentStore);
-  if (environments.getState().getEnvironmentById(environmentId)) return;
-  void backendApiForScope(scope, createProjectsEnvironmentsApi, {
-    getEnvironment: backend.getEnvironment,
-  })
-    .getEnvironment(environmentId)
+  void openBackendEnvironment(scope, projectId, environmentId)
     .then((environment) => {
       if (!environment) {
         log.warn("environment.not-found", { environmentId, projectId, pipelineId });
-        return;
-      }
-      if (environment.projectId !== projectId) {
+      } else if (environment.projectId !== projectId) {
         log.warn("environment.project-mismatch", {
           environmentId,
           pipelineId,
           projectId,
           actualProjectId: environment.projectId,
         });
-        return;
       }
-      const store = environments.getState();
-      if (!store.getEnvironmentById(environmentId)) store.addEnvironment(environment);
     })
     .catch((error) => {
       // The selection remains useful: manifest or live resource recovery can

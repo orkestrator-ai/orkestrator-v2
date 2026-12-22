@@ -142,6 +142,7 @@ import {
   deleteEnvironmentTask,
   logEnvironmentLifecycleFailure,
   enqueueEnvironmentLifecycleOperation,
+  requireGitHubToken,
 } from "./helpers.js";
 import { forkEnvironmentRecord } from "./environment-fork.js";
 import { conditionalSnapshot } from "./terminal.js";
@@ -565,6 +566,7 @@ export function registerEnvironmentCommands(
   register(createEnvironmentCommand, async (args, context) => createRecord(args, context));
   registerEnvironmentWork(register, dependencies, createRecord);
   const launchCheckFix = createCheckFixLauncher({
+    gitHubToken: requireGitHubToken,
     createEnvironment: createRecord,
     startEnvironment: async (environmentId, context) =>
       dependencies.commands.get("start_environment_background")?.({ environmentId }, context),

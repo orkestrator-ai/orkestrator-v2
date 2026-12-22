@@ -49,6 +49,9 @@ const ADDED_SINCE: Record<string, number> = {
   get_github_pull_request_file_patch: 4,
   list_github_repository_branches: 4,
   change_github_pull_request_base: 4,
+  get_github_failed_check_log: 4,
+  rerun_github_pull_request_failed_checks: 4,
+  fix_github_pull_request_checks: 4,
   // Reads of any repository and writes to the project's own
   // (`commands-github-repository.ts`).
   list_github_repository_issues: 4,
@@ -69,7 +72,7 @@ const DOMAINS = [
   {
     domain: pullRequestsDomain,
     commands: PULL_REQUESTS_COMMANDS as readonly AnyCommandDef[],
-    count: 53,
+    count: 56,
     version: 4,
   },
 ];

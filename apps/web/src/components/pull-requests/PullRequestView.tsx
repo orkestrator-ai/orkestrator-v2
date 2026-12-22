@@ -3,7 +3,6 @@ import {
   ArrowUpDown,
   CircleCheck,
   CircleDot,
-  CircleX,
   GitCommitHorizontal,
   MessageSquare,
 } from "lucide-react";
@@ -26,6 +25,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { pullRequestsStore, resourceKey, usePullRequestsStore } from "@/stores/pullRequestsStore";
+import { PullRequestChecksMenu } from "./PullRequestChecksMenu";
 import { PullRequestCodeTab } from "./PullRequestCodeTab";
 import { PullRequestHeader } from "./PullRequestHeader";
 import { PullRequestSummaryTab, type SortOrder } from "./PullRequestSummaryTab";
@@ -57,13 +57,16 @@ const TAB_OPTIONS: { value: GitHubPullRequestViewTab; label: string }[] = [
   { value: "code", label: "Code" },
 ];
 
+function hasFailingChecks({ checks, checksState }: GitHubPullRequestDetail): boolean {
+  return tallyChecks(checks).failed > 0 || (checks.length === 0 && checksState === "failure");
+}
+
+/** The checks of a pull request without failures; those get their own menu. */
 function ChecksContext({ detail }: { detail: GitHubPullRequestDetail }) {
   const tally = tallyChecks(detail.checks);
   const label = checksSummaryLabel(detail.checks, detail.checksState);
   const icon =
-    tally.failed > 0 || (tally.total === 0 && detail.checksState === "failure") ? (
-      <CircleX className="size-3.5 text-failure" />
-    ) : tally.pending > 0 || (tally.total === 0 && detail.checksState === "pending") ? (
+    tally.pending > 0 || (tally.total === 0 && detail.checksState === "pending") ? (
       <CircleDot className="size-3.5 text-amber-400" />
     ) : tally.total > 0 || detail.checksState === "success" ? (
       <CircleCheck className="size-3.5 text-success" />
@@ -109,6 +112,7 @@ export function PullRequestView({
   const [tab, setTab] = useState<GitHubPullRequestViewTab>(initialView);
   const [visited, setVisited] = useState(() => new Set<GitHubPullRequestViewTab>([initialView]));
   const [timelineOrder, setTimelineOrder] = useState<SortOrder>("newest");
+  const [revealLog, setRevealLog] = useState<{ jobId: number } | null>(null);
   const { detail, loading, error, reload } = usePullRequestDetail(ref, active);
   const pullRequests = useNodeScope().store(pullRequestsStore);
   useEffect(() => {
@@ -131,6 +135,7 @@ export function PullRequestView({
   const refreshAll = usePullRequestsStore((state) => state.refreshAll);
 
   const selectTab = (next: GitHubPullRequestViewTab) => {
+    setRevealLog(null);
     setTab(next);
     setVisited((current) => (current.has(next) ? current : new Set(current).add(next)));
   };
@@ -182,7 +187,7 @@ export function PullRequestView({
         <SkeletonLines lines={6} />
       );
   } else if (tab === "summary") {
-    body = <PullRequestSummaryTab pullRequest={ref} detail={detail} />;
+    body = <PullRequestSummaryTab pullRequest={ref} detail={detail} revealLog={revealLog} />;
   } else if (tab === "timeline") {
     body = timeline.timeline ? (
       <PullRequestTimelineTab
@@ -263,7 +268,19 @@ export function PullRequestView({
             buttonClassName="h-7 px-2.5 text-xs"
           />
           <div className="ml-auto flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
-            {detail && tab === "summary" && <ChecksContext detail={detail} />}
+            {detail && hasFailingChecks(detail) ? (
+              <PullRequestChecksMenu
+                pullRequest={ref}
+                projectId={projectId}
+                detail={detail}
+                onShowLog={(jobId) => {
+                  selectTab("summary");
+                  setRevealLog({ jobId });
+                }}
+              />
+            ) : (
+              detail && tab === "summary" && <ChecksContext detail={detail} />
+            )}
             {detail && tab === "timeline" && (
               <>
                 <span className="flex items-center gap-1" title="Comments">

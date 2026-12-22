@@ -17,6 +17,11 @@ import type {
   GitHubPullRequestViewedState,
   GitHubRepositoryMemberOption,
 } from "@orkestrator/protocol/github-pull-requests";
+import type {
+  GitHubCheckFixResult,
+  GitHubFailedCheckLog,
+  GitHubFailedChecksRerun,
+} from "@orkestrator/protocol/github-pull-request-checks";
 import { pullRequests } from "@/lib/node-scope/domains/pull-requests";
 import { commandBackendClient, type BackendClient } from "./client";
 
@@ -316,6 +321,35 @@ export function createGithubPullRequestsApi(client: BackendClient) {
     });
   }
 
+  /** The failed part of one GitHub Actions job's log. */
+  async function getGitHubFailedCheckLog(
+    repository: { owner: string; repo: string },
+    jobId: number,
+  ): Promise<GitHubFailedCheckLog> {
+    return api().get_github_failed_check_log({
+      owner: repository.owner,
+      repo: repository.repo,
+      jobId,
+    });
+  }
+
+  async function rerunGitHubPullRequestFailedChecks(
+    ref: GitHubPullRequestRef,
+  ): Promise<GitHubFailedChecksRerun> {
+    return api().rerun_github_pull_request_failed_checks(refArgs(ref));
+  }
+
+  /** Starts an environment that fixes the failing checks, or finds the one that exists. */
+  async function fixGitHubPullRequestChecks(
+    ref: GitHubPullRequestRef,
+    projectId?: string,
+  ): Promise<GitHubCheckFixResult> {
+    return api().fix_github_pull_request_checks({
+      ...refArgs(ref),
+      ...(projectId ? { projectId } : {}),
+    });
+  }
+
   return {
     listGitHubPullRequests,
     readGitHubPullRequestList,
@@ -340,6 +374,9 @@ export function createGithubPullRequestsApi(client: BackendClient) {
     listGitHubRepositoryAssignableUsers,
     listGitHubRepositoryLabels,
     changeGitHubPullRequestLabel,
+    getGitHubFailedCheckLog,
+    rerunGitHubPullRequestFailedChecks,
+    fixGitHubPullRequestChecks,
   };
 }
 
@@ -370,4 +407,7 @@ export const {
   listGitHubRepositoryAssignableUsers,
   listGitHubRepositoryLabels,
   changeGitHubPullRequestLabel,
+  getGitHubFailedCheckLog,
+  rerunGitHubPullRequestFailedChecks,
+  fixGitHubPullRequestChecks,
 } = createGithubPullRequestsApi(commandBackendClient);

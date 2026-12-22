@@ -30,7 +30,6 @@ import type { createEnvironmentCommand } from "@orkestrator/protocol/contract/do
 import type { CommandContext } from "../commands/index.js";
 import { gitRefExists, resolveRemoteWorktreeStartPoint } from "../commands/files.js";
 import { environmentIsDeleting } from "../commands/pr-monitor.js";
-import { requireGitHubToken } from "../commands/validation.js";
 import { defaultLaunchAgent, launchEnvironmentCreateInput } from "../control-shared-actions.js";
 import { getGitHubPullRequest, readFailedChecks, sanitizeGitHubError } from "../git/index.js";
 import type { Environment, Project } from "../models.js";
@@ -40,6 +39,8 @@ import { buildCheckFixPrompt } from "./prompt.js";
 const MAX_HEAD_READS = 4;
 
 export type CheckFixHost = {
+  /** The GitHub credential from Settings; throws when there is none. */
+  gitHubToken: (context: CommandContext) => Promise<string>;
   createEnvironment: (
     args: ArgsOf<typeof createEnvironmentCommand>,
     context: CommandContext,
@@ -94,7 +95,7 @@ export async function launchCheckFix(
   const { storage } = context;
   const projects = projectsOfGitHubRepository(ref, await storage.loadProjects());
   const project = projects.find((candidate) => candidate.id === projectId) ?? projects[0];
-  const token = await requireGitHubToken(context);
+  const token = await host.gitHubToken(context);
   const readPullRequest = () =>
     getGitHubPullRequest(token, ref).catch((error: unknown) => {
       throw new Error(sanitizeGitHubError(error, token));
